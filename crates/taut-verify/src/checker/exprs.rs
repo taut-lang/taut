@@ -14,7 +14,9 @@ impl CheckerCtx {
         active_mutate: &Option<String>,
         saw_return: &mut bool,
     ) {
-        if crate::gpu_graph::has_kernel_attr(&cur_fn.attrs) {
+        if crate::gpu_graph::has_kernel_attr(&cur_fn.attrs)
+            || crate::gpu_graph::has_device_attr(&cur_fn.attrs)
+        {
             match &expr.kind {
                 ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } =>
                     self.check_kernel_precision(cur_fn, ty, expr.span),

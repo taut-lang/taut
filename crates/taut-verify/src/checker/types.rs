@@ -340,6 +340,30 @@ impl CheckerCtx {
                 | BinOp::BitXor
                 | BinOp::Shl
                 | BinOp::Shr => {
+                    let left_untyped_int = match &left.kind {
+                        ExprKind::Int(_) => true,
+                        ExprKind::Unary {
+                            op: UnOp::Neg | UnOp::BitNot,
+                            expr: inner,
+                        } => matches!(inner.kind, ExprKind::Int(_)),
+                        _ => false,
+                    };
+                    let left_untyped_float = match &left.kind {
+                        ExprKind::Float(_) => true,
+                        ExprKind::Unary {
+                            op: UnOp::Neg,
+                            expr: inner,
+                        } => matches!(inner.kind, ExprKind::Float(_)),
+                        _ => false,
+                    };
+                    if left_untyped_int || left_untyped_float {
+                        let rt = self.infer_expr_type_expected(right, expected, var_types);
+                        if (left_untyped_int && self.is_int_ty(&rt))
+                            || (left_untyped_float && self.is_float_ty(&rt))
+                        {
+                            return rt;
+                        }
+                    }
                     let lt = self.infer_expr_type_expected(left, expected, var_types);
                     let lbase = self.resolve_base_type(&lt);
                     if let Some(sk) = SimdKind::from_type_expr(&lbase) {
@@ -364,8 +388,8 @@ impl CheckerCtx {
                         return named_ty("Any");
                     }
                     let rt = self.infer_expr_type_expected(right, Some(&lt), var_types);
-                    if matches!(left.kind, ExprKind::Int(_) | ExprKind::Float(_))
-                        && self.scalar_kind_of_ty(&rt).is_some()
+                    if (left_untyped_int && self.is_int_ty(&rt))
+                        || (left_untyped_float && self.is_float_ty(&rt))
                     {
                         rt
                     } else if self.scalar_kind_of_ty(&lt).is_some() {
@@ -720,7 +744,22 @@ impl CheckerCtx {
                         return generic_ty("List", vec![self.infer_expr_type(&args[1].value, var_types)]);
                     }
                     if fname == "list_filled" && args.len() == 2 {
-                        return generic_ty("List", vec![self.infer_expr_type(&args[1].value, var_types)]);
+                        let exp_elem = match expected.map(|t| self.resolve_base_type(t)) {
+                            Some(TypeExpr::Named { name, args: ea, .. })
+                                if name == "List" && ea.len() == 1 =>
+                            {
+                                Some(ea[0].clone())
+                            }
+                            _ => None,
+                        };
+                        return generic_ty(
+                            "List",
+                            vec![self.infer_expr_type_expected(
+                                &args[1].value,
+                                exp_elem.as_ref(),
+                                var_types,
+                            )],
+                        );
                     }
                     if fname == "list_pop_shrink" && args.len() == 1 {
                         return self.infer_expr_type(&args[0].value, var_types);
@@ -791,6 +830,18 @@ impl CheckerCtx {
             },
             ExprKind::If { then_block, else_branch, .. } => {
                 if let Some(t) = &then_block.tail {
+                    let t_untyped_int = is_untyped_int_expr(t);
+                    let t_untyped_float = is_untyped_float_expr(t);
+                    if expected.is_none() && (t_untyped_int || t_untyped_float) {
+                        if let Some(eb) = else_branch {
+                            let ety = self.infer_expr_type_expected(eb, None, var_types);
+                            if (t_untyped_int && self.is_int_ty(&ety))
+                                || (t_untyped_float && self.is_float_ty(&ety))
+                            {
+                                return ety;
+                            }
+                        }
+                    }
                     let ty = self.infer_expr_type_expected(t, expected, var_types);
                     if ty.display_name() != "Any" {
                         return ty;

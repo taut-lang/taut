@@ -569,7 +569,7 @@ impl<'a> LlvmFnGen<'a> {
                         self.lower_expr_owned(value, ty.as_ref().or(Some(&effective_ty)))?
                     } else {
                         let mut temps = Vec::new();
-                        let val = self.lower_expr_borrowed(value, &mut temps)?;
+                        let val = self.lower_expr_borrowed_expected(value, ty.as_ref().or(Some(&effective_ty)), &mut temps)?;
                         if !self.terminated {
                             self.flush_temps(&temps);
                         }
@@ -677,9 +677,10 @@ impl<'a> LlvmFnGen<'a> {
                                 .or_else(|| self.scalar2_elem_info(&self.infer_expr_type(&args[1].value)))
                                 .is_some()
                             {
+                                let elem_ty = target_ty.as_ref().and_then(|t| self.list_elem_ty(t));
                                 let xs_val = self.load_ident_val(name)?;
                                 let mut temps = Vec::new();
-                                let vv = self.lower_expr_borrowed(&args[1].value, &mut temps)?;
+                                let vv = self.lower_expr_borrowed_expected(&args[1].value, elem_ty.as_ref(), &mut temps)?;
                                 let v16 = self.fresh_tmp();
                                 self.slot_id += 1;
                                 let vslot = format!("%fs2push_{}", self.slot_id);
@@ -697,9 +698,10 @@ impl<'a> LlvmFnGen<'a> {
                                 .or_else(|| self.scalar4_elem_info(&self.infer_expr_type(&args[1].value)))
                                 .is_some()
                             {
+                                let elem_ty = target_ty.as_ref().and_then(|t| self.list_elem_ty(t));
                                 let xs_val = self.load_ident_val(name)?;
                                 let mut temps = Vec::new();
-                                let vv = self.lower_expr_borrowed(&args[1].value, &mut temps)?;
+                                let vv = self.lower_expr_borrowed_expected(&args[1].value, elem_ty.as_ref(), &mut temps)?;
                                 let v32 = self.fresh_tmp();
                                 self.slot_id += 1;
                                 let vslot = format!("%fs4push_{}", self.slot_id);
@@ -1008,7 +1010,7 @@ impl<'a> LlvmFnGen<'a> {
                             self.lower_expr_owned(value, target_ty.as_ref())?
                         } else {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(value, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(value, target_ty.as_ref(), &mut temps)?;
                             if !self.terminated {
                                 self.flush_temps(&temps);
                             }
@@ -1744,7 +1746,7 @@ impl<'a> LlvmFnGen<'a> {
                                         .get(vname)
                                         .and_then(|t| self.list_elem_ty(t));
                                     let mut temps = Vec::new();
-                                    let rhs = self.lower_expr_borrowed(value, &mut temps)?;
+                                    let rhs = self.lower_expr_borrowed_expected(value, elem_ty.as_ref(), &mut temps)?;
                                     if self.terminated {
                                         break;
                                     }
@@ -1795,7 +1797,7 @@ impl<'a> LlvmFnGen<'a> {
                                         .get(vname)
                                         .and_then(|t| self.list_elem_ty(t));
                                     let mut temps = Vec::new();
-                                    let rhs = self.lower_expr_borrowed(value, &mut temps)?;
+                                    let rhs = self.lower_expr_borrowed_expected(value, elem_ty.as_ref(), &mut temps)?;
                                     if self.terminated {
                                         break;
                                     }
@@ -2295,7 +2297,7 @@ impl<'a> LlvmFnGen<'a> {
                                 }
                             } else {
                                 let mut temps = Vec::new();
-                                let val = self.lower_expr_borrowed(e, &mut temps)?;
+                                let val = self.lower_expr_borrowed_expected(e, ret_ty_opt.as_ref(), &mut temps)?;
                                 if !self.terminated {
                                     self.flush_temps(&temps);
                                 }

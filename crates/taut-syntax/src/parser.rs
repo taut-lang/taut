@@ -2878,12 +2878,59 @@ impl Parser {
         Ok(expr)
     }
 
+    fn parse_numeric_suffix(&mut self, lit_end: usize, is_float: bool) -> Option<(&'static str, Span)> {
+        let next = self.peek();
+        if next.span.start != lit_end {
+            return None;
+        }
+        let TokenKind::Ident(s) = &next.kind else {
+            return None;
+        };
+        let ty_name = match s.as_str() {
+            "f16" => "Float16",
+            "bf16" => "BFloat16",
+            "f32" => "Float32",
+            "f64" => "Float64",
+            "i8" if !is_float => "Int8",
+            "i16" if !is_float => "Int16",
+            "i32" if !is_float => "Int32",
+            "i64" if !is_float => "Int64",
+            "u8" if !is_float => "UInt8",
+            "u16" if !is_float => "UInt16",
+            "u32" if !is_float => "UInt32",
+            "u64" if !is_float => "UInt64",
+            "usize" if !is_float => "USize",
+            _ => return None,
+        };
+        let span = self.bump().span;
+        Some((ty_name, span))
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         self.skip_newlines();
         let tok = self.peek().clone();
         match tok.kind {
             TokenKind::Int(n) => {
                 self.bump();
+                if let Some((ty_name, sspan)) = self.parse_numeric_suffix(tok.span.end, false) {
+                    let is_float_ty = matches!(ty_name, "Float16" | "BFloat16" | "Float32" | "Float64");
+                    let lit = Expr {
+                        kind: if is_float_ty { ExprKind::Float(n as f64) } else { ExprKind::Int(n) },
+                        span: tok.span,
+                    };
+                    return Ok(Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(lit),
+                            ty: TypeExpr::Named {
+                                name: ty_name.into(),
+                                args: Vec::new(),
+                                version: None,
+                                span: sspan,
+                            },
+                        },
+                        span: tok.span.merge(sspan),
+                    });
+                }
                 // Support unit suffix like `64 KiB`, `33 ms`, `100 items`, `50 turns`
                 if let TokenKind::Ident(u) = &self.peek().kind {
                     if matches!(
@@ -2905,8 +2952,27 @@ impl Parser {
             }
             TokenKind::Float(bits) => {
                 self.bump();
+                let val = f64::from_bits(bits);
+                if let Some((ty_name, sspan)) = self.parse_numeric_suffix(tok.span.end, true) {
+                    let lit = Expr {
+                        kind: ExprKind::Float(val),
+                        span: tok.span,
+                    };
+                    return Ok(Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(lit),
+                            ty: TypeExpr::Named {
+                                name: ty_name.into(),
+                                args: Vec::new(),
+                                version: None,
+                                span: sspan,
+                            },
+                        },
+                        span: tok.span.merge(sspan),
+                    });
+                }
                 Ok(Expr {
-                    kind: ExprKind::Float(f64::from_bits(bits)),
+                    kind: ExprKind::Float(val),
                     span: tok.span,
                 })
             }

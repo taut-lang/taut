@@ -86,6 +86,7 @@ impl JitProgram {
         jit_builder.symbol("taut_buf_new", syscalls::taut_buf_new as *const u8);
         jit_builder.symbol("taut_buf_push_str", syscalls::taut_buf_push_str as *const u8);
         jit_builder.symbol("taut_buf_push_slice", syscalls::taut_buf_push_slice as *const u8);
+        jit_builder.symbol("taut_buf_push_bytes_range", syscalls::taut_buf_push_bytes_range as *const u8);
         jit_builder.symbol("taut_buf_push_byte", syscalls::taut_buf_push_byte as *const u8);
         jit_builder.symbol("taut_buf_finish", syscalls::taut_buf_finish as *const u8);
         jit_builder.symbol("taut_int_to_float", syscalls::taut_int_to_float as *const u8);
@@ -167,6 +168,10 @@ impl JitProgram {
         jit_builder.symbol("taut_slice_len", systems::taut_slice_len as *const u8);
         jit_builder.symbol("taut_slice_get", systems::taut_slice_get as *const u8);
         jit_builder.symbol("taut_bytes_to_text", systems::taut_bytes_to_text as *const u8);
+        jit_builder.symbol("taut_bytes_slice_to_text", systems::taut_bytes_slice_to_text as *const u8);
+        jit_builder.symbol("taut_bytes_eq_range", systems::taut_bytes_eq_range as *const u8);
+        jit_builder.symbol("taut_bytes_eq_text_range", systems::taut_bytes_eq_text_range as *const u8);
+        jit_builder.symbol("taut_bytes_copy_range", systems::taut_bytes_copy_range as *const u8);
         jit_builder.symbol("taut_text_to_bytes", systems::taut_text_to_bytes as *const u8);
         jit_builder.symbol("taut_bytes_ptr", systems::taut_bytes_ptr as *const u8);
         jit_builder.symbol("taut_list_data_ptr", systems::taut_list_data_ptr as *const u8);
@@ -197,6 +202,9 @@ impl JitProgram {
         jit_builder.symbol("taut_gpu_simd_barrier", systems::taut_gpu_simd_barrier as *const u8);
         jit_builder.symbol("taut_gpu_shared_f32", systems::taut_gpu_shared_f32 as *const u8);
         jit_builder.symbol("taut_gpu_shared_f16", systems::taut_gpu_shared_f16 as *const u8);
+        jit_builder.symbol("taut_gpu_target_has_subgroups", systems::taut_gpu_target_has_subgroups as *const u8);
+        jit_builder.symbol("taut_gpu_target_has_f16", systems::taut_gpu_target_has_f16 as *const u8);
+        jit_builder.symbol("taut_gpu_target_is_wgsl", systems::taut_gpu_target_is_wgsl as *const u8);
         jit_builder.symbol("taut_tg_host_unsupported", perceus::taut_tg_host_unsupported as *const u8);
         jit_builder.symbol("taut_gpu_exp", systems::taut_gpu_exp as *const u8);
         jit_builder.symbol("taut_gpu_sqrt", systems::taut_gpu_sqrt as *const u8);

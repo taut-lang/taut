@@ -1,0 +1,65 @@
+// std/core/view.taut — Zero-Copy `BytesView` over Perceus `Bytes` Buffers
+//
+// Lets parsers, tokenizers, and binary protocols slice, compare, hash, and copy
+// sub-ranges of `Bytes` without allocating intermediate `Text` or `Bytes` objects.
+
+/// Zero-copy borrowed window `[off, off + len)` into a `Bytes` buffer.
+pub record BytesView {
+    data Bytes
+    off  Int
+    len  Int
+}
+
+/// Creates a clamped zero-copy view `[off, off + length)` over `buf`.
+pub pure fn bytes_view(buf Bytes, off Int, length Int) BytesView {
+    let blen = bytes_len(buf)
+    let st = if off < 0 { 0 } else if off > blen { blen } else { off }
+    let avail = blen - st
+    let n = if length < 0 { 0 } else if length > avail { avail } else { length }
+    BytesView { data = buf, off = st, len = n }
+}
+
+/// Creates a zero-copy sub-view `[start, end)` relative to an existing `BytesView`.
+pub pure fn view_sub(v BytesView, start Int, end Int) BytesView {
+    let st = if start < 0 { 0 } else if start > v.len { v.len } else { start }
+    let en = if end < st { st } else if end > v.len { v.len } else { end }
+    BytesView { data = v.data, off = v.off + st, len = en - st }
+}
+
+/// Reads the byte at relative index `idx` (returns 0 if out of range).
+pub pure fn view_get(v BytesView, idx Int) Int {
+    if idx < 0 || idx >= v.len { return 0 }
+    bytes_get(v.data, v.off + idx) as Int
+}
+
+/// Zero-allocation byte-for-byte equality between two `BytesView`s.
+pub pure fn view_eq(a BytesView, b BytesView) Bool {
+    if a.len != b.len { return false }
+    bytes_eq_range(a.data, a.off, b.data, b.off, a.len)
+}
+
+/// Zero-allocation equality between a `BytesView` and a `Text` string.
+pub pure fn view_eq_text(v BytesView, s Text) Bool {
+    bytes_eq_text_range(v.data, v.off, v.len, s)
+}
+
+/// Zero-allocation suffix match against a `Text` suffix.
+pub pure fn view_ends_with(v BytesView, suf Text) Bool {
+    let lp = len(suf)
+    if v.len < lp { return false }
+    bytes_eq_text_range(v.data, v.off + v.len - lp, lp, suf)
+}
+
+/// Materializes the `BytesView` into a new `Text` string via a single bulk copy.
+pub pure fn view_to_text(v BytesView) Text {
+    bytes_slice_to_text(v.data, v.off, v.off + v.len)
+}
+
+/// Computes a 31-bit FNV-1a hash directly over the `BytesView` with zero allocations.
+pub pure fn view_fnv1a(v BytesView) Int {
+    var h = 2166136261
+    for i in 0..v.len {
+        h = ((h ^ (bytes_get(v.data, v.off + i) as Int)) * 16777619) & 2147483647
+    }
+    h
+}

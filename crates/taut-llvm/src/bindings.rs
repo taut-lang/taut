@@ -357,10 +357,24 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
     heapBytes,\n",
     );
 
+    let root_pkg = program.file_packages.get(1).copied();
+    let mut seen_mjs_exports = std::collections::HashSet::<String>::new();
     for item in &program.items {
         if let Item::Fn(f) = item {
-            if (f.is_pub || f.name == "main") && !f.is_ghost && !f.is_test && f.type_params.is_empty() {
+            let has_ffi_export = f.attrs.iter().any(|a| a.name == "ffi.export");
+            let in_root_pkg = match root_pkg {
+                Some(rp) => program.file_packages.get(f.span.file_id as usize).copied().unwrap_or(rp) == rp,
+                None => true,
+            };
+            if ((f.is_pub && in_root_pkg) || has_ffi_export || f.name == "main")
+                && !f.is_ghost
+                && !f.is_test
+                && f.type_params.is_empty()
+            {
                 let sym = export_symbol_name(f);
+                if !seen_mjs_exports.insert(sym.clone()) {
+                    continue;
+                }
                 let pnames: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
                 out.push_str(&format!("    {}({}) {{\n", sym, pnames.join(", ")));
                 let mut cleanup_vars = Vec::new();

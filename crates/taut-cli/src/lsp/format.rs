@@ -332,6 +332,7 @@ pub(super) fn attribute_hover(name: &str) -> Option<String> {
         "mem.fip" => "```taut\n@mem.fip\n```\n\nFunctional-In-Place reuse contract guaranteeing zero fresh heap allocation (`E0702`).",
         "mem.arena" => "```taut\n@mem.arena\n```\n\nScoped bump-arena memory management for the function.",
         "gpu.kernel" => "```taut\n@gpu.kernel\n```\n\nSingle-source GPU compute kernel lowered to Metal, CUDA, WGSL, and SPIR-V.",
+        "gpu.device" => "```taut\n@gpu.device\n```\n\nReusable GPU device helper function hygienically AST-inlined into `@gpu.kernel` callers across Metal, CUDA, WGSL, and SPIR-V with full E0842/E0843 verification.",
         "gpu.graph" => "```taut\n@gpu.graph\n```\n\nFused GPU kernel pipeline graph.",
         "verify.model_check" => "```taut\n@verify.model_check(name = \"...\", init = ..., events = ..., invariants = [...])\n```\n\nExhaustive Shared-MIR state-machine model check (also exportable to TLA+).",
         "verify.lemma" => "```taut\n@verify.lemma\n```\n\nZero-overhead proof lemma whose `ensures` facts are injected into callers.",

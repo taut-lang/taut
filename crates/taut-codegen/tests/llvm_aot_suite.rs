@@ -1910,7 +1910,7 @@ pub fn main() Int {
              printf(\"fs_main() => %lld, live=%lld\\n\", (long long)r, (long long)g_tn_live);\n\
              return (r == 111111 && g_tn_live == 0) ? 0 : 1;\n\
          }}\n",
-        taut_llvm::targets::TAUT_AOT_FREESTANDING_RT_C
+        taut_llvm::targets::taut_aot_freestanding_rt_c()
     );
     fs::write(&fs_c, fs_driver).expect("write freestanding test C driver");
     let link = Command::new("clang")
@@ -2170,7 +2170,7 @@ pub fn main() Int {
                  (long long)r_main, (long long)g_tn_live, g_tn_heap_off);\n\
              return (r_main == 33024 && g_tn_live == 0 && g_tn_heap_off <= 32768) ? 0 : 1;\n\
          }}\n",
-        taut_llvm::targets::TAUT_AOT_FREESTANDING_RT_C
+        taut_llvm::targets::taut_aot_freestanding_rt_c()
     );
     fs::write(&fs_c, fs_driver).expect("write freestanding narrow-cow C driver");
     let link = Command::new("clang")

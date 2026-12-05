@@ -26,6 +26,7 @@ pub fn is_consuming_cow_builtin(name: &str) -> bool {
             | "bytes_write_u32_be"
             | "bytes_write_u64_le"
             | "bytes_write_u64_be"
+            | "bytes_copy_range"
             | "simd_u8x16_set_lane"
     )
 }
@@ -384,6 +385,7 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "buf_new", c_symbol: "taut_buf_new", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "buf_push_str", c_symbol: "taut_buf_push_str", arity: 2, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "buf_push_slice", c_symbol: "taut_buf_push_slice", arity: 4, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
+    CoreSyscallSpec { taut_name: "buf_push_bytes_range", c_symbol: "taut_buf_push_bytes_range", arity: 4, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "buf_push_byte", c_symbol: "taut_buf_push_byte", arity: 2, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "buf_finish", c_symbol: "taut_buf_finish", arity: 1, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
     // 1c. Minimal IEEE-754 Float64 primitives (6)
@@ -468,6 +470,10 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "slice_len", c_symbol: "taut_slice_len", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "slice_get", c_symbol: "taut_slice_get", arity: 2, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "UInt8" },
     CoreSyscallSpec { taut_name: "bytes_to_text", c_symbol: "taut_bytes_to_text", arity: 1, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
+    CoreSyscallSpec { taut_name: "bytes_slice_to_text", c_symbol: "taut_bytes_slice_to_text", arity: 3, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
+    CoreSyscallSpec { taut_name: "bytes_eq_range", c_symbol: "taut_bytes_eq_range", arity: 5, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
+    CoreSyscallSpec { taut_name: "bytes_eq_text_range", c_symbol: "taut_bytes_eq_text_range", arity: 4, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
+    CoreSyscallSpec { taut_name: "bytes_copy_range", c_symbol: "taut_bytes_copy_range", arity: 5, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "text_to_bytes", c_symbol: "taut_text_to_bytes", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "bytes_ptr", c_symbol: "taut_bytes_ptr", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Ptr[UInt8]" },
     CoreSyscallSpec { taut_name: "list_data_ptr", c_symbol: "taut_list_data_ptr", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Ptr[UInt8]" },
@@ -498,6 +504,9 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "gpu_simd_barrier", c_symbol: "taut_gpu_simd_barrier", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "gpu_shared_f32", c_symbol: "taut_gpu_shared_f32", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "List[Float32]" },
     CoreSyscallSpec { taut_name: "gpu_shared_f16", c_symbol: "taut_gpu_shared_f16", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "List[Float16]" },
+    CoreSyscallSpec { taut_name: "gpu_target_has_subgroups", c_symbol: "taut_gpu_target_has_subgroups", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
+    CoreSyscallSpec { taut_name: "gpu_target_has_f16", c_symbol: "taut_gpu_target_has_f16", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
+    CoreSyscallSpec { taut_name: "gpu_target_is_wgsl", c_symbol: "taut_gpu_target_is_wgsl", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
     CoreSyscallSpec { taut_name: "gpu_exp", c_symbol: "taut_gpu_exp", arity: 1, returns_rc: false, returns_text: false, returns_float: true, ret_ty: "Float32" },
     CoreSyscallSpec { taut_name: "gpu_sqrt", c_symbol: "taut_gpu_sqrt", arity: 1, returns_rc: false, returns_text: false, returns_float: true, ret_ty: "Float32" },
     CoreSyscallSpec { taut_name: "gpu_rsqrt", c_symbol: "taut_gpu_rsqrt", arity: 1, returns_rc: false, returns_text: false, returns_float: true, ret_ty: "Float32" },

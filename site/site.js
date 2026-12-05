@@ -115,7 +115,7 @@
         continue;
       }
 
-      // Numbers (hex, float, int)
+      // Numbers (hex, float, int, with optional typed suffixes like f32, u32, i32)
       if (/[0-9]/.test(ch)) {
         let j = i + 1;
         if (ch === "0" && (code[j] === "x" || code[j] === "X")) {
@@ -127,7 +127,17 @@
             j += 1;
             while (j < n && /[0-9_]/.test(code[j])) j += 1;
           }
+          if (j < n && (code[j] === "e" || code[j] === "E")) {
+            let ek = j + 1;
+            if (ek < n && (code[ek] === "+" || code[ek] === "-")) ek += 1;
+            if (ek < n && /[0-9]/.test(code[ek])) {
+              j = ek + 1;
+              while (j < n && /[0-9_]/.test(code[j])) j += 1;
+            }
+          }
         }
+        const sufMatch = code.slice(j).match(/^(?:bf16|f16|f32|f64|usize|i8|i16|i32|i64|u8|u16|u32|u64)(?![A-Za-z0-9_])/);
+        if (sufMatch) j += sufMatch[0].length;
         out += span("hl-num", code.slice(i, j));
         i = j;
         expectFnName = false;

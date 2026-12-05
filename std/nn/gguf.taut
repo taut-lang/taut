@@ -1,19 +1,45 @@
-// std/nn/gguf.taut — Pure Taut GGUF v3 Binary Header Writer & Zero-Copy Parser (`llama.cpp` Compatible!)
+// std/nn/gguf.taut — Canonical Pure-Taut GGUF v3 Binary Cursor, Header Writer & Zero-Copy Primitives
 //
-// Supports GGML tensor types:
-//   - GGML_TYPE_F16  (1) : 2 bytes/elem
-//   - GGML_TYPE_Q4_0 (2) : 18 bytes/32 elems (4.5 bits/weight)
-//   - GGML_TYPE_Q8_0 (8) : 34 bytes/32 elems (8.5 bits/weight)
+// Single source of truth shared by `std.ai.gguf` (native Metal/CUDA runtime)
+// and `examples/browser_ai/taut_wasm_engine.taut` (browser Wasm32 SIMD runtime).
+//
+// Supports all GGML quantization formats:
+//   - GGML_TYPE_F32  (0)  : 4 bytes/elem
+//   - GGML_TYPE_F16  (1)  : 2 bytes/elem
+//   - GGML_TYPE_Q4_0 (2)  : 18 bytes/32 elems
+//   - GGML_TYPE_Q4_1 (3)  : 20 bytes/32 elems
+//   - GGML_TYPE_Q8_0 (8)  : 34 bytes/32 elems
+//   - GGML_TYPE_Q4_K (12) : 144 bytes/256 elems
+//   - GGML_TYPE_Q5_K (13) : 176 bytes/256 elems
+//   - GGML_TYPE_Q6_K (14) : 210 bytes/256 elems
 
 import std.core.types
 
-pub const GGUF_MAGIC_LE Int = 1179993927 // "GGUF" = 0x46554747
+pub const GGUF_MAGIC_LE  Int = 1179993927 // "GGUF" = 0x46554747
 pub const GGUF_VERSION_3 Int = 3
 
-pub const GGML_TYPE_F32 Int = 0
-pub const GGML_TYPE_F16 Int = 1
+pub const GGUF_TYPE_UINT8   Int = 0
+pub const GGUF_TYPE_INT8    Int = 1
+pub const GGUF_TYPE_UINT16  Int = 2
+pub const GGUF_TYPE_INT16   Int = 3
+pub const GGUF_TYPE_UINT32  Int = 4
+pub const GGUF_TYPE_INT32   Int = 5
+pub const GGUF_TYPE_FLOAT32 Int = 6
+pub const GGUF_TYPE_BOOL    Int = 7
+pub const GGUF_TYPE_STRING  Int = 8
+pub const GGUF_TYPE_ARRAY   Int = 9
+pub const GGUF_TYPE_UINT64  Int = 10
+pub const GGUF_TYPE_INT64   Int = 11
+pub const GGUF_TYPE_FLOAT64 Int = 12
+
+pub const GGML_TYPE_F32  Int = 0
+pub const GGML_TYPE_F16  Int = 1
 pub const GGML_TYPE_Q4_0 Int = 2
+pub const GGML_TYPE_Q4_1 Int = 3
 pub const GGML_TYPE_Q8_0 Int = 8
+pub const GGML_TYPE_Q4_K Int = 12
+pub const GGML_TYPE_Q5_K Int = 13
+pub const GGML_TYPE_Q6_K Int = 14
 
 pub record GgufHeader {
     version      Int
@@ -49,10 +75,80 @@ pub pure fn gguf_encode_header(tensor_count Int, kv_count Int) Bytes {
     out
 }
 
-/// Computes exact byte size of a GGML-quantized tensor (`Q4_0`: 18B/32, `Q8_0`: 34B/32, `F16`: 2B).
+/// Zero-copy GGUF string range reader: returns `(byte_start, byte_len, next_off)` with ZERO allocations!
+pub pure fn gguf_read_str_range(buf Bytes, off Int) (Int, Int, Int) {
+    let blen = bytes_len(buf)
+    if off < 0 || off + 8 > blen { return (0, 0, blen) }
+    let slen = bytes_read_u64_le(buf, off) as Int
+    let start = off + 8
+    if slen <= 0 || start + slen > blen { return (start, 0, start) }
+    (start, slen, start + slen)
+}
+
+/// Reads a GGUF length-prefixed UTF-8 string using a single bulk `bytes_slice_to_text` copy.
+pub pure fn gguf_read_str(buf Bytes, off Int) (Text, Int) {
+    let (start, slen, next_off) = gguf_read_str_range(buf, off)
+    if slen <= 0 { return ("", next_off) }
+    (bytes_slice_to_text(buf, start, start + slen), next_off)
+}
+
+/// Zero-allocation suffix check on a byte range `[start, start + slen)` inside `buf`.
+pub pure fn gguf_range_ends_with(buf Bytes, start Int, slen Int, suf Text) Bool {
+    let lp = len(suf)
+    if slen < lp { return false }
+    bytes_eq_text_range(buf, start + slen - lp, lp, suf)
+}
+
+/// Skips any GGUF metadata value (including O(1) fast-path for primitive arrays).
+pub pure fn gguf_skip_val(buf Bytes, off Int, vtype Int) Int {
+    let blen = bytes_len(buf)
+    if off < 0 || off >= blen { return blen }
+    if vtype == 0 || vtype == 1 || vtype == 7 { return off + 1 }
+    if vtype == 2 || vtype == 3 { return off + 2 }
+    if vtype == 4 || vtype == 5 || vtype == 6 { return off + 4 }
+    if vtype == 10 || vtype == 11 || vtype == 12 { return off + 8 }
+    if vtype == 8 {
+        if off + 8 > blen { return blen }
+        let slen = bytes_read_u64_le(buf, off) as Int
+        return off + 8 + slen
+    }
+    if vtype == 9 {
+        if off + 12 > blen { return blen }
+        let elem_t = bytes_read_u32_le(buf, off) as Int
+        let cnt = bytes_read_u64_le(buf, off + 4) as Int
+        var cur = off + 12
+        if elem_t == 0 || elem_t == 1 || elem_t == 7 { return cur + cnt }
+        if elem_t == 2 || elem_t == 3 { return cur + cnt * 2 }
+        if elem_t == 4 || elem_t == 5 || elem_t == 6 { return cur + cnt * 4 }
+        if elem_t == 10 || elem_t == 11 || elem_t == 12 { return cur + cnt * 8 }
+        var i = 0
+        while i < cnt && cur < blen {
+            cur = gguf_skip_val(buf, cur, elem_t)
+            i += 1
+        }
+        return cur
+    }
+    blen
+}
+
+/// Reads an integer/bool GGUF scalar value of any width (`u8..u64`) and returns `(value, next_off)`.
+pub pure fn gguf_read_int(buf Bytes, off Int, vtype Int) (Int, Int) {
+    if vtype == 4 || vtype == 5 { return (bytes_read_u32_le(buf, off) as Int, off + 4) }
+    if vtype == 10 || vtype == 11 { return (bytes_read_u64_le(buf, off) as Int, off + 8) }
+    if vtype == 2 || vtype == 3 { return (bytes_read_u16_le(buf, off) as Int, off + 2) }
+    if vtype == 0 || vtype == 1 || vtype == 7 { return (bytes_get(buf, off) as Int, off + 1) }
+    (0, gguf_skip_val(buf, off, vtype))
+}
+
+/// Computes exact byte size of a GGML-quantized tensor (`F32`/`F16`/`Q4_0`/`Q4_1`/`Q8_0`/`Q4_K`/`Q5_K`/`Q6_K`).
 pub pure fn ggml_tensor_bytes(n_elems Int where self >= 0, ggml_type Int) Int {
-    if ggml_type == GGML_TYPE_Q4_0 { return (n_elems / 32) * 18 }
-    if ggml_type == GGML_TYPE_Q8_0 { return (n_elems / 32) * 34 }
+    if ggml_type == GGML_TYPE_F32  { return n_elems * 4 }
     if ggml_type == GGML_TYPE_F16  { return n_elems * 2 }
-    n_elems * 4
+    if ggml_type == GGML_TYPE_Q4_0 { return (n_elems / 32) * 18 }
+    if ggml_type == GGML_TYPE_Q4_1 { return (n_elems / 32) * 20 }
+    if ggml_type == GGML_TYPE_Q8_0 { return (n_elems / 32) * 34 }
+    if ggml_type == GGML_TYPE_Q4_K { return (n_elems / 256) * 144 }
+    if ggml_type == GGML_TYPE_Q5_K { return (n_elems / 256) * 176 }
+    if ggml_type == GGML_TYPE_Q6_K { return (n_elems / 256) * 210 }
+    n_elems * 2
 }

@@ -374,6 +374,46 @@ int64_t taut_bytes_to_text(int64_t b) {
     return taut_text_new((int64_t)(uintptr_t)hdr->fields, hdr->len);
 }
 
+int64_t taut_bytes_slice_to_text(int64_t b, int64_t start, int64_t end) {
+    if (b == 0) return taut_text_new(0, 0);
+    TautObj* hdr = (TautObj*)(uintptr_t)b;
+    int64_t st = start < 0 ? 0 : (start > hdr->len ? hdr->len : start);
+    int64_t en = end < 0 ? 0 : (end > hdr->len ? hdr->len : end);
+    if (en <= st) return taut_text_new(0, 0);
+    return taut_text_new((int64_t)(uintptr_t)((const uint8_t*)hdr->fields + st), en - st);
+}
+
+int64_t taut_bytes_eq_range(int64_t a, int64_t a_off, int64_t b, int64_t b_off, int64_t n) {
+    if (n <= 0) return 1;
+    if (a == 0 || b == 0 || a_off < 0 || b_off < 0) return 0;
+    TautObj* ha = (TautObj*)(uintptr_t)a;
+    TautObj* hb = (TautObj*)(uintptr_t)b;
+    if (a_off + n > ha->len || b_off + n > hb->len) return 0;
+    return memcmp((const uint8_t*)ha->fields + a_off, (const uint8_t*)hb->fields + b_off, (size_t)n) == 0 ? 1 : 0;
+}
+
+int64_t taut_bytes_eq_text_range(int64_t b, int64_t off, int64_t n, int64_t s) {
+    if (s == 0) return n == 0 ? 1 : 0;
+    TautObj* hs = (TautObj*)(uintptr_t)s;
+    if (n != hs->len) return 0;
+    if (n <= 0) return 1;
+    if (b == 0 || off < 0) return 0;
+    TautObj* hb = (TautObj*)(uintptr_t)b;
+    if (off + n > hb->len) return 0;
+    return memcmp((const uint8_t*)hb->fields + off, (const uint8_t*)hs->fields, (size_t)n) == 0 ? 1 : 0;
+}
+
+int64_t taut_bytes_copy_range(int64_t dst, int64_t dst_off, int64_t src, int64_t src_off, int64_t n) {
+    if (dst == 0 || src == 0 || n <= 0 || dst_off < 0 || src_off < 0) return dst;
+    int64_t uniq = taut_rc_ensure_unique(dst);
+    TautObj* hd = (TautObj*)(uintptr_t)uniq;
+    TautObj* hs = (TautObj*)(uintptr_t)src;
+    if (dst_off + n <= hd->len && src_off + n <= hs->len) {
+        memmove((uint8_t*)hd->fields + dst_off, (const uint8_t*)hs->fields + src_off, (size_t)n);
+    }
+    return uniq;
+}
+
 int64_t taut_text_to_bytes(int64_t s) {
     if (s == 0) return taut_bytes_new(0);
     TautObj* hdr = (TautObj*)(uintptr_t)s;
@@ -446,6 +486,9 @@ int64_t taut_gpu_fma(int64_t a, int64_t b, int64_t c) {
 int64_t taut_gpu_barrier(void) { return 0; }
 int64_t taut_gpu_shared_f32(int64_t n) { int64_t z = 0; return taut_flat_list_filled(n, 4, &z); }
 int64_t taut_gpu_shared_f16(int64_t n) { int64_t z = 0; return taut_flat_list_filled(n, 2, &z); }
+int64_t taut_gpu_target_has_subgroups(void) { return 0; }
+int64_t taut_gpu_target_has_f16(void) { return 0; }
+int64_t taut_gpu_target_is_wgsl(void) { return 0; }
 static inline float tn_u32_to_f32(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static inline int64_t tn_f32_to_i64(float f) { uint32_t u; memcpy(&u, &f, 4); return (int64_t)u; }
 int64_t taut_gpu_exp(int64_t x) { return tn_f32_to_i64(expf(tn_u32_to_f32((uint32_t)x))); }

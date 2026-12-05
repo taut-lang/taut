@@ -2087,10 +2087,22 @@ fn emit_ast_fused_chain(
     }
 }
 
+fn prepare_gpu_program(
+    program: &Program,
+    has_subgroups: bool,
+    has_f16: bool,
+    is_wgsl: bool,
+) -> Program {
+    let inlined = taut_verify::gpu_graph::inline_gpu_device_calls(program);
+    taut_verify::gpu_graph::fold_gpu_target_capabilities(&inlined, has_subgroups, has_f16, is_wgsl)
+}
+
 /// Emits Apple Metal Shading Language (`.metal`) for all `@gpu.struct` records,
 /// `@gpu.kernel` compute functions (including `threadgroup` shared memory & barriers),
 /// and AST-fused `@gpu.graph` kernels in `program`.
 pub fn emit_msl(program: &Program, verified: &VerifiedMir) -> String {
+    let prepared = prepare_gpu_program(program, true, true, false);
+    let program = &prepared;
     let msl = emit_shaders(program, verified, ShaderTarget::Msl);
     let wants_mma = msl.contains("_tn_mma_c")
         || program.items.iter().any(|it| match it {
@@ -2422,6 +2434,8 @@ fn bounded_workgroup(f: &FnDecl) -> Option<[i64; 3]> {
 
 /// Emits Vulkan 1.3 GLSL 460 compute shader source (`.comp`, directly compilable to SPIR-V via `glslc`)!
 pub fn emit_spirv_glsl(program: &Program, _verified: &VerifiedMir) -> String {
+    let prepared = prepare_gpu_program(program, false, false, false);
+    let program = &prepared;
     let mut body = String::new();
     let mut uses_f16 = false;
     for item in &program.items {
@@ -2549,7 +2563,8 @@ pub fn emit_wgsl(program: &Program, verified: &VerifiedMir) -> Result<String, St
     if let Some(name) = mir.bf16_shader_items.iter().flatten().next() {
         return Err(format!("WGSL cannot preserve the 2-byte BFloat16 representation in `{name}`; use Float32 buffers with an explicit conversion or export native Metal"));
     }
-    let wgsl = emit_shaders(program, verified, ShaderTarget::Wgsl);
+    let prepared = prepare_gpu_program(program, false, false, true);
+    let wgsl = emit_shaders(&prepared, verified, ShaderTarget::Wgsl);
     let mut enables = String::new();
     if wgsl.contains("<f16>") || wgsl.contains("<f16,") || wgsl.contains(": f16") || wgsl.contains("f16(") {
         enables.push_str("enable f16;\n");
@@ -2805,8 +2820,9 @@ fn emit_shaders(program: &Program, verified: &VerifiedMir, target: ShaderTarget)
 }
 
 fn bounded_contracts(program: &Program, verified: &VerifiedMir) -> BTreeMap<String, serde_json::Value> {
+    let prepared = prepare_gpu_program(program, false, false, true);
     let mut contracts = BTreeMap::<String, serde_json::Value>::new();
-    for item in &program.items {
+    for item in &prepared.items {
         let Item::Fn(f) = item else { continue };
         let Some(attr) = taut_verify::gpu_writes::bounded_attribute(f) else { continue };
         let (diagnostics, proofs) = taut_verify::gpu_graph::verify_gpu_kernel_safety(f);
@@ -4167,7 +4183,59 @@ pub fn k_subword_subgroup_demo(
         .validate(&module)
         .unwrap_or_else(|e| panic!("naga WGSL validation error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
 
+        // Single-source capability specialization: the EXACT same `.taut` emits hardware
+        // SIMD-group / warp-shuffle reductions on Metal MSL & NVIDIA CUDA!
+        let msl = emit_msl(&prog, &rep.mir);
+        assert!(msl.contains("simd_sum("), "expected hardware simd_sum in Metal MSL output");
+        let cuda = emit_cuda(&prog, &rep.mir);
+        assert!(cuda.contains("taut_simd_sum("), "expected hardware taut_simd_sum in CUDA output");
+
         let mjs = emit_webgpu_host_mjs(&prog, &rep.mir).expect("emit webgpu host mjs");
         assert!(mjs.contains("beginBatch") && mjs.contains("k_q4_0_gemv") && mjs.contains("k_gqa_attn"));
+    }
+
+    #[test]
+    fn typed_suffixes_bidirectional_literals_and_for_range_in_naga_wgsl() {
+        let src = r#"
+import std.nn.gpu
+@gpu.struct("std430")
+pub record SimpleParams {
+    n Int32
+    eps Float32
+}
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_ergonomic(w List[UInt32], inout out List[Float32], p SimpleParams) {
+    let i = gpu_global_id_x()
+    let n = p.n as Int
+    if i < n {
+        var acc Float32 = 0.0
+        let dm = w[i]
+        let lo = (dm & 0xFFFFu32) as Int
+        let hi = ((dm >> 16u32) & 0xFFFFu32) as Int
+        for k in 0..4 {
+            acc = gpu_fma((lo + k) as Float32, 0.25f32, acc)
+        }
+        let silu = acc / (1.0 + gpu_exp(-acc))
+        let safe = if n > 0 { silu + p.eps } else { 0.0 }
+        out[i] = safe + (hi as Float32) * 0.5
+    }
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
     }
 }
