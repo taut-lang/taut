@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Run verified quantized multilingual LLMs (Gemma-4-E2B-IT, Qwen3.5-2B, Gemma-3-1B-IT, Qwen3.5-0.8B) locally in your browser via WebGPU or CPU.">
+  <meta name="description" content="100% Taut-written, Taut-verified, and Taut-compiled browser LLM inference engine: 52 KB Wasm32 SIMD + 22 KB WebGPU WGSL running quantized GGUF models (Qwen2.5, SmolLM2) locally with zero external ML runtimes.">
   <meta name="theme-color" content="#f8f7f3">
-  <title>Live Browser AI Demo — Taut</title>
+  <title>Live Browser AI Demo (Compiled by Taut) — Taut</title>
   <link rel="icon" href="../mark.png" type="image/png">
   <link rel="stylesheet" href="../style.css">
   <script src="../site.js" defer></script>
@@ -48,38 +48,63 @@
     <section class="section">
       <div class="container">
         <div class="guide-intro">
-          <p class="eyebrow">In-Browser Quantized Multilingual LLM</p>
-          <h1>Test Gemma 4 &amp; Qwen 3.5 locally in your browser</h1>
-          <p>Download a quantized model once (cached locally in your browser's Cache API) and chat privately with <strong>zero backend servers</strong>. Every model in the list is verified for accurate multilingual answers across Chinese, English, Japanese, Korean, and European languages — accelerated by WebGPU with automatic CPU fallback.</p>
+          <p class="eyebrow">100% Written &amp; Compiled in Taut &middot; Zero ONNX / Transformers.js</p>
+          <h1>Run a Taut-compiled LLM engine directly in your browser</h1>
+          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing, 151k-vocab GPT-2 byte-level BPE tokenization, Top-K/Top-P sampling, 12 quantized WebGPU compute shaders, and the Wasm32 SIMD CPU fallback &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code>, and compiled by <code>taut build</code> into <strong>52 KB of Wasm32 SIMD + 22 KB of zero-extension WGSL</strong> (~480&times; smaller than ONNX Runtime Web).</p>
         </div>
 
-        <div class="ai-lab-grid" style="margin-top:1.5rem;">
+        <div class="ai-proof-strip" aria-label="Taut compiled engine footprint and verification summary">
+          <div class="ai-proof-card">
+            <strong id="proof-wasm">53.2 KB .wasm</strong>
+            <span>Standalone Wasm32 SIMD (<code>-msimd128</code>, zero libc) vs ~25 MB ONNX Runtime</span>
+          </div>
+          <div class="ai-proof-card">
+            <strong id="proof-wgsl">21.8 KB &middot; 12 kernels</strong>
+            <span>Portable zero-extension WebGPU WGSL, <code>naga</code>-validated from single-source <code>@gpu.kernel</code></span>
+          </div>
+          <div class="ai-proof-card">
+            <strong id="proof-proofs">85 proofs</strong>
+            <span>L0/L1 verified by <code>taut check</code> (barrier uniformity, race-freedom &amp; bounds)</span>
+          </div>
+          <div class="ai-proof-card">
+            <strong id="proof-rc">0 live</strong>
+            <span>Perceus zero-GC reference counting &mdash; live telemetry updated every token</span>
+          </div>
+        </div>
+
+        <div class="ai-lab-grid" style="margin-top:1.35rem;">
           <aside class="ai-panel" aria-label="Model configuration">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;">
-              <h2>Model Setup</h2>
-              <span class="badge badge-info" id="ai-hw-badge">Detecting GPU...</span>
+              <h2>Taut Engine Setup</h2>
+              <span class="badge badge-info" id="ai-hw-badge">Probing GPU...</span>
             </div>
 
             <div class="ai-field">
-              <label for="ai-model-select">Quantized Model</label>
+              <label for="ai-model-select">Open-Weights GGUF Model</label>
               <select id="ai-model-select" class="ai-select">
-                <option value="gemma4-e2b">○ Gemma-4-E2B-IT (140+ langs · ~3.2 GB · WebGPU Flagship)</option>
-                <option value="qwen35-2b" selected>○ Qwen3.5-2B (Multilingual · ~1.5 GB · Balanced)</option>
-                <option value="gemma3-1b">○ Gemma-3-1B-IT (140+ langs · ~728 MB · WebGPU &amp; CPU)</option>
-                <option value="qwen35-0.8b">○ Qwen3.5-0.8B (Multilingual · ~615 MB · WebGPU &amp; CPU)</option>
+                <option value="qwen2.5-0.5b" selected>○ Qwen2.5-0.5B-Instruct (Q4_0 · 409 MiB · 中文 &amp; English · Recommended)</option>
+                <option value="smollm2-135m">○ SmolLM2-135M-Instruct (Q4_0 · 88 MiB · Instant Load · WebGPU &amp; CPU)</option>
+                <option value="smollm2-360m">○ SmolLM2-360M-Instruct (Q8_0 · 369 MiB · Pure 8-bit · English)</option>
               </select>
               <div class="ai-cache-row">
                 <span class="badge badge-neutral" id="ai-cache-badge">Checking cache...</span>
                 <button type="button" class="ai-cache-clear" id="ai-clear-cache-btn" hidden>Clear cache</button>
               </div>
+              <div class="ai-local-row">
+                <span id="ai-local-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Any Q4_0 / Q4_1 / Q8_0 GGUF</span>
+                <label class="ai-file-label">
+                  <input id="ai-local-file" class="ai-file-input" type="file" accept=".gguf">
+                  Load local .gguf
+                </label>
+              </div>
             </div>
 
             <div class="ai-field">
-              <label for="ai-device-select">Execution Backend</label>
+              <label for="ai-device-select">Taut Compiled Backend</label>
               <select id="ai-device-select" class="ai-select">
-                <option value="auto" selected>Auto (WebGPU if available, else CPU)</option>
-                <option value="webgpu">WebGPU (GPU accelerated)</option>
-                <option value="cpu">CPU (Universal fallback)</option>
+                <option value="auto" selected>Auto (Taut WebGPU WGSL &rarr; Wasm32 SIMD)</option>
+                <option value="webgpu">Taut WebGPU (Single-Submit WGSL)</option>
+                <option value="cpu">Taut Wasm32 SIMD (CPU Fallback)</option>
               </select>
             </div>
 
@@ -89,6 +114,11 @@
                 <option value="https://huggingface.co/" selected>Hugging Face (Default)</option>
                 <option value="https://hf-mirror.com/">HF Mirror (hf-mirror.com)</option>
               </select>
+            </div>
+
+            <div class="ai-field">
+              <label for="ai-temp">Temperature: <span id="ai-temp-val">0.0 (Greedy · 4B GPU Argmax)</span></label>
+              <input id="ai-temp" type="range" min="0" max="1" step="0.1" value="0">
             </div>
 
             <div class="ai-field">
@@ -111,52 +141,55 @@
               </div>
             </div>
 
-            <div class="ai-metrics" aria-label="Live inference metrics">
+            <div class="ai-metrics" aria-label="Live inference telemetry">
               <div class="ai-metric">
                 <strong id="ai-ttft">&mdash;</strong>
                 <span>TTFT</span>
               </div>
               <div class="ai-metric">
                 <strong id="ai-tps">&mdash;</strong>
-                <span>tok/s</span>
+                <span>Decode tok/s</span>
               </div>
               <div class="ai-metric">
-                <strong id="ai-toks">0</strong>
-                <span>Tokens</span>
+                <strong id="ai-bw">&mdash;</strong>
+                <span>Effective BW</span>
+              </div>
+              <div class="ai-metric">
+                <strong id="ai-rc">&mdash;</strong>
+                <span>Perceus RC</span>
               </div>
             </div>
 
-            <p id="ai-model-note" style="margin-top:.85rem;font-size:.82rem;color:var(--muted);line-height:1.5;">
-              Weights are fetched directly into browser Cache API (<code>transformers-cache</code>) — nothing is sent to any remote inference API.
+            <p id="ai-model-note" style="margin-top:.85rem;font-size:.81rem;color:var(--muted);line-height:1.5;">
+              Weights are fetched directly into browser Cache API (<code>taut-gguf-cache-v1</code>) and executed in a dedicated Web Worker with zero remote API calls.
             </p>
           </aside>
 
           <section class="ai-panel" aria-label="Interactive chat sandbox">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:.6rem;flex-wrap:wrap;">
-              <h2>Multilingual Chat</h2>
+              <h2>Local Inference Chat</h2>
               <span class="badge badge-neutral" id="ai-status-badge">Not loaded</span>
             </div>
 
-            <div class="ai-prompts" aria-label="Quick multilingual test prompts">
-              <button type="button" class="chip" data-prompt="用简洁的中文解释什么是编译期张量形状校验，为什么比 PyTorch 运行时报错更安全？">中文 · 形状校验</button>
-              <button type="button" class="chip" data-prompt="Explain in 3 concise bullet points why compile-time tensor shape verification beats runtime errors in ML.">English · ML Safety</button>
-              <button type="button" class="chip" data-prompt="ゼロGCシステム言語と形式検証を組み合わせる利点を、日本語で3行にまとめてください。">日本語 · 要約</button>
-              <button type="button" class="chip" data-prompt="컴파일 타임 검증이 대규모 AI 모델 서빙에 주는 장점을 한국어로 간단히 설명해 주세요.">한국어 · 설명</button>
-              <button type="button" class="chip" data-prompt="Translate into French and Spanish: 'Write ordinary code. Prove the invariants that matter before runtime.'">FR / ES · Translate</button>
-              <button type="button" class="chip" data-prompt="Write a 3-line Python snippet showing a matrix multiplication shape mismatch bug and how to fix it.">Code · Shape Bug</button>
+            <div class="ai-prompts" aria-label="Quick test prompts">
+              <button type="button" class="chip" data-prompt="用简洁的中文解释什么是编译期形式验证，以及为什么零 GC 适合 AI 推理。">中文 · 形式验证</button>
+              <button type="button" class="chip" data-prompt="Explain in 3 concise bullet points why compiling GPU shaders and Wasm from one verified language beats shipping a 25 MB runtime.">English · Single-Source</button>
+              <button type="button" class="chip" data-prompt="What is the capital of France, and what river runs through it? Answer in one sentence.">Fact · Quick Check</button>
+              <button type="button" class="chip" data-prompt="Write a 5-line function to compute Fibonacci numbers iteratively and explain its time complexity.">Code · Algorithm</button>
+              <button type="button" class="chip" data-prompt="把下面这句话翻译成英文：'写普通代码，在运行前证明真正重要的不变量。'">中译英 · Translate</button>
             </div>
 
             <div class="ai-chat-log" id="ai-chat-log" aria-live="polite">
               <div class="ai-msg ai-msg-sys">
-                Select a verified multilingual model on the left — cached models show <strong>✓ [Cached]</strong> for instant reload. Click <strong>Load Model</strong>, or type a message and click <strong>Load &amp; Send</strong> (recommended: <strong>Gemma-4-E2B-IT</strong> on WebGPU for highest quality, <strong>Qwen3.5-2B</strong> for best balance, or <strong>Gemma-3-1B-IT</strong> for fast downloads).
+                This entire runtime is <strong>compiled by Taut</strong> (<code>taut_ai_engine.wasm</code> + <code>taut_ai_kernels.wgsl</code>). Pick <strong>Qwen2.5-0.5B</strong> (bilingual 中文/English, ~85 tok/s on Apple Silicon WebGPU) or <strong>SmolLM2-135M</strong> (88 MiB instant load, ~150 tok/s WebGPU + Wasm32 SIMD CPU fallback) and click <strong>Load Model</strong> or send a prompt.
               </div>
             </div>
 
             <form id="ai-chat-form" style="margin-top:.85rem;display:grid;gap:.6rem;">
               <label for="ai-prompt-input" class="skip-link">Message</label>
-              <textarea id="ai-prompt-input" class="ai-textarea" placeholder="Ask in 中文, English, 日本語, 한국어, Français, Español... (Cmd/Ctrl + Enter to send)"></textarea>
+              <textarea id="ai-prompt-input" class="ai-textarea" placeholder="Ask in 中文 or English... (Cmd/Ctrl + Enter to send)"></textarea>
               <div style="display:flex;justify-content:space-between;align-items:center;gap:.6rem;flex-wrap:wrap;">
-                <span style="font-size:.82rem;color:var(--muted);">100% local in-browser inference &middot; Private &amp; offline-capable once cached</span>
+                <span style="font-size:.81rem;color:var(--muted);">100% local in-browser Taut execution &middot; Dedicated Worker &middot; Offline once cached</span>
                 <div style="display:flex;gap:.5rem;">
                   <button type="button" class="button button-secondary" id="ai-stop-btn" hidden>Stop</button>
                   <button type="submit" class="button button-primary" id="ai-send-btn">Load &amp; Send</button>
@@ -166,9 +199,80 @@
           </section>
         </div>
 
-        <div class="callout callout-info" style="margin-top:1.5rem;">
-          <strong>Browser Demo vs. Native Taut Deployment</strong>
-          <p>This browser page runs quantized ONNX models locally via WebGPU / CPU (<code>@huggingface/transformers@4</code>) for zero-install multilingual testing. For native production serving, Taut compiles single-source <code>@gpu.kernel</code> / <code>@gpu.graph</code> shaders to Metal, CUDA, Vulkan, WebGPU WGSL, and ROCm alongside its native Metal/CUDA quantized inference runtime — running <code>Llama-3.2-1B-Q8</code> at <strong>612.9 tok/s (B=16)</strong> and <strong>315 MiB RSS</strong> in one <strong>1.16 MiB</strong> binary (<a href="../#benchmarks">see benchmarks</a> &middot; <a href="../cookbook/#llama-llm">Llama recipe</a>).</p>
+        <section class="ai-inspector" aria-label="Under the hood compiled Taut artifacts">
+          <div class="ai-inspector-head">
+            <div>
+              <h2>Under the Hood &middot; Compiled Directly by Taut</h2>
+              <p style="font-size:.85rem;color:var(--muted);margin-top:.15rem;">Inspect the exact verified <code>.taut</code> sources and generated WebGPU WGSL running in this tab.</p>
+            </div>
+            <span class="badge badge-ok" id="ai-inspector-version">Compiled by taut 0.4.0</span>
+          </div>
+
+          <div class="ai-tabbar" id="ai-inspector-tablist" role="tablist" aria-label="Compiled Taut source artifacts">
+            <button type="button" class="ai-tab" id="tab-kernels-taut" role="tab" aria-selected="true" tabindex="0">GPU Kernels (.taut)</button>
+            <button type="button" class="ai-tab" id="tab-kernels-wgsl" role="tab" aria-selected="false" tabindex="-1">Generated WGSL (.wgsl)</button>
+            <button type="button" class="ai-tab" id="tab-engine-taut" role="tab" aria-selected="false" tabindex="-1">Wasm32 Engine (.taut)</button>
+            <button type="button" class="ai-tab" id="tab-build-pipe" role="tab" aria-selected="false" tabindex="-1">Build Pipeline</button>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-kernels-taut" tabindex="0">
+            <div class="ai-tabpanel-inner">
+              <div class="ai-code-meta">
+                <span id="meta-kernels-taut">examples/browser_ai/taut_llm_kernels.taut &middot; 12 @gpu.kernel functions</span>
+                <a href="https://github.com/taut-lang/taut/blob/main/examples/browser_ai/taut_llm_kernels.taut" style="color:var(--accent-dark);font-weight:660;">View on GitHub &rarr;</a>
+              </div>
+              <pre class="ai-code-box"><code id="code-kernels-taut" data-no-highlight>Loading taut_llm_kernels.taut...</code></pre>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-kernels-wgsl" hidden="until-found">
+            <div class="ai-tabpanel-inner">
+              <div class="ai-code-meta">
+                <span id="meta-kernels-wgsl">site/ai-demo/taut_ai_kernels.wgsl &middot; Zero-extension portable WGSL</span>
+                <a href="./taut_ai_kernels.wgsl" style="color:var(--accent-dark);font-weight:660;">Open raw .wgsl &rarr;</a>
+              </div>
+              <pre class="ai-code-box"><code id="code-kernels-wgsl" data-no-highlight>Loading taut_ai_kernels.wgsl...</code></pre>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-engine-taut" hidden="until-found">
+            <div class="ai-tabpanel-inner">
+              <div class="ai-code-meta">
+                <span id="meta-engine-taut">examples/browser_ai/taut_wasm_engine.taut &middot; GGUF + BPE + Sampler + Wasm32 SIMD CPU</span>
+                <a href="https://github.com/taut-lang/taut/blob/main/examples/browser_ai/taut_wasm_engine.taut" style="color:var(--accent-dark);font-weight:660;">View on GitHub &rarr;</a>
+              </div>
+              <pre class="ai-code-box"><code id="code-engine-taut" data-no-highlight>Loading taut_wasm_engine.taut...</code></pre>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-build-pipe" hidden="until-found">
+            <div class="ai-tabpanel-inner">
+              <div class="ai-code-meta">
+                <span>Reproducible build commands executed by <code>scripts/build_site_ai_demo.sh</code></span>
+                <a href="https://github.com/taut-lang/taut/blob/main/scripts/build_site_ai_demo.sh" style="color:var(--accent-dark);font-weight:660;">View script &rarr;</a>
+              </div>
+              <pre class="ai-code-box"><code data-lang="shell"># 1. Verify &amp; compile pure-Taut GGUF parser + BPE + Sampler + Wasm32 SIMD CPU engine
+taut check examples/browser_ai/taut_wasm_engine.taut
+taut build examples/browser_ai/taut_wasm_engine.taut \
+  --target wasm32 --opt O3 --emit-mjs \
+  -o site/ai-demo/taut_ai_engine.wasm
+
+# 2. Verify &amp; compile 12 single-source @gpu.kernel shaders to zero-extension WebGPU WGSL
+taut check examples/browser_ai/taut_llm_kernels.taut
+taut build examples/browser_ai/taut_llm_kernels.taut \
+  --emit-wgsl site/ai-demo/taut_ai_kernels.wgsl \
+  --emit-webgpu site/ai-demo/taut_ai_gpu.mjs
+
+# 3. Validate emitted WGSL via naga &amp; run end-to-end Wasm32 SIMD + Perceus zero-leak tests
+cargo test -p taut-gpu browser_ai_llm_kernels_emit_naga_validated_zero_extension_wgsl
+python3 scripts/verify_site_and_examples.py</code></pre>
+            </div>
+          </div>
+        </section>
+
+        <div class="callout callout-ok" style="margin-top:1.5rem;">
+          <strong>One Source Language: Browser WebGPU &amp; Wasm32 Today, Native Metal/CUDA in Production</strong>
+          <p>The exact same Taut compiler that produced this <strong>52 KB Wasm32 + 22 KB WebGPU WGSL</strong> browser engine also compiles single-source <code>@gpu.kernel</code> / <code>@gpu.graph</code> shaders to native <strong>Metal, CUDA, Vulkan, and ROCm</strong> — running <code>Llama-3.2-1B-Q8</code> at <strong>612.9 tok/s (B=16)</strong> and <strong>315 MiB RSS</strong> in one <strong>1.16 MiB</strong> binary (<a href="../#benchmarks">see benchmarks</a> &middot; <a href="../cookbook/#llama-llm">Llama recipe</a>).</p>
         </div>
       </div>
     </section>

@@ -2846,10 +2846,22 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &VerifiedMir) -> Result
     if (typeof navigator === "undefined" || !navigator.gpu) {
       throw new Error("WebGPU (navigator.gpu) is unavailable in this environment");
     }
-    const adapter = await navigator.gpu.requestAdapter();
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) throw new Error("No WebGPU GPUAdapter found");
     if (needsF16 && !adapter.features.has("shader-f16")) throw new Error("Taut shader requires WebGPU feature shader-f16");
-    device = await adapter.requestDevice({requiredFeatures: needsF16 ? ["shader-f16"] : []});
+    const reqLimits = {};
+    if (adapter.limits) {
+      if (adapter.limits.maxStorageBufferBindingSize) {
+        reqLimits.maxStorageBufferBindingSize = Math.min(adapter.limits.maxStorageBufferBindingSize, 1024 * 1024 * 1024);
+      }
+      if (adapter.limits.maxBufferSize) {
+        reqLimits.maxBufferSize = Math.min(adapter.limits.maxBufferSize, 1024 * 1024 * 1024);
+      }
+    }
+    device = await adapter.requestDevice({
+      requiredFeatures: needsF16 ? ["shader-f16"] : [],
+      requiredLimits: reqLimits,
+    });
   }
   if (needsF16 && !device.features.has("shader-f16")) throw new Error("Taut shader requires WebGPU device feature shader-f16");
   const module = device.createShaderModule({ code: TAUT_WGSL });
@@ -2868,6 +2880,52 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &VerifiedMir) -> Result
     new Uint8Array(buf.getMappedRange()).set(new Uint8Array(typedArr.buffer, typedArr.byteOffset, typedArr.byteLength));
     buf.unmap();
     return buf;
+  }
+  function createBindGroup(entryPoint, buffers) {
+    const pipeline = getPipeline(entryPoint);
+    const views = buffers.map(binding => {
+      if (!binding.buffer) return { buffer: binding, offset: 0, size: binding.size };
+      const { buffer, offset = 0, size = buffer.size - offset } = binding;
+      return { buffer, offset, size };
+    });
+    return device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: views.map((resource, binding) => ({ binding, resource })),
+    });
+  }
+  function beginBatch() {
+    const enc = device.createCommandEncoder();
+    let pass = null;
+    function ensurePass() {
+      if (!pass) pass = enc.beginComputePass();
+      return pass;
+    }
+    function endPass() {
+      if (pass) { pass.end(); pass = null; }
+    }
+    return {
+      dispatch(entryPoint, bgOrBuffers, wgX, wgY = 1, wgZ = 1) {
+        const p = ensurePass();
+        const pipeline = getPipeline(entryPoint);
+        const bg = Array.isArray(bgOrBuffers) ? createBindGroup(entryPoint, bgOrBuffers) : bgOrBuffers;
+        p.setPipeline(pipeline);
+        p.setBindGroup(0, bg);
+        p.dispatchWorkgroups(wgX, wgY, wgZ);
+      },
+      copyBufferToBuffer(src, srcOff, dst, dstOff, size) {
+        endPass();
+        enc.copyBufferToBuffer(src, srcOff, dst, dstOff, size);
+      },
+      submit() {
+        endPass();
+        device.queue.submit([enc.finish()]);
+      },
+      async submitAndWait() {
+        endPass();
+        device.queue.submit([enc.finish()]);
+        await device.queue.onSubmittedWorkDone();
+      },
+    };
   }
   async function dispatch(entryPoint, buffers, wgX, wgY = 1, wgZ = 1) {
     const views = buffers.map(binding => {
@@ -2940,12 +2998,27 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &VerifiedMir) -> Result
     stage.destroy();
     return copy;
   }
+  async function readInt32(gpuBuf, byteLen) {
+    const stage = device.createBuffer({ size: byteLen, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(gpuBuf, 0, stage, 0, byteLen);
+    device.queue.submit([enc.finish()]);
+    await stage.mapAsync(GPUMapMode.READ);
+    const copy = new Int32Array(stage.getMappedRange().slice(0));
+    stage.unmap();
+    stage.destroy();
+    return copy;
+  }
   return {
     device,
     module,
+    getPipeline,
     makeBuffer,
+    createBindGroup,
+    beginBatch,
     dispatch,
     readFloat32,
+    readInt32,
 "#,
     );
     // Emit zero-boilerplate `@gpu.graph` DAG descriptors & auto-fused runners
@@ -4069,5 +4142,32 @@ pub fn k_subword_subgroup_demo(
         assert!(wgsl.contains("enable subgroups;"));
         assert!(wgsl.contains("fn k_q4_0_gemv(") && wgsl.contains("fn k_moe_topk_router("));
         assert!(wgsl.contains("fn k_rope_gqa_decode(") && wgsl.contains("fn k_q4_0_gemm_small_b("));
+    }
+
+    #[test]
+    fn browser_ai_llm_kernels_emit_naga_validated_zero_extension_wgsl() {
+        let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let kpath = repo_root.join("examples/browser_ai/taut_llm_kernels.taut");
+        let prog = taut_syntax::load_program_with_imports(&kpath)
+            .expect("load examples/browser_ai/taut_llm_kernels.taut");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "taut_llm_kernels.taut verify failed: {:?}", rep.diagnostics);
+
+        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        assert!(
+            !wgsl.contains("enable f16;") && !wgsl.contains("enable subgroups;"),
+            "browser AI WGSL must require ZERO optional extensions for universal Chrome/Safari/Firefox support"
+        );
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga WGSL parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("naga WGSL validation error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+
+        let mjs = emit_webgpu_host_mjs(&prog, &rep.mir).expect("emit webgpu host mjs");
+        assert!(mjs.contains("beginBatch") && mjs.contains("k_q4_0_gemv") && mjs.contains("k_gqa_attn"));
     }
 }

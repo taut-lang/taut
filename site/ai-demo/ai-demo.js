@@ -1,698 +1,540 @@
-/* In-Browser Multilingual Quantized LLM Demo (@huggingface/transformers v4) */
+// Main-thread UI controller for the 100% Taut-Compiled In-Browser AI Demo.
+// Communicates with ./ai-worker.js (which runs ./taut_ai_engine.wasm + ./taut_ai_gpu.mjs).
+// Zero external ML dependencies (no ONNX Runtime, no Transformers.js).
 
-const TRANSFORMERS_CDN = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm";
-const CACHE_NAME = "transformers-cache";
-
-const DTYPE_SUFFIX = {
-  fp32: "",
-  fp16: "_fp16",
-  int8: "_int8",
-  uint8: "_uint8",
-  q8: "_quantized",
-  q4: "_q4",
-  q4f16: "_q4f16",
+const MODEL_LABELS = {
+  'qwen2.5-0.5b': 'Qwen2.5-0.5B-Instruct (Q4_0 · 409 MiB · 中文 & English · Recommended)',
+  'smollm2-135m': 'SmolLM2-135M-Instruct (Q4_0 · 88 MiB · Instant Load · WebGPU & CPU)',
+  'smollm2-360m': 'SmolLM2-360M-Instruct (Q8_0 · 369 MiB · Pure 8-bit · English)',
 };
 
-function dtypeLabel(dt) {
-  if (typeof dt === "string") return dt;
-  return Object.values(dt).join("/");
-}
-
-const MODELS = {
-  "gemma4-e2b": {
-    id: "onnx-community/gemma-4-E2B-it-ONNX",
-    label: "Gemma-4-E2B-IT",
-    meta: "140+ langs · ~3.2 GB · WebGPU Flagship",
-    kind: "gemma4",
-    disableThinking: true,
-    webgpuDtype: "q4f16",
-    webgpuNoF16Dtype: "q4",
-    cpuDtype: "q4",
-    webgpuRecommended: true,
-    weightPattern: (dtype) => {
-      const s = DTYPE_SUFFIX[dtype] ?? `_${dtype}`;
-      return [
-        `onnx/decoder_model_merged${s}.onnx_data`,
-        `onnx/embed_tokens${s}.onnx_data`,
-      ];
-    },
-    systemPrompt: "You are a helpful, concise multilingual AI assistant. Reply directly in the same language as the user.",
-  },
-  "qwen35-2b": {
-    id: "onnx-community/Qwen3.5-2B-ONNX",
-    label: "Qwen3.5-2B",
-    meta: "Multilingual · ~1.5 GB · Balanced",
-    kind: "vlm",
-    disableThinking: true,
-    webgpuDtype: "q4f16",
-    webgpuNoF16Dtype: "q4",
-    cpuDtype: { decoder_model_merged: "q4", embed_tokens: "fp16", vision_encoder: "fp16" },
-    weightPattern: (dtype) => {
-      const dec = typeof dtype === "string" ? dtype : dtype.decoder_model_merged;
-      const emb = typeof dtype === "string" ? dtype : dtype.embed_tokens;
-      return [
-        `onnx/decoder_model_merged${DTYPE_SUFFIX[dec] ?? `_${dec}`}.onnx_data`,
-        `onnx/embed_tokens${DTYPE_SUFFIX[emb] ?? `_${emb}`}.onnx_data`,
-      ];
-    },
-    systemPrompt: "You are a helpful, concise multilingual AI assistant. Reply directly in the same language as the user.",
-  },
-  "gemma3-1b": {
-    id: "onnx-community/gemma-3-1b-it-ONNX",
-    label: "Gemma-3-1B-IT",
-    meta: "140+ langs · ~728 MB · WebGPU & CPU",
-    kind: "causal",
-    disableThinking: false,
-    webgpuDtype: "q4f16",
-    webgpuNoF16Dtype: "q4",
-    cpuDtype: "int8",
-    cpuUseExternalData: false,
-    weightPattern: (dtype) => {
-      if (dtype === "int8" || dtype === "uint8") return [`onnx/model_${dtype}.onnx`];
-      return [`onnx/model${DTYPE_SUFFIX[dtype] ?? `_${dtype}`}.onnx_data`];
-    },
-    systemPrompt: "You are a helpful, concise multilingual AI assistant. Reply directly in the same language as the user.",
-  },
-  "qwen35-0.8b": {
-    id: "onnx-community/Qwen3.5-0.8B-ONNX",
-    label: "Qwen3.5-0.8B",
-    meta: "Multilingual · ~615 MB · WebGPU & CPU",
-    kind: "vlm",
-    disableThinking: true,
-    webgpuDtype: "q4f16",
-    webgpuNoF16Dtype: "q4",
-    cpuDtype: { decoder_model_merged: "q4", embed_tokens: "fp16", vision_encoder: "fp16" },
-    weightPattern: (dtype) => {
-      const dec = typeof dtype === "string" ? dtype : dtype.decoder_model_merged;
-      const emb = typeof dtype === "string" ? dtype : dtype.embed_tokens;
-      return [
-        `onnx/decoder_model_merged${DTYPE_SUFFIX[dec] ?? `_${dec}`}.onnx_data`,
-        `onnx/embed_tokens${DTYPE_SUFFIX[emb] ?? `_${emb}`}.onnx_data`,
-      ];
-    },
-    systemPrompt: "You are a helpful, concise multilingual AI assistant. Reply directly in the same language as the user.",
-  },
+const MODEL_NOTES = {
+  'qwen2.5-0.5b': '24-layer Qwen2.5 (NeoX RoPE + QKV bias + Q4_0/Q8_0, 151,936 BPE vocab). Compiled from Taut to 52 KB Wasm32 SIMD + 22 KB zero-extension WGSL.',
+  'smollm2-135m': '30-layer SmolLM2 (88 MiB, Q4_0/Q4_1/Q8_0). Downloads in seconds and runs briskly on both Taut WebGPU and Taut Wasm32 SIMD CPU.',
+  'smollm2-360m': '32-layer SmolLM2 (369 MiB, 100% 8-bit Q8_0 weights). Tests Taut’s coalesced Q8_0 GEMV and tied Q8_0 embeddings.',
 };
+
+const $ = (id) => document.getElementById(id);
 
 const els = {
-  hwBadge: document.getElementById("ai-hw-badge"),
-  statusBadge: document.getElementById("ai-status-badge"),
-  cacheBadge: document.getElementById("ai-cache-badge"),
-  clearCacheBtn: document.getElementById("ai-clear-cache-btn"),
-  modelSelect: document.getElementById("ai-model-select"),
-  deviceSelect: document.getElementById("ai-device-select"),
-  mirrorSelect: document.getElementById("ai-mirror-select"),
-  maxTokens: document.getElementById("ai-max-tokens"),
-  maxTokensVal: document.getElementById("ai-max-tokens-val"),
-  loadBtn: document.getElementById("ai-load-btn"),
-  clearBtn: document.getElementById("ai-clear-btn"),
-  progressWrap: document.getElementById("ai-progress-wrap"),
-  progressFile: document.getElementById("ai-progress-file"),
-  progressPct: document.getElementById("ai-progress-pct"),
-  progressBar: document.getElementById("ai-progress-bar"),
-  ttft: document.getElementById("ai-ttft"),
-  tps: document.getElementById("ai-tps"),
-  toks: document.getElementById("ai-toks"),
-  chatLog: document.getElementById("ai-chat-log"),
-  chatForm: document.getElementById("ai-chat-form"),
-  promptInput: document.getElementById("ai-prompt-input"),
-  sendBtn: document.getElementById("ai-send-btn"),
-  stopBtn: document.getElementById("ai-stop-btn"),
-  modelNote: document.getElementById("ai-model-note"),
+  hwBadge: $('ai-hw-badge'),
+  statusBadge: $('ai-status-badge'),
+  modelSelect: $('ai-model-select'),
+  cacheBadge: $('ai-cache-badge'),
+  clearCacheBtn: $('ai-clear-cache-btn'),
+  deviceSelect: $('ai-device-select'),
+  mirrorSelect: $('ai-mirror-select'),
+  maxTokens: $('ai-max-tokens'),
+  maxTokensVal: $('ai-max-tokens-val'),
+  tempSlider: $('ai-temp'),
+  tempVal: $('ai-temp-val'),
+  loadBtn: $('ai-load-btn'),
+  clearBtn: $('ai-clear-btn'),
+  localFile: $('ai-local-file'),
+  localName: $('ai-local-name'),
+  progressWrap: $('ai-progress-wrap'),
+  progressFile: $('ai-progress-file'),
+  progressPct: $('ai-progress-pct'),
+  progressBar: $('ai-progress-bar'),
+  ttft: $('ai-ttft'),
+  tps: $('ai-tps'),
+  bw: $('ai-bw'),
+  rc: $('ai-rc'),
+  modelNote: $('ai-model-note'),
+  chatLog: $('ai-chat-log'),
+  chatForm: $('ai-chat-form'),
+  promptInput: $('ai-prompt-input'),
+  sendBtn: $('ai-send-btn'),
+  stopBtn: $('ai-stop-btn'),
+  // Proof strip
+  proofWasm: $('proof-wasm'),
+  proofWgsl: $('proof-wgsl'),
+  proofProofs: $('proof-proofs'),
+  proofRc: $('proof-rc'),
+  // Inspector
+  inspectorVersion: $('ai-inspector-version'),
+  codeKernelsTaut: $('code-kernels-taut'),
+  codeKernelsWgsl: $('code-kernels-wgsl'),
+  codeEngineTaut: $('code-engine-taut'),
+  metaKernelsTaut: $('meta-kernels-taut'),
+  metaKernelsWgsl: $('meta-kernels-wgsl'),
+  metaEngineTaut: $('meta-engine-taut'),
 };
 
-const promptChips = Array.from(document.querySelectorAll("[data-prompt]"));
+const state = {
+  worker: null,
+  hw: null,
+  cacheStatus: {},
+  loadedModelId: null,
+  loadedBackend: null,
+  loadedDevicePref: null,
+  preferLocal: false,
+  baselineLiveObjects: 0,
+  isLoading: false,
+  isGenerating: false,
+  pendingPrompt: null,
+  history: [],
+  activeAssistantBody: null,
+  activeAssistantText: '',
+};
 
-let tfLib = null;
-let loadedSession = null; // { model, tokenizer, processor, kind }
-let loadedKey = null;
-let loadedBackend = null;
-let loadedMirror = null;
-let isLoading = false;
-let isGenerating = false;
-let stoppingCriteria = null;
-let history = [];
-let gpuCaps = { webgpu: false, f16: false };
-let cacheStatus = {}; // key -> { exact: bool, any: bool }
-
-function setStatus(text, kind) {
+function setStatus(text, tone = 'neutral') {
   els.statusBadge.textContent = text;
-  els.statusBadge.className = `badge badge-${kind}`;
+  els.statusBadge.className = `badge badge-${tone}`;
+}
+
+function setProgress(visible, label = '', pct = 0) {
+  els.progressWrap.hidden = !visible;
+  if (visible) {
+    els.progressFile.textContent = label;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    els.progressPct.textContent = `${clamped}%`;
+    els.progressBar.style.width = `${clamped}%`;
+  }
 }
 
 function appendMessage(role, text) {
-  const div = document.createElement("div");
-  div.className = `ai-msg ai-msg-${role}`;
-  if (role !== "sys") {
-    const label = document.createElement("span");
-    label.className = "ai-msg-role";
-    label.textContent = role === "user" ? "You" : (MODELS[loadedKey]?.label || "Assistant");
-    div.appendChild(label);
-    const body = document.createElement("span");
-    body.className = "ai-msg-body";
-    body.textContent = text;
-    div.appendChild(body);
-  } else {
-    div.textContent = text;
+  const box = document.createElement('div');
+  box.className = `ai-msg ai-msg-${role}`;
+  if (role === 'user' || role === 'assistant') {
+    const label = document.createElement('span');
+    label.className = 'ai-msg-role';
+    label.textContent = role === 'user' ? 'You' : (state.loadedBackend === 'webgpu' ? 'Taut · WebGPU WGSL' : 'Taut · Wasm32 SIMD');
+    box.appendChild(label);
   }
-  els.chatLog.appendChild(div);
+  const body = document.createElement('span');
+  body.textContent = text;
+  box.appendChild(body);
+  els.chatLog.appendChild(box);
   els.chatLog.scrollTop = els.chatLog.scrollHeight;
-  return div;
+  return body;
 }
 
-function sanitizeOutput(raw) {
-  let s = raw.replace(/<think>[\s\S]*?<\/think>\s*/g, "");
-  const openIdx = s.indexOf("<think>");
-  if (openIdx !== -1) s = s.slice(0, openIdx);
-  s = s.replace(/^\s*<\/think>\s*/g, "");
-  return s;
-}
+function updateControls() {
+  const locked = state.isLoading || state.isGenerating;
+  els.modelSelect.disabled = locked;
+  els.deviceSelect.disabled = locked;
+  els.mirrorSelect.disabled = locked;
+  els.maxTokens.disabled = locked;
+  els.tempSlider.disabled = locked;
+  els.loadBtn.disabled = locked;
+  els.clearBtn.disabled = locked;
+  els.clearCacheBtn.disabled = locked;
+  els.localFile.disabled = locked;
 
-function resolveBackend(modelSpec) {
-  const pref = els.deviceSelect.value;
-  const useWebGpu = pref === "webgpu" || (pref === "auto" && gpuCaps.webgpu);
-  if (useWebGpu) {
-    return {
-      device: "webgpu",
-      dtype: gpuCaps.f16 ? modelSpec.webgpuDtype : modelSpec.webgpuNoF16Dtype,
-      label: "WebGPU",
-    };
+  document.querySelectorAll('.ai-prompts .chip').forEach((chip) => {
+    chip.disabled = locked;
+  });
+
+  els.stopBtn.hidden = !state.isGenerating;
+  els.sendBtn.disabled = locked;
+
+  const selModel = els.modelSelect.value;
+  const selDev = els.deviceSelect.value;
+  const readyForSelection =
+    state.loadedModelId !== null &&
+    ((state.preferLocal && state.loadedModelId.startsWith('local:')) ||
+      (!state.preferLocal && state.loadedModelId === selModel && state.loadedDevicePref === selDev));
+
+  if (state.isLoading) {
+    els.loadBtn.textContent = 'Loading...';
+    els.sendBtn.textContent = 'Loading...';
+  } else if (state.isGenerating) {
+    els.loadBtn.textContent = 'Running...';
+    els.sendBtn.textContent = 'Generating...';
+  } else if (readyForSelection) {
+    els.loadBtn.textContent = 'Reload Model';
+    els.sendBtn.textContent = 'Send';
+  } else {
+    els.loadBtn.textContent = 'Load Model';
+    els.sendBtn.textContent = 'Load & Send';
   }
-  return {
-    device: "wasm",
-    dtype: modelSpec.cpuDtype,
-    label: "CPU",
-  };
 }
 
-function isCurrentSelectionLoaded() {
-  if (!loadedSession || !loadedKey || !loadedBackend) return false;
-  const key = els.modelSelect.value;
-  const spec = MODELS[key];
-  if (!spec || key !== loadedKey) return false;
-  const backend = resolveBackend(spec);
-  return (
-    backend.device === loadedBackend.device &&
-    dtypeLabel(backend.dtype) === dtypeLabel(loadedBackend.dtype) &&
-    els.mirrorSelect.value === loadedMirror
-  );
-}
-
-function renderModelOptions() {
+function renderCacheUi() {
+  const sel = els.modelSelect.value;
   for (const opt of els.modelSelect.options) {
-    const spec = MODELS[opt.value];
-    if (!spec) continue;
-    const st = cacheStatus[opt.value] || { exact: false, any: false };
-    const prefix = st.exact
-      ? "✓ [Cached] "
-      : st.any
-      ? "◐ [Cached · other mode] "
-      : "○ ";
-    opt.textContent = `${prefix}${spec.label} (${spec.meta})`;
+    const info = state.cacheStatus[opt.value];
+    const base = MODEL_LABELS[opt.value] || opt.value;
+    opt.textContent = info?.cached ? `✓ [Cached] ${base}` : `○ ${base}`;
   }
-}
-
-function syncUiState() {
-  const key = els.modelSelect.value;
-  const st = cacheStatus[key] || { exact: false, any: false };
-  const ready = isCurrentSelectionLoaded();
-  const busy = isLoading || isGenerating;
-
-  if (els.cacheBadge) {
-    if (st.exact) {
-      els.cacheBadge.textContent = "Cached locally";
-      els.cacheBadge.className = "badge badge-ok";
-    } else if (st.any) {
-      els.cacheBadge.textContent = "Cached (other backend)";
-      els.cacheBadge.className = "badge badge-warn";
-    } else {
-      els.cacheBadge.textContent = "Not cached yet";
-      els.cacheBadge.className = "badge badge-neutral";
-    }
-  }
-  if (els.clearCacheBtn) {
-    els.clearCacheBtn.hidden = !st.any;
-    els.clearCacheBtn.disabled = busy || !st.any;
-  }
-
-  els.modelSelect.disabled = busy;
-  els.deviceSelect.disabled = busy;
-  els.mirrorSelect.disabled = busy;
-  els.maxTokens.disabled = busy;
-  els.clearBtn.disabled = busy;
-  els.promptInput.disabled = busy;
-  for (const chip of promptChips) {
-    chip.disabled = busy;
-  }
-
-  if (isLoading) {
-    els.loadBtn.disabled = true;
-    els.loadBtn.textContent = "Loading...";
-    els.sendBtn.disabled = true;
-    els.sendBtn.textContent = "Loading...";
-    els.stopBtn.hidden = true;
-  } else if (isGenerating) {
-    els.loadBtn.disabled = true;
-    els.loadBtn.textContent = "Loaded";
-    els.sendBtn.disabled = true;
-    els.sendBtn.textContent = "Generating...";
-    els.stopBtn.hidden = false;
-    els.stopBtn.disabled = false;
-  } else if (ready) {
-    els.loadBtn.disabled = false;
-    els.loadBtn.textContent = "Reload Model";
-    els.sendBtn.disabled = false;
-    els.sendBtn.textContent = "Send";
-    els.stopBtn.hidden = true;
+  const info = state.cacheStatus[sel];
+  if (info?.cached) {
+    const mib = (info.bytes / 1048576).toFixed(0);
+    els.cacheBadge.textContent = `✓ Cached locally (${mib} MiB)`;
+    els.cacheBadge.className = 'badge badge-ok';
+    els.clearCacheBtn.hidden = false;
   } else {
-    els.loadBtn.disabled = false;
-    els.loadBtn.textContent = st.exact ? "Load Cached Model" : "Load Model";
-    els.sendBtn.disabled = false;
-    els.sendBtn.textContent = "Load & Send";
-    els.stopBtn.hidden = true;
+    els.cacheBadge.textContent = 'Not cached yet (fetches once)';
+    els.cacheBadge.className = 'badge badge-neutral';
+    els.clearCacheBtn.hidden = true;
   }
-
-  if (els.modelNote) {
-    const spec = MODELS[key];
-    const backend = spec ? resolveBackend(spec) : null;
-    if (spec && backend && key === "gemma4-e2b" && backend.device === "wasm") {
-      els.modelNote.textContent =
-        "Gemma-4-E2B (~3.7 GB q4) works best on WebGPU. Browser 32-bit CPU/WASM tabs may hit memory limits — switch to WebGPU or select Gemma-3-1B / Qwen3.5-0.8B for CPU.";
-    } else {
-      els.modelNote.textContent =
-        "Weights are fetched directly into browser Cache API (transformers-cache) — nothing is sent to any remote inference API.";
-    }
-  }
+  els.modelNote.textContent = MODEL_NOTES[sel] || '';
+  updateControls();
 }
 
-async function refreshCacheStatus() {
-  const next = {};
-  for (const k of Object.keys(MODELS)) {
-    next[k] = { exact: false, any: false };
-  }
-  try {
-    if (typeof caches !== "undefined") {
-      const names = await caches.keys();
-      if (names.includes(CACHE_NAME)) {
-        const cache = await caches.open(CACHE_NAME);
-        const requests = await cache.keys();
-        const urls = requests.map((r) => r.url);
-        for (const [key, spec] of Object.entries(MODELS)) {
-          const modelUrls = urls.filter((u) => u.includes(`/${spec.id}/`));
-          if (!modelUrls.length) continue;
-          const activeDtype = resolveBackend(spec).dtype;
-          const allDtypes = Array.from(
-            new Set([spec.webgpuDtype, spec.webgpuNoF16Dtype, spec.cpuDtype])
-          );
-          const hasDtype = (dt) =>
-            spec.weightPattern(dt).every((pat) => modelUrls.some((u) => u.includes(pat)));
-          next[key] = {
-            exact: hasDtype(activeDtype),
-            any: allDtypes.some(hasDtype),
-          };
-        }
-      }
-    }
-  } catch {
-    // Ignore storage permission restrictions in private browsing
-  }
-  cacheStatus = next;
-  renderModelOptions();
-  syncUiState();
+function formatTempLabel(val) {
+  const n = Number(val);
+  return n <= 0.01 ? '0.0 (Greedy · 4B GPU Argmax)' : `${n.toFixed(1)} (Taut Wasm Top-K/P)`;
 }
 
-async function clearSelectedModelCache() {
-  if (isLoading || isGenerating) return;
-  const key = els.modelSelect.value;
-  const spec = MODELS[key];
-  if (!spec || typeof caches === "undefined") return;
-  try {
-    const names = await caches.keys();
-    if (names.includes(CACHE_NAME)) {
-      const cache = await caches.open(CACHE_NAME);
-      const requests = await cache.keys();
-      let deleted = 0;
-      for (const req of requests) {
-        if (req.url.includes(`/${spec.id}/`)) {
-          await cache.delete(req);
-          deleted += 1;
-        }
-      }
-      if (deleted > 0) {
-        appendMessage("sys", `Cleared ${deleted} cached file(s) for ${spec.label}.`);
-      }
-    }
-  } catch (err) {
-    appendMessage("sys", `Could not clear cache: ${err?.message || err}`);
-  }
-  await refreshCacheStatus();
-}
+function startLoad(opts = {}) {
+  if (state.isLoading || state.isGenerating) return;
+  state.isLoading = true;
+  const modelId = opts.localBytes ? null : (opts.modelId || els.modelSelect.value);
+  const devicePref = els.deviceSelect.value;
+  const mirrorHost = els.mirrorSelect.value;
+  state.loadedDevicePref = devicePref;
 
-async function detectHardware() {
-  if ("gpu" in navigator) {
-    try {
-      const adapter = await navigator.gpu.requestAdapter();
-      if (adapter) {
-        gpuCaps.webgpu = true;
-        gpuCaps.f16 = adapter.features.has("shader-f16");
-      }
-    } catch {
-      gpuCaps.webgpu = false;
-    }
-  }
-  if (gpuCaps.webgpu) {
-    els.hwBadge.textContent = gpuCaps.f16 ? "WebGPU FP16 ready" : "WebGPU ready";
-    els.hwBadge.className = "badge badge-ok";
+  setStatus('Loading...', 'warn');
+  setProgress(true, opts.localName ? `Parsing ${opts.localName}...` : 'Preparing Taut engine...', 5);
+  updateControls();
+
+  const payload = {
+    type: 'load',
+    modelId,
+    devicePref,
+    mirrorHost,
+    localBytes: opts.localBytes || null,
+    localName: opts.localName || null,
+  };
+  if (opts.localBytes) {
+    state.worker.postMessage(payload, [opts.localBytes]);
   } else {
-    els.hwBadge.textContent = "CPU mode (no WebGPU)";
-    els.hwBadge.className = "badge badge-warn";
-  }
-  await refreshCacheStatus();
-}
-
-async function disposeLoaded() {
-  if (loadedSession?.model && typeof loadedSession.model.dispose === "function") {
-    try {
-      await loadedSession.model.dispose();
-    } catch {}
-  }
-  loadedSession = null;
-  loadedKey = null;
-  loadedBackend = null;
-  loadedMirror = null;
-}
-
-async function loadSelectedModel({ autoSending = false } = {}) {
-  if (isLoading || isGenerating) return false;
-  const key = els.modelSelect.value;
-  const spec = MODELS[key];
-  if (!spec) return false;
-
-  isLoading = true;
-  syncUiState();
-  els.progressWrap.hidden = false;
-  els.progressBar.style.width = "2%";
-  els.progressFile.textContent = "Initializing Transformers.js v4 runtime...";
-  els.progressPct.textContent = "0%";
-  setStatus("Loading model...", "info");
-
-  try {
-    if (!tfLib) {
-      tfLib = await import(TRANSFORMERS_CDN);
-    }
-    tfLib.env.allowLocalModels = false;
-    tfLib.env.remoteHost = els.mirrorSelect.value;
-
-    const backend = resolveBackend(spec);
-    await disposeLoaded();
-
-    const fileProgress = new Map();
-    const t0 = performance.now();
-
-    const progress_callback = (info) => {
-      if (!info) return;
-      if (info.status === "progress_total" && typeof info.progress === "number") {
-        const pct = Math.max(2, Math.min(100, info.progress));
-        els.progressPct.textContent = `${Math.round(pct)}%`;
-        els.progressBar.style.width = `${pct}%`;
-        if (pct >= 99.5) {
-          els.progressFile.textContent = "Compiling ONNX sessions...";
-        }
-      } else if (info.status === "progress" && info.file) {
-        const pct = typeof info.progress === "number" ? info.progress : 0;
-        fileProgress.set(info.file, pct);
-        const shortName = info.file.split("/").pop();
-        els.progressFile.textContent = `Fetching ${shortName} (${Math.round(pct)}%)...`;
-        if (els.progressPct.textContent === "0%" && fileProgress.size > 0) {
-          const avg = Array.from(fileProgress.values()).reduce((a, b) => a + b, 0) / fileProgress.size;
-          els.progressBar.style.width = `${Math.max(4, Math.min(100, avg))}%`;
-          els.progressPct.textContent = `${Math.round(avg)}%`;
-        }
-      } else if (info.status === "initiate" && info.file) {
-        els.progressFile.textContent = `Loading ${info.file.split("/").pop()}...`;
-      } else if (info.status === "ready") {
-        els.progressFile.textContent = "Finalizing runtime...";
-        els.progressPct.textContent = "100%";
-        els.progressBar.style.width = "100%";
-      }
-    };
-
-    let processor = null;
-    let tokenizer = null;
-    let model = null;
-
-    const modelOpts = {
-      device: backend.device,
-      dtype: backend.dtype,
-      progress_callback,
-    };
-    if (backend.device === "wasm" && spec.cpuUseExternalData === false) {
-      modelOpts.use_external_data_format = false;
-    }
-
-    if (spec.kind === "gemma4") {
-      processor = await tfLib.AutoProcessor.from_pretrained(spec.id, { progress_callback });
-      tokenizer = processor.tokenizer;
-      model = await tfLib.Gemma4ForConditionalGeneration.from_pretrained(spec.id, modelOpts);
-    } else if (spec.kind === "vlm") {
-      processor = await tfLib.AutoProcessor.from_pretrained(spec.id, { progress_callback });
-      tokenizer = processor.tokenizer;
-      model = await tfLib.AutoModelForImageTextToText.from_pretrained(spec.id, modelOpts);
-    } else {
-      tokenizer = await tfLib.AutoTokenizer.from_pretrained(spec.id, { progress_callback });
-      model = await tfLib.AutoModelForCausalLM.from_pretrained(spec.id, modelOpts);
-    }
-
-    loadedSession = { model, tokenizer, processor, kind: spec.kind };
-    loadedKey = key;
-    loadedBackend = backend;
-    loadedMirror = els.mirrorSelect.value;
-    history = [];
-
-    const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
-    const dtStr = dtypeLabel(backend.dtype);
-    els.progressFile.textContent = `${spec.label} (${dtStr}) ready in ${elapsedSec}s`;
-    els.progressPct.textContent = "100%";
-    els.progressBar.style.width = "100%";
-    appendMessage(
-      "sys",
-      `Loaded ${spec.label} (${dtStr} on ${backend.label}) in ${elapsedSec}s. Weights are now cached locally in your browser.`
-    );
-    isLoading = false;
-    await refreshCacheStatus();
-    if (autoSending) {
-      setStatus("Generating...", "info");
-    } else {
-      setStatus(`${spec.label} · ${backend.label} (${dtStr})`, "ok");
-    }
-    return true;
-  } catch (err) {
-    const msg = err && err.message ? err.message : String(err);
-    isLoading = false;
-    els.progressFile.textContent = "Failed to load model";
-    appendMessage(
-      "sys",
-      `Error loading ${spec.label}: ${msg}. Tip: for CPU/WASM or lower-RAM devices try Gemma-3-1B-IT or Qwen3.5-0.8B; on slow connections try HF Mirror.`
-    );
-    await refreshCacheStatus();
-    syncUiState();
-    setStatus("Load failed", "err");
-    return false;
-  } finally {
-    isLoading = false;
-    syncUiState();
+    state.worker.postMessage(payload);
   }
 }
 
-async function sendPrompt(promptText) {
-  const text = promptText.trim();
-  if (!text || !loadedSession || isGenerating || isLoading) return;
+function sendPrompt(text) {
+  const prompt = text.trim();
+  if (!prompt || state.isLoading || state.isGenerating) return;
 
-  const spec = MODELS[loadedKey];
-  const { model, tokenizer, processor, kind } = loadedSession;
+  const selModel = els.modelSelect.value;
+  const selDev = els.deviceSelect.value;
+  const needsLoad =
+    !state.loadedModelId ||
+    (state.preferLocal
+      ? !state.loadedModelId.startsWith('local:')
+      : state.loadedModelId !== selModel || state.loadedDevicePref !== selDev);
 
-  isGenerating = true;
-  syncUiState();
-  setStatus("Generating...", "info");
-
-  appendMessage("user", text);
-  const assistantEl = appendMessage("assistant", "");
-  const bodyEl = assistantEl.querySelector(".ai-msg-body");
-
-  const messages = [
-    { role: "system", content: spec.systemPrompt },
-    ...history.slice(-6),
-    { role: "user", content: text },
-  ];
-
-  const tStart = performance.now();
-  let tFirstToken = null;
-  let tokenCount = 0;
-  let rawReply = "";
-
-  els.ttft.textContent = "...";
-  els.tps.textContent = "...";
-  els.toks.textContent = "0";
-
-  try {
-    let inputs;
-    if (kind === "gemma4") {
-      const prompt = processor.apply_chat_template(messages, {
-        enable_thinking: false,
-        add_generation_prompt: true,
-      });
-      inputs = await processor(prompt, null, null, { add_special_tokens: false });
-    } else if (kind === "vlm") {
-      const prompt = processor.apply_chat_template(messages, {
-        enable_thinking: false,
-        add_generation_prompt: true,
-      });
-      inputs = tokenizer(prompt, { add_special_tokens: false });
-    } else {
-      const tplOpts = {
-        add_generation_prompt: true,
-        tokenize: true,
-        return_dict: true,
-      };
-      if (spec.disableThinking) tplOpts.enable_thinking = false;
-      inputs = tokenizer.apply_chat_template(messages, tplOpts);
-    }
-
-    stoppingCriteria = new tfLib.InterruptableStoppingCriteria();
-    const streamer = new tfLib.TextStreamer(tokenizer, {
-      skip_prompt: true,
-      skip_special_tokens: true,
-      callback_function: (chunk) => {
-        const now = performance.now();
-        if (tFirstToken === null) {
-          tFirstToken = now;
-          els.ttft.textContent = `${Math.round(tFirstToken - tStart)} ms`;
-        }
-        tokenCount += 1;
-        rawReply += chunk;
-        const clean = sanitizeOutput(rawReply);
-        bodyEl.textContent = clean;
-        els.toks.textContent = String(tokenCount);
-        const genSec = Math.max(0.001, (now - tFirstToken) / 1000);
-        if (tokenCount > 1) {
-          els.tps.textContent = (tokenCount / genSec).toFixed(1);
-        }
-        els.chatLog.scrollTop = els.chatLog.scrollHeight;
-      },
-    });
-
-    await model.generate({
-      ...inputs,
-      max_new_tokens: Number(els.maxTokens.value) || 256,
-      do_sample: false,
-      streamer,
-      stopping_criteria: [stoppingCriteria],
-    });
-
-    const finalReply = sanitizeOutput(rawReply).trim();
-    if (finalReply) {
-      bodyEl.textContent = finalReply;
-      history.push({ role: "user", content: text });
-      history.push({ role: "assistant", content: finalReply });
-    } else {
-      bodyEl.textContent = "(Generation stopped before output)";
-    }
-    setStatus(`${spec.label} · ${loadedBackend.label} (${dtypeLabel(loadedBackend.dtype)})`, "ok");
-  } catch (err) {
-    const msg = err && err.message ? err.message : String(err);
-    bodyEl.textContent = `Generation error: ${msg}`;
-    setStatus("Error", "err");
-  } finally {
-    isGenerating = false;
-    stoppingCriteria = null;
-    syncUiState();
-  }
-}
-
-async function loadAndSend(promptText) {
-  const text = promptText.trim();
-  if (!text || isLoading || isGenerating) return;
-  if (!isCurrentSelectionLoaded()) {
-    const ok = await loadSelectedModel({ autoSending: true });
-    if (!ok) return;
-  }
-  await sendPrompt(text);
-}
-
-els.maxTokens.addEventListener("input", () => {
-  els.maxTokensVal.textContent = els.maxTokens.value;
-});
-
-els.modelSelect.addEventListener("change", () => {
-  syncUiState();
-});
-
-els.deviceSelect.addEventListener("change", () => {
-  refreshCacheStatus();
-});
-
-els.mirrorSelect.addEventListener("change", () => {
-  syncUiState();
-});
-
-els.loadBtn.addEventListener("click", () => {
-  loadSelectedModel();
-});
-
-if (els.clearCacheBtn) {
-  els.clearCacheBtn.addEventListener("click", clearSelectedModelCache);
-}
-
-els.clearBtn.addEventListener("click", () => {
-  if (isLoading || isGenerating) return;
-  history = [];
-  els.chatLog.innerHTML = "";
-  els.ttft.textContent = "—";
-  els.tps.textContent = "—";
-  els.toks.textContent = "0";
-  appendMessage(
-    "sys",
-    isCurrentSelectionLoaded()
-      ? `Conversation cleared. ${MODELS[loadedKey].label} is ready.`
-      : "Conversation cleared. Click Load Model or Load & Send to begin."
-  );
-});
-
-els.stopBtn.addEventListener("click", () => {
-  if (stoppingCriteria) stoppingCriteria.interrupt();
-});
-
-els.chatForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  if (isLoading || isGenerating) return;
-  const prompt = els.promptInput.value;
-  if (!prompt.trim()) {
-    els.promptInput.focus();
+  if (needsLoad) {
+    state.pendingPrompt = prompt;
+    els.promptInput.value = '';
+    startLoad();
     return;
   }
-  els.promptInput.value = "";
-  loadAndSend(prompt);
-});
 
-els.promptInput.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-    e.preventDefault();
-    if (!els.sendBtn.disabled && !isLoading && !isGenerating) {
-      els.chatForm.requestSubmit();
-    }
-  }
-});
+  els.promptInput.value = '';
+  state.history.push({ role: 'user', content: prompt });
+  appendMessage('user', prompt);
 
-for (const btn of promptChips) {
-  btn.addEventListener("click", () => {
-    if (isLoading || isGenerating) return;
-    const p = btn.dataset.prompt || "";
-    if (!p.trim()) return;
-    els.promptInput.value = "";
-    loadAndSend(p);
+  state.activeAssistantText = '';
+  state.activeAssistantBody = appendMessage('assistant', '');
+  state.isGenerating = true;
+  setStatus('Generating...', 'info');
+  updateControls();
+
+  state.worker.postMessage({
+    type: 'generate',
+    messages: state.history,
+    maxNewTokens: Number(els.maxTokens.value) || 256,
+    temperature: Number(els.tempSlider.value) || 0,
   });
 }
 
-renderModelOptions();
-syncUiState();
-detectHardware();
+function initWorker() {
+  const worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
+  state.worker = worker;
+
+  worker.addEventListener('message', (ev) => {
+    const msg = ev.data || {};
+    if (msg.type === 'ready') {
+      state.hw = msg.hw;
+      state.cacheStatus = msg.cacheStatus || {};
+      if (msg.hw?.hasWebGpu) {
+        const limitLabel = msg.hw.maxStorageMB ? ` · ${msg.hw.maxStorageMB} MiB buf` : '';
+        els.hwBadge.textContent = `WebGPU + Wasm SIMD${limitLabel}`;
+        els.hwBadge.className = 'badge badge-ok';
+      } else if (msg.hw?.hasWasmSimd) {
+        els.hwBadge.textContent = 'Wasm32 SIMD CPU';
+        els.hwBadge.className = 'badge badge-info';
+      } else {
+        els.hwBadge.textContent = 'Wasm32 CPU';
+        els.hwBadge.className = 'badge badge-neutral';
+      }
+      if (els.proofRc) {
+        els.proofRc.textContent = `${msg.liveObjects} live`;
+      }
+      renderCacheUi();
+      return;
+    }
+
+    if (msg.type === 'cacheStatus') {
+      state.cacheStatus = msg.cacheStatus || {};
+      renderCacheUi();
+      return;
+    }
+
+    if (msg.type === 'progress') {
+      setProgress(true, msg.label, msg.pct);
+      return;
+    }
+
+    if (msg.type === 'loaded') {
+      state.isLoading = false;
+      if (state.loadedModelId && state.loadedModelId !== msg.modelId) {
+        state.history = [];
+      }
+      state.loadedModelId = msg.modelId;
+      state.loadedBackend = msg.backend;
+      state.baselineLiveObjects = msg.liveObjects;
+      state.cacheStatus = msg.cacheStatus || state.cacheStatus;
+      setProgress(false);
+
+      const backendLabel = msg.backend === 'webgpu' ? 'Taut WebGPU WGSL' : 'Taut Wasm32 SIMD';
+      setStatus(`Ready · ${backendLabel}`, 'ok');
+      els.rc.textContent = 'Δ0 (0 leaked)';
+      if (els.proofRc) els.proofRc.textContent = '0 leaked';
+
+      const m = msg.meta;
+      const weightMiB = (msg.totalWeightBytes / 1048576).toFixed(1);
+      const fbNote = msg.fallbackReason ? ` (WebGPU fallback: ${msg.fallbackReason})` : '';
+      appendMessage(
+        'sys',
+        `Loaded ${msg.modelName} on ${backendLabel} in ${(msg.loadMs / 1000).toFixed(2)}s — ${m.arch}, ${m.n_layers}L, d=${m.d_model}, ${m.n_heads}/${m.n_kv} GQA heads, ${m.vocab_size.toLocaleString()} vocab, ${weightMiB} MiB weights.${fbNote}`,
+      );
+      renderCacheUi();
+
+      if (state.pendingPrompt) {
+        const nextPrompt = state.pendingPrompt;
+        state.pendingPrompt = null;
+        sendPrompt(nextPrompt);
+      }
+      return;
+    }
+
+    if (msg.type === 'prefill') {
+      setStatus(`Prefilling ${msg.done}/${msg.total}...`, 'info');
+      return;
+    }
+
+    if (msg.type === 'token') {
+      state.activeAssistantText += msg.delta;
+      if (state.activeAssistantBody) {
+        state.activeAssistantBody.textContent = state.activeAssistantText;
+        els.chatLog.scrollTop = els.chatLog.scrollHeight;
+      }
+      els.ttft.textContent = `${Math.round(msg.ttftMs)} ms`;
+      els.tps.textContent = `${msg.tps.toFixed(1)}`;
+      els.bw.textContent = `${msg.bandwidthGBs.toFixed(1)} GB/s`;
+      const deltaRc = msg.liveObjects - state.baselineLiveObjects;
+      els.rc.textContent = deltaRc === 0 ? 'Δ0 (0 leaked)' : `Δ${deltaRc}`;
+      return;
+    }
+
+    if (msg.type === 'done') {
+      if (msg.tail) state.activeAssistantText += msg.tail;
+      if (state.activeAssistantBody) {
+        state.activeAssistantBody.textContent = state.activeAssistantText || '(empty response)';
+      }
+      if (state.activeAssistantText) {
+        state.history.push({ role: 'assistant', content: state.activeAssistantText });
+      }
+      state.activeAssistantBody = null;
+      state.isGenerating = false;
+
+      els.ttft.textContent = `${Math.round(msg.ttftMs)} ms`;
+      els.tps.textContent = `${msg.tps.toFixed(1)}`;
+      els.bw.textContent = `${msg.bandwidthGBs.toFixed(1)} GB/s`;
+      const deltaRc = msg.liveObjects - state.baselineLiveObjects;
+      els.rc.textContent = deltaRc === 0 ? 'Δ0 (0 leaked)' : `Δ${deltaRc}`;
+      if (els.proofRc) els.proofRc.textContent = deltaRc === 0 ? '0 leaked' : `Δ${deltaRc}`;
+
+      const backendLabel = state.loadedBackend === 'webgpu' ? 'Taut WebGPU WGSL' : 'Taut Wasm32 SIMD';
+      setStatus(msg.stopped ? `Stopped (${msg.tokens} tok)` : `Ready · ${backendLabel}`, 'ok');
+      updateControls();
+      return;
+    }
+
+    if (msg.type === 'error') {
+      state.isLoading = false;
+      state.isGenerating = false;
+      state.pendingPrompt = null;
+      state.activeAssistantBody = null;
+      setProgress(false);
+      setStatus('Error', 'err');
+      appendMessage('sys', `Error: ${msg.message}`);
+      updateControls();
+    }
+  });
+
+  worker.addEventListener('error', (err) => {
+    state.isLoading = false;
+    state.isGenerating = false;
+    setProgress(false);
+    setStatus('Worker Error', 'err');
+    appendMessage('sys', `Worker error: ${err.message || 'unknown failure'}`);
+    updateControls();
+  });
+
+  worker.postMessage({ type: 'init' });
+}
+
+function setupInspectorTabs() {
+  const tablist = document.getElementById('ai-inspector-tablist');
+  if (!tablist) return;
+  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+  const panels = tabs.map((t) => document.querySelector(`[role="tabpanel"][aria-labelledby="${t.id}"]`));
+
+  function selectTab(targetTab, shouldFocus = false) {
+    tabs.forEach((tab, i) => {
+      const active = tab === targetTab;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      const panel = panels[i];
+      if (panel) {
+        if (active) {
+          panel.removeAttribute('hidden');
+          panel.tabIndex = 0;
+        } else {
+          panel.setAttribute('hidden', 'until-found');
+          panel.removeAttribute('tabindex');
+        }
+      }
+    });
+    targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (shouldFocus) targetTab.focus();
+  }
+
+  tabs.forEach((tab, idx) => {
+    tab.addEventListener('click', () => selectTab(tab, false));
+    tab.addEventListener('keydown', (e) => {
+      let next = null;
+      if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      if (next !== null) {
+        e.preventDefault();
+        selectTab(tabs[next], true);
+      }
+    });
+  });
+
+  // Reveal matching hidden tab panel during browser Find-in-Page (`hidden="until-found"`)
+  panels.forEach((panel, idx) => {
+    if (!panel) return;
+    panel.addEventListener('beforematch', () => selectTab(tabs[idx], false));
+  });
+}
+
+async function loadTautMeta() {
+  try {
+    const resp = await fetch('./taut_meta.json');
+    if (!resp.ok) return;
+    const meta = await resp.json();
+
+    const wasmKb = (meta.wasm_bytes / 1024).toFixed(1);
+    const wgslKb = (meta.wgsl_bytes / 1024).toFixed(1);
+
+    if (els.proofWasm) els.proofWasm.textContent = `${wasmKb} KB .wasm`;
+    if (els.proofWgsl) els.proofWgsl.textContent = `${wgslKb} KB · ${meta.kernel_count} kernels`;
+    if (els.proofProofs) els.proofProofs.textContent = `${meta.total_proofs} proofs`;
+    if (els.inspectorVersion) els.inspectorVersion.textContent = `Compiled by ${meta.compiler_version}`;
+
+    if (els.metaKernelsTaut) {
+      els.metaKernelsTaut.textContent = `examples/browser_ai/taut_llm_kernels.taut · ${meta.kernel_loc} lines · ${meta.kernel_count} @gpu.kernel functions · ${meta.kernel_proofs} static proofs`;
+    }
+    if (els.metaKernelsWgsl) {
+      els.metaKernelsWgsl.textContent = `site/ai-demo/taut_ai_kernels.wgsl · ${meta.wgsl_loc} lines · ${wgslKb} KB · zero extensions · naga validated`;
+    }
+    if (els.metaEngineTaut) {
+      els.metaEngineTaut.textContent = `examples/browser_ai/taut_wasm_engine.taut · ${meta.engine_loc} lines -> ${wasmKb} KB Wasm32 SIMD · ${meta.engine_proofs} static proofs`;
+    }
+
+    const hl = window.TautHighlight;
+    if (els.codeKernelsTaut && meta.sources?.kernels_taut) {
+      els.codeKernelsTaut.innerHTML = hl ? hl.highlight(meta.sources.kernels_taut, 'taut') : meta.sources.kernels_taut;
+    }
+    if (els.codeKernelsWgsl && meta.sources?.kernels_wgsl) {
+      els.codeKernelsWgsl.textContent = meta.sources.kernels_wgsl;
+    }
+    if (els.codeEngineTaut && meta.sources?.engine_taut) {
+      els.codeEngineTaut.innerHTML = hl ? hl.highlight(meta.sources.engine_taut, 'taut') : meta.sources.engine_taut;
+    }
+  } catch {
+    // Non-fatal if metadata is unavailable
+  }
+}
+
+// Wire UI events
+els.modelSelect.addEventListener('change', () => {
+  state.preferLocal = false;
+  els.localName.textContent = 'Any Q4_0 / Q4_1 / Q8_0 GGUF';
+  renderCacheUi();
+});
+els.deviceSelect.addEventListener('change', updateControls);
+
+els.maxTokens.addEventListener('input', () => {
+  els.maxTokensVal.textContent = els.maxTokens.value;
+});
+els.tempSlider.addEventListener('input', () => {
+  els.tempVal.textContent = formatTempLabel(els.tempSlider.value);
+});
+els.tempVal.textContent = formatTempLabel(els.tempSlider.value);
+
+els.loadBtn.addEventListener('click', () => startLoad());
+
+els.clearCacheBtn.addEventListener('click', () => {
+  state.worker.postMessage({ type: 'clearCache', modelId: els.modelSelect.value });
+});
+
+els.clearBtn.addEventListener('click', () => {
+  state.history = [];
+  els.chatLog.innerHTML = '';
+  appendMessage('sys', 'Conversation cleared. Model remains loaded in memory for instant next turn.');
+});
+
+els.stopBtn.addEventListener('click', () => {
+  if (state.isGenerating) {
+    state.worker.postMessage({ type: 'stop' });
+  }
+});
+
+els.localFile.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  state.preferLocal = true;
+  els.localName.textContent = `${file.name} (${(file.size / 1048576).toFixed(1)} MiB)`;
+  try {
+    const ab = await file.arrayBuffer();
+    startLoad({ localBytes: ab, localName: file.name });
+  } catch (err) {
+    appendMessage('sys', `Failed to read local file: ${err.message}`);
+  } finally {
+    e.target.value = '';
+  }
+});
+
+els.chatForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  sendPrompt(els.promptInput.value);
+});
+
+els.promptInput.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault();
+    sendPrompt(els.promptInput.value);
+  }
+});
+
+document.querySelectorAll('.ai-prompts .chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const prompt = chip.dataset.prompt || '';
+    if (prompt) sendPrompt(prompt);
+  });
+});
+
+setupInspectorTabs();
+loadTautMeta();
+initWorker();
