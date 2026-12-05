@@ -205,10 +205,47 @@ def verify_browser_ai_demo() -> None:
         "taut_ai_kernels.wgsl",
         "taut_ai_gpu.mjs",
         "taut_meta.json",
+        "sources/taut_llm_kernels.taut",
+        "sources/taut_wasm_engine.taut",
     ]
     for name in required_files:
         p = ai_dir / name
         assert p.is_file(), f"Missing required Taut AI Demo artifact: {p}"
+
+    # Verify taut_meta.json is lightweight (< 4 KB, zero inline WGSL/source duplication!)
+    meta_size = (ai_dir / "taut_meta.json").stat().st_size
+    assert meta_size < 4096, f"taut_meta.json bloated ({meta_size}B): must not embed inline sources"
+    assert (ai_dir / "sources/taut_llm_kernels.taut").read_bytes() == (
+        ROOT / "examples/browser_ai/taut_llm_kernels.taut"
+    ).read_bytes(), "site/ai-demo/sources/taut_llm_kernels.taut drifted from examples/browser_ai/"
+    assert (ai_dir / "sources/taut_wasm_engine.taut").read_bytes() == (
+        ROOT / "examples/browser_ai/taut_wasm_engine.taut"
+    ).read_bytes(), "site/ai-demo/sources/taut_wasm_engine.taut drifted from examples/browser_ai/"
+
+    # Anti-drift: re-emit WGSL from examples/browser_ai/taut_llm_kernels.taut and assert exact match
+    with tempfile.TemporaryDirectory() as td:
+        fresh_wgsl = Path(td) / "fresh.wgsl"
+        fresh_bin = Path(td) / "fresh_bin"
+        subprocess.run(
+            [
+                str(TAUT_BIN),
+                "build",
+                "--opt",
+                "O2",
+                "--emit-wgsl",
+                str(fresh_wgsl),
+                "-o",
+                str(fresh_bin),
+                "examples/browser_ai/taut_llm_kernels.taut",
+            ],
+            cwd=ROOT,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert fresh_wgsl.read_bytes() == (ai_dir / "taut_ai_kernels.wgsl").read_bytes(), (
+            "site/ai-demo/taut_ai_kernels.wgsl drifted from live compiler output! Run `bash scripts/build_site_ai_demo.sh`."
+        )
 
     wasm_size = (ai_dir / "taut_ai_engine.wasm").stat().st_size
     assert 8_000 <= wasm_size <= 131_072, f"Unexpected taut_ai_engine.wasm size: {wasm_size} bytes"
@@ -242,6 +279,20 @@ def verify_browser_ai_demo() -> None:
     ai_html = (ai_dir / "index.html").read_text(encoding="utf-8")
     ai_js = (ai_dir / "ai-demo.js").read_text(encoding="utf-8")
     ai_worker = (ai_dir / "ai-worker.js").read_text(encoding="utf-8")
+
+    # Thin-host invariants: active compiler-emitted WebGPU slab/plan/batch API, in-Wasm CpuModel, KV prefix reuse
+    for required_sym in (
+        "createUniformSlab(",
+        "bakePlan(",
+        "beginBatch()",
+        "runPlan(",
+        "boxHandle(",
+        "cpu_model_forward_token(",
+        "reusedPrefixTokens",
+    ):
+        assert required_sym in ai_worker, f"site/ai-demo/ai-worker.js missing thin-host symbol `{required_sym}`"
+    for forbidden_hack in ("taut_wasm_text_ptr", "writeParamSlot"):
+        assert forbidden_hack not in ai_worker, f"Forbidden low-level hack `{forbidden_hack}` found in site/ai-demo/ai-worker.js"
 
     # Every $('...') / getElementById('...') in ai-demo.js must exist in index.html
     js_ids = set(re.findall(r"(?:\$|getElementById)\(\s*['\"]([A-Za-z0-9_-]+)['\"]\s*\)", ai_js))
@@ -338,6 +389,9 @@ if (!parsed.ok || parsed.arch !== "qwen2" || parsed.n_layers !== 2 || parsed.ten
   throw new Error("GGUF parse mismatch: " + JSON.stringify(parsed));
 }
 const tok = eng.bpe_load(hdr);
+if (eng.liveObjects() > 15) {
+  throw new Error("Expected flat-pool BPE liveObjects <= 15, got " + eng.liveObjects());
+}
 const ids = eng.bpe_encode_csv(tok, "<|im_start|>Hi中文<|im_end|>").split(",").map(Number);
 if (ids[0] !== 256 || ids[1] !== 258 || ids[ids.length - 1] !== 257) {
   throw new Error("Unexpected BPE ids: " + JSON.stringify(ids));
@@ -348,6 +402,24 @@ for (const id of ids) rt += dec.decode(eng.bpe_decode_token(tok, id), { stream: 
 rt += dec.decode();
 if (rt !== "Hi中文") throw new Error("UTF-8 BPE round-trip mismatch: " + JSON.stringify(rt));
 eng.freeHandle(tok);
+
+// Exercise full in-Wasm CpuModel (`@derive(Default)` + `inout` `boxHandle` KV cache)
+const f32Bits = (v) => { const b = new ArrayBuffer(4); new Float32Array(b)[0] = v; return new Uint32Array(b)[0]; };
+const mBox = eng.boxHandle(eng.cpu_model_create(1, 32, 32, 2, 1, 16, 4, 16, 1, f32Bits(1e-6), f32Bits(10000.0)));
+const mkQ4 = (r, c) => new Uint8Array(r * (c / 32) * 18).fill(0x3C);
+const mkNorm = (n) => new Uint8Array(new Float32Array(n).fill(1.0).buffer);
+eng.cpu_model_set_global(mBox, 0, mkQ4(4, 32), 2);
+eng.cpu_model_set_global(mBox, 1, mkNorm(32), 0);
+for (const [s, d, ty] of [[0, mkNorm(32), 0], [1, mkQ4(32, 32), 2], [2, mkQ4(16, 32), 2], [3, mkQ4(16, 32), 2], [4, mkQ4(32, 32), 2], [5, mkNorm(32), 0], [6, mkQ4(32, 32), 2], [7, mkQ4(32, 32), 2], [8, mkQ4(32, 32), 2]]) {
+  eng.cpu_model_set_layer(mBox, 0, s, d, ty);
+}
+const cpuLive0 = eng.liveObjects();
+const t0 = eng.cpu_model_forward_token(mBox, 0, 0, 0, 0, 1, 1000, 1);
+const t1 = eng.cpu_model_forward_token(mBox, 1, 1, 1, 0, 1, 1000, 2);
+if (t0 !== -1 || t1 < 0 || t1 >= 4 || eng.liveObjects() !== cpuLive0) {
+  throw new Error(`CpuModel forward failed: t0=${t0} t1=${t1} live=${eng.liveObjects()} vs ${cpuLive0}`);
+}
+eng.freeHandle(mBox);
 
 // Exercise Wasm32 SIMD compute kernels + sampling
 const q4 = new Uint8Array(18);

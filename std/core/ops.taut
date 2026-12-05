@@ -20,6 +20,11 @@ pub interface Zero {
     pure fn zero() Self
 }
 
+/// Default zero/empty value construction interface (powering `@derive(Default)`).
+pub interface Default {
+    pure fn default() Self
+}
+
 /// Arithmetic & indexing operator overloading interfaces.
 pub interface Add {
     pure fn add(self, other Self) Self
@@ -123,6 +128,66 @@ impl Zero for Float32 {
 
 impl Zero for Float64 {
     pub pure fn zero() Float64 { 0.0 as Float64 }
+}
+
+impl Default for Int {
+    pub pure fn default() Int { 0 }
+}
+
+impl Default for Int8 {
+    pub pure fn default() Int8 { 0i8 }
+}
+
+impl Default for Int16 {
+    pub pure fn default() Int16 { 0i16 }
+}
+
+impl Default for Int32 {
+    pub pure fn default() Int32 { 0i32 }
+}
+
+impl Default for Int64 {
+    pub pure fn default() Int64 { 0i64 }
+}
+
+impl Default for UInt8 {
+    pub pure fn default() UInt8 { 0u8 }
+}
+
+impl Default for UInt16 {
+    pub pure fn default() UInt16 { 0u16 }
+}
+
+impl Default for UInt32 {
+    pub pure fn default() UInt32 { 0u32 }
+}
+
+impl Default for UInt64 {
+    pub pure fn default() UInt64 { 0u64 }
+}
+
+impl Default for Float {
+    pub pure fn default() Float { 0.0 }
+}
+
+impl Default for Float32 {
+    pub pure fn default() Float32 { 0.0f32 }
+}
+
+impl Default for Float64 {
+    pub pure fn default() Float64 { 0.0f64 }
+}
+
+impl Default for Bool {
+    pub pure fn default() Bool { false }
+}
+
+impl Default for Text {
+    pub pure fn default() Text { "" }
+}
+
+impl Default for Bytes {
+    pub pure fn default() Bytes { bytes_new(0) }
 }
 
 impl PartialOrd for Int {
@@ -851,10 +916,21 @@ comptime fn _eq_cmp_expr(lhs Text, rhs Text, ty Text) Text {
     let al = type_alias_info(ty)
     let bt = if al.exists { al.base_ty } else { ty }
     if _is_prim_eq_ty(bt) {
-        lhs ++ " == " ++ rhs
-    } else {
-        lhs ++ ".eq(" ++ rhs ++ ")"
+        return lhs ++ " == " ++ rhs
     }
+    if bt == "Bytes" {
+        return "(len(" ++ lhs ++ ") == len(" ++ rhs ++ ") && bytes_eq_range(" ++ lhs ++ ", 0, " ++ rhs ++ ", 0, len(" ++ lhs ++ ")))"
+    }
+    let parts = type_generic_parts(bt)
+    if parts.head == "List" && len(parts.args) == 1 {
+        let elem_cmp = _eq_cmp_expr("__la[__li]", "__lb[__li]", parts.args[0])
+        return "{ let __la = " ++ lhs ++ "; let __lb = " ++ rhs ++ "; var __eq = len(__la) == len(__lb); var __li = 0; while __eq && __li < len(__la) { if !(" ++ elem_cmp ++ ") { __eq = false }; __li += 1 }; __eq }"
+    }
+    if parts.head == "Option" && len(parts.args) == 1 {
+        let elem_cmp = _eq_cmp_expr("__oa", "__ob", parts.args[0])
+        return "(match " ++ lhs ++ " { None => match " ++ rhs ++ " { None => true _ => false } Some(__oa) => match " ++ rhs ++ " { Some(__ob) => " ++ elem_cmp ++ " _ => false } })"
+    }
+    lhs ++ ".eq(" ++ rhs ++ ")"
 }
 
 comptime fn _display_val_expr(val_expr Text, ty Text) Text {
@@ -891,11 +967,7 @@ pub comptime fn derive_eq_impl(info TypeInfo) Text {
             if i > 0 {
                 expr = expr ++ " && "
             }
-            if _is_prim_eq_ty(f.base_ty) {
-                expr = expr ++ "self." ++ f.name ++ " == other." ++ f.name
-            } else {
-                expr = expr ++ "self." ++ f.name ++ ".eq(other." ++ f.name ++ ")"
-            }
+            expr = expr ++ _eq_cmp_expr("self." ++ f.name, "other." ++ f.name, f.base_ty)
             i += 1
         }
         if len(expr) == 0 {
@@ -1064,4 +1136,72 @@ pub comptime fn derive_display_impl(info TypeInfo) Text {
         "}\n"
     }
     ""
+}
+
+comptime fn _default_field_expr(ty Text, base_ty Text) Text {
+    let parts = type_generic_parts(base_ty)
+    let head = parts.head
+    if head == "List" {
+        return "[]"
+    }
+    if head == "Option" {
+        return "None"
+    }
+    if head == "Int" || head == "Int64" || head == "ISize" {
+        return "0"
+    }
+    if head == "Int8" || head == "Int16" || head == "Int32" ||
+    head == "UInt8" || head == "UInt16" || head == "UInt32" ||
+    head == "UInt64" || head == "USize" || head == "Byte" {
+        return "(0 as " ++ head ++ ")"
+    }
+    if head == "Float" || head == "Float64" {
+        return "0.0"
+    }
+    if head == "Float32" {
+        return "0.0f32"
+    }
+    if head == "Float16" {
+        return "0.0f16"
+    }
+    if head == "BFloat16" {
+        return "0.0bf16"
+    }
+    if head == "Bool" {
+        return "false"
+    }
+    if head == "Text" {
+        return "\"\""
+    }
+    if head == "Bytes" {
+        return "bytes_new(0)"
+    }
+    ty ++ ".default()"
+}
+
+@derive_impl(Default)
+pub comptime fn derive_default_impl(info TypeInfo) Text {
+    if info.kind != "Record" {
+        return ""
+    }
+    let hdr = _derive_impl_header(info, "Default")
+    let sty = _derive_self_ty(info)
+    var body = ""
+    var i = 0
+    while i < len(info.fields) {
+        let f = info.fields[i]
+        if i > 0 {
+            body = body ++ ",\n"
+        }
+        let val = if f.has_default { f.default_src } else { _default_field_expr(f.ty, f.base_ty) }
+        body = body ++ "            " ++ f.name ++ " = " ++ val
+        i += 1
+    }
+    hdr ++ " {\n" ++
+    "    pub pure fn default() " ++ sty ++ " {\n" ++
+    "        " ++ info.name ++ " {\n" ++
+    body ++ "\n" ++
+    "        }\n" ++
+    "    }\n" ++
+    "}\n"
 }

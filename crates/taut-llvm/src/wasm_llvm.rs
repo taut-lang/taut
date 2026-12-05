@@ -558,4 +558,122 @@ const bytes = fs.readFileSync({});
         }
         let _ = fs::remove_file(&out_wasm);
     }
+
+    #[test]
+    fn derive_default_eq_json_and_inout_box_handle_zero_cow_in_v8() {
+        if !has_llvm_wasm32_toolchain() {
+            return;
+        }
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let tmp_dir = repo_root.join(format!("target/tmp_m4_v8_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let src_path = tmp_dir.join("m4_test.taut");
+        let out_wasm = tmp_dir.join("m4_test.wasm");
+        let out_mjs = tmp_dir.join("m4_test.mjs");
+
+        let src = r#"
+import std.core.ops
+import std.encoding.json
+
+@derive(Default, Eq, Json)
+pub record CounterState {
+    label Text
+    steps Int = 10
+    score Float32 = 1.5f32
+    vals  List[Float32]
+}
+
+pub pure fn state_create(n Int) CounterState {
+    var s = CounterState.default()
+    s.label = "taut"
+    s.vals = list_filled(n, 0.0f32)
+    s
+}
+
+pub pure fn state_bump(inout s CounterState, idx Int, v Float32) Int {
+    s.steps += 1
+    s.score = s.score + v
+    if idx >= 0 && idx < len(s.vals) {
+        s.vals[idx] = v
+    }
+    s.steps
+}
+
+pub pure fn state_snapshot_json(inout s CounterState) Text {
+    let d0 = CounterState.default()
+    let d1 = CounterState.default()
+    let eq_def = d0 == d1
+    let neq_cur = !(s == d0)
+    if !eq_def || !neq_cur { return "EQ_FAIL" }
+    s.to_json().stringify()
+}
+
+pub fn main() Int { 0 }
+"#;
+        fs::write(&src_path, src).unwrap();
+        let prog = taut_syntax::project::load_package(
+            &src_path,
+            taut_syntax::project::LoadMode::Production,
+        )
+        .expect("load_package failed");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions::default();
+        opts.opt_level = "O2".into();
+        opts.apply_verified_mir(&rep.mir);
+        compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).unwrap();
+        let mjs_src = crate::bindings::emit_wasm_mjs_loader(&prog);
+        fs::write(&out_mjs, mjs_src).unwrap();
+
+        if Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let js = format!(
+                r#"
+import fs from 'node:fs';
+import {{ pathToFileURL }} from 'node:url';
+const {{ loadTautWasm }} = await import(pathToFileURL({:?}).href);
+const eng = await loadTautWasm(fs.readFileSync({:?}));
+const box = eng.boxHandle(eng.state_create(1024));
+const h0 = eng.heapBytes();
+const l0 = eng.liveObjects();
+const s1 = eng.state_bump(box, 0, 2.25);
+const s2 = eng.state_bump(box, 1023, 0.25);
+const h1 = eng.heapBytes();
+const l1 = eng.liveObjects();
+const snap = eng.state_snapshot_json(box);
+eng.freeHandle(box);
+const liveFinal = eng.liveObjects();
+console.log(JSON.stringify({{ s1, s2, heapDelta: h1 - h0, liveDelta: l1 - l0, liveFinal, snapOk: snap.includes('"label":"taut"') && snap.includes('"steps":12') && snap.includes('"score":4') }}));
+"#,
+                out_mjs.to_string_lossy(),
+                out_wasm.to_string_lossy()
+            );
+            let run = Command::new("node")
+                .args(["--input-type=module", "-e", &js])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success()
+                    && stdout.contains("\"s1\":11")
+                    && stdout.contains("\"s2\":12")
+                    && stdout.contains("\"heapDelta\":0")
+                    && stdout.contains("\"liveDelta\":0")
+                    && stdout.contains("\"liveFinal\":0")
+                    && stdout.contains("\"snapOk\":true"),
+                "M4 V8 test failed: stdout={} stderr={}",
+                stdout,
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }

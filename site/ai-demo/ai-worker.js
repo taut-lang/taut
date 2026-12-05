@@ -1,7 +1,7 @@
 // Dedicated Module Worker for Taut's 100% Taut-Compiled In-Browser LLM Engine
 // Imports ONLY compiler-generated ESM artifacts:
-//   - ./taut_ai_engine.mjs + ./taut_ai_engine.wasm (52 KB Wasm32 SIMD Perceus engine)
-//   - ./taut_ai_gpu.mjs    (22 KB zero-extension WebGPU WGSL shaders + ESM host)
+//   - ./taut_ai_engine.mjs + ./taut_ai_engine.wasm (Standalone Wasm32 SIMD Perceus engine)
+//   - ./taut_ai_gpu.mjs    (Zero-extension WebGPU WGSL shaders + ESM host with slab/plan/batch API)
 // Zero external ML runtime dependencies (no ONNX Runtime, no Transformers.js).
 
 import { loadTautWasm } from './taut_ai_engine.mjs';
@@ -103,7 +103,6 @@ async function detectHardware() {
       hasWebGpu = false;
     }
   }
-  // Probe Wasm32 SIMD support (Baseline Widely Available)
   const simdProbe = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
   const hasWasmSimd = typeof WebAssembly !== 'undefined' && WebAssembly.validate(simdProbe);
   return { hasWebGpu, gpuInfo, maxStorageMB, hasWasmSimd };
@@ -200,7 +199,6 @@ async function fetchOrLoadCachedGguf(model, mirrorHost) {
     off += ch.byteLength;
   }
 
-  // Persist to browser Cache API for instant offline reloads
   if (typeof caches !== 'undefined') {
     try {
       self.postMessage({ type: 'progress', phase: 'cache', label: 'Saving weights to browser Cache API...', pct: 84 });
@@ -231,7 +229,7 @@ function disposeSession(sess) {
       try { sess.gpu.device.destroy(); } catch {}
     }
     if (sess.cpu && engine) {
-      for (const h of sess.cpu.handles) engine.freeHandle(h);
+      engine.freeHandle(sess.cpu.modelBox);
     }
     if (sess.tokHandle && engine) {
       engine.freeHandle(sess.tokHandle);
@@ -264,18 +262,15 @@ function gemvEntryForType(ty, name) {
   throw new Error(`Unsupported quantization type ${ty} for tensor "${name}". Supported GGUF weight types: Q4_0 (2), Q4_1 (3), Q8_0 (8).`);
 }
 
-function writeParamSlot(i32View, f32View, slotIdx, ints, floats = []) {
-  const base = (slotIdx * PARAM_STRIDE) >> 2;
-  for (let i = 0; i < 8; i++) i32View[base + i] = ints[i] || 0;
-  for (let i = 0; i < 4; i++) f32View[base + 8 + i] = floats[i] || 0;
-}
-
 async function buildWebGpuBackend(meta, bytes) {
   const gpu = await createTautWebGpu();
   const device = gpu.device;
   const buffers = [];
   let gpuLost = false;
   let gpuErrorMsg = '';
+
+  const track = (buf) => { buffers.push(buf); return buf; };
+  const alloc = (numElems, extraUsage = 0) => track(gpu.allocStorage(numElems, extraUsage));
 
   device.addEventListener('uncapturederror', (ev) => {
     gpuLost = true;
@@ -298,26 +293,21 @@ async function buildWebGpuBackend(meta, bytes) {
   const weightMap = new Map();
   let totalWeightBytes = 0;
 
-  // Upload tensors directly into GPUBuffers, auto-chunking rows if a tensor exceeds maxStorageBufferBindingSize
   for (const t of meta.tensors) {
     const start = meta.data_start + t.rel_off;
     const slice = bytes.subarray(start, start + t.bytes);
     totalWeightBytes += t.bytes;
 
     if (t.bytes <= maxBind || t.d1 <= 1) {
-      const buf = gpu.makeBuffer(slice, GPUBufferUsage.STORAGE);
-      buffers.push(buf);
+      const buf = track(gpu.makeBuffer(slice, GPUBufferUsage.STORAGE));
       weightMap.set(t.name, { ...t, chunks: [{ buf, nRows: t.d1, rowOffset: 0 }] });
     } else {
       const rowBytes = Math.round(t.bytes / t.d1);
-      // Align chunk rows to multiple of 4 (matches 4-row/WG GEMV and guarantees 4-byte row byte offsets)
       const maxRows = Math.max(4, Math.floor(maxBind / rowBytes / 4) * 4);
       const chunks = [];
       for (let r0 = 0; r0 < t.d1; r0 += maxRows) {
         const nRows = Math.min(maxRows, t.d1 - r0);
-        const cSlice = slice.subarray(r0 * rowBytes, (r0 + nRows) * rowBytes);
-        const buf = gpu.makeBuffer(cSlice, GPUBufferUsage.STORAGE);
-        buffers.push(buf);
+        const buf = track(gpu.makeBuffer(slice.subarray(r0 * rowBytes, (r0 + nRows) * rowBytes), GPUBufferUsage.STORAGE));
         chunks.push({ buf, nRows, rowOffset: r0 });
       }
       weightMap.set(t.name, { ...t, chunks });
@@ -338,92 +328,60 @@ async function buildWebGpuBackend(meta, bytes) {
   const isNeox = meta.arch === 'qwen2' ? 1 : 0;
   const invSqrtHd = 1.0 / Math.sqrt(hd);
 
-  function allocStorage(numElements, extraUsage = 0) {
-    const buf = device.createBuffer({
-      size: Math.max(16, Math.ceil((numElements * 4) / 4) * 4),
-      usage: GPUBufferUsage.STORAGE | extraUsage,
-    });
-    buffers.push(buf);
-    return buf;
-  }
-
-  const xBuf = allocStorage(dModel);
-  const xnBuf = allocStorage(dModel);
-  const qBuf = allocStorage(qDim);
-  const kBuf = allocStorage(kvDim);
-  const vBuf = allocStorage(kvDim);
-  const attnBuf = allocStorage(qDim);
-  const gateBuf = allocStorage(dFf);
-  const upBuf = allocStorage(dFf);
-  const logitsBuf = allocStorage(vocab, GPUBufferUsage.COPY_SRC);
-  const partValBuf = allocStorage(64);
-  const partIdxBuf = allocStorage(64);
-  const tokOutBuf = allocStorage(4, GPUBufferUsage.COPY_SRC);
+  const xBuf = alloc(dModel);
+  const xnBuf = alloc(dModel);
+  const qBuf = alloc(qDim);
+  const kBuf = alloc(kvDim);
+  const vBuf = alloc(kvDim);
+  const attnBuf = alloc(qDim);
+  const gateBuf = alloc(dFf);
+  const upBuf = alloc(dFf);
+  const logitsBuf = alloc(vocab, GPUBufferUsage.COPY_SRC);
+  const partValBuf = alloc(64);
+  const partIdxBuf = alloc(64);
+  const tokOutBuf = alloc(4, GPUBufferUsage.COPY_SRC);
 
   const kvLayerFloats = nKv * MAX_CTX * hd;
-  const kCacheBuf = allocStorage(nLayers * kvLayerFloats);
-  const vCacheBuf = allocStorage(nLayers * kvLayerFloats);
+  const kCacheBuf = alloc(nLayers * kvLayerFloats);
+  const vCacheBuf = alloc(nLayers * kvLayerFloats);
 
-  const tokStageBuf = device.createBuffer({
-    size: 16,
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-  });
-  buffers.push(tokStageBuf);
+  const tokStageBuf = track(device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
+  const logitsStageBuf = track(device.createBuffer({ size: Math.max(16, vocab * 4), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
 
-  const logitsStageBuf = device.createBuffer({
-    size: Math.max(16, vocab * 4),
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-  });
-  buffers.push(logitsStageBuf);
-
-  // Dynamic parameter slab: slot 0 = embed, slots 1..2*nLayers = (rope_kv, gqa_attn) per layer
-  const dynSlots = 1 + 2 * nLayers;
-  const dynArrayBuf = new ArrayBuffer(dynSlots * PARAM_STRIDE);
-  const dynI32 = new Int32Array(dynArrayBuf);
-  const dynF32 = new Float32Array(dynArrayBuf);
-  const dynParamBuf = device.createBuffer({
-    size: dynArrayBuf.byteLength,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-  buffers.push(dynParamBuf);
-
-  // Static parameter slab (generous upper bound: 16 slots/layer + 12 tail)
-  const staticEntries = [];
-  function allocStaticSlot(ints, floats = []) {
-    const idx = staticEntries.length;
-    staticEntries.push({ ints, floats });
-    return idx;
+  // Compiler-emitted uniform slabs (aligned to 256B minUniformBufferOffsetAlignment)
+  const dynSlab = gpu.createUniformSlab(1 + 2 * nLayers, PARAM_STRIDE);
+  track(dynSlab.buffer);
+  dynSlab.setSlot(0, [0, dModel]);
+  for (let l = 0; l < nLayers; l++) {
+    const kvOff = l * kvLayerFloats;
+    dynSlab.setSlot(1 + l * 2, [0, nHeads, nKv, hd, isNeox, kvOff, MAX_CTX], [ropeTheta]);
+    dynSlab.setSlot(2 + l * 2, [1, nHeads, nKv, hd, kvOff, MAX_CTX], [invSqrtHd]);
   }
 
-  // First pass: collect static parameter slots so we can allocate exact staticParamBuf
-  const staticOpsSpec = [];
-  const layerOpsSpec = [];
+  const staticEntries = [];
+  const allocStatic = (ints, floats = []) => {
+    const idx = staticEntries.length;
+    staticEntries.push({ ints, floats });
+    return { __staticSlot: idx };
+  };
 
   const embT = weightMap.get('token_embd.weight');
   if (!embT) throw new Error('GGUF missing token_embd.weight');
   const embEntry = embT.ty === 2 ? 'k_embed_q4_0' : embT.ty === 8 ? 'k_embed_q8_0' : null;
   if (!embEntry) throw new Error(`Unsupported token_embd.weight type ${embT.ty}`);
 
-  // Pre-fill constant fields of dynamic slots
-  writeParamSlot(dynI32, dynF32, 0, [0, dModel]);
-  for (let l = 0; l < nLayers; l++) {
-    const kvOff = l * kvLayerFloats;
-    writeParamSlot(dynI32, dynF32, 1 + l * 2, [0, nHeads, nKv, hd, isNeox, kvOff, MAX_CTX], [ropeTheta]);
-    writeParamSlot(dynI32, dynF32, 2 + l * 2, [1, nHeads, nKv, hd, kvOff, MAX_CTX], [invSqrtHd]);
-  }
-
-  function pushGemvOps(list, tInfo, inBuf, outBuf, addOut) {
+  const pushGemv = (list, tInfo, inBuf, outBuf, addOut) => {
     const entry = gemvEntryForType(tInfo.ty, tInfo.name);
     for (const ch of tInfo.chunks) {
-      const slot = allocStaticSlot([ch.nRows, tInfo.d0, addOut, ch.rowOffset]);
       list.push({
         entry,
         wgX: Math.ceil(ch.nRows / 4),
-        bindings: [ch.buf, inBuf, outBuf, { staticSlot: slot }],
+        bindings: [ch.buf, inBuf, outBuf, allocStatic([ch.nRows, tInfo.d0, addOut, ch.rowOffset])],
       });
     }
-  }
+  };
 
+  const layerOpsSpec = [];
   for (let l = 0; l < nLayers; l++) {
     const p = `blk.${l}.`;
     const attnNorm = weightMap.get(p + 'attn_norm.weight');
@@ -435,106 +393,74 @@ async function buildWebGpuBackend(meta, bytes) {
     const wGate = weightMap.get(p + 'ffn_gate.weight');
     const wUp = weightMap.get(p + 'ffn_up.weight');
     const wDown = weightMap.get(p + 'ffn_down.weight');
-
     if (!attnNorm || !wQ || !wK || !wV || !wO || !ffnNorm || !wGate || !wUp || !wDown) {
       throw new Error(`Missing required layer-${l} weights in GGUF`);
     }
 
-    const normSlot = allocStaticSlot([dModel], [rmsEps]);
-    layerOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, attnNorm.chunks[0].buf, xnBuf, { staticSlot: normSlot }] });
-
-    pushGemvOps(layerOpsSpec, wQ, xnBuf, qBuf, 0);
+    layerOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, attnNorm.chunks[0].buf, xnBuf, allocStatic([dModel], [rmsEps])] });
+    pushGemv(layerOpsSpec, wQ, xnBuf, qBuf, 0);
     if (weightMap.has(p + 'attn_q.bias')) {
-      const bs = allocStaticSlot([qDim]);
-      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(qDim / 64), bindings: [qBuf, weightMap.get(p + 'attn_q.bias').chunks[0].buf, { staticSlot: bs }] });
+      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(qDim / 64), bindings: [qBuf, weightMap.get(p + 'attn_q.bias').chunks[0].buf, allocStatic([qDim])] });
     }
-    pushGemvOps(layerOpsSpec, wK, xnBuf, kBuf, 0);
+    pushGemv(layerOpsSpec, wK, xnBuf, kBuf, 0);
     if (weightMap.has(p + 'attn_k.bias')) {
-      const bs = allocStaticSlot([kvDim]);
-      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(kvDim / 64), bindings: [kBuf, weightMap.get(p + 'attn_k.bias').chunks[0].buf, { staticSlot: bs }] });
+      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(kvDim / 64), bindings: [kBuf, weightMap.get(p + 'attn_k.bias').chunks[0].buf, allocStatic([kvDim])] });
     }
-    pushGemvOps(layerOpsSpec, wV, xnBuf, vBuf, 0);
+    pushGemv(layerOpsSpec, wV, xnBuf, vBuf, 0);
     if (weightMap.has(p + 'attn_v.bias')) {
-      const bs = allocStaticSlot([kvDim]);
-      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(kvDim / 64), bindings: [vBuf, weightMap.get(p + 'attn_v.bias').chunks[0].buf, { staticSlot: bs }] });
+      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(kvDim / 64), bindings: [vBuf, weightMap.get(p + 'attn_v.bias').chunks[0].buf, allocStatic([kvDim])] });
     }
 
-    // RoPE + KV Cache store (dynamic slot 1 + l*2)
     layerOpsSpec.push({
       entry: 'k_rope_kv',
       wgX: Math.ceil((nHeads * (hd >> 1)) / 64),
-      bindings: [qBuf, kBuf, vBuf, kCacheBuf, vCacheBuf, { dynSlot: 1 + l * 2 }],
+      bindings: [qBuf, kBuf, vBuf, kCacheBuf, vCacheBuf, dynSlab.binding(1 + l * 2)],
     });
-    // GQA Attention (dynamic slot 2 + l*2)
     layerOpsSpec.push({
       entry: 'k_gqa_attn',
       wgX: nHeads,
-      bindings: [qBuf, kCacheBuf, vCacheBuf, attnBuf, { dynSlot: 2 + l * 2 }],
+      bindings: [qBuf, kCacheBuf, vCacheBuf, attnBuf, dynSlab.binding(2 + l * 2)],
     });
-    // Attention Output projection + Fused Residual Add (`addOut = 1`)
-    pushGemvOps(layerOpsSpec, wO, attnBuf, xBuf, 1);
+    pushGemv(layerOpsSpec, wO, attnBuf, xBuf, 1);
 
-    // FFN RMSNorm + SwiGLU MLP + Fused Residual Add (`addOut = 1`)
-    const fnormSlot = allocStaticSlot([dModel], [rmsEps]);
-    layerOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, ffnNorm.chunks[0].buf, xnBuf, { staticSlot: fnormSlot }] });
-    pushGemvOps(layerOpsSpec, wGate, xnBuf, gateBuf, 0);
-    pushGemvOps(layerOpsSpec, wUp, xnBuf, upBuf, 0);
-    const swiSlot = allocStaticSlot([dFf]);
-    layerOpsSpec.push({ entry: 'k_swiglu', wgX: Math.ceil(dFf / 64), bindings: [gateBuf, upBuf, { staticSlot: swiSlot }] });
-    pushGemvOps(layerOpsSpec, wDown, gateBuf, xBuf, 1);
+    layerOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, ffnNorm.chunks[0].buf, xnBuf, allocStatic([dModel], [rmsEps])] });
+    pushGemv(layerOpsSpec, wGate, xnBuf, gateBuf, 0);
+    pushGemv(layerOpsSpec, wUp, xnBuf, upBuf, 0);
+    layerOpsSpec.push({ entry: 'k_swiglu', wgX: Math.ceil(dFf / 64), bindings: [gateBuf, upBuf, allocStatic([dFf])] });
+    pushGemv(layerOpsSpec, wDown, gateBuf, xBuf, 1);
   }
 
-  // Output norm + LM head
   const outNorm = weightMap.get('output_norm.weight');
   const lmHead = weightMap.get('output.weight') || embT;
-  const logitsOpsSpec = [];
-  const outNormSlot = allocStaticSlot([dModel], [rmsEps]);
-  logitsOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, outNorm.chunks[0].buf, xnBuf, { staticSlot: outNormSlot }] });
-  pushGemvOps(logitsOpsSpec, lmHead, xnBuf, logitsBuf, 0);
+  const logitsOpsSpec = [
+    { entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, outNorm.chunks[0].buf, xnBuf, allocStatic([dModel], [rmsEps])] },
+  ];
+  pushGemv(logitsOpsSpec, lmHead, xnBuf, logitsBuf, 0);
 
-  // 2-Stage GPU Argmax (4-byte readback!)
-  const argmaxOpsSpec = [];
-  const arg1Slot = allocStaticSlot([vocab]);
-  const arg2Slot = allocStaticSlot([64]);
-  argmaxOpsSpec.push({ entry: 'k_argmax_s1', wgX: 64, bindings: [logitsBuf, partValBuf, partIdxBuf, { staticSlot: arg1Slot }] });
-  argmaxOpsSpec.push({ entry: 'k_argmax_s2', wgX: 1, bindings: [partValBuf, partIdxBuf, tokOutBuf, { staticSlot: arg2Slot }] });
+  const argmaxOpsSpec = [
+    { entry: 'k_argmax_s1', wgX: 64, bindings: [logitsBuf, partValBuf, partIdxBuf, allocStatic([vocab])] },
+    { entry: 'k_argmax_s2', wgX: 1, bindings: [partValBuf, partIdxBuf, tokOutBuf, allocStatic([64])] },
+  ];
 
-  // Build & upload static parameter slab once
-  const staticArrayBuf = new ArrayBuffer(Math.max(1, staticEntries.length) * PARAM_STRIDE);
-  const staticI32 = new Int32Array(staticArrayBuf);
-  const staticF32 = new Float32Array(staticArrayBuf);
+  const staticSlab = gpu.createUniformSlab(staticEntries.length, PARAM_STRIDE);
+  track(staticSlab.buffer);
   for (let i = 0; i < staticEntries.length; i++) {
-    writeParamSlot(staticI32, staticF32, i, staticEntries[i].ints, staticEntries[i].floats);
+    staticSlab.setSlot(i, staticEntries[i].ints, staticEntries[i].floats);
   }
-  const staticParamBuf = gpu.makeBuffer(new Uint8Array(staticArrayBuf), GPUBufferUsage.UNIFORM);
-  buffers.push(staticParamBuf);
+  staticSlab.upload();
 
-  function bakeOp(spec) {
-    const pipeline = gpu.getPipeline(spec.entry);
-    const resolved = spec.bindings.map((b) => {
-      if (b && typeof b.staticSlot === 'number') {
-        return { buffer: staticParamBuf, offset: b.staticSlot * PARAM_STRIDE, size: 48 };
-      }
-      if (b && typeof b.dynSlot === 'number') {
-        return { buffer: dynParamBuf, offset: b.dynSlot * PARAM_STRIDE, size: 48 };
-      }
-      return b;
-    });
-    return {
-      pipeline,
-      bg: gpu.createBindGroup(spec.entry, resolved),
-      wgX: spec.wgX,
-    };
-  }
+  const resolveBindings = (ops) =>
+    ops.map((op) => ({
+      ...op,
+      bindings: op.bindings.map((b) => (b && typeof b.__staticSlot === 'number' ? staticSlab.binding(b.__staticSlot) : b)),
+    }));
 
-  const embedOp = bakeOp({
-    entry: embEntry,
-    wgX: Math.ceil(dModel / 64),
-    bindings: [embT.chunks[0].buf, xBuf, { dynSlot: 0 }],
-  });
-  const layerOps = layerOpsSpec.map(bakeOp);
-  const logitsOps = logitsOpsSpec.map(bakeOp);
-  const argmaxOps = argmaxOpsSpec.map(bakeOp);
+  const embedPlan = gpu.bakePlan([
+    { entry: embEntry, wgX: Math.ceil(dModel / 64), bindings: [embT.chunks[0].buf, xBuf, dynSlab.binding(0)] },
+  ]);
+  const layerPlan = gpu.bakePlan(resolveBindings(layerOpsSpec));
+  const logitsPlan = gpu.bakePlan(resolveBindings(logitsOpsSpec));
+  const argmaxPlan = gpu.bakePlan(resolveBindings(argmaxOpsSpec));
 
   const valErr = await device.popErrorScope();
   const oomErr = await device.popErrorScope();
@@ -548,55 +474,28 @@ async function buildWebGpuBackend(meta, bytes) {
 
   async function forwardToken(tokId, pos, wantLogits, greedy, tempMilli, topK, topPMilli, seed) {
     if (gpuLost) throw new Error(gpuErrorMsg || 'WebGPU device lost');
-    // Update only the dynamic ints (tokId, pos, seq_len) in our 16 KB slab
-    dynI32[0] = tokId;
+
+    dynSlab.i32[0] = tokId;
     for (let l = 0; l < nLayers; l++) {
-      dynI32[((1 + l * 2) * PARAM_STRIDE) >> 2] = pos;
-      dynI32[((2 + l * 2) * PARAM_STRIDE) >> 2] = pos + 1;
+      dynSlab.i32[((1 + l * 2) * PARAM_STRIDE) >> 2] = pos;
+      dynSlab.i32[((2 + l * 2) * PARAM_STRIDE) >> 2] = pos + 1;
     }
-    device.queue.writeBuffer(dynParamBuf, 0, dynArrayBuf);
+    dynSlab.upload();
 
     if (!validatedFirstRun) device.pushErrorScope('validation');
-    const enc = device.createCommandEncoder();
-    const pass = enc.beginComputePass();
-
-    pass.setPipeline(embedOp.pipeline);
-    pass.setBindGroup(0, embedOp.bg);
-    pass.dispatchWorkgroups(embedOp.wgX);
-
-    for (let i = 0; i < layerOps.length; i++) {
-      const op = layerOps[i];
-      pass.setPipeline(op.pipeline);
-      pass.setBindGroup(0, op.bg);
-      pass.dispatchWorkgroups(op.wgX);
-    }
-
+    const batch = gpu.beginBatch();
+    batch.runPlan(embedPlan);
+    batch.runPlan(layerPlan);
     if (wantLogits) {
-      for (let i = 0; i < logitsOps.length; i++) {
-        const op = logitsOps[i];
-        pass.setPipeline(op.pipeline);
-        pass.setBindGroup(0, op.bg);
-        pass.dispatchWorkgroups(op.wgX);
-      }
+      batch.runPlan(logitsPlan);
       if (greedy) {
-        for (let i = 0; i < argmaxOps.length; i++) {
-          const op = argmaxOps[i];
-          pass.setPipeline(op.pipeline);
-          pass.setBindGroup(0, op.bg);
-          pass.dispatchWorkgroups(op.wgX);
-        }
-      }
-    }
-    pass.end();
-
-    if (wantLogits) {
-      if (greedy) {
-        enc.copyBufferToBuffer(tokOutBuf, 0, tokStageBuf, 0, 4);
+        batch.runPlan(argmaxPlan);
+        batch.copyBufferToBuffer(tokOutBuf, 0, tokStageBuf, 0, 4);
       } else {
-        enc.copyBufferToBuffer(logitsBuf, 0, logitsStageBuf, 0, vocab * 4);
+        batch.copyBufferToBuffer(logitsBuf, 0, logitsStageBuf, 0, vocab * 4);
       }
     }
-    device.queue.submit([enc.finish()]);
+    batch.submit();
 
     if (!validatedFirstRun) {
       validatedFirstRun = true;
@@ -619,115 +518,95 @@ async function buildWebGpuBackend(meta, bytes) {
     return engine.sample_next_token(logitsCopy, vocab, tempMilli, topK, topPMilli, seed);
   }
 
-  return {
-    device,
-    buffers,
-    totalWeightBytes,
-    forwardToken,
-  };
+  return { device, buffers, totalWeightBytes, forwardToken };
 }
 
+const LAYER_WEIGHT_SLOTS = [
+  ['attn_norm.weight', 0],
+  ['attn_q.weight', 1],
+  ['attn_k.weight', 2],
+  ['attn_v.weight', 3],
+  ['attn_output.weight', 4],
+  ['ffn_norm.weight', 5],
+  ['ffn_gate.weight', 6],
+  ['ffn_up.weight', 7],
+  ['ffn_down.weight', 8],
+  ['attn_q.bias', 9],
+  ['attn_k.bias', 10],
+  ['attn_v.bias', 11],
+];
+
+// Full N-layer Transformer runs inside Taut Wasm32 SIMD (`CpuModel`) via 1 JS <-> Wasm call/token!
 function buildCpuBackend(eng, meta, bytes) {
-  const tMap = new Map();
-  const handles = [];
-  let totalWeightBytes = 0;
-
-  for (const t of meta.tensors) {
-    const start = meta.data_start + t.rel_off;
-    const slice = bytes.subarray(start, start + t.bytes);
-    totalWeightBytes += t.bytes;
-    const h = eng.writeBytes(slice);
-    tMap.set(t.name, { ...t, h });
-    handles.push(h);
-  }
-
-  const dModel = meta.d_model;
-  const dFf = meta.d_ff;
-  const nLayers = meta.n_layers;
-  const nHeads = meta.n_heads;
-  const nKv = meta.n_kv;
-  const hd = meta.head_dim;
-  const vocab = meta.vocab_size;
-  const rmsEps = u32ToF32(meta.rms_eps_u32);
-  const ropeTheta = u32ToF32(meta.rope_theta_u32);
   const isNeox = meta.arch === 'qwen2' ? 1 : 0;
+  const modelBox = eng.boxHandle(
+    eng.cpu_model_create(
+      meta.n_layers,
+      meta.d_model,
+      meta.d_ff,
+      meta.n_heads,
+      meta.n_kv,
+      meta.head_dim,
+      meta.vocab_size,
+      MAX_CTX,
+      isNeox,
+      meta.rms_eps_u32 >>> 0,
+      meta.rope_theta_u32 >>> 0,
+    ),
+  );
 
-  const kHandles = Array.from({ length: nLayers }, () => {
-    const h = eng.writeF32List(new Float32Array(nKv * MAX_CTX * hd));
-    handles.push(h);
-    return h;
-  });
-  const vHandles = Array.from({ length: nLayers }, () => {
-    const h = eng.writeF32List(new Float32Array(nKv * MAX_CTX * hd));
-    handles.push(h);
-    return h;
-  });
+  const tMap = new Map();
+  let totalWeightBytes = 0;
+  for (const t of meta.tensors) {
+    tMap.set(t.name, t);
+    totalWeightBytes += t.bytes;
+  }
+  const sliceOf = (t) => bytes.subarray(meta.data_start + t.rel_off, meta.data_start + t.rel_off + t.bytes);
 
   const embT = tMap.get('token_embd.weight');
   const outNormT = tMap.get('output_norm.weight');
-  const lmHeadT = tMap.get('output.weight') || embT;
-  if (!embT || !outNormT) throw new Error('GGUF missing required embedding/norm weights');
+  if (!embT || !outNormT) {
+    eng.freeHandle(modelBox);
+    throw new Error('GGUF missing required embedding/norm weights');
+  }
 
-  function gemv(tInfo, xVec) {
-    if (tInfo.ty === 2) return eng.cpu_q4_0_gemv(tInfo.h, xVec, tInfo.d1, tInfo.d0);
-    if (tInfo.ty === 3) return eng.cpu_q4_1_gemv(tInfo.h, xVec, tInfo.d1, tInfo.d0);
-    if (tInfo.ty === 8) return eng.cpu_q8_0_gemv(tInfo.h, xVec, tInfo.d1, tInfo.d0);
-    throw new Error(`Unsupported quantization type ${tInfo.ty} for ${tInfo.name}`);
+  eng.cpu_model_set_global(modelBox, 0, sliceOf(embT), embT.ty);
+  eng.cpu_model_set_global(modelBox, 1, sliceOf(outNormT), outNormT.ty);
+  if (tMap.has('output.weight')) {
+    const lmT = tMap.get('output.weight');
+    eng.cpu_model_set_global(modelBox, 2, sliceOf(lmT), lmT.ty);
+  }
+
+  for (let l = 0; l < meta.n_layers; l++) {
+    const prefix = `blk.${l}.`;
+    for (const [suffix, slot] of LAYER_WEIGHT_SLOTS) {
+      const t = tMap.get(prefix + suffix);
+      if (t) {
+        eng.cpu_model_set_layer(modelBox, l, slot, sliceOf(t), t.ty);
+      } else if (slot <= 8) {
+        eng.freeHandle(modelBox);
+        throw new Error(`Missing required layer-${l} weight: ${prefix}${suffix}`);
+      }
+    }
   }
 
   async function forwardToken(tokId, pos, wantLogits, greedy, tempMilli, topK, topPMilli, seed) {
-    let x = embT.ty === 2
-      ? eng.cpu_embed_q4_0(embT.h, tokId, dModel)
-      : eng.cpu_embed_q8_0(embT.h, tokId, dModel);
-
-    const kvTotal = nKv * MAX_CTX * hd;
-    for (let l = 0; l < nLayers; l++) {
-      const p = `blk.${l}.`;
-      const xn = eng.cpu_rmsnorm(x, tMap.get(p + 'attn_norm.weight').h, dModel, rmsEps);
-      let q = gemv(tMap.get(p + 'attn_q.weight'), xn);
-      let k = gemv(tMap.get(p + 'attn_k.weight'), xn);
-      let v = gemv(tMap.get(p + 'attn_v.weight'), xn);
-      if (tMap.has(p + 'attn_q.bias')) q = eng.cpu_add_f32_bytes(q, tMap.get(p + 'attn_q.bias').h, q.length);
-      if (tMap.has(p + 'attn_k.bias')) k = eng.cpu_add_f32_bytes(k, tMap.get(p + 'attn_k.bias').h, k.length);
-      if (tMap.has(p + 'attn_v.bias')) v = eng.cpu_add_f32_bytes(v, tMap.get(p + 'attn_v.bias').h, v.length);
-
-      q = eng.cpu_rope(q, pos, nHeads, hd, isNeox, ropeTheta);
-      k = eng.cpu_rope(k, pos, nKv, hd, isNeox, ropeTheta);
-
-      // Zero-copy write directly into pinned Wasm linear-memory KV buffers
-      const kPtr = eng.exports.taut_wasm_text_ptr(kHandles[l]);
-      const vPtr = eng.exports.taut_wasm_text_ptr(vHandles[l]);
-      const kView = new Float32Array(eng.exports.memory.buffer, kPtr, kvTotal);
-      const vView = new Float32Array(eng.exports.memory.buffer, vPtr, kvTotal);
-      for (let kh = 0; kh < nKv; kh++) {
-        const dst = kh * MAX_CTX * hd + pos * hd;
-        const src = kh * hd;
-        kView.set(k.subarray(src, src + hd), dst);
-        vView.set(v.subarray(src, src + hd), dst);
-      }
-
-      const attn = eng.cpu_gqa_attn(q, kHandles[l], vHandles[l], pos + 1, nHeads, nKv, hd, MAX_CTX);
-      const o = gemv(tMap.get(p + 'attn_output.weight'), attn);
-      x = eng.cpu_add_vec(x, o, dModel);
-
-      const fn = eng.cpu_rmsnorm(x, tMap.get(p + 'ffn_norm.weight').h, dModel, rmsEps);
-      const gate = gemv(tMap.get(p + 'ffn_gate.weight'), fn);
-      const up = gemv(tMap.get(p + 'ffn_up.weight'), fn);
-      const swi = eng.cpu_swiglu(gate, up, dFf);
-      const down = gemv(tMap.get(p + 'ffn_down.weight'), swi);
-      x = eng.cpu_add_vec(x, down, dModel);
-    }
-
+    const nextTok = eng.cpu_model_forward_token(
+      modelBox,
+      tokId,
+      pos,
+      wantLogits ? 1 : 0,
+      greedy ? 0 : tempMilli,
+      topK,
+      topPMilli,
+      seed,
+    );
     // Yield via MessageChannel (zero timer throttling) so Stop messages remain instant
     await yieldToEventLoop();
-    if (!wantLogits) return -1;
-
-    const xn = eng.cpu_rmsnorm(x, outNormT.h, dModel, rmsEps);
-    const logits = gemv(lmHeadT, xn);
-    return eng.sample_next_token(logits, vocab, greedy ? 0 : tempMilli, topK, topPMilli, seed);
+    return nextTok;
   }
 
-  return { handles, totalWeightBytes, forwardToken };
+  return { modelBox, totalWeightBytes, forwardToken };
 }
 
 function buildChatMlPrompt(messages, systemPrompt) {
@@ -743,7 +622,6 @@ async function handleLoad({ modelId, devicePref, mirrorHost, localBytes, localNa
   const t0 = performance.now();
   const eng = await ensureWasmEngine();
 
-  // Release any previous model cleanly and verify Perceus RC returns to 0
   disposeSession(activeSession);
   activeSession = null;
 
@@ -759,12 +637,11 @@ async function handleLoad({ modelId, devicePref, mirrorHost, localBytes, localNa
 
   const bytes = localBytes ? new Uint8Array(localBytes) : await fetchOrLoadCachedGguf(model, mirrorHost);
 
-  self.postMessage({ type: 'progress', phase: 'parse', label: 'Parsing GGUF header & loading BPE in Taut Wasm32...', pct: 87 });
+  self.postMessage({ type: 'progress', phase: 'parse', label: 'Parsing GGUF header & loading flat-pool BPE in Taut Wasm32...', pct: 87 });
   const { meta, hdrSlice } = parseGgufWithFallback(eng, bytes);
   const tokHandle = eng.bpe_load(hdrSlice);
   const vocabSize = eng.bpe_vocab_size(tokHandle);
 
-  // Discover ChatML stop tokens from the loaded BPE table
   const stopTokens = new Set([meta.eos_id]);
   for (const sp of ['<|im_end|>', '<|endoftext|>']) {
     const csv = eng.bpe_encode_csv(tokHandle, sp);
@@ -792,7 +669,7 @@ async function handleLoad({ modelId, devicePref, mirrorHost, localBytes, localNa
   }
 
   if (!gpu) {
-    self.postMessage({ type: 'progress', phase: 'cpu', label: 'Pinning quantized weights into Taut Wasm32 SIMD heap...', pct: 92 });
+    self.postMessage({ type: 'progress', phase: 'cpu', label: 'Loading CpuModel into Taut Wasm32 SIMD heap...', pct: 92 });
     cpu = buildCpuBackend(eng, meta, bytes);
     backend = 'cpu';
   }
@@ -808,6 +685,7 @@ async function handleLoad({ modelId, devicePref, mirrorHost, localBytes, localNa
     stopTokens,
     gpu,
     cpu,
+    kvTokens: [], // Exact token IDs currently populated in KV cache positions 0..kvTokens.length-1
     totalWeightBytes: gpu ? gpu.totalWeightBytes : cpu.totalWeightBytes,
   };
 
@@ -864,18 +742,29 @@ async function handleGenerate({ messages, maxNewTokens, temperature }) {
     promptIds = promptIds.slice(promptIds.length - (MAX_CTX - 64));
   }
 
+  // Multi-turn KV Cache Prefix Reuse: keep matching prefix strictly < promptIds.length
+  let commonPrefix = 0;
+  const maxMatch = Math.min(sess.kvTokens.length, Math.max(0, promptIds.length - 1));
+  while (commonPrefix < maxMatch && sess.kvTokens[commonPrefix] === promptIds[commonPrefix]) {
+    commonPrefix += 1;
+  }
+  sess.kvTokens.length = commonPrefix;
+
   const forward = sess.backend === 'webgpu' ? sess.gpu.forwardToken : sess.cpu.forwardToken;
   const tStart = performance.now();
   let nextTok = -1;
 
-  // Prefill prompt tokens
-  for (let i = 0; i < promptIds.length; i++) {
+  // Prefill ONLY the uncached suffix of promptIds
+  const prefillCount = promptIds.length - commonPrefix;
+  for (let i = commonPrefix; i < promptIds.length; i++) {
     if (stopRequested) break;
     const isLast = i === promptIds.length - 1;
-    if (sess.backend === 'cpu' && (i === 0 || (i + 1) % 4 === 0 || isLast)) {
-      self.postMessage({ type: 'prefill', done: i + 1, total: promptIds.length });
+    const doneSteps = i - commonPrefix + 1;
+    if (sess.backend === 'cpu' && (doneSteps === 1 || doneSteps % 4 === 0 || isLast)) {
+      self.postMessage({ type: 'prefill', done: doneSteps, total: prefillCount, reused: commonPrefix });
     }
     nextTok = await forward(promptIds[i], i, isLast, greedy, tempMilli, 40, 900, (Date.now() ^ i) >>> 0);
+    sess.kvTokens.push(promptIds[i]);
   }
 
   const tFirst = performance.now();
@@ -911,7 +800,9 @@ async function handleGenerate({ messages, maxNewTokens, temperature }) {
 
     if (generated >= maxTokens || pos >= MAX_CTX - 1 || stopRequested) break;
     seed = (seed + 0x7f4a7c15) >>> 0;
-    nextTok = await forward(nextTok, pos, true, greedy, tempMilli, 40, 900, seed);
+    const fedTok = nextTok;
+    nextTok = await forward(fedTok, pos, true, greedy, tempMilli, 40, 900, seed);
+    sess.kvTokens.push(fedTok);
     pos += 1;
   }
 
@@ -926,6 +817,7 @@ async function handleGenerate({ messages, maxNewTokens, temperature }) {
     stopped: stopRequested,
     tokens: generated,
     promptTokens: promptIds.length,
+    reusedPrefixTokens: commonPrefix,
     ttftMs,
     tps: finalTps,
     bandwidthGBs: finalBw,
@@ -986,6 +878,7 @@ self.addEventListener('message', async (ev) => {
       await handleGenerate(msg);
     }
   } catch (err) {
+    if (activeSession) activeSession.kvTokens = [];
     self.postMessage({ type: 'error', message: err?.message || String(err) });
   } finally {
     busy = false;

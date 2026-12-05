@@ -2,6 +2,7 @@
 // Built on canonical zero-copy binary primitives from `std.nn.gguf`.
 
 import std.core.types
+import std.core.ops
 import std.text.text
 import std.text.builder
 pub import std.nn.gguf
@@ -29,6 +30,7 @@ pub record GgufTensorInfo {
     byte_off Int // Absolute byte offset from start of GGUF file!
 }
 
+@derive(Default)
 pub record GgufModelMeta {
     arch          Text
     n_layers      Int
@@ -41,10 +43,10 @@ pub record GgufModelMeta {
     d_ff_expert   Int
     d_ff_shared   Int
     vocab_size    Int
-    bos_id        Int
-    eos_id        Int
-    rope_theta    Float
-    rms_eps       Float
+    bos_id        Int = 1
+    eos_id        Int = 2
+    rope_theta    Float = 10000.0
+    rms_eps       Float = 0.00001
     data_start    Int
     vocab         List[Text]
     tok_buckets   List[Int] // 262144-entry FNV-1a open-addressed hash table -> tok_id + 1 (0=empty)

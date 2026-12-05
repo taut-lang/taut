@@ -16,6 +16,7 @@
 //   - Pure-Taut Sparse MoE with bounded GPU LRU cache + uncached SSD `pread` streaming
 
 import std.core.types
+import std.core.ops
 import std.os.io
 import std.text.text
 import std.text.builder
@@ -50,6 +51,7 @@ pub record GenerateResult {
     tok_per_sec   Float
 }
 
+@derive(Default)
 pub record LLM {
     ready       Bool
     err_msg     Text
@@ -62,7 +64,7 @@ pub record LLM {
     lm_ty       Int
     all_q8_0    Bool
     out_norm    Int
-    rope_freqs  Int
+    rope_freqs  Int = -1
     layers      List[LayerWeights]
     b_x         Int
     b_xn        Int
@@ -86,43 +88,13 @@ pub record LLM {
     max_ctx     Int
 }
 
-fn empty_pipelines() hal.LlmPipelines {
-    hal.LlmPipelines {
-        lib = 0, embed_q8_0 = 0, embed_q4_0 = 0, embed_q6_k = 0,
-        embed_q8_0_batch = 0, embed_q4_0_batch = 0, embed_q6_k_batch = 0,
-        rmsnorm = 0, rmsnorm_f16 = 0, q8_0_gemv = 0, q4_0_gemv = 0, q4_1_gemv = 0, q6_k_gemv = 0,
-        q4_0_gemv_qkv = 0, q8_0_gemv_qkv = 0, q4_0_gate_up_swiglu = 0, q8_0_gate_up_swiglu = 0,
-        gemv_f32 = 0, q8_0_gemm_mma = 0, q8_0_gemm_batch_mma = 0,
-        q4_0_gemm_batch_mma = 0, q4_1_gemm_batch_mma = 0,
-        q4_0_gemm_small_b = 0, q4_1_gemm_small_b = 0, q8_0_gemm_small_b = 0,
-        precompute_rope_inv = 0, rope_gqa_decode = 0, splitk_reduce = 0,
-        rope_kv = 0, rope_kv_batch = 0,
-        gqa_attn = 0, gqa_prefill_attn = 0, paged_kv_scatter = 0, paged_gqa_decode = 0,
-        swiglu_mul = 0, swiglu_mul_f16 = 0, add_vec = 0, argmax_s1 = 0, argmax_s2 = 0,
-        moe_topk_router = 0, moe_expert_accum = 0,
-    }
-}
-
 pub fn now_ms() Float { hal.ai_now_ms() }
 pub fn write_file_bytes(path Text, data Bytes) Bool { hal.ai_write_file_bytes(path, data) }
 
-fn empty_meta() gguf.GgufModelMeta {
-    gguf.GgufModelMeta {
-        arch = "", n_layers = 0, d_model = 0, d_ff = 0, n_heads = 0, n_kv = 0,
-        n_experts = 0, n_experts_used = 0, d_ff_expert = 0, d_ff_shared = 0,
-        vocab_size = 0, bos_id = 1, eos_id = 2, rope_theta = 10000.0, rms_eps = 0.00001,
-        data_start = 0, vocab = [], tok_buckets = [], tensors = [],
-    }
-}
-
 fn failed_llm(msg Text) LLM {
-    LLM {
-        ready = false, err_msg = msg, mmap_buf = 0, pipes = empty_pipelines(), meta = empty_meta(),
-        embd_off = 0, embd_ty = 0, lm_off = 0, lm_ty = 0, all_q8_0 = false, out_norm = 0,
-        rope_freqs = -1, layers = [], b_x = 0, b_xn = 0, b_q = 0, b_k = 0, b_v = 0, b_qkv = 0, b_attn = 0,
-        b_gate = 0, b_up = 0, b_logits = 0, b_pv = 0, b_pi = 0, b_tok = 0, b_kcache = 0,
-        b_vcache = 0, b_pids = 0, b_split = 0, b_act_f16 = 0, b_rope_inv = 0, max_ctx = 0,
-    }
+    var m = LLM.default()
+    m.err_msg = msg
+    m
 }
 
 fn encode_quant_embed(p hal.LlmPipelines, wbuf Int, w_off Int, w_ty Int, tok_id Int, d Int, outbuf Int) {

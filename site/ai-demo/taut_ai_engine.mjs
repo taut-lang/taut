@@ -5,8 +5,12 @@ const _dec = new TextDecoder('utf-8');
 const _f64Buf = new ArrayBuffer(8);
 const _f64View = new Float64Array(_f64Buf);
 const _i64View = new BigInt64Array(_f64Buf);
+const _f32View = new Float32Array(_f64Buf);
+const _u32View = new Uint32Array(_f64Buf);
 function _f64ToBits(v) { _f64View[0] = Number(v); return _i64View[0]; }
 function _bitsToF64(b) { _i64View[0] = BigInt(b); return _f64View[0]; }
+function _f32ToBits(v) { _f32View[0] = Number(v); return BigInt(_u32View[0]); }
+function _bitsToF32(b) { _u32View[0] = Number(BigInt(b) & 0xFFFFFFFFn); return _f32View[0]; }
 
 export async function loadTautWasm(bytes, imports = {}) {
 const { instance } = await WebAssembly.instantiate(bytes, imports);
@@ -55,6 +59,9 @@ return new Float32Array(ex.memory.buffer, ptr, len).slice();
 function freeHandle(handle) {
 if (handle && ex.taut_wasm_rc_dec) ex.taut_wasm_rc_dec(handle);
 }
+function boxHandle(handle) {
+return ex.taut_wasm_box_handle ? ex.taut_wasm_box_handle(handle) : handle;
+}
 function liveObjects() {
 return ex.taut_wasm_live_objects ? Number(ex.taut_wasm_live_objects()) : 0;
 }
@@ -70,6 +77,7 @@ readBytes,
 writeF32List,
 readF32List,
 freeHandle,
+boxHandle,
 liveObjects,
 heapBytes,
     parse_gguf_header_json(hdr) {
@@ -122,26 +130,6 @@ heapBytes,
         freeHandle(__own_logits ? __h_logits : 0n);
       }
     },
-    cpu_embed_q4_0(w, tok_id, d_model) {
-      const __h_w = (typeof w === 'bigint') ? w : writeBytes(w);
-      const __own_w = (typeof w !== 'bigint');
-      try {
-        const __ret = ex.cpu_embed_q4_0(__h_w, BigInt(tok_id), BigInt(d_model));
-        try { return readF32List(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__own_w ? __h_w : 0n);
-      }
-    },
-    cpu_embed_q8_0(w, tok_id, d_model) {
-      const __h_w = (typeof w === 'bigint') ? w : writeBytes(w);
-      const __own_w = (typeof w !== 'bigint');
-      try {
-        const __ret = ex.cpu_embed_q8_0(__h_w, BigInt(tok_id), BigInt(d_model));
-        try { return readF32List(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__own_w ? __h_w : 0n);
-      }
-    },
     cpu_rmsnorm(x, w_f32, d, eps) {
       const __h_x = (typeof x === 'bigint') ? x : writeF32List(x);
       const __own_x = (typeof x !== 'bigint');
@@ -168,84 +156,6 @@ heapBytes,
         freeHandle(__own_x ? __h_x : 0n);
       }
     },
-    cpu_q4_1_gemv(w, x, n_rows, k_dim) {
-      const __h_w = (typeof w === 'bigint') ? w : writeBytes(w);
-      const __own_w = (typeof w !== 'bigint');
-      const __h_x = (typeof x === 'bigint') ? x : writeF32List(x);
-      const __own_x = (typeof x !== 'bigint');
-      try {
-        const __ret = ex.cpu_q4_1_gemv(__h_w, __h_x, BigInt(n_rows), BigInt(k_dim));
-        try { return readF32List(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__own_w ? __h_w : 0n);
-        freeHandle(__own_x ? __h_x : 0n);
-      }
-    },
-    cpu_q8_0_gemv(w, x, n_rows, k_dim) {
-      const __h_w = (typeof w === 'bigint') ? w : writeBytes(w);
-      const __own_w = (typeof w !== 'bigint');
-      const __h_x = (typeof x === 'bigint') ? x : writeF32List(x);
-      const __own_x = (typeof x !== 'bigint');
-      try {
-        const __ret = ex.cpu_q8_0_gemv(__h_w, __h_x, BigInt(n_rows), BigInt(k_dim));
-        try { return readF32List(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__own_w ? __h_w : 0n);
-        freeHandle(__own_x ? __h_x : 0n);
-      }
-    },
-    cpu_add_f32_bytes(a, bias_f32, n) {
-      const __h_a = (typeof a === 'bigint') ? a : writeF32List(a);
-      const __own_a = (typeof a !== 'bigint');
-      const __h_bias_f32 = (typeof bias_f32 === 'bigint') ? bias_f32 : writeBytes(bias_f32);
-      const __own_bias_f32 = (typeof bias_f32 !== 'bigint');
-      try {
-        const __ret = ex.cpu_add_f32_bytes(__h_a, __h_bias_f32, BigInt(n));
-        try { return readF32List(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__own_a ? __h_a : 0n);
-        freeHandle(__own_bias_f32 ? __h_bias_f32 : 0n);
-      }
-    },
-    cpu_add_vec(a, b, n) {
-      const __h_a = (typeof a === 'bigint') ? a : writeF32List(a);
-      const __own_a = (typeof a !== 'bigint');
-      const __h_b = (typeof b === 'bigint') ? b : writeF32List(b);
-      const __own_b = (typeof b !== 'bigint');
-      try {
-        const __ret = ex.cpu_add_vec(__h_a, __h_b, BigInt(n));
-        try { return readF32List(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__own_a ? __h_a : 0n);
-        freeHandle(__own_b ? __h_b : 0n);
-      }
-    },
-    cpu_rope(vec, pos, n_heads, hd, is_neox, rope_theta) {
-      const __h_vec = (typeof vec === 'bigint') ? vec : writeF32List(vec);
-      const __own_vec = (typeof vec !== 'bigint');
-      try {
-        const __ret = ex.cpu_rope(__h_vec, BigInt(pos), BigInt(n_heads), BigInt(hd), BigInt(is_neox), _f64ToBits(rope_theta));
-        try { return readF32List(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__own_vec ? __h_vec : 0n);
-      }
-    },
-    cpu_gqa_attn(q, kcache, vcache, seq_len, n_heads, n_kv, hd, max_ctx) {
-      const __h_q = (typeof q === 'bigint') ? q : writeF32List(q);
-      const __own_q = (typeof q !== 'bigint');
-      const __h_kcache = (typeof kcache === 'bigint') ? kcache : writeF32List(kcache);
-      const __own_kcache = (typeof kcache !== 'bigint');
-      const __h_vcache = (typeof vcache === 'bigint') ? vcache : writeF32List(vcache);
-      const __own_vcache = (typeof vcache !== 'bigint');
-      try {
-        const __ret = ex.cpu_gqa_attn(__h_q, __h_kcache, __h_vcache, BigInt(seq_len), BigInt(n_heads), BigInt(n_kv), BigInt(hd), BigInt(max_ctx));
-        try { return readF32List(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__own_q ? __h_q : 0n);
-        freeHandle(__own_kcache ? __h_kcache : 0n);
-        freeHandle(__own_vcache ? __h_vcache : 0n);
-      }
-    },
     cpu_swiglu(gate, up, n) {
       const __h_gate = (typeof gate === 'bigint') ? gate : writeF32List(gate);
       const __own_gate = (typeof gate !== 'bigint');
@@ -258,6 +168,37 @@ heapBytes,
         freeHandle(__own_gate ? __h_gate : 0n);
         freeHandle(__own_up ? __h_up : 0n);
       }
+    },
+    cpu_model_create(n_layers, d_model, d_ff, n_heads, n_kv, head_dim, vocab, max_ctx, is_neox, rms_eps_u32, rope_theta_u32) {
+      try {
+        return ex.cpu_model_create(BigInt(n_layers), BigInt(d_model), BigInt(d_ff), BigInt(n_heads), BigInt(n_kv), BigInt(head_dim), BigInt(vocab), BigInt(max_ctx), BigInt(is_neox), BigInt(rms_eps_u32), BigInt(rope_theta_u32));
+      } finally {}
+    },
+    cpu_model_set_global(m, slot, data, ty) {
+      const __h_data = (typeof data === 'bigint') ? data : writeBytes(data);
+      const __own_data = (typeof data !== 'bigint');
+      try {
+        const __r = ex.cpu_model_set_global(ex.taut_wasm_box_slot(m), BigInt(slot), __h_data, BigInt(ty));
+        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
+      } finally {
+        freeHandle(__own_data ? __h_data : 0n);
+      }
+    },
+    cpu_model_set_layer(m, layer, slot, data, ty) {
+      const __h_data = (typeof data === 'bigint') ? data : writeBytes(data);
+      const __own_data = (typeof data !== 'bigint');
+      try {
+        const __r = ex.cpu_model_set_layer(ex.taut_wasm_box_slot(m), BigInt(layer), BigInt(slot), __h_data, BigInt(ty));
+        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
+      } finally {
+        freeHandle(__own_data ? __h_data : 0n);
+      }
+    },
+    cpu_model_forward_token(m, tok_id, pos, want_logits, temp_milli, top_k, top_p_milli, seed) {
+      try {
+        const __r = ex.cpu_model_forward_token(ex.taut_wasm_box_slot(m), BigInt(tok_id), BigInt(pos), BigInt(want_logits), BigInt(temp_milli), BigInt(top_k), BigInt(top_p_milli), BigInt(seed));
+        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
+      } finally {}
     },
     main() {
       try {

@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${ROOT}/site/ai-demo"
+SRC_DIR="${OUT_DIR}/sources"
 TAUT="${TAUT_BIN:-${ROOT}/target/release/taut}"
 
 if [ ! -x "$TAUT" ]; then
@@ -10,7 +11,7 @@ if [ ! -x "$TAUT" ]; then
   (cd "$ROOT" && cargo build --release -p taut-cli)
 fi
 
-mkdir -p "$OUT_DIR"
+mkdir -p "$OUT_DIR" "$SRC_DIR"
 
 ENGINE_SRC="${ROOT}/examples/browser_ai/taut_wasm_engine.taut"
 KERNEL_SRC="${ROOT}/examples/browser_ai/taut_llm_kernels.taut"
@@ -32,7 +33,10 @@ KERNEL_CHECK_JSON="$("$TAUT" check --json "$KERNEL_SRC")"
   -o "$TMP_BIN" \
   "$KERNEL_SRC"
 
-echo "[3/3] Generating site/ai-demo/taut_meta.json..."
+echo "[3/3] Copying static .taut sources & generating lightweight site/ai-demo/taut_meta.json..."
+cp "$KERNEL_SRC" "${SRC_DIR}/taut_llm_kernels.taut"
+cp "$ENGINE_SRC" "${SRC_DIR}/taut_wasm_engine.taut"
+
 ENGINE_CHECK_JSON="$ENGINE_CHECK_JSON" KERNEL_CHECK_JSON="$KERNEL_CHECK_JSON" \
 python3 - "$ROOT" "$OUT_DIR" "$TAUT" <<'PY'
 import json, os, pathlib, subprocess, sys
@@ -68,16 +72,18 @@ meta = {
     "engine_proofs": proof_count(eng_check),
     "kernel_proofs": proof_count(ker_check),
     "total_proofs": proof_count(eng_check) + proof_count(ker_check),
-    "sources": {
-        "kernels_taut": ker_src,
-        "kernels_wgsl": wgsl_src,
-        "engine_taut": eng_src,
+    "source_urls": {
+        "kernels_taut": "./sources/taut_llm_kernels.taut",
+        "kernels_wgsl": "./taut_ai_kernels.wgsl",
+        "engine_taut": "./sources/taut_wasm_engine.taut",
     },
 }
-(out_dir / "taut_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+meta_path = out_dir / "taut_meta.json"
+meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 print(
     f"Built Taut Browser AI Demo ({ver}): "
     f"wasm={wasm_bytes}B, wgsl={meta['wgsl_bytes']}B ({meta['kernel_count']} kernels), "
+    f"meta={meta_path.stat().st_size}B, "
     f"proofs={meta['total_proofs']} ({meta['engine_proofs']} engine + {meta['kernel_proofs']} gpu)"
 )
 PY
