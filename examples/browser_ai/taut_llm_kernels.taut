@@ -1,15 +1,14 @@
 // examples/browser_ai/taut_llm_kernels.taut
-// 100% Pure-Taut Single-Source Verified Browser WebGPU LLM Compute Kernels
+// 100% Pure-Taut Single-Source Verified GPU LLM Compute Kernels
 //
-// Compiles directly via Taut's GPU backend (`taut build --emit-wgsl --emit-webgpu`) into
-// zero-extension portable WebGPU WGSL (no `subgroups` or `f16` required — runs on Chrome,
-// Edge, Safari, Firefox across Apple Silicon, NVIDIA, AMD, and Intel GPUs) and passes strict
-// `naga` WGSL validation + Taut static verification (`taut check`).
+// Compiles from ONE verified Taut source via `@gpu.device` helpers & `gpu_target_has_subgroups()`:
+//   - Browser WebGPU WGSL (`taut build --emit-wgsl --emit-webgpu`): zero extensions (`naga`-clean!)
+//   - Apple Metal MSL & NVIDIA CUDA: hardware SIMD-group / warp-shuffle reductions (`simd_sum`)
 //
 // Supports quantized Transformer inference for Qwen2.5, SmolLM2, and Llama architectures:
-//   - Q4_0 / Q4_1 / Q8_0 quantized token embedding & coalesced 4-row/WG GEMV
-//   - Parallel workgroup-reduced RMSNorm, Bias/Residual Add, Fused SwiGLU
-//   - Unified RoPE (GGML interleaved for Llama/SmolLM2 + NeoX split-half for Qwen2) + KV-Cache
+//   - Q4_0 / Q4_1 / Q8_0 quantized token embedding & coalesced 4-row/WG GEMV (with residual fusion)
+//   - Single-workgroup RMSNorm, Bias/Residual Add, Fused SwiGLU
+//   - Unified RoPE (GGML interleaved & Qwen2 NeoX split-half) + KV-Cache scatter
 //   - Grouped-Query Attention (GQA) with online numerically-stable softmax
 //   - 2-stage GPU Argmax (4-byte readback per greedy token)
 
@@ -31,124 +30,50 @@ pub record GpuParams {
     f3 Float32
 }
 
-// 1a. Q4_0 Token Embedding Lookup (`p0 = tok_id`, `p1 = d_model`)
-// GGML Q4_0 block = 18 bytes (9 UInt16): 1 f16 scale + 16 packed bytes (low nibbles 0..15, high 16..31)
-@gpu.kernel(workgroup_size = (64, 1, 1))
-pub fn k_embed_q4_0(w List[UInt16], inout out List[Float32], p GpuParams) {
-    let i = gpu_global_id_x()
-    let d_model = p.p1 as Int
-    if i < d_model {
-        let tok_id = p.p0 as Int
-        let n_blks = d_model / 32
-        let blk = i / 32
-        let lane = i & 31
-        let base = (tok_id * n_blks + blk) * 9
-        let scale = gpu_u16_bits_to_f32(w[base] as Int)
-        let byte_idx = lane & 15
-        let u = w[base + 1 + (byte_idx >> 1)] as Int
-        let b = if (byte_idx & 1) == 0 { u & 255 } else { (u >> 8) & 255 }
-        let nib = if lane < 16 { b & 15 } else { (b >> 4) & 15 }
-        out[i] = ((nib - 8) as Float32) * scale
-    }
-}
+// =========================================================================
+// Reusable `@gpu.device` Helpers (Hygienically AST-Inlined + Barrier-Verified)
+// =========================================================================
 
-// 1b. Q8_0 Token Embedding Lookup (`p0 = tok_id`, `p1 = d_model`)
-// GGML Q8_0 block = 34 bytes (17 UInt16): 1 f16 scale + 32 signed int8 weights
-@gpu.kernel(workgroup_size = (64, 1, 1))
-pub fn k_embed_q8_0(w List[UInt16], inout out List[Float32], p GpuParams) {
-    let i = gpu_global_id_x()
-    let d_model = p.p1 as Int
-    if i < d_model {
-        let tok_id = p.p0 as Int
-        let n_blks = d_model / 32
-        let blk = i / 32
-        let lane = i & 31
-        let base = (tok_id * n_blks + blk) * 17
-        let scale = gpu_u16_bits_to_f32(w[base] as Int)
-        let u = w[base + 1 + (lane >> 1)] as Int
-        let b = if (lane & 1) == 0 { u & 255 } else { (u >> 8) & 255 }
-        out[i] = gpu_u8_to_i8_f32(b) * scale
-    }
-}
-
-// 2. Portable Single-Workgroup Parallel RMSNorm (`p0 = d_model`, `f0 = eps`)
-// Dispatch: workgroup_size=(64,1,1), grid=(1,1,1)
-@gpu.kernel(workgroup_size = (64, 1, 1))
-pub fn k_rmsnorm(x List[Float32], w List[Float32], inout out List[Float32], p GpuParams) {
-    var sh = gpu_shared_f32(64)
-    let row = gpu_group_id_x()
-    let tid = gpu_local_id_x()
-    let d = p.p0 as Int
-    let rbase = row * d
-
-    var ss Float32 = 0.0 as Float32
-    var i = tid
-    while i < d {
-        let v = x[rbase + i]
-        ss = gpu_fma(v, v, ss)
-        i += 64
-    }
-    sh[tid] = ss
-    gpu_barrier()
-
-    var stride = 32
-    while stride > 0 {
-        if tid < stride {
-            sh[tid] = sh[tid] + sh[tid + stride]
-        }
+// 64-thread workgroup sum reduction: hardware `simd_sum` on Metal/CUDA, zero-extension tree on WebGPU.
+@gpu.device
+fn wg_reduce_sum_64(inout sh List[Float32], tid Int, val Float32) Float32 {
+    if gpu_target_has_subgroups() {
+        let sg = gpu_simdgroup_id()
+        let lane = gpu_lane_id()
+        let sg_sum = gpu_simd_sum(val)
+        if lane == 0 { sh[sg] = sg_sum }
         gpu_barrier()
-        stride = stride >> 1
-    }
-
-    let inv = if d > 0 { gpu_rsqrt(sh[0] / (d as Float32) + p.f0) } else { 1.0 as Float32 }
-    var k = tid
-    while k < d {
-        out[rbase + k] = x[rbase + k] * inv * w[k]
-        k += 64
+        let p = if lane < 2 { sh[lane] } else { 0.0f32 }
+        gpu_simd_sum(p)
+    } else {
+        sh[tid] = val
+        gpu_barrier()
+        if tid < 32 { sh[tid] = sh[tid] + sh[tid + 32] }
+        gpu_barrier()
+        if tid < 16 { sh[tid] = sh[tid] + sh[tid + 16] }
+        gpu_barrier()
+        if tid < 8 { sh[tid] = sh[tid] + sh[tid + 8] }
+        gpu_barrier()
+        if tid < 4 { sh[tid] = sh[tid] + sh[tid + 4] }
+        gpu_barrier()
+        if tid < 2 { sh[tid] = sh[tid] + sh[tid + 2] }
+        gpu_barrier()
+        sh[0] + sh[1]
     }
 }
 
-// 3a. Coalesced 4-Row/Workgroup Q4_0 Quantized GEMV (16 threads/row, 64 threads/WG)
-// `p0 = n_rows`, `p1 = k_dim`, `p2 = add_out (0=write, 1=residual +=)`, `p3 = out_offset`
-// Dispatch: grid=(ceil(n_rows / 4), 1, 1) — handles 151,936-row vocab within 65,535 WG limit!
-@gpu.kernel(workgroup_size = (64, 1, 1))
-pub fn k_q4_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p GpuParams) {
-    var sh = gpu_shared_f32(64)
-    let tid = gpu_local_id_x()
-    let row_in_wg = tid >> 4
-    let lane = tid & 15
-    let row = gpu_group_id_x() * 4 + row_in_wg
-    let n_rows = p.p0 as Int
-    let k_dim = p.p1 as Int
-    let n_blks = k_dim / 32
-
-    var acc Float32 = 0.0 as Float32
-    if row < n_rows {
-        let row_base = row * n_blks * 9
-        var blk = lane
-        while blk < n_blks {
-            let bbase = row_base + blk * 9
-            let scale = gpu_u16_bits_to_f32(w[bbase] as Int)
-            let xbase = blk * 32
-            var bsum Float32 = 0.0 as Float32
-            var pair = 0
-            while pair < 8 {
-                let u = w[bbase + 1 + pair] as Int
-                let b0 = u & 255
-                let b1 = (u >> 8) & 255
-                let j0 = pair * 2
-                let j1 = j0 + 1
-                bsum = gpu_fma(((b0 & 15) - 8) as Float32, x[xbase + j0], bsum)
-                bsum = gpu_fma((((b0 >> 4) & 15) - 8) as Float32, x[xbase + j0 + 16], bsum)
-                bsum = gpu_fma(((b1 & 15) - 8) as Float32, x[xbase + j1], bsum)
-                bsum = gpu_fma((((b1 >> 4) & 15) - 8) as Float32, x[xbase + j1 + 16], bsum)
-                pair += 1
-            }
-            acc = gpu_fma(bsum, scale, acc)
-            blk += 16
-        }
-    }
-
+// 16-lane sub-workgroup reduction for coalesced 4-row/WG quantized GEMV + fused residual writeback.
+@gpu.device
+fn gemv_reduce_and_store(
+    inout sh List[Float32],
+    inout out List[Float32],
+    p GpuParams,
+    tid Int,
+    lane Int,
+    row Int,
+    n_rows Int,
+    acc Float32,
+) {
     sh[tid] = acc
     gpu_barrier()
     if lane < 8 { sh[tid] = sh[tid] + sh[tid + 8] }
@@ -157,7 +82,6 @@ pub fn k_q4_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
     gpu_barrier()
     if lane < 2 { sh[tid] = sh[tid] + sh[tid + 2] }
     gpu_barrier()
-
     if lane == 0 && row < n_rows {
         let sum = sh[tid] + sh[tid + 1]
         let dst = (p.p3 as Int) + row
@@ -169,39 +93,151 @@ pub fn k_q4_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
     }
 }
 
-// 3b. Coalesced 4-Row/Workgroup Q4_1 Quantized GEMV (5 UInt32 = 20 bytes/block)
-// `p0 = n_rows`, `p1 = k_dim`, `p2 = add_out`, `p3 = out_offset`
+// 64-thread workgroup argmax reduction over parallel `(sh_val, sh_idx)` shared arrays.
+@gpu.device
+fn wg_reduce_argmax_64(inout sh_val List[Float32], inout sh_idx List[Float32], tid Int) {
+    var stride = 32
+    while stride > 0 {
+        if tid < stride {
+            if sh_val[tid + stride] > sh_val[tid] {
+                sh_val[tid] = sh_val[tid + stride]
+                sh_idx[tid] = sh_idx[tid + stride]
+            }
+        }
+        gpu_barrier()
+        stride = stride >> 1
+    }
+}
+
+// =========================================================================
+// 1. Quantized Token Embeddings (Q4_0 & Q8_0)
+// =========================================================================
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_embed_q4_0(w List[UInt16], inout out List[Float32], p GpuParams) {
+    let i = gpu_global_id_x()
+    let d_model = p.p1 as Int
+    if i < d_model {
+        let base = ((p.p0 as Int) * (d_model / 32) + (i / 32)) * 9
+        let lane = i & 31
+        let scale = gpu_u16_bits_to_f32(w[base] as Int)
+        let byte_idx = lane & 15
+        let u = w[base + 1 + (byte_idx >> 1)] as Int
+        let b = if (byte_idx & 1) == 0 { u & 255 } else { (u >> 8) & 255 }
+        let nib = if lane < 16 { b & 15 } else { (b >> 4) & 15 }
+        out[i] = ((nib - 8) as Float32) * scale
+    }
+}
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_embed_q8_0(w List[UInt16], inout out List[Float32], p GpuParams) {
+    let i = gpu_global_id_x()
+    let d_model = p.p1 as Int
+    if i < d_model {
+        let base = ((p.p0 as Int) * (d_model / 32) + (i / 32)) * 17
+        let lane = i & 31
+        let scale = gpu_u16_bits_to_f32(w[base] as Int)
+        let u = w[base + 1 + (lane >> 1)] as Int
+        let b = if (lane & 1) == 0 { u & 255 } else { (u >> 8) & 255 }
+        out[i] = gpu_u8_to_i8_f32(b) * scale
+    }
+}
+
+// =========================================================================
+// 2. Parallel Workgroup RMSNorm
+// =========================================================================
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_rmsnorm(x List[Float32], w List[Float32], inout out List[Float32], p GpuParams) {
+    var sh = gpu_shared_f32(64)
+    let tid = gpu_local_id_x()
+    let d = p.p0 as Int
+    let rbase = gpu_group_id_x() * d
+
+    var ss Float32 = 0.0
+    var i = tid
+    while i < d {
+        let v = x[rbase + i]
+        ss = gpu_fma(v, v, ss)
+        i += 64
+    }
+    let total_ss = wg_reduce_sum_64(sh, tid, ss)
+    let inv = if d > 0 { gpu_rsqrt(total_ss / (d as Float32) + p.f0) } else { 1.0 }
+    var k = tid
+    while k < d {
+        out[rbase + k] = x[rbase + k] * inv * w[k]
+        k += 64
+    }
+}
+
+// =========================================================================
+// 3. Coalesced 4-Row/Workgroup Quantized GEMV (Q4_0, Q4_1, Q8_0)
+// =========================================================================
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_q4_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p GpuParams) {
+    var sh = gpu_shared_f32(64)
+    let tid = gpu_local_id_x()
+    let lane = tid & 15
+    let row = gpu_group_id_x() * 4 + (tid >> 4)
+    let n_rows = p.p0 as Int
+    let n_blks = (p.p1 as Int) / 32
+
+    var acc Float32 = 0.0
+    if row < n_rows {
+        let row_base = row * n_blks * 9
+        var blk = lane
+        while blk < n_blks {
+            let bbase = row_base + blk * 9
+            let scale = gpu_u16_bits_to_f32(w[bbase] as Int)
+            let xbase = blk * 32
+            var bsum Float32 = 0.0
+            for pair in 0..8 {
+                let u = w[bbase + 1 + pair] as Int
+                let b0 = u & 255
+                let b1 = (u >> 8) & 255
+                let j0 = pair * 2
+                let j1 = j0 + 1
+                bsum = gpu_fma(((b0 & 15) - 8) as Float32, x[xbase + j0], bsum)
+                bsum = gpu_fma((((b0 >> 4) & 15) - 8) as Float32, x[xbase + j0 + 16], bsum)
+                bsum = gpu_fma(((b1 & 15) - 8) as Float32, x[xbase + j1], bsum)
+                bsum = gpu_fma((((b1 >> 4) & 15) - 8) as Float32, x[xbase + j1 + 16], bsum)
+            }
+            acc = gpu_fma(bsum, scale, acc)
+            blk += 16
+        }
+    }
+    gemv_reduce_and_store(sh, out, p, tid, lane, row, n_rows, acc)
+}
+
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_q4_1_gemv(w List[UInt32], x List[Float32], inout out List[Float32], p GpuParams) {
     var sh = gpu_shared_f32(64)
     let tid = gpu_local_id_x()
-    let row_in_wg = tid >> 4
     let lane = tid & 15
-    let row = gpu_group_id_x() * 4 + row_in_wg
+    let row = gpu_group_id_x() * 4 + (tid >> 4)
     let n_rows = p.p0 as Int
-    let k_dim = p.p1 as Int
-    let n_blks = k_dim / 32
+    let n_blks = (p.p1 as Int) / 32
 
-    var acc Float32 = 0.0 as Float32
+    var acc Float32 = 0.0
     if row < n_rows {
         let row_base = row * n_blks * 5
         var blk = lane
         while blk < n_blks {
             let bbase = row_base + blk * 5
             let dm = w[bbase]
-            let d = gpu_u16_bits_to_f32((dm & (65535 as UInt32)) as Int)
-            let m = gpu_u16_bits_to_f32(((dm >> (16 as UInt32)) & (65535 as UInt32)) as Int)
+            let d = gpu_u16_bits_to_f32((dm & 0xFFFFu32) as Int)
+            let m = gpu_u16_bits_to_f32(((dm >> 16u32) & 0xFFFFu32) as Int)
             let xbase = blk * 32
-            var bsum Float32 = 0.0 as Float32
-            var xsum Float32 = 0.0 as Float32
-            var wi = 0
-            while wi < 4 {
+            var bsum Float32 = 0.0
+            var xsum Float32 = 0.0
+            for wi in 0..4 {
                 let word = w[bbase + 1 + wi]
                 let j = wi * 4
-                let b0 = (word & (255 as UInt32)) as Int
-                let b1 = ((word >> (8 as UInt32)) & (255 as UInt32)) as Int
-                let b2 = ((word >> (16 as UInt32)) & (255 as UInt32)) as Int
-                let b3 = ((word >> (24 as UInt32)) & (255 as UInt32)) as Int
+                let b0 = (word & 0xFFu32) as Int
+                let b1 = ((word >> 8u32) & 0xFFu32) as Int
+                let b2 = ((word >> 16u32) & 0xFFu32) as Int
+                let b3 = ((word >> 24u32) & 0xFFu32) as Int
 
                 let x0 = x[xbase + j]
                 let x1 = x[xbase + j + 1]
@@ -221,47 +257,24 @@ pub fn k_q4_1_gemv(w List[UInt32], x List[Float32], inout out List[Float32], p G
                 bsum = gpu_fma((b3 & 15) as Float32, x3, bsum)
                 bsum = gpu_fma(((b3 >> 4) & 15) as Float32, x7, bsum)
                 xsum = xsum + x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7
-                wi += 1
             }
             acc = gpu_fma(bsum, d, gpu_fma(xsum, m, acc))
             blk += 16
         }
     }
-
-    sh[tid] = acc
-    gpu_barrier()
-    if lane < 8 { sh[tid] = sh[tid] + sh[tid + 8] }
-    gpu_barrier()
-    if lane < 4 { sh[tid] = sh[tid] + sh[tid + 4] }
-    gpu_barrier()
-    if lane < 2 { sh[tid] = sh[tid] + sh[tid + 2] }
-    gpu_barrier()
-
-    if lane == 0 && row < n_rows {
-        let sum = sh[tid] + sh[tid + 1]
-        let dst = (p.p3 as Int) + row
-        if (p.p2 as Int) != 0 {
-            out[dst] = out[dst] + sum
-        } else {
-            out[dst] = sum
-        }
-    }
+    gemv_reduce_and_store(sh, out, p, tid, lane, row, n_rows, acc)
 }
 
-// 3c. Coalesced 4-Row/Workgroup Q8_0 Quantized GEMV (17 UInt16 = 34 bytes/block)
-// `p0 = n_rows`, `p1 = k_dim`, `p2 = add_out`, `p3 = out_offset`
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_q8_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p GpuParams) {
     var sh = gpu_shared_f32(64)
     let tid = gpu_local_id_x()
-    let row_in_wg = tid >> 4
     let lane = tid & 15
-    let row = gpu_group_id_x() * 4 + row_in_wg
+    let row = gpu_group_id_x() * 4 + (tid >> 4)
     let n_rows = p.p0 as Int
-    let k_dim = p.p1 as Int
-    let n_blks = k_dim / 32
+    let n_blks = (p.p1 as Int) / 32
 
-    var acc Float32 = 0.0 as Float32
+    var acc Float32 = 0.0
     if row < n_rows {
         let row_base = row * n_blks * 17
         var blk = lane
@@ -269,53 +282,32 @@ pub fn k_q8_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
             let bbase = row_base + blk * 17
             let scale = gpu_u16_bits_to_f32(w[bbase] as Int)
             let xbase = blk * 32
-            var bsum Float32 = 0.0 as Float32
-            var pair = 0
-            while pair < 16 {
+            var bsum Float32 = 0.0
+            for pair in 0..16 {
                 let u = w[bbase + 1 + pair] as Int
                 let j = pair * 2
                 bsum = gpu_fma(gpu_u8_to_i8_f32(u & 255), x[xbase + j], bsum)
                 bsum = gpu_fma(gpu_u8_to_i8_f32((u >> 8) & 255), x[xbase + j + 1], bsum)
-                pair += 1
             }
             acc = gpu_fma(bsum, scale, acc)
             blk += 16
         }
     }
-
-    sh[tid] = acc
-    gpu_barrier()
-    if lane < 8 { sh[tid] = sh[tid] + sh[tid + 8] }
-    gpu_barrier()
-    if lane < 4 { sh[tid] = sh[tid] + sh[tid + 4] }
-    gpu_barrier()
-    if lane < 2 { sh[tid] = sh[tid] + sh[tid + 2] }
-    gpu_barrier()
-
-    if lane == 0 && row < n_rows {
-        let sum = sh[tid] + sh[tid + 1]
-        let dst = (p.p3 as Int) + row
-        if (p.p2 as Int) != 0 {
-            out[dst] = out[dst] + sum
-        } else {
-            out[dst] = sum
-        }
-    }
+    gemv_reduce_and_store(sh, out, p, tid, lane, row, n_rows, acc)
 }
 
-// 4. In-Place Vector Add (`dst[i] += src[i]`, used for Qwen2 Q/K/V biases & residual connections)
+// =========================================================================
+// 4. Vector Add, Unified RoPE + KV-Cache, GQA Attention, SwiGLU & Argmax
+// =========================================================================
+
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_add_vec(inout dst List[Float32], src List[Float32], p GpuParams) {
     let i = gpu_global_id_x()
-    let n = p.p0 as Int
-    if i < n {
+    if i < (p.p0 as Int) {
         dst[i] = dst[i] + src[i]
     }
 }
 
-// 5. Unified RoPE (Interleaved Llama/SmolLM2 `p4=0` & NeoX Split-Half Qwen2 `p4=1`) + KV-Cache Store
-// `p0 = pos`, `p1 = n_heads`, `p2 = n_kv`, `p3 = head_dim`, `p4 = rope_neox`, `p5 = kv_layer_off`, `p6 = max_ctx`, `f0 = rope_theta`
-// Dispatch: grid=(ceil(max(n_heads, n_kv) * (head_dim/2) / 64), 1, 1)
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_rope_kv(
     inout q List[Float32],
@@ -338,8 +330,7 @@ pub fn k_rope_kv(
     if half_d > 0 && idx < n_heads * half_d {
         let h = idx / half_d
         let pair = idx - h * half_d
-        let exponent = ((pair * 2) as Float32) / (hd as Float32)
-        let freq = (1.0 as Float32) / gpu_pow(p.f0, exponent)
+        let freq = 1.0 / gpu_pow(p.f0, ((pair * 2) as Float32) / (hd as Float32))
         let angle = (pos as Float32) * freq
         let cs = gpu_cos(angle)
         let sn = gpu_sin(angle)
@@ -352,25 +343,19 @@ pub fn k_rope_kv(
         q[q1_i] = q0 * sn + q1 * cs
 
         if h < n_kv {
-            let k0_i = if is_neox != 0 { h * hd + pair } else { h * hd + pair * 2 }
-            let k1_i = if is_neox != 0 { h * hd + pair + half_d } else { h * hd + pair * 2 + 1 }
-            let k0 = k[k0_i]
-            let k1 = k[k1_i]
+            let k0 = k[q0_i]
+            let k1 = k[q1_i]
             let dst_base = kv_off + (h * max_ctx + pos) * hd
             let d0 = if is_neox != 0 { dst_base + pair } else { dst_base + pair * 2 }
             let d1 = if is_neox != 0 { dst_base + pair + half_d } else { dst_base + pair * 2 + 1 }
             kcache[d0] = k0 * cs - k1 * sn
             kcache[d1] = k0 * sn + k1 * cs
-            vcache[d0] = v[k0_i]
-            vcache[d1] = v[k1_i]
+            vcache[d0] = v[q0_i]
+            vcache[d1] = v[q1_i]
         }
     }
 }
 
-// 6. Grouped-Query Attention (GQA) with Online Numerically-Stable Softmax over KV-Cache
-// 1 workgroup of 64 threads per query head; handles `head_dim = 64` or `128`!
-// `p0 = seq_len (pos + 1)`, `p1 = n_heads`, `p2 = n_kv`, `p3 = head_dim`, `p4 = kv_layer_off`, `p5 = max_ctx`, `f0 = inv_sqrt_hd`
-// Dispatch: grid=(n_heads, 1, 1)
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_gqa_attn(
     q List[Float32],
@@ -391,85 +376,51 @@ pub fn k_gqa_attn(
     let max_ctx = p.p5 as Int
     let raw_ratio = if n_kv > 0 { n_heads / n_kv } else { 1 }
     let gqa_ratio = if raw_ratio > 0 { raw_ratio } else { 1 }
-    let kv_h = h / gqa_ratio
     let q_base = h * hd
-    let kv_head_base = kv_off + kv_h * max_ctx * hd
+    let kv_head_base = kv_off + (h / gqa_ratio) * max_ctx * hd
 
-    if tid < hd {
-        sh_q[tid] = q[q_base + tid]
-    }
-    if tid + 64 < hd {
-        sh_q[tid + 64] = q[q_base + tid + 64]
-    }
+    if tid < hd { sh_q[tid] = q[q_base + tid] }
+    if tid + 64 < hd { sh_q[tid + 64] = q[q_base + tid + 64] }
     gpu_barrier()
 
-    var acc0 Float32 = 0.0 as Float32
-    var acc1 Float32 = 0.0 as Float32
-    var running_max Float32 = -1000000000.0 as Float32
-    var running_sum Float32 = 0.0 as Float32
+    var acc0 Float32 = 0.0
+    var acc1 Float32 = 0.0
+    var running_max Float32 = -1000000000.0
+    var running_sum Float32 = 0.0
 
-    var t = 0
-    while t < seq_len {
+    for t in 0..seq_len {
         let kv_row = kv_head_base + t * hd
-        var dot_part Float32 = 0.0 as Float32
-        if tid < hd {
-            dot_part = sh_q[tid] * kcache[kv_row + tid]
-        }
-        if tid + 64 < hd {
-            dot_part = gpu_fma(sh_q[tid + 64], kcache[kv_row + tid + 64], dot_part)
-        }
-        sh_red[tid] = dot_part
-        gpu_barrier()
+        var dot_part Float32 = 0.0
+        if tid < hd { dot_part = sh_q[tid] * kcache[kv_row + tid] }
+        if tid + 64 < hd { dot_part = gpu_fma(sh_q[tid + 64], kcache[kv_row + tid + 64], dot_part) }
+        let dot = wg_reduce_sum_64(sh_red, tid, dot_part)
 
-        var stride = 32
-        while stride > 0 {
-            if tid < stride {
-                sh_red[tid] = sh_red[tid] + sh_red[tid + stride]
-            }
-            gpu_barrier()
-            stride = stride >> 1
-        }
-
-        let score = sh_red[0] * p.f0
+        let score = dot * p.f0
         let new_max = if score > running_max { score } else { running_max }
         let exp_old = gpu_exp(running_max - new_max)
         let weight = gpu_exp(score - new_max)
         running_sum = running_sum * exp_old + weight
         running_max = new_max
 
-        if tid < hd {
-            acc0 = gpu_fma(weight, vcache[kv_row + tid], acc0 * exp_old)
-        }
-        if tid + 64 < hd {
-            acc1 = gpu_fma(weight, vcache[kv_row + tid + 64], acc1 * exp_old)
-        }
+        if tid < hd { acc0 = gpu_fma(weight, vcache[kv_row + tid], acc0 * exp_old) }
+        if tid + 64 < hd { acc1 = gpu_fma(weight, vcache[kv_row + tid + 64], acc1 * exp_old) }
         gpu_barrier()
-        t += 1
     }
 
-    let inv_sum = if running_sum > (0.0 as Float32) { (1.0 as Float32) / running_sum } else { 0.0 as Float32 }
-    if tid < hd {
-        out[q_base + tid] = acc0 * inv_sum
-    }
-    if tid + 64 < hd {
-        out[q_base + tid + 64] = acc1 * inv_sum
-    }
+    let inv_sum = if running_sum > 0.0 { 1.0 / running_sum } else { 0.0 }
+    if tid < hd { out[q_base + tid] = acc0 * inv_sum }
+    if tid + 64 < hd { out[q_base + tid + 64] = acc1 * inv_sum }
 }
 
-// 7. Fused SwiGLU Activation (`gate[i] = silu(gate[i]) * up[i]`)
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_swiglu(inout gate List[Float32], up List[Float32], p GpuParams) {
     let i = gpu_global_id_x()
-    let n = p.p0 as Int
-    if i < n {
+    if i < (p.p0 as Int) {
         let g = gate[i]
-        let silu = g / ((1.0 as Float32) + gpu_exp(-g))
-        gate[i] = silu * up[i]
+        gate[i] = (g / (1.0 + gpu_exp(-g))) * up[i]
     }
 }
 
-// 8a. 2-Stage GPU Argmax Stage 1: reduces `vocab_size` logits -> 64 partial `(val, idx)` pairs
-// Dispatch: grid=(64, 1, 1), workgroup_size=(64, 1, 1)
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_argmax_s1(
     logits List[Float32],
@@ -482,9 +433,8 @@ pub fn k_argmax_s1(
     let wg = gpu_group_id_x()
     let tid = gpu_local_id_x()
     let vocab = p.p0 as Int
-    let step = 4096
 
-    var best_v Float32 = -1000000000.0 as Float32
+    var best_v Float32 = -1000000000.0
     var best_i = 0
     var i = wg * 64 + tid
     while i < vocab {
@@ -493,23 +443,12 @@ pub fn k_argmax_s1(
             best_v = v
             best_i = i
         }
-        i += step
+        i += 4096
     }
     sh_val[tid] = best_v
     sh_idx[tid] = best_i as Float32
     gpu_barrier()
-
-    var stride = 32
-    while stride > 0 {
-        if tid < stride {
-            if sh_val[tid + stride] > sh_val[tid] {
-                sh_val[tid] = sh_val[tid + stride]
-                sh_idx[tid] = sh_idx[tid + stride]
-            }
-        }
-        gpu_barrier()
-        stride = stride >> 1
-    }
+    wg_reduce_argmax_64(sh_val, sh_idx, tid)
 
     if tid == 0 {
         part_val[wg] = sh_val[0]
@@ -517,8 +456,6 @@ pub fn k_argmax_s1(
     }
 }
 
-// 8b. 2-Stage GPU Argmax Stage 2: reduces 64 partials -> single winning token ID (4 bytes readback!)
-// Dispatch: grid=(1, 1, 1), workgroup_size=(64, 1, 1)
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_argmax_s2(
     part_val List[Float32],
@@ -531,21 +468,10 @@ pub fn k_argmax_s2(
     let wg = gpu_group_id_x()
     let tid = gpu_local_id_x()
     let n_parts = p.p0 as Int
-    sh_val[tid] = if tid < n_parts { part_val[tid] } else { -1000000000.0 as Float32 }
-    sh_idx[tid] = if tid < n_parts { (part_idx[tid] as Int) as Float32 } else { 0.0 as Float32 }
+    sh_val[tid] = if tid < n_parts { part_val[tid] } else { -1000000000.0 }
+    sh_idx[tid] = if tid < n_parts { (part_idx[tid] as Int) as Float32 } else { 0.0 }
     gpu_barrier()
-
-    var stride = 32
-    while stride > 0 {
-        if tid < stride {
-            if sh_val[tid + stride] > sh_val[tid] {
-                sh_val[tid] = sh_val[tid + stride]
-                sh_idx[tid] = sh_idx[tid + stride]
-            }
-        }
-        gpu_barrier()
-        stride = stride >> 1
-    }
+    wg_reduce_argmax_64(sh_val, sh_idx, tid)
 
     if tid == 0 {
         out_tok[wg] = (sh_idx[0] as Int) as Int32

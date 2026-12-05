@@ -78,14 +78,24 @@ pub fn k_embed_q8_0_batch(
     }
 }
 
+// Reusable 256-thread (8-simdgroup) reduction helper inlined & barrier-verified at compile time.
+@gpu.device
+fn wg_simd_sum_256(inout sh List[Float32], ss Float32) Float32 {
+    let lane = gpu_lane_id()
+    let sg = gpu_simdgroup_id()
+    let sg_sum = gpu_simd_sum(ss)
+    if lane == 0 { sh[sg] = sg_sum }
+    gpu_barrier()
+    let partial = if lane < 8 { sh[lane] } else { 0.0f32 }
+    gpu_simd_sum(partial)
+}
+
 // 2. Single-Barrier Single-Pass Register-Cached RMSNorm (Decode M=1 -> Float32): 1 TG of 256 threads/row!
 @gpu.kernel(workgroup_size = (256, 1, 1))
 pub fn k_rmsnorm(x List[Float32], w List[Float32], inout out List[Float32], p GpuParams) {
     var sh = gpu_shared_f32(8)
     let row = gpu_group_id_x()
     let tid = gpu_local_id_x()
-    let lane = gpu_lane_id()
-    let sg = gpu_simdgroup_id()
     let d = p.p0 as Int
     let rbase = row * d
 
@@ -100,11 +110,7 @@ pub fn k_rmsnorm(x List[Float32], w List[Float32], inout out List[Float32], p Gp
         let v6 = x[b0 + 1536]
         let v7 = x[b0 + 1792]
         let ss = gpu_fma(v0, v0, gpu_fma(v1, v1, gpu_fma(v2, v2, gpu_fma(v3, v3, gpu_fma(v4, v4, gpu_fma(v5, v5, gpu_fma(v6, v6, v7 * v7)))))))
-        let sg_sum = gpu_simd_sum(ss)
-        if lane == 0 { sh[sg] = sg_sum }
-        gpu_barrier()
-        let partial = if lane < 8 { sh[lane] } else { 0.0 as Float32 }
-        let inv = gpu_rsqrt(gpu_simd_sum(partial) * (0.00048828125 as Float32) + p.f0)
+        let inv = gpu_rsqrt(wg_simd_sum_256(sh, ss) * 0.00048828125f32 + p.f0)
         out[b0] = v0 * inv * w[tid]
         out[b0 + 256] = v1 * inv * w[tid + 256]
         out[b0 + 512] = v2 * inv * w[tid + 512]
@@ -114,20 +120,15 @@ pub fn k_rmsnorm(x List[Float32], w List[Float32], inout out List[Float32], p Gp
         out[b0 + 1536] = v6 * inv * w[tid + 1536]
         out[b0 + 1792] = v7 * inv * w[tid + 1792]
     } else {
-        var ss Float32 = 0.0 as Float32
+        var ss Float32 = 0.0
         var i = tid
         while i < d {
             let v = x[rbase + i]
             ss = gpu_fma(v, v, ss)
             i += 256
         }
-        let sg_sum = gpu_simd_sum(ss)
-        if lane == 0 { sh[sg] = sg_sum }
-        gpu_barrier()
-
-        let partial = if lane < 8 { sh[lane] } else { 0.0 as Float32 }
-        let total = gpu_simd_sum(partial)
-        let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0 as Float32 }
+        let total = wg_simd_sum_256(sh, ss)
+        let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0 }
 
         var k = tid
         while k < d {
@@ -143,25 +144,18 @@ pub fn k_rmsnorm_f16(x List[Float32], w List[Float32], inout out List[Float16], 
     var sh = gpu_shared_f32(8)
     let row = gpu_group_id_x()
     let tid = gpu_local_id_x()
-    let lane = gpu_lane_id()
-    let sg = gpu_simdgroup_id()
     let d = p.p0 as Int
     let rbase = row * d
 
-    var ss Float32 = 0.0 as Float32
+    var ss Float32 = 0.0
     var i = tid
     while i < d {
         let v = x[rbase + i]
         ss = gpu_fma(v, v, ss)
         i += 256
     }
-    let sg_sum = gpu_simd_sum(ss)
-    if lane == 0 { sh[sg] = sg_sum }
-    gpu_barrier()
-
-    let partial = if lane < 8 { sh[lane] } else { 0.0 as Float32 }
-    let total = gpu_simd_sum(partial)
-    let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0 as Float32 }
+    let total = wg_simd_sum_256(sh, ss)
+    let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0 }
 
     var k = tid
     while k < d {

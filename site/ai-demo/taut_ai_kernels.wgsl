@@ -23,11 +23,8 @@ fn k_embed_q4_0(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = i32(gid.x);
     let d_model = i32(k_embed_q4_0__p.p1);
     if ((i < d_model)) {
-        let tok_id = i32(k_embed_q4_0__p.p0);
-        let n_blks = (d_model / 32);
-        let blk = (i / 32);
+        let base = (((i32(k_embed_q4_0__p.p0) * (d_model / 32)) + (i / 32)) * 9);
         let lane = (i & 31);
-        let base = (((tok_id * n_blks) + blk) * 9);
         let scale = unpack2x16float(u32(i32(((k_embed_q4_0__w[u32(base) >> 1u] >> ((u32(base) & 1u) * 16u)) & 0xffffu)))).x;
         let byte_idx = (lane & 15);
         let u = i32(((k_embed_q4_0__w[u32(((base + 1) + (byte_idx >> 1))) >> 1u] >> ((u32(((base + 1) + (byte_idx >> 1))) & 1u) * 16u)) & 0xffffu));
@@ -45,11 +42,8 @@ fn k_embed_q8_0(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = i32(gid.x);
     let d_model = i32(k_embed_q8_0__p.p1);
     if ((i < d_model)) {
-        let tok_id = i32(k_embed_q8_0__p.p0);
-        let n_blks = (d_model / 32);
-        let blk = (i / 32);
+        let base = (((i32(k_embed_q8_0__p.p0) * (d_model / 32)) + (i / 32)) * 17);
         let lane = (i & 31);
-        let base = (((tok_id * n_blks) + blk) * 17);
         let scale = unpack2x16float(u32(i32(((k_embed_q8_0__w[u32(base) >> 1u] >> ((u32(base) & 1u) * 16u)) & 0xffffu)))).x;
         let u = i32(((k_embed_q8_0__w[u32(((base + 1) + (lane >> 1))) >> 1u] >> ((u32(((base + 1) + (lane >> 1))) & 1u) * 16u)) & 0xffffu));
         let b = select(((u >> 8) & 255), (u & 255), ((lane & 1) == 0));
@@ -64,28 +58,42 @@ var<workgroup> k_rmsnorm__sh: array<f32, 64>;
 @group(0) @binding(3) var<uniform> k_rmsnorm__p: GpuParams;
 @compute @workgroup_size(64, 1, 1)
 fn k_rmsnorm(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wgid: vec3<u32>) {
-    let row = i32(wgid.x);
     let tid = i32(lid.x);
     let d = i32(k_rmsnorm__p.p0);
-    let rbase = (row * d);
-    var ss: f32 = f32(0.0);
+    let rbase = (i32(wgid.x) * d);
+    var ss: f32 = 0.0;
     var i = tid;
     while ((i < d)) {
         let v = k_rmsnorm__x[(rbase + i)];
         ss = fma(v, v, ss);
         i += 64;
     }
-    k_rmsnorm__sh[tid] = ss;
+    let taut_gd1_tid: i32 = tid;
+    let taut_gd1_val: f32 = ss;
+    k_rmsnorm__sh[taut_gd1_tid] = taut_gd1_val;
     workgroupBarrier();
-    var stride = 32;
-    while ((stride > 0)) {
-        if ((tid < stride)) {
-            k_rmsnorm__sh[tid] = (k_rmsnorm__sh[tid] + k_rmsnorm__sh[(tid + stride)]);
-        }
-        workgroupBarrier();
-        stride = (stride >> 1);
+    if ((taut_gd1_tid < 32)) {
+        k_rmsnorm__sh[taut_gd1_tid] = (k_rmsnorm__sh[taut_gd1_tid] + k_rmsnorm__sh[(taut_gd1_tid + 32)]);
     }
-    let inv = select(f32(1.0), inverseSqrt(((k_rmsnorm__sh[0] / f32(d)) + k_rmsnorm__p.f0)), (d > 0));
+    workgroupBarrier();
+    if ((taut_gd1_tid < 16)) {
+        k_rmsnorm__sh[taut_gd1_tid] = (k_rmsnorm__sh[taut_gd1_tid] + k_rmsnorm__sh[(taut_gd1_tid + 16)]);
+    }
+    workgroupBarrier();
+    if ((taut_gd1_tid < 8)) {
+        k_rmsnorm__sh[taut_gd1_tid] = (k_rmsnorm__sh[taut_gd1_tid] + k_rmsnorm__sh[(taut_gd1_tid + 8)]);
+    }
+    workgroupBarrier();
+    if ((taut_gd1_tid < 4)) {
+        k_rmsnorm__sh[taut_gd1_tid] = (k_rmsnorm__sh[taut_gd1_tid] + k_rmsnorm__sh[(taut_gd1_tid + 4)]);
+    }
+    workgroupBarrier();
+    if ((taut_gd1_tid < 2)) {
+        k_rmsnorm__sh[taut_gd1_tid] = (k_rmsnorm__sh[taut_gd1_tid] + k_rmsnorm__sh[(taut_gd1_tid + 2)]);
+    }
+    workgroupBarrier();
+    let total_ss = (k_rmsnorm__sh[0] + k_rmsnorm__sh[1]);
+    let inv = select(1.0, inverseSqrt(((total_ss / f32(d)) + k_rmsnorm__p.f0)), (d > 0));
     var k = tid;
     while ((k < d)) {
         k_rmsnorm__out[(rbase + k)] = ((k_rmsnorm__x[(rbase + k)] * inv) * k_rmsnorm__w[k]);
@@ -101,13 +109,11 @@ var<workgroup> k_q4_0_gemv__sh: array<f32, 64>;
 @compute @workgroup_size(64, 1, 1)
 fn k_q4_0_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wgid: vec3<u32>) {
     let tid = i32(lid.x);
-    let row_in_wg = (tid >> 4);
     let lane = (tid & 15);
-    let row = ((i32(wgid.x) * 4) + row_in_wg);
+    let row = ((i32(wgid.x) * 4) + (tid >> 4));
     let n_rows = i32(k_q4_0_gemv__p.p0);
-    let k_dim = i32(k_q4_0_gemv__p.p1);
-    let n_blks = (k_dim / 32);
-    var acc: f32 = f32(0.0);
+    let n_blks = (i32(k_q4_0_gemv__p.p1) / 32);
+    var acc: f32 = 0.0;
     if ((row < n_rows)) {
         let row_base = ((row * n_blks) * 9);
         var blk = lane;
@@ -115,9 +121,9 @@ fn k_q4_0_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
             let bbase = (row_base + (blk * 9));
             let scale = unpack2x16float(u32(i32(((k_q4_0_gemv__w[u32(bbase) >> 1u] >> ((u32(bbase) & 1u) * 16u)) & 0xffffu)))).x;
             let xbase = (blk * 32);
-            var bsum: f32 = f32(0.0);
-            var pair = 0;
-            while ((pair < 8)) {
+            var bsum: f32 = 0.0;
+            let tn_end_0 = 8;
+            for (var pair: i32 = 0; pair < tn_end_0; pair += 1) {
                 let u = i32(((k_q4_0_gemv__w[u32(((bbase + 1) + pair)) >> 1u] >> ((u32(((bbase + 1) + pair)) & 1u) * 16u)) & 0xffffu));
                 let b0 = (u & 255);
                 let b1 = ((u >> 8) & 255);
@@ -127,33 +133,40 @@ fn k_q4_0_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
                 bsum = fma(f32((((b0 >> 4) & 15) - 8)), k_q4_0_gemv__x[((xbase + j0) + 16)], bsum);
                 bsum = fma(f32(((b1 & 15) - 8)), k_q4_0_gemv__x[(xbase + j1)], bsum);
                 bsum = fma(f32((((b1 >> 4) & 15) - 8)), k_q4_0_gemv__x[((xbase + j1) + 16)], bsum);
-                pair += 1;
             }
             acc = fma(bsum, scale, acc);
             blk += 16;
         }
     }
-    k_q4_0_gemv__sh[tid] = acc;
-    workgroupBarrier();
-    if ((lane < 8)) {
-        k_q4_0_gemv__sh[tid] = (k_q4_0_gemv__sh[tid] + k_q4_0_gemv__sh[(tid + 8)]);
-    }
-    workgroupBarrier();
-    if ((lane < 4)) {
-        k_q4_0_gemv__sh[tid] = (k_q4_0_gemv__sh[tid] + k_q4_0_gemv__sh[(tid + 4)]);
-    }
-    workgroupBarrier();
-    if ((lane < 2)) {
-        k_q4_0_gemv__sh[tid] = (k_q4_0_gemv__sh[tid] + k_q4_0_gemv__sh[(tid + 2)]);
-    }
-    workgroupBarrier();
-    if (((lane == 0) && (row < n_rows))) {
-        let sum = (k_q4_0_gemv__sh[tid] + k_q4_0_gemv__sh[(tid + 1)]);
-        let dst = (i32(k_q4_0_gemv__p.p3) + row);
-        if ((i32(k_q4_0_gemv__p.p2) != 0)) {
-            k_q4_0_gemv__out[dst] = (k_q4_0_gemv__out[dst] + sum);
-        } else {
-            k_q4_0_gemv__out[dst] = sum;
+    {
+        let taut_gd2_p: GpuParams = k_q4_0_gemv__p;
+        let taut_gd2_tid: i32 = tid;
+        let taut_gd2_lane: i32 = lane;
+        let taut_gd2_row: i32 = row;
+        let taut_gd2_n_rows: i32 = n_rows;
+        let taut_gd2_acc: f32 = acc;
+        k_q4_0_gemv__sh[taut_gd2_tid] = taut_gd2_acc;
+        workgroupBarrier();
+        if ((taut_gd2_lane < 8)) {
+            k_q4_0_gemv__sh[taut_gd2_tid] = (k_q4_0_gemv__sh[taut_gd2_tid] + k_q4_0_gemv__sh[(taut_gd2_tid + 8)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd2_lane < 4)) {
+            k_q4_0_gemv__sh[taut_gd2_tid] = (k_q4_0_gemv__sh[taut_gd2_tid] + k_q4_0_gemv__sh[(taut_gd2_tid + 4)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd2_lane < 2)) {
+            k_q4_0_gemv__sh[taut_gd2_tid] = (k_q4_0_gemv__sh[taut_gd2_tid] + k_q4_0_gemv__sh[(taut_gd2_tid + 2)]);
+        }
+        workgroupBarrier();
+        if (((taut_gd2_lane == 0) && (taut_gd2_row < taut_gd2_n_rows))) {
+            let taut_gd2_sum = (k_q4_0_gemv__sh[taut_gd2_tid] + k_q4_0_gemv__sh[(taut_gd2_tid + 1)]);
+            let taut_gd2_dst = (i32(taut_gd2_p.p3) + taut_gd2_row);
+            if ((i32(taut_gd2_p.p2) != 0)) {
+                k_q4_0_gemv__out[taut_gd2_dst] = (k_q4_0_gemv__out[taut_gd2_dst] + taut_gd2_sum);
+            } else {
+                k_q4_0_gemv__out[taut_gd2_dst] = taut_gd2_sum;
+            }
         }
     }
 }
@@ -166,13 +179,11 @@ var<workgroup> k_q4_1_gemv__sh: array<f32, 64>;
 @compute @workgroup_size(64, 1, 1)
 fn k_q4_1_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wgid: vec3<u32>) {
     let tid = i32(lid.x);
-    let row_in_wg = (tid >> 4);
     let lane = (tid & 15);
-    let row = ((i32(wgid.x) * 4) + row_in_wg);
+    let row = ((i32(wgid.x) * 4) + (tid >> 4));
     let n_rows = i32(k_q4_1_gemv__p.p0);
-    let k_dim = i32(k_q4_1_gemv__p.p1);
-    let n_blks = (k_dim / 32);
-    var acc: f32 = f32(0.0);
+    let n_blks = (i32(k_q4_1_gemv__p.p1) / 32);
+    var acc: f32 = 0.0;
     if ((row < n_rows)) {
         let row_base = ((row * n_blks) * 5);
         var blk = lane;
@@ -182,10 +193,10 @@ fn k_q4_1_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
             let d = unpack2x16float(u32(i32((dm & u32(65535))))).x;
             let m = unpack2x16float(u32(i32(((dm >> u32(16)) & u32(65535))))).x;
             let xbase = (blk * 32);
-            var bsum: f32 = f32(0.0);
-            var xsum: f32 = f32(0.0);
-            var wi = 0;
-            while ((wi < 4)) {
+            var bsum: f32 = 0.0;
+            var xsum: f32 = 0.0;
+            let tn_end_0 = 4;
+            for (var wi: i32 = 0; wi < tn_end_0; wi += 1) {
                 let word = k_q4_1_gemv__w[((bbase + 1) + wi)];
                 let j = (wi * 4);
                 let b0 = i32((word & u32(255)));
@@ -209,33 +220,40 @@ fn k_q4_1_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
                 bsum = fma(f32((b3 & 15)), x3, bsum);
                 bsum = fma(f32(((b3 >> 4) & 15)), x7, bsum);
                 xsum = ((((((((xsum + x0) + x1) + x2) + x3) + x4) + x5) + x6) + x7);
-                wi += 1;
             }
             acc = fma(bsum, d, fma(xsum, m, acc));
             blk += 16;
         }
     }
-    k_q4_1_gemv__sh[tid] = acc;
-    workgroupBarrier();
-    if ((lane < 8)) {
-        k_q4_1_gemv__sh[tid] = (k_q4_1_gemv__sh[tid] + k_q4_1_gemv__sh[(tid + 8)]);
-    }
-    workgroupBarrier();
-    if ((lane < 4)) {
-        k_q4_1_gemv__sh[tid] = (k_q4_1_gemv__sh[tid] + k_q4_1_gemv__sh[(tid + 4)]);
-    }
-    workgroupBarrier();
-    if ((lane < 2)) {
-        k_q4_1_gemv__sh[tid] = (k_q4_1_gemv__sh[tid] + k_q4_1_gemv__sh[(tid + 2)]);
-    }
-    workgroupBarrier();
-    if (((lane == 0) && (row < n_rows))) {
-        let sum = (k_q4_1_gemv__sh[tid] + k_q4_1_gemv__sh[(tid + 1)]);
-        let dst = (i32(k_q4_1_gemv__p.p3) + row);
-        if ((i32(k_q4_1_gemv__p.p2) != 0)) {
-            k_q4_1_gemv__out[dst] = (k_q4_1_gemv__out[dst] + sum);
-        } else {
-            k_q4_1_gemv__out[dst] = sum;
+    {
+        let taut_gd3_p: GpuParams = k_q4_1_gemv__p;
+        let taut_gd3_tid: i32 = tid;
+        let taut_gd3_lane: i32 = lane;
+        let taut_gd3_row: i32 = row;
+        let taut_gd3_n_rows: i32 = n_rows;
+        let taut_gd3_acc: f32 = acc;
+        k_q4_1_gemv__sh[taut_gd3_tid] = taut_gd3_acc;
+        workgroupBarrier();
+        if ((taut_gd3_lane < 8)) {
+            k_q4_1_gemv__sh[taut_gd3_tid] = (k_q4_1_gemv__sh[taut_gd3_tid] + k_q4_1_gemv__sh[(taut_gd3_tid + 8)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd3_lane < 4)) {
+            k_q4_1_gemv__sh[taut_gd3_tid] = (k_q4_1_gemv__sh[taut_gd3_tid] + k_q4_1_gemv__sh[(taut_gd3_tid + 4)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd3_lane < 2)) {
+            k_q4_1_gemv__sh[taut_gd3_tid] = (k_q4_1_gemv__sh[taut_gd3_tid] + k_q4_1_gemv__sh[(taut_gd3_tid + 2)]);
+        }
+        workgroupBarrier();
+        if (((taut_gd3_lane == 0) && (taut_gd3_row < taut_gd3_n_rows))) {
+            let taut_gd3_sum = (k_q4_1_gemv__sh[taut_gd3_tid] + k_q4_1_gemv__sh[(taut_gd3_tid + 1)]);
+            let taut_gd3_dst = (i32(taut_gd3_p.p3) + taut_gd3_row);
+            if ((i32(taut_gd3_p.p2) != 0)) {
+                k_q4_1_gemv__out[taut_gd3_dst] = (k_q4_1_gemv__out[taut_gd3_dst] + taut_gd3_sum);
+            } else {
+                k_q4_1_gemv__out[taut_gd3_dst] = taut_gd3_sum;
+            }
         }
     }
 }
@@ -248,13 +266,11 @@ var<workgroup> k_q8_0_gemv__sh: array<f32, 64>;
 @compute @workgroup_size(64, 1, 1)
 fn k_q8_0_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wgid: vec3<u32>) {
     let tid = i32(lid.x);
-    let row_in_wg = (tid >> 4);
     let lane = (tid & 15);
-    let row = ((i32(wgid.x) * 4) + row_in_wg);
+    let row = ((i32(wgid.x) * 4) + (tid >> 4));
     let n_rows = i32(k_q8_0_gemv__p.p0);
-    let k_dim = i32(k_q8_0_gemv__p.p1);
-    let n_blks = (k_dim / 32);
-    var acc: f32 = f32(0.0);
+    let n_blks = (i32(k_q8_0_gemv__p.p1) / 32);
+    var acc: f32 = 0.0;
     if ((row < n_rows)) {
         let row_base = ((row * n_blks) * 17);
         var blk = lane;
@@ -262,40 +278,47 @@ fn k_q8_0_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
             let bbase = (row_base + (blk * 17));
             let scale = unpack2x16float(u32(i32(((k_q8_0_gemv__w[u32(bbase) >> 1u] >> ((u32(bbase) & 1u) * 16u)) & 0xffffu)))).x;
             let xbase = (blk * 32);
-            var bsum: f32 = f32(0.0);
-            var pair = 0;
-            while ((pair < 16)) {
+            var bsum: f32 = 0.0;
+            let tn_end_0 = 16;
+            for (var pair: i32 = 0; pair < tn_end_0; pair += 1) {
                 let u = i32(((k_q8_0_gemv__w[u32(((bbase + 1) + pair)) >> 1u] >> ((u32(((bbase + 1) + pair)) & 1u) * 16u)) & 0xffffu));
                 let j = (pair * 2);
                 bsum = fma(f32((i32((u & 255)) << 24) >> 24), k_q8_0_gemv__x[(xbase + j)], bsum);
                 bsum = fma(f32((i32(((u >> 8) & 255)) << 24) >> 24), k_q8_0_gemv__x[((xbase + j) + 1)], bsum);
-                pair += 1;
             }
             acc = fma(bsum, scale, acc);
             blk += 16;
         }
     }
-    k_q8_0_gemv__sh[tid] = acc;
-    workgroupBarrier();
-    if ((lane < 8)) {
-        k_q8_0_gemv__sh[tid] = (k_q8_0_gemv__sh[tid] + k_q8_0_gemv__sh[(tid + 8)]);
-    }
-    workgroupBarrier();
-    if ((lane < 4)) {
-        k_q8_0_gemv__sh[tid] = (k_q8_0_gemv__sh[tid] + k_q8_0_gemv__sh[(tid + 4)]);
-    }
-    workgroupBarrier();
-    if ((lane < 2)) {
-        k_q8_0_gemv__sh[tid] = (k_q8_0_gemv__sh[tid] + k_q8_0_gemv__sh[(tid + 2)]);
-    }
-    workgroupBarrier();
-    if (((lane == 0) && (row < n_rows))) {
-        let sum = (k_q8_0_gemv__sh[tid] + k_q8_0_gemv__sh[(tid + 1)]);
-        let dst = (i32(k_q8_0_gemv__p.p3) + row);
-        if ((i32(k_q8_0_gemv__p.p2) != 0)) {
-            k_q8_0_gemv__out[dst] = (k_q8_0_gemv__out[dst] + sum);
-        } else {
-            k_q8_0_gemv__out[dst] = sum;
+    {
+        let taut_gd4_p: GpuParams = k_q8_0_gemv__p;
+        let taut_gd4_tid: i32 = tid;
+        let taut_gd4_lane: i32 = lane;
+        let taut_gd4_row: i32 = row;
+        let taut_gd4_n_rows: i32 = n_rows;
+        let taut_gd4_acc: f32 = acc;
+        k_q8_0_gemv__sh[taut_gd4_tid] = taut_gd4_acc;
+        workgroupBarrier();
+        if ((taut_gd4_lane < 8)) {
+            k_q8_0_gemv__sh[taut_gd4_tid] = (k_q8_0_gemv__sh[taut_gd4_tid] + k_q8_0_gemv__sh[(taut_gd4_tid + 8)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd4_lane < 4)) {
+            k_q8_0_gemv__sh[taut_gd4_tid] = (k_q8_0_gemv__sh[taut_gd4_tid] + k_q8_0_gemv__sh[(taut_gd4_tid + 4)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd4_lane < 2)) {
+            k_q8_0_gemv__sh[taut_gd4_tid] = (k_q8_0_gemv__sh[taut_gd4_tid] + k_q8_0_gemv__sh[(taut_gd4_tid + 2)]);
+        }
+        workgroupBarrier();
+        if (((taut_gd4_lane == 0) && (taut_gd4_row < taut_gd4_n_rows))) {
+            let taut_gd4_sum = (k_q8_0_gemv__sh[taut_gd4_tid] + k_q8_0_gemv__sh[(taut_gd4_tid + 1)]);
+            let taut_gd4_dst = (i32(taut_gd4_p.p3) + taut_gd4_row);
+            if ((i32(taut_gd4_p.p2) != 0)) {
+                k_q8_0_gemv__out[taut_gd4_dst] = (k_q8_0_gemv__out[taut_gd4_dst] + taut_gd4_sum);
+            } else {
+                k_q8_0_gemv__out[taut_gd4_dst] = taut_gd4_sum;
+            }
         }
     }
 }
@@ -306,8 +329,7 @@ fn k_q8_0_gemv(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
 @compute @workgroup_size(64, 1, 1)
 fn k_add_vec(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = i32(gid.x);
-    let n = i32(k_add_vec__p.p0);
-    if ((i < n)) {
+    if ((i < i32(k_add_vec__p.p0))) {
         k_add_vec__dst[i] = (k_add_vec__dst[i] + k_add_vec__src[i]);
     }
 }
@@ -332,8 +354,7 @@ fn k_rope_kv(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (((half_d > 0) && (idx < (n_heads * half_d)))) {
         let h = (idx / half_d);
         let pair = (idx - (h * half_d));
-        let exponent = (f32((pair * 2)) / f32(hd));
-        let freq = (f32(1.0) / pow(k_rope_kv__p.f0, exponent));
+        let freq = (1.0 / pow(k_rope_kv__p.f0, (f32((pair * 2)) / f32(hd))));
         let angle = (f32(pos) * freq);
         let cs = cos(angle);
         let sn = sin(angle);
@@ -344,17 +365,15 @@ fn k_rope_kv(@builtin(global_invocation_id) gid: vec3<u32>) {
         k_rope_kv__q[q0_i] = ((q0 * cs) - (q1 * sn));
         k_rope_kv__q[q1_i] = ((q0 * sn) + (q1 * cs));
         if ((h < n_kv)) {
-            let k0_i = select(((h * hd) + (pair * 2)), ((h * hd) + pair), (is_neox != 0));
-            let k1_i = select((((h * hd) + (pair * 2)) + 1), (((h * hd) + pair) + half_d), (is_neox != 0));
-            let k0 = k_rope_kv__k[k0_i];
-            let k1 = k_rope_kv__k[k1_i];
+            let k0 = k_rope_kv__k[q0_i];
+            let k1 = k_rope_kv__k[q1_i];
             let dst_base = (kv_off + (((h * max_ctx) + pos) * hd));
             let d0 = select((dst_base + (pair * 2)), (dst_base + pair), (is_neox != 0));
             let d1 = select(((dst_base + (pair * 2)) + 1), ((dst_base + pair) + half_d), (is_neox != 0));
             k_rope_kv__kcache[d0] = ((k0 * cs) - (k1 * sn));
             k_rope_kv__kcache[d1] = ((k0 * sn) + (k1 * cs));
-            k_rope_kv__vcache[d0] = k_rope_kv__v[k0_i];
-            k_rope_kv__vcache[d1] = k_rope_kv__v[k1_i];
+            k_rope_kv__vcache[d0] = k_rope_kv__v[q0_i];
+            k_rope_kv__vcache[d1] = k_rope_kv__v[q1_i];
         }
     }
 }
@@ -378,9 +397,8 @@ fn k_gqa_attn(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     let max_ctx = i32(k_gqa_attn__p.p5);
     let raw_ratio = select(1, (n_heads / n_kv), (n_kv > 0));
     let gqa_ratio = select(1, raw_ratio, (raw_ratio > 0));
-    let kv_h = (h / gqa_ratio);
     let q_base = (h * hd);
-    let kv_head_base = (kv_off + ((kv_h * max_ctx) * hd));
+    let kv_head_base = (kv_off + (((h / gqa_ratio) * max_ctx) * hd));
     if ((tid < hd)) {
         k_gqa_attn__sh_q[tid] = k_gqa_attn__q[(q_base + tid)];
     }
@@ -388,31 +406,46 @@ fn k_gqa_attn(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         k_gqa_attn__sh_q[(tid + 64)] = k_gqa_attn__q[((q_base + tid) + 64)];
     }
     workgroupBarrier();
-    var acc0: f32 = f32(0.0);
-    var acc1: f32 = f32(0.0);
-    var running_max: f32 = f32((-1000000000.0));
-    var running_sum: f32 = f32(0.0);
-    var t = 0;
-    while ((t < seq_len)) {
+    var acc0: f32 = 0.0;
+    var acc1: f32 = 0.0;
+    var running_max: f32 = (-1000000000.0);
+    var running_sum: f32 = 0.0;
+    let tn_end_0 = seq_len;
+    for (var t: i32 = 0; t < tn_end_0; t += 1) {
         let kv_row = (kv_head_base + (t * hd));
-        var dot_part: f32 = f32(0.0);
+        var dot_part: f32 = 0.0;
         if ((tid < hd)) {
             dot_part = (k_gqa_attn__sh_q[tid] * k_gqa_attn__kcache[(kv_row + tid)]);
         }
         if (((tid + 64) < hd)) {
             dot_part = fma(k_gqa_attn__sh_q[(tid + 64)], k_gqa_attn__kcache[((kv_row + tid) + 64)], dot_part);
         }
-        k_gqa_attn__sh_red[tid] = dot_part;
+        let taut_gd5_tid: i32 = tid;
+        let taut_gd5_val: f32 = dot_part;
+        k_gqa_attn__sh_red[taut_gd5_tid] = taut_gd5_val;
         workgroupBarrier();
-        var stride = 32;
-        while ((stride > 0)) {
-            if ((tid < stride)) {
-                k_gqa_attn__sh_red[tid] = (k_gqa_attn__sh_red[tid] + k_gqa_attn__sh_red[(tid + stride)]);
-            }
-            workgroupBarrier();
-            stride = (stride >> 1);
+        if ((taut_gd5_tid < 32)) {
+            k_gqa_attn__sh_red[taut_gd5_tid] = (k_gqa_attn__sh_red[taut_gd5_tid] + k_gqa_attn__sh_red[(taut_gd5_tid + 32)]);
         }
-        let score = (k_gqa_attn__sh_red[0] * k_gqa_attn__p.f0);
+        workgroupBarrier();
+        if ((taut_gd5_tid < 16)) {
+            k_gqa_attn__sh_red[taut_gd5_tid] = (k_gqa_attn__sh_red[taut_gd5_tid] + k_gqa_attn__sh_red[(taut_gd5_tid + 16)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd5_tid < 8)) {
+            k_gqa_attn__sh_red[taut_gd5_tid] = (k_gqa_attn__sh_red[taut_gd5_tid] + k_gqa_attn__sh_red[(taut_gd5_tid + 8)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd5_tid < 4)) {
+            k_gqa_attn__sh_red[taut_gd5_tid] = (k_gqa_attn__sh_red[taut_gd5_tid] + k_gqa_attn__sh_red[(taut_gd5_tid + 4)]);
+        }
+        workgroupBarrier();
+        if ((taut_gd5_tid < 2)) {
+            k_gqa_attn__sh_red[taut_gd5_tid] = (k_gqa_attn__sh_red[taut_gd5_tid] + k_gqa_attn__sh_red[(taut_gd5_tid + 2)]);
+        }
+        workgroupBarrier();
+        let dot = (k_gqa_attn__sh_red[0] + k_gqa_attn__sh_red[1]);
+        let score = (dot * k_gqa_attn__p.f0);
         let new_max = select(running_max, score, (score > running_max));
         let exp_old = exp((running_max - new_max));
         let weight = exp((score - new_max));
@@ -425,9 +458,8 @@ fn k_gqa_attn(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             acc1 = fma(weight, k_gqa_attn__vcache[((kv_row + tid) + 64)], (acc1 * exp_old));
         }
         workgroupBarrier();
-        t += 1;
     }
-    let inv_sum = select(f32(0.0), (f32(1.0) / running_sum), (running_sum > f32(0.0)));
+    let inv_sum = select(0.0, (1.0 / running_sum), (running_sum > 0.0));
     if ((tid < hd)) {
         k_gqa_attn__out[(q_base + tid)] = (acc0 * inv_sum);
     }
@@ -442,11 +474,9 @@ fn k_gqa_attn(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
 @compute @workgroup_size(64, 1, 1)
 fn k_swiglu(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = i32(gid.x);
-    let n = i32(k_swiglu__p.p0);
-    if ((i < n)) {
+    if ((i < i32(k_swiglu__p.p0))) {
         let g = k_swiglu__gate[i];
-        let silu = (g / (f32(1.0) + exp((-g))));
-        k_swiglu__gate[i] = (silu * k_swiglu__up[i]);
+        k_swiglu__gate[i] = ((g / (1.0 + exp((-g)))) * k_swiglu__up[i]);
     }
 }
 
@@ -461,8 +491,7 @@ fn k_argmax_s1(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
     let wg = i32(wgid.x);
     let tid = i32(lid.x);
     let vocab = i32(k_argmax_s1__p.p0);
-    let step = 4096;
-    var best_v: f32 = f32((-1000000000.0));
+    var best_v: f32 = (-1000000000.0);
     var best_i = 0;
     var i = ((wg * 64) + tid);
     while ((i < vocab)) {
@@ -471,21 +500,22 @@ fn k_argmax_s1(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
             best_v = v;
             best_i = i;
         }
-        i += step;
+        i += 4096;
     }
     k_argmax_s1__sh_val[tid] = best_v;
     k_argmax_s1__sh_idx[tid] = f32(best_i);
     workgroupBarrier();
-    var stride = 32;
-    while ((stride > 0)) {
-        if ((tid < stride)) {
-            if ((k_argmax_s1__sh_val[(tid + stride)] > k_argmax_s1__sh_val[tid])) {
-                k_argmax_s1__sh_val[tid] = k_argmax_s1__sh_val[(tid + stride)];
-                k_argmax_s1__sh_idx[tid] = k_argmax_s1__sh_idx[(tid + stride)];
+    let taut_gd6_tid: i32 = tid;
+    var taut_gd6_stride = 32;
+    while ((taut_gd6_stride > 0)) {
+        if ((taut_gd6_tid < taut_gd6_stride)) {
+            if ((k_argmax_s1__sh_val[(taut_gd6_tid + taut_gd6_stride)] > k_argmax_s1__sh_val[taut_gd6_tid])) {
+                k_argmax_s1__sh_val[taut_gd6_tid] = k_argmax_s1__sh_val[(taut_gd6_tid + taut_gd6_stride)];
+                k_argmax_s1__sh_idx[taut_gd6_tid] = k_argmax_s1__sh_idx[(taut_gd6_tid + taut_gd6_stride)];
             }
         }
         workgroupBarrier();
-        stride = (stride >> 1);
+        taut_gd6_stride = (taut_gd6_stride >> 1);
     }
     if ((tid == 0)) {
         k_argmax_s1__part_val[wg] = k_argmax_s1__sh_val[0];
@@ -504,19 +534,20 @@ fn k_argmax_s2(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
     let wg = i32(wgid.x);
     let tid = i32(lid.x);
     let n_parts = i32(k_argmax_s2__p.p0);
-    k_argmax_s2__sh_val[tid] = select(f32((-1000000000.0)), k_argmax_s2__part_val[tid], (tid < n_parts));
-    k_argmax_s2__sh_idx[tid] = select(f32(0.0), f32(i32(k_argmax_s2__part_idx[tid])), (tid < n_parts));
+    k_argmax_s2__sh_val[tid] = select((-1000000000.0), k_argmax_s2__part_val[tid], (tid < n_parts));
+    k_argmax_s2__sh_idx[tid] = select(0.0, f32(i32(k_argmax_s2__part_idx[tid])), (tid < n_parts));
     workgroupBarrier();
-    var stride = 32;
-    while ((stride > 0)) {
-        if ((tid < stride)) {
-            if ((k_argmax_s2__sh_val[(tid + stride)] > k_argmax_s2__sh_val[tid])) {
-                k_argmax_s2__sh_val[tid] = k_argmax_s2__sh_val[(tid + stride)];
-                k_argmax_s2__sh_idx[tid] = k_argmax_s2__sh_idx[(tid + stride)];
+    let taut_gd7_tid: i32 = tid;
+    var taut_gd7_stride = 32;
+    while ((taut_gd7_stride > 0)) {
+        if ((taut_gd7_tid < taut_gd7_stride)) {
+            if ((k_argmax_s2__sh_val[(taut_gd7_tid + taut_gd7_stride)] > k_argmax_s2__sh_val[taut_gd7_tid])) {
+                k_argmax_s2__sh_val[taut_gd7_tid] = k_argmax_s2__sh_val[(taut_gd7_tid + taut_gd7_stride)];
+                k_argmax_s2__sh_idx[taut_gd7_tid] = k_argmax_s2__sh_idx[(taut_gd7_tid + taut_gd7_stride)];
             }
         }
         workgroupBarrier();
-        stride = (stride >> 1);
+        taut_gd7_stride = (taut_gd7_stride >> 1);
     }
     if ((tid == 0)) {
         k_argmax_s2__out_tok[wg] = i32(i32(k_argmax_s2__sh_idx[0]));

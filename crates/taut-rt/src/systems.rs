@@ -572,6 +572,84 @@ pub extern "C" fn taut_bytes_to_text(b: i64) -> i64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn taut_bytes_slice_to_text(b: i64, start: i64, end: i64) -> i64 {
+    if b == 0 {
+        return make_text_bytes(&[]);
+    }
+    let bs = read_text_bytes(b);
+    let len = bs.len();
+    let st = if start < 0 { 0 } else { (start as usize).min(len) };
+    let en = if end < 0 { 0 } else { (end as usize).min(len) };
+    if en <= st {
+        return make_text_bytes(&[]);
+    }
+    make_text_bytes(&bs[st..en])
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_bytes_eq_range(a: i64, a_off: i64, b: i64, b_off: i64, n: i64) -> i64 {
+    if n <= 0 {
+        return 1;
+    }
+    if a == 0 || b == 0 || a_off < 0 || b_off < 0 {
+        return 0;
+    }
+    let ba = read_text_bytes(a);
+    let bb = read_text_bytes(b);
+    let ao = a_off as usize;
+    let bo = b_off as usize;
+    let nu = n as usize;
+    if ao.saturating_add(nu) > ba.len() || bo.saturating_add(nu) > bb.len() {
+        return 0;
+    }
+    if ba[ao..ao + nu] == bb[bo..bo + nu] { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_bytes_eq_text_range(b: i64, off: i64, n: i64, s: i64) -> i64 {
+    let bs = read_text_bytes(s);
+    if n < 0 || (n as usize) != bs.len() {
+        return 0;
+    }
+    if n == 0 {
+        return 1;
+    }
+    if b == 0 || off < 0 {
+        return 0;
+    }
+    let bb = read_text_bytes(b);
+    let bo = off as usize;
+    let nu = n as usize;
+    if bo.saturating_add(nu) > bb.len() {
+        return 0;
+    }
+    if bb[bo..bo + nu] == *bs { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_bytes_copy_range(dst: i64, dst_off: i64, src: i64, src_off: i64, n: i64) -> i64 {
+    if dst == 0 || src == 0 || n <= 0 || dst_off < 0 || src_off < 0 {
+        return dst;
+    }
+    let uniq = taut_rc_ensure_unique(dst);
+    unsafe {
+        let hd = uniq as *mut ObjHeader;
+        let hs = src as *mut ObjHeader;
+        let dlen = (*hd).len as usize;
+        let slen = (*hs).len as usize;
+        let doff = dst_off as usize;
+        let soff = src_off as usize;
+        let nu = n as usize;
+        if doff.saturating_add(nu) <= dlen && soff.saturating_add(nu) <= slen {
+            let dp = (fields_ptr(hd) as *mut u8).add(doff);
+            let sp = (fields_ptr(hs) as *const u8).add(soff);
+            std::ptr::copy(sp, dp, nu);
+        }
+    }
+    uniq
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn taut_text_to_bytes(s: i64) -> i64 {
     let bs = read_text_bytes(s);
     let words = bs.len().div_ceil(8).max(1);
@@ -696,6 +774,12 @@ pub extern "C" fn taut_gpu_mma_mad(_c: i64, _a: i64, _b: i64) -> i64 { 0 }
 pub extern "C" fn taut_gpu_mma_store_sh(_c: i64, _b: i64, _o: i64, _st: i64) -> i64 { 0 }
 #[unsafe(no_mangle)]
 pub extern "C" fn taut_gpu_simd_barrier() -> i64 { 0 }
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_gpu_target_has_subgroups() -> i64 { 0 }
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_gpu_target_has_f16() -> i64 { 0 }
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_gpu_target_is_wgsl() -> i64 { 0 }
 #[unsafe(no_mangle)]
 pub extern "C" fn taut_gpu_u16_bits_to_f16(u: i64) -> i64 { taut_gpu_u16_bits_to_f32(u) }
 #[unsafe(no_mangle)]

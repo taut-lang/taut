@@ -1105,7 +1105,8 @@ impl<'a> FnLowerer<'a> {
                         lhs: prev_i,
                         rhs: one,
                         ty: MirType::Int,
-                        proved_no_overflow: false,
+                        // Sound: loop body only executes after `prev_i < cur_end`, so `prev_i < i64::MAX`.
+                        proved_no_overflow: true,
                     });
                     self.emit(MirInst::StoreLocal { name: idx_slot, val: next_i });
                     self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });

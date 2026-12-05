@@ -108,6 +108,11 @@ pub extern "C" fn taut_buf_push_slice(handle: i64, s: i64, start: i64, end: i64)
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn taut_buf_push_bytes_range(handle: i64, bytes_obj: i64, start: i64, end: i64) -> i64 {
+    taut_buf_push_slice(handle, bytes_obj, start, end)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn taut_buf_push_byte(handle: i64, b: i64) -> i64 {
     if let Some(buf) = buf_table().lock().unwrap().get_mut(&handle) {
         buf.push((b & 0xFF) as u8);

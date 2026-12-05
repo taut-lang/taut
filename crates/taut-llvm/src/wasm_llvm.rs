@@ -14,7 +14,22 @@ use taut_syntax::*;
 
 static WASM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const TAUT_WASM32_RUNTIME_C: &str = include_str!("../runtime/c/taut_wasm32_rt.c");
+const TAUT_WASM32_RUNTIME_EXT_C: &str = include_str!("../runtime/c/taut_wasm32_rt.c");
+
+/// Composes the standalone Wasm32 zero-libc runtime from the single canonical Perceus core
+/// (`taut_rt::PERCEUS_CORE_C_SRC`) + the Wasm32 platform shell (`taut_wasm32_rt.c`).
+fn taut_wasm32_runtime_c() -> &'static str {
+    static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMBINED.get_or_init(|| {
+        let core = taut_rt::PERCEUS_CORE_C_SRC;
+        let mut s = String::with_capacity(core.len() + TAUT_WASM32_RUNTIME_EXT_C.len() + 96);
+        s.push_str("#define TAUT_TARGET_WASM32 1\n#define TAUT_PERCEUS_CORE_INCLUDED 1\n");
+        s.push_str(core);
+        s.push('\n');
+        s.push_str(TAUT_WASM32_RUNTIME_EXT_C);
+        s
+    })
+}
 
 fn sanitize_wasm_sym(name: &str) -> String {
     name.chars()
@@ -48,21 +63,25 @@ pub fn compile_program_to_wasm32_llvm(
         .replace("declare i32 @memcmp(ptr, ptr, i64)", "declare i32 @taut_memcmp_i64(ptr, ptr, i64)")
         .replace("call i32 @memcmp(ptr %ba, ptr %bb, i64 %la)", "call i32 @taut_memcmp_i64(ptr %ba, ptr %bb, i64 %la)");
 
-    // Collect exported `pub fn`s and `main` so C wrappers can re-export them with Wasm `export_name`.
+    // Collect exported `pub fn`s from the root package (and `main` / explicit `@ffi.export`)
+    // so imported stdlib helpers stay internal and can be dead-stripped by `wasm-ld --gc-sections`.
+    let root_pkg = program.file_packages.get(1).copied();
+    let mut seen_exports = std::collections::HashSet::<String>::new();
     let mut exports_c = String::new();
     for item in &prepared.program.items {
         if let Item::Fn(f) = item {
-            if (f.is_pub || f.name == "main")
+            let has_ffi_export = f.attrs.iter().any(|a| a.name == "ffi.export");
+            let in_root_pkg = match root_pkg {
+                Some(rp) => program.file_packages.get(f.span.file_id as usize).copied().unwrap_or(rp) == rp,
+                None => true,
+            };
+            if ((f.is_pub && in_root_pkg) || has_ffi_export || f.name == "main")
                 && !f.is_ghost
                 && !f.is_async
                 && !f.is_test
                 && f.type_params.is_empty()
             {
                 let sym = sanitize_wasm_sym(&f.name);
-                let internal_sig = format!("define internal i64 @taut_fn_{}(", sym);
-                let external_sig = format!("define i64 @taut_fn_{}(", sym);
-                ir = ir.replace(&internal_sig, &external_sig);
-
                 let export_name = f
                     .attrs
                     .iter()
@@ -73,6 +92,12 @@ pub fn compile_program_to_wasm32_llvm(
                         _ => None,
                     })
                     .unwrap_or_else(|| f.name.clone());
+                if !seen_exports.insert(export_name.clone()) {
+                    continue;
+                }
+                let internal_sig = format!("define internal i64 @taut_fn_{}(", sym);
+                let external_sig = format!("define i64 @taut_fn_{}(", sym);
+                ir = ir.replace(&internal_sig, &external_sig);
                 let c_params: Vec<String> = (0..f.params.len())
                     .map(|i| format!("int64_t a{}", i))
                     .collect();
@@ -130,8 +155,9 @@ pub fn compile_program_to_wasm32_llvm(
     let opt_flag = format!("-{}", opts.opt_level.trim_start_matches('-'));
 
     // Content-addressed cache for the freestanding Wasm32 Perceus runtime object (`runtime.o`)!
+    let wasm_rt_c = taut_wasm32_runtime_c();
     let mut rt_hash: u64 = 0xcbf29ce484222325;
-    for &b in TAUT_WASM32_RUNTIME_C.as_bytes() {
+    for &b in wasm_rt_c.as_bytes() {
         rt_hash ^= b as u64;
         rt_hash = rt_hash.wrapping_mul(0x100000001b3);
     }
@@ -143,7 +169,7 @@ pub fn compile_program_to_wasm32_llvm(
     let rt_obj_arg = if !wasm_rt_cache.exists() {
         let rt_c_path = tmp_dir.join("runtime.c");
         let rt_tmp_o = tmp_dir.join("runtime.o");
-        fs::write(&rt_c_path, TAUT_WASM32_RUNTIME_C)
+        fs::write(&rt_c_path, wasm_rt_c)
             .map_err(|e| format!("failed to write wasm runtime C: {}", e))?;
         let built = Command::new("clang")
             .arg("--target=wasm32-unknown-unknown")
@@ -374,6 +400,152 @@ const bytes = fs.readFileSync({});
                     && stdout.contains("\"r\":151")
                     && stdout.contains("\"live\":0"),
                 "Wasm32 v128 SIMD V8 test failed: stdout={} stderr={}",
+                stdout,
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+        let _ = fs::remove_file(&out_wasm);
+    }
+
+    #[test]
+    fn typed_numeric_suffixes_bidirectional_literals_and_for_range_in_v8() {
+        let src = r#"
+pub pure fn add_f32(a Float32, b Float32) Float32 {
+    return a + b
+}
+
+pub pure fn eval_ergonomics(n Int) Int {
+    var acc Float32 = 0.0
+    var xs List[Float32] = list_filled(n, 1.5)
+    xs[0] = 2.5
+    for i in 0..n {
+        acc = acc + xs[i]
+    }
+    let s1 = add_f32(1.25, 2.75)
+    let neg Float32 = -0.5
+    let picked = if n > 2 { 1.0 } else { s1 }
+    let silu_den = 1.0 + gpu_exp(-0.0f32)
+    let mask = 0xFFFFu32
+    let sh = (mask >> 8u32) as Int
+    // n=4 => xs=[2.5, 1.5, 1.5, 1.5] => acc=7.0; s1=4.0; neg=-0.5; picked=1.0; silu_den=2.0
+    // (7.0 + 4.0 + (-0.5) + 1.0 + 2.0) * 2.0 = 27.0; sh = 255 => 282
+    let total = (acc + s1 + neg + picked + silu_den) * 2.0f32
+    (total as Int) + sh
+}
+
+pub fn main() Int {
+    eval_ergonomics(4)
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let out_wasm = std::env::temp_dir().join(format!("taut_wasm32_m1_{}.wasm", std::process::id()));
+        let mut opts = BuildOptions::default();
+        opts.opt_level = "O2".into();
+        opts.apply_verified_mir(&rep.mir);
+        compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).unwrap();
+
+        if Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            let js = format!(
+                r#"
+const fs = require('fs');
+const bytes = fs.readFileSync({});
+(async () => {{
+  const {{ instance }} = await WebAssembly.instantiate(bytes, {{}});
+  const ex = instance.exports;
+  const r = Number(ex.main());
+  const live = Number(ex.taut_wasm_live_objects());
+  console.log(JSON.stringify({{ r, live }}));
+}})();
+"#,
+                format!("{:?}", out_wasm.to_string_lossy())
+            );
+            let run = Command::new("node").args(["-e", &js]).output().unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success() && stdout.contains("\"r\":282") && stdout.contains("\"live\":0"),
+                "M1 V8 test failed: stdout={} stderr={}",
+                stdout,
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+        let _ = fs::remove_file(&out_wasm);
+    }
+
+    #[test]
+    fn wasm32_decimal_float_to_text_and_zero_copy_bytes_range_in_v8() {
+        let src = r#"
+pub pure fn test_m3_runtime() Text {
+    let f1 = float_to_text(3.14159)
+    let f2 = float_to_text(-0.25)
+    let f3 = float_to_text(0.0)
+    let f4 = float_to_text(0.00001)
+    let f5 = float_to_text(10000.0)
+
+    let src = text_to_bytes("hello_world_gguf")
+    var pool = bytes_filled(16, 0)
+    pool = bytes_copy_range(pool, 0, src, 6, 5)   // "world"
+    pool = bytes_copy_range(pool, 5, src, 12, 4)  // "gguf"
+    let eq_ok = bytes_eq_range(pool, 0, src, 6, 5) && bytes_eq_text_range(pool, 5, 4, "gguf")
+    let sub = bytes_slice_to_text(pool, 0, 9)
+
+    let hb = buf_new()
+    let _ = buf_push_str(hb, f1)
+    let _ = buf_push_byte(hb, 124)
+    let _ = buf_push_str(hb, f2)
+    let _ = buf_push_byte(hb, 124)
+    let _ = buf_push_str(hb, f3)
+    let _ = buf_push_byte(hb, 124)
+    let _ = buf_push_str(hb, f4)
+    let _ = buf_push_byte(hb, 124)
+    let _ = buf_push_str(hb, f5)
+    let _ = buf_push_byte(hb, 124)
+    let _ = buf_push_str(hb, if eq_ok { sub } else { "FAIL" })
+    let _ = buf_push_byte(hb, 124)
+    let _ = buf_push_bytes_range(hb, pool, 5, 9)
+    buf_finish(hb)
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let out_wasm = std::env::temp_dir().join(format!("taut_wasm32_m3_{}.wasm", std::process::id()));
+        let mut opts = BuildOptions::default();
+        opts.opt_level = "O2".into();
+        opts.apply_verified_mir(&rep.mir);
+        compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).unwrap();
+
+        if Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            let js = format!(
+                r#"
+const fs = require('fs');
+const bytes = fs.readFileSync({});
+(async () => {{
+  const {{ instance }} = await WebAssembly.instantiate(bytes, {{}});
+  const ex = instance.exports;
+  const h = ex.test_m3_runtime();
+  const ptr = ex.taut_wasm_text_ptr(h);
+  const len = ex.taut_wasm_text_len(h);
+  const txt = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ptr, len));
+  ex.taut_wasm_rc_dec(h);
+  const live = Number(ex.taut_wasm_live_objects());
+  console.log(JSON.stringify({{ txt, live }}));
+}})();
+"#,
+                format!("{:?}", out_wasm.to_string_lossy())
+            );
+            let run = Command::new("node").args(["-e", &js]).output().unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success()
+                    && stdout.contains("\"txt\":\"3.14159|-0.25|0|1e-05|10000|worldgguf|gguf\"")
+                    && stdout.contains("\"live\":0"),
+                "M3 V8 test failed: stdout={} stderr={}",
                 stdout,
                 String::from_utf8_lossy(&run.stderr)
             );

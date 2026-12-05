@@ -820,6 +820,7 @@ impl LowerCtx {
                             | "bytes_write_u32_be"
                             | "bytes_write_u64_le"
                             | "bytes_write_u64_be"
+                            | "bytes_copy_range"
                             | "text_to_bytes"
                             | "net_read"
                     ) {
@@ -830,6 +831,9 @@ impl LowerCtx {
                     }
                     if fname == "atomic_new" {
                         return named_ty("AtomicInt");
+                    }
+                    if matches!(fname.as_str(), "bytes_eq_range" | "bytes_eq_text_range") {
+                        return named_ty("Bool");
                     }
                     if matches!(fname.as_str(), "bytes_ptr" | "text_cstr_ptr") {
                         return generic_ty("Ptr", vec![named_ty("UInt8")]);
@@ -864,6 +868,7 @@ impl LowerCtx {
                             | "float_to_text"
                             | "f32_to_text"
                             | "bytes_to_text"
+                            | "bytes_slice_to_text"
                             | "cstr_to_text"
                             | "sys_read_line"
                             | "sys_env"

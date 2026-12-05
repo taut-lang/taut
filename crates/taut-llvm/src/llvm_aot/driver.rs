@@ -142,7 +142,7 @@ pub fn compile_with_options(
     let aot_rt = taut_aot_runtime_c();
     let mut rt_c = String::with_capacity(aot_rt.len() + 16384);
     if is_freestanding {
-        rt_c.push_str(TAUT_AOT_FREESTANDING_RT_C);
+        rt_c.push_str(taut_aot_freestanding_rt_c());
     } else {
         if opts.optimize_size && !opts.debug_info {
             rt_c.push_str("#define TAUT_RT_MINIMAL_SIZE 1\n");

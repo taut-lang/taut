@@ -373,6 +373,73 @@ impl<'a> LlvmFnGen<'a> {
         }
     }
 
+    pub(super) fn emit_float_lit_for_expected(
+        &mut self,
+        x: f64,
+        expected_ty: Option<&TypeExpr>,
+    ) -> String {
+        match expected_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)) {
+            Some(ScalarKind::F32) => ((x as f32).to_bits() as i64).to_string(),
+            Some(ScalarKind::F16) => {
+                let f32_bits = (x as f32).to_bits() as i64;
+                let t32 = self.fresh_tmp();
+                let fv = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = trunc i64 {} to i32\n  {} = bitcast i32 {} to float\n",
+                    t32, f32_bits, fv, t32
+                ));
+                self.emit_float_to_f16(&fv)
+            }
+            Some(ScalarKind::BF16) => {
+                let f32_bits = (x as f32).to_bits() as i64;
+                let t32 = self.fresh_tmp();
+                let fv = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = trunc i64 {} to i32\n  {} = bitcast i32 {} to float\n",
+                    t32, f32_bits, fv, t32
+                ));
+                self.emit_float_to_bf16(&fv)
+            }
+            _ => (x.to_bits() as i64).to_string(),
+        }
+    }
+
+    pub(super) fn lower_expr_borrowed_expected(
+        &mut self,
+        expr: &Expr,
+        expected_ty: Option<&TypeExpr>,
+        temps: &mut Vec<String>,
+    ) -> Result<String, String> {
+        let narrow_float = matches!(
+            expected_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)),
+            Some(ScalarKind::F32 | ScalarKind::F16 | ScalarKind::BF16)
+        );
+        if narrow_float {
+            match &expr.kind {
+                ExprKind::Float(x) => {
+                    return Ok(self.emit_float_lit_for_expected(*x, expected_ty));
+                }
+                ExprKind::Unary {
+                    op: UnOp::Neg,
+                    expr: inner,
+                } if matches!(inner.kind, ExprKind::Float(_)) => {
+                    if let ExprKind::Float(x) = inner.kind {
+                        return Ok(self.emit_float_lit_for_expected(-x, expected_ty));
+                    }
+                }
+                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Unsafe(_) => {
+                    let v = self.lower_expr_owned(expr, expected_ty)?;
+                    if self.expr_produces_rc(expr) {
+                        temps.push(v.clone());
+                    }
+                    return Ok(v);
+                }
+                _ => {}
+            }
+        }
+        self.lower_expr_borrowed(expr, temps)
+    }
+
     pub(super) fn lower_expr_borrowed(
         &mut self,
         expr: &Expr,
@@ -777,7 +844,7 @@ impl<'a> LlvmFnGen<'a> {
                     self.lower_expr_owned(eb, expected_ty)?
                 } else {
                     let mut etemps = Vec::new();
-                    let v = self.lower_expr_borrowed(eb, &mut etemps)?;
+                    let v = self.lower_expr_borrowed_expected(eb, expected_ty, &mut etemps)?;
                     if !self.terminated {
                         self.flush_temps(&etemps);
                     }
@@ -1233,7 +1300,7 @@ impl<'a> LlvmFnGen<'a> {
     ) -> Result<String, String> {
         match &expr.kind {
             ExprKind::Int(n) => Ok(n.to_string()),
-            ExprKind::Float(x) => Ok((x.to_bits() as i64).to_string()),
+            ExprKind::Float(x) => Ok(self.emit_float_lit_for_expected(*x, expected_ty)),
             ExprKind::Bool(b) => Ok(if *b { "1" } else { "0" }.into()),
             ExprKind::Str(s) => {
                 let gname = self.intern_string_global(s);
@@ -1719,6 +1786,16 @@ impl<'a> LlvmFnGen<'a> {
                 Ok(obj)
             }
             ExprKind::Unary { op, expr } => {
+                if *op == UnOp::Neg {
+                    if let ExprKind::Float(x) = expr.kind {
+                        if matches!(
+                            expected_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)),
+                            Some(ScalarKind::F32 | ScalarKind::F16 | ScalarKind::BF16)
+                        ) {
+                            return Ok(self.emit_float_lit_for_expected(-x, expected_ty));
+                        }
+                    }
+                }
                 let sk = self.scalar_kind_of_expr(expr);
                 let is_flt = self.is_float_expr(expr);
                 let mut temps = Vec::new();
@@ -1910,15 +1987,21 @@ impl<'a> LlvmFnGen<'a> {
                     (Some(k), _) => Some(k),
                     (None, k) => k,
                 };
+                let eff_ty_opt: Option<TypeExpr> = match eff_sk {
+                    Some(ScalarKind::F32) => Some(named_ty("Float32")),
+                    Some(ScalarKind::F16) => Some(named_ty("Float16")),
+                    Some(ScalarKind::BF16) => Some(named_ty("BFloat16")),
+                    _ => None,
+                };
                 let float_op = self.is_float_expr(left) || self.is_float_expr(right);
                 let mut ltemps = Vec::new();
-                let l = self.lower_expr_borrowed(left, &mut ltemps)?;
+                let l = self.lower_expr_borrowed_expected(left, eff_ty_opt.as_ref(), &mut ltemps)?;
                 if self.terminated {
                     return Ok("0".into());
                 }
                 self.temp_rc_scopes.push(ltemps);
                 let mut rtemps = Vec::new();
-                let r = self.lower_expr_borrowed(right, &mut rtemps)?;
+                let r = self.lower_expr_borrowed_expected(right, eff_ty_opt.as_ref(), &mut rtemps)?;
                 let mut temps = self.temp_rc_scopes.pop().unwrap();
                 if self.terminated {
                     return Ok("0".into());
@@ -3254,6 +3337,7 @@ impl<'a> LlvmFnGen<'a> {
                             .or_else(|| self.scalar2_elem_info(&self.infer_expr_type(&args[1].value)))
                             .is_some()
                         {
+                            let elem_ty = expected_ty.and_then(|t| self.list_elem_ty(t));
                             let mut ctemps = Vec::new();
                             let count_v = self.lower_expr_borrowed(&args[0].value, &mut ctemps)?;
                             if self.terminated {
@@ -3261,7 +3345,7 @@ impl<'a> LlvmFnGen<'a> {
                             }
                             self.temp_rc_scopes.push(ctemps);
                             let mut vtemps = Vec::new();
-                            let vv = self.lower_expr_borrowed(&args[1].value, &mut vtemps)?;
+                            let vv = self.lower_expr_borrowed_expected(&args[1].value, elem_ty.as_ref(), &mut vtemps)?;
                             let ctemps = self.temp_rc_scopes.pop().unwrap();
                             if self.terminated {
                                 return Ok("0".into());
@@ -3284,6 +3368,7 @@ impl<'a> LlvmFnGen<'a> {
                             .or_else(|| self.scalar4_elem_info(&self.infer_expr_type(&args[1].value)))
                             .is_some()
                         {
+                            let elem_ty = expected_ty.and_then(|t| self.list_elem_ty(t));
                             let mut ctemps = Vec::new();
                             let count_v = self.lower_expr_borrowed(&args[0].value, &mut ctemps)?;
                             if self.terminated {
@@ -3291,7 +3376,7 @@ impl<'a> LlvmFnGen<'a> {
                             }
                             self.temp_rc_scopes.push(ctemps);
                             let mut vtemps = Vec::new();
-                            let vv = self.lower_expr_borrowed(&args[1].value, &mut vtemps)?;
+                            let vv = self.lower_expr_borrowed_expected(&args[1].value, elem_ty.as_ref(), &mut vtemps)?;
                             let ctemps = self.temp_rc_scopes.pop().unwrap();
                             if self.terminated {
                                 return Ok("0".into());
@@ -3743,7 +3828,7 @@ impl<'a> LlvmFnGen<'a> {
                             avals.push(format!("i64 {}", lv));
                         } else {
                             let mut atemps = Vec::new();
-                            let av = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                            let av = self.lower_expr_borrowed_expected(&a.value, pty, &mut atemps)?;
                             if self.terminated {
                                 self.temp_rc_scopes.pop();
                                 return Ok("0".into());

@@ -6,6 +6,9 @@
 @builtin_attr("gpu.kernel")
 pub attr kernel(...args Any)
 
+@builtin_attr("gpu.device")
+pub attr device(...args Any)
+
 @builtin_attr("gpu.graph")
 pub attr graph(...args Any)
 

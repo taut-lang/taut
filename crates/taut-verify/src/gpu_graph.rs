@@ -54,6 +54,10 @@ pub fn has_kernel_attr(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "gpu.kernel")
 }
 
+pub fn has_device_attr(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| a.name == "gpu.device")
+}
+
 pub fn has_gpu_graph_attr(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "gpu.graph")
 }
@@ -738,6 +742,9 @@ fn is_known_safe_kernel_builtin(fname: &str) -> bool {
             | "gpu_sin"
             | "gpu_pow"
             | "gpu_tanh"
+            | "gpu_target_has_subgroups"
+            | "gpu_target_has_f16"
+            | "gpu_target_is_wgsl"
             | "len"
             | "int_to_float"
             | "float_to_int"
@@ -2143,4 +2150,688 @@ pub fn verify_gpu_kernel_safety(f: &FnDecl) -> (Vec<Diagnostic>, Vec<ProofRecord
         }
     }
     (diags, proofs)
+}
+
+// =========================================================================
+// Single-Source `@gpu.device` Hygienic AST Inlining & Target Capability Folding
+// =========================================================================
+
+struct GpuDeviceInliner<'a> {
+    device_fns: &'a BTreeMap<String, FnDecl>,
+    counter: usize,
+}
+
+impl<'a> GpuDeviceInliner<'a> {
+    fn fresh_prefix(&mut self) -> String {
+        self.counter += 1;
+        format!("taut_gd{}_", self.counter)
+    }
+
+    fn is_buffer_ty(ty: &TypeExpr) -> bool {
+        matches!(ty, TypeExpr::Named { name, .. } if name == "List" || name == "Bytes")
+    }
+
+    fn inline_block(&mut self, blk: &Block, depth: usize) -> Block {
+        let mut out_stmts = Vec::with_capacity(blk.stmts.len());
+        for s in &blk.stmts {
+            self.inline_stmt(s, depth, &mut out_stmts);
+        }
+        let tail = blk.tail.as_deref().map(|t| Box::new(self.inline_expr(t, depth)));
+        Block {
+            stmts: out_stmts,
+            tail,
+            span: blk.span,
+        }
+    }
+
+    fn try_expand_device_call(
+        &mut self,
+        expr: &Expr,
+        depth: usize,
+    ) -> Option<(Vec<Stmt>, Option<Expr>)> {
+        if depth >= 8 {
+            return None;
+        }
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Ident(fname) = &callee.kind else {
+            return None;
+        };
+        let dev_fn = self.device_fns.get(fname)?;
+        if args.len() != dev_fn.params.len() {
+            return None;
+        }
+        let prefix = self.fresh_prefix();
+        let mut subst_ident: BTreeMap<String, String> = BTreeMap::new();
+        let mut preamble: Vec<Stmt> = Vec::new();
+        for (p, a) in dev_fn.params.iter().zip(args.iter()) {
+            let arg_inlined = self.inline_expr(&a.value, depth + 1);
+            // Direct alias substitution for `inout` or buffer (`List[...]`) identifier args so
+            // shared memory (`var<workgroup>`) and storage buffers pass zero-copy across all GPU backends.
+            if let ExprKind::Ident(arg_name) = &arg_inlined.kind {
+                if p.is_inout || Self::is_buffer_ty(&p.ty) {
+                    subst_ident.insert(p.name.clone(), arg_name.clone());
+                    continue;
+                }
+            }
+            let bound_name = format!("{}{}", prefix, p.name);
+            subst_ident.insert(p.name.clone(), bound_name.clone());
+            preamble.push(Stmt::Let {
+                name: bound_name,
+                ty: Some(p.ty.clone()),
+                value: arg_inlined,
+                is_mut: p.is_inout,
+                span: a.value.span,
+            });
+        }
+
+        let mut renamed_body = self.rename_block(&dev_fn.body, &prefix, &subst_ident);
+        // Recursively expand any nested `@gpu.device` calls inside the inlined body.
+        renamed_body = self.inline_block(&renamed_body, depth + 1);
+        preamble.extend(renamed_body.stmts);
+        let tail = renamed_body.tail.map(|t| *t);
+        Some((preamble, tail))
+    }
+
+    fn inline_stmt(&mut self, stmt: &Stmt, depth: usize, out: &mut Vec<Stmt>) {
+        match stmt {
+            Stmt::Expr { expr, is_discard, span } => {
+                if let Some((stmts, tail)) = self.try_expand_device_call(expr, depth) {
+                    out.extend(stmts);
+                    if let Some(t) = tail {
+                        out.push(Stmt::Expr { expr: t, is_discard: *is_discard, span: *span });
+                    }
+                    return;
+                }
+                out.push(Stmt::Expr {
+                    expr: self.inline_expr(expr, depth),
+                    is_discard: *is_discard,
+                    span: *span,
+                });
+            }
+            Stmt::Let { name, ty, value, is_mut, span } => {
+                if let Some((stmts, Some(tail))) = self.try_expand_device_call(value, depth) {
+                    out.extend(stmts);
+                    out.push(Stmt::Let {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        value: tail,
+                        is_mut: *is_mut,
+                        span: *span,
+                    });
+                    return;
+                }
+                out.push(Stmt::Let {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    value: self.inline_expr(value, depth),
+                    is_mut: *is_mut,
+                    span: *span,
+                });
+            }
+            Stmt::Assign { target, op, value, span } => {
+                if let Some((stmts, Some(tail))) = self.try_expand_device_call(value, depth) {
+                    out.extend(stmts);
+                    out.push(Stmt::Assign {
+                        target: self.inline_expr(target, depth),
+                        op: *op,
+                        value: tail,
+                        span: *span,
+                    });
+                    return;
+                }
+                out.push(Stmt::Assign {
+                    target: self.inline_expr(target, depth),
+                    op: *op,
+                    value: self.inline_expr(value, depth),
+                    span: *span,
+                });
+            }
+            Stmt::While { cond, invariants, decreases, body, span } => {
+                out.push(Stmt::While {
+                    cond: self.inline_expr(cond, depth),
+                    invariants: invariants.clone(),
+                    decreases: decreases.clone(),
+                    body: self.inline_block(body, depth),
+                    span: *span,
+                });
+            }
+            Stmt::For { binding, iter, body, span } => {
+                out.push(Stmt::For {
+                    binding: binding.clone(),
+                    iter: self.inline_expr(iter, depth),
+                    body: self.inline_block(body, depth),
+                    span: *span,
+                });
+            }
+            Stmt::Return { value, span } => {
+                out.push(Stmt::Return {
+                    value: value.as_ref().map(|e| self.inline_expr(e, depth)),
+                    span: *span,
+                });
+            }
+            Stmt::LetTuple { names, ty, value, is_mut, span } => {
+                out.push(Stmt::LetTuple {
+                    names: names.clone(),
+                    ty: ty.clone(),
+                    value: self.inline_expr(value, depth),
+                    is_mut: *is_mut,
+                    span: *span,
+                });
+            }
+            other => out.push(other.clone()),
+        }
+    }
+
+    fn inline_expr(&mut self, expr: &Expr, depth: usize) -> Expr {
+        if let Some((stmts, tail)) = self.try_expand_device_call(expr, depth) {
+            if stmts.is_empty() {
+                if let Some(t) = tail {
+                    return t;
+                }
+            }
+            return Expr {
+                kind: ExprKind::Block(Block {
+                    stmts,
+                    tail: tail.map(Box::new),
+                    span: expr.span,
+                }),
+                span: expr.span,
+            };
+        }
+        let kind = match &expr.kind {
+            ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+                op: *op,
+                expr: Box::new(self.inline_expr(inner, depth)),
+            },
+            ExprKind::Binary { op, left, right } => ExprKind::Binary {
+                op: *op,
+                left: Box::new(self.inline_expr(left, depth)),
+                right: Box::new(self.inline_expr(right, depth)),
+            },
+            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+                expr: Box::new(self.inline_expr(inner, depth)),
+                ty: ty.clone(),
+            },
+            ExprKind::Index { target, index } => ExprKind::Index {
+                target: Box::new(self.inline_expr(target, depth)),
+                index: Box::new(self.inline_expr(index, depth)),
+            },
+            ExprKind::Field { target, field } => ExprKind::Field {
+                target: Box::new(self.inline_expr(target, depth)),
+                field: field.clone(),
+            },
+            ExprKind::Range { start, end } => ExprKind::Range {
+                start: Box::new(self.inline_expr(start, depth)),
+                end: Box::new(self.inline_expr(end, depth)),
+            },
+            ExprKind::Call { callee, args } => ExprKind::Call {
+                callee: Box::new(self.inline_expr(callee, depth)),
+                args: args
+                    .iter()
+                    .map(|a| CallArg {
+                        name: a.name.clone(),
+                        value: self.inline_expr(&a.value, depth),
+                    })
+                    .collect(),
+            },
+            ExprKind::If { cond, then_block, else_branch } => ExprKind::If {
+                cond: Box::new(self.inline_expr(cond, depth)),
+                then_block: self.inline_block(then_block, depth),
+                else_branch: else_branch.as_deref().map(|e| Box::new(self.inline_expr(e, depth))),
+            },
+            ExprKind::Block(b) => ExprKind::Block(self.inline_block(b, depth)),
+            ExprKind::Unsafe(b) => ExprKind::Unsafe(self.inline_block(b, depth)),
+            other => other.clone(),
+        };
+        Expr { kind, span: expr.span }
+    }
+
+    fn rename_block(&self, blk: &Block, prefix: &str, env: &BTreeMap<String, String>) -> Block {
+        let mut cur_env = env.clone();
+        let mut stmts = Vec::with_capacity(blk.stmts.len());
+        for s in &blk.stmts {
+            match s {
+                Stmt::Let { name, ty, value, is_mut, span } => {
+                    let nv = self.rename_expr(value, prefix, &cur_env);
+                    let new_name = if name == "_" {
+                        "_".into()
+                    } else {
+                        let rn = format!("{}{}", prefix, name);
+                        cur_env.insert(name.clone(), rn.clone());
+                        rn
+                    };
+                    stmts.push(Stmt::Let {
+                        name: new_name,
+                        ty: ty.clone(),
+                        value: nv,
+                        is_mut: *is_mut,
+                        span: *span,
+                    });
+                }
+                Stmt::LetTuple { names, ty, value, is_mut, span } => {
+                    let nv = self.rename_expr(value, prefix, &cur_env);
+                    let mut new_names = Vec::with_capacity(names.len());
+                    for n in names {
+                        if n == "_" {
+                            new_names.push("_".into());
+                        } else {
+                            let rn = format!("{}{}", prefix, n);
+                            cur_env.insert(n.clone(), rn.clone());
+                            new_names.push(rn);
+                        }
+                    }
+                    stmts.push(Stmt::LetTuple {
+                        names: new_names,
+                        ty: ty.clone(),
+                        value: nv,
+                        is_mut: *is_mut,
+                        span: *span,
+                    });
+                }
+                Stmt::Assign { target, op, value, span } => {
+                    stmts.push(Stmt::Assign {
+                        target: self.rename_expr(target, prefix, &cur_env),
+                        op: *op,
+                        value: self.rename_expr(value, prefix, &cur_env),
+                        span: *span,
+                    });
+                }
+                Stmt::Expr { expr, is_discard, span } => {
+                    stmts.push(Stmt::Expr {
+                        expr: self.rename_expr(expr, prefix, &cur_env),
+                        is_discard: *is_discard,
+                        span: *span,
+                    });
+                }
+                Stmt::While { cond, invariants, decreases, body, span } => {
+                    stmts.push(Stmt::While {
+                        cond: self.rename_expr(cond, prefix, &cur_env),
+                        invariants: invariants.iter().map(|e| self.rename_expr(e, prefix, &cur_env)).collect(),
+                        decreases: decreases.as_ref().map(|e| self.rename_expr(e, prefix, &cur_env)),
+                        body: self.rename_block(body, prefix, &cur_env),
+                        span: *span,
+                    });
+                }
+                Stmt::For { binding, iter, body, span } => {
+                    let ni = self.rename_expr(iter, prefix, &cur_env);
+                    let mut b_env = cur_env.clone();
+                    let new_binding = match binding {
+                        ForBinding::Ident(v) => {
+                            if v == "_" {
+                                ForBinding::Ident("_".into())
+                            } else {
+                                let rn = format!("{}{}", prefix, v);
+                                b_env.insert(v.clone(), rn.clone());
+                                ForBinding::Ident(rn)
+                            }
+                        }
+                        ForBinding::Tuple(vs) => ForBinding::Tuple(
+                            vs.iter()
+                                .map(|v| {
+                                    if v == "_" {
+                                        "_".into()
+                                    } else {
+                                        let rn = format!("{}{}", prefix, v);
+                                        b_env.insert(v.clone(), rn.clone());
+                                        rn
+                                    }
+                                })
+                                .collect(),
+                        ),
+                    };
+                    stmts.push(Stmt::For {
+                        binding: new_binding,
+                        iter: ni,
+                        body: self.rename_block(body, prefix, &b_env),
+                        span: *span,
+                    });
+                }
+                Stmt::Return { value, span } => {
+                    stmts.push(Stmt::Return {
+                        value: value.as_ref().map(|e| self.rename_expr(e, prefix, &cur_env)),
+                        span: *span,
+                    });
+                }
+                other => stmts.push(other.clone()),
+            }
+        }
+        let tail = blk.tail.as_deref().map(|t| Box::new(self.rename_expr(t, prefix, &cur_env)));
+        Block { stmts, tail, span: blk.span }
+    }
+
+    fn rename_expr(&self, expr: &Expr, prefix: &str, env: &BTreeMap<String, String>) -> Expr {
+        let kind = match &expr.kind {
+            ExprKind::Ident(s) => ExprKind::Ident(env.get(s).cloned().unwrap_or_else(|| s.clone())),
+            ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+                op: *op,
+                expr: Box::new(self.rename_expr(inner, prefix, env)),
+            },
+            ExprKind::Binary { op, left, right } => ExprKind::Binary {
+                op: *op,
+                left: Box::new(self.rename_expr(left, prefix, env)),
+                right: Box::new(self.rename_expr(right, prefix, env)),
+            },
+            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+                expr: Box::new(self.rename_expr(inner, prefix, env)),
+                ty: ty.clone(),
+            },
+            ExprKind::Index { target, index } => ExprKind::Index {
+                target: Box::new(self.rename_expr(target, prefix, env)),
+                index: Box::new(self.rename_expr(index, prefix, env)),
+            },
+            ExprKind::Field { target, field } => ExprKind::Field {
+                target: Box::new(self.rename_expr(target, prefix, env)),
+                field: field.clone(),
+            },
+            ExprKind::Range { start, end } => ExprKind::Range {
+                start: Box::new(self.rename_expr(start, prefix, env)),
+                end: Box::new(self.rename_expr(end, prefix, env)),
+            },
+            ExprKind::Call { callee, args } => {
+                // Keep function/builtin names intact while renaming arguments.
+                let new_callee = match &callee.kind {
+                    ExprKind::Ident(_) => (**callee).clone(),
+                    _ => self.rename_expr(callee, prefix, env),
+                };
+                ExprKind::Call {
+                    callee: Box::new(new_callee),
+                    args: args
+                        .iter()
+                        .map(|a| CallArg {
+                            name: a.name.clone(),
+                            value: self.rename_expr(&a.value, prefix, env),
+                        })
+                        .collect(),
+                }
+            }
+            ExprKind::If { cond, then_block, else_branch } => ExprKind::If {
+                cond: Box::new(self.rename_expr(cond, prefix, env)),
+                then_block: self.rename_block(then_block, prefix, env),
+                else_branch: else_branch
+                    .as_deref()
+                    .map(|e| Box::new(self.rename_expr(e, prefix, env))),
+            },
+            ExprKind::Block(b) => ExprKind::Block(self.rename_block(b, prefix, env)),
+            ExprKind::Unsafe(b) => ExprKind::Unsafe(self.rename_block(b, prefix, env)),
+            other => other.clone(),
+        };
+        Expr { kind, span: expr.span }
+    }
+}
+
+pub fn inline_gpu_device_calls_in_fn(f: &FnDecl, all_fns: &BTreeMap<String, FnDecl>) -> FnDecl {
+    let device_fns: BTreeMap<String, FnDecl> = all_fns
+        .iter()
+        .filter(|(_, fd)| has_device_attr(&fd.attrs))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if device_fns.is_empty() {
+        return f.clone();
+    }
+    let mut inliner = GpuDeviceInliner {
+        device_fns: &device_fns,
+        counter: 0,
+    };
+    let mut out = f.clone();
+    out.body = inliner.inline_block(&f.body, 0);
+    out
+}
+
+pub fn inline_gpu_device_calls(program: &Program) -> Program {
+    let mut device_fns = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            if has_device_attr(&f.attrs) {
+                device_fns.insert(f.name.clone(), f.clone());
+            }
+        }
+    }
+    if device_fns.is_empty() {
+        return program.clone();
+    }
+    let mut inliner = GpuDeviceInliner {
+        device_fns: &device_fns,
+        counter: 0,
+    };
+    let mut out = program.clone();
+    for item in &mut out.items {
+        if let Item::Fn(f) = item {
+            if has_kernel_attr(&f.attrs) {
+                f.body = inliner.inline_block(&f.body, 0);
+            }
+        }
+    }
+    out
+}
+
+/// Statically folds `gpu_target_has_subgroups()`, `gpu_target_has_f16()`, and `gpu_target_is_wgsl()`
+/// and prunes dead `if` branches in `@gpu.kernel` functions so one single-source kernel can target
+/// both hardware subgroup/f16 Metal/CUDA and zero-extension portable WebGPU WGSL.
+pub fn fold_gpu_target_capabilities(
+    program: &Program,
+    has_subgroups: bool,
+    has_f16: bool,
+    is_wgsl: bool,
+) -> Program {
+    fn fold_expr(e: &Expr, has_sg: bool, has_f16: bool, is_wgsl: bool) -> Expr {
+        match &e.kind {
+            ExprKind::Call { callee, args } if args.is_empty() => {
+                if let ExprKind::Ident(name) = &callee.kind {
+                    if name == "gpu_target_has_subgroups" {
+                        return Expr { kind: ExprKind::Bool(has_sg), span: e.span };
+                    }
+                    if name == "gpu_target_has_f16" {
+                        return Expr { kind: ExprKind::Bool(has_f16), span: e.span };
+                    }
+                    if name == "gpu_target_is_wgsl" {
+                        return Expr { kind: ExprKind::Bool(is_wgsl), span: e.span };
+                    }
+                }
+                e.clone()
+            }
+            ExprKind::Unary { op: UnOp::Not, expr: inner } => {
+                let ni = fold_expr(inner, has_sg, has_f16, is_wgsl);
+                if let ExprKind::Bool(b) = ni.kind {
+                    return Expr { kind: ExprKind::Bool(!b), span: e.span };
+                }
+                Expr { kind: ExprKind::Unary { op: UnOp::Not, expr: Box::new(ni) }, span: e.span }
+            }
+            ExprKind::Unary { op, expr: inner } => Expr {
+                kind: ExprKind::Unary { op: *op, expr: Box::new(fold_expr(inner, has_sg, has_f16, is_wgsl)) },
+                span: e.span,
+            },
+            ExprKind::Binary { op, left, right } => {
+                let nl = fold_expr(left, has_sg, has_f16, is_wgsl);
+                let nr = fold_expr(right, has_sg, has_f16, is_wgsl);
+                match (op, &nl.kind, &nr.kind) {
+                    (BinOp::And, ExprKind::Bool(false), _) | (BinOp::And, _, ExprKind::Bool(false)) => {
+                        return Expr { kind: ExprKind::Bool(false), span: e.span };
+                    }
+                    (BinOp::And, ExprKind::Bool(true), _) => return nr,
+                    (BinOp::And, _, ExprKind::Bool(true)) => return nl,
+                    (BinOp::Or, ExprKind::Bool(true), _) | (BinOp::Or, _, ExprKind::Bool(true)) => {
+                        return Expr { kind: ExprKind::Bool(true), span: e.span };
+                    }
+                    (BinOp::Or, ExprKind::Bool(false), _) => return nr,
+                    (BinOp::Or, _, ExprKind::Bool(false)) => return nl,
+                    _ => {}
+                }
+                Expr {
+                    kind: ExprKind::Binary { op: *op, left: Box::new(nl), right: Box::new(nr) },
+                    span: e.span,
+                }
+            }
+            ExprKind::If { cond, then_block, else_branch } => {
+                let nc = fold_expr(cond, has_sg, has_f16, is_wgsl);
+                if let ExprKind::Bool(b) = nc.kind {
+                    if b {
+                        let nb = fold_block(then_block, has_sg, has_f16, is_wgsl);
+                        if nb.stmts.is_empty() {
+                            if let Some(t) = nb.tail {
+                                return *t;
+                            }
+                        }
+                        return Expr { kind: ExprKind::Block(nb), span: e.span };
+                    } else if let Some(eb) = else_branch {
+                        return fold_expr(eb, has_sg, has_f16, is_wgsl);
+                    } else {
+                        return Expr {
+                            kind: ExprKind::Block(Block { stmts: Vec::new(), tail: None, span: e.span }),
+                            span: e.span,
+                        };
+                    }
+                }
+                Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(nc),
+                        then_block: fold_block(then_block, has_sg, has_f16, is_wgsl),
+                        else_branch: else_branch
+                            .as_deref()
+                            .map(|eb| Box::new(fold_expr(eb, has_sg, has_f16, is_wgsl))),
+                    },
+                    span: e.span,
+                }
+            }
+            ExprKind::Block(b) => Expr { kind: ExprKind::Block(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span },
+            ExprKind::Unsafe(b) => Expr { kind: ExprKind::Unsafe(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span },
+            ExprKind::Cast { expr: inner, ty } => Expr {
+                kind: ExprKind::Cast { expr: Box::new(fold_expr(inner, has_sg, has_f16, is_wgsl)), ty: ty.clone() },
+                span: e.span,
+            },
+            ExprKind::Index { target, index } => Expr {
+                kind: ExprKind::Index {
+                    target: Box::new(fold_expr(target, has_sg, has_f16, is_wgsl)),
+                    index: Box::new(fold_expr(index, has_sg, has_f16, is_wgsl)),
+                },
+                span: e.span,
+            },
+            ExprKind::Field { target, field } => Expr {
+                kind: ExprKind::Field {
+                    target: Box::new(fold_expr(target, has_sg, has_f16, is_wgsl)),
+                    field: field.clone(),
+                },
+                span: e.span,
+            },
+            ExprKind::Call { callee, args } => Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(fold_expr(callee, has_sg, has_f16, is_wgsl)),
+                    args: args
+                        .iter()
+                        .map(|a| CallArg {
+                            name: a.name.clone(),
+                            value: fold_expr(&a.value, has_sg, has_f16, is_wgsl),
+                        })
+                        .collect(),
+                },
+                span: e.span,
+            },
+            _ => e.clone(),
+        }
+    }
+
+    fn fold_block(blk: &Block, has_sg: bool, has_f16: bool, is_wgsl: bool) -> Block {
+        let mut out = Vec::with_capacity(blk.stmts.len());
+        for s in &blk.stmts {
+            match s {
+                Stmt::Expr { expr, is_discard, span } => {
+                    let was_if = matches!(expr.kind, ExprKind::If { .. });
+                    let fe = fold_expr(expr, has_sg, has_f16, is_wgsl);
+                    if was_if {
+                        if let ExprKind::Block(inner) = fe.kind {
+                            out.extend(inner.stmts);
+                            if let Some(t) = inner.tail {
+                                out.push(Stmt::Expr { expr: *t, is_discard: *is_discard, span: *span });
+                            }
+                            continue;
+                        }
+                    }
+                    out.push(Stmt::Expr { expr: fe, is_discard: *is_discard, span: *span });
+                }
+                Stmt::Let { name, ty, value, is_mut, span } => {
+                    let was_if = matches!(value.kind, ExprKind::If { .. });
+                    let fv = fold_expr(value, has_sg, has_f16, is_wgsl);
+                    if was_if {
+                        if let ExprKind::Block(inner) = fv.kind {
+                            if let Some(t) = inner.tail {
+                                out.extend(inner.stmts);
+                                out.push(Stmt::Let {
+                                    name: name.clone(),
+                                    ty: ty.clone(),
+                                    value: *t,
+                                    is_mut: *is_mut,
+                                    span: *span,
+                                });
+                                continue;
+                            }
+                            out.extend(inner.stmts);
+                            continue;
+                        }
+                    }
+                    out.push(Stmt::Let {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        value: fv,
+                        is_mut: *is_mut,
+                        span: *span,
+                    });
+                }
+                Stmt::Assign { target, op, value, span } => {
+                    let was_if = matches!(value.kind, ExprKind::If { .. });
+                    let fv = fold_expr(value, has_sg, has_f16, is_wgsl);
+                    let fspan = fv.span;
+                    match fv.kind {
+                        ExprKind::Block(inner) if was_if && inner.tail.is_some() => {
+                            out.extend(inner.stmts);
+                            out.push(Stmt::Assign {
+                                target: fold_expr(target, has_sg, has_f16, is_wgsl),
+                                op: *op,
+                                value: *inner.tail.unwrap(),
+                                span: *span,
+                            });
+                        }
+                        other => {
+                            out.push(Stmt::Assign {
+                                target: fold_expr(target, has_sg, has_f16, is_wgsl),
+                                op: *op,
+                                value: Expr { kind: other, span: fspan },
+                                span: *span,
+                            });
+                        }
+                    }
+                }
+                Stmt::While { cond, invariants, decreases, body, span } => {
+                    out.push(Stmt::While {
+                        cond: fold_expr(cond, has_sg, has_f16, is_wgsl),
+                        invariants: invariants.clone(),
+                        decreases: decreases.clone(),
+                        body: fold_block(body, has_sg, has_f16, is_wgsl),
+                        span: *span,
+                    });
+                }
+                Stmt::For { binding, iter, body, span } => {
+                    out.push(Stmt::For {
+                        binding: binding.clone(),
+                        iter: fold_expr(iter, has_sg, has_f16, is_wgsl),
+                        body: fold_block(body, has_sg, has_f16, is_wgsl),
+                        span: *span,
+                    });
+                }
+                other => out.push(other.clone()),
+            }
+        }
+        let tail = blk.tail.as_deref().map(|t| Box::new(fold_expr(t, has_sg, has_f16, is_wgsl)));
+        Block { stmts: out, tail, span: blk.span }
+    }
+
+    let mut out = program.clone();
+    for item in &mut out.items {
+        if let Item::Fn(f) = item {
+            if has_kernel_attr(&f.attrs) {
+                f.body = fold_block(&f.body, has_subgroups, has_f16, is_wgsl);
+            }
+        }
+    }
+    out
 }

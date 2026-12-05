@@ -1,26 +1,10 @@
-// apps/taut-ai-bench/pure_taut/pure_gguf.taut
-// 100% Pure-Taut Full GGUF v3 Binary Parser + O(1) Hash-Indexed Llama-3 Tokenizer/Detokenizer
-//
-// Parses magic, version, all metadata KV pairs (`llama.*`, `tokenizer.ggml.tokens` 128k vocab),
-// and all tensor descriptors with exact aligned byte offsets into the zero-copy mmap'd GPU file!
+// std/ai/gguf.taut — Pure-Taut Full GGUF v3 Model Metadata Parser & Tokenizer
+// Built on canonical zero-copy binary primitives from `std.nn.gguf`.
 
 import std.core.types
 import std.text.text
 import std.text.builder
-
-pub const GGUF_TYPE_UINT8   Int = 0
-pub const GGUF_TYPE_INT8    Int = 1
-pub const GGUF_TYPE_UINT16  Int = 2
-pub const GGUF_TYPE_INT16   Int = 3
-pub const GGUF_TYPE_UINT32  Int = 4
-pub const GGUF_TYPE_INT32   Int = 5
-pub const GGUF_TYPE_FLOAT32 Int = 6
-pub const GGUF_TYPE_BOOL    Int = 7
-pub const GGUF_TYPE_STRING  Int = 8
-pub const GGUF_TYPE_ARRAY   Int = 9
-pub const GGUF_TYPE_UINT64  Int = 10
-pub const GGUF_TYPE_INT64   Int = 11
-pub const GGUF_TYPE_FLOAT64 Int = 12
+pub import std.nn.gguf
 
 pub union U32FloatBits {
     u UInt32
@@ -33,53 +17,6 @@ pure fn u32_bits_to_f64(bits Int) Float {
         x.f
     }
     f32 as Float
-}
-
-pure fn read_gguf_str(buf Bytes, off Int) (Text, Int) {
-    let blen = bytes_len(buf)
-    if off < 0 || off + 8 > blen { return ("", blen) }
-    let slen = bytes_read_u64_le(buf, off) as Int
-    let start = off + 8
-    if slen <= 0 || start + slen > blen { return ("", start) }
-    let h = buf_new()
-    var i = 0
-    while i < slen {
-        buf_push_byte(h, bytes_get(buf, start + i) as Int)
-        i += 1
-    }
-    (buf_finish(h), start + slen)
-}
-
-pure fn skip_gguf_val(buf Bytes, off Int, vtype Int) Int {
-    let blen = bytes_len(buf)
-    if off < 0 || off >= blen { return blen }
-    if vtype == 0 || vtype == 1 || vtype == 7 { return off + 1 }
-    if vtype == 2 || vtype == 3 { return off + 2 }
-    if vtype == 4 || vtype == 5 || vtype == 6 { return off + 4 }
-    if vtype == 10 || vtype == 11 || vtype == 12 { return off + 8 }
-    if vtype == 8 {
-        if off + 8 > blen { return blen }
-        let slen = bytes_read_u64_le(buf, off) as Int
-        return off + 8 + slen
-    }
-    if vtype == 9 {
-        if off + 12 > blen { return blen }
-        let elem_t = bytes_read_u32_le(buf, off) as Int
-        let cnt = bytes_read_u64_le(buf, off + 4) as Int
-        var cur = off + 12
-        // Fast O(1) skip for fixed-size primitive arrays!
-        if elem_t == 0 || elem_t == 1 || elem_t == 7 { return cur + cnt }
-        if elem_t == 2 || elem_t == 3 { return cur + cnt * 2 }
-        if elem_t == 4 || elem_t == 5 || elem_t == 6 { return cur + cnt * 4 }
-        if elem_t == 10 || elem_t == 11 || elem_t == 12 { return cur + cnt * 8 }
-        var i = 0
-        while i < cnt && cur < blen {
-            cur = skip_gguf_val(buf, cur, elem_t)
-            i += 1
-        }
-        return cur
-    }
-    blen
 }
 
 pub record GgufTensorInfo {
@@ -158,13 +95,13 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
     var cur = 24
     var kvi = 0
     while kvi < n_kv && cur < blen {
-        let (key, p1) = read_gguf_str(hdr_buf, cur)
+        let (key, p1) = gguf.gguf_read_str(hdr_buf, cur)
         if p1 + 4 > blen { return Err("truncated GGUF KV entry") }
         let vtype = bytes_read_u32_le(hdr_buf, p1) as Int
         let vpos = p1 + 4
 
         if key == "general.architecture" && vtype == 8 {
-            let (a_str, next_p) = read_gguf_str(hdr_buf, vpos)
+            let (a_str, next_p) = gguf.gguf_read_str(hdr_buf, vpos)
             arch = a_str
             cur = next_p
         } else if (key == "llama.block_count" || key == arch ++ ".block_count") && vtype == 4 {
@@ -215,7 +152,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
             var tpos = vpos + 12
             var ti = 0
             while ti < cnt && tpos < blen {
-                let (tok_s, next_p) = read_gguf_str(hdr_buf, tpos)
+                let (tok_s, next_p) = gguf.gguf_read_str(hdr_buf, tpos)
                 vocab = push(vocab, tok_s)
                 // Insert into O(1) open-addressed hash table
                 var slot = fnv1a_text(tok_s) & TOK_HASH_MASK
@@ -233,7 +170,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
             }
             cur = tpos
         } else {
-            cur = skip_gguf_val(hdr_buf, vpos, vtype)
+            cur = gguf.gguf_skip_val(hdr_buf, vpos, vtype)
         }
         kvi += 1
     }
@@ -249,7 +186,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
 
     var ti = 0
     while ti < n_tensors && cur < blen {
-        let (tname, p1) = read_gguf_str(hdr_buf, cur)
+        let (tname, p1) = gguf.gguf_read_str(hdr_buf, cur)
         if p1 + 4 > blen { return Err("truncated GGUF tensor info") }
         let nd = bytes_read_u32_le(hdr_buf, p1) as Int
         var p2 = p1 + 4
@@ -354,16 +291,8 @@ pub pure fn gguf_find_tensor_info(meta GgufModelMeta, name Text) Option[GgufTens
 
 pub pure fn gguf_tensor_byte_len(info GgufTensorInfo) Int {
     let elems = info.d0 * info.d1 * info.d2
-    let ty = info.ggml_ty
-    if ty == 0 { elems * 4 }
-    else if ty == 1 { elems * 2 }
-    else if ty == 2 { (elems / 32) * 18 }
-    else if ty == 3 { (elems / 32) * 20 }
-    else if ty == 8 { (elems / 32) * 34 }
-    else if ty == 12 { (elems / 256) * 144 }
-    else if ty == 13 { (elems / 256) * 176 }
-    else if ty == 14 { (elems / 256) * 210 }
-    else { elems * 2 }
+    if elems <= 0 { return 0 }
+    gguf.ggml_tensor_bytes(elems, info.ggml_ty)
 }
 
 // =========================================================================

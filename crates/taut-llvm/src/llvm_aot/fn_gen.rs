@@ -375,6 +375,9 @@ impl<'a> LlvmFnGen<'a> {
                 let rk = self.scalar_kind_of_expr(right);
                 match (lk, rk) {
                     (Some(ScalarKind::I64), Some(k)) if k != ScalarKind::I64 && matches!(left.kind, ExprKind::Int(_)) => Some(k),
+                    (Some(ScalarKind::F32), _) | (_, Some(ScalarKind::F32)) => Some(ScalarKind::F32),
+                    (Some(ScalarKind::F16), _) | (_, Some(ScalarKind::F16)) => Some(ScalarKind::F16),
+                    (Some(ScalarKind::BF16), _) | (_, Some(ScalarKind::BF16)) => Some(ScalarKind::BF16),
                     (Some(k), _) => Some(k),
                     (None, k) => k,
                 }
@@ -2119,7 +2122,7 @@ impl<'a> LlvmFnGen<'a> {
                 avals.push(format!("i64 {}", lv));
             } else {
                 let mut atemps = Vec::new();
-                let av = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                let av = self.lower_expr_borrowed_expected(&a.value, pty, &mut atemps)?;
                 if self.terminated {
                     self.temp_rc_scopes.pop();
                     return Ok("0".into());
@@ -3552,7 +3555,14 @@ impl<'a> LlvmFnGen<'a> {
             ExprKind::Binary { op, left, right } => {
                 let lt = self.infer_expr_type_with(left, extra_vars);
                 let rt = self.infer_expr_type_with(right, extra_vars);
-                if matches!(left.kind, ExprKind::Int(_) | ExprKind::Float(_))
+                let is_lit_or_neg = |e: &Expr| match &e.kind {
+                    ExprKind::Int(_) | ExprKind::Float(_) => true,
+                    ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
+                        matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_))
+                    }
+                    _ => false,
+                };
+                if is_lit_or_neg(left)
                     && scalar_kind_of_ty(&rt, self.alias_bases).is_some()
                 {
                     rt
@@ -3784,6 +3794,21 @@ impl<'a> LlvmFnGen<'a> {
                 _ => named_ty("Any"),
             },
             ExprKind::If { then_block, else_branch, .. } => {
+                let then_is_lit = then_block.tail.as_deref().is_some_and(|t| match &t.kind {
+                    ExprKind::Int(_) | ExprKind::Float(_) => true,
+                    ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
+                        matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_))
+                    }
+                    _ => false,
+                });
+                if then_is_lit {
+                    if let Some(eb) = else_branch {
+                        let else_ty = self.infer_expr_type_with(eb, extra_vars);
+                        if scalar_kind_of_ty(&else_ty, self.alias_bases).is_some() {
+                            return else_ty;
+                        }
+                    }
+                }
                 let then_ty = self.infer_block_type_with(then_block, extra_vars);
                 if then_ty.display_name() != "Any" {
                     return then_ty;

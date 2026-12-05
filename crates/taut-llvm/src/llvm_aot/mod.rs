@@ -10,7 +10,7 @@ use crate::lower_interfaces::DynInterfaceLayout;
 use crate::perceus::{
     RC_MASK_ALL, TAG_CLOSURE, TAG_DYN, TAG_ERR, TAG_LIST, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE,
 };
-use crate::targets::{ResolvedTarget, TAUT_AOT_FREESTANDING_RT_C};
+use crate::targets::{ResolvedTarget, taut_aot_freestanding_rt_c};
 use crate::{
     CORE_SYSCALLS, expr_safe_for_consuming_in_place, generic_ty, is_consuming_cow_builtin,
     is_f32_type_expr, is_float_type_expr, is_rc_type_expr, is_text_type_expr, named_ty,

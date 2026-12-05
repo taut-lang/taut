@@ -833,9 +833,13 @@ impl CheckerCtx {
             if crate::gpu_graph::has_kernel_attr(&f.attrs) {
                 for p in &f.params { self.check_kernel_precision(f, &p.ty, p.span); }
                 if let Some(ret) = &f.ret_ty { self.check_kernel_precision(f, ret, f.span); }
-                let (k_diags, k_proofs) = crate::gpu_graph::verify_gpu_kernel_safety(f);
+                let inlined_f = crate::gpu_graph::inline_gpu_device_calls_in_fn(f, &self.all_fns);
+                let (k_diags, k_proofs) = crate::gpu_graph::verify_gpu_kernel_safety(&inlined_f);
                 self.diagnostics.extend(k_diags);
                 self.proofs.extend(k_proofs);
+            } else if crate::gpu_graph::has_device_attr(&f.attrs) {
+                for p in &f.params { self.check_kernel_precision(f, &p.ty, p.span); }
+                if let Some(ret) = &f.ret_ty { self.check_kernel_precision(f, ret, f.span); }
             }
             if crate::gpu_graph::has_gpu_graph_attr(&f.attrs) {
                 let (plan, g_diags, g_proofs) =
@@ -3083,7 +3087,7 @@ impl CheckerCtx {
                                     }
                                 }
                                 if ln == "List" && la.len() == 1 {
-                                    let rhs_ty = self.infer_expr_type(value, var_types);
+                                    let rhs_ty = self.infer_expr_type_expected(value, Some(&la[0]), var_types);
                                     if let TypeExpr::Dyn { interface, .. } = &la[0] {
                                         if !self.type_implements(&rhs_ty, interface) {
                                             self.diagnostics.push(Diagnostic {
