@@ -409,6 +409,9 @@ const bytes = fs.readFileSync({});
 
     #[test]
     fn typed_numeric_suffixes_bidirectional_literals_and_for_range_in_v8() {
+        if !has_llvm_wasm32_toolchain() {
+            return;
+        }
         let src = r#"
 pub pure fn add_f32(a Float32, b Float32) Float32 {
     return a + b
@@ -476,6 +479,9 @@ const bytes = fs.readFileSync({});
 
     #[test]
     fn wasm32_decimal_float_to_text_and_zero_copy_bytes_range_in_v8() {
+        if !has_llvm_wasm32_toolchain() {
+            return;
+        }
         let src = r#"
 pub pure fn test_m3_runtime() Text {
     let f1 = float_to_text(3.14159)
