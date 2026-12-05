@@ -194,80 +194,184 @@ if (!presets || presets.length < 8) throw new Error("Expected >= 8 TAUT_PRESETS"
 
 
 def verify_browser_ai_demo() -> None:
-    print("5. Verifying Browser Multilingual Quantized AI Demo (`site/ai-demo/`)...")
-    ai_html = (ROOT / "site/ai-demo/index.html").read_text(encoding="utf-8")
-    ai_js = (ROOT / "site/ai-demo/ai-demo.js").read_text(encoding="utf-8")
+    print("5. Verifying 100% Taut-Compiled Browser AI Demo (`site/ai-demo/`)...")
+    ai_dir = ROOT / "site/ai-demo"
+    required_files = [
+        "index.html",
+        "ai-demo.js",
+        "ai-worker.js",
+        "taut_ai_engine.wasm",
+        "taut_ai_engine.mjs",
+        "taut_ai_kernels.wgsl",
+        "taut_ai_gpu.mjs",
+        "taut_meta.json",
+    ]
+    for name in required_files:
+        p = ai_dir / name
+        assert p.is_file(), f"Missing required Taut AI Demo artifact: {p}"
 
-    # Every getElementById(...) in ai-demo.js must exist in ai-demo/index.html
-    js_ids = set(re.findall(r'getElementById\("([^"]+)"\)', ai_js))
+    wasm_size = (ai_dir / "taut_ai_engine.wasm").stat().st_size
+    assert 8_000 <= wasm_size <= 131_072, f"Unexpected taut_ai_engine.wasm size: {wasm_size} bytes"
+
+    wgsl_src = (ai_dir / "taut_ai_kernels.wgsl").read_text(encoding="utf-8")
+    assert "enable f16;" not in wgsl_src and "enable subgroups;" not in wgsl_src, (
+        "site/ai-demo/taut_ai_kernels.wgsl must stay zero-extension portable WGSL"
+    )
+    for kernel_name in (
+        "k_embed_q4_0",
+        "k_embed_q8_0",
+        "k_rmsnorm",
+        "k_q4_0_gemv",
+        "k_q4_1_gemv",
+        "k_q8_0_gemv",
+        "k_add_vec",
+        "k_rope_kv",
+        "k_gqa_attn",
+        "k_swiglu",
+        "k_argmax_s1",
+        "k_argmax_s2",
+    ):
+        assert f"fn {kernel_name}(" in wgsl_src, f"Missing WGSL kernel `{kernel_name}`"
+
+    # Zero external ML runtime dependencies (no ONNX Runtime, no Transformers.js CDN)
+    for fname in ("index.html", "ai-demo.js", "ai-worker.js"):
+        txt = (ai_dir / fname).read_text(encoding="utf-8")
+        for forbidden in ("@huggingface/transformers", "cdn.jsdelivr.net", "onnxruntime"):
+            assert forbidden not in txt, f"Forbidden external ML runtime `{forbidden}` found in site/ai-demo/{fname}"
+
+    ai_html = (ai_dir / "index.html").read_text(encoding="utf-8")
+    ai_js = (ai_dir / "ai-demo.js").read_text(encoding="utf-8")
+    ai_worker = (ai_dir / "ai-worker.js").read_text(encoding="utf-8")
+
+    # Every $('...') / getElementById('...') in ai-demo.js must exist in index.html
+    js_ids = set(re.findall(r"(?:\$|getElementById)\(\s*['\"]([A-Za-z0-9_-]+)['\"]\s*\)", ai_js))
     html_ids = set(re.findall(r'\bid="([^"]+)"', ai_html))
     missing_ids = sorted(js_ids - html_ids)
     assert not missing_ids, f"ai-demo.js references missing HTML IDs: {missing_ids}"
 
-    # Every <option value="..."> inside ai-model-select must exist in MODELS map
+    # Every <option value="..."> inside ai-model-select must exist in both ai-demo.js and ai-worker.js
     sel_m = re.search(r'<select id="ai-model-select"[^>]*>(.*?)</select>', ai_html, re.S)
     assert sel_m, "Missing #ai-model-select in site/ai-demo/index.html"
     opt_keys = re.findall(r'<option value="([^"]+)"', sel_m.group(1))
-    assert len(opt_keys) >= 4, f"Expected >= 4 models in ai-model-select, got {opt_keys}"
+    assert len(opt_keys) >= 3, f"Expected >= 3 GGUF models in ai-model-select, got {opt_keys}"
     for k in opt_keys:
-        assert f'"{k}":' in ai_js, f"Model key `{k}` missing from MODELS in site/ai-demo/ai-demo.js"
+        assert f"'{k}':" in ai_js or f'"{k}":' in ai_js, f"Model key `{k}` missing from ai-demo.js"
+        assert f"'{k}':" in ai_worker or f'"{k}":' in ai_worker, f"Model key `{k}` missing from ai-worker.js"
 
-    # Verify multilingual prompt chips exist (Chinese, English, Japanese, Korean)
+    # Verify bilingual quick prompt chips exist (Chinese + English)
     prompts = re.findall(r'data-prompt="([^"]+)"', ai_html)
-    assert len(prompts) >= 5, f"Expected >= 5 multilingual prompt chips, found {len(prompts)}"
+    assert len(prompts) >= 4, f"Expected >= 4 quick prompt chips, found {len(prompts)}"
     joined = "\n".join(prompts)
     assert re.search(r"[\u4e00-\u9fff]", joined), "Expected Chinese prompt chip in ai-demo"
-    assert re.search(r"[\u3040-\u30ff]", joined), "Expected Japanese prompt chip in ai-demo"
-    assert re.search(r"[\uac00-\ud7af]", joined), "Expected Korean prompt chip in ai-demo"
 
-    # Verify backend resolution, cache status, Load & Send UX, and mirror logic in Node.js
+    # Syntax-check all JS/MJS modules
+    for mod in ("ai-demo.js", "ai-worker.js", "taut_ai_engine.mjs", "taut_ai_gpu.mjs"):
+        subprocess.run(["node", "--check", f"site/ai-demo/{mod}"], cwd=ROOT, check=True)
+
+    # Verify pure-Taut browser AI sources pass `taut check`
+    for src_path in ("examples/browser_ai/taut_wasm_engine.taut", "examples/browser_ai/taut_llm_kernels.taut"):
+        subprocess.run([str(TAUT_BIN), "check", src_path], cwd=ROOT, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    # End-to-end V8 Wasm32 SIMD runtime test: synthetic GGUF v3 -> BPE -> CPU kernels -> liveObjects === 0
     subprocess.run(
         [
             "node",
+            "--input-type=module",
             "-e",
             """
-const fs = require("fs");
-const src = fs.readFileSync("site/ai-demo/ai-demo.js", "utf8");
-const html = fs.readFileSync("site/ai-demo/index.html", "utf8");
-// Extract MODELS object and validate every model defines id, kind, webgpuDtype, cpuDtype, weightPattern, systemPrompt
-const dm = src.match(/const DTYPE_SUFFIX = (\\{[\\s\\S]*?\\n\\});/);
-const m = src.match(/const MODELS = (\\{[\\s\\S]*?\\n\\});/);
-if (!dm || !m) throw new Error("Could not locate DTYPE_SUFFIX or MODELS in ai-demo.js");
-const MODELS = Function("const DTYPE_SUFFIX = " + dm[1] + "; return " + m[1])();
-for (const [k, spec] of Object.entries(MODELS)) {
-  if (!spec.id || !spec.id.includes("/")) throw new Error("Invalid HF repo id for " + k);
-  if (!spec.kind || !spec.webgpuDtype || !spec.cpuDtype || !spec.systemPrompt || typeof spec.weightPattern !== "function") {
-    throw new Error("Incomplete model config for " + k);
+import fs from "node:fs";
+import { loadTautWasm } from "./site/ai-demo/taut_ai_engine.mjs";
+
+const wasmBytes = fs.readFileSync("site/ai-demo/taut_ai_engine.wasm");
+const eng = await loadTautWasm(wasmBytes);
+const metaInfo = JSON.parse(fs.readFileSync("site/ai-demo/taut_meta.json", "utf8"));
+if (metaInfo.kernel_count !== 12 || metaInfo.total_proofs < 80) {
+  throw new Error("Unexpected taut_meta.json stats: " + JSON.stringify(metaInfo));
+}
+
+// Build a minimal valid GGUF v3 binary with GPT-2 byte-level BPE tokens & 1 Q4_0 tensor
+const parts = [];
+const enc = new TextEncoder();
+const pushU32 = (v) => { const b = new ArrayBuffer(4); new DataView(b).setUint32(0, v, true); parts.push(new Uint8Array(b)); };
+const pushU64 = (v) => { const b = new ArrayBuffer(8); new DataView(b).setBigUint64(0, BigInt(v), true); parts.push(new Uint8Array(b)); };
+const pushF32 = (v) => { const b = new ArrayBuffer(4); new DataView(b).setFloat32(0, v, true); parts.push(new Uint8Array(b)); };
+const pushStr = (s) => { const u = enc.encode(s); pushU64(u.length); parts.push(u); };
+const pushKV = (k, ty, fn) => { pushStr(k); pushU32(ty); fn(); };
+
+// GPT-2 byte -> unicode mapping for all 256 bytes
+function gpt2Cp(b) {
+  if ((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)) return b;
+  let n = 0;
+  for (let i = 0; i < b; i++) {
+    if (!((i >= 33 && i <= 126) || (i >= 161 && i <= 172) || (i >= 174 && i <= 255))) n++;
   }
-  const pats = spec.weightPattern(spec.webgpuDtype);
-  if (!Array.isArray(pats) || pats.length === 0) throw new Error("Empty weightPattern for " + k);
+  return 256 + n;
 }
-if (!src.includes("@huggingface/transformers@4")) {
-  throw new Error("Expected @huggingface/transformers@4 in ai-demo.js for Gemma 4 & Qwen 3.5 support");
+const vocab = [];
+for (let b = 0; b < 256; b++) vocab.push(String.fromCodePoint(gpt2Cp(b)));
+vocab.push("<|im_start|>", "<|im_end|>", "Hi");
+
+parts.push(enc.encode("GGUF"));
+pushU32(3); // version 3
+pushU64(1); // 1 tensor
+pushU64(11); // 11 KV pairs
+pushKV("general.architecture", 8, () => pushStr("qwen2"));
+pushKV("qwen2.block_count", 4, () => pushU32(2));
+pushKV("qwen2.embedding_length", 4, () => pushU32(64));
+pushKV("qwen2.feed_forward_length", 4, () => pushU32(128));
+pushKV("qwen2.attention.head_count", 4, () => pushU32(2));
+pushKV("qwen2.attention.head_count_kv", 4, () => pushU32(1));
+pushKV("qwen2.rope.freq_base", 6, () => pushF32(1000000.0));
+pushKV("qwen2.attention.layer_norm_rms_epsilon", 6, () => pushF32(1e-6));
+pushKV("tokenizer.ggml.eos_token_id", 4, () => pushU32(257));
+pushKV("tokenizer.ggml.tokens", 9, () => { pushU32(8); pushU64(vocab.length); for (const t of vocab) pushStr(t); });
+pushKV("tokenizer.ggml.merges", 9, () => { pushU32(8); pushU64(1); pushStr("H i"); });
+// 1 tensor: [32, 2] Q4_0
+pushStr("blk.0.attn_q.weight"); pushU32(2); pushU64(32); pushU64(2); pushU32(2); pushU64(0);
+const totalLen = parts.reduce((a, p) => a + p.length, 0);
+const hdr = new Uint8Array(totalLen + 64);
+let off = 0;
+for (const p of parts) { hdr.set(p, off); off += p.length; }
+
+const parsed = JSON.parse(eng.parse_gguf_header_json(hdr));
+if (!parsed.ok || parsed.arch !== "qwen2" || parsed.n_layers !== 2 || parsed.tensors.length !== 1) {
+  throw new Error("GGUF parse mismatch: " + JSON.stringify(parsed));
 }
-if (!MODELS["gemma4-e2b"]) {
-  throw new Error("Expected verified Gemma-4-E2B-IT model in MODELS");
+const tok = eng.bpe_load(hdr);
+const ids = eng.bpe_encode_csv(tok, "<|im_start|>Hi中文<|im_end|>").split(",").map(Number);
+if (ids[0] !== 256 || ids[1] !== 258 || ids[ids.length - 1] !== 257) {
+  throw new Error("Unexpected BPE ids: " + JSON.stringify(ids));
 }
-if (src.includes("Qwen2.5-0.5B")) {
-  throw new Error("Weak Qwen2.5-0.5B model must not remain in ai-demo.js");
+const dec = new TextDecoder("utf-8", { fatal: true });
+let rt = "";
+for (const id of ids) rt += dec.decode(eng.bpe_decode_token(tok, id), { stream: true });
+rt += dec.decode();
+if (rt !== "Hi中文") throw new Error("UTF-8 BPE round-trip mismatch: " + JSON.stringify(rt));
+eng.freeHandle(tok);
+
+// Exercise Wasm32 SIMD compute kernels + sampling
+const q4 = new Uint8Array(18);
+q4[0] = 0x00; q4[1] = 0x3C; // f16 1.0
+for (let i = 0; i < 16; i++) q4[2 + i] = 0x99; // (9-8)=1 for all 32 nibbles
+const x32 = new Float32Array(32).fill(1.0);
+const g = eng.cpu_q4_0_gemv(q4, x32, 1, 32);
+if (Math.abs(g[0] - 32.0) > 1e-3) throw new Error("cpu_q4_0_gemv expected 32, got " + g[0]);
+
+const normW = new Uint8Array(new Float32Array(32).fill(1.0).buffer);
+const rn = eng.cpu_rmsnorm(x32, normW, 32, 1e-6);
+if (Math.abs(rn[0] - 1.0) > 1e-3) throw new Error("cpu_rmsnorm expected 1.0, got " + rn[0]);
+
+const swi = eng.cpu_swiglu(new Float32Array([0.0, 2.0]), new Float32Array([3.0, 1.0]), 2);
+if (Math.abs(swi[0]) > 1e-4 || Math.abs(swi[1] - 2.0 / (1 + Math.exp(-2))) > 1e-3) {
+  throw new Error("cpu_swiglu mismatch: " + JSON.stringify([...swi]));
 }
-for (const reqToken of [
-  "InterruptableStoppingCriteria",
-  "TextStreamer",
-  "remoteHost",
-  "transformers-cache",
-  "refreshCacheStatus",
-  "Load & Send",
-  "loadAndSend",
-  "sanitizeOutput",
-  "syncUiState",
-]) {
-  if (!src.includes(reqToken)) throw new Error("Missing required token in ai-demo.js: " + reqToken);
+const best = eng.sample_next_token(new Float32Array([0.1, 4.2, -1.0, 2.0]), 4, 0, 1, 1000, 7);
+if (best !== 1) throw new Error("sample_next_token expected 1, got " + best);
+
+if (eng.liveObjects() !== 0) {
+  throw new Error("Perceus RC leak detected: liveObjects=" + eng.liveObjects());
 }
-if (!html.includes("Load &amp; Send")) {
-  throw new Error("Expected initial Load & Send button label in site/ai-demo/index.html");
-}
-console.log(`  [OK] ai-demo DOM/UX/cache contract (${Object.keys(MODELS).length} verified models, Gemma 4 + Qwen 3.5, Cache API status, Load & Send + load-lock)`);
+console.log(`  [OK] Taut AI Demo verified (${wasmBytes.length}B .wasm, 12 WGSL kernels, ${metaInfo.total_proofs} proofs, GGUF+BPE+Wasm SIMD+Perceus liveObjects=0)`);
 """,
         ],
         cwd=ROOT,

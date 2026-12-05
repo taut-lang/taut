@@ -168,21 +168,10 @@ pub fn compile_program_to_wasm32_llvm(
         wasm_rt_cache.clone()
     };
 
-    // The Wasm instruction set implements sqrt directly. Link only the required
-    // math routines from a Wasm libc archive for the transcendental operations.
-    let needs_libm = ["exp", "cos", "sin", "pow", "tanh"].iter().any(|op| {
-        ir.contains(&format!("call i64 @taut_gpu_{op}("))
-    });
+    // Standalone wasm32-unknown-unknown with built-in freestanding math (zero libc / WASI_SYSROOT needed).
     let mut clang = Command::new("clang");
-    if needs_libm {
-        clang.arg("--target=wasm32-wasi");
-        if let Some(sysroot) = std::env::var_os("WASI_SYSROOT") {
-            clang.arg("--sysroot").arg(sysroot);
-        }
-    } else {
-        clang.arg("--target=wasm32-unknown-unknown");
-    }
-    clang.arg(&opt_flag)
+    clang.arg("--target=wasm32-unknown-unknown")
+        .arg(&opt_flag)
         .arg("-msimd128")
         .arg("-fno-math-errno")
         .arg("-nostdlib")
@@ -194,9 +183,6 @@ pub fn compile_program_to_wasm32_llvm(
         .arg(&ll_path)
         .arg(&rt_obj_arg)
         .arg(&exports_c_path);
-    if needs_libm {
-        clang.args(["-static", "-lm", "-lc"]);
-    }
     let clang_out = clang.arg("-o")
         .arg(output_wasm)
         .output()
@@ -205,8 +191,7 @@ pub fn compile_program_to_wasm32_llvm(
     let _ = fs::remove_dir_all(&tmp_dir);
     if !clang_out.status.success() {
         return Err(format!(
-            "clang wasm32 link failed:{}\n{}",
-            if needs_libm { " scalar math needs a Wasm libc/libm sysroot (WASI_SYSROOT)" } else { "" },
+            "clang wasm32 link failed:\n{}",
             String::from_utf8_lossy(&clang_out.stderr)
         ));
     }
