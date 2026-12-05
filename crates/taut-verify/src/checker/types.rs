@@ -340,8 +340,22 @@ impl CheckerCtx {
                 | BinOp::BitXor
                 | BinOp::Shl
                 | BinOp::Shr => {
-                    let left_untyped_int = is_untyped_int_expr(left);
-                    let left_untyped_float = is_untyped_float_expr(left);
+                    let left_untyped_int = match &left.kind {
+                        ExprKind::Int(_) => true,
+                        ExprKind::Unary {
+                            op: UnOp::Neg | UnOp::BitNot,
+                            expr: inner,
+                        } => matches!(inner.kind, ExprKind::Int(_)),
+                        _ => false,
+                    };
+                    let left_untyped_float = match &left.kind {
+                        ExprKind::Float(_) => true,
+                        ExprKind::Unary {
+                            op: UnOp::Neg,
+                            expr: inner,
+                        } => matches!(inner.kind, ExprKind::Float(_)),
+                        _ => false,
+                    };
                     if left_untyped_int || left_untyped_float {
                         let rt = self.infer_expr_type_expected(right, expected, var_types);
                         if (left_untyped_int && self.is_int_ty(&rt))
