@@ -1,14 +1,16 @@
 // examples/browser_ai/taut_wasm_engine.taut
 // 100% Pure-Taut Browser LLM Runtime compiled to Standalone Wasm32 SIMD (`-msimd128`)!
 //
-// Compiles directly via `taut build --target wasm32 --opt O3 --emit-mjs` into a tiny ~40 KB
+// Compiles directly via `taut build --target wasm32 --opt O3 --emit-mjs` into a tiny ~55 KB
 // zero-GC Perceus linear-memory `.wasm` module with deterministic `live_objects == 0`:
 //   1. Zero-copy GGUF v3 binary header & tensor table parser (`parse_gguf_header_json`, reusing `std.nn.gguf`)
 //   2. Flat-pool zero-copy GPT-2 byte-level BPE tokenizer & UTF-8 streaming detokenizer
 //      (`bpe_load`, `bpe_encode_csv`, `bpe_decode_token`) — ~10 Perceus objects total for 151k vocab!
 //   3. Numerically-stable Greedy + Top-K / Top-P / Temperature sampler (`sample_next_token`)
-//   4. Full Wasm32 SIMD (`-msimd128`) CPU Transformer fallback kernels (`cpu_*`)
+//   4. Full Wasm32 SIMD (`-msimd128`) CPU Transformer (`CpuModel` with `@derive(Default)` +
+//      Perceus unique `inout` KV cache — 1 JS <-> Wasm call per token!)
 
+import std.core.ops
 import std.nn.gguf
 
 pub union U32FloatBits {
@@ -847,188 +849,152 @@ pub pure fn sample_next_token(
 // 4. Pure-Taut Wasm32 SIMD (`-msimd128`) CPU Transformer Fallback Kernels
 // =========================================================================
 
-pub pure fn cpu_embed_q4_0(w Bytes, tok_id Int, d_model Int) List[Float32] {
-    var out = list_filled(d_model, 0.0 as Float32)
+pure fn cpu_embed_q4_0(w Bytes, tok_id Int, d_model Int) List[Float32] {
+    var out = list_filled(d_model, 0.0f32)
     let n_blks = d_model / 32
     let row_off = tok_id * n_blks * 18
-    var blk = 0
-    while blk < n_blks {
+    for blk in 0..n_blks {
         let bo = row_off + blk * 18
         let scale = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
         let base = blk * 32
-        var j = 0
-        while j < 16 {
+        for j in 0..16 {
             let b = bytes_get(w, bo + 2 + j) as Int
             out[base + j] = (((b & 15) - 8) as Float32) * scale
             out[base + j + 16] = ((((b >> 4) & 15) - 8) as Float32) * scale
-            j += 1
         }
-        blk += 1
     }
     out
 }
 
-pub pure fn cpu_embed_q8_0(w Bytes, tok_id Int, d_model Int) List[Float32] {
-    var out = list_filled(d_model, 0.0 as Float32)
+pure fn cpu_embed_q8_0(w Bytes, tok_id Int, d_model Int) List[Float32] {
+    var out = list_filled(d_model, 0.0f32)
     let n_blks = d_model / 32
     let row_off = tok_id * n_blks * 34
-    var blk = 0
-    while blk < n_blks {
+    for blk in 0..n_blks {
         let bo = row_off + blk * 34
         let scale = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
         let base = blk * 32
-        var j = 0
-        while j < 32 {
+        for j in 0..32 {
             out[base + j] = gpu_u8_to_i8_f32(bytes_get(w, bo + 2 + j) as Int) * scale
-            j += 1
         }
-        blk += 1
     }
     out
 }
 
 pub pure fn cpu_rmsnorm(x List[Float32], w_f32 Bytes, d Int, eps Float) List[Float32] {
-    var out = list_filled(d, 0.0 as Float32)
-    var ss Float32 = 0.0 as Float32
-    var i = 0
-    while i < d {
+    var out = list_filled(d, 0.0f32)
+    var ss Float32 = 0.0
+    for i in 0..d {
         let v = x[i]
         ss = ss + v * v
-        i += 1
     }
-    let inv = if d > 0 { gpu_rsqrt(ss / (d as Float32) + (eps as Float32)) } else { 1.0 as Float32 }
-    var k = 0
-    while k < d {
+    let inv = if d > 0 { gpu_rsqrt(ss / (d as Float32) + (eps as Float32)) } else { 1.0f32 }
+    for k in 0..d {
         let wk = u32_bits_to_f32(bytes_read_u32_le(w_f32, k * 4) as Int)
         out[k] = x[k] * inv * wk
-        k += 1
     }
     out
 }
 
 pub pure fn cpu_q4_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
-    var out = list_filled(n_rows, 0.0 as Float32)
+    var out = list_filled(n_rows, 0.0f32)
     let n_blks = k_dim / 32
     let row_bytes = n_blks * 18
-    var r = 0
-    while r < n_rows {
+    for r in 0..n_rows {
         let rbase = r * row_bytes
-        var acc Float32 = 0.0 as Float32
-        var blk = 0
-        while blk < n_blks {
+        var acc Float32 = 0.0
+        for blk in 0..n_blks {
             let bo = rbase + blk * 18
             let scale = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
             let xb = blk * 32
-            var bsum Float32 = 0.0 as Float32
-            var j = 0
-            while j < 16 {
+            var bsum Float32 = 0.0
+            for j in 0..16 {
                 let b = bytes_get(w, bo + 2 + j) as Int
                 bsum = bsum + (((b & 15) - 8) as Float32) * x[xb + j]
                 bsum = bsum + ((((b >> 4) & 15) - 8) as Float32) * x[xb + j + 16]
-                j += 1
             }
             acc = acc + bsum * scale
-            blk += 1
         }
         out[r] = acc
-        r += 1
     }
     out
 }
 
-pub pure fn cpu_q4_1_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
-    var out = list_filled(n_rows, 0.0 as Float32)
+pure fn cpu_q4_1_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
+    var out = list_filled(n_rows, 0.0f32)
     let n_blks = k_dim / 32
     let row_bytes = n_blks * 20
-    var r = 0
-    while r < n_rows {
+    for r in 0..n_rows {
         let rbase = r * row_bytes
-        var acc Float32 = 0.0 as Float32
-        var blk = 0
-        while blk < n_blks {
+        var acc Float32 = 0.0
+        for blk in 0..n_blks {
             let bo = rbase + blk * 20
             let d = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
             let m = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo + 2) as Int)
             let xb = blk * 32
-            var bsum Float32 = 0.0 as Float32
-            var xsum Float32 = 0.0 as Float32
-            var j = 0
-            while j < 16 {
+            var bsum Float32 = 0.0
+            var xsum Float32 = 0.0
+            for j in 0..16 {
                 let b = bytes_get(w, bo + 4 + j) as Int
                 let x0 = x[xb + j]
                 let x1 = x[xb + j + 16]
                 bsum = bsum + ((b & 15) as Float32) * x0 + (((b >> 4) & 15) as Float32) * x1
                 xsum = xsum + x0 + x1
-                j += 1
             }
             acc = acc + bsum * d + xsum * m
-            blk += 1
         }
         out[r] = acc
-        r += 1
     }
     out
 }
 
-pub pure fn cpu_q8_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
-    var out = list_filled(n_rows, 0.0 as Float32)
+pure fn cpu_q8_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
+    var out = list_filled(n_rows, 0.0f32)
     let n_blks = k_dim / 32
     let row_bytes = n_blks * 34
-    var r = 0
-    while r < n_rows {
+    for r in 0..n_rows {
         let rbase = r * row_bytes
-        var acc Float32 = 0.0 as Float32
-        var blk = 0
-        while blk < n_blks {
+        var acc Float32 = 0.0
+        for blk in 0..n_blks {
             let bo = rbase + blk * 34
             let scale = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
             let xb = blk * 32
-            var bsum Float32 = 0.0 as Float32
-            var j = 0
-            while j < 32 {
+            var bsum Float32 = 0.0
+            for j in 0..32 {
                 bsum = bsum + gpu_u8_to_i8_f32(bytes_get(w, bo + 2 + j) as Int) * x[xb + j]
-                j += 1
             }
             acc = acc + bsum * scale
-            blk += 1
         }
         out[r] = acc
-        r += 1
     }
     out
 }
 
-pub pure fn cpu_add_f32_bytes(a List[Float32], bias_f32 Bytes, n Int) List[Float32] {
-    var out = list_filled(n, 0.0 as Float32)
-    var i = 0
-    while i < n {
+pure fn cpu_add_f32_bytes(a List[Float32], bias_f32 Bytes, n Int) List[Float32] {
+    var out = list_filled(n, 0.0f32)
+    for i in 0..n {
         out[i] = a[i] + u32_bits_to_f32(bytes_read_u32_le(bias_f32, i * 4) as Int)
-        i += 1
     }
     out
 }
 
-pub pure fn cpu_add_vec(a List[Float32], b List[Float32], n Int) List[Float32] {
-    var out = list_filled(n, 0.0 as Float32)
-    var i = 0
-    while i < n {
+pure fn cpu_add_vec(a List[Float32], b List[Float32], n Int) List[Float32] {
+    var out = list_filled(n, 0.0f32)
+    for i in 0..n {
         out[i] = a[i] + b[i]
-        i += 1
     }
     out
 }
 
-pub pure fn cpu_rope(vec List[Float32], pos Int, n_heads Int, hd Int, is_neox Int, rope_theta Float) List[Float32] {
+pure fn cpu_rope(vec List[Float32], pos Int, n_heads Int, hd Int, is_neox Int, rope_theta Float) List[Float32] {
     let total = n_heads * hd
-    var out = list_filled(total, 0.0 as Float32)
+    var out = list_filled(total, 0.0f32)
     let half_d = hd / 2
     let theta32 = rope_theta as Float32
-    var h = 0
-    while h < n_heads {
-        var pair = 0
-        while pair < half_d {
+    for h in 0..n_heads {
+        for pair in 0..half_d {
             let exponent = ((pair * 2) as Float32) / (hd as Float32)
-            let freq = (1.0 as Float32) / gpu_pow(theta32, exponent)
+            let freq = 1.0f32 / gpu_pow(theta32, exponent)
             let angle = (pos as Float32) * freq
             let cs = gpu_cos(angle)
             let sn = gpu_sin(angle)
@@ -1038,86 +1004,276 @@ pub pure fn cpu_rope(vec List[Float32], pos Int, n_heads Int, hd Int, is_neox In
             let v1 = vec[i1]
             out[i0] = v0 * cs - v1 * sn
             out[i1] = v0 * sn + v1 * cs
-            pair += 1
         }
-        h += 1
     }
     out
 }
 
-pub pure fn cpu_gqa_attn(
+pure fn cpu_gqa_attn_at(
     q List[Float32],
     kcache List[Float32],
     vcache List[Float32],
+    layer_kv_off Int,
     seq_len Int,
     n_heads Int,
     n_kv Int,
     hd Int,
     max_ctx Int,
 ) List[Float32] {
-    var out = list_filled(n_heads * hd, 0.0 as Float32)
+    var out = list_filled(n_heads * hd, 0.0f32)
     let raw_ratio = if n_kv > 0 { n_heads / n_kv } else { 1 }
     let gqa_ratio = if raw_ratio > 0 { raw_ratio } else { 1 }
-    let inv_sqrt_hd = if hd > 0 { gpu_rsqrt(hd as Float32) } else { 1.0 as Float32 }
+    let inv_sqrt_hd = if hd > 0 { gpu_rsqrt(hd as Float32) } else { 1.0f32 }
 
-    var scores = list_filled(if seq_len > 0 { seq_len } else { 1 }, 0.0 as Float32)
-    var h = 0
-    while h < n_heads {
+    var scores = list_filled(if seq_len > 0 { seq_len } else { 1 }, 0.0f32)
+    for h in 0..n_heads {
         let kv_h = h / gqa_ratio
         let q_base = h * hd
-        let kv_head_base = kv_h * max_ctx * hd
+        let kv_head_base = layer_kv_off + kv_h * max_ctx * hd
 
-        var max_s Float32 = -1000000000.0 as Float32
-        var t = 0
-        while t < seq_len {
+        var max_s Float32 = -1000000000.0
+        for t in 0..seq_len {
             let k_base = kv_head_base + t * hd
-            var dot Float32 = 0.0 as Float32
-            var d = 0
-            while d < hd {
+            var dot Float32 = 0.0
+            for d in 0..hd {
                 dot = dot + q[q_base + d] * kcache[k_base + d]
-                d += 1
             }
             let sc = dot * inv_sqrt_hd
             scores[t] = sc
             if sc > max_s { max_s = sc }
-            t += 1
         }
 
-        var sum_e Float32 = 0.0 as Float32
-        var t2 = 0
-        while t2 < seq_len {
+        var sum_e Float32 = 0.0
+        for t2 in 0..seq_len {
             let e = gpu_exp(scores[t2] - max_s)
             scores[t2] = e
             sum_e = sum_e + e
-            t2 += 1
         }
-        let inv_sum = if sum_e > (0.0 as Float32) { (1.0 as Float32) / sum_e } else { 0.0 as Float32 }
+        let inv_sum = if sum_e > 0.0f32 { 1.0f32 / sum_e } else { 0.0f32 }
 
-        var d2 = 0
-        while d2 < hd {
-            var acc Float32 = 0.0 as Float32
-            var t3 = 0
-            while t3 < seq_len {
+        for d2 in 0..hd {
+            var acc Float32 = 0.0
+            for t3 in 0..seq_len {
                 acc = acc + scores[t3] * vcache[kv_head_base + t3 * hd + d2]
-                t3 += 1
             }
             out[q_base + d2] = acc * inv_sum
-            d2 += 1
         }
-        h += 1
     }
     out
 }
 
 pub pure fn cpu_swiglu(gate List[Float32], up List[Float32], n Int) List[Float32] {
-    var out = list_filled(n, 0.0 as Float32)
-    var i = 0
-    while i < n {
+    var out = list_filled(n, 0.0f32)
+    for i in 0..n {
         let g = gate[i]
-        out[i] = (g / ((1.0 as Float32) + gpu_exp(-g))) * up[i]
-        i += 1
+        out[i] = (g / (1.0f32 + gpu_exp(-g))) * up[i]
     }
     out
+}
+
+// =========================================================================
+// 5. Full Pure-Taut Wasm32 SIMD CPU Transformer Model (1 JS <-> Wasm call/token!)
+//    Uses `@derive(Default)` + Perceus `inout` unique in-place KV cache updates.
+// =========================================================================
+
+@derive(Default)
+pub record CpuLayer {
+    attn_norm Bytes
+    wq        Bytes
+    wq_ty     Int
+    wk        Bytes
+    wk_ty     Int
+    wv        Bytes
+    wv_ty     Int
+    wo        Bytes
+    wo_ty     Int
+    ffn_norm  Bytes
+    wgate     Bytes
+    wgate_ty  Int
+    wup       Bytes
+    wup_ty    Int
+    wdown     Bytes
+    wdown_ty  Int
+    bq        Bytes
+    has_bq    Bool
+    bk        Bytes
+    has_bk    Bool
+    bv        Bytes
+    has_bv    Bool
+}
+
+@derive(Default)
+pub record CpuModel {
+    n_layers   Int
+    d_model    Int
+    d_ff       Int
+    n_heads    Int
+    n_kv       Int
+    head_dim   Int
+    vocab      Int
+    max_ctx    Int
+    is_neox    Int
+    rms_eps    Float
+    rope_theta Float
+    embd       Bytes
+    embd_ty    Int
+    out_norm   Bytes
+    lm_head    Bytes
+    lm_head_ty Int
+    has_lm     Bool
+    layers     List[CpuLayer]
+    k_cache    List[Float32]
+    v_cache    List[Float32]
+}
+
+pure fn cpu_gemv_dispatch(w Bytes, ty Int, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
+    if ty == 2 { return cpu_q4_0_gemv(w, x, n_rows, k_dim) }
+    if ty == 3 { return cpu_q4_1_gemv(w, x, n_rows, k_dim) }
+    cpu_q8_0_gemv(w, x, n_rows, k_dim)
+}
+
+pub pure fn cpu_model_create(
+    n_layers Int,
+    d_model Int,
+    d_ff Int,
+    n_heads Int,
+    n_kv Int,
+    head_dim Int,
+    vocab Int,
+    max_ctx Int,
+    is_neox Int,
+    rms_eps_u32 Int,
+    rope_theta_u32 Int,
+) CpuModel {
+    var m = CpuModel.default()
+    m.n_layers = n_layers
+    m.d_model = d_model
+    m.d_ff = d_ff
+    m.n_heads = n_heads
+    m.n_kv = n_kv
+    m.head_dim = head_dim
+    m.vocab = vocab
+    m.max_ctx = max_ctx
+    m.is_neox = is_neox
+    m.rms_eps = u32_bits_to_f32(rms_eps_u32) as Float
+    m.rope_theta = u32_bits_to_f32(rope_theta_u32) as Float
+    var layers List[CpuLayer] = []
+    for _ in 0..n_layers {
+        layers = push(layers, CpuLayer.default())
+    }
+    m.layers = layers
+    let kv_total = n_layers * n_kv * max_ctx * head_dim
+    m.k_cache = list_filled(if kv_total > 0 { kv_total } else { 1 }, 0.0f32)
+    m.v_cache = list_filled(if kv_total > 0 { kv_total } else { 1 }, 0.0f32)
+    m
+}
+
+// slot: 0 = token_embd.weight, 1 = output_norm.weight, 2 = output.weight
+pub pure fn cpu_model_set_global(inout m CpuModel, slot Int, data Bytes, ty Int) Int {
+    if slot == 0 {
+        m.embd = data
+        m.embd_ty = ty
+    } else if slot == 1 {
+        m.out_norm = data
+    } else if slot == 2 {
+        m.lm_head = data
+        m.lm_head_ty = ty
+        m.has_lm = true
+    }
+    0
+}
+
+// slot: 0=attn_norm, 1=wq, 2=wk, 3=wv, 4=wo, 5=ffn_norm, 6=wgate, 7=wup, 8=wdown, 9=bq, 10=bk, 11=bv
+pub pure fn cpu_model_set_layer(inout m CpuModel, layer Int, slot Int, data Bytes, ty Int) Int {
+    if layer < 0 || layer >= len(m.layers) { return -1 }
+    var ly = m.layers[layer]
+    if slot == 0 { ly.attn_norm = data }
+    else if slot == 1 { ly.wq = data; ly.wq_ty = ty }
+    else if slot == 2 { ly.wk = data; ly.wk_ty = ty }
+    else if slot == 3 { ly.wv = data; ly.wv_ty = ty }
+    else if slot == 4 { ly.wo = data; ly.wo_ty = ty }
+    else if slot == 5 { ly.ffn_norm = data }
+    else if slot == 6 { ly.wgate = data; ly.wgate_ty = ty }
+    else if slot == 7 { ly.wup = data; ly.wup_ty = ty }
+    else if slot == 8 { ly.wdown = data; ly.wdown_ty = ty }
+    else if slot == 9 { ly.bq = data; ly.has_bq = true }
+    else if slot == 10 { ly.bk = data; ly.has_bk = true }
+    else if slot == 11 { ly.bv = data; ly.has_bv = true }
+    m.layers[layer] = ly
+    0
+}
+
+// Runs the complete N-layer Transformer forward pass + KV scatter + LM head + sampler inside Wasm32 SIMD!
+pub pure fn cpu_model_forward_token(
+    inout m CpuModel,
+    tok_id Int,
+    pos Int,
+    want_logits Int,
+    temp_milli Int,
+    top_k Int,
+    top_p_milli Int,
+    seed Int,
+) Int {
+    let d_model = m.d_model
+    let d_ff = m.d_ff
+    let n_heads = m.n_heads
+    let n_kv = m.n_kv
+    let hd = m.head_dim
+    let q_dim = n_heads * hd
+    let kv_dim = n_kv * hd
+    let max_ctx = m.max_ctx
+    let layer_kv_stride = n_kv * max_ctx * hd
+
+    var x = if m.embd_ty == 2 {
+        cpu_embed_q4_0(m.embd, tok_id, d_model)
+    } else {
+        cpu_embed_q8_0(m.embd, tok_id, d_model)
+    }
+
+    for l in 0..m.n_layers {
+        let ly = m.layers[l]
+        let xn = cpu_rmsnorm(x, ly.attn_norm, d_model, m.rms_eps)
+        var q = cpu_gemv_dispatch(ly.wq, ly.wq_ty, xn, q_dim, d_model)
+        var k = cpu_gemv_dispatch(ly.wk, ly.wk_ty, xn, kv_dim, d_model)
+        var v = cpu_gemv_dispatch(ly.wv, ly.wv_ty, xn, kv_dim, d_model)
+        if ly.has_bq { q = cpu_add_f32_bytes(q, ly.bq, q_dim) }
+        if ly.has_bk { k = cpu_add_f32_bytes(k, ly.bk, kv_dim) }
+        if ly.has_bv { v = cpu_add_f32_bytes(v, ly.bv, kv_dim) }
+
+        q = cpu_rope(q, pos, n_heads, hd, m.is_neox, m.rope_theta)
+        k = cpu_rope(k, pos, n_kv, hd, m.is_neox, m.rope_theta)
+
+        let layer_kv_off = l * layer_kv_stride
+        for kh in 0..n_kv {
+            let dst_base = layer_kv_off + (kh * max_ctx + pos) * hd
+            let src_base = kh * hd
+            for d in 0..hd {
+                m.k_cache[dst_base + d] = k[src_base + d]
+                m.v_cache[dst_base + d] = v[src_base + d]
+            }
+        }
+
+        let attn = cpu_gqa_attn_at(q, m.k_cache, m.v_cache, layer_kv_off, pos + 1, n_heads, n_kv, hd, max_ctx)
+        let o = cpu_gemv_dispatch(ly.wo, ly.wo_ty, attn, d_model, q_dim)
+        x = cpu_add_vec(x, o, d_model)
+
+        let fn_x = cpu_rmsnorm(x, ly.ffn_norm, d_model, m.rms_eps)
+        let gate = cpu_gemv_dispatch(ly.wgate, ly.wgate_ty, fn_x, d_ff, d_model)
+        let up = cpu_gemv_dispatch(ly.wup, ly.wup_ty, fn_x, d_ff, d_model)
+        let swi = cpu_swiglu(gate, up, d_ff)
+        let down = cpu_gemv_dispatch(ly.wdown, ly.wdown_ty, swi, d_model, d_ff)
+        x = cpu_add_vec(x, down, d_model)
+    }
+
+    if want_logits == 0 { return -1 }
+
+    let out_xn = cpu_rmsnorm(x, m.out_norm, d_model, m.rms_eps)
+    let logits = if m.has_lm {
+        cpu_gemv_dispatch(m.lm_head, m.lm_head_ty, out_xn, m.vocab, d_model)
+    } else {
+        cpu_gemv_dispatch(m.embd, m.embd_ty, out_xn, m.vocab, d_model)
+    }
+    sample_next_token(logits, m.vocab, temp_milli, top_k, top_p_milli, seed)
 }
 
 pub fn main() Int {

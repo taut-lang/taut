@@ -612,3 +612,20 @@ int32_t taut_wasm_heap_bytes(void) {
 
 __attribute__((export_name("taut_wasm_rc_dec")))
 void taut_wasm_rc_dec(int64_t handle) { taut_rc_dec(handle); }
+
+/* Mutable 1-slot Perceus RC box for zero-COW `inout` handle parameters across JS <-> Wasm32.
+ * Takes ownership of `handle` (rc stays 1 = unique!) and frees it automatically on `taut_wasm_rc_dec(box)`. */
+__attribute__((export_name("taut_wasm_box_handle")))
+int64_t taut_wasm_box_handle(int64_t handle) {
+    int64_t box = taut_rc_alloc(24, 1);
+    TautObj* hdr = (TautObj*)(uintptr_t)box;
+    hdr->rc_mask = 1ULL;
+    hdr->fields[0] = handle;
+    return box;
+}
+
+__attribute__((export_name("taut_wasm_box_slot")))
+int64_t taut_wasm_box_slot(int64_t box) {
+    if (box == 0) return 0;
+    return (int64_t)(uintptr_t)&((TautObj*)(uintptr_t)box)->fields[0];
+}

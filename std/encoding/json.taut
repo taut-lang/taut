@@ -907,10 +907,16 @@ comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
     let parts = type_generic_parts(base)
     let head = parts.head
     if _json_is_int_ty(head) {
-        return "JInt(" ++ val_src ++ ")"
+        if head == "Int" {
+            return "JInt(" ++ val_src ++ ")"
+        }
+        return "JInt(" ++ val_src ++ " as Int)"
     }
     if _json_is_float_ty(head) {
-        return "JFloat(" ++ val_src ++ ")"
+        if head == "Float" || head == "Float64" {
+            return "JFloat(" ++ val_src ++ ")"
+        }
+        return "JFloat(" ++ val_src ++ " as Float)"
     }
     if head == "Bool" {
         return "JBool(" ++ val_src ++ ")"
@@ -1050,7 +1056,7 @@ comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Tex
     "{\n" ++ body ++ v ++ "\n}"
 }
 
-@derive_impl(ToJson, Serialize)
+@derive_impl(ToJson, Serialize, Json)
 pub comptime fn derive_to_json_impl(info TypeInfo) Text {
     if len(info.type_params) > 0 {
         return ""

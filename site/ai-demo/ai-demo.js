@@ -9,7 +9,7 @@ const MODEL_LABELS = {
 };
 
 const MODEL_NOTES = {
-  'qwen2.5-0.5b': '24-layer Qwen2.5 (NeoX RoPE + QKV bias + Q4_0/Q8_0, 151,936 BPE vocab). Compiled from Taut to 52 KB Wasm32 SIMD + 22 KB zero-extension WGSL.',
+  'qwen2.5-0.5b': '24-layer Qwen2.5 (NeoX RoPE + QKV bias + Q4_0/Q8_0, 151,936 flat-pool BPE vocab + multi-turn KV prefix reuse). Compiled from Taut to 63 KB Wasm32 SIMD + 25 KB zero-extension WGSL.',
   'smollm2-135m': '30-layer SmolLM2 (88 MiB, Q4_0/Q4_1/Q8_0). Downloads in seconds and runs briskly on both Taut WebGPU and Taut Wasm32 SIMD CPU.',
   'smollm2-360m': '32-layer SmolLM2 (369 MiB, 100% 8-bit Q8_0 weights). Tests Taut’s coalesced Q8_0 GEMV and tied Q8_0 embeddings.',
 };
@@ -314,7 +314,8 @@ function initWorker() {
     }
 
     if (msg.type === 'prefill') {
-      setStatus(`Prefilling ${msg.done}/${msg.total}...`, 'info');
+      const reuseNote = msg.reused > 0 ? ` (${msg.reused} KV cached)` : '';
+      setStatus(`Prefilling ${msg.done}/${msg.total}${reuseNote}...`, 'info');
       return;
     }
 
@@ -343,7 +344,10 @@ function initWorker() {
       state.activeAssistantBody = null;
       state.isGenerating = false;
 
-      els.ttft.textContent = `${Math.round(msg.ttftMs)} ms`;
+      const ttftLabel = msg.reusedPrefixTokens > 0
+        ? `${Math.round(msg.ttftMs)} ms (KV +${msg.reusedPrefixTokens})`
+        : `${Math.round(msg.ttftMs)} ms`;
+      els.ttft.textContent = ttftLabel;
       els.tps.textContent = `${msg.tps.toFixed(1)}`;
       els.bw.textContent = `${msg.bandwidthGBs.toFixed(1)} GB/s`;
       const deltaRc = msg.liveObjects - state.baselineLiveObjects;
@@ -380,6 +384,32 @@ function initWorker() {
   worker.postMessage({ type: 'init' });
 }
 
+const INSPECTOR_TABS = {
+  'tab-kernels-taut': { key: 'kernels_taut', url: './sources/taut_llm_kernels.taut', el: els.codeKernelsTaut, lang: 'taut' },
+  'tab-kernels-wgsl': { key: 'kernels_wgsl', url: './taut_ai_kernels.wgsl', el: els.codeKernelsWgsl, lang: null },
+  'tab-engine-taut': { key: 'engine_taut', url: './sources/taut_wasm_engine.taut', el: els.codeEngineTaut, lang: 'taut' },
+};
+const loadedInspectorTabs = new Set();
+
+async function ensureInspectorTabLoaded(tabId) {
+  const spec = INSPECTOR_TABS[tabId];
+  if (!spec || !spec.el || loadedInspectorTabs.has(tabId)) return;
+  loadedInspectorTabs.add(tabId);
+  try {
+    const resp = await fetch(spec.url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const src = await resp.text();
+    const hl = window.TautHighlight;
+    if (spec.lang && hl) {
+      spec.el.innerHTML = hl.highlight(src, spec.lang);
+    } else {
+      spec.el.textContent = src;
+    }
+  } catch {
+    loadedInspectorTabs.delete(tabId);
+  }
+}
+
 function setupInspectorTabs() {
   const tablist = document.getElementById('ai-inspector-tablist');
   if (!tablist) return;
@@ -402,6 +432,7 @@ function setupInspectorTabs() {
         }
       }
     });
+    ensureInspectorTabLoaded(targetTab.id);
     targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (shouldFocus) targetTab.focus();
   }
@@ -452,16 +483,8 @@ async function loadTautMeta() {
       els.metaEngineTaut.textContent = `examples/browser_ai/taut_wasm_engine.taut · ${meta.engine_loc} lines -> ${wasmKb} KB Wasm32 SIMD · ${meta.engine_proofs} static proofs`;
     }
 
-    const hl = window.TautHighlight;
-    if (els.codeKernelsTaut && meta.sources?.kernels_taut) {
-      els.codeKernelsTaut.innerHTML = hl ? hl.highlight(meta.sources.kernels_taut, 'taut') : meta.sources.kernels_taut;
-    }
-    if (els.codeKernelsWgsl && meta.sources?.kernels_wgsl) {
-      els.codeKernelsWgsl.textContent = meta.sources.kernels_wgsl;
-    }
-    if (els.codeEngineTaut && meta.sources?.engine_taut) {
-      els.codeEngineTaut.innerHTML = hl ? hl.highlight(meta.sources.engine_taut, 'taut') : meta.sources.engine_taut;
-    }
+    // Load only the visible default inspector tab; other tabs lazy-fetch on click (zero 3x WGSL duplication!)
+    ensureInspectorTabLoaded('tab-kernels-taut');
   } catch {
     // Non-fatal if metadata is unavailable
   }

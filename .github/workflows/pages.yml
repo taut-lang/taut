@@ -14,6 +14,9 @@ on:
       - "crates/taut-mir/**"
       - "crates/taut-prove/**"
       - "crates/taut-verify/**"
+      - "crates/taut-gpu/**"
+      - "crates/taut-llvm/**"
+      - "crates/taut-rt/**"
       - "crates/taut-cli/src/main.rs"
       - "scripts/sync_site.py"
       - "scripts/build_wasm_playground.sh"
@@ -44,7 +47,7 @@ jobs:
         run: python3 scripts/sync_site.py
       - name: Rebuild taut_playground.wasm fresh from main
         run: bash scripts/build_wasm_playground.sh
-      - name: Verify Playground WASM presets & Taut AI Demo JS
+      - name: Verify Playground WASM presets & Taut AI Demo artifacts
         run: |
           node --check site/site.js
           node --check site/playground/playground.js
@@ -53,6 +56,21 @@ jobs:
           node --check site/ai-demo/ai-worker.js
           node --check site/ai-demo/taut_ai_engine.mjs
           node --check site/ai-demo/taut_ai_gpu.mjs
+          test -f site/ai-demo/sources/taut_llm_kernels.taut
+          test -f site/ai-demo/sources/taut_wasm_engine.taut
+          cmp -s site/ai-demo/sources/taut_llm_kernels.taut examples/browser_ai/taut_llm_kernels.taut
+          cmp -s site/ai-demo/sources/taut_wasm_engine.taut examples/browser_ai/taut_wasm_engine.taut
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { loadTautWasm } from "./site/ai-demo/taut_ai_engine.mjs";
+            const meta = JSON.parse(fs.readFileSync("site/ai-demo/taut_meta.json", "utf8"));
+            if (fs.statSync("site/ai-demo/taut_meta.json").size >= 4096) throw new Error("taut_meta.json too large");
+            if (meta.kernel_count !== 12) throw new Error("unexpected kernel_count");
+            const eng = await loadTautWasm(fs.readFileSync("site/ai-demo/taut_ai_engine.wasm"));
+            const best = eng.sample_next_token(new Float32Array([0.1, 4.2, -1.0, 2.0]), 4, 0, 1, 1000, 7);
+            if (best !== 1 || eng.liveObjects() !== 0) throw new Error("Wasm32 AI engine smoke failed");
+            console.log("AI Demo Wasm32 + metadata verified OK");
+          '
       - name: Stamp content-hash cache-busting query on static assets
         run: |
           python3 - <<'PY'
@@ -67,7 +85,7 @@ jobs:
           v = h.hexdigest()[:10]
           print(f"Asset content hash: {v}")
 
-          pat = re.compile(r'((?:\.\.?/)+(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:js|mjs|css|wasm|wgsl|json|svg))(?=["\'])')
+          pat = re.compile(r'((?:\.\.?/)+(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:js|mjs|css|wasm|wgsl|taut|json|svg))(?=["\'])')
           for p in sorted(root.rglob("*")):
               if p.suffix in (".html", ".js", ".mjs"):
                   txt = p.read_text(encoding="utf-8")

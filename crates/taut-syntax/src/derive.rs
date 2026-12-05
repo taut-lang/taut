@@ -69,6 +69,54 @@ comptime fn __core_derive_hash(info TypeInfo) Text {
         "    }\n" ++
         "}\n"
 }
+
+@derive_impl(Default)
+comptime fn __core_derive_default(info TypeInfo) Text {
+    if info.kind != "Record" || len(info.type_params) > 0 {
+        return ""
+    }
+    var body = ""
+    var i = 0
+    while i < len(info.fields) {
+        let f = info.fields[i]
+        if i > 0 {
+            body = body ++ ", "
+        }
+        let bt = f.base_ty
+        let parts = type_generic_parts(bt)
+        let h = parts.head
+        let v = if f.has_default {
+            f.default_src
+        } else if h == "List" {
+            "[]"
+        } else if h == "Option" {
+            "None"
+        } else if h == "Int" || h == "Int64" || h == "ISize" {
+            "0"
+        } else if h == "Int8" || h == "Int16" || h == "Int32" || h == "UInt8" || h == "UInt16" || h == "UInt32" || h == "UInt64" || h == "USize" || h == "Byte" {
+            "(0 as " ++ h ++ ")"
+        } else if h == "Float" || h == "Float64" {
+            "0.0"
+        } else if h == "Float32" {
+            "0.0f32"
+        } else if h == "Bool" {
+            "false"
+        } else if h == "Text" {
+            "\"\""
+        } else if h == "Bytes" {
+            "bytes_new(0)"
+        } else {
+            f.ty ++ ".default()"
+        }
+        body = body ++ f.name ++ " = " ++ v
+        i += 1
+    }
+    "impl Default for " ++ info.name ++ " {\n" ++
+        "    pub pure fn default() " ++ info.name ++ " {\n" ++
+        "        " ++ info.name ++ " { " ++ body ++ " }\n" ++
+        "    }\n" ++
+        "}\n"
+}
 "#;
 
 fn extract_derives(attrs: &[Attr]) -> Vec<String> {
@@ -110,7 +158,7 @@ pub fn expand_derives(program: &mut Program) {
             _ => continue,
         };
         for d in extract_derives(attrs) {
-            if (d == "Eq" || d == "Hash") && !existing_impls.contains(&(name.clone(), d)) {
+            if (d == "Eq" || d == "Hash" || d == "Default") && !existing_impls.contains(&(name.clone(), d)) {
                 needs_fallback = true;
                 break;
             }

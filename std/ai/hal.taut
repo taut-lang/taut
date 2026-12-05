@@ -8,6 +8,7 @@
 // via `gpu_embedded_msl()` (Metal) or `gpu_embedded_cuda()` (CUDA).
 
 import std.core.types
+import std.core.ops
 import std.ai.kernels
 import std.ffi
 
@@ -105,6 +106,7 @@ pub pure fn ai_ceil_div(a Int, b Int) Int {
     (a + b - 1) / b
 }
 
+@derive(Default)
 pub record LlmPipelines {
     lib                  Int
     embed_q8_0           Int

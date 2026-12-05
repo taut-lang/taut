@@ -251,6 +251,10 @@ fn is_float64_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
     matches!(resolve_base(ty, aliases), TypeExpr::Named { name, .. } if name == "Float" || name == "Float64")
 }
 
+fn is_float32_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
+    matches!(resolve_base(ty, aliases), TypeExpr::Named { name, .. } if name == "Float32")
+}
+
 fn is_f32_list_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
     matches!(
         resolve_base(ty, aliases),
@@ -289,8 +293,12 @@ const _dec = new TextDecoder('utf-8');\n\
 const _f64Buf = new ArrayBuffer(8);\n\
 const _f64View = new Float64Array(_f64Buf);\n\
 const _i64View = new BigInt64Array(_f64Buf);\n\
+const _f32View = new Float32Array(_f64Buf);\n\
+const _u32View = new Uint32Array(_f64Buf);\n\
 function _f64ToBits(v) { _f64View[0] = Number(v); return _i64View[0]; }\n\
-function _bitsToF64(b) { _i64View[0] = BigInt(b); return _f64View[0]; }\n\n\
+function _bitsToF64(b) { _i64View[0] = BigInt(b); return _f64View[0]; }\n\
+function _f32ToBits(v) { _f32View[0] = Number(v); return BigInt(_u32View[0]); }\n\
+function _bitsToF32(b) { _u32View[0] = Number(BigInt(b) & 0xFFFFFFFFn); return _f32View[0]; }\n\n\
 export async function loadTautWasm(bytes, imports = {}) {\n\
   const { instance } = await WebAssembly.instantiate(bytes, imports);\n\
   const ex = instance.exports;\n\
@@ -338,6 +346,9 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
   function freeHandle(handle) {\n\
     if (handle && ex.taut_wasm_rc_dec) ex.taut_wasm_rc_dec(handle);\n\
   }\n\
+  function boxHandle(handle) {\n\
+    return ex.taut_wasm_box_handle ? ex.taut_wasm_box_handle(handle) : handle;\n\
+  }\n\
   function liveObjects() {\n\
     return ex.taut_wasm_live_objects ? Number(ex.taut_wasm_live_objects()) : 0;\n\
   }\n\
@@ -353,6 +364,7 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
     writeF32List,\n\
     readF32List,\n\
     freeHandle,\n\
+    boxHandle,\n\
     liveObjects,\n\
     heapBytes,\n",
     );
@@ -380,7 +392,9 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
                 let mut cleanup_vars = Vec::new();
                 let mut call_args = Vec::new();
                 for p in &f.params {
-                    if is_text_ty(&p.ty, &aliases) {
+                    if p.is_inout {
+                        call_args.push(format!("ex.taut_wasm_box_slot({})", p.name));
+                    } else if is_text_ty(&p.ty, &aliases) {
                         let hv = format!("__h_{}", p.name);
                         out.push_str(&format!("      const {} = writeText({});\n", hv, p.name));
                         cleanup_vars.push(hv.clone());
@@ -405,6 +419,8 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
                         call_args.push(hv);
                     } else if is_float64_ty(&p.ty, &aliases) {
                         call_args.push(format!("_f64ToBits({})", p.name));
+                    } else if is_float32_ty(&p.ty, &aliases) {
+                        call_args.push(format!("_f32ToBits({})", p.name));
                     } else if is_bool_ty(&p.ty, &aliases) {
                         call_args.push(format!("({} ? 1n : 0n)", p.name));
                     } else if is_int_ty(&p.ty, &aliases) {
@@ -430,6 +446,9 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
                     }
                     Some(rt) if is_float64_ty(rt, &aliases) => {
                         out.push_str(&format!("        return _bitsToF64({});\n", call_expr));
+                    }
+                    Some(rt) if is_float32_ty(rt, &aliases) => {
+                        out.push_str(&format!("        return _bitsToF32({});\n", call_expr));
                     }
                     Some(rt) if is_bool_ty(rt, &aliases) => {
                         out.push_str(&format!("        return ({}) !== 0n;\n", call_expr));

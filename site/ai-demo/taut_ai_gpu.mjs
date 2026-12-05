@@ -612,6 +612,49 @@ export async function createTautWebGpu(existingDevice = null) {
       entries: views.map((resource, binding) => ({ binding, resource })),
     });
   }
+  function allocStorage(numElements, extraUsage = 0) {
+    return device.createBuffer({
+      size: Math.max(16, Math.ceil((numElements * 4) / 4) * 4),
+      usage: GPUBufferUsage.STORAGE | extraUsage,
+    });
+  }
+  function createUniformSlab(slotCount, stride = 256) {
+    const count = Math.max(1, slotCount);
+    const arrayBuffer = new ArrayBuffer(count * stride);
+    const i32 = new Int32Array(arrayBuffer);
+    const f32 = new Float32Array(arrayBuffer);
+    const buffer = device.createBuffer({
+      size: arrayBuffer.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    return {
+      buffer,
+      stride,
+      arrayBuffer,
+      i32,
+      f32,
+      setSlot(slotIdx, ints = [], floats = []) {
+        const base = (slotIdx * stride) >> 2;
+        for (let i = 0; i < 8; i++) i32[base + i] = ints[i] || 0;
+        for (let i = 0; i < 4; i++) f32[base + 8 + i] = floats[i] || 0;
+      },
+      binding(slotIdx, size = 48) {
+        return { buffer, offset: slotIdx * stride, size };
+      },
+      upload() {
+        device.queue.writeBuffer(buffer, 0, arrayBuffer);
+      },
+    };
+  }
+  function bakePlan(ops) {
+    return ops.map((op) => ({
+      pipeline: getPipeline(op.entry),
+      bg: createBindGroup(op.entry, op.bindings),
+      wgX: op.wgX,
+      wgY: op.wgY ?? 1,
+      wgZ: op.wgZ ?? 1,
+    }));
+  }
   function beginBatch() {
     const enc = device.createCommandEncoder();
     let pass = null;
@@ -630,6 +673,15 @@ export async function createTautWebGpu(existingDevice = null) {
         p.setPipeline(pipeline);
         p.setBindGroup(0, bg);
         p.dispatchWorkgroups(wgX, wgY, wgZ);
+      },
+      runPlan(bakedOps) {
+        const p = ensurePass();
+        for (let i = 0; i < bakedOps.length; i++) {
+          const op = bakedOps[i];
+          p.setPipeline(op.pipeline);
+          p.setBindGroup(0, op.bg);
+          p.dispatchWorkgroups(op.wgX, op.wgY, op.wgZ);
+        }
       },
       copyBufferToBuffer(src, srcOff, dst, dstOff, size) {
         endPass();
@@ -733,7 +785,10 @@ export async function createTautWebGpu(existingDevice = null) {
     module,
     getPipeline,
     makeBuffer,
+    allocStorage,
+    createUniformSlab,
     createBindGroup,
+    bakePlan,
     beginBatch,
     dispatch,
     readFloat32,
