@@ -81,9 +81,9 @@
           <p>Identifiers begin with an ASCII letter or underscore. Digits can follow. Several keywords are contextual in name positions. Newlines and semicolons separate statements. Return values may be ignored by default (<code>f()</code>); <code>Result[T, E]</code> and any type or function annotated with <code>@must_use</code> (or <code>@must_use("reason")</code>) must be handled (otherwise <code>E0822</code>) or explicitly ignored with <code>discard f()</code>. <code>@linear</code> resources remain stricter and cannot be discarded (<code>E0821</code>). A final expression supplies the value of a block. Use <code>//</code> for line comments and <code>/* … */</code> for block comments.</p>
         </div>
         <div class="syntax-entry" id="literals">
-          <h3><a href="#literals">Numbers, booleans and units</a></h3>
-          <pre><code>1_000   0xFF   0b1010   0o755   1.25e-3   true   false</code></pre>
-          <p>The integer-literal unit suffixes are <code>B KiB MiB GiB</code>, <code>ms s m</code> and <code>items turns batches frames</code>. They occur in resource and pacing declarations, for example <code>33 ms</code>.</p>
+          <h3><a href="#literals">Numbers, bytes, booleans and units</a></h3>
+          <pre><code>1_000   0xFF   0b1010   0o755   1.25e-3   b'A'   b'\r'   b'\xFF'   true   false</code></pre>
+          <p>Byte literals (<code>b'a'</code>, <code>b'\r'</code>, <code>b'\n'</code>, <code>b'\0'</code>, <code>b'\xNN'</code>) denote single-byte integer constants usable seamlessly with <code>UInt8</code>, <code>Int</code>, and <code>match</code> patterns. The integer-literal unit suffixes are <code>B KiB MiB GiB</code>, <code>ms s m</code> and <code>items turns batches frames</code>. They occur in resource and pacing declarations, for example <code>33 ms</code>.</p>
         </div>
         <div class="syntax-entry" id="strings">
           <h3><a href="#strings">Text and interpolation</a></h3>
@@ -121,8 +121,9 @@ distinct type UserId = Int</code></pre>
           <h3><a href="#records">Records, fields and methods</a></h3>
           <pre><code>record Point { x Int, y Int = 0 }
 let p = Point { x = 3, y = 4 }
+let same = Point { x, y }
 let moved = Point { ..p, x = 10 }</code></pre>
-          <p>Fields have names and types, optional defaults, attributes and inline where predicates. Functional record update spread (<code>Point { ..p, x = 10 }</code>, also supporting module-qualified records) evaluates the base once while preserving all <code>where</code> invariants and Perceus RC balance. A record can contain methods, a record-wide where predicate, named invariants and groups of fields under <code>@sync.axis(...)</code>. Field access uses a dot.</p>
+          <p>Fields have names and types, optional defaults, attributes and inline where predicates. Record construction supports field shorthand (<code>Point { x, y }</code> and <code>Point { ..p, x }</code> when a local variable matches the field name) and functional record update spread (<code>Point { ..p, x = 10 }</code>, also supporting module-qualified records), evaluating the base once while preserving all <code>where</code> invariants and Perceus RC balance. A record can contain methods, a record-wide where predicate, named invariants and groups of fields under <code>@sync.axis(...)</code>. Field access uses a dot.</p>
         </div>
         <div class="syntax-entry" id="enums">
           <h3><a href="#enums">Enums and payloads</a></h3>
@@ -170,18 +171,19 @@ p &amp;&amp; q  p || q  opt ?? fallback  p =&gt; q</code></pre>
           <p><code>++</code> concatenates text. Boolean conjunction (<code>&amp;&amp;</code>), disjunction (<code>||</code>), and right-associative <code>Option[T]</code> null-coalescing (<code>opt ?? fallback</code>) short-circuit lazily. In predicate expressions <code>=&gt;</code> means implication. The parser also accepts prefix <code>move</code> and returns the operand expression unchanged.</p>
         </div>
         <div class="syntax-entry" id="value-forms">
-          <h3><a href="#value-forms">Construction, projection and indexing</a></h3>
+          <h3><a href="#value-forms">Construction, projection, indexing and slicing</a></h3>
           <pre><code>()    (x,)    (x, y)    pair.0
-[]    [a, b]    [0; 16]    xs[i]
-Point { x = a, y = b }.x</code></pre>
-          <p>Use parentheses for grouping or tuples. A bracketed sequence builds a list, and a semicolon with a literal count repeats an element for a fixed array. Qualified and versioned record constructors use the same brace form.</p>
+[]    [a, b]    [0; 16]    xs[i]    b[i]    b[i] = b'A'
+s[0..5]    b[a..b]    xs[1..=3]    Point { x, y }.x</code></pre>
+          <p>Use parentheses for grouping or tuples. A bracketed sequence builds a list, and a semicolon with a literal count repeats an element for a fixed array. Indexing works on <code>List</code>, fixed arrays, and <code>Bytes</code> (including <code>b[i] = v</code> and compound <code>b[i] ^= v</code>), and range indexing (<code>a..b</code> / <code>a..=b</code>) slices <code>Text</code>, <code>Bytes</code>, and <code>List</code>. Qualified and versioned record constructors use the same brace form.</p>
         </div>
         <div class="syntax-entry" id="calls">
           <h3><a href="#calls">Calls, closures and propagation</a></h3>
           <pre><code>f(x, y)    f(key = v)    f[Int](x)
 xs.push(v)    xs.pop()    xs.extend(ys)    xs.clear()    opt.unwrap_or(0)
+buf.push(b'A')    buf.append_range(src, 0, n)    buf.clear()    txt.len()
 |x Int| x + 1    || 42    parse(input)?</code></pre>
-          <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Core container methods (<code>List.{len, is_empty, push, pop, clear, extend}</code>, <code>Option.{is_some, is_none, unwrap_or}</code>, <code>Result.{is_ok, is_err, unwrap_or}</code>) are built in with zero imports and Perceus O(1) <code>clear</code>/<code>pop</code> and single-grow bulk <code>extend</code>. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
+          <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Core container methods (<code>List.{len, is_empty, push, pop, clear, extend}</code>, <code>Bytes.{len, is_empty, push, append, append_range, push_text, clear, to_text}</code>, <code>Text.{len, is_empty}</code>, <code>Option.{is_some, is_none, unwrap_or}</code>, <code>Result.{is_ok, is_err, unwrap_or}</code>) are built in with zero imports and Perceus O(1) <code>clear</code>/<code>pop</code> and single-grow bulk <code>extend</code>/<code>append_range</code>. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
         </div>
         <div class="syntax-entry" id="casts">
           <h3><a href="#casts">Conversions</a></h3>
