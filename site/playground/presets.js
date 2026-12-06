@@ -543,7 +543,7 @@ pub fn main() Int {
     title: "Modern Ergonomics & Bytes",
     pillar: "Systems & Comptime",
     defaultAction: "run",
-    description: "Zero-import `@derive(Eq, Default, Display)`, `Record { ..base }`, `let ... else` & `??`, built-in `List.{push,pop,extend,clear}`, `f\"{v:.2f}\"` / `04x` specs, strided `for ... step`, bulk `Bytes` COW, and `f32_from_bits` live in-browser.",
+    description: "Zero-import `@derive(Eq, Default, Display)`, `Record { tag, label }` shorthand & `..base` spread, `let ... else` & `??`, byte literals `b'A'`, `Bytes` indexing (`b[i] = v`) & built-in methods, range slicing (`s[a..b]`/`b[a..b]`/`xs[a..b]`), `List.{push,pop,extend,clear}`, `f\"{v:.2f}\"` / `04x`, and `f32_from_bits` live in-browser.",
     source: `// Modern Taut Ergonomics & Portable Systems Builtins (Zero Imports!)
 // Runs identically in Playground Shared-MIR, Cranelift JIT, LLVM AOT, and Wasm32!
 
@@ -554,8 +554,11 @@ pub record Packet {
 }
 
 pub fn main() Int {
+    // Record field shorthand + structural equality on records, tuples, Option & List
+    let tag = 7
+    let label = "ok"
     let p1 = Packet.default()
-    let p2 = Packet { tag = 7, label = "ok" }
+    let p2 = Packet { tag, label }
     assert p1 == p2
     assert (p1.tag, p1.label, Some([1, 2])) == (7, "ok", Some([1, 2]))
 
@@ -566,10 +569,12 @@ pub fn main() Int {
     let missing Option[Text] = None
     let fallback = missing ?? "default"
 
-    // Zero-import built-in List methods (\`push\`, \`extend\`, \`pop\`, \`clear\`, \`is_empty\`)
+    // Zero-import List methods (\`push\`, \`extend\`, \`pop\`, \`clear\`, \`is_empty\`) + range slicing \`xs[a..b]\`
     var stack = [10, 20]
     stack.push(30)
     stack.extend([40, 50])
+    let mid = stack[1..4]
+    assert mid == [20, 30, 40]
     var pop_sum = 0
     while let Some(v) = stack.pop() {
         pop_sum += v
@@ -578,12 +583,27 @@ pub fn main() Int {
     stack.clear()
     assert stack.is_empty()
 
-    // Strided range loop + bulk zero-copy \`bytes_push_text\`
+    // Byte literals \`b'...' \`, first-class \`Bytes\` indexing & methods, and \`Text\`/\`Bytes\` slicing
+    var buf = bytes_new(16)
+    buf.push(b'H')
+    buf.push_text("ello, Taut!")
+    buf[0] = b'h'
+    assert buf[0] == b'h'
+    let head_bytes = buf[0..5]
+    let greeting = "Hello, Taut!"[0..5]
+    assert greeting.len() == 5
+    var cloned = bytes_new(8)
+    cloned.append_range(buf, 0, 5)
+    let cloned_text = cloned.to_text()
+    cloned.clear()
+    assert cloned.is_empty()
+
+    // Strided range loop + bulk zero-copy \`push_text\`
     var seq_bytes = bytes_new(8)
     for i in 0..8 step 2 {
-        seq_bytes = bytes_push_text(seq_bytes, f"{i}")
+        seq_bytes.push_text(f"{i}")
     }
-    let seq = bytes_to_text(seq_bytes)
+    let seq = seq_bytes.to_text()
 
     // Compact Bytes endian I/O + IEEE-754 f32 bit-casting + f-string precision & hex specs
     var raw = bytes_filled(4, 0)
@@ -594,7 +614,7 @@ pub fn main() Int {
     let sum_f = f + parsed
     let total = sum_f as Int
 
-    print(f"{updated.display()} hex=0x{updated.tag:04x} picked={picked}/{fallback} pop={pop_sum} seq={seq} sum={sum_f:.2f}")
+    print(f"{updated.display()} hex=0x{updated.tag:04x} picked={picked}/{fallback} pop={pop_sum} slice={head_bytes.to_text()}/{cloned_text}/{greeting} seq={seq} sum={sum_f:.2f}")
     total
 }
 `

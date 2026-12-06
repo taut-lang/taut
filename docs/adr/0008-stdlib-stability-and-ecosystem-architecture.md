@@ -7,7 +7,7 @@
 
 ## 1. 背景与核心目标
 
-Taut 已完成 38 关键词核心语法收敛（ADR-0006）与通用编程语言底座完备性（ADR-0007）。面向真实工程落地，需要一次性定型四个决定未来 5–10 年演进成本的架构边界：
+Taut 已完成 36 关键词核心语法收敛（ADR-0006）与通用编程语言底座完备性（ADR-0007）。面向真实工程落地，需要一次性定型四个决定未来 5–10 年演进成本的架构边界：
 
 1. **标准库长期稳定不剧烈重构**：汲取 Rust、Go、Zig、Swift、Python 五门主流语言标准库的成功与教训，锁定极简、正交、零破坏演进的 `std/` 边界。
 2. **三大用户场景的独立生态仓库布局**：AI（含 Python/Node/C/C++/Rust/Zig 互操作与 GPU）、Web/服务端、桌面端（Native GUI + WebView 混合）与 2D/3D 游戏引擎，短期通过根 `[workspace]` 放在 `packages/` 下统一测试，长期可零改动拆分为独立公开或私有 Git 仓库。
@@ -83,4 +83,5 @@ Taut 已完成 38 关键词核心语法收敛（ADR-0006）与通用编程语言
 
 - **通用零 AST 流式序列化（`std.encoding.serde`）**：新增格式无关的 `Serializer` / `Deserializer` 协议与 `@derive(Serialize, Deserialize)`（覆盖 JSON / 二进制 `wire` / TOML、泛型记录与带标签枚举及字段精化自动校验）；既有 DOM 接口 `ToJson` / `FromJson` 保持完全向后兼容。
 - **零导入核心容器方法 & O(1) Perceus 容器原语**：`List.{len, is_empty, push, pop, clear, extend}`、`Option.{is_some, is_none, unwrap_or}`、`Result.{is_ok, is_err, unwrap_or}` 内建开箱可用（`list_clear` O(1) 清空复用容量、`list_extend` 单次扩容批量拷贝），无需导入 `std.core.ops`。
-- **统一命名默认 GPU HAL 分发**：`std/gpu/common/hal.taut`（`gpu_dispatch`）与 `std/ai/hal.taut`（`ai_dispatch`）为 Metal/CUDA 统一封装带命名默认参数的零 `unsafe` 核调度接口，取代 30 参数原始 FFI 调用。
+- **统一命名默认 GPU HAL 分发**：`std/gpu/common/hal.taut`（`gpu_dispatch`）与 `std/ai/hal.taut`（`ai_dispatch`）为 Metal/CUDA 统一封装带命名默认参数的零 `unsafe` 核调度接口，取代全部 30 参数原始 FFI 调用。
+- **二进制协议与日常人体工学闭环**：新增字节字面量（`b'A'`/`b'\r'`/`b'\xFF'`）、记录字段简写（`Record { x, y }` / `Record { ..base, x }`）、一等 `Bytes` 索引/赋值（`b[i]` / `b[i] = v` / `b[i] ^= v`）、零导入内建 `Bytes`/`Text` 方法、O(N) 批量 `bytes_append_range` / O(1) `bytes_clear` / `list_slice`，以及统一的 `Text`/`Bytes`/`List` 范围切片语法（`s[a..b]` / `b[a..b]` / `xs[a..b]`）。
