@@ -326,6 +326,27 @@ int64_t taut_parse_float(int64_t s) {
 }
 #endif
 
+int64_t taut_int_to_text(int64_t n) {
+    char tmp[32];
+    int pos = 0;
+    uint64_t v;
+    int neg = 0;
+    if (n < 0) {
+        neg = 1;
+        v = (uint64_t)(-(n + 1)) + 1u;
+    } else {
+        v = (uint64_t)n;
+    }
+    do {
+        tmp[pos++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v > 0);
+    if (neg) tmp[pos++] = '-';
+    char out[32];
+    for (int i = 0; i < pos; i++) out[i] = tmp[pos - 1 - i];
+    return taut_text_new((int64_t)(uintptr_t)out, (int64_t)pos);
+}
+
 #endif /* TAUT_PORTABLE_TEXT */
 
 /* =========================================================================
@@ -511,6 +532,58 @@ int64_t taut_bytes_push(int64_t b, int64_t byte_val) {
     dst[old_len] = bv;
     taut_rc_dec(b);
     return (int64_t)(uintptr_t)fresh;
+}
+
+static int64_t taut_bytes_append_raw(int64_t b, const uint8_t* src, int64_t add_len) {
+    if (add_len <= 0) return b == 0 ? taut_bytes_new(0) : b;
+    if (b == 0) {
+        int64_t words = (add_len + 7) / 8;
+        if (words < 1) words = 1;
+        TautObj* obj = taut_rc_alloc_raw(10, add_len, words);
+        TAUT_MEMCPY((uint8_t*)obj->fields, src, (size_t)add_len);
+        return (int64_t)(uintptr_t)obj;
+    }
+    TautObj* hdr = (TautObj*)(uintptr_t)b;
+    int64_t old_len = hdr->len;
+    int64_t new_len = old_len + add_len;
+    int64_t cap_bytes = hdr->cap * 8;
+#ifdef TAUT_THREAD_SAFE
+    int is_uniq = taut_rc_is_unique_mt(hdr);
+#else
+    int is_uniq = hdr->rc == 1;
+#endif
+    if (is_uniq && new_len <= cap_bytes) {
+        uint8_t* dst = (uint8_t*)hdr->fields;
+        if (src >= dst && src < dst + old_len) {
+            for (int64_t i = 0; i < add_len; i++) dst[old_len + i] = src[i];
+        } else {
+            TAUT_MEMCPY(dst + old_len, src, (size_t)add_len);
+        }
+        hdr->len = new_len;
+        return b;
+    }
+    int64_t new_cap = cap_bytes * 2;
+    if (new_cap < new_len) new_cap = new_len;
+    if (new_cap < 16) new_cap = 16;
+    int64_t new_words = (new_cap + 7) / 8;
+    TautObj* fresh = taut_rc_alloc_raw(10, new_len, new_words);
+    uint8_t* dst = (uint8_t*)fresh->fields;
+    if (old_len > 0) TAUT_MEMCPY(dst, (const void*)hdr->fields, (size_t)old_len);
+    TAUT_MEMCPY(dst + old_len, src, (size_t)add_len);
+    taut_rc_dec(b);
+    return (int64_t)(uintptr_t)fresh;
+}
+
+int64_t taut_bytes_append(int64_t b, int64_t other) {
+    if (other == 0) return b == 0 ? taut_bytes_new(0) : b;
+    TautObj* ho = (TautObj*)(uintptr_t)other;
+    return taut_bytes_append_raw(b, (const uint8_t*)ho->fields, ho->len);
+}
+
+int64_t taut_bytes_push_text(int64_t b, int64_t s) {
+    if (s == 0) return b == 0 ? taut_bytes_new(0) : b;
+    TautObj* hs = (TautObj*)(uintptr_t)s;
+    return taut_bytes_append_raw(b, (const uint8_t*)hs->fields, hs->len);
 }
 
 int64_t taut_bytes_read_u16_le(int64_t b, int64_t off) {
@@ -817,9 +890,13 @@ int64_t taut_gpu_barrier(void) { return 0; }
 #ifdef TAUT_JIT_RUNTIME
 int64_t taut_gpu_shared_f32(int64_t n) { return taut_list_filled(n, 0, 0); }
 int64_t taut_gpu_shared_f16(int64_t n) { return taut_list_filled(n, 0, 0); }
+int64_t taut_gpu_shared_i32(int64_t n) { return taut_list_filled(n, 0, 0); }
+int64_t taut_gpu_shared_u32(int64_t n) { return taut_list_filled(n, 0, 0); }
 #else
 int64_t taut_gpu_shared_f32(int64_t n) { int64_t z = 0; return taut_flat_list_filled(n, 4, &z); }
 int64_t taut_gpu_shared_f16(int64_t n) { int64_t z = 0; return taut_flat_list_filled(n, 2, &z); }
+int64_t taut_gpu_shared_i32(int64_t n) { int64_t z = 0; return taut_flat_list_filled(n, 4, &z); }
+int64_t taut_gpu_shared_u32(int64_t n) { int64_t z = 0; return taut_flat_list_filled(n, 4, &z); }
 #endif
 int64_t taut_gpu_target_has_subgroups(void) { return 0; }
 int64_t taut_gpu_target_has_f16(void) { return 0; }

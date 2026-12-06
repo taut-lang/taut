@@ -1232,22 +1232,35 @@ impl<'a> LlvmFnGen<'a> {
             }
 
             let saved_arm = self.save_lexical();
+            let arm_scope_idx = self.rc_scopes.len();
+            self.rc_scopes.push(Vec::new());
+            self.stack_rc_scopes.push(Vec::new());
             for (bn, bval, bty) in bindings {
                 let bslot = self.fresh_var_slot(&bn);
-                self.code
-                    .push_str(&format!("  store i64 {}, ptr {}\n", bval, bslot));
-                self.owned_rc_vars.remove(&bn);
                 if self.type_is_rc(&bty) {
-                    self.borrowed_rc_vars.insert(bn.clone());
+                    let inc = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = call i64 @__tn_rc_inc(i64 {})\n  store i64 {}, ptr {}\n",
+                        inc, bval, inc, bslot
+                    ));
+                    self.borrowed_rc_vars.remove(&bn);
+                    self.owned_rc_vars.insert(bn.clone());
+                    self.rc_scopes[arm_scope_idx].push((bn.clone(), bslot));
                 } else {
+                    self.code
+                        .push_str(&format!("  store i64 {}, ptr {}\n", bval, bslot));
+                    self.owned_rc_vars.remove(&bn);
                     self.borrowed_rc_vars.remove(&bn);
                 }
                 self.var_types.insert(bn, bty);
             }
+            let arm_has_rc_bindings = !self.rc_scopes[arm_scope_idx].is_empty();
             if let Some(guard_expr) = &arm.guard {
                 let mut gtemps = Vec::new();
                 let gv = self.lower_expr_borrowed(guard_expr, &mut gtemps)?;
                 if self.terminated {
+                    self.rc_scopes.pop();
+                    self.stack_rc_scopes.pop();
                     self.restore_lexical(saved_arm);
                     self.terminated = false;
                     self.code.push_str(&format!("{}:\n", nxt_l));
@@ -1256,13 +1269,47 @@ impl<'a> LlvmFnGen<'a> {
                 self.flush_temps(&gtemps);
                 let gc = self.fresh_tmp();
                 let body_l = self.fresh_lbl("mgbody");
-                self.code.push_str(&format!(
-                    "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n",
-                    gc, gv, gc, body_l, nxt_l, body_l
-                ));
+                if arm_has_rc_bindings {
+                    let gfail_l = self.fresh_lbl("mgfail");
+                    self.code.push_str(&format!(
+                        "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n",
+                        gc, gv, gc, body_l, gfail_l, gfail_l
+                    ));
+                    self.emit_cleanup_scopes_from(arm_scope_idx, None);
+                    self.code
+                        .push_str(&format!("  br label %{}\n{}:\n", nxt_l, body_l));
+                } else {
+                    self.code.push_str(&format!(
+                        "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n",
+                        gc, gv, gc, body_l, nxt_l, body_l
+                    ));
+                }
             }
+            let mut move_skip_slot: Option<String> = None;
             let av = if want_owned {
-                self.lower_expr_owned(&arm.body, expected_ty)?
+                if let ExprKind::Ident(tname) = &arm.body.kind {
+                    if !self.inout_vars.contains(tname) {
+                        if let Some(slot) = self.var_ptrs.get(tname).cloned() {
+                            if self.find_owned_slot_in_scopes(&slot, arm_scope_idx) {
+                                move_skip_slot = Some(slot.clone());
+                                let lv = self.fresh_tmp();
+                                self.code.push_str(&format!(
+                                    "  {} = load i64, ptr {}\n",
+                                    lv, slot
+                                ));
+                                lv
+                            } else {
+                                self.lower_expr_owned(&arm.body, expected_ty)?
+                            }
+                        } else {
+                            self.lower_expr_owned(&arm.body, expected_ty)?
+                        }
+                    } else {
+                        self.lower_expr_owned(&arm.body, expected_ty)?
+                    }
+                } else {
+                    self.lower_expr_owned(&arm.body, expected_ty)?
+                }
             } else {
                 let mut atemps = Vec::new();
                 let v = self.lower_expr_borrowed(&arm.body, &mut atemps)?;
@@ -1271,6 +1318,11 @@ impl<'a> LlvmFnGen<'a> {
                 }
                 v
             };
+            if !self.terminated {
+                self.emit_cleanup_scopes_from(arm_scope_idx, move_skip_slot.as_deref());
+            }
+            self.rc_scopes.pop();
+            self.stack_rc_scopes.pop();
             self.restore_lexical(saved_arm);
             if !self.terminated {
                 self.code.push_str(&format!(

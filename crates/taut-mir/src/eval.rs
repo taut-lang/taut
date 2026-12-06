@@ -902,16 +902,9 @@ fn try_eval_builtin_call(
             MirValue::Int(n) => Ok(Some(MirValue::Int((*n as f64).to_bits() as i64))),
             other => Err(format!("`f64_to_bits` expects Float, got {:?}", other)),
         },
-        "display" if args.len() == 1 => match &args[0] {
-            MirValue::Text(s) => Ok(Some(MirValue::Text(s.clone()))),
-            MirValue::Int(n) => Ok(Some(MirValue::Text(n.to_string()))),
-            MirValue::Float(x) => {
-                let clean = if *x == 0.0 { 0.0 } else { *x };
-                Ok(Some(MirValue::Text(format!("{}", clean))))
-            }
-            MirValue::Bool(b) => Ok(Some(MirValue::Text(if *b { "true" } else { "false" }.into()))),
-            _ => Ok(None),
-        },
+        "display" if args.len() == 1 => Ok(Some(MirValue::Text(mir_value_display(&args[0])))),
+        "hash" if args.len() == 1 => Ok(Some(MirValue::Int(mir_value_hash(&args[0])))),
+        "eq" if args.len() == 2 => Ok(Some(MirValue::Bool(args[0] == args[1]))),
         "clz" if args.len() == 1 => Ok(Some(MirValue::Int(
             (args[0].as_i64()? as u64).leading_zeros() as i64,
         ))),
@@ -1285,6 +1278,30 @@ fn try_eval_builtin_call(
                 Ok(Some(MirValue::Bytes(out)))
             }
             _ => Err("`bytes_copy_range` expects (Bytes, Int, Bytes, Int, Int)".into()),
+        },
+        "bytes_append" if args.len() == 2 => match (&args[0], &args[1]) {
+            (MirValue::Bytes(dst), MirValue::Bytes(src)) => {
+                let mut out = dst.clone();
+                out.extend_from_slice(src);
+                Ok(Some(MirValue::Bytes(out)))
+            }
+            _ => Err("`bytes_append` expects (Bytes, Bytes)".into()),
+        },
+        "bytes_push_text" if args.len() == 2 => match (&args[0], &args[1]) {
+            (MirValue::Bytes(dst), MirValue::Text(s)) => {
+                let mut out = dst.clone();
+                out.extend_from_slice(s.as_bytes());
+                Ok(Some(MirValue::Bytes(out)))
+            }
+            _ => Err("`bytes_push_text` expects (Bytes, Text)".into()),
+        },
+        "list_pop_shrink" if args.len() == 1 => match &args[0] {
+            MirValue::List(xs) => {
+                let mut out = xs.clone();
+                out.pop();
+                Ok(Some(MirValue::List(out)))
+            }
+            other => Err(format!("`list_pop_shrink` expects List, got {:?}", other)),
         },
         "text_to_bytes" if args.len() == 1 => match &args[0] {
             MirValue::Text(s) => Ok(Some(MirValue::Bytes(s.as_bytes().to_vec()))),
@@ -1711,5 +1728,84 @@ fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirValue, String
         ("Eq", l, r) => Ok(MirValue::Bool(l == r)),
         ("Ne", l, r) => Ok(MirValue::Bool(l != r)),
         (other, l, r) => Err(format!("unsupported MIR binop `{}` on ({:?}, {:?})", other, l, r)),
+    }
+}
+
+fn mir_value_display(v: &MirValue) -> String {
+    match v {
+        MirValue::Text(s) => s.clone(),
+        MirValue::Int(n) => n.to_string(),
+        MirValue::Float(x) => {
+            let clean = if *x == 0.0 { 0.0 } else { *x };
+            format!("{}", clean)
+        }
+        MirValue::Bool(b) => if *b { "true" } else { "false" }.into(),
+        MirValue::Unit => "()".into(),
+        MirValue::Bytes(bs) => format!("Bytes({})", bs.len()),
+        MirValue::Tuple(es) => {
+            let parts: Vec<String> = es.iter().map(mir_value_display).collect();
+            format!("({})", parts.join(", "))
+        }
+        MirValue::List(xs) => {
+            let parts: Vec<String> = xs.iter().map(mir_value_display).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        MirValue::Enum { variant, fields, .. } => {
+            if fields.is_empty() {
+                variant.clone()
+            } else {
+                let parts: Vec<String> = fields.iter().map(mir_value_display).collect();
+                format!("{}({})", variant, parts.join(", "))
+            }
+        }
+        MirValue::Record { name, fields } => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| format!("{}={}", k, mir_value_display(v)))
+                .collect();
+            format!("{}({})", name, parts.join(", "))
+        }
+        other => other.format_taut_expr(),
+    }
+}
+
+fn mir_value_hash(v: &MirValue) -> i64 {
+    const MASK: i64 = 9_223_372_036_854_775_807;
+    fn mix(h: i64, x: i64) -> i64 {
+        (h ^ x).wrapping_mul(16_777_619)
+    }
+    match v {
+        MirValue::Int(n) => mix(2_166_136_261, *n) & MASK,
+        MirValue::Bool(b) => if *b { 1 } else { 0 },
+        MirValue::Float(x) => mix(2_166_136_261, x.to_bits() as i64) & MASK,
+        MirValue::Text(s) => {
+            let mut h = 2_166_136_261i64;
+            for &b in s.as_bytes() {
+                h = mix(h, b as i64);
+            }
+            h & MASK
+        }
+        MirValue::Bytes(bs) => {
+            let mut h = 2_166_136_261i64;
+            for &b in bs {
+                h = mix(h, b as i64);
+            }
+            h & MASK
+        }
+        MirValue::Tuple(es) | MirValue::List(es) => {
+            let mut h = 2_166_136_261i64;
+            for e in es {
+                h = mix(h, mir_value_hash(e));
+            }
+            h & MASK
+        }
+        MirValue::Enum { variant, fields, .. } => {
+            let mut h = mix(2_166_136_261, mir_value_hash(&MirValue::Text(variant.clone())));
+            for f in fields {
+                h = mix(h, mir_value_hash(f));
+            }
+            h & MASK
+        }
+        _ => 0,
     }
 }

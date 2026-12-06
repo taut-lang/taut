@@ -1295,6 +1295,39 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => return Err(Flow::Err("bytes_copy_range expects Bytes".into())),
             },
+            "bytes_append" if vals.len() == 2 => match (&vals[0], &vals[1]) {
+                (CtVal::Bytes(dst), CtVal::Bytes(src)) => {
+                    let mut out = dst.as_ref().clone();
+                    out.extend_from_slice(src);
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_append expects (Bytes, Bytes)".into())),
+            },
+            "bytes_push_text" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(dst) => {
+                    let s = expect_text(&vals[1])?;
+                    let mut out = dst.as_ref().clone();
+                    out.extend_from_slice(s.as_bytes());
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_push_text expects (Bytes, Text)".into())),
+            },
+            "list_filled" if vals.len() == 2 => {
+                let n = expect_int(&vals[0])?;
+                let count = if n < 0 { 0 } else { n as usize };
+                if count > 1_000_000 {
+                    return Err(Flow::Err("list_filled count exceeds comptime limit".into()));
+                }
+                return Ok(Some(CtVal::List(vec![vals[1].clone(); count])));
+            }
+            "list_pop_shrink" if vals.len() == 1 => match &vals[0] {
+                CtVal::List(xs) => {
+                    let mut out = xs.clone();
+                    out.pop();
+                    return Ok(Some(CtVal::List(out)));
+                }
+                _ => return Err(Flow::Err("list_pop_shrink expects List".into())),
+            },
             "text_to_bytes" if vals.len() == 1 => {
                 let s = expect_text(&vals[0])?;
                 return Ok(Some(CtVal::Bytes(Box::new(s.as_bytes().to_vec()))));

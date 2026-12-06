@@ -457,11 +457,10 @@ pure fn toml_push_escaped(inout b builder.TextBuilder, s Text) {
 }
 
 pub record TomlSerializer {
-    b               builder.TextBuilder
-    depth           Int
-    need_sep        List[Bool]
-    has_pending_key Bool
-    pending_key     Text
+    b           builder.TextBuilder
+    depth       Int
+    need_sep    List[Bool]
+    pending_key Option[Text]
 }
 
 impl TomlSerializer {
@@ -470,8 +469,7 @@ impl TomlSerializer {
             b = builder.TextBuilder.new(),
             depth = 0,
             need_sep = [],
-            has_pending_key = false,
-            pending_key = "",
+            pending_key = None,
         }
     }
 
@@ -480,36 +478,28 @@ impl TomlSerializer {
     }
 
     pure fn flush_pending_key(inout self) {
-        if !self.has_pending_key {
-            return
-        }
-        let k = self.pending_key
-        self.has_pending_key = false
-        self.pending_key = ""
-        let d = len(self.need_sep)
-        if d > 0 {
-            if self.need_sep[d - 1] {
-                if self.depth == 1 {
-                    self.b.push_byte(10)
+        if let Some(k) = self.pending_key {
+            self.pending_key = None
+            let d = len(self.need_sep)
+            if d > 0 {
+                if self.need_sep[d - 1] {
+                    if self.depth == 1 {
+                        self.b.push_byte(10)
+                    } else {
+                        self.b.push(", ")
+                    }
                 } else {
-                    self.b.push(", ")
+                    self.need_sep[d - 1] = true
                 }
-            } else {
-                self.need_sep[d - 1] = true
             }
+            self.b.push(k)
+            self.b.push(" = ")
         }
-        self.b.push(k)
-        self.b.push(" = ")
     }
 
     pure fn pop_sep(inout self) {
-        let d = len(self.need_sep)
-        if d > 0 {
-            var nxt List[Bool] = []
-            for i in 0..(d - 1) {
-                nxt = push(nxt, self.need_sep[i])
-            }
-            self.need_sep = nxt
+        if len(self.need_sep) > 0 {
+            self.need_sep = list_pop_shrink(self.need_sep)
         }
     }
 }
@@ -517,9 +507,8 @@ impl TomlSerializer {
 impl serde.Serializer for TomlSerializer {
     pub pure fn emit_null(inout self) {
         // TOML omits keys whose value is `Option.None`!
-        if self.has_pending_key {
-            self.has_pending_key = false
-            self.pending_key = ""
+        if let Some(_) = self.pending_key {
+            self.pending_key = None
         } else {
             self.b.push("\"\"")
         }
@@ -570,13 +559,11 @@ impl serde.Serializer for TomlSerializer {
     }
 
     pub pure fn record_field(inout self, key Text) {
-        self.has_pending_key = true
-        self.pending_key = key
+        self.pending_key = Some(key)
     }
 
     pub pure fn end_record(inout self) {
-        self.has_pending_key = false
-        self.pending_key = ""
+        self.pending_key = None
         if self.depth > 1 {
             self.b.push(" }")
         } else {

@@ -10623,3 +10623,145 @@ pub fn main() Int {
     );
 }
 
+#[test]
+fn perceus_match_binding_uaf_fix_structural_eq_if_let_and_bulk_bytes_jit_and_aot() {
+    let src = r#"
+record Boxed {
+    key Option[Text]
+}
+
+impl Boxed {
+    pub pure fn take_match(inout self) Text {
+        match self.key {
+            Some(k) if len(k) < 3 => "short"
+            Some(k) => {
+                self.key = None
+                "got:" ++ k
+            }
+            None => "none"
+        }
+    }
+
+    pub pure fn take_if_let(inout self) Text {
+        if let Some(k) = self.key {
+            self.key = None
+            "iflet:" ++ k
+        } else {
+            "none"
+        }
+    }
+}
+
+comptime fn ct_eval() Int {
+    var xs = list_filled(4, 10)
+    xs = list_pop_shrink(xs)
+    var b = bytes_push_text(bytes_new(0), "hi")
+    b = bytes_append(b, text_to_bytes("!"))
+    len(xs) * 10 + bytes_len(b)
+}
+
+const CT_CHECK Int = comptime { ct_eval() }
+
+pub fn main() Int {
+    // 1. Perceus match binding retention across scrutinee mutation + guard fail
+    var b1 = Boxed { key = Some("hello_world_" ++ "12345") }
+    let r1 = b1.take_match()
+    var b2 = Boxed { key = Some("abc_" ++ "xyz") }
+    let r2 = b2.take_if_let()
+    var opt Option[Text] = Some("local_" ++ "payload")
+    let r3 = match opt {
+        Some(s) => { opt = None; "loc:" ++ s }
+        None => "none"
+    }
+
+    // 2. while let desugaring
+    var st = [10, 20, 30]
+    var sum = 0
+    while let Some(v) = (if len(st) > 0 { let top = st[len(st) - 1]; st = list_pop_shrink(st); Some(top) } else { None }) {
+        sum += v
+    }
+
+    // 3. Structural == / != / .display() / .hash() on Tuple, Option, List, Result, Bytes
+    let t1 = (1, "hi", Some([2, 3]))
+    let t2 = (1, "hi", Some([2, 3]))
+    let t3 = (1, "hi", Some([2, 4]))
+    let ok1 Result[Int, Text] = Ok(42)
+    let ok2 Result[Int, Text] = Ok(42)
+    let err1 Result[Int, Text] = Err("bad")
+    let d_tup = t1.display()
+    let d_res = ok1.display()
+
+    // 4. Bulk bytes_append & bytes_push_text with COW & self-append
+    var buf = bytes_new(4)
+    buf = bytes_push_text(buf, "hello")
+    let snap = buf
+    buf = bytes_push_text(buf, ", ")
+    buf = bytes_append(buf, text_to_bytes("world!"))
+    var dbl = text_to_bytes("ab")
+    dbl = bytes_append(dbl, dbl)
+
+    if r1 != "got:hello_world_12345" { return 1 }
+    if r2 != "iflet:abc_xyz" { return 2 }
+    if r3 != "loc:local_payload" { return 3 }
+    if b1.key != None { return 4 }
+    if opt != None { return 5 }
+    if sum != 60 { return 6 }
+    if !((1, 2) == (1, 2)) { return 7 }
+    if !((1, 2) != (1, 3)) { return 8 }
+    if !(t1 == t2) { return 9 }
+    if !(t1 != t3) { return 10 }
+    if t1.hash() != t2.hash() { return 11 }
+    if !(ok1 == ok2) { return 12 }
+    if !(ok1 != err1) { return 13 }
+    if d_tup != "(1, hi, Some([2, 3]))" { return 14 }
+    if d_res != "Ok(42)" { return 15 }
+    if bytes_to_text(buf) != "hello, world!" { return 16 }
+    if bytes_to_text(snap) != "hello" { return 17 }
+    if bytes_to_text(dbl) != "abab" { return 18 }
+    if !(text_to_bytes("xyz") == text_to_bytes("xyz")) { return 19 }
+    if !(text_to_bytes("xyz") != text_to_bytes("xyw")) { return 20 }
+    if CT_CHECK != 33 { return 21 }
+    42
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // 1. Cranelift JIT execution + Perceus zero-leak verification
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile");
+        let ret = jit.call_0("main").expect("JIT main");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 42, "JIT returned wrong value");
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 2. LLVM AOT execution + Perceus zero-leak verification
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let aot_bin = std::env::temp_dir().join(format!(
+        "taut_r3a_completeness_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT compile+run");
+    let _ = fs::remove_file(&aot_bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 42") && out.contains("live_objects=0"),
+        "AOT completeness test failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+

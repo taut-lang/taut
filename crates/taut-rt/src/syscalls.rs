@@ -140,6 +140,7 @@ unsafe extern "C" {
     pub safe fn taut_str_concat(a: i64, b: i64) -> i64;
     pub safe fn taut_int_to_float(v: i64) -> i64;
     pub safe fn taut_float_to_int(bits: i64) -> i64;
+    pub safe fn taut_int_to_text(v: i64) -> i64;
     pub safe fn taut_float_to_text(bits: i64) -> i64;
     pub safe fn taut_parse_float(s: i64) -> i64;
     pub safe fn taut_float_is_nan(bits: i64) -> i64;

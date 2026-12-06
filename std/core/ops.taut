@@ -773,20 +773,12 @@ comptime fn _derive_self_ty(info TypeInfo) Text {
 comptime fn _eq_cmp_expr(lhs Text, rhs Text, ty Text) Text {
     let al = type_alias_info(ty)
     let bt = if al.exists { al.base_ty } else { ty }
-    if _is_prim_eq_ty(bt) {
+    if _is_prim_eq_ty(bt) || bt == "Bytes" || (len(bt) > 0 && byte_at(bt, 0) == 40) {
         return f"{lhs} == {rhs}"
     }
-    if bt == "Bytes" {
-        return f"(len({lhs}) == len({rhs}) && bytes_eq_range({lhs}, 0, {rhs}, 0, len({lhs})))"
-    }
     let parts = type_generic_parts(bt)
-    if parts.head == "List" && len(parts.args) == 1 {
-        let elem_cmp = _eq_cmp_expr("__la[__li]", "__lb[__li]", parts.args[0])
-        return f"{{ let __la = {lhs}; let __lb = {rhs}; var __eq = len(__la) == len(__lb); var __li = 0; while __eq && __li < len(__la) {{ if !({elem_cmp}) {{ __eq = false }}; __li += 1 }}; __eq }}"
-    }
-    if parts.head == "Option" && len(parts.args) == 1 {
-        let elem_cmp = _eq_cmp_expr("__oa", "__ob", parts.args[0])
-        return f"(match {lhs} {{ None => match {rhs} {{ None => true _ => false }} Some(__oa) => match {rhs} {{ Some(__ob) => {elem_cmp} _ => false }} }})"
+    if parts.head == "List" || parts.head == "Option" || parts.head == "Result" {
+        return f"{lhs} == {rhs}"
     }
     f"{lhs}.eq({rhs})"
 }
