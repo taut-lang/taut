@@ -2141,80 +2141,7 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some(d)
             }
-            ExprKind::Cast { expr: inner, ty } => {
-                let v = self.lower_expr(inner, None)?;
-                let src_ty = self.val_ty(v);
-                let dst_name = ty.display_name();
-                if src_ty == MirType::Int {
-                    if let Some((bits, signed)) =
-                        resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
-                    {
-                        let d = self.fresh_val(MirType::Int);
-                        self.val_int_specs.insert(d, (bits, signed));
-                        self.emit(MirInst::CastInt {
-                            dst: d,
-                            operand: v,
-                            bits,
-                            signed,
-                        });
-                        return Some(d);
-                    }
-                    if matches!(dst_name.as_str(), "Float" | "Float64" | "Float32") {
-                        let d = self.fresh_val(MirType::Float);
-                        self.emit(MirInst::Call {
-                            dst: d,
-                            callee: if dst_name == "Float32" {
-                                "int_to_f32".into()
-                            } else {
-                                "int_to_float".into()
-                            },
-                            args: vec![v],
-                            ty: MirType::Float,
-                        });
-                        return Some(d);
-                    }
-                } else if src_ty == MirType::Float {
-                    if matches!(dst_name.as_str(), "Float" | "Float64") {
-                        return Some(v);
-                    }
-                    if dst_name == "Float32" {
-                        let d = self.fresh_val(MirType::Float);
-                        self.emit(MirInst::Call {
-                            dst: d,
-                            callee: "float_to_f32".into(),
-                            args: vec![v],
-                            ty: MirType::Float,
-                        });
-                        return Some(d);
-                    }
-                    if let Some((bits, signed)) =
-                        resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
-                    {
-                        let tmp = self.fresh_val(MirType::Int);
-                        self.emit(MirInst::Call {
-                            dst: tmp,
-                            callee: "float_to_int".into(),
-                            args: vec![v],
-                            ty: MirType::Int,
-                        });
-                        let d = self.fresh_val(MirType::Int);
-                        self.val_int_specs.insert(d, (bits, signed));
-                        self.emit(MirInst::CastInt {
-                            dst: d,
-                            operand: tmp,
-                            bits,
-                            signed,
-                        });
-                        return Some(d);
-                    }
-                }
-                let d = self.fresh_val(MirType::Any);
-                self.emit(MirInst::Unsupported {
-                    dst: d,
-                    reason: format!("cast to `{}` not modeled in MIR Milestone 3", dst_name),
-                });
-                Some(d)
-            }
+            ExprKind::Cast { expr: inner, ty } => self.lower_cast_expr(inner, ty),
             ExprKind::TryCast { expr: inner, ty } => {
                 let _ = self.lower_expr(inner, None)?;
                 let d = self.fresh_val(MirType::Any);
@@ -2289,6 +2216,82 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
         }
+    }
+
+    #[inline(never)]
+    fn lower_cast_expr(&mut self, inner: &Expr, ty: &TypeExpr) -> Option<MirVal> {
+        let v = self.lower_expr(inner, None)?;
+        let src_ty = self.val_ty(v);
+        let dst_name = ty.display_name();
+        if src_ty == MirType::Int {
+            if let Some((bits, signed)) =
+                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+            {
+                let d = self.fresh_val(MirType::Int);
+                self.val_int_specs.insert(d, (bits, signed));
+                self.emit(MirInst::CastInt {
+                    dst: d,
+                    operand: v,
+                    bits,
+                    signed,
+                });
+                return Some(d);
+            }
+            if matches!(dst_name.as_str(), "Float" | "Float64" | "Float32") {
+                let d = self.fresh_val(MirType::Float);
+                self.emit(MirInst::Call {
+                    dst: d,
+                    callee: if dst_name == "Float32" {
+                        "int_to_f32".into()
+                    } else {
+                        "int_to_float".into()
+                    },
+                    args: vec![v],
+                    ty: MirType::Float,
+                });
+                return Some(d);
+            }
+        } else if src_ty == MirType::Float {
+            if matches!(dst_name.as_str(), "Float" | "Float64") {
+                return Some(v);
+            }
+            if dst_name == "Float32" {
+                let d = self.fresh_val(MirType::Float);
+                self.emit(MirInst::Call {
+                    dst: d,
+                    callee: "float_to_f32".into(),
+                    args: vec![v],
+                    ty: MirType::Float,
+                });
+                return Some(d);
+            }
+            if let Some((bits, signed)) =
+                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+            {
+                let tmp = self.fresh_val(MirType::Int);
+                self.emit(MirInst::Call {
+                    dst: tmp,
+                    callee: "float_to_int".into(),
+                    args: vec![v],
+                    ty: MirType::Int,
+                });
+                let d = self.fresh_val(MirType::Int);
+                self.val_int_specs.insert(d, (bits, signed));
+                self.emit(MirInst::CastInt {
+                    dst: d,
+                    operand: tmp,
+                    bits,
+                    signed,
+                });
+                return Some(d);
+            }
+        }
+        let d = self.fresh_val(MirType::Any);
+        self.emit(MirInst::Unsupported {
+            dst: d,
+            reason: format!("cast to `{}` not modeled in MIR Milestone 3", dst_name),
+        });
+        Some(d)
     }
 
     fn lower_pattern_test_and_bind(&mut self, val: MirVal, pat: &Pattern, fail_bb: BlockId) {
