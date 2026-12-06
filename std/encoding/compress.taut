@@ -65,6 +65,8 @@ const DEFLATE_DIST_EXTRAS List[Int] = [
     9, 9, 10, 10, 11, 11, 12, 12, 13, 13
 ]
 
+const DEFLATE_CL_ORDER List[Int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
 /// IEEE 802.3 CRC-32 checksum over `data[start .. start + length]` using an immortal 256-entry `.rodata` table.
 pub pure fn crc32_range(data Bytes, start Int, length Int) Int {
     let n = data.len()
@@ -429,11 +431,10 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
             let hlit = br.read_bits(5)? + 257
             let hdist = br.read_bits(5)? + 1
             let hclen = br.read_bits(4)? + 4
-            let cl_order List[Int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
             var cl_lens = list_filled(19, 0)
             var i = 0
             while i < hclen {
-                cl_lens[cl_order[i]] = br.read_bits(3)?
+                cl_lens[DEFLATE_CL_ORDER[i]] = br.read_bits(3)?
                 i += 1
             }
             let cl_tbl = build_huff_table(cl_lens)?

@@ -393,13 +393,13 @@ impl StateMachine for FencedLease {
         match ev {
             Worker2Takeover => if self.auth_epoch < 3 {
                 let ne = self.auth_epoch + 1
-                Ok(FencedLease { auth_epoch = ne, w1_epoch = self.w1_epoch, w2_epoch = ne + 1, stale_commit = self.stale_commit, ever_fenced = true })
+                Ok(FencedLease { ..self, auth_epoch = ne, w2_epoch = ne + 1, ever_fenced = true })
             } else { Err(Disabled) }
             Worker1FencedCommit => if self.w1_epoch == self.auth_epoch {
-                Ok(FencedLease { auth_epoch = self.auth_epoch, w1_epoch = self.w1_epoch, w2_epoch = self.w2_epoch, stale_commit = false, ever_fenced = self.ever_fenced })
+                Ok(FencedLease { ..self, stale_commit = false })
             } else { Err(Disabled) }
             DropStorageFence => if self.w1_epoch < self.auth_epoch {
-                Ok(FencedLease { auth_epoch = self.auth_epoch, w1_epoch = self.w1_epoch, w2_epoch = self.w2_epoch, stale_commit = true, ever_fenced = self.ever_fenced })
+                Ok(FencedLease { ..self, stale_commit = true })
             } else { Err(Disabled) }
         }
     }
@@ -470,21 +470,9 @@ pub pure fn apply_event(cart Cart, ev OrderEvent) Cart {
         return cart
     }
     match ev {
-        AddItem(price) => {
-            var next = cart
-            mutate next { next.subtotal = cart.subtotal + price }
-            next
-        }
-        ApplyCoupon(off) => {
-            var next = cart
-            mutate next { next.discount = cart.discount + off }
-            next
-        }
-        Close => {
-            var next = cart
-            mutate next { next.closed = true }
-            next
-        }
+        AddItem(price) => Cart { ..cart, subtotal = cart.subtotal + price }
+        ApplyCoupon(off) => Cart { ..cart, discount = cart.discount + off }
+        Close => Cart { ..cart, closed = true }
     }
 }
 
@@ -543,9 +531,12 @@ pub fn main() Int {
     title: "Modern Ergonomics & Bytes",
     pillar: "Systems & Comptime",
     defaultAction: "run",
-    description: "Zero-import `@derive(Eq, Default, Display)`, `Record { tag, label }` shorthand & `..base` spread, `let ... else` & `??`, byte literals `b'A'`, `Bytes` indexing (`b[i] = v`) & built-in methods, range slicing (`s[a..b]`/`b[a..b]`/`xs[a..b]`), `List.{push,pop,extend,clear}`, `f\"{v:.2f}\"` / `04x`, and `f32_from_bits` live in-browser.",
+    description: "Zero-import `@derive(Eq, Default, Display)`, immortal `.rodata` `const` lookup tables, record shorthand (`Record { tag, label }`), destructuring (`let Record { tag, .. } = r`) & `..base` spread, `let ... else`, `??`, `Option.ok_or`/`Result.{ok,err}`, byte literals `b'A'`, `Bytes.{push,read}_u32_le`, open-ended slicing (`s[..5]`/`s[7..]`/`xs[1..]`), and `f\"{v:.2f}\"` live in-browser.",
     source: `// Modern Taut Ergonomics & Portable Systems Builtins (Zero Imports!)
 // Runs identically in Playground Shared-MIR, Cranelift JIT, LLVM AOT, and Wasm32!
+
+// Immortal zero-alloc .rodata lookup table (Perceus COW-safe if mutated)
+const PRIME_LUT List[Int] = [2, 3, 5, 7, 11]
 
 @derive(Eq, Default, Display)
 pub record Packet {
@@ -562,19 +553,24 @@ pub fn main() Int {
     assert p1 == p2
     assert (p1.tag, p1.label, Some([1, 2])) == (7, "ok", Some([1, 2]))
 
-    // Functional record update spread + \`let ... else\` + lazy \`??\`
+    // Functional record update spread + record destructuring + \`let ... else\` + \`??\` + \`ok_or\`/\`ok\`/\`err\`
     let updated = Packet { ..p1, tag = 42 }
-    let opt Option[Text] = Some(updated.label)
+    let Packet { tag = ptag, label = plabel } = updated
+    assert ptag == 42 && plabel == "ok"
+    let opt Option[Text] = Some(plabel)
     let Some(picked) = opt else { return -1 }
+    let as_res = opt.ok_or("missing")
+    assert as_res.ok() == Some("ok")
     let missing Option[Text] = None
+    assert missing.ok_or("nope").err() == Some("nope")
     let fallback = missing ?? "default"
 
-    // Zero-import List methods (\`push\`, \`extend\`, \`pop\`, \`clear\`, \`is_empty\`) + range slicing \`xs[a..b]\`
+    // Zero-import List methods (\`push\`, \`extend\`, \`pop\`, \`clear\`) + open-ended slicing \`xs[1..]\`
     var stack = [10, 20]
     stack.push(30)
     stack.extend([40, 50])
-    let mid = stack[1..4]
-    assert mid == [20, 30, 40]
+    assert stack[1..4] == [20, 30, 40]
+    assert stack[3..] == [40, 50]
     var pop_sum = 0
     while let Some(v) = stack.pop() {
         pop_sum += v
@@ -583,38 +579,30 @@ pub fn main() Int {
     stack.clear()
     assert stack.is_empty()
 
-    // Byte literals \`b'...' \`, first-class \`Bytes\` indexing & methods, and \`Text\`/\`Bytes\` slicing
+    // Byte literals \`b'...'\`, first-class \`Bytes\` indexing/methods, \`Text.{byte_at,to_bytes}\`, open slicing
     var buf = bytes_new(16)
     buf.push(b'H')
     buf.push_text("ello, Taut!")
     buf[0] = b'h'
-    assert buf[0] == b'h'
-    let head_bytes = buf[0..5]
-    let greeting = "Hello, Taut!"[0..5]
-    assert greeting.len() == 5
+    assert buf[0] == b'h' && "Hello".byte_at(0) == b'H'
+    let head_bytes = buf[..5]
+    let tail_name = "Hello, Taut!"[7..]
+    assert tail_name.to_bytes().len() == 5
     var cloned = bytes_new(8)
     cloned.append_range(buf, 0, 5)
     let cloned_text = cloned.to_text()
     cloned.clear()
     assert cloned.is_empty()
 
-    // Strided range loop + bulk zero-copy \`push_text\`
-    var seq_bytes = bytes_new(8)
-    for i in 0..8 step 2 {
-        seq_bytes.push_text(f"{i}")
-    }
-    let seq = seq_bytes.to_text()
-
-    // Compact Bytes endian I/O + IEEE-754 f32 bit-casting + f-string precision & hex specs
-    var raw = bytes_filled(4, 0)
-    raw = bytes_write_u32_le(raw, 0, 1069547520) // 1.5f32
-    let bits = bytes_read_u32_le(raw, 0) as Int
+    // Zero-import binary endian append/read + IEEE-754 f32 bit-casting + f-string precision & hex specs
+    var raw = bytes_new(8)
+    raw.push_u32_le(1069547520) // 1.5f32
+    let bits = raw.read_u32_le(0) as Int
     let f = f32_from_bits(bits) as Float
-    let parsed = parse_float("2.5")
-    let sum_f = f + parsed
-    let total = sum_f as Int
+    let sum_f = f + parse_float("2.5")
+    let total = (sum_f as Int) + PRIME_LUT[2] // 4 + 5 = 9
 
-    print(f"{updated.display()} hex=0x{updated.tag:04x} picked={picked}/{fallback} pop={pop_sum} slice={head_bytes.to_text()}/{cloned_text}/{greeting} seq={seq} sum={sum_f:.2f}")
+    print(f"{updated.display()} hex=0x{ptag:04x} picked={picked}/{fallback} pop={pop_sum} slice={head_bytes.to_text()}/{cloned_text}/{tail_name} prime={PRIME_LUT[2]} sum={sum_f:.2f}")
     total
 }
 `

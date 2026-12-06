@@ -451,6 +451,11 @@ console.log(`  [OK] Taut AI Demo verified (${wasmBytes.length}B .wasm, 12 WGSL k
     )
 
 
+def verify_static_hygiene() -> None:
+    print("6. Running permanent static hygiene audit (`scripts/audit_hygiene.py`)...")
+    subprocess.run([sys.executable, str(ROOT / "scripts/audit_hygiene.py")], cwd=ROOT, check=True)
+
+
 def main() -> int:
     assert TAUT_BIN.is_file(), f"Taut binary not found at {TAUT_BIN}"
     verify_generated_site_in_sync()
@@ -459,7 +464,8 @@ def main() -> int:
     verify_site_links_and_js()
     verify_playground_wasm()
     verify_browser_ai_demo()
-    print("\nALL WEBSITE, AI DEMO, PLAYGROUND & README CHECKS PASSED!")
+    verify_static_hygiene()
+    print("\nALL WEBSITE, AI DEMO, PLAYGROUND, HYGIENE & README CHECKS PASSED!")
     return 0
 
 
