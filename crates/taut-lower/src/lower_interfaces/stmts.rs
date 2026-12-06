@@ -1562,7 +1562,7 @@ impl LowerCtx {
         self.boxed_cells = saved_cells;
 
         // 5. Synthesize top-level `__closure__N(__env Int, params...) -> ret_ty`
-        let cid = self.fresh_id();
+        let cid = self.fresh_closure_id();
         let cname = format!("__closure__{}", cid);
         let mut full_params = Vec::with_capacity(resolved_params.len() + 1);
         full_params.push(ParamDecl {

@@ -166,6 +166,12 @@ impl LowerCtx {
         id
     }
 
+    pub(super) fn fresh_closure_id(&mut self) -> usize {
+        let id = self.next_closure_id;
+        self.next_closure_id += 1;
+        id
+    }
+
     pub(super) fn resolve_alias(&self, ty: &TypeExpr) -> TypeExpr {
         let mut cur = ty.clone();
         for _ in 0..8 {
@@ -1944,6 +1950,8 @@ impl LowerCtx {
 
     pub(super) fn lower_fn(&mut self, f: &FnDecl) -> FnDecl {
         let prev_fid = self.cur_file_id;
+        let prev_tmp_id = self.next_tmp_id;
+        self.next_tmp_id = 0;
         if f.span.file_id != 0 {
             self.cur_file_id = f.span.file_id;
         }
@@ -1954,6 +1962,7 @@ impl LowerCtx {
         let mut out = f.clone();
         out.body = self.lower_block(&f.body, &mut var_types, f.ret_ty.as_ref());
         self.cur_file_id = prev_fid;
+        self.next_tmp_id = prev_tmp_id;
         out
     }
 

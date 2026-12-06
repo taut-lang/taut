@@ -525,6 +525,7 @@ struct LowerCtx {
     c_callbacks: BTreeSet<String>,
     /// Counter for unique synthetic temporary / closure names
     next_tmp_id: usize,
+    next_closure_id: usize,
     /// Interface dynamic layouts
     dyn_interfaces: BTreeMap<String, DynInterfaceLayout>,
     /// Comptime & reflection context for evaluating generic `comptime if` / `comptime for` on monomorphization
@@ -662,6 +663,7 @@ where
         lifted_closures: Vec::new(),
         c_callbacks: BTreeSet::new(),
         next_tmp_id: 0,
+        next_closure_id: 0,
         dyn_interfaces: BTreeMap::new(),
         defer_stack: Vec::new(),
         comptime_ctx,
