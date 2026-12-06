@@ -90,7 +90,7 @@ pub record DbTransaction {
 
 impl DbTransaction {
     pub fn begin(id Int) DbTransaction {
-        DbTransaction { id = id, ops_done = 0 }
+        DbTransaction { id, ops_done = 0 }
     }
 
     /// `inout self` borrows the linear transaction -> stays alive for more queries!

@@ -48,19 +48,19 @@ impl GpuTensor {
     }
 
     pub pure fn view_1d(buf Int, off Int, dtype Int, n Int) GpuTensor {
-        GpuTensor { buf = buf, off = off, dtype = dtype, d0 = n, d1 = 1, d2 = 1, d3 = 1, rank = 1 }
+        GpuTensor { buf, off, dtype, d0 = n, d1 = 1, d2 = 1, d3 = 1, rank = 1 }
     }
 
     pub pure fn view_2d(buf Int, off Int, dtype Int, rows Int, cols Int) GpuTensor {
-        GpuTensor { buf = buf, off = off, dtype = dtype, d0 = rows, d1 = cols, d2 = 1, d3 = 1, rank = 2 }
+        GpuTensor { buf, off, dtype, d0 = rows, d1 = cols, d2 = 1, d3 = 1, rank = 2 }
     }
 
     pub pure fn view_3d(buf Int, off Int, dtype Int, d0 Int, d1 Int, d2 Int) GpuTensor {
-        GpuTensor { buf = buf, off = off, dtype = dtype, d0 = d0, d1 = d1, d2 = d2, d3 = 1, rank = 3 }
+        GpuTensor { buf, off, dtype, d0, d1, d2, d3 = 1, rank = 3 }
     }
 
     pub pure fn view_4d(buf Int, off Int, dtype Int, n Int, h Int, w Int, c Int) GpuTensor {
-        GpuTensor { buf = buf, off = off, dtype = dtype, d0 = n, d1 = h, d2 = w, d3 = c, rank = 4 }
+        GpuTensor { buf, off, dtype, d0 = n, d1 = h, d2 = w, d3 = c, rank = 4 }
     }
 
     pub pure fn is_valid(self) Bool {
@@ -93,14 +93,12 @@ impl GpuTensor {
     /// Zero-copy contiguous reshape to 2D `[rows, cols]`.
     pub pure fn reshape_2d(self, rows Int, cols Int) GpuTensor {
         GpuTensor {
-            buf = self.buf,
-            off = self.off,
-            dtype = self.dtype,
+            ..self,
             d0 = rows,
             d1 = cols,
             d2 = 1,
             d3 = 1,
-            rank = 2,
+            rank = 2
         }
     }
 }
@@ -139,9 +137,9 @@ impl ArenaAlloc {
     pub pure fn new_slabs(slabs List[Int], slab_cap Int) ArenaAlloc {
         let n = if len(slabs) > 0 { len(slabs) } else { 1 }
         ArenaAlloc {
-            slabs = slabs,
+            slabs,
             cursors = list_filled(n, 0),
-            slab_cap = slab_cap,
+            slab_cap,
             next_slab = 0,
             peak_bytes = 0,
         }
@@ -241,7 +239,7 @@ impl VarBuilder {
     pub pure fn from_gguf(mmap_buf Int, meta pure_gguf.GgufModelMeta) VarBuilder {
         VarBuilder {
             kind = VB_KIND_GGUF,
-            mmap_buf = mmap_buf,
+            mmap_buf,
             prefix = "",
             gguf = Some(meta),
             st = None,
@@ -251,7 +249,7 @@ impl VarBuilder {
     pub pure fn from_safetensors(mmap_buf Int, st pure_safetensors.SafetensorsIndex) VarBuilder {
         VarBuilder {
             kind = VB_KIND_SAFETENSORS,
-            mmap_buf = mmap_buf,
+            mmap_buf,
             prefix = "",
             gguf = None,
             st = Some(st),
@@ -261,13 +259,7 @@ impl VarBuilder {
     /// Hierarchical path prefixing (identical to Candle `vb.pp("blk.0")` / PyTorch module hierarchy!).
     pub pure fn pp(self, sub Text) VarBuilder {
         let next_pfx = if len(self.prefix) == 0 { sub } else { self.prefix ++ "." ++ sub }
-        VarBuilder {
-            kind = self.kind,
-            mmap_buf = self.mmap_buf,
-            prefix = next_pfx,
-            gguf = self.gguf,
-            st = self.st,
-        }
+        VarBuilder { ..self, prefix = next_pfx }
     }
 
     pub pure fn full_name(self, name Text) Text {

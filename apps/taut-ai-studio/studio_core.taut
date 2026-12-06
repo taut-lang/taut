@@ -205,7 +205,7 @@ pub pure fn format_sse_delta_chunk(req_id Text, model Text, piece Text) Text {
     let payload = json.to_json_string(StudioSseChunk {
         id = req_id,
         object = "chat.completion.chunk",
-        model = model,
+        model,
         choices = [StudioSseChoice {
             index = 0,
             delta = StudioSseDelta { content = Some(piece) },
@@ -219,7 +219,7 @@ pub pure fn format_sse_done_chunk(req_id Text, model Text, prompt_toks Int, gen_
     let payload = json.to_json_string(StudioSseDoneChunk {
         id = req_id,
         object = "chat.completion.chunk",
-        model = model,
+        model,
         choices = [StudioSseChoice {
             index = 0,
             delta = StudioSseDelta { content = None },
@@ -228,7 +228,7 @@ pub pure fn format_sse_done_chunk(req_id Text, model Text, prompt_toks Int, gen_
         usage = StudioSseDoneUsage {
             prompt_tokens = prompt_toks,
             completion_tokens = gen_toks,
-            ttft_ms = ttft_ms,
+            ttft_ms,
             tok_per_sec = (tps_x10 as Float) / 10.0,
         },
     })
@@ -247,10 +247,10 @@ pub pure fn format_chat_completion_json(
     json.to_json_string(StudioChatResp {
         id = req_id,
         object = "chat.completion",
-        model = model,
+        model,
         choices = [StudioChatChoice {
             index = 0,
-            message = StudioChatMsg { role = "assistant", content = content },
+            message = StudioChatMsg { role = "assistant", content },
             finish_reason = "stop",
         }],
         usage = StudioChatUsage {
@@ -259,7 +259,7 @@ pub pure fn format_chat_completion_json(
             total_tokens = prompt_toks + gen_toks,
         },
         telemetry = StudioChatTelemetry {
-            ttft_ms = ttft_ms,
+            ttft_ms,
             tok_per_sec = (tps_x10 as Float) / 10.0,
         },
     })
@@ -307,11 +307,11 @@ pub fn call_diffusion_worker(
         Err(e) => { return Err(e) }
     }
     let payload = json.to_json_string(StudioDiffusionReq {
-        prompt = prompt,
-        width = width,
-        height = height,
-        steps = steps,
-        save_path = save_path,
+        prompt,
+        width,
+        height,
+        steps,
+        save_path,
     })
     let hdrs = [http.HttpHeader { name = "Content-Type", value = "application/json" }]
     let res = conn.send_request("POST", "/generate", hdrs, payload, false)
@@ -332,8 +332,8 @@ pub pure fn generate_native_image_json(prompt Text, width native_image.ImageDim,
     let resp = json.to_json_string(StudioImageResp {
         created = 1764660000,
         backend = "taut-native-pbr-raytracer",
-        width = width,
-        height = height,
+        width,
+        height,
         bytes = bytes_len(png),
         data = [ImageGenItem {
             b64_json = b64,

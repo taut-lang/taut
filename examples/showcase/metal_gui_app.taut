@@ -83,7 +83,7 @@ fn render_gui_frame(
 ) {
     let full_src = openui_preset_for_mode(mode)
     let cur_src = if stream_cursor < len(full_src) {
-        str_slice(full_src, 0, stream_cursor)
+        full_src[..stream_cursor]
     } else {
         full_src
     }
@@ -304,7 +304,7 @@ pub fn main() Int {
                     dirty = true
                 } else if kc == 51 { // Backspace
                     if len(prompt_buf) > 0 {
-                        prompt_buf = str_slice(prompt_buf, 0, len(prompt_buf) - 1)
+                        prompt_buf = prompt_buf[..len(prompt_buf) - 1]
                         dirty = true
                     }
                 } else if is_cmd && (ev.b == 118 || ev.b == 86) { // Cmd+V Paste!

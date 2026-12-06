@@ -27,7 +27,7 @@ pure fn pg_u32_frame(tag Int, code Int) Bytes {
 pure fn pg_sasl_offer() Bytes {
     // 'R' auth_code=10 + "SCRAM-SHA-256\0\0"
     let mech = text_to_bytes("SCRAM-SHA-256")
-    let total = 4 + 4 + bytes_len(mech) + 2
+    let total = 4 + 4 + mech.len() + 2
     var b = bytes_new(total + 1)
     b = bytes_push(b, 82)
     b = bytes_push(b, (total >> 24) & 255)
@@ -45,7 +45,7 @@ pure fn pg_sasl_offer() Bytes {
 
 pure fn pg_sasl_continue(sf Text) Bytes {
     let sb = text_to_bytes(sf)
-    let total = 4 + 4 + bytes_len(sb)
+    let total = 4 + 4 + sb.len()
     var b = bytes_new(total + 1)
     b = bytes_push(b, 82)
     b = bytes_push(b, (total >> 24) & 255)
@@ -111,7 +111,7 @@ fn test_postgres_wire_v3_and_live_scram_extended_query_server() {
             net_write(cfd, pg_encode_ready_for_query(73))
             // 7. Read Extended Query batch (Parse + Bind + Execute + Sync)
             let qreq = net_read(cfd, 2048)
-            let ok_parse = bytes_len(qreq) > 0 && (bytes_get(qreq, 0) as Int) == 80 // 'P'
+            let ok_parse = qreq.len() > 0 && (bytes_get(qreq, 0) as Int) == 80 // 'P'
             // 8. Send RowDescription(["id", "price"]) + DataRow(["42", "50000"]) + ReadyForQuery('I')
             net_write(cfd, pg_encode_row_desc(["id", "price"]))
             net_write(cfd, pg_encode_data_row([Some("42"), Some("50000")]))
@@ -124,7 +124,7 @@ fn test_postgres_wire_v3_and_live_scram_extended_query_server() {
 
     // Verify SSLRequest wire frame encoding (length=8, code=80877103 = 0x04D2162F)
     let ssl_req = pg_encode_ssl_request()
-    assert bytes_len(ssl_req) == 8
+    assert ssl_req.len() == 8
     assert (bytes_read_u32_be(ssl_req, 0) as Int) == 8
     assert (bytes_read_u32_be(ssl_req, 4) as Int) == 80877103
 

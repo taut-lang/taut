@@ -149,7 +149,7 @@ pub fn ai_compile_pipelines() Result[AiPipelines, Text] {
         return Err("Failed to compile Taut-emitted MSL library")
     }
     let p = AiPipelines {
-        lib = lib,
+        lib,
         embed_q8_0         = gpu_pipe_get(lib, "k_embed_q8_0"),
         embed_q4_0         = gpu_pipe_get(lib, "k_embed_q4_0"),
         embed_q6_k         = gpu_pipe_get(lib, "k_embed_q6_k"),

@@ -123,21 +123,21 @@ impl ops.StateMachine for TautCliAgentFence {
         match ev {
             StartTurn => {
                 if self.exec_epoch < 4 {
-                    Ok(TautCliAgentFence { branch_id = self.branch_id, exec_epoch = self.exec_epoch + 1, turns_done = self.turns_done + 1, stale_writes = self.stale_writes })
+                    Ok(TautCliAgentFence { ..self, exec_epoch = self.exec_epoch + 1, turns_done = self.turns_done + 1 })
                 } else {
                     Err(Disabled)
                 }
             }
             ForkBranch => {
                 if self.branch_id < 3 && self.exec_epoch < 4 {
-                    Ok(TautCliAgentFence { branch_id = self.branch_id + 1, exec_epoch = self.exec_epoch + 1, turns_done = self.turns_done, stale_writes = self.stale_writes })
+                    Ok(TautCliAgentFence { ..self, branch_id = self.branch_id + 1, exec_epoch = self.exec_epoch + 1 })
                 } else {
                     Err(Disabled)
                 }
             }
             StaleWorkerCommit => {
                 if self.exec_epoch >= 1 {
-                    Ok(TautCliAgentFence { branch_id = self.branch_id, exec_epoch = self.exec_epoch, turns_done = self.turns_done, stale_writes = self.stale_writes + 1 })
+                    Ok(TautCliAgentFence { ..self, stale_writes = self.stale_writes + 1 })
                 } else {
                     Err(Disabled)
                 }
@@ -184,8 +184,8 @@ pub fn run_agent_turn(
     while rounds < 12 {
         rounds += 1
         let req = llm.LlmRequest {
-            session_id = session_id,
-            instructions = instructions,
+            session_id,
+            instructions,
             input_items = items,
             tools = tools_schema,
             stream = true

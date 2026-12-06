@@ -85,12 +85,7 @@ impl GameWorld {
                     Some(tr) => {
                         match self.velocities.get(h) {
                             Some(v) => {
-                                let next_tr = Transform2D {
-                                    x = tr.x + v.vx * dt,
-                                    y = tr.y + v.vy * dt,
-                                    w = tr.w,
-                                    h = tr.h,
-                                }
+                                let next_tr = Transform2D { ..tr, x = tr.x + v.vx * dt, y = tr.y + v.vy * dt }
                                 self.transforms.set(h, next_tr)
                                 updated += 1
                             }
@@ -165,14 +160,20 @@ pub pure fn sys_broadphase_aabb(w GameWorld) types.NonNegative {
 /// Pure-Taut compile-time ECS system schedule reflection built via generic `fns_with_attr(attr_id(ecs_system))`.
 pub comptime fn build_ecs_schedule_manifest() Text {
     let syss = fns_with_attr(attr_id(ecs_system))
-    var names = ""
+    let b = buf_new()
+    buf_push_str(b, "pub pure fn registered_ecs_systems() List[Text] { [")
     var i = 0
     while i < len(syss) {
-        if i > 0 { names = names ++ ", " }
-        names = names ++ "\"" ++ syss[i].arg ++ ":" ++ syss[i].name ++ "\""
+        if i > 0 { buf_push_str(b, ", ") }
+        buf_push_str(b, "\"")
+        buf_push_str(b, syss[i].arg)
+        buf_push_str(b, ":")
+        buf_push_str(b, syss[i].name)
+        buf_push_str(b, "\"")
         i += 1
     }
-    "pub pure fn registered_ecs_systems() List[Text] { [" ++ names ++ "] }\n"
+    buf_push_str(b, "] }\n")
+    buf_finish(b)
 }
 
 build_ecs_schedule_manifest!()

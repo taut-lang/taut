@@ -214,7 +214,7 @@ pure fn generate_candles(asset Int) List[Candle] {
         let low = f_max(1.0, body_lo - wick_dn)
         let abs_d = if d < 0 { 0 - d } else { d }
         let vol = 22.0 + ((abs_d * 5 + (wave + 3) * 4) as Float)
-        out = push(out, Candle { open = open, high = high, low = low, close = close, vol = vol })
+        out = push(out, Candle { open, high, low, close, vol })
         prev_close = close
         i += 1
     }
@@ -305,12 +305,12 @@ pure fn run_dual_ma_backtest(candles List[Candle], fast_w Int, slow_w Int) Backt
         ma_fast = ma_f,
         ma_slow = ma_s,
         equity = eq_curve,
-        signals = signals,
-        final_eq = final_eq,
-        ret_pct = ret_pct,
-        max_dd = max_dd,
-        trades = trades,
-        wins = wins,
+        signals,
+        final_eq,
+        ret_pct,
+        max_dd,
+        trades,
+        wins,
     }
 }
 
@@ -385,7 +385,7 @@ fn run_gpu_grid_sweep(candles List[Candle], gpu_ready Bool) GridSweepResult {
         best_slow = best_s,
         best_ret = best_r,
         gpu_us = elapsed_us,
-        used_gpu = used_gpu,
+        used_gpu,
     }
 }
 

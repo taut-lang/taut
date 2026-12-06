@@ -57,10 +57,10 @@ pub pure fn http_status_reason(code Int) Text {
 
 pub pure fn http_response(status Int, content_type Text, body Text) HttpResponse {
     HttpResponse {
-        status = status
+        status
         reason = http_status_reason(status)
         headers = [HttpHeader { name = "Content-Type", value = content_type }]
-        body = body
+        body
         keep_alive = true
     }
 }
@@ -86,7 +86,7 @@ pub pure fn http_bad_request(msg Text) HttpResponse {
 }
 
 pure fn ascii_lower_byte(b Int) Int {
-    if b >= 65 && b <= 90 {
+    if b >= b'A' && b <= b'Z' {
         b + 32
     } else {
         b
@@ -130,17 +130,17 @@ impl HttpRequest {
         var pos = 0
         while pos < qlen {
             var amp = pos
-            while amp < qlen && byte_at(q, amp) != 38 {
+            while amp < qlen && byte_at(q, amp) != b'&' {
                 amp += 1
             }
             var eq = pos
-            while eq < amp && byte_at(q, eq) != 61 {
+            while eq < amp && byte_at(q, eq) != b'=' {
                 eq += 1
             }
-            let k = str_slice(q, pos, eq)
+            let k = q[pos..eq]
             if k == key {
                 if eq < amp {
-                    return Some(str_slice(q, eq + 1, amp))
+                    return Some(q[eq + 1..amp])
                 } else {
                     return Some("")
                 }
@@ -154,7 +154,7 @@ impl HttpRequest {
 impl HttpResponse {
     pub pure fn with_header(self, name Text, value Text) HttpResponse {
         var hs = self.headers
-        hs = push(hs, HttpHeader { name = name, value = value })
+        hs = push(hs, HttpHeader { name, value })
         HttpResponse {
             status = self.status
             reason = self.reason
@@ -181,7 +181,7 @@ pure fn find_crlf(s Text, from Int) Int {
     let n = len(s)
     var i = from
     while i + 1 < n {
-        if byte_at(s, i) == 13 && byte_at(s, i + 1) == 10 {
+        if byte_at(s, i) == b'\r' && byte_at(s, i + 1) == b'\n' {
             return i
         }
         i += 1
@@ -193,7 +193,7 @@ pure fn find_header_end(s Text) Int {
     let n = len(s)
     var i = 0
     while i + 3 < n {
-        if byte_at(s, i) == 13 && byte_at(s, i + 1) == 10 && byte_at(s, i + 2) == 13 && byte_at(s, i + 3) == 10 {
+        if byte_at(s, i) == b'\r' && byte_at(s, i + 1) == b'\n' && byte_at(s, i + 2) == b'\r' && byte_at(s, i + 3) == b'\n' {
             return i
         }
         i += 1
@@ -204,13 +204,13 @@ pure fn find_header_end(s Text) Int {
 pure fn parse_decimal_int(s Text) Int {
     let n = len(s)
     var i = 0
-    while i < n && (byte_at(s, i) == 32 || byte_at(s, i) == 9) {
+    while i < n && (byte_at(s, i) == b' ' || byte_at(s, i) == b'\t') {
         i += 1
     }
     var acc = 0
     while i < n {
         let b = byte_at(s, i)
-        if b >= 48 && b <= 57 {
+        if b >= b'0' && b <= b'9' {
             acc = acc * 10 + (b - 48)
             i += 1
         } else {
@@ -223,17 +223,17 @@ pure fn parse_decimal_int(s Text) Int {
 pure fn parse_hex_int(s Text) Int {
     let n = len(s)
     var i = 0
-    while i < n && (byte_at(s, i) == 32 || byte_at(s, i) == 9) {
+    while i < n && (byte_at(s, i) == b' ' || byte_at(s, i) == b'\t') {
         i += 1
     }
     var acc = 0
     while i < n {
         let b = byte_at(s, i)
-        if b >= 48 && b <= 57 {
+        if b >= b'0' && b <= b'9' {
             acc = acc * 16 + (b - 48)
-        } else if b >= 65 && b <= 70 {
+        } else if b >= b'A' && b <= b'F' {
             acc = acc * 16 + (b - 55)
-        } else if b >= 97 && b <= 102 {
+        } else if b >= b'a' && b <= b'f' {
             acc = acc * 16 + (b - 87)
         } else {
             break
@@ -245,14 +245,14 @@ pure fn parse_hex_int(s Text) Int {
 
 pure fn trim_slice(s Text, start Int, end Int) Text {
     var a = start
-    while a < end && (byte_at(s, a) == 32 || byte_at(s, a) == 9 || byte_at(s, a) == 13) {
+    while a < end && (byte_at(s, a) == b' ' || byte_at(s, a) == b'\t' || byte_at(s, a) == b'\r') {
         a += 1
     }
     var b = end
-    while b > a && (byte_at(s, b - 1) == 32 || byte_at(s, b - 1) == 9 || byte_at(s, b - 1) == 13) {
+    while b > a && (byte_at(s, b - 1) == b' ' || byte_at(s, b - 1) == b'\t' || byte_at(s, b - 1) == b'\r') {
         b -= 1
     }
-    str_slice(s, a, b)
+    s[a..b]
 }
 
 pure fn trim_ascii(s Text) Text {
@@ -269,7 +269,7 @@ pure fn decode_chunked_body(raw Text, start Int) Option[(Text, Int)] {
             tb.finish()
             return None
         }
-        let sz_line = str_slice(raw, pos, line_end)
+        let sz_line = raw[pos..line_end]
         let chunk_sz = parse_hex_int(sz_line)
         let data_start = line_end + 2
         if chunk_sz == 0 {
@@ -283,7 +283,7 @@ pure fn decode_chunked_body(raw Text, start Int) Option[(Text, Int)] {
             tb.finish()
             return None
         }
-        tb.push_str(str_slice(raw, data_start, data_start + chunk_sz))
+        tb.push_str(raw[data_start..data_start + chunk_sz])
         pos = data_start + chunk_sz + 2
     }
     None
@@ -301,20 +301,20 @@ pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)] {
     }
     // Parse request line: `METHOD TARGET HTTP/1.x`
     var sp1 = 0
-    while sp1 < line0_end && byte_at(raw, sp1) != 32 {
+    while sp1 < line0_end && byte_at(raw, sp1) != b' ' {
         sp1 += 1
     }
     if sp1 >= line0_end {
         return None
     }
     var sp2 = sp1 + 1
-    while sp2 < line0_end && byte_at(raw, sp2) != 32 {
+    while sp2 < line0_end && byte_at(raw, sp2) != b' ' {
         sp2 += 1
     }
-    let method = str_slice(raw, 0, sp1)
-    let target = str_slice(raw, sp1 + 1, sp2)
+    let method = raw[..sp1]
+    let target = raw[sp1 + 1..sp2]
     let version = if sp2 + 1 < line0_end {
-        str_slice(raw, sp2 + 1, line0_end)
+        raw[sp2 + 1..line0_end]
     } else {
         "HTTP/1.1"
     }
@@ -322,12 +322,12 @@ pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)] {
     // Split target into path and query (`?` == 63)
     var qidx = 0
     let tlen = len(target)
-    while qidx < tlen && byte_at(target, qidx) != 63 {
+    while qidx < tlen && byte_at(target, qidx) != b'?' {
         qidx += 1
     }
-    let path = str_slice(target, 0, qidx)
+    let path = target[..qidx]
     let query = if qidx + 1 < tlen {
-        str_slice(target, qidx + 1, tlen)
+        target[qidx + 1..tlen]
     } else {
         ""
     }
@@ -342,7 +342,7 @@ pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)] {
         let nl = find_crlf(raw, pos)
         let lend = if nl < 0 || nl > hend { hend } else { nl }
         var colon = pos
-        while colon < lend && byte_at(raw, colon) != 58 {
+        while colon < lend && byte_at(raw, colon) != b':' {
             colon += 1
         }
         if colon < lend {
@@ -376,13 +376,13 @@ pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)] {
         match decode_chunked_body(raw, body_start) {
             Some((body, consumed)) => {
                 let req = HttpRequest {
-                    method = method
-                    target = target
-                    path = path
-                    query = query
-                    headers = headers
-                    body = body
-                    keep_alive = keep_alive
+                    method
+                    target
+                    path
+                    query
+                    headers
+                    body
+                    keep_alive
                 }
                 return Some((req, consumed))
             }
@@ -394,18 +394,18 @@ pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)] {
         return None
     }
     let body = if content_len > 0 {
-        str_slice(raw, body_start, total_need)
+        raw[body_start..total_need]
     } else {
         ""
     }
     let req = HttpRequest {
-        method = method
-        target = target
-        path = path
-        query = query
-        headers = headers
-        body = body
-        keep_alive = keep_alive
+        method
+        target
+        path
+        query
+        headers
+        body
+        keep_alive
     }
     Some((req, total_need))
 }
@@ -503,16 +503,16 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
     }
     // Status line: `HTTP/1.1 200 OK`
     var sp1 = 0
-    while sp1 < line0_end && byte_at(raw, sp1) != 32 {
+    while sp1 < line0_end && byte_at(raw, sp1) != b' ' {
         sp1 += 1
     }
     var sp2 = sp1 + 1
-    while sp2 < line0_end && byte_at(raw, sp2) != 32 {
+    while sp2 < line0_end && byte_at(raw, sp2) != b' ' {
         sp2 += 1
     }
-    let status = parse_decimal_int(str_slice(raw, sp1 + 1, sp2))
+    let status = parse_decimal_int(raw[sp1 + 1..sp2])
     let reason = if sp2 + 1 < line0_end {
-        str_slice(raw, sp2 + 1, line0_end)
+        raw[sp2 + 1..line0_end]
     } else {
         http_status_reason(status)
     }
@@ -527,12 +527,12 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
         let nl = find_crlf(raw, pos)
         let lend = if nl < 0 || nl > hend { hend } else { nl }
         var colon = pos
-        while colon < lend && byte_at(raw, colon) != 58 {
+        while colon < lend && byte_at(raw, colon) != b':' {
             colon += 1
         }
         if colon < lend {
-            let hname = trim_ascii(str_slice(raw, pos, colon))
-            let hval = trim_ascii(str_slice(raw, colon + 1, lend))
+            let hname = trim_ascii(raw[pos..colon])
+            let hval = trim_ascii(raw[colon + 1..lend])
             if ascii_eq_ignore_case(hname, "content-length") {
                 content_len = parse_decimal_int(hval)
                 has_cl = true
@@ -555,11 +555,11 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
         match decode_chunked_body(raw, body_start) {
             Some((body, consumed)) => {
                 return Some((HttpResponse {
-                            status = status
-                            reason = reason
-                            headers = headers
-                            body = body
-                            keep_alive = keep_alive
+                            status
+                            reason
+                            headers
+                            body
+                            keep_alive
                         }, consumed))
             }
             None => { return None }
@@ -571,25 +571,25 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
             return None
         }
         let body = if content_len > 0 {
-            str_slice(raw, body_start, total)
+            raw[body_start..total]
         } else {
             ""
         }
         return Some((HttpResponse {
-                    status = status
-                    reason = reason
-                    headers = headers
-                    body = body
-                    keep_alive = keep_alive
+                    status
+                    reason
+                    headers
+                    body
+                    keep_alive
                 }, total))
     }
-    let body = str_slice(raw, body_start, len(raw))
+    let body = raw[body_start..]
     Some((HttpResponse {
-                status = status
-                reason = reason
-                headers = headers
-                body = body
-                keep_alive = keep_alive
+                status
+                reason
+                headers
+                body
+                keep_alive
             }, len(raw)))
 }
 
@@ -869,13 +869,7 @@ pub fn http_serve_multiplexed(
                                 let req_ka = req.keep_alive
                                 var res = handler(req)
                                 if !req_ka {
-                                    res = HttpResponse {
-                                        status = res.status
-                                        reason = res.reason
-                                        headers = res.headers
-                                        body = res.body
-                                        keep_alive = false
-                                    }
+                                    res = HttpResponse { ..res, keep_alive = false }
                                 }
                                 let wire = encode_http_response(res)
                                 let wn = net_write_text(tok, wire)
@@ -885,7 +879,7 @@ pub fn http_serve_multiplexed(
                                 } else {
                                     let cur = conn_bufs[slot]
                                     if consumed < len(cur) {
-                                        conn_bufs[slot] = str_slice(cur, consumed, len(cur))
+                                        conn_bufs[slot] = cur[consumed..]
                                     } else {
                                         conn_bufs[slot] = ""
                                     }
@@ -1041,13 +1035,7 @@ pub fn http_serve_multiplexed_hardened(
                                 let req_ka = req.keep_alive
                                 var res = handler(req)
                                 if !req_ka {
-                                    res = HttpResponse {
-                                        status = res.status
-                                        reason = res.reason
-                                        headers = res.headers
-                                        body = res.body
-                                        keep_alive = false
-                                    }
+                                    res = HttpResponse { ..res, keep_alive = false }
                                 }
                                 let wire = encode_http_response(res)
                                 let wn = net_write_text(tok, wire)
@@ -1058,7 +1046,7 @@ pub fn http_serve_multiplexed_hardened(
                                 } else {
                                     let cur = conn_bufs[slot]
                                     if consumed < len(cur) {
-                                        conn_bufs[slot] = str_slice(cur, consumed, len(cur))
+                                        conn_bufs[slot] = cur[consumed..]
                                     } else {
                                         // Release idle buffer immediately so stalled keep-alive sockets retain 0 heap buffer
                                         conn_bufs[slot] = ""
@@ -1142,7 +1130,7 @@ pub fn http_connect(host_port Text) Result[HttpConn, Text] {
         Err("failed to connect to " ++ host_port)
     } else {
         net_set_nodelay(fd, true)
-        Ok(HttpConn { fd = fd, host = host_port, buf = "" })
+        Ok(HttpConn { fd, host = host_port, buf = "" })
     }
 }
 
@@ -1173,7 +1161,7 @@ impl HttpConn {
                 match parsed {
                     Some((res, consumed)) => {
                         if consumed < len(raw) {
-                            self.buf = str_slice(raw, consumed, len(raw))
+                            self.buf = raw[consumed..]
                         } else {
                             self.buf = ""
                         }

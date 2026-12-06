@@ -17,9 +17,9 @@ impl Dotenv {
         while pos < n {
             let p_ok = types.clamp_non_neg(pos)
             let nl = content.find_from("\n", p_ok).unwrap_or(n)
-            let line = str_slice(content, p_ok, nl).trim()
+            let line = content[p_ok..nl].trim()
             pos = nl + 1
-            if line.is_empty() || byte_at(line, 0) == 35 {
+            if line.is_empty() || byte_at(line, 0) == b'#' {
                 continue
             }
             let clean = match line.strip_prefix("export ") {
@@ -32,14 +32,14 @@ impl Dotenv {
                     if eq == 0 {
                         continue
                     }
-                    let k = str_slice(clean, 0, eq).trim()
-                    var v = str_slice(clean, eq + 1, clean.len()).trim()
+                    let k = clean[..eq].trim()
+                    var v = clean[eq + 1..].trim()
                     let vlen = v.len()
                     if vlen >= 2 {
                         let first = byte_at(v, 0)
                         let last = byte_at(v, vlen - 1)
-                        if (first == 34 && last == 34) || (first == 39 && last == 39) {
-                            v = str_slice(v, 1, vlen - 1)
+                        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+                            v = v[1..vlen - 1]
                         }
                     }
                     out.set(k, v)

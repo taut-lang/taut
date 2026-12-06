@@ -212,6 +212,6 @@ requires len(atlas.pixels) == atlas.atlas_w * atlas.atlas_h && scale > 0.0
     }
     Ok(TextRasterResult {
             atlas = GlyphAtlasBuffer { atlas_w = aw, atlas_h = ah, packer = cur_packer, pixels = cur_pixels },
-            quads = quads,
+            quads,
     })
 }

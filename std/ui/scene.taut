@@ -132,7 +132,7 @@ pub pure fn layout_to_scene(
         }
         i += 1
     }
-    SceneGraph { width = width, height = height, quads = quads }
+    SceneGraph { width, height, quads }
 }
 
 /// One-shot pure pipeline: `VNode` -> Flexbox `LayoutBox`es -> GPU `SceneGraph`.
@@ -178,23 +178,16 @@ pub pure fn scene_clip_quads(scene SceneGraph, clip ClipRect) SceneGraph {
         let y2 = if qy + qh < cy2 { qy + qh } else { cy2 }
         if x2 > x1 && y2 > y1 {
             out = push(out, SceneQuad {
+                    ..q,
                     x = x1 as Float32,
                     y = y1 as Float32,
                     w = (x2 - x1) as Float32,
-                    h = (y2 - y1) as Float32,
-                    r = q.r,
-                    g = q.g,
-                    b = q.b,
-                    a = q.a,
-                    radius = q.radius,
-                    border_w = q.border_w,
-                    br = q.br,
-                    bg = q.bg,
+                    h = (y2 - y1) as Float32
             })
         }
         i += 1
     }
-    SceneGraph { width = scene.width, height = scene.height, quads = out }
+    SceneGraph { ..scene, quads = out }
 }
 
 pub record GlyphAtlasRect {
@@ -218,8 +211,8 @@ pub record GlyphAtlasPacker {
 impl GlyphAtlasPacker {
     pub pure fn new(atlas_w types.Positive, atlas_h types.Positive) GlyphAtlasPacker {
         GlyphAtlasPacker {
-            atlas_w = atlas_w,
-            atlas_h = atlas_h,
+            atlas_w,
+            atlas_h,
             cursor_x = 0,
             cursor_y = 0,
             shelf_h = 0,
@@ -245,7 +238,7 @@ impl GlyphAtlasPacker {
             return Err("glyph atlas full")
         }
         let rect = GlyphAtlasRect {
-            codepoint = codepoint,
+            codepoint,
             x = types.clamp_non_neg(cx),
             y = types.clamp_non_neg(cy),
             w = gw,
@@ -254,12 +247,11 @@ impl GlyphAtlasPacker {
         let next_sh = if gh > sh { gh } else { sh }
         let next_glyphs = push(self.glyphs, rect)
         let next = GlyphAtlasPacker {
-            atlas_w = self.atlas_w,
-            atlas_h = self.atlas_h,
+            ..self,
             cursor_x = types.clamp_non_neg(cx + gw),
             cursor_y = types.clamp_non_neg(cy),
             shelf_h = types.clamp_non_neg(next_sh),
-            glyphs = next_glyphs,
+            glyphs = next_glyphs
         }
         Ok((next, rect))
     }
@@ -300,7 +292,7 @@ pub pure fn layout_to_a11y_tree(boxes List[layout.LayoutBox]) List[A11yNode] {
             RoleGeneric
         }
         out = push(out, A11yNode {
-                role = role,
+                role,
                 label = if len(bx.label) > 0 { bx.label } else { bx.kind },
                 x = bx.rect.x,
                 y = bx.rect.y,

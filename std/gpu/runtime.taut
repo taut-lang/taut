@@ -96,13 +96,13 @@ fn graph_try(a tensor.Tensor2D, w tensor.Tensor2D, b tensor.Tensor2D, w2 tensor.
     }
     let completed = if second { status + 2 } else { status }
     unsafe { tn_linear_relu_record(completed) }
-    let output tensor.Tensor2D = tensor.Tensor2D { rows = a.rows, cols = cols, data = data }
-    Ok(GraphExecution { output = output, trace = graph_trace(completed) })
+    let output tensor.Tensor2D = tensor.Tensor2D { rows = a.rows, cols, data }
+    Ok(GraphExecution { output, trace = graph_trace(completed) })
 }
 
 fn graph_cpu_result(output tensor.Tensor2D, status Int) GraphExecution {
     unsafe { tn_linear_relu_record(status) }
-    GraphExecution { output = output, trace = graph_trace(status) }
+    GraphExecution { output, trace = graph_trace(status) }
 }
 
 fn graph_error(status Int) Text {

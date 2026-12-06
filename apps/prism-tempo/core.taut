@@ -439,9 +439,9 @@ pub pure fn make_enemy(id Int, kind Int, x Float, z Float) EnemyUnit {
     let hp = if kind == ENEMY_SENTINEL { 3 } else { 1 }
     let rad = if kind == ENEMY_SENTINEL { 0.62 } else { 0.45 }
     EnemyUnit {
-        id = id, kind = kind, weapon = w,
-        x = x, y = 0.0, z = z, vx = 0.0, vz = 0.0, yaw = 0.0,
-        hp = hp, max_hp = hp, radius = rad,
+        id, kind, weapon = w,
+        x, y = 0.0, z, vx = 0.0, vz = 0.0, yaw = 0.0,
+        hp, max_hp = hp, radius = rad,
         fire_cd = 0.75 + ((id % 3) as Float) * 0.25,
         telegraph = 0.0, stunned = 0.0,
         strafe = if (id % 2) == 0 { 1.0 } else { -1.0 },
@@ -451,8 +451,8 @@ pub pure fn make_enemy(id Int, kind Int, x Float, z Float) EnemyUnit {
 
 pub pure fn make_pedestal_weapon(id Int, kind Int, x Float, y Float, z Float) WorldWeapon {
     WorldWeapon {
-        id = id, kind = kind, ammo = weapon_max_ammo(kind),
-        x = x, y = y, z = z, vx = 0.0, vy = 0.0, vz = 0.0,
+        id, kind, ammo = weapon_max_ammo(kind),
+        x, y, z, vx = 0.0, vy = 0.0, vz = 0.0,
         yaw = 0.4, mode = 0, age = 0.0, alive = true,
     }
 }
@@ -625,13 +625,13 @@ pub pure fn build_arena_world(
     }
 
     PrismWorld {
-        seed = seed, phase = PHASE_PLAYING, arena = arena,
-        half_w = half_w, half_d = half_d,
+        seed, phase = PHASE_PLAYING, arena,
+        half_w, half_d,
         time_scale = 0.038, hitstop = 0.0, sim_time = 0.0, real_time = 0.0,
-        relics = relics, next_id = 100,
-        player = player,
+        relics, next_id = 100,
+        player,
         obstacles = obs, glass_walls = glass,
-        enemies = enemies, weapons = weapons,
+        enemies, weapons,
         bullets = [], shards = [],
         flash_msg = arena_title(arena), flash_t = 1.6, sfx_mask = 0,
     }
@@ -672,7 +672,7 @@ pub pure fn spawn_shatter_burst(
             vz = (u3 - 0.5) * 9.5,
             yaw = u1 * TWO_PI_F,
             scale = 0.14 + u3 * 0.18,
-            mat = mat,
+            mat,
             age = 0.0,
             alive = true,
         })
@@ -699,13 +699,15 @@ pub pure fn prism_pick_relic(w PrismWorld, choice Int) PrismWorld {
         )
     } else {
         PrismWorld {
-            seed = w.seed, phase = PHASE_VICTORY, arena = w.arena,
-            half_w = w.half_w, half_d = w.half_d,
-            time_scale = 0.04, hitstop = 0.0, sim_time = w.sim_time, real_time = w.real_time,
-            relics = next_relics, next_id = w.next_id,
-            player = w.player, obstacles = w.obstacles, glass_walls = w.glass_walls,
-            enemies = w.enemies, weapons = w.weapons, bullets = [], shards = w.shards,
-            flash_msg = "GALLERY CLEARED", flash_t = 3.0, sfx_mask = 0,
+            ..w,
+            phase = PHASE_VICTORY,
+            time_scale = 0.04,
+            hitstop = 0.0,
+            relics = next_relics,
+            bullets = [],
+            flash_msg = "GALLERY CLEARED",
+            flash_t = 3.0,
+            sfx_mask = 0
         }
     }
 }
@@ -835,10 +837,7 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
             while k < len(weapons) {
                 let c = weapons[k]
                 if k == caught_idx {
-                    next_ws = push(next_ws, WorldWeapon {
-                        id = c.id, kind = c.kind, ammo = c.ammo, x = c.x, y = c.y, z = c.z,
-                        vx = c.vx, vy = c.vy, vz = c.vz, yaw = c.yaw, mode = c.mode, age = c.age, alive = false,
-                    })
+                    next_ws = push(next_ws, WorldWeapon { ..c, alive = false })
                 } else {
                     next_ws = push(next_ws, c)
                 }
@@ -924,8 +923,16 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                             flash_t = 0.9
                             if (w.relics & RELIC_DEFLECT) != 0 {
                                 nb = push(nb, Bullet {
-                                    id = b.id, owner = 1, x = b.x, y = b.y, z = b.z, px = b.x, py = b.y, pz = b.z,
-                                    vx = fwd_x * 26.0, vy = 0.0, vz = fwd_z * 26.0, age = 0.0, alive = true,
+                                    ..b,
+                                    owner = 1,
+                                    px = b.x,
+                                    py = b.y,
+                                    pz = b.z,
+                                    vx = fwd_x * 26.0,
+                                    vy = 0.0,
+                                    vz = fwd_z * 26.0,
+                                    age = 0.0,
+                                    alive = true
                                 })
                             }
                         } else {
@@ -961,17 +968,22 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                             shards = sh2
                             seed = s2
                             ne = push(ne, EnemyUnit {
-                                id = e.id, kind = e.kind, weapon = e.weapon, x = e.x, y = e.y, z = e.z,
-                                vx = 0.0, vz = 0.0, yaw = e.yaw, hp = 0, max_hp = e.max_hp, radius = e.radius,
-                                fire_cd = e.fire_cd, telegraph = 0.0, stunned = 0.0, strafe = e.strafe,
-                                alive = false, disarmed = true,
+                                ..e,
+                                vx = 0.0,
+                                vz = 0.0,
+                                hp = 0,
+                                telegraph = 0.0,
+                                stunned = 0.0,
+                                alive = false,
+                                disarmed = true
                             })
                         } else {
                             ne = push(ne, EnemyUnit {
-                                id = e.id, kind = e.kind, weapon = e.weapon, x = e.x, y = e.y, z = e.z,
-                                vx = e.vx, vz = e.vz, yaw = e.yaw, hp = nhp, max_hp = e.max_hp, radius = e.radius,
-                                fire_cd = e.fire_cd, telegraph = 0.0, stunned = 0.8, strafe = e.strafe,
-                                alive = true, disarmed = e.disarmed,
+                                ..e,
+                                hp = nhp,
+                                telegraph = 0.0,
+                                stunned = 0.8,
+                                alive = true
                             })
                         }
                     } else {
@@ -1014,9 +1026,14 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
             if it.mode == 0 {
                 // Pedestal float spin
                 next_weapons = push(next_weapons, WorldWeapon {
-                    id = it.id, kind = it.kind, ammo = it.ammo,
-                    x = it.x, y = it.y, z = it.z, vx = 0.0, vy = 0.0, vz = 0.0,
-                    yaw = pt_wrap_angle(it.yaw + sim_dt * 2.2), mode = 0, age = it.age + sim_dt, alive = true,
+                    ..it,
+                    vx = 0.0,
+                    vy = 0.0,
+                    vz = 0.0,
+                    yaw = pt_wrap_angle(it.yaw + sim_dt * 2.2),
+                    mode = 0,
+                    age = it.age + sim_dt,
+                    alive = true
                 })
             } else {
                 var nx = it.x + it.vx * sim_dt
@@ -1041,7 +1058,7 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                             let (sh2, s2) = spawn_shatter_burst(shards, seed, nx, ny, nz, MAT_SHARD_GLASS, 12)
                             shards = sh2
                             seed = s2
-                            next_g = push(next_g, GlassPane { cx = gp.cx, cy = gp.cy, cz = gp.cz, sx = gp.sx, sy = gp.sy, sz = gp.sz, intact = false })
+                            next_g = push(next_g, GlassPane { ..gp, intact = false })
                         } else {
                             next_g = push(next_g, gp)
                         }
@@ -1069,10 +1086,16 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                                     seed = s2
                                 }
                                 ne = push(ne, EnemyUnit {
-                                    id = e.id, kind = e.kind, weapon = WEAPON_FISTS, x = e.x, y = e.y, z = e.z,
-                                    vx = 0.0, vz = 0.0, yaw = e.yaw, hp = if nhp > 0 { nhp } else { 0 }, max_hp = e.max_hp,
-                                    radius = e.radius, fire_cd = 1.2, telegraph = 0.0, stunned = 1.4, strafe = e.strafe,
-                                    alive = nhp > 0, disarmed = true,
+                                    ..e,
+                                    weapon = WEAPON_FISTS,
+                                    vx = 0.0,
+                                    vz = 0.0,
+                                    hp = if nhp > 0 { nhp } else { 0 },
+                                    fire_cd = 1.2,
+                                    telegraph = 0.0,
+                                    stunned = 1.4,
+                                    alive = nhp > 0,
+                                    disarmed = true
                                 })
                                 if it.kind == WEAPON_BOTTLE { nalive = false } else { nmode = 1; nvx = -nvx * 0.25; nvz = -nvz * 0.25; nvy = 3.5 }
                             } else {
@@ -1095,10 +1118,15 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                                 hitstop = 0.04
                                 sfx = sfx | 2
                                 ne = push(ne, EnemyUnit {
-                                    id = e.id, kind = e.kind, weapon = WEAPON_FISTS, x = e.x, y = e.y, z = e.z,
-                                    vx = 0.0, vz = 0.0, yaw = e.yaw, hp = e.hp, max_hp = e.max_hp,
-                                    radius = e.radius, fire_cd = 1.4, telegraph = 0.0, stunned = 1.8, strafe = e.strafe,
-                                    alive = true, disarmed = true,
+                                    ..e,
+                                    weapon = WEAPON_FISTS,
+                                    vx = 0.0,
+                                    vz = 0.0,
+                                    fire_cd = 1.4,
+                                    telegraph = 0.0,
+                                    stunned = 1.8,
+                                    alive = true,
+                                    disarmed = true
                                 })
                                 nmode = 1
                                 nvx = -nvx * 0.2
@@ -1122,13 +1150,17 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                 }
                 if nalive && it.age < 18.0 {
                     next_weapons = push(next_weapons, WorldWeapon {
-                        id = it.id, kind = it.kind, ammo = it.ammo,
+                        ..it,
                         x = pt_clamp(nx, -w.half_w + 0.5, w.half_w - 0.5),
                         y = ny,
                         z = pt_clamp(nz, -w.half_d + 0.5, w.half_d - 0.5),
-                        vx = nvx, vy = nvy, vz = nvz,
+                        vx = nvx,
+                        vy = nvy,
+                        vz = nvz,
                         yaw = pt_wrap_angle(it.yaw + sim_dt * 6.0),
-                        mode = nmode, age = it.age + sim_dt, alive = true,
+                        mode = nmode,
+                        age = it.age + sim_dt,
+                        alive = true
                     })
                 }
             }
@@ -1182,7 +1214,7 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                         let (sh2, s2) = spawn_shatter_burst(shards, seed, nx, ny, nz, MAT_SHARD_GLASS, 14)
                         shards = sh2
                         seed = s2
-                        ng = push(ng, GlassPane { cx = gp.cx, cy = gp.cy, cz = gp.cz, sx = gp.sx, sy = gp.sy, sz = gp.sz, intact = false })
+                        ng = push(ng, GlassPane { ..gp, intact = false })
                     } else {
                         ng = push(ng, gp)
                     }
@@ -1226,18 +1258,24 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                                 next_id += 1
                             }
                             ne = push(ne, EnemyUnit {
-                                id = e.id, kind = e.kind, weapon = WEAPON_FISTS, x = e.x, y = e.y, z = e.z,
-                                vx = 0.0, vz = 0.0, yaw = e.yaw, hp = 0, max_hp = e.max_hp, radius = e.radius,
-                                fire_cd = e.fire_cd, telegraph = 0.0, stunned = 0.0, strafe = e.strafe,
-                                alive = false, disarmed = true,
+                                ..e,
+                                weapon = WEAPON_FISTS,
+                                vx = 0.0,
+                                vz = 0.0,
+                                hp = 0,
+                                telegraph = 0.0,
+                                stunned = 0.0,
+                                alive = false,
+                                disarmed = true
                             })
                         } else {
                             sfx = sfx | 2
                             ne = push(ne, EnemyUnit {
-                                id = e.id, kind = e.kind, weapon = e.weapon, x = e.x, y = e.y, z = e.z,
-                                vx = e.vx, vz = e.vz, yaw = e.yaw, hp = nhp, max_hp = e.max_hp, radius = e.radius,
-                                fire_cd = e.fire_cd, telegraph = 0.0, stunned = 0.45, strafe = e.strafe,
-                                alive = true, disarmed = e.disarmed,
+                                ..e,
+                                hp = nhp,
+                                telegraph = 0.0,
+                                stunned = 0.45,
+                                alive = true
                             })
                         }
                     } else {
@@ -1271,10 +1309,15 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
 
             if alive {
                 next_bullets = push(next_bullets, Bullet {
-                    id = b.id, owner = b.owner, x = nx, y = ny, z = nz,
-                    px = b.x, py = b.y, pz = b.z,
-                    vx = b.vx, vy = b.vy, vz = b.vz,
-                    age = b.age + sim_dt, alive = true,
+                    ..b,
+                    x = nx,
+                    y = ny,
+                    z = nz,
+                    px = b.x,
+                    py = b.y,
+                    pz = b.z,
+                    age = b.age + sim_dt,
+                    alive = true
                 })
             }
         }
@@ -1357,11 +1400,17 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                 }
             }
             next_enemies = push(next_enemies, EnemyUnit {
-                id = e.id, kind = e.kind, weapon = e.weapon,
-                x = ex, y = 0.0, z = ez, vx = 0.0, vz = 0.0, yaw = eyaw,
-                hp = e.hp, max_hp = e.max_hp, radius = e.radius,
-                fire_cd = fcd, telegraph = tele, stunned = stun, strafe = e.strafe,
-                alive = true, disarmed = e.disarmed,
+                ..e,
+                x = ex,
+                y = 0.0,
+                z = ez,
+                vx = 0.0,
+                vz = 0.0,
+                yaw = eyaw,
+                fire_cd = fcd,
+                telegraph = tele,
+                stunned = stun,
+                alive = true
             })
         } else {
             next_enemies = push(next_enemies, e)
@@ -1379,10 +1428,16 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
             let ny = pt_max(0.08, sh.y + sh.vy * sim_dt)
             let nvy = if ny <= 0.09 { -sh.vy * 0.3 } else { sh.vy - 12.0 * sim_dt }
             next_shards = push(next_shards, Shard {
-                x = sh.x + sh.vx * sim_dt, y = ny, z = sh.z + sh.vz * sim_dt,
-                vx = sh.vx * 0.96, vy = nvy, vz = sh.vz * 0.96,
+                ..sh,
+                x = sh.x + sh.vx * sim_dt,
+                y = ny,
+                z = sh.z + sh.vz * sim_dt,
+                vx = sh.vx * 0.96,
+                vy = nvy,
+                vz = sh.vz * 0.96,
                 yaw = pt_wrap_angle(sh.yaw + sim_dt * 7.0),
-                scale = sh.scale, mat = sh.mat, age = sh.age + sim_dt, alive = true,
+                age = sh.age + sim_dt,
+                alive = true
             })
         }
         si += 1
@@ -1412,23 +1467,31 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
         x = px, y = 0.0, z = pz, yaw = nyaw, pitch = npitch,
         hp = php, max_hp = p.max_hp, shield = pshield,
         weapon = cur_weapon, ammo = cur_ammo,
-        attack_cd = attack_cd, throw_cd = throw_cd,
-        dash_cd = dash_cd, dash_t = dash_t, dash_dx = dash_dx, dash_dz = dash_dz,
-        invuln = invuln, recoil = recoil, flash = flash,
-        combo = combo, combo_t = combo_t, score = score, kills = kills,
-        catches = catches, shattered = shattered, sliced = sliced,
+        attack_cd, throw_cd,
+        dash_cd, dash_t, dash_dx, dash_dz,
+        invuln, recoil, flash,
+        combo, combo_t, score, kills,
+        catches, shattered, sliced,
     }
 
     PrismWorld {
-        seed = seed, phase = next_phase, arena = w.arena,
-        half_w = w.half_w, half_d = w.half_d,
-        time_scale = ts, hitstop = hitstop,
-        sim_time = w.sim_time + sim_dt, real_time = w.real_time + dt,
-        relics = w.relics, next_id = next_id,
+        ..w,
+        seed,
+        phase = next_phase,
+        time_scale = ts,
+        hitstop,
+        sim_time = w.sim_time + sim_dt,
+        real_time = w.real_time + dt,
+        next_id,
         player = next_player,
-        obstacles = w.obstacles, glass_walls = glass,
-        enemies = enemies, weapons = weapons, bullets = bullets, shards = shards,
-        flash_msg = flash_msg, flash_t = flash_t, sfx_mask = sfx,
+        glass_walls = glass,
+        enemies,
+        weapons,
+        bullets,
+        shards,
+        flash_msg,
+        flash_t,
+        sfx_mask = sfx
     }
 }
 
@@ -1499,7 +1562,7 @@ pub pure fn prism_bot_input(w PrismWorld, dt Float) FrameInput {
         }
         if best_d > 5.0 && mx == 0.0 { mz = 0.85 }
     }
-    FrameInput { dt = dt, move_x = mx, move_z = mz, dyaw = dyaw, dpitch = -p.pitch * 0.2, buttons = btns }
+    FrameInput { dt, move_x = mx, move_z = mz, dyaw, dpitch = -p.pitch * 0.2, buttons = btns }
 }
 
 // =========================================================================

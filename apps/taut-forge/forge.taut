@@ -393,7 +393,7 @@ pub fn forge_store_open(db_path Text) Result[ForgeStore, Text] {
         Err(e) => { return Err(e) }
     }
     discard db.exec("INSERT OR IGNORE INTO _forge_migrations(version, name) VALUES (1, '001_create_orders_checked');")
-    Ok(ForgeStore { db = db, lock = mutex_new(0) })
+    Ok(ForgeStore { db, lock = mutex_new(0) })
 }
 
 impl ForgeStore {
@@ -433,7 +433,7 @@ impl ForgeStore {
                         price_cents = req.price_cents,
                         qty = req.qty,
                         total_cents = total,
-                        owner = owner,
+                        owner,
                         status = "confirmed",
                     })
                 }

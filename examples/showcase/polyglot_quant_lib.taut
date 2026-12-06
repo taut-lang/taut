@@ -82,5 +82,5 @@ pub fn scale_float_list(xs List[Float], factor Float) List[Float] {
 
 @ffi.export
 pub fn make_portfolio(ticker Text, shares Int, avg_price Float) Portfolio {
-    Portfolio { ticker = ticker, shares = shares, avg_price = avg_price }
+    Portfolio { ticker, shares, avg_price }
 }

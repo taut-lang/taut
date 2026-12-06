@@ -31,7 +31,7 @@ fn write_all(fd Int, s Text) Bool {
     let total = len(s)
     var off = 0
     while off < total {
-        let slice = if off == 0 { s } else { str_slice(s, off, total) }
+        let slice = if off == 0 { s } else { s[off..total] }
         let n = net_write_text(fd, slice)
         if n <= 0 { return false }
         off += n
@@ -137,7 +137,7 @@ fn read_http_req(fd Int) Option[http.HttpRequest] {
 pure fn parse_image_id_from_path(path Text) Int {
     // Matches `/images/123.png`
     if !path.starts_with("/images/") || !path.ends_with(".png") { return -1 }
-    let inner = str_slice(path, 8, len(path) - 4)
+    let inner = path[8..len(path) - 4]
     if len(inner) == 0 { return -1 }
     var acc = 0
     var i = 0
@@ -158,7 +158,7 @@ pure fn model_basename(path Text) Text {
         if byte_at(path, i) == 47 { slash = i }
         i += 1
     }
-    if slash >= 0 && slash + 1 < n { str_slice(path, slash + 1, n) } else { path }
+    if slash >= 0 && slash + 1 < n { path[slash + 1..n] } else { path }
 }
 
 pub fn main() Int {
@@ -231,10 +231,10 @@ pub fn main() Int {
                         status = "ok",
                         llm = StudioLlmHealth {
                             model = llm_name,
-                            arch = arch,
+                            arch,
                             layers = n_layers,
-                            d_model = d_model,
-                            vram_mb = vram_mb,
+                            d_model,
+                            vram_mb,
                         },
                         image = StudioImageHealth {
                             diffusion_worker = img_worker,

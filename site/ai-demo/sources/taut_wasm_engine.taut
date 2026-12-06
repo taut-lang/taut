@@ -58,7 +58,7 @@ pub record GgufHeaderJson {
 // =========================================================================
 
 pub pure fn parse_gguf_header_json(hdr Bytes) Text {
-    let blen = bytes_len(hdr)
+    let blen = hdr.len()
     if blen < 24 {
         return json.to_json_string(GgufErrorJson { ok = false, error = "header too short" })
     }
@@ -185,9 +185,9 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
         tensors = push(tensors, GgufTensorJson {
             name = bytes_slice_to_text(hdr, ts, ts + tl),
             ty = ggml_ty,
-            d0 = d0,
-            d1 = d1,
-            rel_off = rel_off,
+            d0,
+            d1,
+            rel_off,
             bytes = tbytes,
         })
         ti += 1
@@ -206,19 +206,19 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
         ok = true,
         version = ver,
         arch = arch_name,
-        n_layers = n_layers,
-        d_model = d_model,
-        d_ff = d_ff,
-        n_heads = n_heads,
+        n_layers,
+        d_model,
+        d_ff,
+        n_heads,
         n_kv = n_kv_heads,
-        head_dim = head_dim,
-        vocab_size = vocab_size,
-        bos_id = bos_id,
-        eos_id = eos_id,
-        rope_theta_u32 = rope_theta_u32,
-        rms_eps_u32 = rms_eps_u32,
-        tensors = tensors,
-        data_start = data_start,
+        head_dim,
+        vocab_size,
+        bos_id,
+        eos_id,
+        rope_theta_u32,
+        rms_eps_u32,
+        tensors,
+        data_start,
     })
 }
 
@@ -743,9 +743,9 @@ pub pure fn cpu_model_forward_token(
         cpu_gemv_into(ly.wq, ly.wq_ty, m.buf_xn, q_dim, d_model, m.buf_q)
         cpu_gemv_into(ly.wk, ly.wk_ty, m.buf_xn, kv_dim, d_model, m.buf_k)
         cpu_gemv_into(ly.wv, ly.wv_ty, m.buf_xn, kv_dim, d_model, m.buf_v)
-        if bytes_len(ly.bq) > 0 { cpu_add_f32_bytes_inplace(m.buf_q, ly.bq, q_dim) }
-        if bytes_len(ly.bk) > 0 { cpu_add_f32_bytes_inplace(m.buf_k, ly.bk, kv_dim) }
-        if bytes_len(ly.bv) > 0 { cpu_add_f32_bytes_inplace(m.buf_v, ly.bv, kv_dim) }
+        if ly.bq.len() > 0 { cpu_add_f32_bytes_inplace(m.buf_q, ly.bq, q_dim) }
+        if ly.bk.len() > 0 { cpu_add_f32_bytes_inplace(m.buf_k, ly.bk, kv_dim) }
+        if ly.bv.len() > 0 { cpu_add_f32_bytes_inplace(m.buf_v, ly.bv, kv_dim) }
 
         cpu_rope_inplace(m.buf_q, pos, n_heads, hd, m.is_neox, m.rope_theta)
         cpu_rope_inplace(m.buf_k, pos, n_kv, hd, m.is_neox, m.rope_theta)
@@ -779,7 +779,7 @@ pub pure fn cpu_model_forward_token(
     if want_logits == 0 { return -1 }
 
     cpu_rmsnorm_into(m.buf_x, m.out_norm, d_model, m.rms_eps, m.buf_xn)
-    if bytes_len(m.lm_head) > 0 {
+    if m.lm_head.len() > 0 {
         cpu_gemv_into(m.lm_head, m.lm_head_ty, m.buf_xn, m.vocab, d_model, m.buf_logits)
     } else {
         cpu_gemv_into(m.embd, m.embd_ty, m.buf_xn, m.vocab, d_model, m.buf_logits)

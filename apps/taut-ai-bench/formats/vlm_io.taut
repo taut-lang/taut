@@ -37,9 +37,9 @@ pure fn ppm_skip_ws_comments(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
         let b = bytes_get(buf, i) as Int
-        if b == 32 || b == 9 || b == 10 || b == 13 {
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
             i += 1
-        } else if b == 35 { // '#' comment to newline
+        } else if b == b'#' { // '#' comment to newline
             i += 1
             while i < n && (bytes_get(buf, i) as Int) != 10 {
                 i += 1
@@ -57,7 +57,7 @@ pure fn ppm_read_uint(buf Bytes, n Int, p Int) (Int, Int, Bool) {
     var digits = 0
     while i < n {
         let b = bytes_get(buf, i) as Int
-        if b >= 48 && b <= 57 {
+        if b >= b'0' && b <= b'9' {
             val = val * 10 + (b - 48)
             digits += 1
             i += 1
@@ -101,7 +101,7 @@ pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
         rgb = bytes_set(rgb, i, bytes_get(raw, data_start + i) as Int)
         i += 1
     }
-    Ok(RgbImage { width = w, height = h, rgb = rgb })
+    Ok(RgbImage { width = w, height = h, rgb })
 }
 
 pure fn vlm_read_i32_le(buf Bytes, off Int) Int {
@@ -160,7 +160,7 @@ pub pure fn parse_bmp_rgb(raw Bytes) Result[RgbImage, Text] {
         }
         y += 1
     }
-    Ok(RgbImage { width = w, height = h, rgb = rgb })
+    Ok(RgbImage { width = w, height = h, rgb })
 }
 
 /// Auto-detects PPM (`P6`) or BMP (`BM`) magic and decodes into `RgbImage`.
@@ -171,10 +171,10 @@ pub pure fn decode_image_rgb(raw Bytes) Result[RgbImage, Text] {
     }
     let b0 = bytes_get(raw, 0) as Int
     let b1 = bytes_get(raw, 1) as Int
-    if b0 == 80 && b1 == 54 {
+    if b0 == b'P' && b1 == b'6' {
         return parse_ppm_p6(raw)
     }
-    if b0 == 66 && b1 == 77 {
+    if b0 == b'B' && b1 == b'M' {
         return parse_bmp_rgb(raw)
     }
     Err("Unsupported image format (expected PPM P6 or BMP)")
@@ -308,7 +308,7 @@ pure fn vlm_build_gpt2_maps() (List[Int], List[Text]) {
     var b = 0
     var next_u = 256
     while b < 256 {
-        let direct = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)
+        let direct = (b >= b'!' && b <= b'~') || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)
         var cp = b
         if direct {
             cp = b
@@ -336,15 +336,15 @@ pure fn tj_skip_ws(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
         let b = bytes_get(buf, i) as Int
-        if b == 32 || b == 9 || b == 10 || b == 13 { i += 1 } else { break }
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' { i += 1 } else { break }
     }
     i
 }
 
 pure fn tj_hex_val(c Int) Int {
-    if c >= 48 && c <= 57 { c - 48 }
-    else if c >= 97 && c <= 102 { c - 87 }
-    else if c >= 65 && c <= 70 { c - 55 }
+    if c >= b'0' && c <= b'9' { c - 48 }
+    else if c >= b'a' && c <= b'f' { c - 87 }
+    else if c >= b'A' && c <= b'F' { c - 55 }
     else { 0 }
 }
 
@@ -355,8 +355,8 @@ pure fn tj_parse_str(buf Bytes, n Int, p Int) (Text, Int) {
     let h = buf_new()
     while i < n {
         let b = bytes_get(buf, i) as Int
-        if b == 34 { return (buf_finish(h), i + 1) }
-        if b == 92 && i + 1 < n {
+        if b == b'"' { return (buf_finish(h), i + 1) }
+        if b == b'\\' && i + 1 < n {
             let nb = bytes_get(buf, i + 1) as Int
             if nb == 117 && i + 5 < n {
                 let code = tj_hex_val(bytes_get(buf, i + 2) as Int) * 4096 +
@@ -398,7 +398,7 @@ pure fn tj_parse_int(buf Bytes, n Int, p Int) (Int, Int) {
     var v = 0
     while i < n {
         let b = bytes_get(buf, i) as Int
-        if b >= 48 && b <= 57 { v = v * 10 + (b - 48); i += 1 } else { break }
+        if b >= b'0' && b <= b'9' { v = v * 10 + (b - 48); i += 1 } else { break }
     }
     if neg { (0 - v, i) } else { (v, i) }
 }
@@ -418,29 +418,29 @@ pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
     var i = tj_skip_ws(buf, n, p)
     if i >= n { return n }
     let b = bytes_get(buf, i) as Int
-    if b == 34 {
+    if b == b'"' {
         i += 1
         while i < n {
             let c = bytes_get(buf, i) as Int
-            if c == 92 { i += 2 }
-            else if c == 34 { return i + 1 }
+            if c == b'\\' { i += 2 }
+            else if c == b'"' { return i + 1 }
             else { i += 1 }
         }
         return i
     }
-    if b == 123 || b == 91 {
+    if b == b'{' || b == b'[' {
         let open_c = b
-        let close_c = if b == 123 { 125 } else { 93 }
+        let close_c = if b == b'{' { 125 } else { 93 }
         var depth = 0
         var in_str = false
         while i < n {
             let c = bytes_get(buf, i) as Int
             if in_str {
-                if c == 92 { i += 2 }
-                else if c == 34 { in_str = false; i += 1 }
+                if c == b'\\' { i += 2 }
+                else if c == b'"' { in_str = false; i += 1 }
                 else { i += 1 }
             } else {
-                if c == 34 { in_str = true; i += 1 }
+                if c == b'"' { in_str = true; i += 1 }
                 else if c == open_c { depth += 1; i += 1 }
                 else if c == close_c {
                     depth -= 1
@@ -453,7 +453,7 @@ pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
     }
     while i < n {
         let c = bytes_get(buf, i) as Int
-        if c == 44 || c == 125 || c == 93 || c == 32 || c == 10 || c == 13 || c == 9 {
+        if c == b',' || c == b'}' || c == b']' || c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
             return i
         }
         i += 1
@@ -562,8 +562,8 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
         p = tj_skip_ws(json_bytes, n, p)
         if p >= n { break }
         let ch = bytes_get(json_bytes, p) as Int
-        if ch == 125 { break }
-        if ch == 44 { p += 1; continue }
+        if ch == b'}' { break }
+        if ch == b',' { p += 1; continue }
 
         let (k, p1) = tj_parse_str(json_bytes, n, p)
         p = tj_skip_ws(json_bytes, n, p1)
@@ -679,12 +679,12 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                             p = p_s
                             let plen = len(pair_s)
                             var sp = 0
-                            while sp < plen && byte_at(pair_s, sp) != 32 {
+                            while sp < plen && byte_at(pair_s, sp) != b' ' {
                                 sp += 1
                             }
                             if sp > 0 && sp + 1 < plen {
-                                sa = str_slice(pair_s, 0, sp)
-                                sb = str_slice(pair_s, sp + 1, plen)
+                                sa = pair_s[..sp]
+                                sb = pair_s[sp + 1..plen]
                             }
                         } else {
                             p = tj_skip_val(json_bytes, n, p)
@@ -724,29 +724,29 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
 
     Ok(VlmTokenizer {
         vocab_size = max_id + 1,
-        id_to_token = id_to_token,
-        is_special = is_special,
-        added_strs = added_strs,
-        added_ids = added_ids,
-        tok_buckets = tok_buckets,
-        byte_to_tok_id = byte_to_tok_id,
-        u2b = u2b,
-        merge_keys = merge_keys,
-        merge_ranks = merge_ranks,
-        merge_out = merge_out,
+        id_to_token,
+        is_special,
+        added_strs,
+        added_ids,
+        tok_buckets,
+        byte_to_tok_id,
+        u2b,
+        merge_keys,
+        merge_ranks,
+        merge_out,
     })
 }
 
 pure fn vlm_is_ascii_ws(b Int) Bool {
-    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+    b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' || b == 11 || b == 12
 }
 
 pure fn vlm_is_ascii_digit(b Int) Bool {
-    b >= 48 && b <= 57
+    b >= b'0' && b <= b'9'
 }
 
 pure fn vlm_is_letter_byte(b Int) Bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b >= 128
+    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b >= 128
 }
 
 pure fn vlm_is_punct_byte(b Int) Bool {
@@ -755,15 +755,15 @@ pure fn vlm_is_punct_byte(b Int) Bool {
 
 /// Checks GPT-2 English contraction at `pos`: `'s`, `'t`, `'m`, `'d` (len 2) or `'re`, `'ve`, `'ll` (len 3).
 pure fn vlm_match_contraction(s Text, n Int, pos Int) Int {
-    if byte_at(s, pos) != 39 { return 0 } // '\''
+    if byte_at(s, pos) != b'\'' { return 0 } // '\''
     if pos + 2 <= n {
         let c1 = byte_at(s, pos + 1)
-        if c1 == 115 || c1 == 116 || c1 == 109 || c1 == 100 { // s, t, m, d
+        if c1 == b's' || c1 == b't' || c1 == b'm' || c1 == b'd' { // s, t, m, d
             return 2
         }
         if pos + 3 <= n {
             let c2 = byte_at(s, pos + 2)
-            if (c1 == 114 && c2 == 101) || (c1 == 118 && c2 == 101) || (c1 == 108 && c2 == 108) {
+            if (c1 == b'r' && c2 == b'e') || (c1 == b'v' && c2 == b'e') || (c1 == b'l' && c2 == b'l') {
                 return 3
             }
         }
@@ -831,19 +831,19 @@ pure fn vlm_encode_gpt2_piece(tok VlmTokenizer, s Text, inout out List[Int]) {
             end = pos + clen
         } else {
             let b0 = byte_at(s, pos)
-            if b0 == 32 && pos + 1 < n && vlm_is_letter_byte(byte_at(s, pos + 1)) {
+            if b0 == b' ' && pos + 1 < n && vlm_is_letter_byte(byte_at(s, pos + 1)) {
                 end = pos + 2
                 while end < n && vlm_is_letter_byte(byte_at(s, end)) { end += 1 }
             } else if vlm_is_letter_byte(b0) {
                 end = pos + 1
                 while end < n && vlm_is_letter_byte(byte_at(s, end)) { end += 1 }
-            } else if b0 == 32 && pos + 1 < n && vlm_is_ascii_digit(byte_at(s, pos + 1)) {
+            } else if b0 == b' ' && pos + 1 < n && vlm_is_ascii_digit(byte_at(s, pos + 1)) {
                 end = pos + 2
                 while end < n && vlm_is_ascii_digit(byte_at(s, end)) { end += 1 }
             } else if vlm_is_ascii_digit(b0) {
                 end = pos + 1
                 while end < n && vlm_is_ascii_digit(byte_at(s, end)) { end += 1 }
-            } else if b0 == 32 && pos + 1 < n && vlm_is_punct_byte(byte_at(s, pos + 1)) {
+            } else if b0 == b' ' && pos + 1 < n && vlm_is_punct_byte(byte_at(s, pos + 1)) {
                 end = pos + 2
                 while end < n && vlm_is_punct_byte(byte_at(s, end)) { end += 1 }
             } else if vlm_is_punct_byte(b0) {
@@ -862,7 +862,7 @@ pure fn vlm_encode_gpt2_piece(tok VlmTokenizer, s Text, inout out List[Int]) {
                 end = pos + 1
             }
         }
-        let chunk = str_slice(s, pos, end)
+        let chunk = s[pos..end]
         let cids = vlm_bpe_encode_chunk(tok, chunk)
         var ci = 0
         while ci < len(cids) {
@@ -881,15 +881,15 @@ pure fn vlm_encode_plain(tok VlmTokenizer, s Text, inout out List[Int]) {
     while i < n {
         if vlm_is_ascii_digit(byte_at(s, i)) {
             if i > seg_start {
-                vlm_encode_gpt2_piece(tok, str_slice(s, seg_start, i), out)
+                vlm_encode_gpt2_piece(tok, s[seg_start..i], out)
             }
-            vlm_encode_gpt2_piece(tok, str_slice(s, i, i + 1), out)
+            vlm_encode_gpt2_piece(tok, s[i..i + 1], out)
             seg_start = i + 1
         }
         i += 1
     }
     if seg_start < n {
-        vlm_encode_gpt2_piece(tok, str_slice(s, seg_start, n), out)
+        vlm_encode_gpt2_piece(tok, s[seg_start..n], out)
     }
 }
 
@@ -912,7 +912,7 @@ pub pure fn vlm_encode_text(tok VlmTokenizer, text Text) List[Int] {
     var seg_start = 0
     var pos = 0
     while pos < n {
-        if byte_at(text, pos) == 60 { // '<' fast guard before scanning added special tokens
+        if byte_at(text, pos) == b'<' { // '<' fast guard before scanning added special tokens
             var best_len = 0
             var best_id = -1
             var ai = 0
@@ -927,7 +927,7 @@ pub pure fn vlm_encode_text(tok VlmTokenizer, text Text) List[Int] {
             }
             if best_id >= 0 {
                 if pos > seg_start {
-                    vlm_encode_plain(tok, str_slice(text, seg_start, pos), out)
+                    vlm_encode_plain(tok, text[seg_start..pos], out)
                 }
                 out = push(out, best_id)
                 pos += best_len
@@ -938,7 +938,7 @@ pub pure fn vlm_encode_text(tok VlmTokenizer, text Text) List[Int] {
         pos += 1
     }
     if seg_start < n {
-        vlm_encode_plain(tok, str_slice(text, seg_start, n), out)
+        vlm_encode_plain(tok, text[seg_start..n], out)
     }
     out
 }

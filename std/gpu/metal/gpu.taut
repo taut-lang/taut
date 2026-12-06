@@ -193,7 +193,7 @@ impl GpuBuffer {
 
     pub fn uninit(byte_len Int where self > 0) GpuBuffer {
         let h = unsafe { tn_metal_buf_create(null_ptr(), byte_len) }
-        GpuBuffer { handle = h, byte_len = byte_len }
+        GpuBuffer { handle = h, byte_len }
     }
 
     /// Borrows `self` (`inout self`) and reads GPU compute results back into `out`.

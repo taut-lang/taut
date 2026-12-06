@@ -523,7 +523,7 @@ pure fn bpe_encode_segment_ids(tok BpeTokenizer, s Text, start Int, end Int, ino
 pure fn match_at(s Text, pos Int, pat Text) Bool {
     let lp = len(pat)
     if pos + lp > len(s) { return false }
-    str_slice(s, pos, pos + lp) == pat
+    s[pos..pos + lp] == pat
 }
 
 pure fn encode_ids(tok BpeTokenizer, text Text) List[Int] {

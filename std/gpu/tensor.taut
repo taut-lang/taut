@@ -197,7 +197,7 @@ pub pure fn tensor2d_from_data(
 requires len(data) == r * c
 ensures result.rows == r && result.cols == c && len(result.data) == r * c
 {
-    Tensor2D { rows = r, cols = c, data = data }
+    Tensor2D { rows = r, cols = c, data }
 }
 
 /// Polymorphic 2D tensor constructor for any element DType (`Float16`, `BFloat16`, `Float32`, `Float64`).
@@ -209,7 +209,7 @@ pub pure fn tensor2d_of[DType](
 requires len(data) == r * c
 ensures result.rows == r && result.cols == c && len(result.data) == r * c
 {
-    Tensor2D { rows = r, cols = c, data = data }
+    Tensor2D { rows = r, cols = c, data }
 }
 
 pub pure fn tensor2d_zeros_f16(
@@ -277,7 +277,7 @@ pub pure fn nd_tensor_from_data[DType](
 ) NdTensor[DType]
 ensures len(result.shape) == len(shape) && len(result.data) == len(data)
 {
-    NdTensor { shape = shape, data = data }
+    NdTensor { shape, data }
 }
 
 /// Zero-initialized N-dimensional `Float32` tensor with verified rank & element count.
@@ -735,7 +735,7 @@ ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.
             row += 1
         }
     } else { tg_host_unsupported("tg_rope") }
-    Tensor2D { rows = rows, cols = cols, data = out }
+    Tensor2D { rows, cols, data = out }
 }
 
 /// Declarative Grouped-Query Attention (GQA) with exact causal CPU reference matching GPU shaders.
@@ -789,7 +789,7 @@ ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.
             i += 1
         }
     } else { tg_host_unsupported("tg_add") }
-    Tensor2D { rows = a.rows, cols = a.cols, data = data }
+    Tensor2D { rows = a.rows, cols = a.cols, data }
 }
 
 /// Dense floating-point CPU reference for elementwise multiplication.
@@ -810,7 +810,7 @@ ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.
             i += 1
         }
     } else { tg_host_unsupported("tg_mul") }
-    Tensor2D { rows = a.rows, cols = a.cols, data = data }
+    Tensor2D { rows = a.rows, cols = a.cols, data }
 }
 
 /// Dense floating-point CPU reference for SiLU (`x / (1 + exp(-x))`).
@@ -828,7 +828,7 @@ ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.
             i += 1
         }
     } else { tg_host_unsupported("tg_silu") }
-    Tensor2D { rows = x.rows, cols = x.cols, data = data }
+    Tensor2D { rows = x.rows, cols = x.cols, data }
 }
 
 /// Dense floating-point CPU reference.
@@ -846,7 +846,7 @@ ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.
             i += 1
         }
     } else { tg_host_unsupported("tg_relu") }
-    Tensor2D { rows = x.rows, cols = x.cols, data = data }
+    Tensor2D { rows = x.rows, cols = x.cols, data }
 }
 
 /// Dense floating-point CPU reference for tanh-approx GELU.
@@ -867,7 +867,7 @@ ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.
             i += 1
         }
     } else { tg_host_unsupported("tg_gelu") }
-    Tensor2D { rows = x.rows, cols = x.cols, data = data }
+    Tensor2D { rows = x.rows, cols = x.cols, data }
 }
 
 /// Dense floating-point CPU reference for elementwise subtraction.
@@ -888,7 +888,7 @@ ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.
             i += 1
         }
     } else { tg_host_unsupported("tg_sub") }
-    Tensor2D { rows = a.rows, cols = a.cols, data = data }
+    Tensor2D { rows = a.rows, cols = a.cols, data }
 }
 
 /// Dense floating-point CPU reference for elementwise scaling. Float64 tensors retain the full scalar precision.
@@ -915,7 +915,7 @@ ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.
             }
         } else { tg_host_unsupported("tg_scale") }
     }
-    Tensor2D { rows = x.rows, cols = x.cols, data = data }
+    Tensor2D { rows = x.rows, cols = x.cols, data }
 }
 
 /// Dense floating-point CPU reference for row-wise weighted LayerNorm (`eps = 1e-5`).

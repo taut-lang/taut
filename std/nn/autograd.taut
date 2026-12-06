@@ -60,12 +60,12 @@ pure fn tape_leaf(inout tape AutogradTape, rows Int, cols Int, data List[Float])
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
             op = OpLeaf,
-            rows = rows,
-            cols = cols,
+            rows,
+            cols,
             lhs = -1,
             rhs = -1,
             aux = 0.0,
-            data = data,
+            data,
             grad = ag_zeros_f64(len(data)),
             targets = [],
     })
@@ -137,15 +137,14 @@ pure fn tape_add(inout tape AutogradTape, a_id Int, b_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..a,
             op = OpAdd,
-            rows = a.rows,
-            cols = a.cols,
             lhs = a_id,
             rhs = b_id,
             aux = 0.0,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -162,15 +161,14 @@ pure fn tape_sub(inout tape AutogradTape, a_id Int, b_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..a,
             op = OpSub,
-            rows = a.rows,
-            cols = a.cols,
             lhs = a_id,
             rhs = b_id,
             aux = 0.0,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -187,15 +185,14 @@ pure fn tape_mul(inout tape AutogradTape, a_id Int, b_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..a,
             op = OpMul,
-            rows = a.rows,
-            cols = a.cols,
             lhs = a_id,
             rhs = b_id,
             aux = 0.0,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -213,15 +210,14 @@ pure fn tape_div(inout tape AutogradTape, a_id Int, b_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..a,
             op = OpDiv,
-            rows = a.rows,
-            cols = a.cols,
             lhs = a_id,
             rhs = b_id,
             aux = 0.0,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -242,15 +238,14 @@ pure fn tape_add_bias(inout tape AutogradTape, x_id Int, bias_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..x,
             op = OpAddBias,
-            rows = x.rows,
-            cols = x.cols,
             lhs = x_id,
             rhs = bias_id,
             aux = 0.0,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -265,15 +260,14 @@ pure fn tape_scale(inout tape AutogradTape, x_id Int, factor Float) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..x,
             op = OpScale,
-            rows = x.rows,
-            cols = x.cols,
             lhs = x_id,
             rhs = -1,
             aux = factor,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -320,15 +314,14 @@ pure fn tape_relu(inout tape AutogradTape, x_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..x,
             op = OpReLU,
-            rows = x.rows,
-            cols = x.cols,
             lhs = x_id,
             rhs = -1,
             aux = 0.0,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -348,15 +341,14 @@ pure fn tape_gelu(inout tape AutogradTape, x_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..x,
             op = OpGELU,
-            rows = x.rows,
-            cols = x.cols,
             lhs = x_id,
             rhs = -1,
             aux = 0.0,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -397,15 +389,14 @@ pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..x,
             op = OpSoftmax,
-            rows = x.rows,
-            cols = x.cols,
             lhs = x_id,
             rhs = -1,
             aux = 0.0,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -449,15 +440,14 @@ pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps tns.PosFloat) Int
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
+            ..x,
             op = OpLayerNorm,
-            rows = x.rows,
-            cols = x.cols,
             lhs = x_id,
             rhs = -1,
             aux = eps,
             data = out,
             grad = ag_zeros_f64(sz),
-            targets = [],
+            targets = []
     })
     id
 }
@@ -507,7 +497,7 @@ pure fn tape_cross_entropy(inout tape AutogradTape, logits_id Int, targets List[
             aux = 0.0,
             data = [loss],
             grad = [0.0],
-            targets = targets,
+            targets,
     })
     id
 }
@@ -907,12 +897,12 @@ impl Parameter {
     ensures result.rows == rows && result.cols == cols
     {
         Parameter {
-            rows = rows,
-            cols = cols,
+            rows,
+            cols,
             cell = mutex_new(ParamData {
-                    rows = rows,
-                    cols = cols,
-                    data = data,
+                    rows,
+                    cols,
+                    data,
                     grad = ag_zeros_f64(len(data)),
             }),
         }
@@ -959,9 +949,9 @@ impl Parameter {
     ensures result.rows == self.rows && result.cols == self.cols
     {
         GradTensor {
+            id = -1,
             rows = self.rows,
             cols = self.cols,
-            id = -1,
             leaf_data = values,
             use_leaf_data = true,
             param = Some(self),
@@ -1078,17 +1068,7 @@ fn ag_attach(g_cell Mutex[AutogradGraph], t GradTensor) Int {
                 let nd = src.tape.nodes[i]
                 let nlhs = if nd.lhs >= 0 { nd.lhs + off } else { -1 }
                 let nrhs = if nd.rhs >= 0 { nd.rhs + off } else { -1 }
-                dst.tape.nodes = push(dst.tape.nodes, TapeNode {
-                        op = nd.op,
-                        rows = nd.rows,
-                        cols = nd.cols,
-                        lhs = nlhs,
-                        rhs = nrhs,
-                        aux = nd.aux,
-                        data = nd.data,
-                        grad = nd.grad,
-                        targets = nd.targets,
-                })
+                dst.tape.nodes = push(dst.tape.nodes, TapeNode { ..nd, lhs = nlhs, rhs = nrhs })
                 i += 1
             }
             var j = 0
@@ -1134,9 +1114,9 @@ fn ag_make_node(g Mutex[AutogradGraph], id Int, rows tns.Dim, cols tns.Dim) Grad
 ensures result.rows == rows && result.cols == cols
 {
     GradTensor {
-        rows = rows,
-        cols = cols,
-        id = id,
+        rows,
+        cols,
+        id,
         leaf_data = [],
         use_leaf_data = false,
         param = None,
@@ -1416,8 +1396,8 @@ pub fn tensor(rows tns.Dim, cols tns.Dim, data List[Float]) GradTensor
 ensures result.rows == rows && result.cols == cols
 {
     GradTensor {
-        rows = rows,
-        cols = cols,
+        rows,
+        cols,
         id = -1,
         leaf_data = data,
         use_leaf_data = false,

@@ -118,20 +118,20 @@ pub fn pure_llama_load(model_path Text, max_ctx Int) Result[PureLlamaModel, Text
         let lo = LlamaLayerOffs {
             attn_norm = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "attn_norm.weight"),
             wq        = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "attn_q.weight"),
-            wq_ty     = wq_ty,
+            wq_ty,
             wk        = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "attn_k.weight"),
-            wk_ty     = wk_ty,
+            wk_ty,
             wv        = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "attn_v.weight"),
-            wv_ty     = wv_ty,
+            wv_ty,
             wo        = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "attn_output.weight"),
-            wo_ty     = wo_ty,
+            wo_ty,
             ffn_norm  = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "ffn_norm.weight"),
             wgate     = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "ffn_gate.weight"),
-            wgate_ty  = wgate_ty,
+            wgate_ty,
             wup       = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "ffn_up.weight"),
-            wup_ty    = wup_ty,
+            wup_ty,
             wdown     = pure_gguf.gguf_find_tensor_off(meta, pfx ++ "ffn_down.weight"),
-            wdown_ty  = wdown_ty,
+            wdown_ty,
         }
         if lo.wq < 0 || lo.wdown < 0 {
             gpu_rt.gpu_buf_free(mmap_buf)
@@ -150,17 +150,17 @@ pub fn pure_llama_load(model_path Text, max_ctx Int) Result[PureLlamaModel, Text
     let sk_elems = if sk_e1 > sk_e2 { sk_e1 } else { sk_e2 }
 
     Ok(PureLlamaModel {
-        mmap_buf = mmap_buf,
-        pipes = pipes,
-        meta = meta,
-        embd_off = embd_off,
-        embd_ty = embd_ty,
-        lm_off = lm_off,
-        lm_ty = lm_ty,
+        mmap_buf,
+        pipes,
+        meta,
+        embd_off,
+        embd_ty,
+        lm_off,
+        lm_ty,
         all_q8_0 = all_q8,
-        out_norm = out_norm,
-        rope_freqs = rope_freqs,
-        layers = layers,
+        out_norm,
+        rope_freqs,
+        layers,
         b_x       = gpu_rt.gpu_buf_alloc(max_ctx * d * 4),
         b_xn      = gpu_rt.gpu_buf_alloc(max_ctx * d * 4),
         b_q       = gpu_rt.gpu_buf_alloc(max_ctx * d * 4),
@@ -178,7 +178,7 @@ pub fn pure_llama_load(model_path Text, max_ctx Int) Result[PureLlamaModel, Text
         b_pids    = gpu_rt.gpu_buf_alloc(max_ctx * 4),
         b_split   = gpu_rt.gpu_buf_alloc(sk_elems * 4),
         b_act_f16 = gpu_rt.gpu_buf_alloc(max_ctx * meta.d_ff * 2),
-        max_ctx = max_ctx,
+        max_ctx,
     })
 }
 

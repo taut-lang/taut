@@ -139,21 +139,21 @@ pub fn pure_vllm_load(model_path Text, num_blocks Int) Result[PureVllmEngine, Te
     ctx.max_blks_per_seq = VLLM_MAX_BLKS_PER_SEQ
 
     Ok(PureVllmEngine {
-        mmap_buf = mmap_buf,
-        meta = meta,
-        model = model,
-        ctx = ctx,
+        mmap_buf,
+        meta,
+        model,
+        ctx,
         pool = vllm_scheduler.kv_pool_new(nb),
         num_blocks = nb,
         b_x = gpu_rt.gpu_buf_alloc(VLLM_MAX_PREFILL * d * 4),
         b_logits = gpu_rt.gpu_buf_alloc(VLLM_MAX_BATCH * meta.vocab_size * 4),
-        b_kpool = b_kpool,
-        b_vpool = b_vpool,
+        b_kpool,
+        b_vpool,
         b_pids = gpu_rt.gpu_buf_alloc(VLLM_MAX_PREFILL * 4),
-        b_pos = b_pos,
-        b_slots = b_slots,
-        b_bt = b_bt,
-        b_slens = b_slens,
+        b_pos,
+        b_slots,
+        b_bt,
+        b_slens,
         total_reqs = 0,
         total_gen_toks = 0,
         total_pref_ms = 0.0,
@@ -481,7 +481,7 @@ fn vllm_write_all(fd Int, s Text) Bool {
     var off = 0
     var retries = 0
     while off < total {
-        let slice = if off == 0 { s } else { str_slice(s, off, total) }
+        let slice = if off == 0 { s } else { s[off..total] }
         let n = net_write_text(fd, slice)
         if n > 0 {
             off += n
@@ -577,7 +577,7 @@ fn vllm_send_final_json(fd Int, req_id Int, is_comp Bool, text Text, prompt_toks
             id = f"cmpl-{req_id}",
             object = "text_completion",
             model = "Llama-3.2-1B-Q8_0",
-            choices = [VllmCompChoice { index = 0, text = text, finish_reason = Some("stop") }],
+            choices = [VllmCompChoice { index = 0, text, finish_reason = Some("stop") }],
             usage = u,
         })
     } else {
@@ -830,7 +830,7 @@ pub fn run_pure_vllm_server() Int {
                             req_id = next_req_id,
                             client_fd = c.fd,
                             stream = is_stream,
-                            is_comp = is_comp,
+                            is_comp,
                             prompt_tokens = ptoks,
                             gen_tokens = [],
                             max_tokens = max_t,
@@ -975,7 +975,7 @@ fn run_batch_level(
         let ptoks = pure_gguf.gguf_encode_llama3_chat(eng.meta, sys_msg, u)
         reqs = push(reqs, VllmReq {
             req_id = i + 1, client_fd = -1, stream = false, is_comp = false,
-            prompt_tokens = ptoks, gen_tokens = [], max_tokens = max_tokens,
+            prompt_tokens = ptoks, gen_tokens = [], max_tokens,
             block_table = [], seq_len = 0, cached_len = 0, last_tok = 0,
             t_arrive_ms = 0.0, t_first_ms = 0.0,
         })

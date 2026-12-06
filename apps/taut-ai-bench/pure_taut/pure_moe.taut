@@ -45,9 +45,9 @@ pub fn moe_lru_new(n_slots Int, slot_bytes Int) MoeLruCache {
         i += 1
     }
     MoeLruCache {
-        n_slots = n_slots,
-        slot_bytes = slot_bytes,
-        bufs = bufs,
+        n_slots,
+        slot_bytes,
+        bufs,
         slot_expert = s_exp,
         slot_lru = s_lru,
         clock = 0,
@@ -329,7 +329,7 @@ pub fn run_pure_moe_bench() Int {
     var cache = moe_lru_new(4, exp_stride) // Hard cap = 4 slots < 8 experts!
     let desc = MoeLayerDesc {
         n_experts = n_exp,
-        top_k = top_k,
+        top_k,
         d_model = d,
         d_ff_exp = dff,
         router_mode = 0, // Softmax

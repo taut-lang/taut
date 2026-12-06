@@ -77,21 +77,21 @@ impl StateMachine for CustomFencedLease {
             Worker2Takeover => {
                 if self.auth_epoch < 3 {
                     let ne = self.auth_epoch + 1
-                    Ok(CustomFencedLease { auth_epoch = ne, w1_epoch = self.w1_epoch, w2_epoch = ne + 1, stale_commit = self.stale_commit })
+                    Ok(CustomFencedLease { ..self, auth_epoch = ne, w2_epoch = ne + 1 })
                 } else {
                     Err(Disabled)
                 }
             }
             Worker1FencedCommit => {
                 if self.w1_epoch == self.auth_epoch {
-                    Ok(CustomFencedLease { auth_epoch = self.auth_epoch, w1_epoch = self.w1_epoch, w2_epoch = self.w2_epoch, stale_commit = false })
+                    Ok(CustomFencedLease { ..self, stale_commit = false })
                 } else {
                     Err(Disabled)
                 }
             }
             DropStorageFence => {
                 if self.w1_epoch < self.auth_epoch {
-                    Ok(CustomFencedLease { auth_epoch = self.auth_epoch, w1_epoch = self.w1_epoch, w2_epoch = self.w2_epoch, stale_commit = true })
+                    Ok(CustomFencedLease { ..self, stale_commit = true })
                 } else {
                     Err(Disabled)
                 }

@@ -92,7 +92,7 @@ pub record BarrierProtocol {
 
 pub pure fn make_barrier(allow_partial_emit Bool) BarrierProtocol {
     BarrierProtocol {
-        allow_partial_emit = allow_partial_emit,
+        allow_partial_emit,
         agent_state = WaitingBarrier,
         barrier_set = all_tools(),
         tool_done = set.Set[Int].new(),

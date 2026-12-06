@@ -28,7 +28,7 @@ pub record SerdeError {
 }
 
 pub pure fn serde_err(pos Int, message Text) SerdeError {
-    SerdeError { pos = pos, message = message }
+    SerdeError { pos, message }
 }
 
 /// Format-agnostic streaming sink (`inout self` MVS — zero heap AST overhead).

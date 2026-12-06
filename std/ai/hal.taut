@@ -128,7 +128,7 @@ pub fn ai_compile_llm_pipelines() Result[LlmPipelines, Text] {
         return Err("Failed to compile Pure-Taut GPU kernels")
     }
     let p = LlmPipelines {
-        lib                 = lib,
+        lib,
         embed_q8_0          = pipe_get(lib, "k_embed_q8_0"),
         embed_q4_0          = pipe_get(lib, "k_embed_q4_0"),
         embed_q6_k          = pipe_get(lib, "k_embed_q6_k"),

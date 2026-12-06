@@ -17,7 +17,7 @@ pub fn reactor_open() Result[Reactor, Text] {
     if fd < 0 {
         Err("failed to create OS reactor (kqueue/epoll/WSAPoll)")
     } else {
-        Ok(Reactor { fd = fd, open_state = atomic_new(1) })
+        Ok(Reactor { fd, open_state = atomic_new(1) })
     }
 }
 

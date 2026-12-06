@@ -107,7 +107,7 @@ fn write_all(fd Int, s Text) Bool {
     let total = len(s)
     var off = 0
     while off < total {
-        let slice = if off == 0 { s } else { str_slice(s, off, total) }
+        let slice = if off == 0 { s } else { s[off..total] }
         let n = net_write_text(fd, slice)
         if n <= 0 { return false }
         off += n

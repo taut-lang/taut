@@ -304,7 +304,7 @@ fn eval_decision_grid(st TorchState, use_gpu Bool, gpu_ready Bool) GridEvalResul
         preds = push(preds, best_c)
         i += 1
     }
-    GridEvalResult { preds = preds, used_gpu = used_gpu, parity_ok = parity, gpu_us = elapsed_us }
+    GridEvalResult { preds, used_gpu, parity_ok = parity, gpu_us = elapsed_us }
 }
 
 fn render_torch_frame(

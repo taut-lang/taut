@@ -50,7 +50,7 @@ pub fn main() Int {
     while running {
         let full_src = preset_openui(view_mode)
         let cur_src = if stream_chars < len(full_src) {
-            str_slice(full_src, 0, stream_chars)
+            full_src[..stream_chars]
         } else {
             full_src
         }

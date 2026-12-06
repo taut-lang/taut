@@ -36,7 +36,7 @@ pub record Logger {
 impl Logger {
     pub pure fn new(service Text) Logger {
         Logger {
-            service = service,
+            service,
             min_level = LOG_INFO,
             use_json = false
         }
@@ -44,7 +44,7 @@ impl Logger {
 
     pub pure fn json(service Text) Logger {
         Logger {
-            service = service,
+            service,
             min_level = LOG_INFO,
             use_json = true
         }

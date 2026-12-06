@@ -96,7 +96,7 @@ pure fn to_lower_ascii(s Text) Text {
     var i = 0
     while i < n {
         let b = byte_at(s, i)
-        let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
+        let lb = if b >= b'A' && b <= b'Z' { b + 32 } else { b }
         buf_push_byte(h, lb)
         i += 1
     }
@@ -104,15 +104,15 @@ pure fn to_lower_ascii(s Text) Text {
 }
 
 pure fn g2p_is_ascii_alpha(b Int) Bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
 }
 
 pure fn g2p_is_ascii_upper(b Int) Bool {
-    b >= 65 && b <= 90
+    b >= b'A' && b <= b'Z'
 }
 
 pure fn g2p_is_ascii_digit(b Int) Bool {
-    b >= 48 && b <= 57
+    b >= b'0' && b <= b'9'
 }
 
 pure fn is_all_upper_alpha(s Text) Bool {
@@ -143,7 +143,7 @@ pure fn parse_uint(s Text) Int {
     var i = 0
     while i < n {
         let b = byte_at(s, i)
-        if b >= 48 && b <= 57 {
+        if b >= b'0' && b <= b'9' {
             v = v * 10 + (b - 48)
         }
         i += 1
@@ -183,9 +183,9 @@ pure fn push_utf8_cp(h Int, cp Int) {
 }
 
 pure fn hex_val(b Int) Int {
-    if b >= 48 && b <= 57 { b - 48 }
-    else if b >= 65 && b <= 70 { b - 55 }
-    else if b >= 97 && b <= 102 { b - 87 }
+    if b >= b'0' && b <= b'9' { b - 48 }
+    else if b >= b'A' && b <= b'F' { b - 55 }
+    else if b >= b'a' && b <= b'f' { b - 87 }
     else { 0 }
 }
 
@@ -206,7 +206,7 @@ pure fn g2p_skip_ws(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
         let b = bytes_get(buf, i) as Int
-        if b == 32 || b == 9 || b == 10 || b == 13 { i += 1 } else { break }
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' { i += 1 } else { break }
     }
     i
 }
@@ -218,10 +218,10 @@ pure fn g2p_parse_json_str(buf Bytes, n Int, p Int) (Text, Int) {
     let h = buf_new()
     while i < n {
         let b = bytes_get(buf, i) as Int
-        if b == 34 {
+        if b == b'"' {
             return (buf_finish(h), i + 1)
         }
-        if b == 92 && i + 1 < n {
+        if b == b'\\' && i + 1 < n {
             let nb = bytes_get(buf, i + 1) as Int
             if nb == 117 && i + 5 < n {
                 // \uXXXX
@@ -248,7 +248,7 @@ pure fn g2p_parse_json_int(buf Bytes, n Int, p Int) (Int, Int) {
     var val = 0
     while i < n {
         let b = bytes_get(buf, i) as Int
-        if b >= 48 && b <= 57 {
+        if b >= b'0' && b <= b'9' {
             val = val * 10 + (b - 48)
             i += 1
         } else {
@@ -262,23 +262,23 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
     var i = g2p_skip_ws(buf, n, p)
     if i >= n { return n }
     let b = bytes_get(buf, i) as Int
-    if b == 34 {
+    if b == b'"' {
         let (_, np) = g2p_parse_json_str(buf, n, i)
         return np
     }
-    if b == 123 || b == 91 {
+    if b == b'{' || b == b'[' {
         let open_c = b
-        let close_c = if b == 123 { 125 } else { 93 }
+        let close_c = if b == b'{' { 125 } else { 93 }
         var depth = 0
         var in_str = false
         while i < n {
             let c = bytes_get(buf, i) as Int
             if in_str {
-                if c == 92 { i += 2 }
-                else if c == 34 { in_str = false; i += 1 }
+                if c == b'\\' { i += 2 }
+                else if c == b'"' { in_str = false; i += 1 }
                 else { i += 1 }
             } else {
-                if c == 34 { in_str = true; i += 1 }
+                if c == b'"' { in_str = true; i += 1 }
                 else if c == open_c { depth += 1; i += 1 }
                 else if c == close_c {
                     depth -= 1
@@ -291,7 +291,7 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
     }
     while i < n {
         let c = bytes_get(buf, i) as Int
-        if c == 44 || c == 125 || c == 93 || c == 32 || c == 10 || c == 13 || c == 9 { return i }
+        if c == b',' || c == b'}' || c == b']' || c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' { return i }
         i += 1
     }
     i
@@ -315,8 +315,8 @@ pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
         p = g2p_skip_ws(cfg_bytes, n, p)
         if p >= n { break }
         let ch = bytes_get(cfg_bytes, p) as Int
-        if ch == 125 { break }
-        if ch == 44 { p += 1; continue }
+        if ch == b'}' { break }
+        if ch == b',' { p += 1; continue }
 
         let (k, p1) = g2p_parse_json_str(cfg_bytes, n, p)
         p = g2p_skip_ws(cfg_bytes, n, p1)
@@ -330,8 +330,8 @@ pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
                 p = g2p_skip_ws(cfg_bytes, n, p)
                 if p >= n { break }
                 let c2 = bytes_get(cfg_bytes, p) as Int
-                if c2 == 125 { p += 1; break }
-                if c2 == 44 { p += 1; continue }
+                if c2 == b'}' { p += 1; break }
+                if c2 == b',' { p += 1; continue }
                 let (vk, p2) = g2p_parse_json_str(cfg_bytes, n, p)
                 p = g2p_skip_ws(cfg_bytes, n, p2)
                 if p < n && (bytes_get(cfg_bytes, p) as Int) == 58 { p += 1 }
@@ -360,7 +360,7 @@ pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
     if !found || len(keys) == 0 {
         return Err("Kokoro config.json missing 'vocab' dictionary")
     }
-    Ok(KokoroVocab { keys = keys, ids = ids, buckets = buckets })
+    Ok(KokoroVocab { keys, ids, buckets })
 }
 
 pub pure fn kokoro_vocab_lookup(vocab KokoroVocab, sym Text) Int {
@@ -446,8 +446,8 @@ pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
         var tab_pos = -1
         while pos < n {
             let b = bytes_get(tsv, pos) as Int
-            if b == 10 { break }
-            if b == 9 && tab_pos < 0 { tab_pos = pos }
+            if b == b'\n' { break }
+            if b == b'\t' && tab_pos < 0 { tab_pos = pos }
             pos += 1
         }
         var line_end = pos
@@ -477,12 +477,12 @@ pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
 
     KokoroLexicon {
         raw = tsv,
-        mask = mask,
-        k_off = k_off,
-        k_len = k_len,
-        v_off = v_off,
-        v_len = v_len,
-        count = count,
+        mask,
+        k_off,
+        k_len,
+        v_off,
+        v_len,
+        count,
     }
 }
 
@@ -783,66 +783,66 @@ pub pure fn english_lts_fallback(word Text) Text {
         let b3 = if i + 3 < n { byte_at(w, i + 3) } else { 0 }
 
         // Common 4-letter suffixes: tion, sion
-        if b0 == 116 && b1 == 105 && b2 == 111 && b3 == 110 { tb.push("ʃən"); i += 4; continue }
-        if b0 == 115 && b1 == 105 && b2 == 111 && b3 == 110 { tb.push("ʒən"); i += 4; continue }
+        if b0 == b't' && b1 == b'i' && b2 == b'o' && b3 == b'n' { tb.push("ʃən"); i += 4; continue }
+        if b0 == b's' && b1 == b'i' && b2 == b'o' && b3 == b'n' { tb.push("ʒən"); i += 4; continue }
 
         // Digraphs (consonants)
-        if b0 == 115 && b1 == 104 { tb.push("ʃ"); i += 2; continue } // sh
-        if b0 == 99 && b1 == 104  { tb.push("ʧ"); i += 2; continue } // ch
-        if b0 == 116 && b1 == 104 { tb.push("θ"); i += 2; continue } // th
-        if b0 == 112 && b1 == 104 { tb.push("f"); i += 2; continue } // ph
-        if b0 == 119 && b1 == 104 { tb.push("w"); i += 2; continue } // wh
-        if b0 == 110 && b1 == 103 { tb.push("ŋ"); i += 2; continue } // ng
-        if b0 == 99 && b1 == 107  { tb.push("k"); i += 2; continue } // ck
-        if b0 == 113 && b1 == 117 { tb.push("kw"); i += 2; continue } // qu
+        if b0 == b's' && b1 == b'h' { tb.push("ʃ"); i += 2; continue } // sh
+        if b0 == b'c' && b1 == b'h'  { tb.push("ʧ"); i += 2; continue } // ch
+        if b0 == b't' && b1 == b'h' { tb.push("θ"); i += 2; continue } // th
+        if b0 == b'p' && b1 == b'h' { tb.push("f"); i += 2; continue } // ph
+        if b0 == b'w' && b1 == b'h' { tb.push("w"); i += 2; continue } // wh
+        if b0 == b'n' && b1 == b'g' { tb.push("ŋ"); i += 2; continue } // ng
+        if b0 == b'c' && b1 == b'k'  { tb.push("k"); i += 2; continue } // ck
+        if b0 == b'q' && b1 == b'u' { tb.push("kw"); i += 2; continue } // qu
 
         // Digraphs (vowels & r-colored vowels)
-        if b0 == 101 && b1 == 101 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("i"); i += 2; continue } // ee
-        if b0 == 101 && b1 == 97  { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("i"); i += 2; continue } // ea
-        if b0 == 111 && b1 == 111 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("u"); i += 2; continue } // oo
-        if b0 == 97 && (b1 == 105 || b1 == 121) { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("A"); i += 2; continue } // ai/ay
-        if b0 == 111 && (b1 == 105 || b1 == 121) { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("Y"); i += 2; continue } // oi/oy
-        if b0 == 111 && (b1 == 117 || b1 == 119) { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("W"); i += 2; continue } // ou/ow
-        if b0 == 97 && b1 == 114  { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɑɹ"); i += 2; continue } // ar
-        if b0 == 111 && b1 == 114 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɔɹ"); i += 2; continue } // or
-        if (b0 == 101 || b0 == 105 || b0 == 117) && b1 == 114 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɜɹ"); i += 2; continue } // er/ir/ur
+        if b0 == b'e' && b1 == b'e' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("i"); i += 2; continue } // ee
+        if b0 == b'e' && b1 == b'a'  { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("i"); i += 2; continue } // ea
+        if b0 == b'o' && b1 == b'o' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("u"); i += 2; continue } // oo
+        if b0 == b'a' && (b1 == b'i' || b1 == b'y') { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("A"); i += 2; continue } // ai/ay
+        if b0 == b'o' && (b1 == b'i' || b1 == b'y') { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("Y"); i += 2; continue } // oi/oy
+        if b0 == b'o' && (b1 == b'u' || b1 == b'w') { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("W"); i += 2; continue } // ou/ow
+        if b0 == b'a' && b1 == b'r'  { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɑɹ"); i += 2; continue } // ar
+        if b0 == b'o' && b1 == b'r' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɔɹ"); i += 2; continue } // or
+        if (b0 == b'e' || b0 == b'i' || b0 == b'u') && b1 == b'r' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɜɹ"); i += 2; continue } // er/ir/ur
 
         // Silent final 'e' (for words of len >= 3)
-        if b0 == 101 && i == n - 1 && n >= 3 { i += 1; continue }
+        if b0 == b'e' && i == n - 1 && n >= 3 { i += 1; continue }
 
         // Skip duplicate consecutive consonants
-        if i + 1 < n && b0 == b1 && b0 != 97 && b0 != 101 && b0 != 105 && b0 != 111 && b0 != 117 {
+        if i + 1 < n && b0 == b1 && b0 != b'a' && b0 != b'e' && b0 != b'i' && b0 != b'o' && b0 != b'u' {
             i += 1
             continue
         }
 
         // Single letters
-        if b0 == 97 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("æ") }
-        else if b0 == 98 { tb.push("b") }
-        else if b0 == 99 { if b1 == 101 || b1 == 105 || b1 == 121 { tb.push("s") } else { tb.push("k") } }
-        else if b0 == 100 { tb.push("d") }
-        else if b0 == 101 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɛ") }
-        else if b0 == 102 { tb.push("f") }
-        else if b0 == 103 { if b1 == 101 || b1 == 105 || b1 == 121 { tb.push("ʤ") } else { tb.push("ɡ") } }
-        else if b0 == 104 { tb.push("h") }
-        else if b0 == 105 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɪ") }
-        else if b0 == 106 { tb.push("ʤ") }
-        else if b0 == 107 { tb.push("k") }
-        else if b0 == 108 { tb.push("l") }
-        else if b0 == 109 { tb.push("m") }
-        else if b0 == 110 { tb.push("n") }
-        else if b0 == 111 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɑ") }
-        else if b0 == 112 { tb.push("p") }
-        else if b0 == 113 { tb.push("k") }
-        else if b0 == 114 { tb.push("ɹ") }
-        else if b0 == 115 { tb.push("s") }
-        else if b0 == 116 { tb.push("t") }
-        else if b0 == 117 { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ʌ") }
-        else if b0 == 118 { tb.push("v") }
-        else if b0 == 119 { tb.push("w") }
-        else if b0 == 120 { tb.push("ks") }
-        else if b0 == 121 { if i == 0 { tb.push("j") } else { tb.push("i") } }
-        else if b0 == 122 { tb.push("z") }
+        if b0 == b'a' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("æ") }
+        else if b0 == b'b' { tb.push("b") }
+        else if b0 == b'c' { if b1 == b'e' || b1 == b'i' || b1 == b'y' { tb.push("s") } else { tb.push("k") } }
+        else if b0 == b'd' { tb.push("d") }
+        else if b0 == b'e' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɛ") }
+        else if b0 == b'f' { tb.push("f") }
+        else if b0 == b'g' { if b1 == b'e' || b1 == b'i' || b1 == b'y' { tb.push("ʤ") } else { tb.push("ɡ") } }
+        else if b0 == b'h' { tb.push("h") }
+        else if b0 == b'i' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɪ") }
+        else if b0 == b'j' { tb.push("ʤ") }
+        else if b0 == b'k' { tb.push("k") }
+        else if b0 == b'l' { tb.push("l") }
+        else if b0 == b'm' { tb.push("m") }
+        else if b0 == b'n' { tb.push("n") }
+        else if b0 == b'o' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɑ") }
+        else if b0 == b'p' { tb.push("p") }
+        else if b0 == b'q' { tb.push("k") }
+        else if b0 == b'r' { tb.push("ɹ") }
+        else if b0 == b's' { tb.push("s") }
+        else if b0 == b't' { tb.push("t") }
+        else if b0 == b'u' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ʌ") }
+        else if b0 == b'v' { tb.push("v") }
+        else if b0 == b'w' { tb.push("w") }
+        else if b0 == b'x' { tb.push("ks") }
+        else if b0 == b'y' { if i == 0 { tb.push("j") } else { tb.push("i") } }
+        else if b0 == b'z' { tb.push("z") }
         i += 1
     }
     tb.finish()
@@ -985,8 +985,8 @@ record G2pTok {
 }
 
 pure fn is_punct_ascii(b Int) Bool {
-    b == 59 || b == 58 || b == 44 || b == 46 || b == 33 || b == 63 ||
-    b == 34 || b == 40 || b == 41
+    b == b';' || b == b':' || b == b',' || b == b'.' || b == b'!' || b == b'?' ||
+    b == b'"' || b == b'(' || b == b')'
 }
 
 pure fn tokenize_english(text Text) List[G2pTok] {
@@ -996,7 +996,7 @@ pure fn tokenize_english(text Text) List[G2pTok] {
     while i < n {
         let b = byte_at(text, i)
         // Skip whitespace
-        if b == 32 || b == 9 || b == 10 || b == 13 {
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
             i += 1
             continue
         }
@@ -1006,7 +1006,7 @@ pure fn tokenize_english(text Text) List[G2pTok] {
             if b2 == 148 || b2 == 166 || b2 == 156 || b2 == 157 {
                 let sym = text_slice(text, i, i + 3)
                 i += 3
-                let has_sp = i < n && (byte_at(text, i) == 32 || byte_at(text, i) == 10 || byte_at(text, i) == 9)
+                let has_sp = i < n && (byte_at(text, i) == b' ' || byte_at(text, i) == b'\n' || byte_at(text, i) == b'\t')
                 toks = push(toks, G2pTok { text = sym, is_punct = true, space_after = has_sp })
                 continue
             }
@@ -1023,7 +1023,7 @@ pure fn tokenize_english(text Text) List[G2pTok] {
                 if g2p_is_ascii_alpha(c) {
                     buf_push_byte(hb, c)
                     i += 1
-                } else if c == 39 && i + 1 < n && g2p_is_ascii_alpha(byte_at(text, i + 1)) {
+                } else if c == b'\'' && i + 1 < n && g2p_is_ascii_alpha(byte_at(text, i + 1)) {
                     buf_push_byte(hb, 39)
                     i += 1
                 } else if c == 226 && i + 3 < n && byte_at(text, i + 1) == 128 && byte_at(text, i + 2) == 153 && g2p_is_ascii_alpha(byte_at(text, i + 3)) {
@@ -1036,7 +1036,7 @@ pure fn tokenize_english(text Text) List[G2pTok] {
             }
             st
             let w = buf_finish(hb)
-            let has_sp = i < n && (byte_at(text, i) == 32 || byte_at(text, i) == 10 || byte_at(text, i) == 9 || byte_at(text, i) == 45)
+            let has_sp = i < n && (byte_at(text, i) == b' ' || byte_at(text, i) == b'\n' || byte_at(text, i) == b'\t' || byte_at(text, i) == b'-')
             toks = push(toks, G2pTok { text = w, is_punct = false, space_after = has_sp })
             continue
         }
@@ -1048,7 +1048,7 @@ pure fn tokenize_english(text Text) List[G2pTok] {
                 if g2p_is_ascii_digit(c) {
                     buf_push_byte(hb, c)
                     i += 1
-                } else if c == 44 && i + 1 < n && g2p_is_ascii_digit(byte_at(text, i + 1)) {
+                } else if c == b',' && i + 1 < n && g2p_is_ascii_digit(byte_at(text, i + 1)) {
                     // Strip thousands comma inside numbers
                     i += 1
                 } else {
@@ -1057,7 +1057,7 @@ pure fn tokenize_english(text Text) List[G2pTok] {
             }
             let digits = buf_finish(hb)
             let words = number_str_to_words(digits)
-            let has_sp = i < n && (byte_at(text, i) == 32 || byte_at(text, i) == 10 || byte_at(text, i) == 9)
+            let has_sp = i < n && (byte_at(text, i) == b' ' || byte_at(text, i) == b'\n' || byte_at(text, i) == b'\t')
             var wi = 0
             while wi < len(words) {
                 let is_last = wi + 1 == len(words)
@@ -1070,15 +1070,15 @@ pure fn tokenize_english(text Text) List[G2pTok] {
         if is_punct_ascii(b) {
             let sym = text_slice(text, i, i + 1)
             i += 1
-            let has_sp = i < n && (byte_at(text, i) == 32 || byte_at(text, i) == 10 || byte_at(text, i) == 9)
+            let has_sp = i < n && (byte_at(text, i) == b' ' || byte_at(text, i) == b'\n' || byte_at(text, i) == b'\t')
             toks = push(toks, G2pTok { text = sym, is_punct = true, space_after = has_sp })
             continue
         }
         // Hyphen `--` -> em-dash, single `-` acts as word separator
-        if b == 45 {
-            if i + 1 < n && byte_at(text, i + 1) == 45 {
+        if b == b'-' {
+            if i + 1 < n && byte_at(text, i + 1) == b'-' {
                 i += 2
-                let has_sp = i < n && byte_at(text, i) == 32
+                let has_sp = i < n && byte_at(text, i) == b' '
                 toks = push(toks, G2pTok { text = "—", is_punct = true, space_after = has_sp })
             } else {
                 i += 1

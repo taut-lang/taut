@@ -9,6 +9,7 @@
 
 import std.core.types
 import std.text.text
+import std.encoding.compress
 
 pub type ImageDim = Int where self >= 64 && self <= 512
 
@@ -48,113 +49,58 @@ pub pure fn prompt_hash_u32(prompt Text) Int {
 }
 
 // =========================================================================
-// 2. Pure-Taut RFC 2083 PNG Encoder (CRC-32 + Adler-32 + Zlib Stored Blocks)
+// 2. Pure-Taut RFC 2083 PNG Encoder (reuses canonical `std.encoding.compress`)
 // =========================================================================
 
-pure fn png_crc32_update(crc_init Int, data Bytes, start Int, length Int) Int {
-    var c = crc_init & 4294967295
-    var i = 0
-    while i < length {
-        let b = bytes_get(data, start + i) as Int
-        c = (c ^ b) & 4294967295
-        var k = 0
-        while k < 8 {
-            if (c & 1) != 0 {
-                c = ((c >> 1) ^ 3988292384) & 4294967295
-            } else {
-                c = (c >> 1) & 4294967295
-            }
-            k += 1
-        }
-        i += 1
-    }
-    c
-}
-
-pure fn push_u32_be(inout out Bytes, v Int) {
-    out = bytes_push(out, (v >> 24) & 255)
-    out = bytes_push(out, (v >> 16) & 255)
-    out = bytes_push(out, (v >> 8) & 255)
-    out = bytes_push(out, v & 255)
-}
-
 pure fn push_png_chunk(inout out Bytes, ctype Text, payload Bytes) {
-    let plen = bytes_len(payload)
-    push_u32_be(out, plen)
-    let type_start = bytes_len(out)
-    out = bytes_push_text(out, ctype[0..4])
-    out = bytes_append(out, payload)
-    let crc = (png_crc32_update(4294967295, out, type_start, 4 + plen) ^ 4294967295) & 4294967295
-    push_u32_be(out, crc)
+    let plen = payload.len()
+    out.push_u32_be(plen)
+    let type_start = out.len()
+    out.push_text(ctype[..4])
+    out.append(payload)
+    out.push_u32_be(compress.crc32_range(out, type_start, 4 + plen))
 }
 
 /// Encodes an RGB24 buffer (`width * height * 3` bytes) into a standards-compliant RFC 2083 PNG!
 pub pure fn encode_rgb_png(width ImageDim, height ImageDim, rgb Bytes) Bytes {
     let row_bytes = width * 3
     let raw_len = height * (1 + row_bytes)
-    // Build zlib stream (2-byte header + stored deflate blocks up to 65535 bytes + 4-byte Adler-32)
-    var zbuf = bytes_new(raw_len + (raw_len / 65535 + 2) * 5 + 16)
-    zbuf = bytes_push(zbuf, 120) // CMF = 0x78 (deflate, 32K window)
-    zbuf = bytes_push(zbuf, 1)   // FLG = 0x01 (check bits valid: (120*256+1)%31 == 0)
-
-    // First construct filtered scanlines (filter=0 per row) & compute Adler-32
+    let rgb_len = rgb.len()
     var raw = bytes_new(raw_len)
-    var s1 = 1
-    var s2 = 0
     var y = 0
     while y < height {
-        raw = bytes_push(raw, 0)
-        s1 = (s1 + 0) % 65521
-        s2 = (s2 + s1) % 65521
+        raw.push(0)
         let base = y * row_bytes
-        var x = 0
-        while x < row_bytes {
-            let v = if base + x < bytes_len(rgb) { bytes_get(rgb, base + x) as Int } else { 0 }
-            raw = bytes_push(raw, v)
-            s1 = (s1 + v) % 65521
-            s2 = (s2 + s1) % 65521
-            x += 1
+        if base + row_bytes <= rgb_len {
+            raw.append_range(rgb, base, row_bytes)
+        } else {
+            let avail = if base < rgb_len { rgb_len - base } else { 0 }
+            if avail > 0 {
+                raw.append_range(rgb, base, avail)
+            }
+            var pad = avail
+            while pad < row_bytes {
+                raw.push(0)
+                pad += 1
+            }
         }
         y += 1
     }
-
-    // Emit uncompressed DEFLATE blocks (max 65535 bytes each)
-    var pos = 0
-    while pos < raw_len {
-        let rem = raw_len - pos
-        let blk = if rem > 65535 { 65535 } else { rem }
-        let is_final = if pos + blk >= raw_len { 1 } else { 0 }
-        zbuf = bytes_push(zbuf, is_final)
-        zbuf = bytes_push(zbuf, blk & 255)
-        zbuf = bytes_push(zbuf, (blk >> 8) & 255)
-        let nblk = blk ^ 65535
-        zbuf = bytes_push(zbuf, nblk & 255)
-        zbuf = bytes_push(zbuf, (nblk >> 8) & 255)
-        zbuf = bytes_append_range(zbuf, raw, pos, blk)
-        pos += blk
-    }
-    let adler = ((s2 << 16) | s1) & 4294967295
-    push_u32_be(zbuf, adler)
+    let zbuf = compress.zlib_store(raw)
 
     // Assemble PNG file: 8-byte signature + IHDR + IDAT + IEND
-    var png = bytes_new(bytes_len(zbuf) + 64)
-    png = bytes_push(png, 137)
-    png = bytes_push(png, 80)
-    png = bytes_push(png, 78)
-    png = bytes_push(png, 71)
-    png = bytes_push(png, 13)
-    png = bytes_push(png, 10)
-    png = bytes_push(png, 26)
-    png = bytes_push(png, 10)
+    var png = bytes_new(zbuf.len() + 64)
+    png.push_u32_be(0x89504E47)
+    png.push_u32_be(0x0D0A1A0A)
 
     var ihdr = bytes_new(13)
-    push_u32_be(ihdr, width)
-    push_u32_be(ihdr, height)
-    ihdr = bytes_push(ihdr, 8) // bit depth 8
-    ihdr = bytes_push(ihdr, 2) // color type 2 (Truecolor RGB)
-    ihdr = bytes_push(ihdr, 0) // compression 0
-    ihdr = bytes_push(ihdr, 0) // filter 0
-    ihdr = bytes_push(ihdr, 0) // interlace 0
+    ihdr.push_u32_be(width)
+    ihdr.push_u32_be(height)
+    ihdr.push(8) // bit depth 8
+    ihdr.push(2) // color type 2 (Truecolor RGB)
+    ihdr.push(0) // compression 0
+    ihdr.push(0) // filter 0
+    ihdr.push(0) // interlace 0
     push_png_chunk(png, "IHDR", ihdr)
     push_png_chunk(png, "IDAT", zbuf)
     push_png_chunk(png, "IEND", bytes_new(0))

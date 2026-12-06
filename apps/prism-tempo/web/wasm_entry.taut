@@ -273,7 +273,7 @@ pure fn prism_decode_state(s Text) core.PrismWorld {
     while gi < len(base.glass_walls) {
         let gp = base.glass_walls[gi]
         let ok = if gi < 30 { ((gmask >> gi) & 1) != 0 } else { gp.intact }
-        glass = push(glass, core.GlassPane { cx = gp.cx, cy = gp.cy, cz = gp.cz, sx = gp.sx, sy = gp.sy, sz = gp.sz, intact = ok })
+        glass = push(glass, core.GlassPane { ..gp, intact = ok })
         gi += 1
     }
 
@@ -378,27 +378,25 @@ pure fn prism_decode_state(s Text) core.PrismWorld {
     }
 
     core.PrismWorld {
-        seed = seed,
-        phase = phase,
-        arena = arena,
-        half_w = base.half_w,
-        half_d = base.half_d,
+        ..base,
+        seed,
+        phase,
+        arena,
         time_scale = ts,
-        hitstop = hitstop,
-        sim_time = sim_time,
-        real_time = real_time,
-        relics = relics,
-        next_id = next_id,
-        sfx_mask = sfx_mask,
+        hitstop,
+        sim_time,
+        real_time,
+        relics,
+        next_id,
+        sfx_mask,
         flash_msg = if flash_t > 0.0 { base.flash_msg } else { "" },
-        flash_t = flash_t,
+        flash_t,
         player = p,
-        obstacles = base.obstacles,
         glass_walls = glass,
-        enemies = enemies,
-        weapons = weapons,
-        bullets = bullets,
-        shards = shards,
+        enemies,
+        weapons,
+        bullets,
+        shards
     }
 }
 
@@ -434,7 +432,7 @@ pub fn wasm_step(
             core.prism_bot_input(w0, dt)
         } else {
             core.FrameInput {
-                dt = dt,
+                dt,
                 move_x = (mx_pct as Float) / 100.0,
                 move_z = (mz_pct as Float) / 100.0,
                 dyaw = (dyaw_mrad as Float) / 1000.0,

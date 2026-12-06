@@ -71,7 +71,7 @@ pub fn cuda_sync() Bool {
 impl CudaBuffer {
     pub fn uninit(byte_len Int) CudaBuffer {
         let h = unsafe { tn_cuda_buf_uninit(byte_len) }
-        CudaBuffer { handle = h, byte_len = byte_len }
+        CudaBuffer { handle = h, byte_len }
     }
 
     pub fn from_f32_list(xs List[Float32]) CudaBuffer {

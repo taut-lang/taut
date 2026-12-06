@@ -135,7 +135,7 @@ impl Tool for ReadFileTool {
                 while pos < n {
                     let p_ok = types.clamp_non_neg(pos)
                     let nl = raw.find_from("\n", p_ok).unwrap_or(n)
-                    let line = str_slice(raw, p_ok, nl)
+                    let line = raw[p_ok..nl]
                     written = b.push_str(line_no.to_text() ++ ": " ++ line ++ "\n")
                     pos = nl + 1
                     line_no += 1

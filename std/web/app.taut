@@ -70,7 +70,7 @@ impl WebApp {
     pub pure fn route(self, method Text, path Text, handler middleware.Handler) WebApp {
         let idx = len(self.routes)
         var rs = self.routes
-        rs = push(rs, RouteEntry { method = method, path = path, handler = handler })
+        rs = push(rs, RouteEntry { method, path, handler })
         let rx = self.radix.insert(method, path, idx)
         WebApp {
             routes = rs
@@ -120,12 +120,7 @@ impl WebApp {
     }
 
     pub pure fn with_openapi(self, spec_json Text) WebApp {
-        WebApp {
-            routes = self.routes
-            radix = self.radix
-            middlewares = self.middlewares
-            openapi_json = spec_json
-        }
+        WebApp { ..self, openapi_json = spec_json }
     }
 
     /// O(depth) Radix Trie dispatch with OpenAPI auto-mount and RFC-compliant 405 Method Not Allowed.
@@ -152,7 +147,7 @@ impl WebApp {
         let core middleware.Handler = |ctx| app.dispatch_core(ctx)
         let pipeline = middleware.compose_middlewares(app.middlewares, core)
         |req| {
-            let ctx = router.Context { req = req, params = [] }
+            let ctx = router.Context { req, params = [] }
             pipeline(ctx)
         }
     }
@@ -181,8 +176,10 @@ pub comptime fn mount_annotated_routes() Text {
         attr_id(sse)
     ]
     let verb_methods = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "GET", "GET"]
-    var mount_body = "    var out = app\n"
-    var spec = "{\\\"openapi\\\":\\\"3.1.0\\\",\\\"info\\\":{\\\"title\\\":\\\"Taut Web API\\\",\\\"version\\\":\\\"1.0.0\\\"},\\\"paths\\\":{"
+    let mount_buf = buf_new()
+    buf_push_str(mount_buf, "    var out = app\n")
+    let spec_buf = buf_new()
+    buf_push_str(spec_buf, "{\\\"openapi\\\":\\\"3.1.0\\\",\\\"info\\\":{\\\"title\\\":\\\"Taut Web API\\\",\\\"version\\\":\\\"1.0.0\\\"},\\\"paths\\\":{")
     var emitted = 0
     var vi = 0
     while vi < len(verb_attrs) {
@@ -193,17 +190,33 @@ pub comptime fn mount_annotated_routes() Text {
         while i < len(fns) {
             let f = fns[i]
             let path = if len(f.arg) > 0 { f.arg } else { "/" }
-            mount_body = mount_body ++ "    out = out.route(\"" ++ method ++ "\", \"" ++ path ++ "\", |ctx| " ++ f.name ++ "(ctx))\n"
+            buf_push_str(mount_buf, "    out = out.route(\"")
+            buf_push_str(mount_buf, method)
+            buf_push_str(mount_buf, "\", \"")
+            buf_push_str(mount_buf, path)
+            buf_push_str(mount_buf, "\", |ctx| ")
+            buf_push_str(mount_buf, f.name)
+            buf_push_str(mount_buf, "(ctx))\n")
             if emitted > 0 {
-                spec = spec ++ ","
+                buf_push_str(spec_buf, ",")
             }
-            spec = spec ++ "\\\"" ++ method ++ " " ++ path ++ "\\\":{\\\"operationId\\\":\\\"" ++ f.name ++ "\\\",\\\"x-return-type\\\":\\\"" ++ f.ret_ty ++ "\\\"}"
+            buf_push_str(spec_buf, "\\\"")
+            buf_push_str(spec_buf, method)
+            buf_push_str(spec_buf, " ")
+            buf_push_str(spec_buf, path)
+            buf_push_str(spec_buf, "\\\":{\\\"operationId\\\":\\\"")
+            buf_push_str(spec_buf, f.name)
+            buf_push_str(spec_buf, "\\\",\\\"x-return-type\\\":\\\"")
+            buf_push_str(spec_buf, f.ret_ty)
+            buf_push_str(spec_buf, "\\\"}")
             emitted += 1
             i += 1
         }
         vi += 1
     }
-    spec = spec ++ "}}"
+    buf_push_str(spec_buf, "}}")
+    let spec = buf_finish(spec_buf)
+    let mount_body = buf_finish(mount_buf)
     let fn_openapi = "pub pure fn generated_openapi_json() Text {\n    \"" ++ spec ++ "\"\n}\n\n"
     let fn_mount = "pub fn mount_routes(app WebApp) WebApp {\n" ++ mount_body ++ "    out.with_openapi(generated_openapi_json())\n}\n"
     fn_openapi ++ fn_mount

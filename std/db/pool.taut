@@ -71,7 +71,7 @@ impl[T] ConnPool[T] {
     pub fn acquire_guard(self) Option[PooledConn[T]] {
         match self.acquire() {
             Some(conn) => Some(PooledConn {
-                    conn = conn
+                    conn
                     pool = self
                     returned = atomic_new(0)
             })
@@ -87,7 +87,7 @@ impl[T] ConnPool[T] {
                 Some(conn) => {
                     if is_healthy(conn) {
                         return Some(PooledConn {
-                                conn = conn
+                                conn
                                 pool = self
                                 returned = atomic_new(0)
                         })

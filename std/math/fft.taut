@@ -13,7 +13,7 @@ pub record Complex {
 }
 
 pub pure fn c_new(re Float, im Float) Complex {
-    Complex { re = re, im = im }
+    Complex { re, im }
 }
 
 pub pure fn c_add(a Complex, b Complex) Complex {
@@ -106,7 +106,7 @@ pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex] {
         if inverse {
             out = push(out, Complex { re = re / nf, im = im / nf })
         } else {
-            out = push(out, Complex { re = re, im = im })
+            out = push(out, Complex { re, im })
         }
         k += 1
     }

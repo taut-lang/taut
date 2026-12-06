@@ -313,7 +313,7 @@ impl TlsStream {
         let total = len(data)
         var sent = 0
         while sent < total {
-            let chunk = if sent == 0 { data } else { str_slice(data, sent, total) }
+            let chunk = if sent == 0 { data } else { data[sent..total] }
             let n = self.write_text(chunk)
             if n <= 0 {
                 return Err("SSL_write failed")

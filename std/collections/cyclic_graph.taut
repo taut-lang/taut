@@ -121,7 +121,7 @@ impl CyclicGraph {
             return false
         }
         mutate self {
-            self.nodes[slot] = NodeSlot { val = val, gen_head = gh }
+            self.nodes[slot] = NodeSlot { val, gen_head = gh }
         }
         true
     }
@@ -137,12 +137,12 @@ impl CyclicGraph {
                 let gh = self.nodes[fh].gen_head
                 self.free_node_head = gh >> 32
                 let next_g = (gh & 4294967295) + 1
-                self.nodes[fh] = NodeSlot { val = val, gen_head = (-1 << 32) | (next_g & 4294967295) }
+                self.nodes[fh] = NodeSlot { val, gen_head = (-1 << 32) | (next_g & 4294967295) }
                 self.live_nodes += 1
                 out_id = (next_g << 32) | fh
             } else {
                 let slot = nslots
-                self.nodes = push(self.nodes, NodeSlot { val = val, gen_head = (-1 << 32) | 1 })
+                self.nodes = push(self.nodes, NodeSlot { val, gen_head = (-1 << 32) | 1 })
                 self.live_nodes += 1
                 out_id = (1 << 32) | slot
             }

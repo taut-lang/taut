@@ -178,7 +178,7 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
         if i == p + 1 {
             return parse_err_expr(p)
         }
-        return ParseExprRes { ok = true, expr = OStateVar(str_slice(s, p + 1, i)), next = i }
+        return ParseExprRes { ok = true, expr = OStateVar(s[p + 1..i]), next = i }
     }
 
     // Action event `@action`
@@ -190,7 +190,7 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
         if i == p + 1 {
             return parse_err_expr(p)
         }
-        return ParseExprRes { ok = true, expr = OAction(str_slice(s, p + 1, i)), next = i }
+        return ParseExprRes { ok = true, expr = OAction(s[p + 1..i]), next = i }
     }
 
     // Number literal `-123.45`
@@ -205,7 +205,7 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
                 i += 1
             }
         }
-        return ParseExprRes { ok = true, expr = ONumber(str_slice(s, p, i)), next = i }
+        return ParseExprRes { ok = true, expr = ONumber(s[p..i]), next = i }
     }
 
     // Identifier, Bool, or Component Call `Name(arg1, arg2)`
@@ -214,7 +214,7 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
         while i < end && is_ident_cont(byte_at(s, i) & 255) {
             i += 1
         }
-        let ident = str_slice(s, p, i)
+        let ident = s[p..i]
         let after = skip_ws(s, i, end)
         if after < end && (byte_at(s, after) & 255) == 40 { // '(' -> component call
             var args List[OpenUiExpr] = []
@@ -222,7 +222,7 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
             if cur < end && (byte_at(s, cur) & 255) == 41 {
                 return ParseExprRes {
                     ok = true,
-                    expr = OCall(OpenUiCall { name = ident, args = args }),
+                    expr = OCall(OpenUiCall { name = ident, args }),
                     next = cur + 1,
                 }
             }
@@ -242,14 +242,14 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
                     if cur < end && (byte_at(s, cur) & 255) == 41 {
                         return ParseExprRes {
                             ok = true,
-                            expr = OCall(OpenUiCall { name = ident, args = args }),
+                            expr = OCall(OpenUiCall { name = ident, args }),
                             next = cur + 1,
                         }
                     }
                 } else if sep == 41 { // ')'
                     return ParseExprRes {
                         ok = true,
-                        expr = OCall(OpenUiCall { name = ident, args = args }),
+                        expr = OCall(OpenUiCall { name = ident, args }),
                         next = cur + 1,
                     }
                 } else {
@@ -307,7 +307,7 @@ pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
             }
             let eq_pos = skip_ws(src, id_end, line_end)
             if id_end > p0 && eq_pos < line_end && (byte_at(src, eq_pos) & 255) == 61 { // '='
-                let id = str_slice(src, p0, id_end)
+                let id = src[p0..id_end]
                 let res = parse_openui_expr(src, eq_pos + 1, line_end, 32)
                 let trailing = skip_ws(src, res.next, line_end)
                 if res.ok && trailing >= line_end {
@@ -320,7 +320,7 @@ pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
                     var si = 0
                     while si < len(stmts) {
                         if stmts[si].id == id {
-                            next_stmts = push(next_stmts, OpenUiStatement { id = id, expr = res.expr })
+                            next_stmts = push(next_stmts, OpenUiStatement { id, expr = res.expr })
                             replaced = true
                         } else {
                             next_stmts = push(next_stmts, stmts[si])
@@ -328,7 +328,7 @@ pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
                         si += 1
                     }
                     if !replaced {
-                        next_stmts = push(next_stmts, OpenUiStatement { id = id, expr = res.expr })
+                        next_stmts = push(next_stmts, OpenUiStatement { id, expr = res.expr })
                     }
                     stmts = next_stmts
                 } else {
@@ -356,8 +356,8 @@ pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
 
     OpenUiDoc {
         statements = stmts,
-        root_id = root_id,
-        is_complete = is_complete,
+        root_id,
+        is_complete,
         skipped_lines = skipped,
     }
 }

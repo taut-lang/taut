@@ -76,7 +76,7 @@ pure fn layout_vnode_rec(
             out = push(out, LayoutBox {
                     kind = "Text",
                     key = "",
-                    rect = LayoutRect { x = x, y = y, w = w, h = h },
+                    rect = LayoutRect { x, y, w, h },
                     label = t,
                     value = "",
                     delta = "",
@@ -89,7 +89,7 @@ pure fn layout_vnode_rec(
                 out = push(out, LayoutBox {
                         kind = "Pending",
                         key = el.key,
-                        rect = LayoutRect { x = x, y = y, w = w, h = h },
+                        rect = LayoutRect { x, y, w, h },
                         label = pending,
                         value = "",
                         delta = "",
@@ -102,7 +102,7 @@ pure fn layout_vnode_rec(
                 out = push(out, LayoutBox {
                         kind = "Card",
                         key = el.key,
-                        rect = LayoutRect { x = x, y = y, w = w, h = h },
+                        rect = LayoutRect { x, y, w, h },
                         label = el.key,
                         value = "",
                         delta = "",
@@ -145,7 +145,7 @@ pure fn layout_vnode_rec(
                 out = push(out, LayoutBox {
                         kind = "Header",
                         key = el.key,
-                        rect = LayoutRect { x = x, y = y, w = w, h = h },
+                        rect = LayoutRect { x, y, w, h },
                         label = vdom.vnode_prop_or(el, "title", ""),
                         value = vdom.vnode_prop_or(el, "subtitle", ""),
                         delta = "",
@@ -155,7 +155,7 @@ pure fn layout_vnode_rec(
                 out = push(out, LayoutBox {
                         kind = "Metric",
                         key = el.key,
-                        rect = LayoutRect { x = x, y = y, w = w, h = h },
+                        rect = LayoutRect { x, y, w, h },
                         label = vdom.vnode_prop_or(el, "label", ""),
                         value = vdom.vnode_prop_or(el, "value", ""),
                         delta = vdom.vnode_prop_or(el, "delta", ""),
@@ -165,7 +165,7 @@ pure fn layout_vnode_rec(
                 out = push(out, LayoutBox {
                         kind = "BarChart",
                         key = el.key,
-                        rect = LayoutRect { x = x, y = y, w = w, h = h },
+                        rect = LayoutRect { x, y, w, h },
                         label = vdom.vnode_prop_or(el, "labels", ""),
                         value = vdom.vnode_prop_or(el, "values", ""),
                         delta = "",
@@ -183,7 +183,7 @@ pure fn layout_vnode_rec(
                 out = push(out, LayoutBox {
                         kind = "Button",
                         key = el.key,
-                        rect = LayoutRect { x = x, y = y, w = bw, h = h },
+                        rect = LayoutRect { x, y, w = bw, h },
                         label = lbl,
                         value = vdom.vnode_prop_or(el, "data-action", ""),
                         delta = "",

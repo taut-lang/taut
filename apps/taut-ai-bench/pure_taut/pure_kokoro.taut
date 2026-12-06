@@ -64,7 +64,7 @@ impl KokoroAlbertLayer {
         let fln = gpu_nn.LayerNormF32.load(vb.pp("full_layer_layer_norm"), KOKORO_ALBERT_HID, KOKORO_ALBERT_EPS)?
         Ok(KokoroAlbertLayer {
             q_proj = q, k_proj = k, v_proj = v, dense = d, attn_ln = aln,
-            ffn = ffn, gelu = gpu_nn.GELUTanhF32 {}, ffn_out = ffo, full_ln = fln,
+            ffn, gelu = gpu_nn.GELUTanhF32 {}, ffn_out = ffo, full_ln = fln,
         })
     }
 }
@@ -167,8 +167,8 @@ impl KokoroBiLSTM {
         Ok(KokoroBiLSTM {
             ih_fwd = gpu_nn.LinearF32.from_weight(w_ih_f, Some(b_sum_f), in_features, 1024),
             ih_bwd = gpu_nn.LinearF32.from_weight(w_ih_b, Some(b_sum_b), in_features, 1024),
-            w_hh_t = w_hh_t,
-            in_features = in_features,
+            w_hh_t,
+            in_features,
         })
     }
 }
@@ -201,7 +201,7 @@ pub record KokoroAdaLayerNorm {
 impl KokoroAdaLayerNorm {
     pub pure fn load(vb tensor_nn.VarBuilder, style_dim Int, channels Int) Result[KokoroAdaLayerNorm, Text] {
         let fc = gpu_nn.LinearF32.load(vb.pp("fc"), style_dim, channels * 2, true)?
-        Ok(KokoroAdaLayerNorm { fc = fc, channels = channels })
+        Ok(KokoroAdaLayerNorm { fc, channels })
     }
 
     pub fn forward_style(self, inout ctx gpu_nn.GpuContext, x tensor_nn.GpuTensor, style tensor_nn.GpuTensor) tensor_nn.GpuTensor {
@@ -265,7 +265,7 @@ impl KokoroAdainResBlk1d {
             None
         }
         Ok(KokoroAdainResBlk1d {
-            dim_in = dim_in, dim_out = dim_out, upsample = upsample, learned_sc = learned_sc,
+            dim_in, dim_out, upsample, learned_sc,
             norm1_fc = n1, norm2_fc = n2, conv1 = c1, conv2 = c2,
             conv1x1 = sc, pool_w = pw, pool_b = pb,
         })
@@ -505,7 +505,7 @@ impl KokoroAdaINResBlock1 {
             })
             i += 1
         }
-        Ok(KokoroAdaINResBlock1 { channels = channels, kernel_size = kernel_size, subs = subs })
+        Ok(KokoroAdaINResBlock1 { channels, kernel_size, subs })
     }
 
     pub fn forward_style(
@@ -584,8 +584,8 @@ impl KokoroConvTranspose1d {
         Ok(KokoroConvTranspose1d {
             w_t = tensor_nn.GpuTensor.view_3d(prep_buf, wt_off, tensor_nn.DTYPE_F32, kernel_size, out_channels, in_channels),
             bias = b,
-            in_channels = in_channels, out_channels = out_channels,
-            kernel_size = kernel_size, stride = stride, padding = padding,
+            in_channels, out_channels,
+            kernel_size, stride, padding,
         })
     }
 
@@ -701,7 +701,7 @@ impl KokoroTextEnc {
             ci += 1
         }
         let lstm = KokoroBiLSTM.load_and_prep(tvb.pp("lstm"), pipes, b_bilstm, off, 512)?
-        Ok(KokoroTextEnc { embedding = emb, cnn_seq = seq, lstm = lstm })
+        Ok(KokoroTextEnc { embedding = emb, cnn_seq = seq, lstm })
     }
 }
 
@@ -937,19 +937,19 @@ pub fn pure_kokoro_load(model_dir Text) Result[PureKokoroModel, Text] {
 
     let ctx = gpu_nn.GpuContext.new(pipes, 384 * 1024 * 1024, 256, 1)
     Ok(PureKokoroModel {
-        weights_buf = weights_buf,
-        b_bilstm_prep = b_bilstm_prep,
-        b_ups_prep = b_ups_prep,
-        b_mma_prep = b_mma_prep,
-        b_voice_pack = b_voice_pack,
-        ctx = ctx,
-        vocab = vocab,
-        lex = lex,
-        albert = albert,
-        pred = pred,
-        text_enc = text_enc,
-        dec_pre = dec_pre,
-        gen = gen,
+        weights_buf,
+        b_bilstm_prep,
+        b_ups_prep,
+        b_mma_prep,
+        b_voice_pack,
+        ctx,
+        vocab,
+        lex,
+        albert,
+        pred,
+        text_enc,
+        dec_pre,
+        gen,
         b_ids = gpu_rt.gpu_buf_alloc(512 * 4),
         b_ref_s = gpu_rt.gpu_buf_alloc(256 * 4),
         b_aln_idx = gpu_rt.gpu_buf_alloc(4096 * 4),
@@ -1455,13 +1455,13 @@ pub fn pure_kokoro_synthesize_ids(
     let peak_mb = m.ctx.arena.peak_bytes / (1024 * 1024)
 
     Ok(KokoroSynthResult {
-        samples = samples,
-        pred_dur = pred_dur,
-        t_txt = t_txt,
-        t_frame = t_frame,
-        t_audio = t_audio,
+        samples,
+        pred_dur,
+        t_txt,
+        t_frame,
+        t_audio,
         audio_sec = (t_audio as Float) / 24000.0,
-        total_ms = total_ms,
+        total_ms,
         peak_arena_mb = peak_mb,
         profile = KokoroStageProfile {
             albert_ms = t_albert,
@@ -1473,7 +1473,7 @@ pub fn pure_kokoro_synthesize_ids(
             gen_s0_ms = t_gen_s0,
             gen_s1_ms = t_gen_s1,
             istft_ms = t_istft,
-            total_ms = total_ms,
+            total_ms,
         },
     })
 }

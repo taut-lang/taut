@@ -30,8 +30,8 @@ pure fn extract_http_body(resp Text) Text {
     let n = len(resp)
     var i = 0
     while i + 4 <= n {
-        if str_slice(resp, i, i + 4) == sep {
-            return str_slice(resp, i + 4, n)
+        if resp[i..i + 4] == sep {
+            return resp[i + 4..n]
         }
         i += 1
     }

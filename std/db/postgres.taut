@@ -78,7 +78,7 @@ pure fn scram_find_attr(msg Text, key_byte Int) Text {
             while j < n && byte_at(msg, j) != 44 {
                 j += 1
             }
-            return str_slice(msg, i + 2, j)
+            return msg[i + 2..j]
         }
         i += 1
     }
@@ -441,7 +441,7 @@ pub fn pg_connect(host_port Text, user Text, password Text, database Text) Resul
         return Err("failed to connect to postgres at " ++ host_port)
     }
     net_set_nodelay(fd, true)
-    var cli = PgClient { fd = fd, rxbuf = bytes_new(0), open_state = atomic_new(1) }
+    var cli = PgClient { fd, rxbuf = bytes_new(0), open_state = atomic_new(1) }
     let startup = pg_encode_startup(user, database)
     match pg_send_bytes(cli.fd, startup) {
         Ok(_) => {}

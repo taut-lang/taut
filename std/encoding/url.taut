@@ -4,10 +4,10 @@ import std.text.text
 import std.text.builder
 
 pure fn is_unreserved_url_byte(b Int) Bool {
-    (b >= 65 && b <= 90) ||
-    (b >= 97 && b <= 122) ||
-    (b >= 48 && b <= 57) ||
-    b == 45 || b == 46 || b == 95 || b == 126
+    (b >= b'A' && b <= b'Z') ||
+    (b >= b'a' && b <= b'z') ||
+    (b >= b'0' && b <= b'9') ||
+    b == b'-' || b == b'.' || b == b'_' || b == b'~'
 }
 
 pure fn upper_hex(n Int) Int {
@@ -15,9 +15,9 @@ pure fn upper_hex(n Int) Int {
 }
 
 pure fn hex_nibble(c Int) Int {
-    if c >= 48 && c <= 57 { return c - 48 }
-    if c >= 65 && c <= 70 { return c - 55 }
-    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= b'0' && c <= b'9' { return c - 48 }
+    if c >= b'A' && c <= b'F' { return c - 55 }
+    if c >= b'a' && c <= b'f' { return c - 87 }
     -1
 }
 
@@ -46,7 +46,7 @@ pub pure fn url_decode(s Text, plus_as_space Bool) Result[Text, Text] {
     var i = 0
     while i < n {
         let c = byte_at(s, i)
-        if c == 37 { // '%'
+        if c == b'%' { // '%'
             if i + 2 >= n {
                 tb.finish()
                 return Err("truncated percent-encoding in URL")
@@ -59,7 +59,7 @@ pub pure fn url_decode(s Text, plus_as_space Bool) Result[Text, Text] {
             }
             tb.push_byte(((hi << 4) | lo) & 255)
             i += 3
-        } else if plus_as_space && c == 43 { // '+'
+        } else if plus_as_space && c == b'+' { // '+'
             tb.push_byte(32)
             i += 1
         } else {
@@ -85,15 +85,15 @@ pub pure fn query_parse(q Text) Result[List[QueryPair], Text] {
     var pos = 0
     while pos < n {
         var amp = pos
-        while amp < n && byte_at(q, amp) != 38 { // '&'
+        while amp < n && byte_at(q, amp) != b'&' { // '&'
             amp += 1
         }
         var eq = pos
-        while eq < amp && byte_at(q, eq) != 61 { // '='
+        while eq < amp && byte_at(q, eq) != b'=' { // '='
             eq += 1
         }
-        let rk = str_slice(q, pos, eq)
-        let rv = if eq < amp { str_slice(q, eq + 1, amp) } else { "" }
+        let rk = q[pos..eq]
+        let rv = if eq < amp { q[eq + 1..amp] } else { "" }
         let dk = url_decode(rk, true)?
         let dv = url_decode(rv, true)?
         out = push(out, QueryPair { key = dk, value = dv })
