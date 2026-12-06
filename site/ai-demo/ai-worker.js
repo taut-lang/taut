@@ -348,21 +348,27 @@ async function buildWebGpuBackend(meta, bytes) {
   const tokStageBuf = track(device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
   const logitsStageBuf = track(device.createBuffer({ size: Math.max(16, vocab * 4), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
 
-  // Compiler-emitted uniform slabs (aligned to 256B minUniformBufferOffsetAlignment)
+  // Compiler-emitted typed `@gpu.struct("std430")` uniform slabs (256B aligned, zero positional indices!)
   const dynSlab = gpu.createUniformSlab(1 + 2 * nLayers, PARAM_STRIDE);
   track(dynSlab.buffer);
-  dynSlab.setSlot(0, [0, dModel]);
+  dynSlab.setStruct(0, 'EmbedParams', { tok_id: 0, d_model: dModel });
   for (let l = 0; l < nLayers; l++) {
     const kvOff = l * kvLayerFloats;
-    dynSlab.setSlot(1 + l * 2, [0, nHeads, nKv, hd, isNeox, kvOff, MAX_CTX], [ropeTheta]);
-    dynSlab.setSlot(2 + l * 2, [1, nHeads, nKv, hd, kvOff, MAX_CTX], [invSqrtHd]);
+    dynSlab.setStruct(1 + l * 2, 'RopeKvParams', {
+      pos: 0, n_heads: nHeads, n_kv: nKv, head_dim: hd,
+      is_neox: isNeox, kv_offset: kvOff, max_ctx: MAX_CTX, rope_theta: ropeTheta,
+    });
+    dynSlab.setStruct(2 + l * 2, 'GqaAttnParams', {
+      seq_len: 1, n_heads: nHeads, n_kv: nKv, head_dim: hd,
+      kv_offset: kvOff, max_ctx: MAX_CTX, scale: invSqrtHd,
+    });
   }
 
   const staticEntries = [];
-  const allocStatic = (ints, floats = []) => {
+  const allocUniform = (structName, fields) => {
     const idx = staticEntries.length;
-    staticEntries.push({ ints, floats });
-    return { __staticSlot: idx };
+    staticEntries.push({ structName, fields });
+    return { __staticSlot: idx, __structName: structName };
   };
 
   const embT = weightMap.get('token_embd.weight');
@@ -376,7 +382,9 @@ async function buildWebGpuBackend(meta, bytes) {
       list.push({
         entry,
         wgX: Math.ceil(ch.nRows / 4),
-        bindings: [ch.buf, inBuf, outBuf, allocStatic([ch.nRows, tInfo.d0, addOut, ch.rowOffset])],
+        bindings: [ch.buf, inBuf, outBuf, allocUniform('GemvParams', {
+          n_rows: ch.nRows, k_dim: tInfo.d0, add_residual: addOut, out_offset: ch.rowOffset,
+        })],
       });
     }
   };
@@ -397,66 +405,68 @@ async function buildWebGpuBackend(meta, bytes) {
       throw new Error(`Missing required layer-${l} weights in GGUF`);
     }
 
-    layerOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, attnNorm.chunks[0].buf, xnBuf, allocStatic([dModel], [rmsEps])] });
+    layerOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, attnNorm.chunks[0].buf, xnBuf, allocUniform('RmsNormParams', { d_model: dModel, eps: rmsEps })] });
     pushGemv(layerOpsSpec, wQ, xnBuf, qBuf, 0);
     if (weightMap.has(p + 'attn_q.bias')) {
-      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(qDim / 64), bindings: [qBuf, weightMap.get(p + 'attn_q.bias').chunks[0].buf, allocStatic([qDim])] });
+      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(qDim / 64), bindings: [qBuf, weightMap.get(p + 'attn_q.bias').chunks[0].buf, allocUniform('VecParams', { count: qDim })] });
     }
     pushGemv(layerOpsSpec, wK, xnBuf, kBuf, 0);
     if (weightMap.has(p + 'attn_k.bias')) {
-      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(kvDim / 64), bindings: [kBuf, weightMap.get(p + 'attn_k.bias').chunks[0].buf, allocStatic([kvDim])] });
+      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(kvDim / 64), bindings: [kBuf, weightMap.get(p + 'attn_k.bias').chunks[0].buf, allocUniform('VecParams', { count: kvDim })] });
     }
     pushGemv(layerOpsSpec, wV, xnBuf, vBuf, 0);
     if (weightMap.has(p + 'attn_v.bias')) {
-      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(kvDim / 64), bindings: [vBuf, weightMap.get(p + 'attn_v.bias').chunks[0].buf, allocStatic([kvDim])] });
+      layerOpsSpec.push({ entry: 'k_add_vec', wgX: Math.ceil(kvDim / 64), bindings: [vBuf, weightMap.get(p + 'attn_v.bias').chunks[0].buf, allocUniform('VecParams', { count: kvDim })] });
     }
 
     layerOpsSpec.push({
       entry: 'k_rope_kv',
       wgX: Math.ceil((nHeads * (hd >> 1)) / 64),
-      bindings: [qBuf, kBuf, vBuf, kCacheBuf, vCacheBuf, dynSlab.binding(1 + l * 2)],
+      bindings: [qBuf, kBuf, vBuf, kCacheBuf, vCacheBuf, dynSlab.binding(1 + l * 2, 'RopeKvParams')],
     });
     layerOpsSpec.push({
       entry: 'k_gqa_attn',
       wgX: nHeads,
-      bindings: [qBuf, kCacheBuf, vCacheBuf, attnBuf, dynSlab.binding(2 + l * 2)],
+      bindings: [qBuf, kCacheBuf, vCacheBuf, attnBuf, dynSlab.binding(2 + l * 2, 'GqaAttnParams')],
     });
     pushGemv(layerOpsSpec, wO, attnBuf, xBuf, 1);
 
-    layerOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, ffnNorm.chunks[0].buf, xnBuf, allocStatic([dModel], [rmsEps])] });
+    layerOpsSpec.push({ entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, ffnNorm.chunks[0].buf, xnBuf, allocUniform('RmsNormParams', { d_model: dModel, eps: rmsEps })] });
     pushGemv(layerOpsSpec, wGate, xnBuf, gateBuf, 0);
     pushGemv(layerOpsSpec, wUp, xnBuf, upBuf, 0);
-    layerOpsSpec.push({ entry: 'k_swiglu', wgX: Math.ceil(dFf / 64), bindings: [gateBuf, upBuf, allocStatic([dFf])] });
+    layerOpsSpec.push({ entry: 'k_swiglu', wgX: Math.ceil(dFf / 64), bindings: [gateBuf, upBuf, allocUniform('VecParams', { count: dFf })] });
     pushGemv(layerOpsSpec, wDown, gateBuf, xBuf, 1);
   }
 
   const outNorm = weightMap.get('output_norm.weight');
   const lmHead = weightMap.get('output.weight') || embT;
   const logitsOpsSpec = [
-    { entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, outNorm.chunks[0].buf, xnBuf, allocStatic([dModel], [rmsEps])] },
+    { entry: 'k_rmsnorm', wgX: 1, bindings: [xBuf, outNorm.chunks[0].buf, xnBuf, allocUniform('RmsNormParams', { d_model: dModel, eps: rmsEps })] },
   ];
   pushGemv(logitsOpsSpec, lmHead, xnBuf, logitsBuf, 0);
 
   const argmaxOpsSpec = [
-    { entry: 'k_argmax_s1', wgX: 64, bindings: [logitsBuf, partValBuf, partIdxBuf, allocStatic([vocab])] },
-    { entry: 'k_argmax_s2', wgX: 1, bindings: [partValBuf, partIdxBuf, tokOutBuf, allocStatic([64])] },
+    { entry: 'k_argmax_s1', wgX: 64, bindings: [logitsBuf, partValBuf, partIdxBuf, allocUniform('VecParams', { count: vocab })] },
+    { entry: 'k_argmax_s2', wgX: 1, bindings: [partValBuf, partIdxBuf, tokOutBuf, allocUniform('VecParams', { count: 64 })] },
   ];
 
   const staticSlab = gpu.createUniformSlab(staticEntries.length, PARAM_STRIDE);
   track(staticSlab.buffer);
   for (let i = 0; i < staticEntries.length; i++) {
-    staticSlab.setSlot(i, staticEntries[i].ints, staticEntries[i].floats);
+    staticSlab.setStruct(i, staticEntries[i].structName, staticEntries[i].fields);
   }
   staticSlab.upload();
 
   const resolveBindings = (ops) =>
     ops.map((op) => ({
       ...op,
-      bindings: op.bindings.map((b) => (b && typeof b.__staticSlot === 'number' ? staticSlab.binding(b.__staticSlot) : b)),
+      bindings: op.bindings.map((b) =>
+        b && typeof b.__staticSlot === 'number' ? staticSlab.binding(b.__staticSlot, b.__structName) : b
+      ),
     }));
 
   const embedPlan = gpu.bakePlan([
-    { entry: embEntry, wgX: Math.ceil(dModel / 64), bindings: [embT.chunks[0].buf, xBuf, dynSlab.binding(0)] },
+    { entry: embEntry, wgX: Math.ceil(dModel / 64), bindings: [embT.chunks[0].buf, xBuf, dynSlab.binding(0, 'EmbedParams')] },
   ]);
   const layerPlan = gpu.bakePlan(resolveBindings(layerOpsSpec));
   const logitsPlan = gpu.bakePlan(resolveBindings(logitsOpsSpec));
@@ -475,10 +485,10 @@ async function buildWebGpuBackend(meta, bytes) {
   async function forwardToken(tokId, pos, wantLogits, greedy, tempMilli, topK, topPMilli, seed) {
     if (gpuLost) throw new Error(gpuErrorMsg || 'WebGPU device lost');
 
-    dynSlab.i32[0] = tokId;
+    dynSlab.setField(0, 'EmbedParams', 'tok_id', tokId);
     for (let l = 0; l < nLayers; l++) {
-      dynSlab.i32[((1 + l * 2) * PARAM_STRIDE) >> 2] = pos;
-      dynSlab.i32[((2 + l * 2) * PARAM_STRIDE) >> 2] = pos + 1;
+      dynSlab.setField(1 + l * 2, 'RopeKvParams', 'pos', pos);
+      dynSlab.setField(2 + l * 2, 'GqaAttnParams', 'seq_len', pos + 1);
     }
     dynSlab.upload();
 

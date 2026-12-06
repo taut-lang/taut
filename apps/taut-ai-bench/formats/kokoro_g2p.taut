@@ -77,16 +77,6 @@ pure fn bytes_slice_eq_text(buf Bytes, off Int, slen Int, s Text) Bool {
     true
 }
 
-pure fn bytes_slice_to_text(buf Bytes, off Int, slen Int) Text {
-    let h = buf_new()
-    var i = 0
-    while i < slen {
-        buf_push_byte(h, bytes_get(buf, off + i) as Int)
-        i += 1
-    }
-    buf_finish(h)
-}
-
 pure fn text_slice(s Text, start Int, end_excl Int) Text {
     let n = len(s)
     let st = if start < 0 { 0 } else if start > n { n } else { start }
@@ -504,7 +494,7 @@ pub pure fn lexicon_lookup_exact(lex KokoroLexicon, word Text) Option[Text] {
         let ko = lex.k_off[slot]
         if ko < 0 { return None }
         if bytes_slice_eq_text(lex.raw, ko, lex.k_len[slot], word) {
-            return Some(bytes_slice_to_text(lex.raw, lex.v_off[slot], lex.v_len[slot]))
+            return Some(bytes_slice_to_text(lex.raw, lex.v_off[slot], lex.v_off[slot] + lex.v_len[slot]))
         }
         slot = (slot + 1) & lex.mask
         pr += 1
