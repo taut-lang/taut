@@ -178,22 +178,48 @@ pub pure fn role_level_from_name(role Text) RoleLevel {
     else { ROLE_GUEST }
 }
 
+@derive(Serialize)
+pub record ForgeJwtPayload {
+    sub  Text
+    role Text
+    lvl  Int
+}
+
+@derive(Serialize)
+pub record ForgeRoleError {
+    error Text
+    role  Text
+}
+
+@derive(Serialize)
+pub record ForgeDetailError {
+    error  Text
+    detail Text
+}
+
+@derive(Serialize)
+pub record ForgeError {
+    error Text
+}
+
+@derive(Serialize)
+pub record ForgeDeletedResp {
+    deleted Bool
+    id      Int
+}
+
 pub pure fn forge_sign_jwt(username Text, role Text, secret Text) Text {
     let lvl = role_level_from_name(role)
-    let payload = "{\"sub\":\"" ++ username ++ "\",\"role\":\"" ++ role ++ "\",\"lvl\":" ++ text.int_to_text(lvl) ++ "}"
+    let payload = json.to_json_string(ForgeJwtPayload { sub = username, role, lvl })
     crypto.jwt_sign_hs256(payload, secret)
 }
 
 pub pure fn forge_extract_bearer(ctx router.Context) Option[Text] {
-    match ctx.header("Authorization") {
-        Some(raw) => {
-            if len(raw) > 7 && str_slice(raw, 0, 7) == "Bearer " {
-                Some(str_slice(raw, 7, len(raw)))
-            } else {
-                None
-            }
-        }
-        None => None
+    let Some(raw) = ctx.header("Authorization") else { return None }
+    if len(raw) > 7 && raw[0..7] == "Bearer " {
+        Some(raw[7..len(raw)])
+    } else {
+        None
     }
 }
 
@@ -204,14 +230,12 @@ pub record JwtPayloadDto {
 }
 
 pub pure fn forge_verify_request(ctx router.Context, secret Text) Result[AuthClaims, Text] {
-    let tok = match forge_extract_bearer(ctx) {
-        Some(t) => t
-        None => { return Err("missing Bearer token") }
+    let Some(tok) = forge_extract_bearer(ctx) else {
+        return Err("missing Bearer token")
     }
     let payload_txt = crypto.jwt_verify_hs256(tok, secret)?
-    let dto = match json.from_json_string[JwtPayloadDto](payload_txt) {
-        Ok(d) => d
-        Err(_) => { return Err("JWT missing sub/role claims") }
+    let Ok(dto) = json.from_json_string[JwtPayloadDto](payload_txt) else {
+        return Err("JWT missing sub/role claims")
     }
     Ok(AuthClaims { sub = dto.sub, role = dto.role, role_lvl = role_level_from_name(dto.role) })
 }
@@ -220,13 +244,19 @@ pub pure fn forge_require_role(ctx router.Context, secret Text, min_role RoleLev
     match forge_verify_request(ctx, secret) {
         Ok(claims) => {
             if claims.role_lvl < min_role {
-                Err(http.http_json(403, "{\"error\":\"forbidden: insufficient role\",\"role\":\"" ++ claims.role ++ "\"}"))
+                Err(http.http_json(403, json.to_json_string(ForgeRoleError {
+                    error = "forbidden: insufficient role",
+                    role = claims.role,
+                })))
             } else {
                 Ok(claims)
             }
         }
         Err(msg) => {
-            Err(http.http_json(401, "{\"error\":\"unauthorized\",\"detail\":\"" ++ msg ++ "\"}"))
+            Err(http.http_json(401, json.to_json_string(ForgeDetailError {
+                error = "unauthorized",
+                detail = msg,
+            })))
         }
     }
 }

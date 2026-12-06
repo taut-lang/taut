@@ -3,6 +3,8 @@
 
 import std.text.text
 import std.text.builder
+import std.crypto.crypto
+pub import std.encoding.base64.{base64_encode}
 
 pub const WS_OP_CONT   Int = 0
 pub const WS_OP_TEXT   Int = 1
@@ -19,144 +21,9 @@ pub record WsFrame {
     consumed Int
 }
 
-pure fn u32_mask(x Int) Int {
-    x & 4294967295
-}
-
-pure fn rotl32(x Int, n Int) Int {
-    let v = u32_mask(x)
-    u32_mask((v << n) | (v >> (32 - n)))
-}
-
-/// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest.
+/// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest (delegates to `std.crypto`).
 pub pure fn sha1_digest(msg Text) Bytes {
-    let raw = text_to_bytes(msg)
-    let orig_len = bytes_len(raw)
-    let bit_len = orig_len * 8
-
-    var padded = bytes_new(orig_len + 72)
-    var i = 0
-    while i < orig_len {
-        padded = bytes_push(padded, bytes_get(raw, i) as Int)
-        i += 1
-    }
-    padded = bytes_push(padded, 128)
-    while (bytes_len(padded) % 64) != 56 {
-        padded = bytes_push(padded, 0)
-    }
-    // Append 64-bit big-endian bit length
-    var sh = 56
-    while sh >= 0 {
-        padded = bytes_push(padded, (bit_len >> sh) & 255)
-        sh -= 8
-    }
-
-    var h0 = 1732584193
-    var h1 = 4023233417
-    var h2 = 2562383102
-    var h3 = 271733878
-    var h4 = 3285377520
-
-    var w List[Int] = list_filled(80, 0)
-    let total_len = bytes_len(padded)
-    var off = 0
-    while off < total_len {
-        var t = 0
-        while t < 16 {
-            let b0 = bytes_get(padded, off + t * 4) as Int
-            let b1 = bytes_get(padded, off + t * 4 + 1) as Int
-            let b2 = bytes_get(padded, off + t * 4 + 2) as Int
-            let b3 = bytes_get(padded, off + t * 4 + 3) as Int
-            w[t] = u32_mask((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
-            t += 1
-        }
-        while t < 80 {
-            w[t] = rotl32(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1)
-            t += 1
-        }
-
-        var a = h0
-        var b = h1
-        var c = h2
-        var d = h3
-        var e = h4
-
-        var r = 0
-        while r < 80 {
-            var f = 0
-            var k = 0
-            if r < 20 {
-                f = (b & c) | (u32_mask(~b) & d)
-                k = 1518500249
-            } else if r < 40 {
-                f = b ^ c ^ d
-                k = 1859775393
-            } else if r < 60 {
-                f = (b & c) | (b & d) | (c & d)
-                k = 2400959708
-            } else {
-                f = b ^ c ^ d
-                k = 3395469782
-            }
-            let tmp = u32_mask(rotl32(a, 5) + f + e + k + w[r])
-            e = d
-            d = c
-            c = rotl32(b, 30)
-            b = a
-            a = tmp
-            r += 1
-        }
-
-        h0 = u32_mask(h0 + a)
-        h1 = u32_mask(h1 + b)
-        h2 = u32_mask(h2 + c)
-        h3 = u32_mask(h3 + d)
-        h4 = u32_mask(h4 + e)
-        off += 64
-    }
-
-    var out = bytes_new(20)
-    let words = [h0, h1, h2, h3, h4]
-    var wi = 0
-    while wi < 5 {
-        let word = words[wi]
-        out = bytes_push(out, (word >> 24) & 255)
-        out = bytes_push(out, (word >> 16) & 255)
-        out = bytes_push(out, (word >> 8) & 255)
-        out = bytes_push(out, word & 255)
-        wi += 1
-    }
-    out
-}
-
-/// Pure Taut RFC 4648 Base64 encoder.
-pub pure fn base64_encode(data Bytes) Text {
-    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    let n = bytes_len(data)
-    var b = builder.TextBuilder.new()
-    var i = 0
-    while i < n {
-        let b0 = bytes_get(data, i) as Int
-        let has1 = i + 1 < n
-        let has2 = i + 2 < n
-        let b1 = if has1 { bytes_get(data, i + 1) as Int } else { 0 }
-        let b2 = if has2 { bytes_get(data, i + 2) as Int } else { 0 }
-        let triple = (b0 << 16) | (b1 << 8) | b2
-        b.push_byte(byte_at(alphabet, (triple >> 18) & 63) & 255)
-        b.push_byte(byte_at(alphabet, (triple >> 12) & 63) & 255)
-        if has1 {
-            b.push_byte(byte_at(alphabet, (triple >> 6) & 63) & 255)
-        } else {
-            b.push_byte(61)
-        }
-        if has2 {
-            b.push_byte(byte_at(alphabet, triple & 63) & 255)
-        } else {
-            b.push_byte(61)
-        }
-        i += 3
-    }
-    b.finish()
+    crypto.crypto_sha1_bytes(text_to_bytes(msg))
 }
 
 /// Computes RFC 6455 `Sec-WebSocket-Accept` from `Sec-WebSocket-Key`.

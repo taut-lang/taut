@@ -204,23 +204,17 @@ impl GpuModule for Residual {
         let y = self.inner.forward(ctx, x)
         let n = x.numel()
         if x.dtype == tensor_nn.DTYPE_F16 && y.dtype == tensor_nn.DTYPE_F16 {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.add_vec_f16,
-                    x.buf, x.off, y.buf, y.off, x.buf, x.off, 0, 0, 0, 0, 0, 0, 3,
-                    n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.add_vec_f16,
+                b0=x.buf, o0=x.off, b1=y.buf, o1=y.off, b2=x.buf, o2=x.off,
+                p0=n,
+                gx=gpu_rt.ceil_div(n, 256), tx=256,
+            )
         } else {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.add_vec,
-                    x.buf, x.off, y.buf, y.off, x.buf, x.off, 0, 0, 0, 0, 0, 0, 3,
-                    n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.add_vec,
+                b0=x.buf, o0=x.off, b1=y.buf, o1=y.off, b2=x.buf, o2=x.off,
+                p0=n,
+                gx=gpu_rt.ceil_div(n, 256), tx=256,
+            )
         }
         ctx.arena.rewind(mark)
         x
@@ -249,14 +243,11 @@ impl RMSNorm {
     pub fn forward_f32(self, inout ctx GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let rows = x.d0
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, rows, self.d_model)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.rmsnorm,
-                x.buf, x.off, self.weight.buf, self.weight.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-                self.d_model, 0, 0, 0, 0, 0, 0, 0, self.eps, 0.0, 0.0, 0.0,
-                rows, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.rmsnorm,
+            b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=out.buf, o2=out.off,
+            p0=self.d_model, f0=self.eps,
+            gx=rows, tx=256,
+        )
         out
     }
 
@@ -264,14 +255,11 @@ impl RMSNorm {
     pub fn forward_f16(self, inout ctx GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let rows = x.d0
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, rows, self.d_model)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.rmsnorm_f16,
-                x.buf, x.off, self.weight.buf, self.weight.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-                self.d_model, 0, 0, 0, 0, 0, 0, 0, self.eps, 0.0, 0.0, 0.0,
-                rows, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.rmsnorm_f16,
+            b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=out.buf, o2=out.off,
+            p0=self.d_model, f0=self.eps,
+            gx=rows, tx=256,
+        )
         out
     }
 }
@@ -303,14 +291,11 @@ impl RMSNormF16 {
 
     pub fn forward_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let rows = x.d0
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.rmsnorm_f16_io,
-                x.buf, x.off, self.weight.buf, self.weight.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-                self.d_model, 0, 0, 0, 0, 0, 0, 0, self.eps, 0.0, 0.0, 0.0,
-                rows, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.rmsnorm_f16_io,
+            b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=out.buf, o2=out.off,
+            p0=self.d_model, f0=self.eps,
+            gx=rows, tx=256,
+        )
         out
     }
 }
@@ -338,14 +323,11 @@ impl LayerNorm {
 
     pub fn forward_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let rows = x.d0
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.layernorm_f16,
-                x.buf, x.off, self.weight.buf, self.weight.off, self.bias.buf, self.bias.off, out.buf, out.off, 0, 0, 0, 0, 4,
-                rows, self.d_model, 0, 0, 0, 0, 0, 0, self.eps, 0.0, 0.0, 0.0,
-                rows, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.layernorm_f16,
+            b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=self.bias.buf, o2=self.bias.off, b3=out.buf, o3=out.off,
+            p0=rows, p1=self.d_model, f0=self.eps,
+            gx=rows, tx=256,
+        )
         out
     }
 }
@@ -363,14 +345,11 @@ impl GpuModule for SiLU {
     fn forward(self, inout ctx GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let n = x.numel()
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, x.d0, x.d1)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.silu_f16,
-                x.buf, x.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.silu_f16,
+            b0=x.buf, o0=x.off, b1=out.buf, o1=out.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         out
     }
 }
@@ -380,14 +359,11 @@ impl GpuModule for GELU {
     fn forward(self, inout ctx GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let n = x.numel()
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, x.d0, x.d1)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.gelu_f16,
-                x.buf, x.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.gelu_f16,
+            b0=x.buf, o0=x.off, b1=out.buf, o1=out.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         out
     }
 }
@@ -398,14 +374,11 @@ impl GpuModule for GELUExact {
     fn forward(self, inout ctx GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let n = x.numel()
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, x.d0, x.d1)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.gelu_exact_f16,
-                x.buf, x.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.gelu_exact_f16,
+            b0=x.buf, o0=x.off, b1=out.buf, o1=out.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         out
     }
 }
@@ -444,14 +417,11 @@ impl GpuModule for Conv1d {
         let t_out = gpu_rt.ceil_div(t_in, self.stride)
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, t_out, self.out_channels)
         let total = t_out * self.out_channels
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.conv1d_f16,
-                x.buf, x.off, self.weight.buf, self.weight.off, self.bias.buf, self.bias.off, out.buf, out.off, 0, 0, 0, 0, 4,
-                t_in, self.in_channels, self.out_channels, t_out, self.stride, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(total, 4), 1, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.conv1d_f16,
+            b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=self.bias.buf, o2=self.bias.off, b3=out.buf, o3=out.off,
+            p0=t_in, p1=self.in_channels, p2=self.out_channels, p3=t_out, p4=self.stride,
+            gx=gpu_rt.ceil_div(total, 4), tx=128,
+        )
         out
     }
 }
@@ -492,14 +462,11 @@ impl Q8Linear {
         let k_dim = self.in_features
         let p = ctx.pipes
         if m_dim == 1 && x.dtype == tensor_nn.DTYPE_F32 {
-            unsafe {
-                tn_gpu_dispatch(
-                    p.q8_0_gemv,
-                    self.weight.buf, self.weight.off, x.buf, x.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-                    n_dim, k_dim, add_out, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_dim, 4), 1, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(p.q8_0_gemv,
+                b0=self.weight.buf, o0=self.weight.off, b1=x.buf, o1=x.off, b2=out.buf, o2=out.off,
+                p0=n_dim, p1=k_dim, p2=add_out,
+                gx=gpu_rt.ceil_div(n_dim, 4), tx=128,
+            )
             return
         }
         let use_sk = if self.k_splits > 1 && (k_dim % (32 * self.k_splits)) == 0 { self.k_splits } else { 1 }
@@ -508,29 +475,22 @@ impl Q8Linear {
         let gm = if use_batch { gpu_rt.ceil_div(m_dim, 16) } else { gpu_rt.ceil_div(m_dim, 64) }
         let gn = if use_batch { gpu_rt.ceil_div(n_dim, 64) } else { gpu_rt.ceil_div(n_dim, 16) }
         if use_sk > 1 {
-            unsafe {
-                tn_gpu_dispatch(
-                    pipe,
-                    self.weight.buf, self.weight.off, x.buf, x.off, ctx.b_split, 0, 0, 0, 0, 0, 0, 0, 3,
-                    m_dim, n_dim, k_dim, 0, use_sk, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gn, gm, use_sk, 128, 1, 1,
-                )
-                tn_gpu_dispatch(
-                    p.splitk_reduce,
-                    ctx.b_split, 0, out.buf, out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                    m_dim * n_dim, use_sk, add_out, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(m_dim * n_dim, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(pipe,
+                b0=self.weight.buf, o0=self.weight.off, b1=x.buf, o1=x.off, b2=ctx.b_split,
+                p0=m_dim, p1=n_dim, p2=k_dim, p4=use_sk,
+                gx=gn, gy=gm, gz=use_sk, tx=128,
+            )
+            gpu_rt.gpu_dispatch(p.splitk_reduce,
+                b0=ctx.b_split, b1=out.buf, o1=out.off,
+                p0=m_dim * n_dim, p1=use_sk, p2=add_out,
+                gx=gpu_rt.ceil_div(m_dim * n_dim, 256), tx=256,
+            )
         } else {
-            unsafe {
-                tn_gpu_dispatch(
-                    pipe,
-                    self.weight.buf, self.weight.off, x.buf, x.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-                    m_dim, n_dim, k_dim, add_out, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gn, gm, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(pipe,
+                b0=self.weight.buf, o0=self.weight.off, b1=x.buf, o1=x.off, b2=out.buf, o2=out.off,
+                p0=m_dim, p1=n_dim, p2=k_dim, p3=add_out, p4=1,
+                gx=gn, gy=gm, tx=128,
+            )
         }
     }
 
@@ -588,45 +548,33 @@ impl Linear {
         }
         if m_dim == 1 {
             if (k_dim % 2) == 0 && (self.weight.off % 4) == 0 && (x.off % 4) == 0 {
-                unsafe {
-                    tn_gpu_dispatch(
-                        ctx.pipes.gemv_f16_fast,
-                        x.buf, x.off, self.weight.buf, self.weight.off, b_buf, b_off, out.buf, out.off, 0, 0, 0, 0, 4,
-                        n_dim, k_dim, has_b, add_out, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                        gpu_rt.ceil_div(n_dim, 4), 1, 1, 128, 1, 1,
-                    )
-                }
+                gpu_rt.gpu_dispatch(ctx.pipes.gemv_f16_fast,
+                    b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=b_buf, o2=b_off, b3=out.buf, o3=out.off,
+                    p0=n_dim, p1=k_dim, p2=has_b, p3=add_out,
+                    gx=gpu_rt.ceil_div(n_dim, 4), tx=128,
+                )
             } else {
-                unsafe {
-                    tn_gpu_dispatch(
-                        ctx.pipes.gemv_f16,
-                        x.buf, x.off, self.weight.buf, self.weight.off, b_buf, b_off, out.buf, out.off, 0, 0, 0, 0, 4,
-                        n_dim, k_dim, has_b, add_out, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                        gpu_rt.ceil_div(n_dim, 4), 1, 1, 128, 1, 1,
-                    )
-                }
+                gpu_rt.gpu_dispatch(ctx.pipes.gemv_f16,
+                    b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=b_buf, o2=b_off, b3=out.buf, o3=out.off,
+                    p0=n_dim, p1=k_dim, p2=has_b, p3=add_out,
+                    gx=gpu_rt.ceil_div(n_dim, 4), tx=128,
+                )
             }
             return
         }
         let use_tiled = m_dim >= 256 && (n_dim % 64) == 0 && (k_dim % 8) == 0
         if use_tiled {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.gemm_f16,
-                    x.buf, x.off, self.weight.buf, self.weight.off, b_buf, b_off, out.buf, out.off, 0, 0, 0, 0, 4,
-                    m_dim, n_dim, k_dim, has_b, add_out, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    n_dim / 64, gpu_rt.ceil_div(m_dim, 64), 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.gemm_f16,
+                b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=b_buf, o2=b_off, b3=out.buf, o3=out.off,
+                p0=m_dim, p1=n_dim, p2=k_dim, p3=has_b, p4=add_out,
+                gx=n_dim / 64, gy=gpu_rt.ceil_div(m_dim, 64), tx=128,
+            )
         } else {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.gemm_f16_small,
-                    x.buf, x.off, self.weight.buf, self.weight.off, b_buf, b_off, out.buf, out.off, 0, 0, 0, 0, 4,
-                    m_dim, n_dim, k_dim, has_b, add_out, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_dim, 32), gpu_rt.ceil_div(m_dim, 32), 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.gemm_f16_small,
+                b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=b_buf, o2=b_off, b3=out.buf, o3=out.off,
+                p0=m_dim, p1=n_dim, p2=k_dim, p3=has_b, p4=add_out,
+                gx=gpu_rt.ceil_div(n_dim, 32), gy=gpu_rt.ceil_div(m_dim, 32), tx=128,
+            )
         }
     }
 
@@ -649,23 +597,17 @@ impl Linear {
             None => (0, self.weight.buf, 0)
         }
         if (self.in_features % 2) == 0 && (self.weight.off % 4) == 0 && (x.off % 4) == 0 {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.gemv_f16_f32_fast,
-                    x.buf, x.off, self.weight.buf, self.weight.off, b_buf, b_off, dst.buf, dst.off, 0, 0, 0, 0, 4,
-                    self.out_features, self.in_features, has_b, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(self.out_features, 8), 1, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.gemv_f16_f32_fast,
+                b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=b_buf, o2=b_off, b3=dst.buf, o3=dst.off,
+                p0=self.out_features, p1=self.in_features, p2=has_b,
+                gx=gpu_rt.ceil_div(self.out_features, 8), tx=128,
+            )
         } else {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.gemv_f16_f32,
-                    x.buf, x.off, self.weight.buf, self.weight.off, b_buf, b_off, dst.buf, dst.off, 0, 0, 0, 0, 4,
-                    self.out_features, self.in_features, has_b, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(self.out_features, 4), 1, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.gemv_f16_f32,
+                b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=b_buf, o2=b_off, b3=dst.buf, o3=dst.off,
+                p0=self.out_features, p1=self.in_features, p2=has_b,
+                gx=gpu_rt.ceil_div(self.out_features, 4), tx=128,
+            )
         }
         dst
     }
@@ -695,14 +637,11 @@ impl GpuModule for LoRALinear {
         let mid = self.lora_a.forward(ctx, x)
         let delta = self.lora_b.forward(ctx, mid)
         let n = y.numel()
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.add_vec_f16,
-                y.buf, y.off, delta.buf, delta.off, y.buf, y.off, 0, 0, 0, 0, 0, 0, 3,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.add_vec_f16,
+            b0=y.buf, o0=y.off, b1=delta.buf, o1=delta.off, b2=y.buf, o2=y.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         ctx.arena.rewind(mark)
         y
     }
@@ -726,26 +665,20 @@ impl EmbeddingQ8 {
     }
 
     pub fn forward_single(self, ctx GpuContext, tok_id Int, dst tensor_nn.GpuTensor) tensor_nn.GpuTensor {
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.embed_q8_0,
-                self.weight.buf, self.weight.off, dst.buf, dst.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                tok_id, self.d_model, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(self.d_model, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.embed_q8_0,
+            b0=self.weight.buf, o0=self.weight.off, b1=dst.buf, o1=dst.off,
+            p0=tok_id, p1=self.d_model,
+            gx=gpu_rt.ceil_div(self.d_model, 256), tx=256,
+        )
         dst
     }
 
     pub fn forward_batch(self, ctx GpuContext, ids_buf Int, n_tok Int, dst tensor_nn.GpuTensor) tensor_nn.GpuTensor {
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.embed_q8_0_batch,
-                self.weight.buf, self.weight.off, ids_buf, 0, dst.buf, dst.off, 0, 0, 0, 0, 0, 0, 3,
-                n_tok, self.d_model, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_tok * self.d_model, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.embed_q8_0_batch,
+            b0=self.weight.buf, o0=self.weight.off, b1=ids_buf, b2=dst.buf, o2=dst.off,
+            p0=n_tok, p1=self.d_model,
+            gx=gpu_rt.ceil_div(n_tok * self.d_model, 256), tx=256,
+        )
         dst
     }
 }
@@ -770,25 +703,19 @@ impl SwiGLUMLP {
         let u = self.up.forward(ctx, x)
         let n = g.numel()
         if ctx.exec_mode == EXEC_DECODE_B1 && x.d0 == 1 {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.swiglu_mul,
-                    g.buf, g.off, u.buf, u.off, g.buf, g.off, 0, 0, 0, 0, 0, 0, 3,
-                    n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.swiglu_mul,
+                b0=g.buf, o0=g.off, b1=u.buf, o1=u.off, b2=g.buf, o2=g.off,
+                p0=n,
+                gx=gpu_rt.ceil_div(n, 256), tx=256,
+            )
             self.down.forward_add(ctx, g, residual)
         } else {
             let act = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, g.d0, g.d1)
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.swiglu_mul_f16,
-                    g.buf, g.off, u.buf, u.off, act.buf, act.off, 0, 0, 0, 0, 0, 0, 3,
-                    n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.swiglu_mul_f16,
+                b0=g.buf, o0=g.off, b1=u.buf, o1=u.off, b2=act.buf, o2=act.off,
+                p0=n,
+                gx=gpu_rt.ceil_div(n, 256), tx=256,
+            )
             self.down.forward_add(ctx, act, residual)
         }
         ctx.arena.rewind(mark)
@@ -804,14 +731,11 @@ impl GpuModule for SwiGLUMLP {
         let u = self.up.forward(ctx, x)
         let n = g.numel()
         let act = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, g.d0, g.d1)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.swiglu_mul_f16,
-                g.buf, g.off, u.buf, u.off, act.buf, act.off, 0, 0, 0, 0, 0, 0, 3,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.swiglu_mul_f16,
+            b0=g.buf, o0=g.off, b1=u.buf, o1=u.off, b2=act.buf, o2=act.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         self.down.forward_into(ctx, act, out)
         ctx.arena.rewind(mark)
         out
@@ -860,53 +784,40 @@ impl PagedGQAAttn {
         let k = self.wk.forward(ctx, x)
         let v = self.wv.forward(ctx, x)
 
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.rope_pos_batch,
-                q.buf, q.off, k.buf, k.off, ctx.rope_freqs_buf, ctx.rope_freqs_off, ctx.b_pos, 0, 0, 0, 0, 0, 4,
-                n_tok, self.n_heads, self.n_kv, self.head_dim, ctx.has_rope_freqs, 0, 0, 0, ctx.rope_theta, 0.0, 0.0, 0.0,
-                1, self.n_heads, n_tok, 32, 1, 1,
-            )
-            tn_gpu_dispatch(
-                ctx.pipes.paged_kv_scatter,
-                k.buf, k.off, v.buf, v.off, ctx.b_slots, 0, ctx.b_kpool, kv_off, ctx.b_vpool, kv_off, 0, 0, 5,
-                n_tok, self.n_kv, self.head_dim, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_tok * kv_dim, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.rope_pos_batch,
+            b0=q.buf, o0=q.off, b1=k.buf, o1=k.off, b2=ctx.rope_freqs_buf, o2=ctx.rope_freqs_off, b3=ctx.b_pos,
+            p0=n_tok, p1=self.n_heads, p2=self.n_kv, p3=self.head_dim, p4=ctx.has_rope_freqs, f0=ctx.rope_theta,
+            gy=self.n_heads, gz=n_tok, tx=32,
+        )
+        gpu_rt.gpu_dispatch(ctx.pipes.paged_kv_scatter,
+            b0=k.buf, o0=k.off, b1=v.buf, o1=v.off, b2=ctx.b_slots, b3=ctx.b_kpool, o3=kv_off, b4=ctx.b_vpool, o4=kv_off,
+            p0=n_tok, p1=self.n_kv, p2=self.head_dim,
+            gx=gpu_rt.ceil_div(n_tok * kv_dim, 256), tx=256,
+        )
 
         if ctx.exec_mode == EXEC_PREFILL {
             let attn = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, n_tok, self.n_heads * self.head_dim)
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.paged_gqa_prefill,
-                    q.buf, q.off, ctx.b_kpool, kv_off, ctx.b_vpool, kv_off, ctx.b_bt, 0, attn.buf, attn.off, 0, 0, 5,
-                    ctx.prefill_start, self.n_heads, self.n_kv, self.head_dim, n_tok, 0, 0, 0, attn_scale, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_tok, 4), self.n_heads, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.paged_gqa_prefill,
+                b0=q.buf, o0=q.off, b1=ctx.b_kpool, o1=kv_off, b2=ctx.b_vpool, o2=kv_off, b3=ctx.b_bt, b4=attn.buf, o4=attn.off,
+                p0=ctx.prefill_start, p1=self.n_heads, p2=self.n_kv, p3=self.head_dim, p4=n_tok, f0=attn_scale,
+                gx=gpu_rt.ceil_div(n_tok, 4), gy=self.n_heads, tx=128,
+            )
             self.wo.forward_add(ctx, attn, residual)
         } else if ctx.exec_mode == EXEC_DECODE_B1 && n_tok == 1 {
             let attn = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, 1, self.n_heads * self.head_dim)
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.paged_gqa_decode_f32,
-                    q.buf, q.off, ctx.b_kpool, kv_off, ctx.b_vpool, kv_off, ctx.b_bt, 0, ctx.b_slens, 0, attn.buf, attn.off, 6,
-                    1, self.n_heads, self.n_kv, ctx.max_blks_per_seq, 0, 0, 0, 0, attn_scale, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(self.n_heads, 4), 1, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.paged_gqa_decode_f32,
+                b0=q.buf, o0=q.off, b1=ctx.b_kpool, o1=kv_off, b2=ctx.b_vpool, o2=kv_off, b3=ctx.b_bt, b4=ctx.b_slens, b5=attn.buf, o5=attn.off,
+                p0=1, p1=self.n_heads, p2=self.n_kv, p3=ctx.max_blks_per_seq, f0=attn_scale,
+                gx=gpu_rt.ceil_div(self.n_heads, 4), tx=128,
+            )
             self.wo.forward_add(ctx, attn, residual)
         } else {
             let attn = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, n_tok, self.n_heads * self.head_dim)
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.paged_gqa_decode,
-                    q.buf, q.off, ctx.b_kpool, kv_off, ctx.b_vpool, kv_off, ctx.b_bt, 0, ctx.b_slens, 0, attn.buf, attn.off, 6,
-                    n_tok, self.n_heads, self.n_kv, ctx.max_blks_per_seq, 0, 0, 0, 0, attn_scale, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(self.n_heads, 4), n_tok, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.paged_gqa_decode,
+                b0=q.buf, o0=q.off, b1=ctx.b_kpool, o1=kv_off, b2=ctx.b_vpool, o2=kv_off, b3=ctx.b_bt, b4=ctx.b_slens, b5=attn.buf, o5=attn.off,
+                p0=n_tok, p1=self.n_heads, p2=self.n_kv, p3=ctx.max_blks_per_seq, f0=attn_scale,
+                gx=gpu_rt.ceil_div(self.n_heads, 4), gy=n_tok, tx=128,
+            )
             self.wo.forward_add(ctx, attn, residual)
         }
         ctx.arena.rewind(mark)
@@ -1002,20 +913,12 @@ impl LlamaModel {
         self.lm_head.forward_into(ctx, xn, logits_dst)
         ctx.arena.rewind(mark)
 
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.argmax_s1,
-                logits_dst.buf, logits_dst.off, ctx.b_pv, 0, ctx.b_pi, 0, 0, 0, 0, 0, 0, 0, 3,
-                self.vocab, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                256, n_out, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                ctx.pipes.argmax_s2,
-                ctx.b_pv, 0, ctx.b_pi, 0, ctx.b_tok, 0, 0, 0, 0, 0, 0, 0, 3,
-                256, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                1, n_out, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.argmax_s1,
+            b0=logits_dst.buf, o0=logits_dst.off, b1=ctx.b_pv, b2=ctx.b_pi,
+            p0=self.vocab,
+            gx=256, gy=n_out, tx=256,
+        )
+        gpu_rt.gpu_dispatch(ctx.pipes.argmax_s2, b0=ctx.b_pv, b1=ctx.b_pi, b2=ctx.b_tok, p0=256, gy=n_out, tx=256)
     }
 }
 
@@ -1054,23 +957,17 @@ impl LinearF32 {
             None => (0, self.weight.buf, 0)
         }
         if m_dim == 1 {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.gemv_f32,
-                    x.buf, x.off, self.weight.buf, self.weight.off, b_buf, b_off, out.buf, out.off, 0, 0, 0, 0, 4,
-                    n_dim, k_dim, has_b, add_out, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_dim, 4), 1, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.gemv_f32,
+                b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=b_buf, o2=b_off, b3=out.buf, o3=out.off,
+                p0=n_dim, p1=k_dim, p2=has_b, p3=add_out,
+                gx=gpu_rt.ceil_div(n_dim, 4), tx=128,
+            )
         } else {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.gemm_f32,
-                    x.buf, x.off, self.weight.buf, self.weight.off, b_buf, b_off, out.buf, out.off, 0, 0, 0, 0, 4,
-                    m_dim, n_dim, k_dim, has_b, add_out, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_dim, 32), gpu_rt.ceil_div(m_dim, 32), 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.gemm_f32,
+                b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=b_buf, o2=b_off, b3=out.buf, o3=out.off,
+                p0=m_dim, p1=n_dim, p2=k_dim, p3=has_b, p4=add_out,
+                gx=gpu_rt.ceil_div(n_dim, 32), gy=gpu_rt.ceil_div(m_dim, 32), tx=256,
+            )
         }
     }
 
@@ -1115,14 +1012,11 @@ impl LayerNormF32 {
 
     pub fn forward_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let rows = x.d0
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.layernorm_f32,
-                x.buf, x.off, self.weight.buf, self.weight.off, self.bias.buf, self.bias.off, out.buf, out.off, 0, 0, 0, 0, 4,
-                rows, self.d_model, 0, 0, 0, 0, 0, 0, self.eps, 0.0, 0.0, 0.0,
-                rows, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.layernorm_f32,
+            b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=self.bias.buf, o2=self.bias.off, b3=out.buf, o3=out.off,
+            p0=rows, p1=self.d_model, f0=self.eps,
+            gx=rows, tx=256,
+        )
         out
     }
 }
@@ -1139,14 +1033,11 @@ impl GpuModule for GELUTanhF32 {
     fn forward(self, inout ctx GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let n = x.numel()
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, x.d0, x.d1)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.gelu_tanh_f32,
-                x.buf, x.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.gelu_tanh_f32,
+            b0=x.buf, o0=x.off, b1=out.buf, o1=out.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         out
     }
 }
@@ -1159,14 +1050,11 @@ impl GpuModule for LeakyReLUF32 {
     fn forward(self, inout ctx GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let n = x.numel()
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, x.d0, x.d1)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.leaky_relu_f32,
-                x.buf, x.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                n, 0, 0, 0, 0, 0, 0, 0, self.slope, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.leaky_relu_f32,
+            b0=x.buf, o0=x.off, b1=out.buf, o1=out.off,
+            p0=n, f0=self.slope,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         out
     }
 }
@@ -1210,27 +1098,19 @@ impl Conv1dF32 {
         let t_in = x.d0
         let t_out = out.d0
         if self.stride == 1 && self.in_channels >= 64 && self.out_channels >= 64 && t_in == t_out {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.conv1d_tiled_f32,
-                    x.buf, x.off, self.weight.buf, self.weight.off, self.bias.buf, self.bias.off, out.buf, out.off, 0, 0, 0, 0, 4,
-                    t_in, self.in_channels, self.out_channels, self.kernel_size, self.padding, self.dilation, 0, 0,
-                    0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(self.out_channels, 32), gpu_rt.ceil_div(t_out, 32), 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.conv1d_tiled_f32,
+                b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=self.bias.buf, o2=self.bias.off, b3=out.buf, o3=out.off,
+                p0=t_in, p1=self.in_channels, p2=self.out_channels, p3=self.kernel_size, p4=self.padding, p5=self.dilation,
+                gx=gpu_rt.ceil_div(self.out_channels, 32), gy=gpu_rt.ceil_div(t_out, 32), tx=256,
+            )
             return out
         }
         let total = t_out * self.out_channels
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.conv1d_f32,
-                x.buf, x.off, self.weight.buf, self.weight.off, self.bias.buf, self.bias.off, out.buf, out.off, 0, 0, 0, 0, 4,
-                t_in, self.in_channels, self.out_channels, t_out, self.kernel_size, self.stride, self.padding, self.dilation,
-                0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(total, 4), 1, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.conv1d_f32,
+            b0=x.buf, o0=x.off, b1=self.weight.buf, o1=self.weight.off, b2=self.bias.buf, o2=self.bias.off, b3=out.buf, o3=out.off,
+            p0=t_in, p1=self.in_channels, p2=self.out_channels, p3=t_out, p4=self.kernel_size, p5=self.stride, p6=self.padding, p7=self.dilation,
+            gx=gpu_rt.ceil_div(total, 4), tx=128,
+        )
         out
     }
 }

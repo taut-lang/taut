@@ -137,15 +137,8 @@ pure fn push_chunk(inout out Bytes, tbl List[Int], ctype Text, payload Bytes) {
     let plen = bytes_len(payload)
     push_u32_be(out, plen)
     let start = bytes_len(out)
-    out = bytes_push(out, byte_at(ctype, 0))
-    out = bytes_push(out, byte_at(ctype, 1))
-    out = bytes_push(out, byte_at(ctype, 2))
-    out = bytes_push(out, byte_at(ctype, 3))
-    var i = 0
-    while i < plen {
-        out = bytes_push(out, bytes_get(payload, i) as Int)
-        i += 1
-    }
+    out.push_text(ctype[0..4])
+    out.append(payload)
     let crc = crc32_fast(tbl, out, start, plen + 4)
     push_u32_be(out, crc)
 }
@@ -208,12 +201,8 @@ pub pure fn encode_rgb24_png(w Int, h Int, rgb Bytes) Bytes {
         idat = bytes_push(idat, (blk >> 8) & 255)
         let nblk = blk ^ 65535
         idat = bytes_push(idat, nblk & 255)
-        idat = bytes_push(idat, (nblk >> 8) & 255)
-        var j = 0
-        while j < blk {
-            idat = bytes_push(idat, bytes_get(raw, pos + j) as Int)
-            j += 1
-        }
+        idat.push((nblk >> 8) & 255)
+        idat.append_range(raw, pos, blk)
         pos += blk
     }
     let adler = ((s2 & 65535) << 16) | (s1 & 65535)
@@ -420,79 +409,61 @@ fn gpu_conv3x3_padded(
         }
         let th_strip = if strips > 0 { tw / strips } else { tw }
         let p_cnt = tw * th_strip
-        unsafe {
-            tn_gpu_dispatch(
-                p.wino_w_trans,
-                wbuf, w_off, m.b_wtmp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                c_out, c_in, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                (c_out * c_in + 255) / 256, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.wino_w_trans,
+            b0=wbuf, o0=w_off, b1=m.b_wtmp,
+            p0=c_out, p1=c_in,
+            gx=(c_out * c_in + 255) / 256, tx=256,
+        )
         var st = 0
         while st < strips {
             let ty_off = st * th_strip
-            unsafe {
-                tn_gpu_dispatch(
-                    p.wino_in_trans,
-                    x_pad_buf, 0, m.b_wv, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                    w_pad, c_in, tw, ty_off, p_cnt, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    (p_cnt * c_in + 255) / 256, 1, 1, 256, 1, 1,
-                )
-                tn_gpu_dispatch(
-                    p.gemm_f16,
-                    m.b_wv, 0, m.b_wtmp, 0, wbuf, b_off, m.b_wm, 0, 0, 0, 0, 0, 4,
-                    p_cnt, c_out, c_in, 0, 0, 0, 1, 0, 0.0, 0.0, 0.0, 0.0,
-                    c_out / 64, p_cnt / 64, 16, 128, 1, 1,
-                )
-                tn_gpu_dispatch(
-                    p.wino_out_trans,
-                    m.b_wm, 0, wbuf, b_off, out_buf, 0, 0, 0, 0, 0, 0, 0, 3,
-                    h_in, c_out, tw, ty_off, p_cnt, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    (p_cnt * c_out + 255) / 256, 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(p.wino_in_trans,
+                b0=x_pad_buf, b1=m.b_wv,
+                p0=w_pad, p1=c_in, p2=tw, p3=ty_off, p4=p_cnt,
+                gx=(p_cnt * c_in + 255) / 256, tx=256,
+            )
+            gpu_rt.gpu_dispatch(p.gemm_f16,
+                b0=m.b_wv, b1=m.b_wtmp, b2=wbuf, o2=b_off, b3=m.b_wm,
+                p0=p_cnt, p1=c_out, p2=c_in, p6=1,
+                gx=c_out / 64, gy=p_cnt / 64, gz=16, tx=128,
+            )
+            gpu_rt.gpu_dispatch(p.wino_out_trans,
+                b0=m.b_wm, b1=wbuf, o1=b_off, b2=out_buf,
+                p0=h_in, p1=c_out, p2=tw, p3=ty_off, p4=p_cnt,
+                gx=(p_cnt * c_out + 255) / 256, tx=256,
+            )
             st += 1
         }
         return
     }
     let h_out = if stride > 0 { h_in / stride } else { h_in }
-    unsafe {
-        // Coalesced 328 GB/s transpose `[Cout, Cin, 9] -> [9, Cout, Cin]` into reusable 56 MiB `b_wtmp`
-        tn_gpu_dispatch(
-            p.transpose_conv_w,
-            wbuf, w_off, m.b_wtmp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            c_out, c_in, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            c_in / 32, (c_out + 3) / 4, 1, 128, 1, 1,
-        )
-    }
+    // Coalesced 328 GB/s transpose `[Cout, Cin, 9] -> [9, Cout, Cin]` into reusable 56 MiB `b_wtmp`
+    gpu_rt.gpu_dispatch(p.transpose_conv_w,
+        b0=wbuf, o0=w_off, b1=m.b_wtmp,
+        p0=c_out, p1=c_in,
+        gx=c_in / 32, gy=(c_out + 3) / 4, tx=128,
+    )
     if stride == 1 && add_out == 0 && h_in == 8 {
         // 360-TG Split-Tap MMA for H=8 (6.2x faster than 20-TG direct, reuses 2.95 MiB inside `m.b_wv`!)
         let tot = 64 * c_out
-        unsafe {
-            tn_gpu_dispatch(
-                p.conv2d_h8_splittap,
-                x_pad_buf, 0, m.b_wtmp, 0, m.b_wv, 0, 0, 0, 0, 0, 0, 0, 3,
-                8, 8, c_in, c_out, 10, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                c_out / 32, 1, 9, 128, 1, 1,
-            )
-            tn_gpu_dispatch(
-                p.conv2d_h8_reduce9,
-                m.b_wv, 0, wbuf, b_off, out_buf, 0, 0, 0, 0, 0, 0, 0, 3,
-                tot, c_out, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                (tot + 255) / 256, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.conv2d_h8_splittap,
+            b0=x_pad_buf, b1=m.b_wtmp, b2=m.b_wv,
+            p0=8, p1=8, p2=c_in, p3=c_out, p4=10,
+            gx=c_out / 32, gz=9, tx=128,
+        )
+        gpu_rt.gpu_dispatch(p.conv2d_h8_reduce9,
+            b0=m.b_wv, b1=wbuf, o1=b_off, b2=out_buf,
+            p0=tot, p1=c_out,
+            gx=(tot + 255) / 256, tx=256,
+        )
         return
     }
-    unsafe {
-        // Direct-L1 zero-barrier hardware MMA 3x3 Conv2D (H=16 and stride=2 downsamplers)
-        tn_gpu_dispatch(
-            p.conv2d_nhwc_direct,
-            x_pad_buf, 0, m.b_wtmp, 0, wbuf, b_off, out_buf, 0, 0, 0, 0, 0, 4,
-            h_out, h_out, c_in, c_out, w_pad, stride, add_out, 0, 0.0, 0.0, 0.0, 0.0,
-            c_out / 64, h_out / 8, h_out / 8, 128, 1, 1,
-        )
-    }
+    // Direct-L1 zero-barrier hardware MMA 3x3 Conv2D (H=16 and stride=2 downsamplers)
+    gpu_rt.gpu_dispatch(p.conv2d_nhwc_direct,
+        b0=x_pad_buf, b1=m.b_wtmp, b2=wbuf, o2=b_off, b3=out_buf,
+        p0=h_out, p1=h_out, p2=c_in, p3=c_out, p4=w_pad, p5=stride, p6=add_out,
+        gx=c_out / 64, gy=h_out / 8, gz=h_out / 8, tx=128,
+    )
 }
 
 /// 1x1 Conv2D in NHWC is literally a 12-TFLOPS `k_gemm_f16_tiled(M=HW, N=Cout, K=Cin)` (ZERO weight transpose!)
@@ -508,14 +479,11 @@ fn gpu_conv1x1(
     hw Int,
     add_out Int,
 ) {
-    unsafe {
-        tn_gpu_dispatch(
-            p.gemm_f16,
-            x_buf, 0, wbuf, w_off, wbuf, b_off, out_buf, 0, 0, 0, 0, 0, 4,
-            hw, c_out, c_in, 1, add_out, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (c_out + 63) / 64, (hw + 63) / 64, 1, 128, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.gemm_f16,
+        b0=x_buf, b1=wbuf, o1=w_off, b2=wbuf, o2=b_off, b3=out_buf,
+        p0=hw, p1=c_out, p2=c_in, p3=1, p4=add_out,
+        gx=(c_out + 63) / 64, gy=(hw + 63) / 64, tx=128,
+    )
 }
 
 /// Small-channel NHWC Conv2D (`Cin < 32 || Cout < 32`: 4->320, 320->4, 4->4, 4->512, 128->3).
@@ -533,14 +501,11 @@ fn gpu_conv_small(
     pad Int,
 ) {
     let tot = h * h * c_out
-    unsafe {
-        tn_gpu_dispatch(
-            p.conv2d_nhwc_small,
-            x_buf, 0, wbuf, w_off, wbuf, b_off, out_buf, 0, 0, 0, 0, 0, 4,
-            c_in, c_out, h, h, k, pad, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (tot + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.conv2d_nhwc_small,
+        b0=x_buf, b1=wbuf, o1=w_off, b2=wbuf, o2=b_off, b3=out_buf,
+        p0=c_in, p1=c_out, p2=h, p3=h, p4=k, p5=pad,
+        gx=(tot + 255) / 256, tx=256,
+    )
 }
 
 /// Coalesced 2-Pass NHWC GroupNorm(32) + Optional Fused SiLU + Optional Fused 1px Zero-Pad (`out_pad = 0/1`)!
@@ -560,54 +525,29 @@ fn gpu_groupnorm_nhwc(
     let p = m.pipes
     let hw = h * h
     let n_tgs = if hw < 64 { hw } else { 64 }
-    unsafe {
-        tn_gpu_dispatch(
-            p.gn_nhwc_stats,
-            x_buf, 0, m.b_gn_sum, 0, m.b_gn_sq, 0, 0, 0, 0, 0, 0, 0, 3,
-            hw, c_dim, 32, n_tgs, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            n_tgs, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.gn_nhwc_norm,
-            x_buf, 0, wbuf, w_off, wbuf, b_off, m.b_gn_sum, 0, m.b_gn_sq, 0, out_buf, 0, 6,
-            h, h, c_dim, 32, n_tgs, apply_silu, out_pad, 0, eps, 0.0, 0.0, 0.0,
-            h + 2 * out_pad, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.gn_nhwc_stats,
+        b0=x_buf, b1=m.b_gn_sum, b2=m.b_gn_sq,
+        p0=hw, p1=c_dim, p2=32, p3=n_tgs,
+        gx=n_tgs, tx=256,
+    )
+    gpu_rt.gpu_dispatch(p.gn_nhwc_norm,
+        b0=x_buf, b1=wbuf, o1=w_off, b2=wbuf, o2=b_off, b3=m.b_gn_sum, b4=m.b_gn_sq, b5=out_buf,
+        p0=h, p1=h, p2=c_dim, p3=32, p4=n_tgs, p5=apply_silu, p6=out_pad, f0=eps,
+        gx=h + 2 * out_pad, tx=256,
+    )
 }
 
 fn gpu_pad_nhwc(p gpu_rt.AiPipelines, src Int, dst Int, h Int, c_dim Int) {
     let tot = (h + 2) * (h + 2) * c_dim
-    unsafe {
-        tn_gpu_dispatch(
-            p.pad_nhwc_f16,
-            src, 0, dst, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            h, h, c_dim, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (tot + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.pad_nhwc_f16, b0=src, b1=dst, p0=h, p1=h, p2=c_dim, gx=(tot + 255) / 256, tx=256)
 }
 
 fn gpu_copy_f16(p gpu_rt.AiPipelines, src Int, dst Int, n Int) {
-    unsafe {
-        tn_gpu_dispatch(
-            p.copy_f16,
-            src, 0, dst, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (n + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.copy_f16, b0=src, b1=dst, p0=n, gx=(n + 255) / 256, tx=256)
 }
 
 fn gpu_add_f16(p gpu_rt.AiPipelines, a Int, b Int, out Int, n Int) {
-    unsafe {
-        tn_gpu_dispatch(
-            p.add_vec_f16,
-            a, 0, b, 0, out, 0, 0, 0, 0, 0, 0, 0, 3,
-            n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (n + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.add_vec_f16, b0=a, b1=b, b2=out, p0=n, gx=(n + 255) / 256, tx=256)
 }
 
 /// UNet ResNet Block: `in_buf [H, H, c_in]` -> `out_buf [H, H, c_out]` (FP16 NHWC, fused 1px pad in GroupNorm!).
@@ -631,20 +571,16 @@ fn unet_resnet(
     // conv1 (3x3, stride=1, direct zero-barrier MMA) -> out_buf
     gpu_conv3x3_padded(m, mb, pure_safetensors.st_find_off(st, pfx ++ "conv1.weight"), pure_safetensors.st_find_off(st, pfx ++ "conv1.bias"), tmp_buf, out_buf, c_in, c_out, h, 1, 0)
     // time_emb_proj(b_temb [1, 1280]) -> b_tproj [1, c_out] + NHWC channel add!
-    unsafe {
-        tn_gpu_dispatch(
-            p.gemm_f16_small,
-            m.b_temb, 0, mb, pure_safetensors.st_find_off(st, pfx ++ "time_emb_proj.weight"), mb, pure_safetensors.st_find_off(st, pfx ++ "time_emb_proj.bias"), m.b_tproj, 0, 0, 0, 0, 0, 4,
-            1, c_out, 1280, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (c_out + 31) / 32, 1, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.add_temb_nhwc,
-            out_buf, 0, m.b_tproj, 0, out_buf, 0, 0, 0, 0, 0, 0, 0, 3,
-            c_out, hw, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (c_out * hw + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        b0=m.b_temb, b1=mb, o1=pure_safetensors.st_find_off(st, pfx ++ "time_emb_proj.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, pfx ++ "time_emb_proj.bias"), b3=m.b_tproj,
+        p0=1, p1=c_out, p2=1280, p3=1,
+        gx=(c_out + 31) / 32, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.add_temb_nhwc,
+        b0=out_buf, b1=m.b_tproj, b2=out_buf,
+        p0=c_out, p1=hw,
+        gx=(c_out * hw + 255) / 256, tx=256,
+    )
     // norm2 + SiLU + fused 1px zero-pad -> tmp_buf
     gpu_groupnorm_nhwc(m, mb, pure_safetensors.st_find_off(st, pfx ++ "norm2.weight"), pure_safetensors.st_find_off(st, pfx ++ "norm2.bias"), out_buf, tmp_buf, c_out, h, 1, 1, 0.00001)
     // conv2 (3x3, stride=1, direct zero-barrier MMA) -> out_buf
@@ -679,149 +615,112 @@ fn unet_spatial_transformer(
 
     // 1. GroupNorm(32, eps=1e-6, out_pad=0) -> b_t1 directly in NHWC `[hw, C]` (ZERO transpose!)
     gpu_groupnorm_nhwc(m, mb, pure_safetensors.st_find_off(st, pfx ++ "norm.weight"), pure_safetensors.st_find_off(st, pfx ++ "norm.bias"), x_buf, m.b_t1, c_dim, h, 0, 0, 0.000001)
-    unsafe {
-        // 2. proj_in: [hw, C] -> b_t0 [hw, C]
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_t1, 0, mb, pure_safetensors.st_find_off(st, pfx ++ "proj_in.weight"), mb, pure_safetensors.st_find_off(st, pfx ++ "proj_in.bias"), m.b_t0, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, c_dim, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-    }
+    // 2. proj_in: [hw, C] -> b_t0 [hw, C]
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_t1, b1=mb, o1=pure_safetensors.st_find_off(st, pfx ++ "proj_in.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, pfx ++ "proj_in.bias"), b3=m.b_t0,
+        p0=hw, p1=c_dim, p2=c_dim, p3=1,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
 
     let tb = pfx ++ "transformer_blocks.0."
     // 3. Self-Attention via Direct-Device Hardware Tensor-Core FlashAttention-2 (`k_flash_attn_d64_mma`!)
-    unsafe {
-        tn_gpu_dispatch(
-            p.layernorm_f16,
-            m.b_t0, 0, mb, pure_safetensors.st_find_off(st, tb ++ "norm1.weight"), mb, pure_safetensors.st_find_off(st, tb ++ "norm1.bias"), m.b_t1, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, 0, 0, 0, 0, 0, 0, 0.00001, 0.0, 0.0, 0.0,
-            hw, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_t1, 0, mb, pure_safetensors.st_find_off(st, tb ++ "attn1.to_q.weight"), mb, 0, m.b_q, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, c_dim, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_t1, 0, mb, pure_safetensors.st_find_off(st, tb ++ "attn1.to_k.weight"), mb, 0, m.b_k, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, c_dim, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_t1, 0, mb, pure_safetensors.st_find_off(st, tb ++ "attn1.to_v.weight"), mb, 0, m.b_v, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, c_dim, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.flash_attn_d64,
-            m.b_q, 0, m.b_k, 0, m.b_v, 0, m.b_attn, 0, 0, 0, 0, 0, 4,
-            hw, hw, n_heads, 0, 0, 0, 0, 0, 0.125, 0.0, 0.0, 0.0,
-            hw / 32, n_heads, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_attn, 0, mb, pure_safetensors.st_find_off(st, tb ++ "attn1.to_out.0.weight"), mb, pure_safetensors.st_find_off(st, tb ++ "attn1.to_out.0.bias"), m.b_t0, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, c_dim, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.layernorm_f16,
+        b0=m.b_t0, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "norm1.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, tb ++ "norm1.bias"), b3=m.b_t1,
+        p0=hw, p1=c_dim, f0=0.00001,
+        gx=hw, tx=256,
+    )
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_t1, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "attn1.to_q.weight"), b2=mb, b3=m.b_q,
+        p0=hw, p1=c_dim, p2=c_dim,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_t1, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "attn1.to_k.weight"), b2=mb, b3=m.b_k,
+        p0=hw, p1=c_dim, p2=c_dim,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_t1, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "attn1.to_v.weight"), b2=mb, b3=m.b_v,
+        p0=hw, p1=c_dim, p2=c_dim,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.flash_attn_d64,
+        b0=m.b_q, b1=m.b_k, b2=m.b_v, b3=m.b_attn,
+        p0=hw, p1=hw, p2=n_heads, f0=0.125,
+        gx=hw / 32, gy=n_heads, tx=128,
+    )
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_attn, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "attn1.to_out.0.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, tb ++ "attn1.to_out.0.bias"), b3=m.b_t0,
+        p0=hw, p1=c_dim, p2=c_dim, p3=1, p4=1,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
 
     // 4. Cross-Attention (`norm2` -> `attn2` against CLIP `[77, 1024]` FP16 -> residual add into `b_t0`)
     let gm_77 = (77 + 31) / 32
     let gn_c32 = (c_dim + 31) / 32
-    unsafe {
-        tn_gpu_dispatch(
-            p.layernorm_f16,
-            m.b_t0, 0, mb, pure_safetensors.st_find_off(st, tb ++ "norm2.weight"), mb, pure_safetensors.st_find_off(st, tb ++ "norm2.bias"), m.b_t1, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, 0, 0, 0, 0, 0, 0, 0.00001, 0.0, 0.0, 0.0,
-            hw, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_t1, 0, mb, pure_safetensors.st_find_off(st, tb ++ "attn2.to_q.weight"), mb, 0, m.b_q, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, c_dim, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.gemm_f16_small,
-            m.clip.b_out, 0, mb, pure_safetensors.st_find_off(st, tb ++ "attn2.to_k.weight"), mb, 0, m.b_k, 0, 0, 0, 0, 0, 4,
-            77, c_dim, 1024, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c32, gm_77, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.gemm_f16_small,
-            m.clip.b_out, 0, mb, pure_safetensors.st_find_off(st, tb ++ "attn2.to_v.weight"), mb, 0, m.b_v, 0, 0, 0, 0, 0, 4,
-            77, c_dim, 1024, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c32, gm_77, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.mha_d64,
-            m.b_q, 0, m.b_k, 0, m.b_v, 0, m.b_attn, 0, 0, 0, 0, 0, 4,
-            hw, 77, n_heads, 0, 0, 0, 0, 0, 0.125, 0.0, 0.0, 0.0,
-            (hw + 3) / 4, n_heads, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_attn, 0, mb, pure_safetensors.st_find_off(st, tb ++ "attn2.to_out.0.weight"), mb, pure_safetensors.st_find_off(st, tb ++ "attn2.to_out.0.bias"), m.b_t0, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, c_dim, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.layernorm_f16,
+        b0=m.b_t0, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "norm2.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, tb ++ "norm2.bias"), b3=m.b_t1,
+        p0=hw, p1=c_dim, f0=0.00001,
+        gx=hw, tx=256,
+    )
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_t1, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "attn2.to_q.weight"), b2=mb, b3=m.b_q,
+        p0=hw, p1=c_dim, p2=c_dim,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        b0=m.clip.b_out, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "attn2.to_k.weight"), b2=mb, b3=m.b_k,
+        p0=77, p1=c_dim, p2=1024,
+        gx=gn_c32, gy=gm_77, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        b0=m.clip.b_out, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "attn2.to_v.weight"), b2=mb, b3=m.b_v,
+        p0=77, p1=c_dim, p2=1024,
+        gx=gn_c32, gy=gm_77, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.mha_d64,
+        b0=m.b_q, b1=m.b_k, b2=m.b_v, b3=m.b_attn,
+        p0=hw, p1=77, p2=n_heads, f0=0.125,
+        gx=(hw + 3) / 4, gy=n_heads, tx=128,
+    )
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_attn, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "attn2.to_out.0.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, tb ++ "attn2.to_out.0.bias"), b3=m.b_t0,
+        p0=hw, p1=c_dim, p2=c_dim, p3=1, p4=1,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
 
     // 5. FeedForward GEGLU (`norm3` -> `ff.net.0.proj` [8*C] -> `k_geglu_f16` [4*C] -> `ff.net.2` + add `b_t0`)
     let ff_d = c_dim * 4
     let ff_2d = c_dim * 8
-    unsafe {
-        tn_gpu_dispatch(
-            p.layernorm_f16,
-            m.b_t0, 0, mb, pure_safetensors.st_find_off(st, tb ++ "norm3.weight"), mb, pure_safetensors.st_find_off(st, tb ++ "norm3.bias"), m.b_t1, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, 0, 0, 0, 0, 0, 0, 0.00001, 0.0, 0.0, 0.0,
-            hw, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_t1, 0, mb, pure_safetensors.st_find_off(st, tb ++ "ff.net.0.proj.weight"), mb, pure_safetensors.st_find_off(st, tb ++ "ff.net.0.proj.bias"), m.b_ff, 0, 0, 0, 0, 0, 4,
-            hw, ff_2d, c_dim, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (ff_2d + tile - 1) / tile, gm_hw, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.geglu_f16,
-            m.b_ff, 0, m.b_geglu, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            hw, ff_d, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (hw * ff_d + 255) / 256, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_geglu, 0, mb, pure_safetensors.st_find_off(st, tb ++ "ff.net.2.weight"), mb, pure_safetensors.st_find_off(st, tb ++ "ff.net.2.bias"), m.b_t0, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, ff_d, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-        // 6. proj_out + residual add DIRECTLY into NHWC `x_buf` (ZERO transpose!)
-        tn_gpu_dispatch(
-            gemm_p,
-            m.b_t0, 0, mb, pure_safetensors.st_find_off(st, pfx ++ "proj_out.weight"), mb, pure_safetensors.st_find_off(st, pfx ++ "proj_out.bias"), x_buf, 0, 0, 0, 0, 0, 4,
-            hw, c_dim, c_dim, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gn_c, gm_hw, 1, 128, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.layernorm_f16,
+        b0=m.b_t0, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "norm3.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, tb ++ "norm3.bias"), b3=m.b_t1,
+        p0=hw, p1=c_dim, f0=0.00001,
+        gx=hw, tx=256,
+    )
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_t1, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "ff.net.0.proj.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, tb ++ "ff.net.0.proj.bias"), b3=m.b_ff,
+        p0=hw, p1=ff_2d, p2=c_dim, p3=1,
+        gx=(ff_2d + tile - 1) / tile, gy=gm_hw, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.geglu_f16, b0=m.b_ff, b1=m.b_geglu, p0=hw, p1=ff_d, gx=(hw * ff_d + 255) / 256, tx=256)
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_geglu, b1=mb, o1=pure_safetensors.st_find_off(st, tb ++ "ff.net.2.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, tb ++ "ff.net.2.bias"), b3=m.b_t0,
+        p0=hw, p1=c_dim, p2=ff_d, p3=1, p4=1,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
+    // 6. proj_out + residual add DIRECTLY into NHWC `x_buf` (ZERO transpose!)
+    gpu_rt.gpu_dispatch(gemm_p,
+        b0=m.b_t0, b1=mb, o1=pure_safetensors.st_find_off(st, pfx ++ "proj_out.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, pfx ++ "proj_out.bias"), b3=x_buf,
+        p0=hw, p1=c_dim, p2=c_dim, p3=1, p4=1,
+        gx=gn_c, gy=gm_hw, tx=128,
+    )
 }
 
 /// Concatenates NHWC `cur [h*h, c1]` + `skip [h*h, c2]` -> `dst [h*h, c1+c2]` (FP16).
 fn gpu_concat_skip(p gpu_rt.AiPipelines, cur Int, skip Int, dst Int, c1 Int, c2 Int, h Int) {
     let hw = h * h
     let tot = (c1 + c2) * hw
-    unsafe {
-        tn_gpu_dispatch(
-            p.concat_nhwc,
-            cur, 0, skip, 0, dst, 0, 0, 0, 0, 0, 0, 0, 3,
-            c1, c2, hw, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (tot + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.concat_nhwc, b0=cur, b1=skip, b2=dst, p0=c1, p1=c2, p2=hw, gx=(tot + 255) / 256, tx=256)
 }
 
 /// 2x Nearest Upsample with fused 1px zero-pad + 13.6-TFLOPS 3x3 Conv2D (`[h, h, C]` -> `[2h, 2h, C]` FP16).
@@ -839,14 +738,11 @@ fn gpu_upsample_conv(
     let p = m.pipes
     let h2 = h * 2
     let tot = (h2 + 2) * (h2 + 2) * c_dim
-    unsafe {
-        tn_gpu_dispatch(
-            p.upsample2x_nhwc,
-            in_buf, 0, tmp_buf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            c_dim, h, h, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (tot + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.upsample2x_nhwc,
+        b0=in_buf, b1=tmp_buf,
+        p0=c_dim, p1=h, p2=h, p3=1,
+        gx=(tot + 255) / 256, tx=256,
+    )
     gpu_conv3x3_padded(m, wbuf, w_off, b_off, tmp_buf, out_buf, c_dim, c_dim, h2, 1, 0)
 }
 
@@ -875,45 +771,25 @@ fn pure_unet_step(m PureSdTurbo, timestep Float, sigma Float, sigma_next Float) 
 
     // Scale latent input `[4, 64, 64]` FP32 CHW -> `[64, 64, 4]` FP16 NHWC (`b_model_in`)
     let inv_scale = 1.0 / math.sqrt(types.clamp_non_neg(sigma * sigma + 1.0))
-    unsafe {
-        tn_gpu_dispatch(
-            p.chw_to_nhwc_f16,
-            m.b_latents, 0, m.b_model_in, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            4, 64 * 64, 0, 0, 0, 0, 0, 0, inv_scale, 0.0, 0.0, 0.0,
-            (4 * 64 * 64 + 255) / 256, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.f32_to_f16,
-            m.b_tsin_f32, 0, m.b_tsin, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            320, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            2, 1, 1, 256, 1, 1,
-        )
-        // Time Embedding MLP: linear_1 -> SiLU -> linear_2 -> SiLU (FP16, M=1 via 32x32 direct MMA)
-        tn_gpu_dispatch(
-            p.gemm_f16_small,
-            m.b_tsin, 0, mb, pure_safetensors.st_find_off(st, "time_embedding.linear_1.weight"), mb, pure_safetensors.st_find_off(st, "time_embedding.linear_1.bias"), m.b_th, 0, 0, 0, 0, 0, 4,
-            1, 1280, 320, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            1280 / 32, 1, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.silu_f16,
-            m.b_th, 0, m.b_th, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            1280, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            5, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.gemm_f16_small,
-            m.b_th, 0, mb, pure_safetensors.st_find_off(st, "time_embedding.linear_2.weight"), mb, pure_safetensors.st_find_off(st, "time_embedding.linear_2.bias"), m.b_temb, 0, 0, 0, 0, 0, 4,
-            1, 1280, 1280, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            1280 / 32, 1, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.silu_f16,
-            m.b_temb, 0, m.b_temb, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            1280, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            5, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.chw_to_nhwc_f16,
+        b0=m.b_latents, b1=m.b_model_in,
+        p0=4, p1=64 * 64, f0=inv_scale,
+        gx=(4 * 64 * 64 + 255) / 256, tx=256,
+    )
+    gpu_rt.gpu_dispatch(p.f32_to_f16, b0=m.b_tsin_f32, b1=m.b_tsin, p0=320, gx=2, tx=256)
+    // Time Embedding MLP: linear_1 -> SiLU -> linear_2 -> SiLU (FP16, M=1 via 32x32 direct MMA)
+    gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        b0=m.b_tsin, b1=mb, o1=pure_safetensors.st_find_off(st, "time_embedding.linear_1.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, "time_embedding.linear_1.bias"), b3=m.b_th,
+        p0=1, p1=1280, p2=320, p3=1,
+        gx=1280 / 32, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.silu_f16, b0=m.b_th, b1=m.b_th, p0=1280, gx=5, tx=256)
+    gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        b0=m.b_th, b1=mb, o1=pure_safetensors.st_find_off(st, "time_embedding.linear_2.weight"), b2=mb, o2=pure_safetensors.st_find_off(st, "time_embedding.linear_2.bias"), b3=m.b_temb,
+        p0=1, p1=1280, p2=1280, p3=1,
+        gx=1280 / 32, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.silu_f16, b0=m.b_temb, b1=m.b_temb, p0=1280, gx=5, tx=256)
 
     // conv_in: [64, 64, 4] -> b_va [64, 64, 320], save skip s0
     gpu_conv_small(p, mb, pure_safetensors.st_find_off(st, "conv_in.weight"), pure_safetensors.st_find_off(st, "conv_in.bias"), m.b_model_in, m.b_va, 4, 320, 64, 3, 1)
@@ -1025,20 +901,16 @@ fn pure_unet_step(m PureSdTurbo, timestep Float, sigma Float, sigma_next Float) 
     gpu_conv_small(p, mb, pure_safetensors.st_find_off(st, "conv_out.weight"), pure_safetensors.st_find_off(st, "conv_out.bias"), m.b_vb, m.b_eps_f16, 320, 4, 64, 3, 1)
 
     let dt = sigma_next - sigma
-    unsafe {
-        tn_gpu_dispatch(
-            p.nhwc_to_chw_f32,
-            m.b_eps_f16, 0, m.b_eps, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            4, 64 * 64, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (4 * 64 * 64 + 255) / 256, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.axpby_f32,
-            m.b_latents, 0, m.b_eps, 0, m.b_latents, 0, 0, 0, 0, 0, 0, 0, 3,
-            4 * 64 * 64, 0, 0, 0, 0, 0, 0, 0, 1.0, dt, 0.0, 0.0,
-            (4 * 64 * 64 + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.nhwc_to_chw_f32,
+        b0=m.b_eps_f16, b1=m.b_eps,
+        p0=4, p1=64 * 64,
+        gx=(4 * 64 * 64 + 255) / 256, tx=256,
+    )
+    gpu_rt.gpu_dispatch(p.axpby_f32,
+        b0=m.b_latents, b1=m.b_eps, b2=m.b_latents,
+        p0=4 * 64 * 64, f0=1.0, f1=dt,
+        gx=(4 * 64 * 64 + 255) / 256, tx=256,
+    )
 
     gpu_rt.gpu_cmd_commit_wait()
 }
@@ -1083,14 +955,11 @@ fn pure_vae_decode(m PureSdTurbo) Bytes {
 
     // Scale latent by 1 / 0.18215 -> `[64, 64, 4]` FP16 NHWC (`b_model_in`)
     let inv_sf = 1.0 / 0.18215
-    unsafe {
-        tn_gpu_dispatch(
-            p.chw_to_nhwc_f16,
-            m.b_latents, 0, m.b_model_in, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            4, 64 * 64, 0, 0, 0, 0, 0, 0, inv_sf, 0.0, 0.0, 0.0,
-            (4 * 64 * 64 + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.chw_to_nhwc_f16,
+        b0=m.b_latents, b1=m.b_model_in,
+        p0=4, p1=64 * 64, f0=inv_sf,
+        gx=(4 * 64 * 64 + 255) / 256, tx=256,
+    )
     // post_quant_conv (4->4, 1x1) -> b_eps_f16, decoder.conv_in (4->512, 3x3) -> b_va
     gpu_conv_small(p, vb, pure_safetensors.st_find_off(st, "post_quant_conv.weight"), pure_safetensors.st_find_off(st, "post_quant_conv.bias"), m.b_model_in, m.b_eps_f16, 4, 4, 64, 1, 0)
     gpu_conv_small(p, vb, pure_safetensors.st_find_off(st, "decoder.conv_in.weight"), pure_safetensors.st_find_off(st, "decoder.conv_in.bias"), m.b_eps_f16, m.b_va, 4, 512, 64, 3, 1)
@@ -1101,60 +970,46 @@ fn pure_vae_decode(m PureSdTurbo) Bytes {
     // mid_block.attentions.0 (1-head D=512 self-attention over 4096 tokens via 3-Stage Hardware MMA = 3.5ms!)
     let ap = "decoder.mid_block.attentions.0."
     gpu_groupnorm_nhwc(m, vb, pure_safetensors.st_find_off(st, ap ++ "group_norm.weight"), pure_safetensors.st_find_off(st, ap ++ "group_norm.bias"), m.b_vb, m.b_t0, 512, 64, 0, 0, 0.000001)
-    unsafe {
-        tn_gpu_dispatch(
-            p.gemm_f16,
-            m.b_t0, 0, vb, pure_safetensors.st_find_off(st, ap ++ "to_q.weight"), vb, pure_safetensors.st_find_off(st, ap ++ "to_q.bias"), m.b_q, 0, 0, 0, 0, 0, 4,
-            4096, 512, 512, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            512 / 64, 4096 / 64, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.gemm_f16,
-            m.b_t0, 0, vb, pure_safetensors.st_find_off(st, ap ++ "to_k.weight"), vb, pure_safetensors.st_find_off(st, ap ++ "to_k.bias"), m.b_k, 0, 0, 0, 0, 0, 4,
-            4096, 512, 512, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            512 / 64, 4096 / 64, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.gemm_f16,
-            m.b_t0, 0, vb, pure_safetensors.st_find_off(st, ap ++ "to_v.weight"), vb, pure_safetensors.st_find_off(st, ap ++ "to_v.bias"), m.b_v, 0, 0, 0, 0, 0, 4,
-            4096, 512, 512, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            512 / 64, 4096 / 64, 1, 128, 1, 1,
-        )
-        // Stage 1: S[4096, 4096] = (1/sqrt(512)) * Q @ K^T in reusable `m.b_va` (32 MiB!)
-        tn_gpu_dispatch(
-            p.gemm_f16,
-            m.b_q, 0, m.b_k, 0, vb, 0, m.b_va, 0, 0, 0, 0, 0, 4,
-            4096, 4096, 512, 0, 0, 1, 0, 0, 0.0441941738, 0.0, 0.0, 0.0,
-            4096 / 64, 4096 / 64, 1, 128, 1, 1,
-        )
-        // Stage 2: In-place row softmax over S[4096, 4096]
-        tn_gpu_dispatch(
-            p.softmax_rows_f16,
-            m.b_va, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-            4096, 4096, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            4096, 1, 1, 256, 1, 1,
-        )
-        // Stage 3: V^T[512, 4096] -> `m.b_t1`, then O[4096, 512] = S @ (V^T)^T -> `m.b_attn`
-        tn_gpu_dispatch(
-            p.transpose_2d_f16,
-            m.b_v, 0, m.b_t1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            4096, 512, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (4096 * 512 + 255) / 256, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.gemm_f16,
-            m.b_va, 0, m.b_t1, 0, vb, 0, m.b_attn, 0, 0, 0, 0, 0, 4,
-            4096, 512, 4096, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            512 / 64, 4096 / 64, 1, 128, 1, 1,
-        )
-        // Out projection + residual add directly into NHWC `m.b_vb` (ZERO transpose!)
-        tn_gpu_dispatch(
-            p.gemm_f16,
-            m.b_attn, 0, vb, pure_safetensors.st_find_off(st, ap ++ "to_out.0.weight"), vb, pure_safetensors.st_find_off(st, ap ++ "to_out.0.bias"), m.b_vb, 0, 0, 0, 0, 0, 4,
-            4096, 512, 512, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            512 / 64, 4096 / 64, 1, 128, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.gemm_f16,
+        b0=m.b_t0, b1=vb, o1=pure_safetensors.st_find_off(st, ap ++ "to_q.weight"), b2=vb, o2=pure_safetensors.st_find_off(st, ap ++ "to_q.bias"), b3=m.b_q,
+        p0=4096, p1=512, p2=512, p3=1,
+        gx=512 / 64, gy=4096 / 64, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.gemm_f16,
+        b0=m.b_t0, b1=vb, o1=pure_safetensors.st_find_off(st, ap ++ "to_k.weight"), b2=vb, o2=pure_safetensors.st_find_off(st, ap ++ "to_k.bias"), b3=m.b_k,
+        p0=4096, p1=512, p2=512, p3=1,
+        gx=512 / 64, gy=4096 / 64, tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.gemm_f16,
+        b0=m.b_t0, b1=vb, o1=pure_safetensors.st_find_off(st, ap ++ "to_v.weight"), b2=vb, o2=pure_safetensors.st_find_off(st, ap ++ "to_v.bias"), b3=m.b_v,
+        p0=4096, p1=512, p2=512, p3=1,
+        gx=512 / 64, gy=4096 / 64, tx=128,
+    )
+    // Stage 1: S[4096, 4096] = (1/sqrt(512)) * Q @ K^T in reusable `m.b_va` (32 MiB!)
+    gpu_rt.gpu_dispatch(p.gemm_f16,
+        b0=m.b_q, b1=m.b_k, b2=vb, b3=m.b_va,
+        p0=4096, p1=4096, p2=512, p5=1, f0=0.0441941738,
+        gx=4096 / 64, gy=4096 / 64, tx=128,
+    )
+    // Stage 2: In-place row softmax over S[4096, 4096]
+    gpu_rt.gpu_dispatch(p.softmax_rows_f16, b0=m.b_va, p0=4096, p1=4096, gx=4096, tx=256)
+    // Stage 3: V^T[512, 4096] -> `m.b_t1`, then O[4096, 512] = S @ (V^T)^T -> `m.b_attn`
+    gpu_rt.gpu_dispatch(p.transpose_2d_f16,
+        b0=m.b_v, b1=m.b_t1,
+        p0=4096, p1=512,
+        gx=(4096 * 512 + 255) / 256, tx=256,
+    )
+    gpu_rt.gpu_dispatch(p.gemm_f16,
+        b0=m.b_va, b1=m.b_t1, b2=vb, b3=m.b_attn,
+        p0=4096, p1=512, p2=4096,
+        gx=512 / 64, gy=4096 / 64, tx=128,
+    )
+    // Out projection + residual add directly into NHWC `m.b_vb` (ZERO transpose!)
+    gpu_rt.gpu_dispatch(p.gemm_f16,
+        b0=m.b_attn, b1=vb, o1=pure_safetensors.st_find_off(st, ap ++ "to_out.0.weight"), b2=vb, o2=pure_safetensors.st_find_off(st, ap ++ "to_out.0.bias"), b3=m.b_vb,
+        p0=4096, p1=512, p2=512, p3=1, p4=1,
+        gx=512 / 64, gy=4096 / 64, tx=128,
+    )
 
     vae_resnet(m, "decoder.mid_block.resnets.1.", m.b_vb, m.b_va, m.b_vc, 512, 512, 64)
 
@@ -1189,14 +1044,7 @@ fn pure_vae_decode(m PureSdTurbo) Bytes {
     gpu_groupnorm_nhwc(m, vb, pure_safetensors.st_find_off(st, "decoder.conv_norm_out.weight"), pure_safetensors.st_find_off(st, "decoder.conv_norm_out.bias"), m.b_vc, m.b_va, 128, 512, 1, 0, 0.000001)
     gpu_conv_small(p, vb, pure_safetensors.st_find_off(st, "decoder.conv_out.weight"), pure_safetensors.st_find_off(st, "decoder.conv_out.bias"), m.b_va, m.b_vb, 128, 3, 512, 3, 1)
 
-    unsafe {
-        tn_gpu_dispatch(
-            p.nhwc_to_rgb24,
-            m.b_vb, 0, m.b_rgb, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            512 * 512, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            (512 * 512 + 255) / 256, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.nhwc_to_rgb24, b0=m.b_vb, b1=m.b_rgb, p0=512 * 512, gx=(512 * 512 + 255) / 256, tx=256)
     gpu_rt.gpu_cmd_commit_wait()
 
     gpu_rt.gpu_buf_read_bytes(m.b_rgb, 0, 512 * 512 * 3)

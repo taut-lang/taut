@@ -8,6 +8,8 @@
 import std.core.ops
 import std.text.text
 import std.text.builder
+import std.crypto.crypto
+import std.encoding.base64
 
 pub record PgFrame {
     tag      Int
@@ -23,264 +25,39 @@ pub record PgClient {
 }
 
 // =========================================================================
-// 1. Pure Taut Crypto Primitives (SHA-256, HMAC-SHA-256, PBKDF2, Base64)
+// 1. Crypto & Base64 Delegates (`std.crypto` & `std.encoding.base64`)
 // =========================================================================
-
-pure fn u32m(x Int) Int {
-    x & 4294967295
-}
-
-pure fn rotr32(x Int, n Int) Int {
-    let v = u32m(x)
-    u32m((v >> n) | (v << (32 - n)))
-}
 
 /// FIPS 180-4 SHA-256 over arbitrary `Bytes`, returning 32-byte digest.
 pub pure fn sha256_bytes(raw Bytes) Bytes {
-    let k List[Int] = [
-        1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
-        3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
-        3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
-        2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
-        666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
-        2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
-        430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
-        1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
-    ]
-    let orig_len = bytes_len(raw)
-    let bit_len = orig_len * 8
-    var padded = bytes_new(orig_len + 72)
-    var i = 0
-    while i < orig_len {
-        padded = bytes_push(padded, bytes_get(raw, i) as Int)
-        i += 1
-    }
-    padded = bytes_push(padded, 128)
-    while (bytes_len(padded) % 64) != 56 {
-        padded = bytes_push(padded, 0)
-    }
-    var sh = 56
-    while sh >= 0 {
-        padded = bytes_push(padded, (bit_len >> sh) & 255)
-        sh -= 8
-    }
-
-    var h0 = 1779033703
-    var h1 = 3144134277
-    var h2 = 1013904242
-    var h3 = 2773480762
-    var h4 = 1359893119
-    var h5 = 2600822924
-    var h6 = 528734635
-    var h7 = 1541459225
-
-    var w List[Int] = list_filled(64, 0)
-    let total_len = bytes_len(padded)
-    var off = 0
-    while off < total_len {
-        var t = 0
-        while t < 16 {
-            let b0 = bytes_get(padded, off + t * 4) as Int
-            let b1 = bytes_get(padded, off + t * 4 + 1) as Int
-            let b2 = bytes_get(padded, off + t * 4 + 2) as Int
-            let b3 = bytes_get(padded, off + t * 4 + 3) as Int
-            w[t] = u32m((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
-            t += 1
-        }
-        while t < 64 {
-            let s0 = rotr32(w[t - 15], 7) ^ rotr32(w[t - 15], 18) ^ (w[t - 15] >> 3)
-            let s1 = rotr32(w[t - 2], 17) ^ rotr32(w[t - 2], 19) ^ (w[t - 2] >> 10)
-            w[t] = u32m(w[t - 16] + s0 + w[t - 7] + s1)
-            t += 1
-        }
-
-        var a = h0
-        var b = h1
-        var c = h2
-        var d = h3
-        var e = h4
-        var f = h5
-        var g = h6
-        var hh = h7
-
-        var r = 0
-        while r < 64 {
-            let big_s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
-            let ch = (e & f) ^ (u32m(~e) & g)
-            let t1 = u32m(hh + big_s1 + ch + k[r] + w[r])
-            let big_s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
-            let maj = (a & b) ^ (a & c) ^ (b & c)
-            let t2 = u32m(big_s0 + maj)
-            hh = g
-            g = f
-            f = e
-            e = u32m(d + t1)
-            d = c
-            c = b
-            b = a
-            a = u32m(t1 + t2)
-            r += 1
-        }
-
-        h0 = u32m(h0 + a)
-        h1 = u32m(h1 + b)
-        h2 = u32m(h2 + c)
-        h3 = u32m(h3 + d)
-        h4 = u32m(h4 + e)
-        h5 = u32m(h5 + f)
-        h6 = u32m(h6 + g)
-        h7 = u32m(h7 + hh)
-        off += 64
-    }
-
-    var out = bytes_new(32)
-    let hs = [h0, h1, h2, h3, h4, h5, h6, h7]
-    var hi = 0
-    while hi < 8 {
-        let word = hs[hi]
-        out = bytes_push(out, (word >> 24) & 255)
-        out = bytes_push(out, (word >> 16) & 255)
-        out = bytes_push(out, (word >> 8) & 255)
-        out = bytes_push(out, word & 255)
-        hi += 1
-    }
-    out
+    crypto.crypto_sha256_bytes(raw)
 }
 
 pub pure fn bytes_to_hex(data Bytes) Text {
-    let hex = "0123456789abcdef"
-    let n = bytes_len(data)
-    var tb = builder.TextBuilder.new()
-    var i = 0
-    while i < n {
-        let b = bytes_get(data, i) as Int
-        tb.push_byte(byte_at(hex, (b >> 4) & 15) & 255)
-        tb.push_byte(byte_at(hex, b & 15) & 255)
-        i += 1
-    }
-    tb.finish()
+    crypto.crypto_bytes_to_hex(data)
 }
 
 pub pure fn sha256_hex(msg Text) Text {
-    bytes_to_hex(sha256_bytes(text_to_bytes(msg)))
+    crypto.crypto_sha256_hex(msg)
 }
 
 /// RFC 2104 HMAC-SHA-256 returning 32-byte `Bytes`.
 pub pure fn hmac_sha256(key Bytes, msg Bytes) Bytes {
-    let k0 = if bytes_len(key) > 64 { sha256_bytes(key) } else { key }
-    let klen = bytes_len(k0)
-    var ipad = bytes_new(64 + bytes_len(msg))
-    var opad = bytes_new(96)
-    var i = 0
-    while i < 64 {
-        let kb = if i < klen { bytes_get(k0, i) as Int } else { 0 }
-        ipad = bytes_push(ipad, kb ^ 54)
-        opad = bytes_push(opad, kb ^ 92)
-        i += 1
-    }
-    var mi = 0
-    while mi < bytes_len(msg) {
-        ipad = bytes_push(ipad, bytes_get(msg, mi) as Int)
-        mi += 1
-    }
-    let inner = sha256_bytes(ipad)
-    var ii = 0
-    while ii < 32 {
-        opad = bytes_push(opad, bytes_get(inner, ii) as Int)
-        ii += 1
-    }
-    sha256_bytes(opad)
+    crypto.crypto_hmac_sha256(key, msg)
 }
 
 /// PBKDF2-HMAC-SHA-256 (32-byte derived key, RFC 2898) used by SCRAM-SHA-256.
 pub pure fn pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int) Bytes {
-    let pwd_b = text_to_bytes(password)
-    var salt_block = bytes_new(bytes_len(salt) + 4)
-    var i = 0
-    while i < bytes_len(salt) {
-        salt_block = bytes_push(salt_block, bytes_get(salt, i) as Int)
-        i += 1
-    }
-    salt_block = bytes_push(salt_block, 0)
-    salt_block = bytes_push(salt_block, 0)
-    salt_block = bytes_push(salt_block, 0)
-    salt_block = bytes_push(salt_block, 1)
-
-    var u = hmac_sha256(pwd_b, salt_block)
-    var acc = bytes_new(32)
-    var j = 0
-    while j < 32 {
-        acc = bytes_push(acc, bytes_get(u, j) as Int)
-        j += 1
-    }
-    var iter = 1
-    while iter < iterations {
-        u = hmac_sha256(pwd_b, u)
-        var k = 0
-        while k < 32 {
-            let cur = bytes_get(acc, k) as Int
-            let nxt = bytes_get(u, k) as Int
-            acc = bytes_set(acc, k, cur ^ nxt)
-            k += 1
-        }
-        iter += 1
-    }
-    acc
+    let it = if iterations < 1 { 1 } else { iterations }
+    crypto.crypto_pbkdf2_hmac_sha256(password, salt, it)
 }
 
 pub pure fn pg_base64_encode(data Bytes) Text {
-    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    let n = bytes_len(data)
-    var tb = builder.TextBuilder.new()
-    var i = 0
-    while i < n {
-        let b0 = bytes_get(data, i) as Int
-        let has1 = i + 1 < n
-        let has2 = i + 2 < n
-        let b1 = if has1 { bytes_get(data, i + 1) as Int } else { 0 }
-        let b2 = if has2 { bytes_get(data, i + 2) as Int } else { 0 }
-        let t = (b0 << 16) | (b1 << 8) | b2
-        tb.push_byte(byte_at(alpha, (t >> 18) & 63) & 255)
-        tb.push_byte(byte_at(alpha, (t >> 12) & 63) & 255)
-        if has1 { tb.push_byte(byte_at(alpha, (t >> 6) & 63) & 255) } else { tb.push_byte(61) }
-        if has2 { tb.push_byte(byte_at(alpha, t & 63) & 255) } else { tb.push_byte(61) }
-        i += 3
-    }
-    tb.finish()
-}
-
-pure fn b64_val(c Int) Int {
-    if c >= 65 && c <= 90 { c - 65 }
-    else if c >= 97 && c <= 122 { c - 71 }
-    else if c >= 48 && c <= 57 { c + 4 }
-    else if c == 43 { 62 }
-    else if c == 47 { 63 }
-    else { -1 }
+    base64.base64_encode(data)
 }
 
 pub pure fn pg_base64_decode(s Text) Bytes {
-    let n = len(s)
-    var out = bytes_new((n * 3) / 4 + 4)
-    var buf = 0
-    var bits = 0
-    var i = 0
-    while i < n {
-        let c = byte_at(s, i)
-        if c == 61 {
-            break
-        }
-        let v = b64_val(c)
-        if v >= 0 {
-            buf = (buf << 6) | v
-            bits += 6
-            if bits >= 8 {
-                bits -= 8
-                out = bytes_push(out, (buf >> bits) & 255)
-            }
-        }
-        i += 1
-    }
-    out
+    crypto.base64_decode_any(s)
 }
 
 // =========================================================================
@@ -365,19 +142,11 @@ pure fn push_u32_be(buf Bytes, v Int) Bytes {
 }
 
 pure fn push_bytes_all(buf Bytes, src Bytes) Bytes {
-    let n = bytes_len(src)
-    var out = buf
-    var i = 0
-    while i < n {
-        out = bytes_push(out, bytes_get(src, i) as Int)
-        i += 1
-    }
-    out
+    bytes_append(buf, src)
 }
 
 pure fn push_cstr(buf Bytes, s Text) Bytes {
-    let out = push_bytes_all(buf, text_to_bytes(s))
-    bytes_push(out, 0)
+    bytes_push(bytes_push_text(buf, s), 0)
 }
 
 pure fn wrap_tagged_frame(tag Int, body Bytes) Bytes {
@@ -439,15 +208,14 @@ pub pure fn pg_decode_row_desc(payload Bytes) List[Text] {
     var pos = 2
     var c = 0
     while c < ncols && pos < plen {
-        var name_b = bytes_new(16)
-        while pos < plen && (bytes_get(payload, pos) as Int) != 0 {
-            name_b = bytes_push(name_b, bytes_get(payload, pos) as Int)
+        let start = pos
+        while pos < plen && payload[pos] != 0 {
             pos += 1
         }
+        cols.push(bytes_slice_to_text(payload, start, pos))
         if pos < plen {
             pos += 1 // skip NUL terminator
         }
-        cols = push(cols, bytes_to_text(name_b))
         pos += 18 // skip 18 bytes of OID/format metadata
         c += 1
     }
@@ -601,17 +369,12 @@ pub pure fn pg_decode_frame(buf Bytes, start Int) Result[PgFrame, Text] {
         return Err("incomplete postgres frame body")
     }
     let plen = msg_len - 4
-    var payload = bytes_new(plen)
-    var i = 0
-    while i < plen {
-        payload = bytes_push(payload, bytes_get(buf, start + 5 + i) as Int)
-        i += 1
-    }
+    let payload = buf[start + 5..start + 5 + plen]
     Ok(PgFrame {
-            tag = tag
-            length = msg_len
-            payload = payload
-            consumed = 1 + msg_len
+            tag,
+            length = msg_len,
+            payload,
+            consumed = 1 + msg_len,
     })
 }
 
@@ -629,15 +392,9 @@ pub pure fn pg_decode_data_row(payload Bytes) List[Option[Text]] {
         let clen_u = bytes_read_u32_be(payload, pos) as Int
         pos += 4
         if clen_u == 4294967295 || clen_u < 0 {
-            out = push(out, None)
+            out.push(None)
         } else if pos + clen_u <= plen {
-            var cb = bytes_new(clen_u)
-            var j = 0
-            while j < clen_u {
-                cb = bytes_push(cb, bytes_get(payload, pos + j) as Int)
-                j += 1
-            }
-            out = push(out, Some(bytes_to_text(cb)))
+            out.push(Some(bytes_slice_to_text(payload, pos, pos + clen_u)))
             pos += clen_u
         }
         c += 1
@@ -655,17 +412,7 @@ fn pg_send_bytes(fd Int, data Bytes) Result[Int, Text] {
 }
 
 fn pg_slice_from(buf Bytes, start Int) Bytes {
-    let n = bytes_len(buf)
-    if start >= n {
-        return bytes_new(0)
-    }
-    var out = bytes_new(n - start)
-    var i = start
-    while i < n {
-        out = bytes_push(out, bytes_get(buf, i) as Int)
-        i += 1
-    }
-    out
+    buf[start..len(buf)]
 }
 
 fn pg_read_next_frame(inout cli PgClient) Result[PgFrame, Text] {
