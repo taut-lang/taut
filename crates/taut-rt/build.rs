@@ -3,14 +3,17 @@ fn main() {
         return;
     }
 
-    // 1. Unified C11 Perceus RC core runtime (single source of truth shared with LLVM AOT).
+    // 1. Unified C11 Perceus RC + Portable Core runtime (single source of truth shared with LLVM AOT & Wasm32).
     let perceus_core = "c/taut_perceus_core.c";
+    let portable_core = "c/taut_portable_core.c";
     println!("cargo:rerun-if-changed={perceus_core}");
+    println!("cargo:rerun-if-changed={portable_core}");
     let mut core_build = cc::Build::new();
     core_build
         .file(perceus_core)
         .define("TAUT_JIT_RUNTIME", None)
-        .define("TAUT_THREAD_SAFE", None);
+        .define("TAUT_THREAD_SAFE", None)
+        .define("TAUT_INCLUDE_PORTABLE_CORE", None);
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         core_build.flag_if_supported("-std=c11");
     }

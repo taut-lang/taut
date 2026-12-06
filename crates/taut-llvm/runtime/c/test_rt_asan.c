@@ -5,6 +5,7 @@
  *   3. Multi-threaded JIT (-DTAUT_JIT_RUNTIME -DTAUT_THREAD_SAFE -lpthread)
  */
 #include "../../../taut-rt/c/taut_perceus_core.c"
+#include "../../../taut-rt/c/taut_portable_core.c"
 #ifdef TAUT_JIT_RUNTIME
 /* Stub JIT callbacks for standalone C ASan/UBSan verification */
 int64_t taut_jit_lookup_drop(int64_t tag, int64_t* out_is_inout) {

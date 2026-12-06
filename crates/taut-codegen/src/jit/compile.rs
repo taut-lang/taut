@@ -3143,11 +3143,15 @@ mod registry_parity_tests {
 
         let jit_src = include_str!("compile.rs");
         let rt_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-llvm/runtime/c");
-        let mut all_aot_c = std::fs::read_to_string(
+        let perceus_c = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-rt/c/taut_perceus_core.c"),
         )
         .unwrap();
-        all_aot_c.push('\n');
+        let portable_c = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-rt/c/taut_portable_core.c"),
+        )
+        .unwrap();
+        let mut all_aot_c = format!("{perceus_c}\n{portable_c}\n");
         for entry in std::fs::read_dir(&rt_dir).expect("read taut-llvm/runtime/c") {
             let p = entry.unwrap().path();
             if p.extension().and_then(|e| e.to_str()) == Some("c")
@@ -3158,7 +3162,33 @@ mod registry_parity_tests {
                 all_aot_c.push('\n');
             }
         }
-        let wasm_c = std::fs::read_to_string(rt_dir.join("taut_wasm32_rt.c")).unwrap();
+        let wasm_shell_c = std::fs::read_to_string(rt_dir.join("taut_wasm32_rt.c")).unwrap();
+        let wasm_c = format!("{perceus_c}\n{portable_c}\n{wasm_shell_c}");
+
+        // Anti-duplication guard: portable C functions defined in `taut_portable_core.c` must
+        // NEVER be copy-pasted back into `taut_aot_core.c`, `taut_systems_core.c`, or `taut_wasm32_rt.c`.
+        let mut portable_defs = BTreeSet::new();
+        for line in portable_c.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("int64_t taut_") && trimmed.ends_with('{') {
+                if let Some(name) = trimmed
+                    .strip_prefix("int64_t ")
+                    .and_then(|s| s.split('(').next())
+                {
+                    portable_defs.insert(name.to_string());
+                }
+            }
+        }
+        for shell_name in ["taut_aot_core.c", "taut_systems_core.c", "taut_wasm32_rt.c"] {
+            let shell_src = std::fs::read_to_string(rt_dir.join(shell_name)).unwrap();
+            for def in &portable_defs {
+                let sig = format!("int64_t {def}(");
+                assert!(
+                    !shell_src.contains(&sig),
+                    "Duplicate portable runtime definition `{def}` found in {shell_name} (already defined in crates/taut-rt/c/taut_portable_core.c)!"
+                );
+            }
+        }
 
         let mut seen_names = BTreeSet::new();
         for spec in taut_lower::common::CORE_SYSCALLS {

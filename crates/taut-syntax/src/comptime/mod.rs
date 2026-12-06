@@ -16,6 +16,8 @@ pub enum CtVal {
     Float(f64),
     Bool(bool),
     Text(String),
+    Bytes(Box<Vec<u8>>),
+    BytesSlice(Box<(Vec<u8>, usize, usize)>),
     Unit,
     List(Vec<CtVal>),
     Tuple(Vec<CtVal>),

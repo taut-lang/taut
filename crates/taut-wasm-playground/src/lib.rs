@@ -895,4 +895,52 @@ pub fn main() Int {
             res["summary"]
         );
     }
+
+    #[test]
+    fn wasm_playground_portable_builtins_fstring_derive_display_and_comptime_buf() {
+        let src = r#"
+@derive(Eq, Default, Display)
+pub record Packet {
+    id   Int
+    name Text
+}
+
+comptime fn build_tag(prefix Text, n Int) Text {
+    let h = buf_new()
+    let _ = buf_push_str(h, prefix)
+    let _ = buf_push_byte(h, 45)
+    let _ = buf_push_str(h, int_to_text(bswap16(n)))
+    buf_finish(h)
+}
+
+pub fn main() Text {
+    let tag = comptime { build_tag("pkt", 0x0102) }
+    var buf = bytes_filled(8, 0)
+    buf = bytes_write_u32_le(buf, 0, 0x12345678)
+    buf = bytes_write_u16_be(buf, 4, 0xABCD)
+    let v32 = bytes_read_u32_le(buf, 0)
+    let v16 = bytes_read_u16_be(buf, 4)
+    let sl = bytes_slice(buf, 0, 4)
+    let b0 = slice_get(sl, 0)
+    let f = parse_float("3.5")
+    let f32s = f32_to_text(f32_from_bits(0x3FC00000))
+    let p = Packet { id = 7, name = "ok" }
+    let d = Packet.default()
+    var acc = 0
+    for i in 1..=7 step 2 {
+        acc += i
+    }
+    let hb = buf_new()
+    let _ = buf_push_str(hb, f"{tag}|v32={v32}|v16={v16}|b0={b0}|slen={slice_len(sl)}|f={f}|f32={f32s}|acc={acc}|p={p.display()}|eq={p.eq(d)}")
+    buf_finish(hb)
+}
+"#;
+        let res = call("run", src);
+        assert_eq!(res["ok"], true, "playground portable run failed: {}", res);
+        let rv = res["run_value"].as_str().unwrap_or("");
+        assert!(rv.contains("pkt-513|"), "unexpected comptime tag in: {rv}");
+        assert!(rv.contains("v32=305419896|v16=43981|b0=120|slen=4|"), "unexpected bytes ops in: {rv}");
+        assert!(rv.contains("f=3.5|f32=1.5|acc=16|"), "unexpected float/loop in: {rv}");
+        assert!(rv.contains("p=Packet(id=7, name=ok)|eq=false"), "unexpected derive Display/Default/Eq in: {rv}");
+    }
 }

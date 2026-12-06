@@ -155,7 +155,7 @@ pub fn compile_with_options(
         }
         rt_c.push_str(aot_rt);
         if uses_sys_core {
-            rt_c.push_str(TAUT_AOT_SYSTEMS_CORE_C);
+            rt_c.push_str(taut_aot_systems_core_c());
         }
         if uses_sync {
             rt_c.push_str(TAUT_AOT_SYNC_C);
@@ -1177,7 +1177,7 @@ pub fn run_c_driver_against_taut_lib_for_test(
     }
     let mut rt_src = String::from(taut_aot_runtime_c());
     if ir_uses_systems_core(&ir) {
-        rt_src.push_str(TAUT_AOT_SYSTEMS_CORE_C);
+        rt_src.push_str(taut_aot_systems_core_c());
     }
     let rt_bc = build_or_get_cached_rt_bc(&rt_src, pid, seq)?;
     let out = Command::new("lli")
@@ -1257,7 +1257,7 @@ pub fn compile_and_run_for_test(
     }
     rt_c.push_str(aot_rt);
     if uses_sys_core {
-        rt_c.push_str(TAUT_AOT_SYSTEMS_CORE_C);
+        rt_c.push_str(taut_aot_systems_core_c());
     }
     if uses_sync {
         rt_c.push_str(TAUT_AOT_SYNC_C);
