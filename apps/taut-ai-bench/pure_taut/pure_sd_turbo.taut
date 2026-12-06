@@ -31,14 +31,14 @@ pure fn sd_exp(x Float) Float {
     // Range reduction: x = k * ln(2) + r, |r| <= ln(2)/2
     let ln2 = 0.6931471805599453
     let inv_ln2 = 1.4426950408889634
-    let kf = if x >= 0.0 { float_to_int(x * inv_ln2 + 0.5) } else { float_to_int(x * inv_ln2 - 0.5) }
-    let r = x - int_to_float(kf) * ln2
+    let kf = if x >= 0.0 { ((x * inv_ln2 + 0.5) as Int) } else { ((x * inv_ln2 - 0.5) as Int) }
+    let r = x - (kf as Float) * ln2
     // Degree-9 Taylor polynomial for exp(r)
     var term = 1.0
     var sum = 1.0
     var n = 1
     while n <= 12 {
-        term = term * r / int_to_float(n)
+        term = term * r / (n as Float)
         sum += term
         n += 1
     }
@@ -62,11 +62,11 @@ pure fn sd_ln(x Float) Float {
     var sum = 0.0
     var i = 0
     while i < 12 {
-        sum += yp / int_to_float(2 * i + 1)
+        sum += yp / ((2 * i + 1) as Float)
         yp *= y2
         i += 1
     }
-    2.0 * sum + int_to_float(k) * 0.6931471805599453
+    2.0 * sum + (k as Float) * 0.6931471805599453
 }
 
 /// Deterministic Box-Muller standard normal `[count]` tensor using splitmix64 PRNG.
@@ -78,10 +78,10 @@ pure fn generate_gaussian_latents(count Int, seed Int, sigma Float) List[Float32
     var i = 0
     while i < count {
         st = (st * 1103515245 + 12345) & 2147483647
-        let u1_raw = int_to_float(st) / 2147483648.0
+        let u1_raw = (st as Float) / 2147483648.0
         let u1 = if u1_raw < 0.0000001 { 0.0000001 } else { u1_raw }
         st = (st * 1103515245 + 12345) & 2147483647
-        let u2 = int_to_float(st) / 2147483648.0
+        let u2 = (st as Float) / 2147483648.0
         let mag = math.sqrt(types.clamp_non_neg(-2.0 * sd_ln(u1))) * sigma
         let z0 = mag * fft.cos_f64(two_pi * u2)
         let z1 = mag * fft.sin_f64(two_pi * u2)
@@ -864,7 +864,7 @@ fn pure_unet_step(m PureSdTurbo, timestep Float, sigma Float, sigma_next Float) 
     let log_max = sd_ln(10000.0)
     var ti = 0
     while ti < 160 {
-        let freq = sd_exp(-log_max * int_to_float(ti) / 160.0) * timestep
+        let freq = sd_exp(-log_max * (ti as Float) / 160.0) * timestep
         tsin[ti] = fft.cos_f64(freq) as Float32
         tsin[160 + ti] = fft.sin_f64(freq) as Float32
         ti += 1
@@ -1266,11 +1266,6 @@ pub fn pure_sd_generate(
     (t_clip, t_unet, t_vae, t_png, bytes_len(png))
 }
 
-pure fn sd_fmt1(v Float) Text {
-    let s = float_to_int(v * 10.0 + 0.5)
-    text.int_to_text(s / 10) ++ "." ++ text.int_to_text(s % 10)
-}
-
 pub fn run_pure_sd_bench() Int {
     let dir_env = sys_env("PURE_SD_MODEL_DIR")
     let model_dir = if len(dir_env) > 0 {
@@ -1310,15 +1305,11 @@ pub fn run_pure_sd_bench() Int {
 
     io.println("=== 100% PURE-TAUT STABILITYAI/SD-TURBO (512x512 FP16 SAFETENSORS + TAUT @gpu.kernel MSL) ===")
     io.println("GPU: " ++ gpu_rt.gpu_device_name() ++ " | CLIP: 23L | UNet: SD-2.1 | VAE: AutoencoderKL")
-    io.println("Load (mmap + safetensors + BPE + 48 MSL pipelines): " ++ sd_fmt1(load_ms) ++ " ms | RSS: " ++ text.int_to_text(rss) ++ " MiB")
-    io.println("1-step (cold): total=" ++ sd_fmt1(cold1_ms) ++ " ms (clip=" ++ sd_fmt1(c0) ++ ", unet=" ++ sd_fmt1(u0) ++ ", vae=" ++ sd_fmt1(v0) ++ ", png=" ++ sd_fmt1(p0) ++ ")")
-    io.println("1-step (warm): total=" ++ sd_fmt1(warm1_ms) ++ " ms (clip=" ++ sd_fmt1(c1) ++ ", unet=" ++ sd_fmt1(u1) ++ ", vae=" ++ sd_fmt1(v1) ++ ", png=" ++ sd_fmt1(p1) ++ ") -> " ++ out1 ++ " (" ++ text.int_to_text(sz1) ++ " B)")
-    io.println("4-step (warm): total=" ++ sd_fmt1(warm4_ms) ++ " ms (clip=" ++ sd_fmt1(c4) ++ ", unet=" ++ sd_fmt1(u4) ++ ", vae=" ++ sd_fmt1(v4) ++ ", png=" ++ sd_fmt1(p4) ++ ") -> " ++ out4 ++ " (" ++ text.int_to_text(sz4) ++ " B)")
-    io.println("JSON_METRIC={\"engine\":\"pure-taut\",\"model\":\"stabilityai/sd-turbo\",\"load_ms\":" ++ sd_fmt1(load_ms) ++
-        ",\"step1_cold_ms\":" ++ sd_fmt1(cold1_ms) ++ ",\"step1_ms\":" ++ sd_fmt1(warm1_ms) ++
-        ",\"step4_ms\":" ++ sd_fmt1(warm4_ms) ++ ",\"clip_ms\":" ++ sd_fmt1(c4) ++
-        ",\"unet4_ms\":" ++ sd_fmt1(u4) ++ ",\"vae_ms\":" ++ sd_fmt1(v4) ++
-        ",\"png_ms\":" ++ sd_fmt1(p4) ++ ",\"rss_mb\":" ++ text.int_to_text(rss) ++ "}")
+    io.println(f"Load (mmap + safetensors + BPE + 48 MSL pipelines): {load_ms:.1f} ms | RSS: {rss} MiB")
+    io.println(f"1-step (cold): total={cold1_ms:.1f} ms (clip={c0:.1f}, unet={u0:.1f}, vae={v0:.1f}, png={p0:.1f})")
+    io.println(f"1-step (warm): total={warm1_ms:.1f} ms (clip={c1:.1f}, unet={u1:.1f}, vae={v1:.1f}, png={p1:.1f}) -> {out1} ({sz1} B)")
+    io.println(f"4-step (warm): total={warm4_ms:.1f} ms (clip={c4:.1f}, unet={u4:.1f}, vae={v4:.1f}, png={p4:.1f}) -> {out4} ({sz4} B)")
+    io.println(f"JSON_METRIC={{\"engine\":\"pure-taut\",\"model\":\"stabilityai/sd-turbo\",\"load_ms\":{load_ms:.1f},\"step1_cold_ms\":{cold1_ms:.1f},\"step1_ms\":{warm1_ms:.1f},\"step4_ms\":{warm4_ms:.1f},\"clip_ms\":{c4:.1f},\"unet4_ms\":{u4:.1f},\"vae_ms\":{v4:.1f},\"png_ms\":{p4:.1f},\"rss_mb\":{rss}}}")
     pure_sd_free(m)
     0
 }

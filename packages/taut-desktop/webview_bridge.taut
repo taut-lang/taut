@@ -84,29 +84,17 @@ impl ops.StateMachine for DesktopState {
                 if delta < -1000 || delta > 1000 {
                     Err("increment delta out of verified safe bounds [-1000..=1000]")
                 } else {
-                    Ok(DesktopState {
-                            counter = self.counter + delta,
-                            active_view = self.active_view,
-                            theme_dark = self.theme_dark,
-                    })
+                    Ok(DesktopState { ..self, counter = self.counter + delta })
                 }
             }
             SwitchView(v) => {
                 if len(v) == 0 {
                     Err("view name must be non-empty")
                 } else {
-                    Ok(DesktopState {
-                            counter = self.counter,
-                            active_view = v,
-                            theme_dark = self.theme_dark,
-                    })
+                    Ok(DesktopState { ..self, active_view = v })
                 }
             }
-            ToggleTheme => Ok(DesktopState {
-                    counter = self.counter,
-                    active_view = self.active_view,
-                    theme_dark = !self.theme_dark,
-            })
+            ToggleTheme => Ok(DesktopState { ..self, theme_dark = !self.theme_dark })
             Reset => Ok(DesktopState.initial())
         }
     }

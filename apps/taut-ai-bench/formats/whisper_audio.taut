@@ -60,7 +60,7 @@ pub pure fn ln_f64(x Float) Float {
     acc = acc + p / 13.0
     p = p * t2
     acc = acc + p / 15.0
-    2.0 * acc + int_to_float(k) * math.LN2
+    2.0 * acc + (k as Float) * math.LN2
 }
 
 /// Base-10 logarithm `log10(x)` accurate to `< 1e-14`.
@@ -73,13 +73,13 @@ pub pure fn exp_f64(x Float) Float {
     if x > 700.0 { return 1.0e300 }
     if x < -700.0 { return 0.0 }
     let kf = math.round(x / math.LN2)
-    let k = float_to_int(kf)
+    let k = (kf as Int)
     let r = x - kf * math.LN2
     var term = 1.0
     var sum = 1.0
     var i = 1
     while i <= 12 {
-        term = term * r / int_to_float(i)
+        term = term * r / (i as Float)
         sum = sum + term
         i += 1
     }
@@ -109,12 +109,6 @@ pub record WavAudio {
     sample_rate Int
     num_samples Int
     samples     List[Float32]
-}
-
-pure fn read_u16_le(buf Bytes, off Int) Int {
-    let lo = bytes_get(buf, off) as Int
-    let hi = bytes_get(buf, off + 1) as Int
-    lo | (hi << 8)
 }
 
 pure fn tag_eq4(buf Bytes, off Int, c0 Int, c1 Int, c2 Int, c3 Int) Bool {
@@ -152,10 +146,10 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
             if payload + 16 > n {
                 return Err("WAV fmt chunk truncated")
             }
-            audio_fmt = read_u16_le(raw, payload)
-            channels = read_u16_le(raw, payload + 2)
+            audio_fmt = bytes_read_u16_le(raw, payload) as Int
+            channels = bytes_read_u16_le(raw, payload + 2) as Int
             sample_rate = bytes_read_u32_le(raw, payload + 4) as Int
-            bits_per_sample = read_u16_le(raw, payload + 14)
+            bits_per_sample = bytes_read_u16_le(raw, payload + 14) as Int
             found_fmt = true
         } else if tag_eq4(raw, pos, 100, 97, 116, 97) {
             // "data" = (100, 97, 116, 97)
@@ -186,9 +180,9 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
     let inv32768 = 1.0 / 32768.0
     var i = 0
     while i < num_samples {
-        let u = read_u16_le(raw, data_off + i * 2)
+        let u = bytes_read_u16_le(raw, data_off + i * 2) as Int
         let s = if u >= 32768 { u - 65536 } else { u }
-        samples[i] = (int_to_float(s) * inv32768) as Float32
+        samples[i] = ((s as Float) * inv32768) as Float32
         i += 1
     }
     Ok(WavAudio {
@@ -234,7 +228,7 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
     var f_pts List[Float] = list_filled(WHISPER_N_MELS + 2, 0.0)
     var i = 0
     while i < WHISPER_N_MELS + 2 {
-        let t = int_to_float(i) / int_to_float(WHISPER_N_MELS + 1)
+        let t = (i as Float) / ((WHISPER_N_MELS + 1) as Float)
         f_pts[i] = mel_to_hz_slaney(m_min + t * (m_max - m_min))
         i += 1
     }
@@ -250,7 +244,7 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
         let enorm = 2.0 / (f_hi - f_lo)
         var k = 0
         while k < WHISPER_N_FREQS {
-            let freq = (int_to_float(k) * 8000.0) / 200.0
+            let freq = ((k as Float) * 8000.0) / 200.0
             let down = (freq - f_lo) / d_down
             let up = (f_hi - freq) / d_up
             let tri = if down < up { down } else { up }
@@ -291,7 +285,7 @@ pub pure fn build_whisper_hann_window() List[Float32] {
     var win List[Float32] = list_filled(WHISPER_N_FFT, 0.0 as Float32)
     var i = 0
     while i < WHISPER_N_FFT {
-        let v = 0.5 * (1.0 - fft.cos_f64(math.TAU * int_to_float(i) / 400.0))
+        let v = 0.5 * (1.0 - fft.cos_f64(math.TAU * (i as Float) / 400.0))
         win[i] = v as Float32
         i += 1
     }
@@ -313,7 +307,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     var w16_im List[Float] = list_filled(16, 0.0)
     var i16 = 0
     while i16 < 16 {
-        let ang = -math.TAU * int_to_float(i16) / 16.0
+        let ang = -math.TAU * (i16 as Float) / 16.0
         w16_re[i16] = fft.cos_f64(ang)
         w16_im[i16] = fft.sin_f64(ang)
         i16 += 1
@@ -326,7 +320,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     while k1 < 16 {
         var n2 = 0
         while n2 < 25 {
-            let ang = -math.TAU * int_to_float(k1 * n2) / 400.0
+            let ang = -math.TAU * ((k1 * n2) as Float) / 400.0
             tw_re[k1 * 25 + n2] = fft.cos_f64(ang)
             tw_im[k1 * 25 + n2] = fft.sin_f64(ang)
             n2 += 1
@@ -341,7 +335,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     while k2 < 13 {
         var n2 = 0
         while n2 < 25 {
-            let ang = -math.TAU * int_to_float((k2 * n2) % 25) / 25.0
+            let ang = -math.TAU * (((k2 * n2) % 25) as Float) / 25.0
             w25_re[k2 * 25 + n2] = fft.cos_f64(ang)
             w25_im[k2 * 25 + n2] = fft.sin_f64(ang)
             n2 += 1

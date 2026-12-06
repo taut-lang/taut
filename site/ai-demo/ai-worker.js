@@ -654,8 +654,8 @@ async function handleLoad({ modelId, devicePref, mirrorHost, localBytes, localNa
 
   const stopTokens = new Set([meta.eos_id]);
   for (const sp of ['<|im_end|>', '<|endoftext|>']) {
-    const csv = eng.bpe_encode_csv(tokHandle, sp);
-    if (csv && !csv.includes(',')) stopTokens.add(Number(csv));
+    const ids = eng.bpe_encode(tokHandle, sp);
+    if (ids.length === 1) stopTokens.add(ids[0]);
   }
 
   let backend = 'cpu';
@@ -743,8 +743,7 @@ async function handleGenerate({ messages, maxNewTokens, temperature }) {
   let promptIds = [];
   while (turns.length > 0) {
     const promptStr = buildChatMlPrompt(turns, sess.systemPrompt);
-    const csv = eng.bpe_encode_csv(sess.tokHandle, promptStr);
-    promptIds = csv ? csv.split(',').map(Number) : [];
+    promptIds = Array.from(eng.bpe_encode(sess.tokHandle, promptStr));
     if (promptIds.length + Math.min(maxTokens, 128) < MAX_CTX || turns.length <= 1) break;
     turns = turns.slice(2);
   }

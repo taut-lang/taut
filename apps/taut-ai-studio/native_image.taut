@@ -32,7 +32,7 @@ pure fn ni_clamp01(x Float) Float {
 }
 
 pure fn ni_to_u8(x Float) Int {
-    let v = float_to_int(ni_clamp01(x) * 255.0 + 0.5)
+    let v = ((ni_clamp01(x) * 255.0 + 0.5) as Int)
     if v < 0 { 0 } else if v > 255 { 255 } else { v }
 }
 
@@ -200,8 +200,8 @@ pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) 
     let is_cyber = prompt.contains("cyber") || prompt.contains("neon") || prompt.contains("futur") || prompt.contains("robot") || prompt.contains("赛博")
     let is_nature = prompt.contains("forest") || prompt.contains("mountain") || prompt.contains("green") || prompt.contains("森林")
 
-    let sky_r = if is_warm { 0.92 } else if is_cyber { 0.08 } else if is_nature { 0.34 } else { 0.14 + int_to_float(h % 30) * 0.01 }
-    let sky_g = if is_warm { 0.48 } else if is_cyber { 0.07 } else if is_nature { 0.72 } else { 0.42 + int_to_float((h / 7) % 30) * 0.01 }
+    let sky_r = if is_warm { 0.92 } else if is_cyber { 0.08 } else if is_nature { 0.34 } else { 0.14 + ((h % 30) as Float) * 0.01 }
+    let sky_g = if is_warm { 0.48 } else if is_cyber { 0.07 } else if is_nature { 0.72 } else { 0.42 + (((h / 7) % 30) as Float) * 0.01 }
     let sky_b = if is_warm { 0.28 } else if is_cyber { 0.24 } else if is_nature { 0.88 } else { 0.82 }
 
     let orb1_r = if is_warm { 0.98 } else if is_cyber { 0.14 } else { 0.92 }
@@ -212,7 +212,7 @@ pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) 
     let orb2_g = if is_cyber { 0.22 } else if is_nature { 0.86 } else { 0.78 }
     let orb2_b = if is_cyber { 0.68 } else if is_nature { 0.48 } else { 0.96 }
 
-    let shift_x = int_to_float((h % 11) - 5) * 0.06
+    let shift_x = (((h % 11) - 5) as Float) * 0.06
     let s1x = -0.55 + shift_x
     let s1y = 0.72
     let s1z = -3.4
@@ -228,17 +228,17 @@ pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) 
     let ly = 0.76
     let lz = 0.42
 
-    let fw = int_to_float(width)
-    let fh = int_to_float(height)
+    let fw = (width as Float)
+    let fh = (height as Float)
     let aspect = fw / fh
     var rgb = bytes_new(width * height * 3)
 
     var py = 0
     while py < height {
-        let ndc_y = 1.0 - (int_to_float(py) + 0.5) * (2.0 / fh)
+        let ndc_y = 1.0 - ((py as Float) + 0.5) * (2.0 / fh)
         var px = 0
         while px < width {
-            let ndc_x = ((int_to_float(px) + 0.5) * (2.0 / fw) - 1.0) * aspect
+            let ndc_x = (((px as Float) + 0.5) * (2.0 / fw) - 1.0) * aspect
             let rx = ndc_x * 0.62
             let ry = ndc_y * 0.62 - 0.06
             let rz = -1.0
@@ -290,8 +290,8 @@ pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) 
                 // Reflective architectural studio checkerboard floor + analytical soft shadow!
                 let hx = ox + dx * best_t
                 let hz = oz + dz * best_t
-                let ix = float_to_int(hx * 1.2 + 50.0)
-                let iz = float_to_int(hz * 1.2 + 50.0)
+                let ix = ((hx * 1.2 + 50.0) as Int)
+                let iz = ((hz * 1.2 + 50.0) as Int)
                 let chk = if ((ix + iz) & 1) == 0 { 0.88 } else { 0.20 }
                 let sh1 = intersect_sphere(hx, 0.01, hz, lx, ly, lz, s1x, s1y, s1z, 0.72)
                 let sh2 = intersect_sphere(hx, 0.01, hz, lx, ly, lz, s2x, s2y, s2z, 0.50)

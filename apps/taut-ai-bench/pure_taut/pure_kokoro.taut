@@ -910,8 +910,8 @@ fn kokoro_read_file(path Text) Result[Bytes, Text] {
 
 pub pure fn kokoro_round_dur(v Float) Int {
     if v <= 1.0 { return 1 }
-    let fl = float_to_int(v)
-    let frac = v - int_to_float(fl)
+    let fl = (v as Int)
+    let frac = v - (fl as Float)
     var r = fl
     if frac > 0.5 {
         r = fl + 1
@@ -948,7 +948,7 @@ pub pure fn kokoro_encode_wav_pcm16(samples List[Float32], sample_rate Int) Byte
         if v > 1.0 { v = 1.0 }
         if v < -1.0 { v = -1.0 }
         let scaled = v * 32767.0
-        var s = if scaled >= 0.0 { float_to_int(scaled + 0.5) } else { 0 - float_to_int((0.0 - scaled) + 0.5) }
+        var s = if scaled >= 0.0 { ((scaled + 0.5) as Int) } else { 0 - (((0.0 - scaled) + 0.5) as Int) }
         if s > 32767 { s = 32767 }
         if s < -32768 { s = -32768 }
         let u = if s < 0 { s + 65536 } else { s }
@@ -1604,7 +1604,7 @@ pub fn pure_kokoro_synthesize_ids(
         t_txt = t_txt,
         t_frame = t_frame,
         t_audio = t_audio,
-        audio_sec = int_to_float(t_audio) / 24000.0,
+        audio_sec = (t_audio as Float) / 24000.0,
         total_ms = total_ms,
         peak_arena_mb = peak_mb,
         profile = KokoroStageProfile {
@@ -1625,16 +1625,6 @@ pub fn pure_kokoro_synthesize_ids(
 // =========================================================================
 // 4. CLI / Benchmark Entrypoint (`PURE_BENCH_MODE=kokoro`)
 // =========================================================================
-
-pure fn k_fmt2(v Float) Text {
-    let neg = v < 0.0
-    let av = if neg { 0.0 - v } else { v }
-    let s = float_to_int(av * 100.0 + 0.5)
-    let whole = s / 100
-    let frac = s % 100
-    let fstr = if frac < 10 { "0" ++ text.int_to_text(frac) } else { text.int_to_text(frac) }
-    if neg { "-" ++ text.int_to_text(whole) ++ "." ++ fstr } else { text.int_to_text(whole) ++ "." ++ fstr }
-}
 
 pure fn k_parse_pos_int(s Text, def_v Int) Int {
     if len(s) == 0 { return def_v }
@@ -1806,41 +1796,10 @@ pub fn run_pure_kokoro_bench() Int {
     if ext_randn_buf > 0 { gpu_rt.gpu_buf_free(ext_randn_buf) }
     pure_kokoro_free(model)
 
-    io.println(
-        "[pure-kokoro] GPU=" ++ gpu_rt.gpu_device_name() ++
-        " | load=" ++ k_fmt2(load_ms) ++ "ms" ++
-        " | g2p=" ++ k_fmt2(g2p_ms) ++ "ms" ++
-        " | warm=" ++ k_fmt2(med_ms) ++ "ms" ++
-        " | wav=" ++ k_fmt2(wav_write_ms) ++ "ms" ++
-        " | audio=" ++ k_fmt2(last_audio_sec) ++ "s (" ++ text.int_to_text(last_t_audio) ++ " samp, " ++ text.int_to_text(last_t_frame) ++ " frames)" ++
-        " | peak_arena=" ++ text.int_to_text(last_peak_mb) ++ "MB" ++
-        " | phys=" ++ text.int_to_text(phys_mb) ++ "MB"
-    )
+    io.println(f"[pure-kokoro] GPU={gpu_rt.gpu_device_name()} | load={load_ms:.2f}ms | g2p={g2p_ms:.2f}ms | warm={med_ms:.2f}ms | wav={wav_write_ms:.2f}ms | audio={last_audio_sec:.2f}s ({last_t_audio} samp, {last_t_frame} frames) | peak_arena={last_peak_mb}MB | phys={phys_mb}MB")
     if do_profile {
-        io.println(
-            "[pure-kokoro:prof] albert=" ++ k_fmt2(last_prof.albert_ms) ++
-            " dur=" ++ k_fmt2(last_prof.dur_enc_ms) ++
-            " txt_enc=" ++ k_fmt2(last_prof.txt_enc_ms) ++
-            " f0n=" ++ k_fmt2(last_prof.f0n_ms) ++
-            " dec_res=" ++ k_fmt2(last_prof.dec_res_ms) ++
-            " sine_stft=" ++ k_fmt2(last_prof.sine_stft_ms) ++
-            " gen_s0=" ++ k_fmt2(last_prof.gen_s0_ms) ++
-            " gen_s1=" ++ k_fmt2(last_prof.gen_s1_ms) ++
-            " istft=" ++ k_fmt2(last_prof.istft_ms) ++ " ms"
-        )
+        io.println(f"[pure-kokoro:prof] albert={last_prof.albert_ms:.2f} dur={last_prof.dur_enc_ms:.2f} txt_enc={last_prof.txt_enc_ms:.2f} f0n={last_prof.f0n_ms:.2f} dec_res={last_prof.dec_res_ms:.2f} sine_stft={last_prof.sine_stft_ms:.2f} gen_s0={last_prof.gen_s0_ms:.2f} gen_s1={last_prof.gen_s1_ms:.2f} istft={last_prof.istft_ms:.2f} ms")
     }
-    io.println(
-        "JSON_KOKORO={\"load_ms\":" ++ k_fmt2(load_ms) ++
-        ",\"g2p_ms\":" ++ k_fmt2(g2p_ms) ++
-        ",\"warm_total_ms\":" ++ k_fmt2(med_ms) ++
-        ",\"wav_ms\":" ++ k_fmt2(wav_write_ms) ++
-        ",\"audio_sec\":" ++ k_fmt2(last_audio_sec) ++
-        ",\"t_frame\":" ++ text.int_to_text(last_t_frame) ++
-        ",\"t_audio\":" ++ text.int_to_text(last_t_audio) ++
-        ",\"peak_arena_mb\":" ++ text.int_to_text(last_peak_mb) ++
-        ",\"phys_mb\":" ++ text.int_to_text(phys_mb) ++
-        ",\"phonemes\":\"" ++ json.escape_string(phonemes_out) ++ "\"" ++
-        ",\"token_ids\":" ++ k_ids_json(ids) ++ "}"
-    )
+    io.println(f"JSON_KOKORO={{\"load_ms\":{load_ms:.2f},\"g2p_ms\":{g2p_ms:.2f},\"warm_total_ms\":{med_ms:.2f},\"wav_ms\":{wav_write_ms:.2f},\"audio_sec\":{last_audio_sec:.2f},\"t_frame\":{last_t_frame},\"t_audio\":{last_t_audio},\"peak_arena_mb\":{last_peak_mb},\"phys_mb\":{phys_mb},\"phonemes\":\"{json.escape_string(phonemes_out)}\",\"token_ids\":{k_ids_json(ids)}}}")
     0
 }

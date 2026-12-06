@@ -51,11 +51,7 @@ impl Logger {
     }
 
     pub pure fn with_level(self, level Int) Logger {
-        Logger {
-            service = self.service,
-            min_level = level,
-            use_json = self.use_json
-        }
+        Logger { ..self, min_level = level }
     }
 
     pub pure fn should_log(self, level Int) Bool {

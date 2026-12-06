@@ -105,10 +105,10 @@ pub fn main() Int {
     var bias_data List[Float32] = list_filled(16, 0.0 as Float32)
     var i = 0
     while i < 16 {
-        a_data[i] = int_to_float(i + 1) as Float32
-        b_data[i] = int_to_float((i % 4) + 1) as Float32
+        a_data[i] = ((i + 1) as Float) as Float32
+        b_data[i] = (((i % 4) + 1) as Float) as Float32
         let bv = if i % 4 == 0 { -600 } else { 5 }
-        bias_data[i] = int_to_float(bv) as Float32
+        bias_data[i] = (bv as Float) as Float32
         i += 1
     }
 
@@ -153,8 +153,8 @@ pub fn main() Int {
     var k = 0
     while k < 16 {
         let raw = (cpu_mm.data[k] as Float) * 2.0 + (bias_data[k] as Float)
-        let expected = if raw > 0.0 { float_to_int(raw) } else { 0 }
-        let actual = float_to_int(gpu_out[k] as Float)
+        let expected = if raw > 0.0 { (raw as Int) } else { 0 }
+        let actual = ((gpu_out[k] as Float) as Int)
         if expected != actual {
             io.println("MISMATCH[" ++ text.int_to_text(k) ++ "]: cpu=" ++ text.int_to_text(expected) ++ " gpu=" ++ text.int_to_text(actual))
             return 3
@@ -166,6 +166,6 @@ pub fn main() Int {
     io.println("Metal GPU Device : " ++ gpu.gpu_device_name())
     io.println("Embedded MSL     : " ++ text.int_to_text(len(msl_src)) ++ " bytes (0 external shader files, 0 --c-src flags!)")
     io.println("Verified Proofs  : E0842 barrier-uniform + E0843 race-free + AST-fused scale_bias__fused__relu_act")
-    io.println("CPU == Metal GPU : " ++ text.int_to_text(matches) ++ "/16 bit-exact! [0]=" ++ text.int_to_text(float_to_int(gpu_out[0] as Float)) ++ ", [1]=" ++ text.int_to_text(float_to_int(gpu_out[1] as Float)) ++ ", [15]=" ++ text.int_to_text(float_to_int(gpu_out[15] as Float)))
+    io.println("CPU == Metal GPU : " ++ text.int_to_text(matches) ++ "/16 bit-exact! [0]=" ++ text.int_to_text(((gpu_out[0] as Float) as Int)) ++ ", [1]=" ++ text.int_to_text(((gpu_out[1] as Float) as Int)) ++ ", [15]=" ++ text.int_to_text(((gpu_out[15] as Float) as Int)))
     0
 }

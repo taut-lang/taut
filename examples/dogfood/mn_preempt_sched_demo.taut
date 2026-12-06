@@ -84,7 +84,7 @@ fn main() {
         j += 1
     }
     let dt_tasks_ns = time_now_ns() - t0
-    let dt_tasks_ms = int_to_float(dt_tasks_ns) / 1000000.0
+    let dt_tasks_ms = (dt_tasks_ns as Float) / 1000000.0
     io.println("TAUT_TASKS_10K ms=" ++ float_to_text(dt_tasks_ms)
         ++ " steals=" ++ text.int_to_text(sched.steals())
         ++ " completed=" ++ text.int_to_text(sched.tasks_completed())
@@ -114,8 +114,8 @@ fn main() {
     })
     let ffi_sum = task_join(ffi_h)
     let dt_ffi_ns = time_now_ns() - t1
-    let dt_ffi_ms = int_to_float(dt_ffi_ns) / 1000000.0
-    let ns_per_call = int_to_float(dt_ffi_ns) / int_to_float(n_ffi)
+    let dt_ffi_ms = (dt_ffi_ns as Float) / 1000000.0
+    let ns_per_call = (dt_ffi_ns as Float) / (n_ffi as Float)
     io.println("TAUT_FFI_1M ms=" ++ float_to_text(dt_ffi_ms)
         ++ " ns_per_call=" ++ float_to_text(ns_per_call)
         ++ " checksum=" ++ text.int_to_text(ffi_sum))
@@ -125,8 +125,8 @@ fn main() {
     let t2 = time_now_ns()
     let mut_sum = bench_unboxed_mut_record(n_mut)
     let dt_mut_ns = time_now_ns() - t2
-    let dt_mut_ms = int_to_float(dt_mut_ns) / 1000000.0
-    let ns_per_iter = int_to_float(dt_mut_ns) / int_to_float(n_mut)
+    let dt_mut_ms = (dt_mut_ns as Float) / 1000000.0
+    let ns_per_iter = (dt_mut_ns as Float) / (n_mut as Float)
     io.println("TAUT_MUT_STRUCT_50M ms=" ++ float_to_text(dt_mut_ms)
         ++ " ns_per_iter=" ++ float_to_text(ns_per_iter)
         ++ " checksum=" ++ text.int_to_text(mut_sum))
@@ -156,6 +156,6 @@ fn main() {
         g2 += 1
     }
     let dt_heap_ns = time_now_ns() - t3
-    let dt_heap_ms = int_to_float(dt_heap_ns) / 1000000.0
+    let dt_heap_ms = (dt_heap_ns as Float) / 1000000.0
     io.println("TAUT_MT_HEAP_1.6M ms=" ++ float_to_text(dt_heap_ms) ++ " checksum=" ++ text.int_to_text(heap_sum))
 }

@@ -13,6 +13,7 @@
 
 import std.core.types
 import std.text.text
+import std.encoding.serde
 import std.encoding.json
 import std.os.io
 import std.gpu.tensor
@@ -53,7 +54,7 @@ pub pure fn weighted_blend(
 //    No `&'a mut`, no `Rc<RefCell<T>>`, no `.clone()` clutter, and 0 leaks!
 // =========================================================================
 
-@derive(Eq, ToJson, FromJson)
+@derive(Eq, Serialize, Deserialize)
 pub record Order {
     symbol Text
     qty    types.Positive
@@ -154,12 +155,12 @@ pub fn main() Int {
 
     // 2. FiniteFloat NaN-Free Arithmetic
     let blended = weighted_blend(80.0, 40.0, 2.0)
-    io.println("[2] NaN-free weighted_blend(80.0, 40.0, 2.0)  = " ++ text.int_to_text((blended as Int)))
+    io.println(f"[2] NaN-free weighted_blend(80.0, 40.0, 2.0)  = {blended:.1f}")
 
-    // 3. MVS `inout` + `@derive(ToJson, FromJson)` + Exhaustive `match`
+    // 3. MVS `inout` + `@derive(Serialize, Deserialize)` + Exhaustive `match`
     var ord = Order { symbol = "BTC-USD", qty = 10, price = 95000 }
     match apply_fill(ord, 3) {
-        Ok(rem) => io.println("[3] Order JSON after fill(3)                  = " ++ json.json_encode[Order](rem))
+        Ok(rem) => io.println("[3] Order JSON after fill(3)                  = " ++ json.to_json_string(rem))
         Err(msg) => io.println("[3] Fill rejected: " ++ msg)
     }
 

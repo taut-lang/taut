@@ -89,14 +89,16 @@ pub pure fn f16_bits_to_f64(h Int) Float {
 }
 
 pure fn format_int_list(xs List[Int]) Text {
-    var out = "["
+    let b = buf_new()
+    buf_push_str(b, "[")
     var i = 0
     while i < len(xs) {
-        if i > 0 { out = out ++ "," }
-        out = out ++ text.int_to_text(xs[i])
+        if i > 0 { buf_push_str(b, ",") }
+        buf_push_str(b, int_to_text(xs[i]))
         i += 1
     }
-    out ++ "]"
+    buf_push_str(b, "]")
+    buf_finish(b)
 }
 
 pure fn safetensors_dtype_width(dt Text) Int {
@@ -113,18 +115,28 @@ pub fn safetensors_encode_f16(
     shapes List[List[Int]],
     tensors List[List[Float16]],
 ) Bytes {
-    var header = "{"
+    let hb = buf_new()
+    buf_push_str(hb, "{")
     var cur_off = 0
     var i = 0
     while i < len(names) && i < len(shapes) && i < len(tensors) {
-        if i > 0 { header = header ++ "," }
+        if i > 0 { buf_push_str(hb, ",") }
         let nbytes = len(tensors[i]) * 2
         let end_off = cur_off + nbytes
-        header = header ++ "\"" ++ names[i] ++ "\":{\"dtype\":\"F16\",\"shape\":" ++ format_int_list(shapes[i]) ++ ",\"data_offsets\":[" ++ text.int_to_text(cur_off) ++ "," ++ text.int_to_text(end_off) ++ "]}"
+        buf_push_str(hb, "\"")
+        buf_push_str(hb, names[i])
+        buf_push_str(hb, "\":{\"dtype\":\"F16\",\"shape\":")
+        buf_push_str(hb, format_int_list(shapes[i]))
+        buf_push_str(hb, ",\"data_offsets\":[")
+        buf_push_str(hb, int_to_text(cur_off))
+        buf_push_str(hb, ",")
+        buf_push_str(hb, int_to_text(end_off))
+        buf_push_str(hb, "]}")
         cur_off = end_off
         i += 1
     }
-    header = header ++ "}"
+    buf_push_str(hb, "}")
+    let header = buf_finish(hb)
     let hbytes = text_to_bytes(header)
     let hlen = bytes_len(hbytes)
     let total = 8 + hlen + cur_off

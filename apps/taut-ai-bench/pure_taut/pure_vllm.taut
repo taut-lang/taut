@@ -49,7 +49,7 @@ pub record VllmReq {
 
 pub record PendingHttpConn {
     fd  Int
-    buf Text
+    buf Bytes
 }
 
 pub record PureVllmEngine {
@@ -344,11 +344,6 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
 
 pure fn vllm_is_eos(meta pure_gguf.GgufModelMeta, tok Int) Bool {
     tok == meta.eos_id || tok == 128001 || tok == 128009
-}
-
-pure fn vllm_fmt1(v Float) Text {
-    let s = float_to_int(v * 10.0 + 0.5)
-    txt.int_to_text(s / 10) ++ "." ++ txt.int_to_text(s % 10)
 }
 
 @derive(Serialize)
@@ -737,7 +732,7 @@ pub fn run_pure_vllm_server() Int {
     io.println("=== 100% PURE-TAUT vLLM ENGINE READY (`gpu_nn.taut` Sequential LlamaModel) ===")
     io.println("URL: http://127.0.0.1:" ++ txt.int_to_text(port) ++ " | GPU: " ++ gpu_rt.gpu_device_name() ++
         " | Layers: " ++ txt.int_to_text(eng.model.blocks.depth()) ++
-        " | Load: " ++ vllm_fmt1(load_ms) ++ " ms | RSS: " ++ txt.int_to_text(rss) ++
+        " | Load: " ++ f"{load_ms:.1f}" ++ " ms | RSS: " ++ txt.int_to_text(rss) ++
         " MiB | Blocks: " ++ txt.int_to_text(eng.num_blocks) ++ " (" ++ txt.int_to_text(eng.num_blocks * vllm_scheduler.KV_BLOCK_SIZE) ++ " KV toks)")
 
     var conns List[PendingHttpConn] = []
@@ -756,7 +751,7 @@ pub fn run_pure_vllm_server() Int {
             net_set_nonblocking(cfd, true)
             net_set_nodelay(cfd, true)
             reactor.register(cfd, rct.EVENT_READ, cfd)
-            conns = push(conns, PendingHttpConn { fd = cfd, buf = "" })
+            conns = push(conns, PendingHttpConn { fd = cfd, buf = bytes_new(4096) })
             acc_guard += 1
         }
 
@@ -769,7 +764,7 @@ pub fn run_pure_vllm_server() Int {
             while r_guard < 8 {
                 let chunk = net_read_text(c.fd, 16384)
                 if len(chunk) > 0 {
-                    c.buf = c.buf ++ chunk
+                    c.buf = bytes_push_text(c.buf, chunk)
                 } else {
                     if !net_last_would_block() {
                         closed = true
@@ -779,7 +774,11 @@ pub fn run_pure_vllm_server() Int {
                 r_guard += 1
             }
 
-            match http.parse_http_request(c.buf) {
+            var parsed_hreq Option[(http.HttpRequest, Int)] = None
+            if http.http_message_ready(c.buf) {
+                parsed_hreq = http.parse_http_request(bytes_to_text(c.buf))
+            }
+            match parsed_hreq {
                 Some((hreq, _)) => {
                     reactor.unregister(c.fd)
                     let meth = hreq.method
@@ -1040,16 +1039,16 @@ fn run_batch_level(
     let e2e_ms = t_end - t_start
     let dec_gen = total_gen - batch_size
     let dec_tps = if dec_ms > 0.1 && dec_gen > 0 {
-        (int_to_float(dec_gen) * 1000.0) / dec_ms
+        ((dec_gen as Float) * 1000.0) / dec_ms
     } else {
         0.0
     }
     let e2e_tps = if e2e_ms > 0.1 {
-        (int_to_float(total_gen) * 1000.0) / e2e_ms
+        ((total_gen as Float) * 1000.0) / e2e_ms
     } else {
         0.0
     }
-    (prefill_total_ms / int_to_float(batch_size), dec_tps, e2e_tps, total_gen, total_cached, first_reply)
+    (prefill_total_ms / (batch_size as Float), dec_tps, e2e_tps, total_gen, total_cached, first_reply)
 }
 
 pub fn run_pure_vllm_bench() Int {
@@ -1082,40 +1081,28 @@ pub fn run_pure_vllm_bench() Int {
     run_batch_level(eng, sys_msg, prompts, 4, 8, true)
 
     io.println("=== 100% PURE-TAUT vLLM (`gpu_nn.taut` Sequential LlamaModel + PagedAttention + Radix Prefix Cache) ===")
-    io.println("GPU: " ++ gpu_rt.gpu_device_name() ++ " | Load: " ++ vllm_fmt1(load_ms) ++ " ms | Blocks: " ++
-        txt.int_to_text(eng.num_blocks) ++ " | Arena Peak: " ++ txt.int_to_text(eng.ctx.arena.peak_bytes / 1024) ++ " KiB")
+    io.println(f"GPU: {gpu_rt.gpu_device_name()} | Load: {load_ms:.1f} ms | Blocks: {eng.num_blocks} | Arena Peak: {eng.ctx.arena.peak_bytes / 1024} KiB")
 
     let (ttft1, dtps1, etps1, gen1, _, reply1) = run_batch_level(eng, sys_msg, prompts, 1, 64, true)
-    io.println("B=1  (single): avg_TTFT=" ++ vllm_fmt1(ttft1) ++ " ms | Decode=" ++ vllm_fmt1(dtps1) ++
-        " tok/s | E2E=" ++ vllm_fmt1(etps1) ++ " tok/s | gen=" ++ txt.int_to_text(gen1))
+    io.println(f"B=1  (single): avg_TTFT={ttft1:.1f} ms | Decode={dtps1:.1f} tok/s | E2E={etps1:.1f} tok/s | gen={gen1}")
     io.println("B=1 OUTPUT:\n" ++ reply1)
 
     let (ttft4, dtps4, etps4, gen4, c4, _) = run_batch_level(eng, sys_msg, prompts, 4, 64, true)
-    io.println("B=4  (batch):  avg_TTFT=" ++ vllm_fmt1(ttft4) ++ " ms | Decode=" ++ vllm_fmt1(dtps4) ++
-        " tok/s | E2E=" ++ vllm_fmt1(etps4) ++ " tok/s | gen=" ++ txt.int_to_text(gen4) ++ " | prefix_saved=" ++ txt.int_to_text(c4) ++ " tok")
+    io.println(f"B=4  (batch):  avg_TTFT={ttft4:.1f} ms | Decode={dtps4:.1f} tok/s | E2E={etps4:.1f} tok/s | gen={gen4} | prefix_saved={c4} tok")
 
     let (ttft8, dtps8, etps8, gen8, c8, _) = run_batch_level(eng, sys_msg, prompts, 8, 64, true)
-    io.println("B=8  (batch):  avg_TTFT=" ++ vllm_fmt1(ttft8) ++ " ms | Decode=" ++ vllm_fmt1(dtps8) ++
-        " tok/s | E2E=" ++ vllm_fmt1(etps8) ++ " tok/s | gen=" ++ txt.int_to_text(gen8) ++ " | prefix_saved=" ++ txt.int_to_text(c8) ++ " tok")
+    io.println(f"B=8  (batch):  avg_TTFT={ttft8:.1f} ms | Decode={dtps8:.1f} tok/s | E2E={etps8:.1f} tok/s | gen={gen8} | prefix_saved={c8} tok")
 
     let (ttft16, dtps16, etps16, gen16, c16, _) = run_batch_level(eng, sys_msg, prompts, 16, 64, true)
-    io.println("B=16 (batch):  avg_TTFT=" ++ vllm_fmt1(ttft16) ++ " ms | Decode=" ++ vllm_fmt1(dtps16) ++
-        " tok/s | E2E=" ++ vllm_fmt1(etps16) ++ " tok/s | gen=" ++ txt.int_to_text(gen16) ++ " | prefix_saved=" ++ txt.int_to_text(c16) ++ " tok")
+    io.println(f"B=16 (batch):  avg_TTFT={ttft16:.1f} ms | Decode={dtps16:.1f} tok/s | E2E={etps16:.1f} tok/s | gen={gen16} | prefix_saved={c16} tok")
 
     let long_sys = "You are an expert systems architect specializing in formal verification, compiler design, GPU compute shaders, Apple Silicon Metal simdgroup matrix multiplication, PagedAttention memory allocators, continuous batching schedulers, zero-copy memory-mapped tensor loaders, and low-latency network servers. Always respond with crystal-clear technical precision, cite exact hardware constraints such as unified memory bandwidth, cache line alignment, threadgroup occupancy, and register pressure, and keep every explanation strictly concise and grounded in real measurements."
     let (ttft_cold, _, _, _, c_cold, _) = run_batch_level(eng, long_sys, [prompts[0]], 1, 16, true)
     let (ttft_warm, _, _, _, c_warm, _) = run_batch_level(eng, long_sys, [prompts[1]], 1, 16, false)
     let rss = gpu_rt.gpu_rss_mb()
-    io.println("Prefix Cache (long sys): Cold TTFT=" ++ vllm_fmt1(ttft_cold) ++ " ms (saved=" ++ txt.int_to_text(c_cold) ++
-        " tok) -> Warm Hit TTFT=" ++ vllm_fmt1(ttft_warm) ++ " ms (saved=" ++ txt.int_to_text(c_warm) ++
-        " tok, arena_peak=" ++ txt.int_to_text(eng.ctx.arena.peak_bytes / 1024) ++ " KiB, RSS=" ++ txt.int_to_text(rss) ++ " MiB)")
+    io.println(f"Prefix Cache (long sys): Cold TTFT={ttft_cold:.1f} ms (saved={c_cold} tok) -> Warm Hit TTFT={ttft_warm:.1f} ms (saved={c_warm} tok, arena_peak={eng.ctx.arena.peak_bytes / 1024} KiB, RSS={rss} MiB)")
 
-    io.println("JSON_VLLM_METRIC={\"engine\":\"pure-taut-vllm\",\"load_ms\":" ++ vllm_fmt1(load_ms) ++
-        ",\"b1_ttft_ms\":" ++ vllm_fmt1(ttft1) ++ ",\"b1_tps\":" ++ vllm_fmt1(dtps1) ++
-        ",\"b4_tps\":" ++ vllm_fmt1(dtps4) ++ ",\"b8_tps\":" ++ vllm_fmt1(dtps8) ++
-        ",\"b16_tps\":" ++ vllm_fmt1(dtps16) ++ ",\"prefix_cold_ms\":" ++ vllm_fmt1(ttft_cold) ++
-        ",\"prefix_warm_ms\":" ++ vllm_fmt1(ttft_warm) ++ ",\"prefix_saved_tok\":" ++ txt.int_to_text(c_warm) ++
-        ",\"arena_peak_kb\":" ++ txt.int_to_text(eng.ctx.arena.peak_bytes / 1024) ++ ",\"rss_mb\":" ++ txt.int_to_text(rss) ++ "}")
+    io.println(f"JSON_VLLM_METRIC={{\"engine\":\"pure-taut-vllm\",\"load_ms\":{load_ms:.1f},\"b1_ttft_ms\":{ttft1:.1f},\"b1_tps\":{dtps1:.1f},\"b4_tps\":{dtps4:.1f},\"b8_tps\":{dtps8:.1f},\"b16_tps\":{dtps16:.1f},\"prefix_cold_ms\":{ttft_cold:.1f},\"prefix_warm_ms\":{ttft_warm:.1f},\"prefix_saved_tok\":{c_warm},\"arena_peak_kb\":{eng.ctx.arena.peak_bytes / 1024},\"rss_mb\":{rss}}}")
     pure_vllm_free(eng)
     0
 }

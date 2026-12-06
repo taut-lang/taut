@@ -31,6 +31,30 @@ pub fn ai_buf_write_i32(h Int, byte_off Int, xs List[Int32]) { hal.gpu_buf_write
 pub fn ai_buf_read_i32(h Int, byte_off Int, count Int) List[Int32] { hal.gpu_buf_read_i32(h, byte_off, count) }
 pub fn ai_buf_write_bytes(h Int, byte_off Int, data Bytes) { hal.gpu_buf_write_bytes(h, byte_off, data) }
 pub fn ai_write_file_bytes(path Text, data Bytes) Bool { hal.gpu_write_file_bytes(path, data) }
+pub fn ai_dispatch(
+    pipe_h Int,
+    b0 Int = 0, o0 Int = 0,
+    b1 Int = 0, o1 Int = 0,
+    b2 Int = 0, o2 Int = 0,
+    b3 Int = 0, o3 Int = 0,
+    b4 Int = 0, o4 Int = 0,
+    b5 Int = 0, o5 Int = 0,
+    n_bufs Int = 0,
+    p0 Int = 0, p1 Int = 0, p2 Int = 0, p3 Int = 0,
+    p4 Int = 0, p5 Int = 0, p6 Int = 0, p7 Int = 0,
+    f0 Float = 0.0, f1 Float = 0.0, f2 Float = 0.0, f3 Float = 0.0,
+    gx Int = 1, gy Int = 1, gz Int = 1,
+    tx Int = 1, ty Int = 1, tz Int = 1,
+) Bool {
+    hal.gpu_dispatch(
+        pipe_h,
+        b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5,
+        n_bufs,
+        p0, p1, p2, p3, p4, p5, p6, p7,
+        f0, f1, f2, f3,
+        gx, gy, gz, tx, ty, tz,
+    )
+}
 pub fn ai_dispatch_typed(
     pipe_h Int,
     b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,

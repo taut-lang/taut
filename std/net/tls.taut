@@ -439,25 +439,27 @@ pub fn https_get_with_context(ctx TlsContext, host_port Text, sni_host Text, tar
             return Err(e)
         }
     }
-    var buf = ""
+    var rbuf = bytes_new(8192)
     while true {
         let chunk = stream.read_text(8192)
         if len(chunk) == 0 {
             break
         }
-        buf = buf ++ chunk
-        match http.parse_http_response(buf) {
-            Some((res, _)) => {
-                stream.close()
-                net_close(fd)
-                return Ok(res)
+        rbuf = bytes_push_text(rbuf, chunk)
+        if http.http_message_ready(rbuf) {
+            match http.parse_http_response(bytes_to_text(rbuf)) {
+                Some((res, _)) => {
+                    stream.close()
+                    net_close(fd)
+                    return Ok(res)
+                }
+                None => {}
             }
-            None => {}
         }
     }
     stream.close()
     net_close(fd)
-    match http.parse_http_response(buf) {
+    match http.parse_http_response(bytes_to_text(rbuf)) {
         Some((res, _)) => Ok(res)
         None => Err("incomplete HTTPS response")
     }
@@ -465,28 +467,24 @@ pub fn https_get_with_context(ctx TlsContext, host_port Text, sni_host Text, tar
 
 /// Serves one HTTP/1.1 request over an accepted TLS stream.
 pub fn https_serve_stream(stream TlsStream, handler fn(http.HttpRequest) http.HttpResponse) Int {
-    var buf = ""
+    var rbuf = bytes_new(8192)
     while true {
         let chunk = stream.read_text(8192)
         if len(chunk) == 0 {
             return 0
         }
-        buf = buf ++ chunk
-        match http.parse_http_request(buf) {
-            Some((req, _)) => {
-                var res = handler(req)
-                res = http.HttpResponse {
-                    status = res.status
-                    reason = res.reason
-                    headers = res.headers
-                    body = res.body
-                    keep_alive = false
+        rbuf = bytes_push_text(rbuf, chunk)
+        if http.http_message_ready(rbuf) {
+            match http.parse_http_request(bytes_to_text(rbuf)) {
+                Some((req, _)) => {
+                    var res = handler(req)
+                    res = http.HttpResponse { ..res, keep_alive = false }
+                    let wire = http.encode_http_response(res)
+                    discard stream.write_all(wire)
+                    return 1
                 }
-                let wire = http.encode_http_response(res)
-                discard stream.write_all(wire)
-                return 1
+                None => {}
             }
-            None => {}
         }
     }
     0

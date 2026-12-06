@@ -130,18 +130,19 @@ fn send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
 }
 
 fn read_http_req(fd Int) Option[http.HttpRequest] {
-    var buf = ""
+    var rbuf = bytes_new(8192)
     var guard = 0
     while guard < 128 {
-        match http.parse_http_request(buf) {
-            Some((req, _)) => { return Some(req) }
-            None => {
-                let chunk = net_read_text(fd, 8192)
-                if len(chunk) == 0 { return None }
-                buf = buf ++ chunk
-                guard += 1
+        if http.http_message_ready(rbuf) {
+            match http.parse_http_request(bytes_to_text(rbuf)) {
+                Some((req, _)) => { return Some(req) }
+                None => {}
             }
         }
+        let chunk = net_read_text(fd, 8192)
+        if len(chunk) == 0 { return None }
+        rbuf = bytes_push_text(rbuf, chunk)
+        guard += 1
     }
     None
 }

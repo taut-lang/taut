@@ -73,11 +73,7 @@ pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
     let orig_len = bytes_len(msg)
     let bit_len = orig_len * 8
     var padded = bytes_new(orig_len + 72)
-    var i = 0
-    while i < orig_len {
-        padded = bytes_push(padded, bytes_get(msg, i) as Int)
-        i += 1
-    }
+    padded = bytes_append(padded, msg)
     padded = bytes_push(padded, 128)
     while (bytes_len(padded) % 64) != 56 {
         padded = bytes_push(padded, 0)
@@ -177,11 +173,7 @@ pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
     let orig_len = bytes_len(msg)
     let bit_len = orig_len * 8
     var padded = bytes_new(orig_len + 72)
-    var i = 0
-    while i < orig_len {
-        padded = bytes_push(padded, bytes_get(msg, i) as Int)
-        i += 1
-    }
+    padded = bytes_append(padded, msg)
     padded = bytes_push(padded, 128)
     while (bytes_len(padded) % 64) != 56 {
         padded = bytes_push(padded, 0)
@@ -281,17 +273,9 @@ pub pure fn crypto_hmac_sha256(key Bytes, msg Bytes) Bytes {
         opad = bytes_push(opad, kb ^ 92)
         i += 1
     }
-    var m = 0
-    while m < bytes_len(msg) {
-        ipad = bytes_push(ipad, bytes_get(msg, m) as Int)
-        m += 1
-    }
+    ipad = bytes_append(ipad, msg)
     let inner = crypto_sha256_bytes(ipad)
-    var j = 0
-    while j < 32 {
-        opad = bytes_push(opad, bytes_get(inner, j) as Int)
-        j += 1
-    }
+    opad = bytes_append(opad, inner)
     crypto_sha256_bytes(opad)
 }
 
@@ -303,11 +287,7 @@ pub pure fn crypto_hmac_sha256_hex(key Text, msg Text) Text {
 pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int where self >= 1) Bytes {
     let pwd_b = text_to_bytes(password)
     var salt1 = bytes_new(bytes_len(salt) + 4)
-    var si = 0
-    while si < bytes_len(salt) {
-        salt1 = bytes_push(salt1, bytes_get(salt, si) as Int)
-        si += 1
-    }
+    salt1 = bytes_append(salt1, salt)
     salt1 = bytes_push(salt1, 0)
     salt1 = bytes_push(salt1, 0)
     salt1 = bytes_push(salt1, 0)

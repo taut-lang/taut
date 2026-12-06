@@ -18,6 +18,7 @@ import std.core.types
 import std.os.io
 import std.text.text
 import std.text.builder
+import std.encoding.serde
 import std.encoding.json
 import std.crypto.crypto
 import std.net.http
@@ -52,18 +53,65 @@ fn send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
     }
 }
 
+@derive(Serialize)
+record StudioLlmHealth {
+    model   Text
+    arch    Text
+    layers  Int
+    d_model Int
+    vram_mb Int
+}
+
+@derive(Serialize)
+record StudioImageHealth {
+    diffusion_worker    Text
+    mps_enabled         Bool
+    native_pbr_fallback Bool
+}
+
+@derive(Serialize)
+record StudioHealthResp {
+    status Text
+    llm    StudioLlmHealth
+    image  StudioImageHealth
+}
+
+@derive(Serialize)
+record MetalImageData {
+    b64_json       Text
+    url            Text
+    revised_prompt Text
+}
+
+@derive(Serialize)
+record MetalImageResp {
+    created    Int
+    backend    Text
+    width      Int
+    height     Int
+    latency_ms Int
+    bytes      Int
+    data       List[MetalImageData]
+}
+
+@derive(Serialize)
+record StudioErrorResp {
+    error Text
+}
+
 fn read_http_req(fd Int) Option[http.HttpRequest] {
-    var buf = ""
+    var rbuf = bytes_new(8192)
     var guard = 0
     while guard < 128 {
-        match http.parse_http_request(buf) {
-            Some((req, _)) => { return Some(req) }
-            None => {
-                let chunk = net_read_text(fd, 16384)
-                if len(chunk) == 0 { return None }
-                buf = buf ++ chunk
+        if http.http_message_ready(rbuf) {
+            match http.parse_http_request(bytes_to_text(rbuf)) {
+                Some((req, _)) => { return Some(req) }
+                None => {}
             }
         }
+        let chunk = net_read_text(fd, 16384)
+        if len(chunk) == 0 { return None }
+        rbuf = bytes_push_text(rbuf, chunk)
         guard += 1
     }
     None
@@ -162,12 +210,21 @@ pub fn main() Int {
                 } else if m == "GET" && p == "/" {
                     send_http(cfd, 200, "OK", "text/html; charset=utf-8", studio_core.studio_ui_html(llm_name, has_diff))
                 } else if m == "GET" && p == "/health" {
-                    let body = "{\"status\":\"ok\",\"llm\":{\"model\":\"" ++ json.escape_string(llm_name) ++
-                        "\",\"arch\":\"" ++ json.escape_string(arch) ++ "\",\"layers\":" ++ text.int_to_text(n_layers) ++
-                        ",\"d_model\":" ++ text.int_to_text(d_model) ++ ",\"vram_mb\":" ++ text.int_to_text(vram_mb) ++
-                        "},\"image\":{\"diffusion_worker\":\"" ++ json.escape_string(img_worker) ++
-                        "\",\"mps_enabled\":" ++ (if has_diff { "true" } else { "false" }) ++
-                        ",\"native_pbr_fallback\":true}}"
+                    let body = json.to_json_string(StudioHealthResp {
+                        status = "ok",
+                        llm = StudioLlmHealth {
+                            model = llm_name,
+                            arch = arch,
+                            layers = n_layers,
+                            d_model = d_model,
+                            vram_mb = vram_mb,
+                        },
+                        image = StudioImageHealth {
+                            diffusion_worker = img_worker,
+                            mps_enabled = has_diff,
+                            native_pbr_fallback = true,
+                        },
+                    })
                     send_http(cfd, 200, "OK", "application/json", body)
                 } else if m == "GET" && p == "/v1/models" {
                     let body = "{\"object\":\"list\",\"data\":[" ++
@@ -198,7 +255,7 @@ pub fn main() Int {
                 } else if m == "POST" && p == "/v1/chat/completions" {
                     let (req_model, prompt_txt, max_toks, is_stream, perr) = studio_core.parse_chat_payload(req.body)
                     if len(perr) > 0 {
-                        send_http(cfd, 400, "Bad Request", "application/json", "{\"error\":\"" ++ json.escape_string(perr) ++ "\"}")
+                        send_http(cfd, 400, "Bad Request", "application/json", json.to_json_string(StudioErrorResp { error = perr }))
                     } else {
                         chat_reqs += 1
                         let cid = "chatcmpl-" ++ text.int_to_text(req_seq)
@@ -274,11 +331,11 @@ pub fn main() Int {
                 } else if m == "POST" && p == "/v1/images/generations" {
                     let (prompt, imodel, iw, ih, steps, ierr) = studio_core.parse_image_payload(req.body)
                     if len(ierr) > 0 {
-                        send_http(cfd, 400, "Bad Request", "application/json", "{\"error\":\"" ++ json.escape_string(ierr) ++ "\"}")
+                        send_http(cfd, 400, "Bad Request", "application/json", json.to_json_string(StudioErrorResp { error = ierr }))
                     } else {
                         img_reqs += 1
                         let img_id = len(png_gallery) + 1
-                        let img_url = "/images/" ++ text.int_to_text(img_id) ++ ".png"
+                        let img_url = f"/images/{img_id}.png"
                         let use_worker = has_diff && imodel != "taut-raytracer"
                         var handled = false
 
@@ -287,24 +344,29 @@ pub fn main() Int {
                                 Ok(wbody) => {
                                     match json.json_parse(wbody) {
                                         Ok(wj) => {
-                                            let b64 = match json.json_get_str(wj, "b64_json") { Some(s) => s None => "" }
+                                            let b64 = json.json_get_str(wj, "b64_json") ?? ""
                                             if len(b64) > 32 {
-                                                let lat = match json.json_get_int(wj, "latency_ms") { Some(v) => v None => 0 }
-                                                let nbytes = match json.json_get_int(wj, "bytes") { Some(v) => v None => 0 }
-                                                let dev = match json.json_get_str(wj, "device") { Some(s) => s None => "mps" }
-                                                let wmod = match json.json_get_str(wj, "model") { Some(s) => s None => "stabilityai/sd-turbo" }
+                                                let lat = json.json_get_int(wj, "latency_ms") ?? 0
+                                                let nbytes = json.json_get_int(wj, "bytes") ?? 0
+                                                let dev = json.json_get_str(wj, "device") ?? "mps"
+                                                let wmod = json.json_get_str(wj, "model") ?? "stabilityai/sd-turbo"
                                                 let png_bytes = crypto.base64_decode_any(b64)
                                                 png_gallery = push(png_gallery, bytes_to_text(png_bytes))
-                                                let out_json = "{\"created\":1764660000,\"backend\":\"" ++ json.escape_string(wmod) ++
-                                                    " (" ++ json.escape_string(dev) ++ ")\",\"width\":" ++ text.int_to_text(iw) ++
-                                                    ",\"height\":" ++ text.int_to_text(ih) ++ ",\"latency_ms\":" ++ text.int_to_text(lat) ++
-                                                    ",\"bytes\":" ++ text.int_to_text(nbytes) ++
-                                                    ",\"data\":[{\"b64_json\":\"" ++ b64 ++ "\",\"url\":\"" ++ img_url ++
-                                                    "\",\"revised_prompt\":\"" ++ json.escape_string(prompt) ++ "\"}]}"
+                                                let out_json = json.to_json_string(MetalImageResp {
+                                                    created = 1764660000,
+                                                    backend = f"{wmod} ({dev})",
+                                                    width = iw,
+                                                    height = ih,
+                                                    latency_ms = lat,
+                                                    bytes = nbytes,
+                                                    data = [MetalImageData {
+                                                        b64_json = b64,
+                                                        url = img_url,
+                                                        revised_prompt = prompt,
+                                                    }],
+                                                })
                                                 send_http(cfd, 200, "OK", "application/json", out_json)
-                                                io.println("[taut-ai-studio] image #" ++ text.int_to_text(img_id) ++ " via " ++ wmod ++
-                                                    " (" ++ dev ++ ") " ++ text.int_to_text(iw) ++ "x" ++ text.int_to_text(ih) ++
-                                                    " in " ++ text.int_to_text(lat) ++ "ms (" ++ text.int_to_text(nbytes) ++ " bytes)")
+                                                io.println(f"[taut-ai-studio] image #{img_id} via {wmod} ({dev}) {iw}x{ih} in {lat}ms ({nbytes} bytes)")
                                                 handled = true
                                             }
                                         }
@@ -320,12 +382,10 @@ pub fn main() Int {
                         if !handled {
                             let t0 = ai.now_ms()
                             let (png, resp_json) = studio_core.generate_native_image_json(prompt, iw, ih, img_url)
-                            let dt_ms = float_to_int(ai.now_ms() - t0 + 0.5)
+                            let dt_ms = (ai.now_ms() - t0 + 0.5) as Int
                             png_gallery = push(png_gallery, bytes_to_text(png))
                             send_http(cfd, 200, "OK", "application/json", resp_json)
-                            io.println("[taut-ai-studio] image #" ++ text.int_to_text(img_id) ++ " via taut-native-pbr " ++
-                                text.int_to_text(iw) ++ "x" ++ text.int_to_text(ih) ++ " in " ++ text.int_to_text(dt_ms) ++
-                                "ms (" ++ text.int_to_text(bytes_len(png)) ++ " bytes)")
+                            io.println(f"[taut-ai-studio] image #{img_id} via taut-native-pbr {iw}x{ih} in {dt_ms}ms ({bytes_len(png)} bytes)")
                         }
                     }
                 } else {

@@ -915,6 +915,13 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
         t += 1
     }
 
+    var q_all List[Float32] = list_filled(seq_len * d_model, 0.0 as Float32)
+    var k_all List[Float32] = list_filled(seq_len * kv_dim, 0.0 as Float32)
+    var v_all List[Float32] = list_filled(seq_len * kv_dim, 0.0 as Float32)
+    var ctx List[Float32] = list_filled(d_model, 0.0 as Float32)
+    var sc List[Float32] = list_filled(seq_len, 0.0 as Float32)
+    var act List[Float32] = list_filled(d_ff, 0.0 as Float32)
+
     var layer = 0
     while layer < c.n_layers {
         let norm_off = layer * d_model
@@ -923,10 +930,6 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
         let wo_off = layer * d_model * d_model
         let wff_in_off = layer * d_ff * d_model
         let wff_out_off = layer * d_model * d_ff
-
-        var q_all List[Float32] = list_filled(seq_len * d_model, 0.0 as Float32)
-        var k_all List[Float32] = list_filled(seq_len * kv_dim, 0.0 as Float32)
-        var v_all List[Float32] = list_filled(seq_len * kv_dim, 0.0 as Float32)
 
         var ti = 0
         while ti < seq_len {
@@ -985,12 +988,10 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
         // Causal GQA Attention + O-Projection + Residual + SwiGLU FFN + Residual
         var t2 = 0
         while t2 < seq_len {
-            var ctx List[Float32] = list_filled(d_model, 0.0 as Float32)
             var h = 0
             while h < n_heads {
                 let kv_h = h / group_size
                 let attn_len = t2 + 1
-                var sc List[Float32] = list_filled(attn_len, 0.0 as Float32)
                 var mx Float32 = (-1000000.0) as Float32
                 var s = 0
                 while s < attn_len {
@@ -1037,7 +1038,6 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
             let hn = cpu_rmsnorm_row(x, t2 * d_model, w.norm2_w, norm_off, d_model)
             let gate = cpu_matvec_t_f16(hn, w.w_gate, wff_in_off, d_ff, d_model)
             let up = cpu_matvec_t_f16(hn, w.w_up, wff_in_off, d_ff, d_model)
-            var act List[Float32] = list_filled(d_ff, 0.0 as Float32)
             var fi = 0
             while fi < d_ff {
                 let g = gate[fi]

@@ -392,9 +392,9 @@ const tok = eng.bpe_load(hdr);
 if (eng.liveObjects() > 15) {
   throw new Error("Expected flat-pool BPE liveObjects <= 15, got " + eng.liveObjects());
 }
-const ids = eng.bpe_encode_csv(tok, "<|im_start|>Hi中文<|im_end|>").split(",").map(Number);
-if (ids[0] !== 256 || ids[1] !== 258 || ids[ids.length - 1] !== 257) {
-  throw new Error("Unexpected BPE ids: " + JSON.stringify(ids));
+const ids = eng.bpe_encode(tok, "<|im_start|>Hi中文<|im_end|>");
+if (!(ids instanceof Int32Array) || ids[0] !== 256 || ids[1] !== 258 || ids[ids.length - 1] !== 257) {
+  throw new Error("Unexpected BPE Int32Array ids: " + JSON.stringify(Array.from(ids || [])));
 }
 const dec = new TextDecoder("utf-8", { fatal: true });
 let rt = "";

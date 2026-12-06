@@ -151,7 +151,7 @@ pub pure fn pt_atan2(y Float, x Float) Float {
 /// Deterministic LCG PRNG step returning `(next_seed, rand_unit_0_1)`.
 pub pure fn rng_next(seed Int) (Int, Float) {
     let n = ((seed * 1103515245 + 12345) & 2147483647)
-    let u = int_to_float(n & 65535) / 65536.0
+    let u = ((n & 65535) as Float) / 65536.0
     (n, u)
 }
 
@@ -411,7 +411,7 @@ pub pure fn segment_blocked_by_obs(
 ) Bool {
     var step = 1
     while step <= 7 {
-        let t = int_to_float(step) / 8.0
+        let t = (step as Float) / 8.0
         let sx = ax + (bx - ax) * t
         let sz = az + (bz - az) * t
         var i = 0
@@ -442,7 +442,7 @@ pub pure fn make_enemy(id Int, kind Int, x Float, z Float) EnemyUnit {
         id = id, kind = kind, weapon = w,
         x = x, y = 0.0, z = z, vx = 0.0, vz = 0.0, yaw = 0.0,
         hp = hp, max_hp = hp, radius = rad,
-        fire_cd = 0.75 + int_to_float(id % 3) * 0.25,
+        fire_cd = 0.75 + ((id % 3) as Float) * 0.25,
         telegraph = 0.0, stunned = 0.0,
         strafe = if (id % 2) == 0 { 1.0 } else { -1.0 },
         alive = true, disarmed = false,
@@ -887,7 +887,7 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
         } else if cur_weapon == WEAPON_SHOTGUN && cur_ammo > 0 {
             var p_idx = -2
             while p_idx <= 2 {
-                let spread = int_to_float(p_idx) * 0.065
+                let spread = (p_idx as Float) * 0.065
                 let syaw = nyaw + spread
                 let sfx_d = pt_sin(syaw) * flat
                 let sfz_d = -pt_cos(syaw) * flat
@@ -1322,7 +1322,7 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                             if e.kind == ENEMY_SHOTGUNNER || e.kind == ENEMY_SENTINEL {
                                 var sp = -1
                                 while sp <= 1 {
-                                    let a = eyaw + int_to_float(sp) * 0.12
+                                    let a = eyaw + (sp as Float) * 0.12
                                     let bx = pt_sin(a)
                                     let bz = -pt_cos(a)
                                     bullets = push(bullets, Bullet {
@@ -1526,7 +1526,7 @@ pub pure fn push_box12(
     out = push(out, g as Float32)
     out = push(out, b as Float32)
     out = push(out, a as Float32)
-    out = push(out, int_to_float(mat) as Float32)
+    out = push(out, (mat as Float) as Float32)
 }
 
 pub pure fn prism_emit_scene_boxes(w PrismWorld) List[Float32] {
@@ -1647,7 +1647,7 @@ pub pure fn f_q(v Float) Text {
     // Fast deterministic 2-decimal number formatting (zero libc `snprintf` needed on Wasm32!)
     let neg = v < 0.0
     let av = if neg { -v } else { v }
-    let scaled = float_to_int(av * 100.0 + 0.5)
+    let scaled = ((av * 100.0 + 0.5) as Int)
     let whole = scaled / 100
     let frac = scaled % 100
     let pfx = if neg && scaled > 0 { "-" } else { "" }

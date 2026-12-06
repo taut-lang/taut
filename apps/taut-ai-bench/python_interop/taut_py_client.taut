@@ -7,38 +7,22 @@ import std.os.io
 import std.os.net
 import std.text.text
 
-pure fn text_to_raw_bytes(s Text) Bytes {
-    let n = len(s)
-    var b = bytes_new(0)
-    var i = 0
-    while i < n {
-        b = bytes_push(b, byte_at(s, i))
-        i += 1
-    }
-    b
-}
-
 fn http_post_json(addr Text, path Text, body Text) Result[Text, Text] {
-    let stream = match net.tcp_connect(addr) {
-        Ok(c) => c
-        Err(code) => { return Err("TCP connect failed (" ++ text.int_to_text(code) ++ ") to " ++ addr) }
+    let Ok(stream) = net.tcp_connect(addr) else {
+        return Err(f"TCP connect failed to {addr}")
     }
-    let req = "POST " ++ path ++ " HTTP/1.1\r\n" ++
-        "Host: " ++ addr ++ "\r\n" ++
-        "Content-Type: application/json\r\n" ++
-        "Content-Length: " ++ text.int_to_text(len(body)) ++ "\r\n" ++
-        "Connection: close\r\n\r\n" ++ body
-    stream.write(text_to_raw_bytes(req))
-    var resp = ""
+    let req = f"POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}"
+    stream.write(text_to_bytes(req))
+    var rbuf = bytes_new(8192)
     var reads = 0
     while reads < 256 {
         let chunk = stream.read(8192)
         if bytes_len(chunk) == 0 { break }
-        resp = resp ++ bytes_to_text(chunk)
+        rbuf = bytes_append(rbuf, chunk)
         reads += 1
     }
     stream.close()
-    Ok(resp)
+    Ok(bytes_to_text(rbuf))
 }
 
 pure fn extract_http_body(resp Text) Text {
@@ -52,11 +36,6 @@ pure fn extract_http_body(resp Text) Text {
         i += 1
     }
     resp
-}
-
-pure fn py_fmt1(v Float) Text {
-    let s = float_to_int(v * 10.0 + 0.5)
-    text.int_to_text(s / 10) ++ "." ++ text.int_to_text(s % 10)
 }
 
 pub fn main() Int {
@@ -77,8 +56,8 @@ pub fn main() Int {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("LLM IPC ERROR: " ++ e); return 1 }
     }
-    let llm_e2e_ms = int_to_float(time_now_ns() - t0) / 1000000.0
-    io.println("LLM E2E (Taut -> Python MPS -> Taut): " ++ py_fmt1(llm_e2e_ms) ++ " ms")
+    let llm_e2e_ms = ((time_now_ns() - t0) as Float) / 1000000.0
+    io.println(f"LLM E2E (Taut -> Python MPS -> Taut): {llm_e2e_ms:.1f} ms")
     io.println("LLM_JSON=" ++ llm_res)
 
     // 2. Call Python MPS SD-Turbo Worker (1-step)
@@ -88,8 +67,8 @@ pub fn main() Int {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("SD1 IPC ERROR: " ++ e); return 1 }
     }
-    let sd1_e2e_ms = int_to_float(time_now_ns() - t1) / 1000000.0
-    io.println("SD-Turbo 1-step E2E (Taut -> Python MPS -> Taut): " ++ py_fmt1(sd1_e2e_ms) ++ " ms")
+    let sd1_e2e_ms = ((time_now_ns() - t1) as Float) / 1000000.0
+    io.println(f"SD-Turbo 1-step E2E (Taut -> Python MPS -> Taut): {sd1_e2e_ms:.1f} ms")
     io.println("SD1_JSON=" ++ sd1_res)
 
     // 3. Call Python MPS SD-Turbo Worker (4-step)
@@ -99,8 +78,8 @@ pub fn main() Int {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("SD4 IPC ERROR: " ++ e); return 1 }
     }
-    let sd4_e2e_ms = int_to_float(time_now_ns() - t2) / 1000000.0
-    io.println("SD-Turbo 4-step E2E (Taut -> Python MPS -> Taut): " ++ py_fmt1(sd4_e2e_ms) ++ " ms")
+    let sd4_e2e_ms = ((time_now_ns() - t2) as Float) / 1000000.0
+    io.println(f"SD-Turbo 4-step E2E (Taut -> Python MPS -> Taut): {sd4_e2e_ms:.1f} ms")
     io.println("SD4_JSON=" ++ sd4_res)
     0
 }

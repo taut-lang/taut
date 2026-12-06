@@ -13,12 +13,12 @@ import core
 // =========================================================================
 
 pure fn f2m(v Float) Int {
-    if v >= 0.0 { float_to_int(v * 1000.0 + 0.5) }
-    else { -float_to_int(-v * 1000.0 + 0.5) }
+    if v >= 0.0 { ((v * 1000.0 + 0.5) as Int) }
+    else { -((-v * 1000.0 + 0.5) as Int) }
 }
 
 pure fn m2f(m Int) Float {
-    int_to_float(m) / 1000.0
+    (m as Float) / 1000.0
 }
 
 pure fn clamp_arena(a Int) core.ArenaId {
@@ -426,7 +426,7 @@ pub fn wasm_step(
     bot_mode Int,
 ) Text {
     let w0 = prism_decode_state(state_str)
-    let dt = core.pt_clamp(int_to_float(dt_ms) / 1000.0, 0.004, 0.05)
+    let dt = core.pt_clamp((dt_ms as Float) / 1000.0, 0.004, 0.05)
     let w1 = if w0.phase == core.PHASE_RELIC && bot_mode != 0 {
         core.prism_pick_relic(w0, 1)
     } else if w0.phase == core.PHASE_PLAYING {
@@ -435,10 +435,10 @@ pub fn wasm_step(
         } else {
             core.FrameInput {
                 dt = dt,
-                move_x = int_to_float(mx_pct) / 100.0,
-                move_z = int_to_float(mz_pct) / 100.0,
-                dyaw = int_to_float(dyaw_mrad) / 1000.0,
-                dpitch = int_to_float(dpitch_mrad) / 1000.0,
+                move_x = (mx_pct as Float) / 100.0,
+                move_z = (mz_pct as Float) / 100.0,
+                dyaw = (dyaw_mrad as Float) / 1000.0,
+                dpitch = (dpitch_mrad as Float) / 1000.0,
                 buttons = btns,
             }
         }

@@ -12,11 +12,7 @@ pure fn vi_approx_eq(a Float, b Float, eps Float) Bool {
 }
 
 pure fn vi_push_str(inout b Bytes, s Text) {
-    var i = 0
-    while i < len(s) {
-        b = bytes_push(b, byte_at(s, i))
-        i += 1
-    }
+    b = bytes_push_text(b, s)
 }
 
 pure fn vi_push_u16_le(inout b Bytes, v Int) {

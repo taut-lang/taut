@@ -97,8 +97,8 @@ len(physics.px) == len(physics.radius)
     let total = width * height * 3
     var fb = list_filled(total, 0.0)
     var lit types.NonNegative = 0
-    let wf = int_to_float(width)
-    let hf = int_to_float(height)
+    let wf = (width as Float)
+    let hf = (height as Float)
     let lx = sun.dir_x as Float
     let ly = sun.dir_y as Float
     let lz = sun.dir_z as Float
@@ -115,10 +115,10 @@ len(physics.px) == len(physics.radius)
 
     var py = 0
     while py < height invariant len(fb) == total {
-        let ndc_y = 1.0 - 2.0 * (int_to_float(py) + 0.5) / hf
+        let ndc_y = 1.0 - 2.0 * ((py as Float) + 0.5) / hf
         var px = 0
         while px < width invariant len(fb) == total {
-            let ndc_x = 2.0 * (int_to_float(px) + 0.5) / wf - 1.0
+            let ndc_x = 2.0 * ((px as Float) + 0.5) / wf - 1.0
             // Camera at (0, 0, -4) looking +Z onto sphere at (sx, sy, sz)
             let dx = ndc_x * 2.0 - sx
             let dy = ndc_y * 2.0 - sy

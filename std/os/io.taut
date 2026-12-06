@@ -10,11 +10,16 @@ pure fn io_bool_text(b Bool) Text {
 }
 
 pure fn io_join_space(first Text, rest List[Text]) Text {
-    var out = first
-    for part in rest {
-        out = out ++ " " ++ part
+    if len(rest) == 0 {
+        return first
     }
-    out
+    let b = buf_new()
+    buf_push_str(b, first)
+    for part in rest {
+        buf_push_str(b, " ")
+        buf_push_str(b, part)
+    }
+    buf_finish(b)
 }
 
 pub record Stdout {

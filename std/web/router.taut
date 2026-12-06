@@ -84,16 +84,16 @@ pure fn split_path_segments(path Text) List[Text] {
 }
 
 pure fn join_from(segs List[Text], start Int) Text {
-    var out = ""
+    let b = buf_new()
     var i = start
     while i < len(segs) {
         if i > start {
-            out = out ++ "/"
+            buf_push_str(b, "/")
         }
-        out = out ++ segs[i]
+        buf_push_str(b, segs[i])
         i += 1
     }
-    out
+    buf_finish(b)
 }
 
 pure fn find_static_edge(edges List[RadixEdge], seg Text) Int {
