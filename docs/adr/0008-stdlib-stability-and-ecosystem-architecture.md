@@ -47,8 +47,8 @@ Taut 已完成 38 关键词核心语法收敛（ADR-0006）与通用编程语言
 | 用户场景 | 核心生态包 & 互操作 | 形式化验证（L0 / L1 / L2）带来的独有收益 | 元编程（`comptime` / `@derive` / `@ffi.export`）带来的收益 |
 |---|---|---|---|
 | **1. AI 生态 & 多语言打通** | `packages/taut-ai`<br>Python C-API + **PEP 3118 `Py_buffer` + DLPack (`__dlpack__`)** 零拷贝互操作；C/C++/Rust/Zig/Node N-API 泛化互操作；Metal/CUDA/ROCm/Vulkan/WebGPU/TPU | 1. 编译期证明张量长度/维度/步长对齐（`requires len(x) == rows * cols`）<br>2. 静态消除内层算子越界检查（BCE）与除零检查（RMSNorm/Softmax 归一化分母 `> 0`）<br>3. `@gpu.graph` 静态验证缓冲区写独占性、无数据竞争与跨后端 FP32/BF16/FP64 语义一致性 | 1. `comptime` 按硬件 tile 尺寸/精度静态特化展开循环，零动态分发开销<br>2. `--export python,node,cpp,rust,zig` 从同一份 `@ffi.export` 源码自动生成带 `.pyi`/`.d.ts`/DLPack 零拷贝绑定与 `pyproject.toml` |
-| **2. Web 与服务端开发** | `packages/taut-web`<br>Reactor `AsyncExecutor` + HTTP/1.1 + WS + SSE + TLS + SQLite/Postgres + Pool | 1. 细化类型（`Port`、`SafeRelPath`、业务正数约束）直接贯通到 SQL `CHECK` 与参数校验<br>2. `@evolve.migration` 静态证明数据库/状态 Schema 升级回滚无损（Roundtrip Soundness）<br>3. `protocol` 模型检验分布式状态机与幂等性<br>4. Perceus RC + RAII `Drop` 消除 GC 抖动与连接/FD 泄漏 | 1. `@derive(ToJson, FromJson, JsonSchema)` 零运行时反射编解码与契约推导<br>2. `comptime` 静态生成路由表、中间件管道与 OpenAPI/JSON Schema 元数据 |
-| **3. 桌面（GUI + WebView）与 2D/3D 游戏引擎** | `packages/taut-desktop`<br>`packages/taut-game`<br>Native Metal/Vulkan + WKWebView/WebView2/WebKitGTK IPC 桥 | 1. **`@mem.no_heap` 静态证明帧循环零堆分配**（物理、碰撞、变换、相机更新零卡顿/零 GC 停顿）<br>2. `@ffi.repr(C)` 静态保证 `Vec2/Vec3/Vec4/Mat4/Quat`/Vertex/Uniform 与 GPU Shader 内存布局字节级对齐<br>3. Generational `Store` ECS 编译期+运行期杜绝悬空句柄/ABA<br>4. WebView <-> Native IPC 消息协议与 UI 状态机静态完备性验证 | 1. `comptime` 生成零开销 ECS 组件掩码、Shader 绑定布局与 WebView RPC 分发表<br>2. `@derive(ToJson, FromJson)` 自动派生 WebView <-> Native 强类型双向桥接协议 |
+| **2. Web 与服务端开发** | `packages/taut-web`<br>Reactor `AsyncExecutor` + HTTP/1.1 + WS + SSE + TLS + SQLite/Postgres + Pool | 1. 细化类型（`Port`、`SafeRelPath`、业务正数约束）直接贯通到 SQL `CHECK` 与参数校验<br>2. `@evolve.migration` 静态证明数据库/状态 Schema 升级回滚无损（Roundtrip Soundness）<br>3. `protocol` 模型检验分布式状态机与幂等性<br>4. Perceus RC + RAII `Drop` 消除 GC 抖动与连接/FD 泄漏 | 1. `@derive(Serialize, Deserialize, JsonSchema)` 基于 `std.encoding.serde` 编译期反射生成零 AST 流式 JSON/Wire/TOML 编解码（兼容既有 DOM `ToJson`/`FromJson`）<br>2. `comptime` 静态生成路由表、中间件管道与 OpenAPI/JSON Schema 元数据 |
+| **3. 桌面（GUI + WebView）与 2D/3D 游戏引擎** | `packages/taut-desktop`<br>`packages/taut-game`<br>Native Metal/Vulkan + WKWebView/WebView2/WebKitGTK IPC 桥 | 1. **`@mem.no_heap` 静态证明帧循环零堆分配**（物理、碰撞、变换、相机更新零卡顿/零 GC 停顿）<br>2. `@ffi.repr(C)` 静态保证 `Vec2/Vec3/Vec4/Mat4/Quat`/Vertex/Uniform 与 GPU Shader 内存布局字节级对齐<br>3. Generational `Store` ECS 编译期+运行期杜绝悬空句柄/ABA<br>4. WebView <-> Native IPC 消息协议与 UI 状态机静态完备性验证 | 1. `comptime` 生成零开销 ECS 组件掩码、Shader 绑定布局与 WebView RPC 分发表<br>2. `@derive(Serialize, Deserialize)` 自动派生 WebView <-> Native 强类型双向桥接协议 |
 
 ---
 
@@ -76,3 +76,11 @@ Taut 已完成 38 关键词核心语法收敛（ADR-0006）与通用编程语言
    - 非调试构建默认启用 `-ffunction-sections -fdata-sections` + 链接期死代码消除（macOS `-Wl,-dead_strip`、Linux/Windows `-Wl,--gc-sections`）；
    - 提供 `taut build --size`（`-Oz` + 关闭非调试调用栈元数据 + 死代码消除 + 符号剥离 `--strip`）与 `--report-size` 体积透明报告；
    - 提供 `taut cache status` / `taut cache gc --max-mb <N>` / `taut cache clean` 自动清理孤儿 `.tmp`/`.ll` 并按 LRU 严格控制 `.o` 与验证缓存磁盘配额。
+
+---
+
+## 6. 2026-12 增量演进说明（Additive-Only）
+
+- **通用零 AST 流式序列化（`std.encoding.serde`）**：新增格式无关的 `Serializer` / `Deserializer` 协议与 `@derive(Serialize, Deserialize)`（覆盖 JSON / 二进制 `wire` / TOML、泛型记录与带标签枚举及字段精化自动校验）；既有 DOM 接口 `ToJson` / `FromJson` 保持完全向后兼容。
+- **零导入核心容器方法 & O(1) Perceus 容器原语**：`List.{len, is_empty, push, pop, clear, extend}`、`Option.{is_some, is_none, unwrap_or}`、`Result.{is_ok, is_err, unwrap_or}` 内建开箱可用（`list_clear` O(1) 清空复用容量、`list_extend` 单次扩容批量拷贝），无需导入 `std.core.ops`。
+- **统一命名默认 GPU HAL 分发**：`std/gpu/common/hal.taut`（`gpu_dispatch`）与 `std/ai/hal.taut`（`ai_dispatch`）为 Metal/CUDA 统一封装带命名默认参数的零 `unsafe` 核调度接口，取代 30 参数原始 FFI 调用。

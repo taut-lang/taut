@@ -13,14 +13,14 @@
 | **Protobuf / Avro 字段级检查** | 只看字段号与基础类型，完全看不懂精化谓词与跨字段不变量（金额收紧、日期闰年规则修正、状态机变体约束）。 |
 | **手写 SQL 迁移脚本** | 与业务类型割裂；无人证明跑完满足新不变量；鲜有经验证的 `DOWN` 与“降级保留数据 + v1 继续写入 + 再升级汇聚”保证。 |
 | **Unison 式纯内容寻址数据库** | 强迫放弃普通文本文件与 Git 生态，且不解决外部关系数据库持久化表的双向演化。 |
-| **`loom-lang` 现有 N3 原型** | 指明了正确方向，但割裂为手工 `.loom-ids` sidecar + 单字段 `field_implies` + 写死 `orders`/`notes` 离线脚本。 |
+| **早期演化原型** | 指明了正确方向，但割裂为手工 ID sidecar + 单字段 `field_implies` + 硬编码离线脚本。 |
 
 ---
 
 ## 2. 双轨语义身份模型（Ordinary Source + Explicit Boundary IDs + Evolution Lock）
 
 依据 [ADR-0001 D06](adr/0001-architecture-decisions.md)：
-1. **普通内部代码零注解**：保持普通文本文件与标准 Git 工作流，不为内部函数维护手工 `.loom-ids`；
+1. **普通内部代码零注解**：保持普通文本文件与标准 Git 工作流，不为内部函数维护手工 ID sidecar；
 2. **跨版本持久化/Wire/公开契约显式稳定身份**：
    ```taut
    import std.evolve
@@ -74,9 +74,9 @@
 - **Wire/RPC**：分别推导 Backward / Forward / Rolling-Safe；单向兼容时自动输出集群滚动发布先后顺序约束（例如“先全量升 Consumer，再升 Producer”）。
 - **API 行为子类型**：公开函数升级强制验证参数/前置条件逆变（$R_{V1} \implies R_{V2}$）、返回/后置条件协变（$E_{V2} \implies E_{V1}$）、效应子集（$\text{Eff}_{V2} \subseteq \text{Eff}_{V1}$）以及重载绑定不变。
 
-### 3.4 与少版本化能力子集模型的融合（吸收 `dast-os-kernel/docs/10`）
+### 3.4 与少版本化能力子集模型的融合
 
-普通功能发布**不推进业务对象全局版本号**。编译器自动按职责（`read` / `execute` / `settle` / `write`）推导每条持久工作/协议信封实际所需的非默认能力集合 `required(record, op)` 与消费节点支持的 `supported(consumer, op)`（累计核心自动压缩为 `implementedThrough >= requiredLevel`，正交扩展自动编码为不可复用 bit 槽位），并自动在 **Claim（路由筛选）** 与 **Commit（权威锁内当前策略复验）** 两处注入门禁，详见 [06 §5](06-reconciliation-and-distributed-sync-calculus.md#5-通用协议与模块的双层自演化融合-dast-os-kerneldocs10-的少版本化能力模型)。
+普通功能发布**不推进业务对象全局版本号**。编译器自动按职责（`read` / `execute` / `settle` / `write`）推导每条持久工作/协议信封实际所需的非默认能力集合 `required(record, op)` 与消费节点支持的 `supported(consumer, op)`（累计核心自动压缩为 `implementedThrough >= requiredLevel`，正交扩展自动编码为不可复用 bit 槽位），并自动在 **Claim（路由筛选）** 与 **Commit（权威锁内当前策略复验）** 两处注入门禁，详见 [06 §5](06-reconciliation-and-distributed-sync-calculus.md)。
 
 ---
 

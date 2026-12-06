@@ -122,3 +122,4 @@ std/
 
 - 业务/AI SDK（`LlmProvider`/`OpenAIProvider`、`Tool`/`ShellTool`/文件工具）从 `std/` 移出，放入 `examples/agent/lib/`，保持语言标准库纯净通用。
 - `taut-rt` 将 `sys_http_sse_open(url, api_key, body)` 通用化为 `sys_http_open(method, url, headers, body)`，彻底移除运行时中任何特定厂商协议细节。
+- **2026-12 演进补充**：`std/encoding/serde.taut` 在既有 DOM 接口 `ToJson`/`FromJson` 之上补充了格式无关的零 AST 流式序列化协议（`@derive(Serialize, Deserialize)`，统一覆盖 JSON、紧凑二进制 `std.encoding.wire` 与 TOML，并支持泛型记录、带标签枚举与字段精化校验）；核心容器方法（`List.{len,is_empty,push,pop,clear,extend}`、`Option/Result.{is_some,is_none,is_ok,is_err,unwrap_or}`）已内建免导入。

@@ -543,7 +543,7 @@ pub fn main() Int {
     title: "Modern Ergonomics & Bytes",
     pillar: "Systems & Comptime",
     defaultAction: "run",
-    description: "Zero-import `@derive(Eq, Default, Display)`, `if let` / `while let`, structural tuple `==`, `f\"...\"`, strided `for ... step`, bulk `Bytes` COW, IEEE-754 `f32_from_bits`, and `parse_float` running live in-browser.",
+    description: "Zero-import `@derive(Eq, Default, Display)`, `Record { ..base }`, `let ... else` & `??`, built-in `List.{push,pop,extend,clear}`, `f\"{v:.2f}\"` / `04x` specs, strided `for ... step`, bulk `Bytes` COW, and `f32_from_bits` live in-browser.",
     source: `// Modern Taut Ergonomics & Portable Systems Builtins (Zero Imports!)
 // Runs identically in Playground Shared-MIR, Cranelift JIT, LLVM AOT, and Wasm32!
 
@@ -559,31 +559,42 @@ pub fn main() Int {
     assert p1 == p2
     assert (p1.tag, p1.label, Some([1, 2])) == (7, "ok", Some([1, 2]))
 
-    // Concise \`if let\` + \`while let\` with O(1) \`list_pop_shrink\`
-    var opt Option[Text] = Some(p1.label)
-    let picked = if let Some(lbl) = opt { opt = None; lbl } else { "none" }
-    var stack = [10, 20, 30]
+    // Functional record update spread + \`let ... else\` + lazy \`??\`
+    let updated = Packet { ..p1, tag = 42 }
+    let opt Option[Text] = Some(updated.label)
+    let Some(picked) = opt else { return -1 }
+    let missing Option[Text] = None
+    let fallback = missing ?? "default"
+
+    // Zero-import built-in List methods (\`push\`, \`extend\`, \`pop\`, \`clear\`, \`is_empty\`)
+    var stack = [10, 20]
+    stack.push(30)
+    stack.extend([40, 50])
     var pop_sum = 0
-    while let Some(v) = (if len(stack) > 0 { let top = stack[len(stack) - 1]; stack = list_pop_shrink(stack); Some(top) } else { None }) {
+    while let Some(v) = stack.pop() {
         pop_sum += v
     }
+    stack.push(99)
+    stack.clear()
+    assert stack.is_empty()
 
-    // Strided range loop + bulk zero-copy \`bytes_push_text\` / \`bytes_append\`
+    // Strided range loop + bulk zero-copy \`bytes_push_text\`
     var seq_bytes = bytes_new(8)
     for i in 0..8 step 2 {
         seq_bytes = bytes_push_text(seq_bytes, f"{i}")
     }
     let seq = bytes_to_text(seq_bytes)
 
-    // Compact Bytes endian I/O + IEEE-754 f32 bit-casting + parse_float
+    // Compact Bytes endian I/O + IEEE-754 f32 bit-casting + f-string precision & hex specs
     var raw = bytes_filled(4, 0)
     raw = bytes_write_u32_le(raw, 0, 1069547520) // 1.5f32
     let bits = bytes_read_u32_le(raw, 0) as Int
     let f = f32_from_bits(bits) as Float
     let parsed = parse_float("2.5")
-    let total = (f + parsed) as Int
+    let sum_f = f + parsed
+    let total = sum_f as Int
 
-    print(f"{p1.display()} picked={picked} pop={pop_sum} seq={seq} sum={total}")
+    print(f"{updated.display()} hex=0x{updated.tag:04x} picked={picked}/{fallback} pop={pop_sum} seq={seq} sum={sum_f:.2f}")
     total
 }
 `

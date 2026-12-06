@@ -87,8 +87,8 @@
         </div>
         <div class="syntax-entry" id="strings">
           <h3><a href="#strings">Text and interpolation</a></h3>
-          <pre><code>"hello"    f"qty={qty}"    """multi-line text"""</code></pre>
-          <p>Double-quoted strings accept escapes. Triple-quoted text can span lines and is dedented. An f-string embeds expressions and desugars to text construction. A generated string containing Taut source remains text until a generator asks the compiler to parse it.</p>
+          <pre><code>"hello"    f"qty={qty} avg={avg:.2f} hex=0x{code:04x}"    """multi-line text"""</code></pre>
+          <p>Double-quoted strings accept escapes. Triple-quoted text can span lines and is dedented. An f-string embeds expressions with optional zero-libc format specifiers (<code>.Nf</code>/<code>.N</code> fixed-precision floats, <code>[0W]x</code>/<code>X</code>/<code>b</code>/<code>o</code>/<code>d</code> radix formatting, and <code>0W</code> zero-padded integers) and desugars cleanly across JIT, LLVM AOT, Wasm32, and MIR. A generated string containing Taut source remains text until a generator asks the compiler to parse it.</p>
         </div>
         <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/lexer.rs">Lexer</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Parser</a></p>
       </section>
@@ -120,8 +120,9 @@ distinct type UserId = Int</code></pre>
         <div class="syntax-entry" id="records">
           <h3><a href="#records">Records, fields and methods</a></h3>
           <pre><code>record Point { x Int, y Int = 0 }
-Point { x = 3, y = 4 }</code></pre>
-          <p>Fields have names and types, optional defaults, attributes and inline where predicates. A record can contain methods, a record-wide where predicate, named invariants and groups of fields under <code>@sync.axis(...)</code>. Field access uses a dot.</p>
+let p = Point { x = 3, y = 4 }
+let moved = Point { ..p, x = 10 }</code></pre>
+          <p>Fields have names and types, optional defaults, attributes and inline where predicates. Functional record update spread (<code>Point { ..p, x = 10 }</code>, also supporting module-qualified records) evaluates the base once while preserving all <code>where</code> invariants and Perceus RC balance. A record can contain methods, a record-wide where predicate, named invariants and groups of fields under <code>@sync.axis(...)</code>. Field access uses a dot.</p>
         </div>
         <div class="syntax-entry" id="enums">
           <h3><a href="#enums">Enums and payloads</a></h3>
@@ -153,10 +154,11 @@ impl OrdKey for Int { pure fn key(self) Int { self } }</code></pre>
         <div class="syntax-entry" id="bindings">
           <h3><a href="#bindings">Bindings, assignment and mutation</a></h3>
           <pre><code>let (x, y) = pair
+let Some(user) = find_user(id) else { return Err("missing") }
 var n Int = 0
 xs[i] = n
 mutate order { order.qty = order.qty - filled }</code></pre>
-          <p>let and var bind names or tuples, with optional type annotations. Assignment targets include names, fields and indices. Compound forms are +=, -=, *=, /=, &amp;=, |=, ^=, &lt;&lt;= and &gt;&gt;=. A mutate block groups changes to a named value for invariant checking.</p>
+          <p><code>let</code> and <code>var</code> bind names, tuples, or refutable <code>let &lt;pat&gt; = &lt;expr&gt; else { &lt;diverge&gt; }</code> guards (requiring the <code>else</code> block to diverge via <code>return</code>/<code>break</code>/<code>continue</code>). Assignment targets include names, fields and indices. Compound forms are <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>&amp;=</code>, <code>|=</code>, <code>^=</code>, <code>&lt;&lt;=</code> and <code>&gt;&gt;=</code>. A <code>mutate</code> block groups changes to a named value for invariant checking.</p>
         </div>
         <div class="syntax-entry" id="operators">
           <h3><a href="#operators">Operators</a></h3>
@@ -164,8 +166,8 @@ mutate order { order.qty = order.qty - filled }</code></pre>
 a * b  a / b  a % b  a + b  a - b  s ++ t
 x &lt;&lt; k  x &gt;&gt; k  a &amp; b  a ^ b  a | b
 a == b  a != b  a &lt; b  a &lt;= b  a &gt; b  a &gt;= b
-p &amp;&amp; q  p || q  p =&gt; q</code></pre>
-          <p>++ concatenates text. Boolean conjunction and disjunction short-circuit. In predicate expressions =&gt; means implication. The parser also accepts prefix move and returns the operand expression unchanged.</p>
+p &amp;&amp; q  p || q  opt ?? fallback  p =&gt; q</code></pre>
+          <p><code>++</code> concatenates text. Boolean conjunction (<code>&amp;&amp;</code>), disjunction (<code>||</code>), and right-associative <code>Option[T]</code> null-coalescing (<code>opt ?? fallback</code>) short-circuit lazily. In predicate expressions <code>=&gt;</code> means implication. The parser also accepts prefix <code>move</code> and returns the operand expression unchanged.</p>
         </div>
         <div class="syntax-entry" id="value-forms">
           <h3><a href="#value-forms">Construction, projection and indexing</a></h3>
@@ -177,9 +179,9 @@ Point { x = a, y = b }.x</code></pre>
         <div class="syntax-entry" id="calls">
           <h3><a href="#calls">Calls, closures and propagation</a></h3>
           <pre><code>f(x, y)    f(key = v)    f[Int](x)
-obj.method(x)    Factory[Int].new()
+xs.push(v)    xs.pop()    xs.extend(ys)    xs.clear()    opt.unwrap_or(0)
 |x Int| x + 1    || 42    parse(input)?</code></pre>
-          <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
+          <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Core container methods (<code>List.{len, is_empty, push, pop, clear, extend}</code>, <code>Option.{is_some, is_none, unwrap_or}</code>, <code>Result.{is_ok, is_err, unwrap_or}</code>) are built in with zero imports and Perceus O(1) <code>clear</code>/<code>pop</code> and single-grow bulk <code>extend</code>. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
         </div>
         <div class="syntax-entry" id="casts">
           <h3><a href="#casts">Conversions</a></h3>
