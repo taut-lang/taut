@@ -3128,3 +3128,144 @@ impl<'a, 'b> FnLower<'a, 'b> {
     }
 
 }
+
+#[cfg(test)]
+mod registry_parity_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    #[test]
+    fn builtin_registry_cross_backend_parity() {
+        let sigs: BTreeMap<&str, &taut_verify::BuiltinSig> = taut_verify::BUILTIN_SIGS
+            .iter()
+            .map(|s| (s.name, s))
+            .collect();
+
+        let jit_src = include_str!("compile.rs");
+        let rt_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-llvm/runtime/c");
+        let mut all_aot_c = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-rt/c/taut_perceus_core.c"),
+        )
+        .unwrap();
+        all_aot_c.push('\n');
+        for entry in std::fs::read_dir(&rt_dir).expect("read taut-llvm/runtime/c") {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("c")
+                && p.file_name().and_then(|n| n.to_str()) != Some("taut_wasm32_rt.c")
+                && p.file_name().and_then(|n| n.to_str()) != Some("taut_freestanding_rt.c")
+            {
+                all_aot_c.push_str(&std::fs::read_to_string(&p).unwrap());
+                all_aot_c.push('\n');
+            }
+        }
+        let wasm_c = std::fs::read_to_string(rt_dir.join("taut_wasm32_rt.c")).unwrap();
+
+        let mut seen_names = BTreeSet::new();
+        for spec in taut_lower::common::CORE_SYSCALLS {
+            assert!(
+                seen_names.insert(spec.taut_name),
+                "duplicate CORE_SYSCALLS entry `{}`",
+                spec.taut_name
+            );
+            if !spec.taut_name.starts_with("__cell_") {
+                let Some(bsig) = sigs.get(spec.taut_name) else {
+                    panic!(
+                        "CORE_SYSCALLS builtin `{}` is missing from taut_verify::BUILTIN_SIGS",
+                        spec.taut_name
+                    );
+                };
+                // `mutex_new` / `chan_new` / `chan_bounded` append a compiler-synthesized `is_rc` flag in C ABI.
+                let expected_c_arity = if matches!(spec.taut_name, "mutex_new" | "chan_new" | "chan_bounded") {
+                    bsig.arity + 1
+                } else {
+                    bsig.arity
+                };
+                assert_eq!(
+                    spec.arity, expected_c_arity,
+                    "arity drift for builtin `{}`: lower={} vs expected_c={}",
+                    spec.taut_name, spec.arity, expected_c_arity
+                );
+            }
+            if !spec.c_symbol.is_empty() {
+                let quoted = format!("\"{}\"", spec.c_symbol);
+                assert!(
+                    jit_src.contains(&quoted),
+                    "CORE_SYSCALLS symbol `{}` ({}) is missing from JIT symbol registration in compile.rs",
+                    spec.c_symbol,
+                    spec.taut_name
+                );
+                assert!(
+                    spec.taut_name.starts_with("simd_") || all_aot_c.contains(spec.c_symbol),
+                    "CORE_SYSCALLS symbol `{}` ({}) is missing from crates/taut-llvm/runtime/c/*.c",
+                    spec.c_symbol,
+                    spec.taut_name
+                );
+                // Pure portable data/math/text/bytes/bit builtins MUST also exist in Wasm32 runtime.
+                let is_portable_wasm_core = matches!(
+                    spec.taut_name,
+                    "byte_at"
+                        | "str_slice"
+                        | "byte_to_text"
+                        | "str_concat"
+                        | "int_to_float"
+                        | "float_to_int"
+                        | "float_to_text"
+                        | "parse_float"
+                        | "float_is_nan"
+                        | "float_bits"
+                        | "f32_to_text"
+                        | "parse_f32"
+                        | "buf_new"
+                        | "buf_push_str"
+                        | "buf_push_slice"
+                        | "buf_push_bytes_range"
+                        | "buf_push_byte"
+                        | "buf_finish"
+                        | "clz"
+                        | "ctz"
+                        | "popcnt"
+                        | "bswap16"
+                        | "bswap32"
+                        | "bswap64"
+                        | "rotl64"
+                        | "rotr64"
+                        | "bytes_new"
+                        | "bytes_filled"
+                        | "bytes_len"
+                        | "bytes_get"
+                        | "bytes_set"
+                        | "bytes_push"
+                        | "bytes_read_u16_le"
+                        | "bytes_read_u16_be"
+                        | "bytes_read_u32_le"
+                        | "bytes_read_u32_be"
+                        | "bytes_read_u64_le"
+                        | "bytes_read_u64_be"
+                        | "bytes_write_u16_le"
+                        | "bytes_write_u16_be"
+                        | "bytes_write_u32_le"
+                        | "bytes_write_u32_be"
+                        | "bytes_write_u64_le"
+                        | "bytes_write_u64_be"
+                        | "bytes_slice"
+                        | "slice_len"
+                        | "slice_get"
+                        | "bytes_to_text"
+                        | "bytes_slice_to_text"
+                        | "bytes_eq_range"
+                        | "bytes_eq_text_range"
+                        | "bytes_copy_range"
+                        | "text_to_bytes"
+                );
+                if is_portable_wasm_core {
+                    assert!(
+                        wasm_c.contains(spec.c_symbol),
+                        "Portable core builtin `{}` ({}) is missing from taut_wasm32_rt.c!",
+                        spec.c_symbol,
+                        spec.taut_name
+                    );
+                }
+            }
+        }
+    }
+}

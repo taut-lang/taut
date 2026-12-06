@@ -331,7 +331,7 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
 }
 ```
 
-Want to try a **100% Taut-written & Taut-compiled** quantized LLM engine (`52 KB` Wasm32 SIMD + `22 KB` WebGPU WGSL, zero ONNX/Transformers.js) running `Qwen2.5-0.5B` & `SmolLM2` GGUF models right in your browser? Open the **[Live AI Demo →](https://taut-lang.github.io/ai-demo/)**.
+<!-- BEGIN AUTO-GENERATED:README_AI_DEMO -->Want to try a **100% Taut-written & Taut-compiled** quantized LLM engine (`80 KB` Wasm32 SIMD + `25 KB` WebGPU WGSL, 12 kernels, 358 proofs verified, zero ONNX/Transformers.js) running `Qwen2.5-0.5B` & `SmolLM2` GGUF models right in your browser? Open the **[Live AI Demo →](https://taut-lang.github.io/ai-demo/)**.<!-- END AUTO-GENERATED:README_AI_DEMO -->
 
 ---
 
@@ -367,7 +367,7 @@ pub fn main() Int {
     math_mod.drop()
 
     // 2. Zero-copy memoryview: share Taut Float32 buffer directly with Python / NumPy
-    var buf List[Float32] = [1.5 as Float32, 2.5 as Float32, 3.5 as Float32, 4.5 as Float32]
+    var buf List[Float32] = [1.5f32, 2.5f32, 3.5f32, 4.5f32]
     let mv = python.py_memoryview_from_f32_list(buf, true)
     python.py_set_global("taut_mv", mv)
     // Python (or np.frombuffer(taut_mv, dtype=np.float32)) mutates Taut memory in-place!

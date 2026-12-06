@@ -73,7 +73,8 @@
         <h2>1. Lexical Structure &amp; Modules</h2>
         <p>Taut source files use UTF-8 encoding and the <code>.taut</code> extension. Statements are newline-delimited (no mandatory semicolons); braces <code>{ ... }</code> delimit blocks, records, enums, and impls.</p>
         <ul>
-          <li><strong>Comments</strong>: Single-line <code>// ...</code> and nested block comments <code>/* ... */</code>.</li>
+          <li><strong>Comments &amp; Interpolated Strings</strong>: Single-line <code>// ...</code>, nested block comments <code>/* ... */</code>, single-line <code>f"..."</code> and dedented multi-line <code>f"""..."""</code> string interpolation with zero-import primitive <code>.display()</code> and single-buffer O(N) <code>++</code> fusion.</li>
+          <li><strong>Numeric Literals &amp; Bitcasts</strong>: Bidirectional literal type inference plus explicit suffixes (<code>f32</code>, <code>f16</code>, <code>bf16</code>, <code>i32</code>, <code>u32</code>, <code>i64</code>, <code>u64</code>, <code>u16</code>, <code>u8</code>), and zero-cost inline bitcast intrinsics (<code>f32_from_bits</code>, <code>f32_to_bits</code>, <code>f64_from_bits</code>, <code>f64_to_bits</code>).</li>
           <li><strong>Visibility</strong>: Declarations are module-private by default; prefix with <code>pub</code> to export.</li>
           <li><strong>Imports</strong>: Relative or stdlib path imports via <code>import std.collections.map</code>, resolved against the package root and <code>TAUT_STD_DIR</code>.</li>
           <li><strong>Contextual Keywords</strong>: <code>ghost</code> is a contextual keyword (only special on record fields and protocol state variables), preserving backward compatibility with ordinary identifiers.</li>
@@ -102,8 +103,8 @@
               </tr>
               <tr>
                 <td data-label="Category">Text &amp; Bytes</td>
-                <td data-label="Types"><code>Bool</code>, <code>Text</code>, <code>Bytes</code>, <code>Unit</code></td>
-                <td data-label="Semantics">UTF-8 immutable value-semantic <code>Text</code>; Perceus-managed contiguous <code>Bytes</code>.</td>
+                <td data-label="Types"><code>Bool</code>, <code>Text</code>, <code>Bytes</code>, <code>BytesView</code>, <code>Array[T, N]</code>, <code>Unit</code></td>
+                <td data-label="Semantics">UTF-8 immutable value-semantic <code>Text</code>; Perceus-managed contiguous <code>Bytes</code> &amp; zero-copy <code>BytesView</code> slices; fixed-size stack arrays <code>[v; N]</code> on CPU and GPU.</td>
               </tr>
               <tr>
                 <td data-label="Category">Algebraic</td>
@@ -169,7 +170,7 @@ let p = x as? Percent   // Result[Percent, Text] if partial; statically `Percent
 
       <section class="guide-section" id="control">
         <h2>5. Control Flow &amp; Exhaustive Pattern Matching</h2>
-        <p><code>if / else</code> and <code>match</code> are expressions. <code>match</code> enforces static exhaustiveness over enums, booleans, and literals (<code>@verify.strict_match</code> disallows catch-all wildcards when every variant must be handled explicitly). Loops support <code>while</code>, <code>for item in iter</code>, <code>break</code>, and <code>continue</code>. Fallible propagation uses postfix <code>?</code> on <code>Result</code> and <code>Option</code>.</p>
+        <p><code>if / else</code> and <code>match</code> are expressions. <code>match</code> enforces static exhaustiveness over enums, booleans, and literals (<code>@verify.strict_match</code> disallows catch-all wildcards when every variant must be handled explicitly). Loops support <code>while</code>, <code>for item in iter</code>, inclusive ranges (<code>a..=b</code>), strided range loops (<code>for i in a..b step k</code> across CPU, MIR, WGSL, and MSL), <code>break</code>, and <code>continue</code>. Fallible propagation uses postfix <code>?</code> on <code>Result</code> and <code>Option</code>.</p>
       </section>
 
       <section class="guide-section" id="functions">
@@ -186,7 +187,7 @@ let p = x as? Percent   // Result[Percent, Text] if partial; statically `Percent
         <h2>7. Interfaces, Generics, Comptime &amp; Hygienic <code>quote</code></h2>
         <p>Ad-hoc polymorphism uses <code>interface</code> and <code>impl Interface for Type</code> with associated types (e.g., <code>type Event</code>, <code>type Rejection</code> in <code>StateMachine</code>) and type-parameter bounds (<code>fn sort[T: Ord](xs List[T])</code>).</p>
         <ul>
-          <li><strong><code>@derive(Eq, Hash, Clone, Debug)</code></strong> expands deterministically before verification.</li>
+          <li><strong><code>@derive(Default, Eq, Hash, ToJson, FromJson, JsonSchema)</code></strong> expands deterministically before verification (with optional record field defaults).</li>
           <li><strong><code>comptime</code> &amp; <code>macro</code></strong> evaluate pure compile-time expressions and hygienic AST <code>quote { ... }</code> splices with zero runtime overhead.</li>
         </ul>
       </section>
@@ -245,9 +246,9 @@ pub pure fn verify_protocol() Bool { true }</code></pre>
       <section class="guide-section" id="gpu">
         <h2>12. Single-Source <code>@gpu.kernel</code>, Tile-IR GPU &amp; Polyglot FFI</h2>
         <ul>
-          <li><strong><code>@gpu.kernel</code></strong>: Annotated compute functions are verified statically for memory bounds, <strong><code>E0842</code> barrier uniformity</strong>, and <strong><code>E0843</code> cross-thread write disjointness</strong>, then compiled to <strong>Metal (MSL), CUDA (PTX/CUDA C), Vulkan (SPIR-V), WebGPU (WGSL), AMD ROCm (HIPRTC), StableHLO, and MLIR Linalg+GPU</strong>.</li>
+          <li><strong><code>@gpu.kernel</code>, <code>@gpu.device</code> &amp; Capability Specialization</strong>: Annotated compute functions and hygienically AST-inlined <code>@gpu.device</code> helpers (with fixed-size stack arrays <code>[v; N]</code> / <code>Array[T, N]</code>, strided <code>for ... step</code> loops, and compile-time <code>gpu_target_has_subgroups()</code>/<code>gpu_target_has_f16()</code> branching) are verified statically for memory bounds, <strong><code>E0842</code> barrier uniformity</strong>, and <strong><code>E0843</code> cross-thread write disjointness</strong>, then compiled to <strong>Metal (MSL), CUDA (PTX/CUDA C), Vulkan (SPIR-V), WebGPU (WGSL), AMD ROCm (HIPRTC), StableHLO, and MLIR Linalg+GPU</strong>.</li>
           <li><strong>Tile-IR Closed Loop &amp; Autotuner</strong>: Compiler-generated Metal (<code>simdgroup_float8x8</code> FP16 GEMM, Causal FlashAttention-2, Fused RMSNorm, Q4_0 GEMV) and CUDA SM89/SM90/SM120 (WGMMA+TMA) kernels autotune on physical hardware with a persistent user cache and FP64 reference validation.</li>
-          <li><strong><code>@gpu.struct</code> &amp; <code>@gpu.graph</code></strong>: Verified host/device shared memory layouts (including <code>Float16</code>/<code>BFloat16</code>/<code>UInt32</code>) and fused execution graphs with buffer liveness/reuse planning.</li>
+          <li><strong><code>@gpu.struct("std430")</code> &amp; <code>@gpu.graph</code></strong>: Verified host/device shared memory layouts (including <code>Float16</code>/<code>BFloat16</code>/<code>UInt32</code>), auto-exported Browser WebGPU ESM <code>UNIFORM_LAYOUTS</code> with typed <code>setStruct</code>/<code>setField</code>/named <code>binding</code> packers, and fused execution graphs with buffer liveness/reuse planning.</li>
           <li><strong>Polyglot Bindings &amp; PEP 703 Python 3.14t No-GIL Wheels</strong>: Export <code>@ffi.export</code> libraries via <code>taut build --export python|node|swift|java|kotlin|cpp|rust|zig|go|all</code> — including self-contained <strong>PEP 517 Python wheels</strong> (<code>pyproject.toml</code>, <code>setup.py</code>, <code>MANIFEST.in</code>, <code>.pyi</code>) with <strong>PEP 703 free-threaded No-GIL</strong> atomic shared RC and zero-copy PEP 3118 / DLPack tensors.</li>
         </ul>
       </section>

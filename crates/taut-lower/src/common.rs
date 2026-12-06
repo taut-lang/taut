@@ -881,6 +881,10 @@ fn rewrite_self_fields_in_block(blk: &Block, field_names: &BTreeSet<String>) -> 
 }
 
 
+pub fn lookup_core_syscall(name: &str) -> Option<&'static CoreSyscallSpec> {
+    CORE_SYSCALLS.iter().find(|s| s.taut_name == name)
+}
+
 pub fn parse_syscall_ret_ty(spec: &str) -> TypeExpr {
     if let Some((head, rest)) = spec.split_once('[') {
         if let Some(inner) = rest.strip_suffix(']') {

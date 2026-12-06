@@ -316,9 +316,9 @@ union Word { f Float32, u UInt32 }</code></pre>
 
 @gpu.kernel(grid_x = 8, grid_y = 2, grid_z = 1)
 pub fn clear(inout out List[Float32]) {
-    out[gpu_global_id_y() * 8 + gpu_global_id_x()] = 0.0 as Float32
+    out[gpu_global_id_y() * 8 + gpu_global_id_x()] = 0.0f32
 }</code></pre>
-          <p>@gpu.kernel marks ordinary functions for shader lowering. @gpu.struct describes shader data. Thread coordinates and gpu_barrier are calls. E0842 checks barrier participation. With explicit bounds, E0843 checks pairs of writes to one buffer across invocations. Unbounded grids retain a precheck. The proof scope excludes read/write races. A portable raw kernel requesting Float64 is rejected with E0844.</p>
+          <p><code>@gpu.kernel</code> marks ordinary functions for shader lowering, <code>@gpu.device</code> defines hygienically AST-inlined helper functions, and <code>@gpu.struct("std430")</code> describes typed uniform/storage parameter records (auto-exported to JS <code>UNIFORM_LAYOUTS</code>). Kernels support fixed-size stack arrays (<code>[0.0f32; 4]</code> / <code>Array[T, N]</code>), strided/inclusive ranges (<code>for i in a..b step k</code>, <code>a..=b</code>), and zero-cost bitcasts (<code>f32_from_bits</code>/<code>f32_to_bits</code>). E0842 checks barrier participation; E0843 checks pairs of writes to one buffer across invocations. A portable raw kernel requesting Float64 is rejected with E0844.</p>
         </div>
         <div class="syntax-entry" id="gpu-graph">
           <h3><a href="#gpu-graph">Tensor graphs and execution</a></h3>

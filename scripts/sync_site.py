@@ -106,7 +106,7 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
     "ai": (
         "ai",
         "100% Pure-Taut LLM & MoE Inference",
-        "Cross-backend quantized GGUF LLM &amp; sparse MoE inference (Q4_0/Q4_1/Q6_K/Q8_0), unified Metal/CUDA HAL, streaming CLI, and OpenAI SSE server.",
+        "Cross-backend quantized GGUF LLM &amp; sparse MoE inference (Q4_0/Q4_1/Q6_K/Q8_0), zero-copy flat-pool BPE (<code>std.ai.bpe</code>), unified Metal/CUDA HAL, streaming CLI, and OpenAI SSE server.",
     ),
     "nn": (
         "ai",
@@ -1059,18 +1059,75 @@ def render_readme_blocks(perf: dict, std_ns: list[dict]) -> tuple[str, str]:
     return perf_md, stdlib_md
 
 
+def render_ai_demo_blocks(ai_meta: dict, std_ns: list[dict]) -> dict[str, str]:
+    wasm_b = int(ai_meta["wasm_bytes"])
+    wgsl_b = int(ai_meta["wgsl_bytes"])
+    wasm_kb_int = round(wasm_b / 1024)
+    wgsl_kb_int = round(wgsl_b / 1024)
+    wasm_kb_1d = f"{wasm_b / 1024:.1f}"
+    wgsl_kb_1d = f"{wgsl_b / 1024:.1f}"
+    kernels = int(ai_meta["kernel_count"])
+    proofs = int(ai_meta["total_proofs"])
+    total_mods = sum(len(x["modules"]) for x in std_ns)
+    ns_count = len(std_ns)
+    return {
+        "README_AI_DEMO": (
+            f"Want to try a **100% Taut-written & Taut-compiled** quantized LLM engine "
+            f"(`{wasm_kb_int} KB` Wasm32 SIMD + `{wgsl_kb_int} KB` WebGPU WGSL, {kernels} kernels, {proofs} proofs verified, zero ONNX/Transformers.js) "
+            f"running `Qwen2.5-0.5B` & `SmolLM2` GGUF models right in your browser? Open the **[Live AI Demo →](https://taut-lang.github.io/ai-demo/)**."
+        ),
+        "HOME_AI_DEMO_CARD": (
+            f'          <a href="./ai-demo/">\n'
+            f'            <span><strong>Live Taut-Compiled Browser AI Demo</strong><span>{wasm_kb_int} KB Wasm32 SIMD + {wgsl_kb_int} KB zero-extension WebGPU WGSL ({kernels} kernels, {proofs} proofs) compiled directly from pure <code>.taut</code> — runs Qwen2.5-0.5B &amp; SmolLM2 GGUF locally with zero ONNX/Transformers.js.</span></span>\n'
+            f'            <span class="link-kind">WebGPU / CPU</span>\n'
+            f'          </a>'
+        ),
+        "HOME_STDLIB_CARD": (
+            f'          <a href="./stdlib/">\n'
+            f'            <span><strong>Standard Library Reference</strong><span>Auto-generated searchable catalog of all {ns_count} <code>std/</code> namespaces ({total_mods} modules): collections, cyclic_graph, ai, nn, gpu, simd, net, web, db, ui, verify, lock, evolve, and more.</span></span>\n'
+            f'            <span class="link-kind">{ns_count} Namespaces</span>\n'
+            f'          </a>'
+        ),
+        "AI_DEMO_SUMMARY": (
+            f'          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with <code>@derive(ToJson)</code>, flat-pool 151k-vocab GPT-2 byte-level BPE (<code>std.ai.bpe</code>), Top-K/Top-P sampling, {kernels} quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> ({proofs} proofs), and compiled by <code>taut build</code> into <strong>{wasm_kb_int} KB of Wasm32 SIMD + {wgsl_kb_int} KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p>'
+        ),
+        "AI_DEMO_PROOF_STRIP": (
+            f'        <div class="ai-proof-strip" aria-label="Taut compiled engine footprint and verification summary">\n'
+            f'          <div class="ai-proof-card">\n'
+            f'            <strong id="proof-wasm">{wasm_kb_1d} KB .wasm</strong>\n'
+            f'            <span>Standalone Wasm32 SIMD (<code>-msimd128</code>, zero libc) vs ~25 MB ONNX Runtime</span>\n'
+            f'          </div>\n'
+            f'          <div class="ai-proof-card">\n'
+            f'            <strong id="proof-wgsl">{wgsl_kb_1d} KB &middot; {kernels} kernels</strong>\n'
+            f'            <span>Portable zero-extension WebGPU WGSL, <code>naga</code>-validated from single-source <code>@gpu.kernel</code></span>\n'
+            f'          </div>\n'
+            f'          <div class="ai-proof-card">\n'
+            f'            <strong id="proof-proofs">{proofs} proofs</strong>\n'
+            f'            <span>L0/L1 verified by <code>taut check</code> (barrier uniformity, race-freedom &amp; bounds)</span>\n'
+            f'          </div>\n'
+            f'          <div class="ai-proof-card">\n'
+            f'            <strong id="proof-rc">0 live</strong>\n'
+            f'            <span>Perceus zero-GC reference counting &mdash; live telemetry updated every token</span>\n'
+            f'          </div>\n'
+            f'        </div>'
+        ),
+    }
+
+
 # ============================================================================
 # 3. Main Orchestrator & --check Drift Guard
 # ============================================================================
 
 def sync_all(check_only: bool = False) -> int:
     perf = json.loads((ROOT / "benchmarks/latest_perf.json").read_text(encoding="utf-8"))
+    ai_meta = json.loads((ROOT / "site/ai-demo/taut_meta.json").read_text(encoding="utf-8"))
     keywords, multi_ops, single_ops = extract_lexer_inventory()
     std_ns = extract_std_inventory()
     attr_groups = extract_domain_attrs()
     cli_cmds = extract_cli_commands()
     error_groups = extract_error_codes()
     adrs = extract_adrs()
+    ai_blocks = render_ai_demo_blocks(ai_meta, std_ns)
 
     outputs: dict[Path, str] = {}
 
@@ -1112,14 +1169,24 @@ def sync_all(check_only: bool = False) -> int:
     idx_txt = idx_path.read_text(encoding="utf-8")
     for marker, html_frag in render_index_benchmarks(perf).items():
         idx_txt = replace_block(idx_txt, marker, html_frag)
+    idx_txt = replace_block(idx_txt, "HOME_AI_DEMO_CARD", ai_blocks["HOME_AI_DEMO_CARD"])
+    idx_txt = replace_block(idx_txt, "HOME_STDLIB_CARD", ai_blocks["HOME_STDLIB_CARD"])
     outputs[idx_path] = idx_txt
 
-    # 7. README.md
+    # 7. site/ai-demo/index.html
+    ai_idx_path = ROOT / "site/ai-demo/index.html"
+    ai_idx_txt = ai_idx_path.read_text(encoding="utf-8")
+    ai_idx_txt = replace_block(ai_idx_txt, "AI_DEMO_SUMMARY", ai_blocks["AI_DEMO_SUMMARY"])
+    ai_idx_txt = replace_block(ai_idx_txt, "AI_DEMO_PROOF_STRIP", ai_blocks["AI_DEMO_PROOF_STRIP"])
+    outputs[ai_idx_path] = ai_idx_txt
+
+    # 8. README.md
     readme_path = ROOT / "README.md"
     rd_txt = readme_path.read_text(encoding="utf-8")
     readme_perf, readme_stdlib = render_readme_blocks(perf, std_ns)
     rd_txt = replace_block(rd_txt, "README_PERF", readme_perf)
     rd_txt = replace_block(rd_txt, "README_STDLIB", readme_stdlib)
+    rd_txt = replace_block(rd_txt, "README_AI_DEMO", ai_blocks["README_AI_DEMO"])
     outputs[readme_path] = rd_txt
 
     drifted: list[Path] = []

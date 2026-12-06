@@ -6,11 +6,11 @@ This guide documents how Taut's multi-platform pre-releases work today under `ta
 
 ## 1. Cutting a Multi-Platform Release (Automated)
 
-Pushing any tag matching `v*` (e.g. `v0.2.0`) triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml):
+Pushing any tag matching `v*` (e.g. `v0.4.0`) triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 
 ```bash
-git tag -a v0.2.0 -m "Taut v0.2.0 release"
-git push origin v0.2.0
+git tag -a v0.4.0 -m "Taut v0.4.0 release"
+git push origin v0.4.0
 ```
 
 The workflow automatically builds and attaches all **9 targets**:
@@ -25,7 +25,7 @@ The workflow automatically builds and attaches all **9 targets**:
 9. `taut-<tag>-i686-pc-windows-msvc.zip` (Windows x86)
 10. `SHA256SUMS.txt` (SHA-256 checksums for every artifact)
 
-Tags containing `-` (`-alpha.2`, `-beta.1`, `-rc.1`) are automatically marked **`prerelease: true`** on GitHub; stable tags (e.g. `v0.2.0`) also automatically:
+Tags containing `-` (`-alpha.2`, `-beta.1`, `-rc.1`) are automatically marked **`prerelease: true`** on GitHub; stable tags (e.g. `v0.4.0`) also automatically:
 - Update `Formula/taut.rb` in `taut-lang/homebrew-tap` (when `HOMEBREW_TAP_TOKEN` secret is set; `taut.rb` is not uploaded to GitHub Releases)
 - Open a version PR directly against `microsoft/winget-pkgs` via `packaging/scripts/submit-winget-pr.sh` (when `WINGET_PR_TOKEN` secret is set; WinGet manifests are not uploaded to GitHub Releases)
 - Push all 8 Linux `.deb`/`.rpm` packages to Gemfury (`taut-lang`) (when `FURY_TOKEN` secret is set)
@@ -74,4 +74,4 @@ The main repository now lives at **`https://github.com/taut-lang/taut`** (with G
 2. Nearest ancestor/CWD `std/` directory (for local development checkouts)
 3. Relative to the running `taut` executable: `<exe_dir>/std`, `<prefix>/std`, `<prefix>/share/taut/std` (Homebrew / `.deb` / `.rpm` / `install.sh` / `setup-taut`), `<prefix>/lib/taut/std`
 
-This guarantees that `taut check`, `taut run`, and `taut build` find all 21 `std/` namespaces immediately after installation with zero environment configuration.
+This guarantees that `taut check`, `taut run`, and `taut build` find all 27 `std/` namespaces immediately after installation with zero environment configuration.
