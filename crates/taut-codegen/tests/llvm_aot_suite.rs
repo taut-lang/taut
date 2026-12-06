@@ -10700,28 +10700,28 @@ pub fn main() Int {
     var dbl = text_to_bytes("ab")
     dbl = bytes_append(dbl, dbl)
 
-    let all_ok = r1 == "got:hello_world_12345" &&
-        r2 == "iflet:abc_xyz" &&
-        r3 == "loc:local_payload" &&
-        b1.key == None &&
-        opt == None &&
-        sum == 60 &&
-        (1, 2) == (1, 2) &&
-        (1, 2) != (1, 3) &&
-        t1 == t2 &&
-        t1 != t3 &&
-        t1.hash() == t2.hash() &&
-        ok1 == ok2 &&
-        ok1 != err1 &&
-        d_tup == "(1, hi, Some([2, 3]))" &&
-        d_res == "Ok(42)" &&
-        bytes_to_text(buf) == "hello, world!" &&
-        bytes_to_text(snap) == "hello" &&
-        bytes_to_text(dbl) == "abab" &&
-        text_to_bytes("xyz") == text_to_bytes("xyz") &&
-        text_to_bytes("xyz") != text_to_bytes("xyw") &&
-        CT_CHECK == 33
-    if all_ok { 42 } else { 1 }
+    if r1 != "got:hello_world_12345" { return 1 }
+    if r2 != "iflet:abc_xyz" { return 2 }
+    if r3 != "loc:local_payload" { return 3 }
+    if b1.key != None { return 4 }
+    if opt != None { return 5 }
+    if sum != 60 { return 6 }
+    if !((1, 2) == (1, 2)) { return 7 }
+    if !((1, 2) != (1, 3)) { return 8 }
+    if !(t1 == t2) { return 9 }
+    if !(t1 != t3) { return 10 }
+    if t1.hash() != t2.hash() { return 11 }
+    if !(ok1 == ok2) { return 12 }
+    if !(ok1 != err1) { return 13 }
+    if d_tup != "(1, hi, Some([2, 3]))" { return 14 }
+    if d_res != "Ok(42)" { return 15 }
+    if bytes_to_text(buf) != "hello, world!" { return 16 }
+    if bytes_to_text(snap) != "hello" { return 17 }
+    if bytes_to_text(dbl) != "abab" { return 18 }
+    if !(text_to_bytes("xyz") == text_to_bytes("xyz")) { return 19 }
+    if !(text_to_bytes("xyz") != text_to_bytes("xyw")) { return 20 }
+    if CT_CHECK != 33 { return 21 }
+    42
 }
 "#;
     let prog = taut_syntax::parse(src).expect("parse");

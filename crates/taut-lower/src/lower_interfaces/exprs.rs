@@ -2944,6 +2944,7 @@ impl LowerCtx {
         Some(final_fn)
     }
 
+    #[inline(never)]
     fn lower_elem_eq(
         &mut self,
         lhs: Expr,
@@ -2986,6 +2987,7 @@ impl LowerCtx {
         }
     }
 
+    #[inline(never)]
     fn build_structural_eq(
         &mut self,
         lhs: Expr,
@@ -3365,6 +3367,7 @@ impl LowerCtx {
         }
     }
 
+    #[inline(never)]
     fn lower_elem_hash(
         &mut self,
         val: Expr,
@@ -3389,6 +3392,7 @@ impl LowerCtx {
             .unwrap_or(Expr { kind: ExprKind::Int(0), span: sp })
     }
 
+    #[inline(never)]
     fn build_structural_hash(
         &mut self,
         val: Expr,
@@ -3676,6 +3680,7 @@ impl LowerCtx {
         }
     }
 
+    #[inline(never)]
     fn lower_elem_display(
         &mut self,
         val: Expr,
@@ -3700,6 +3705,7 @@ impl LowerCtx {
             .unwrap_or(Expr { kind: ExprKind::Str("".into()), span: sp })
     }
 
+    #[inline(never)]
     fn build_structural_display(
         &mut self,
         val: Expr,
