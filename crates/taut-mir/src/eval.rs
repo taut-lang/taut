@@ -1387,6 +1387,45 @@ fn try_eval_builtin_call(
             MirValue::Bytes(_) => Ok(Some(MirValue::Bytes(Vec::new()))),
             other => Err(format!("`bytes_clear` expects Bytes, got {:?}", other)),
         },
+        "bytes_push_u16_le" | "bytes_push_u16_be" if args.len() == 2 => match &args[0] {
+            MirValue::Bytes(dst) => {
+                let v = args[1].as_i64()? as u16;
+                let mut out = dst.clone();
+                if fn_name == "bytes_push_u16_le" {
+                    out.extend_from_slice(&v.to_le_bytes());
+                } else {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+                Ok(Some(MirValue::Bytes(out)))
+            }
+            other => Err(format!("`{fn_name}` expects Bytes, got {:?}", other)),
+        },
+        "bytes_push_u32_le" | "bytes_push_u32_be" if args.len() == 2 => match &args[0] {
+            MirValue::Bytes(dst) => {
+                let v = args[1].as_i64()? as u32;
+                let mut out = dst.clone();
+                if fn_name == "bytes_push_u32_le" {
+                    out.extend_from_slice(&v.to_le_bytes());
+                } else {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+                Ok(Some(MirValue::Bytes(out)))
+            }
+            other => Err(format!("`{fn_name}` expects Bytes, got {:?}", other)),
+        },
+        "bytes_push_u64_le" | "bytes_push_u64_be" if args.len() == 2 => match &args[0] {
+            MirValue::Bytes(dst) => {
+                let v = args[1].as_i64()? as u64;
+                let mut out = dst.clone();
+                if fn_name == "bytes_push_u64_le" {
+                    out.extend_from_slice(&v.to_le_bytes());
+                } else {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+                Ok(Some(MirValue::Bytes(out)))
+            }
+            other => Err(format!("`{fn_name}` expects Bytes, got {:?}", other)),
+        },
         "list_slice" if args.len() == 3 => match &args[0] {
             MirValue::List(xs) => {
                 let len = xs.len() as i64;
@@ -1825,6 +1864,24 @@ fn eval_method_call(
                             None,
                         ));
                     }
+                    ("ok_or", 1) => {
+                        return Ok((
+                            if variant == "Some" {
+                                MirValue::Enum {
+                                    enum_name: "Result".into(),
+                                    variant: "Ok".into(),
+                                    fields: vec![fields.first().cloned().unwrap_or(MirValue::Unit)],
+                                }
+                            } else {
+                                MirValue::Enum {
+                                    enum_name: "Result".into(),
+                                    variant: "Err".into(),
+                                    fields: vec![args[0].clone()],
+                                }
+                            },
+                            None,
+                        ));
+                    }
                     _ => {}
                 }
             } else if enum_name == "Result" {
@@ -1837,6 +1894,26 @@ fn eval_method_call(
                                 fields.first().cloned().unwrap_or(MirValue::Unit)
                             } else {
                                 args[0].clone()
+                            },
+                            None,
+                        ));
+                    }
+                    ("ok", 0) => {
+                        return Ok((
+                            if variant == "Ok" {
+                                opt_some(fields.first().cloned().unwrap_or(MirValue::Unit))
+                            } else {
+                                opt_none()
+                            },
+                            None,
+                        ));
+                    }
+                    ("err", 0) => {
+                        return Ok((
+                            if variant == "Err" {
+                                opt_some(fields.first().cloned().unwrap_or(MirValue::Unit))
+                            } else {
+                                opt_none()
                             },
                             None,
                         ));
@@ -1870,6 +1947,19 @@ fn eval_method_call(
         MirValue::Text(s) if method == "is_empty" && args.is_empty() => {
             Ok((MirValue::Bool(s.is_empty()), None))
         }
+        MirValue::Text(s) if method == "byte_at" && args.len() == 1 => {
+            let idx = args[0].as_i64()?;
+            let b = s.as_bytes();
+            let v = if idx >= 0 && (idx as usize) < b.len() {
+                b[idx as usize] as i64
+            } else {
+                -1
+            };
+            Ok((MirValue::Int(v), None))
+        }
+        MirValue::Text(s) if method == "to_bytes" && args.is_empty() => {
+            Ok((MirValue::Bytes(s.into_bytes()), None))
+        }
         MirValue::Bytes(mut bs) => match method {
             "len" if args.is_empty() => Ok((MirValue::Int(bs.len() as i64), None)),
             "is_empty" if args.is_empty() => Ok((MirValue::Bool(bs.is_empty()), None)),
@@ -1879,6 +1969,97 @@ fn eval_method_call(
             )),
             "push" if args.len() == 1 => {
                 bs.push((args[0].as_i64()? & 0xFF) as u8);
+                Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+            }
+            "push_u16_le" | "push_u16_be" if args.len() == 1 => {
+                let v = args[0].as_i64()? as u16;
+                if method == "push_u16_le" {
+                    bs.extend_from_slice(&v.to_le_bytes());
+                } else {
+                    bs.extend_from_slice(&v.to_be_bytes());
+                }
+                Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+            }
+            "push_u32_le" | "push_u32_be" if args.len() == 1 => {
+                let v = args[0].as_i64()? as u32;
+                if method == "push_u32_le" {
+                    bs.extend_from_slice(&v.to_le_bytes());
+                } else {
+                    bs.extend_from_slice(&v.to_be_bytes());
+                }
+                Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+            }
+            "push_u64_le" | "push_u64_be" if args.len() == 1 => {
+                let v = args[0].as_i64()? as u64;
+                if method == "push_u64_le" {
+                    bs.extend_from_slice(&v.to_le_bytes());
+                } else {
+                    bs.extend_from_slice(&v.to_be_bytes());
+                }
+                Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+            }
+            "read_u16_le" | "read_u16_be" if args.len() == 1 => {
+                let off = args[0].as_i64()?;
+                let v = if off >= 0 && (off as usize) + 2 <= bs.len() {
+                    let s = off as usize;
+                    let b2 = [bs[s], bs[s + 1]];
+                    (if method == "read_u16_le" { u16::from_le_bytes(b2) } else { u16::from_be_bytes(b2) }) as i64
+                } else {
+                    0
+                };
+                Ok((MirValue::Int(v), None))
+            }
+            "read_u32_le" | "read_u32_be" if args.len() == 1 => {
+                let off = args[0].as_i64()?;
+                let v = if off >= 0 && (off as usize) + 4 <= bs.len() {
+                    let s = off as usize;
+                    let b4 = [bs[s], bs[s + 1], bs[s + 2], bs[s + 3]];
+                    (if method == "read_u32_le" { u32::from_le_bytes(b4) } else { u32::from_be_bytes(b4) }) as i64
+                } else {
+                    0
+                };
+                Ok((MirValue::Int(v), None))
+            }
+            "read_u64_le" | "read_u64_be" if args.len() == 1 => {
+                let off = args[0].as_i64()?;
+                let v = if off >= 0 && (off as usize) + 8 <= bs.len() {
+                    let s = off as usize;
+                    let mut b8 = [0u8; 8];
+                    b8.copy_from_slice(&bs[s..s + 8]);
+                    (if method == "read_u64_le" { u64::from_le_bytes(b8) } else { u64::from_be_bytes(b8) }) as i64
+                } else {
+                    0
+                };
+                Ok((MirValue::Int(v), None))
+            }
+            "write_u16_le" | "write_u16_be" if args.len() == 2 => {
+                let off = args[0].as_i64()?;
+                let v = args[1].as_i64()? as u16;
+                if off >= 0 && (off as usize) + 2 <= bs.len() {
+                    let s = off as usize;
+                    let enc = if method == "write_u16_le" { v.to_le_bytes() } else { v.to_be_bytes() };
+                    bs[s..s + 2].copy_from_slice(&enc);
+                }
+                Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+            }
+            "write_u32_le" | "write_u32_be" if args.len() == 2 => {
+                let off = args[0].as_i64()?;
+                let v = args[1].as_i64()? as u32;
+                if off >= 0 && (off as usize) + 4 <= bs.len() {
+                    let s = off as usize;
+                    let enc = if method == "write_u32_le" { v.to_le_bytes() } else { v.to_be_bytes() };
+                    bs[s..s + 4].copy_from_slice(&enc);
+                }
+                Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+            }
+            "write_u64_le" | "write_u64_be" if args.len() == 2 => {
+                let off = args[0].as_i64()?;
+                let v = args[1].as_i64()? as u64;
+                if off >= 0 && (off as usize) + 8 <= bs.len() {
+                    let s = off as usize;
+                    let enc = if method == "write_u64_le" { v.to_le_bytes() } else { v.to_be_bytes() };
+                    bs[s..s + 8].copy_from_slice(&enc);
+                }
                 Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
             }
             "append" if args.len() == 1 => match &args[0] {

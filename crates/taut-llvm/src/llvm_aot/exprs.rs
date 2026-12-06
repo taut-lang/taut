@@ -1539,6 +1539,16 @@ impl<'a> LlvmFnGen<'a> {
             ExprKind::List(elems) => {
                 if let Some(exp) = expected_ty {
                     if let Some((elem_ty, alen, stride, false)) = self.array_layout(exp) {
+                        if !elems.is_empty() && elems.len() == alen && matches!(stride, 1 | 2 | 4 | 8) {
+                            if let Some(raw_bytes) = self.try_pack_const_scalar_bytes(elems, Some(&elem_ty), stride) {
+                                let total_bytes = (alen * stride) as i64;
+                                let cap_words = ((alen * stride).div_ceil(8).max(1)) as i64;
+                                let gname = self.intern_const_obj_global(12, total_bytes, cap_words, raw_bytes);
+                                let obj = self.fresh_tmp();
+                                self.code.push_str(&format!("  {} = ptrtoint ptr @{} to i64\n", obj, gname));
+                                return Ok(obj);
+                            }
+                        }
                         let total_bytes = alen * stride;
                         let obj = self.fresh_tmp();
                         let base = self.fresh_tmp();
@@ -1601,6 +1611,16 @@ impl<'a> LlvmFnGen<'a> {
                     .or_else(|| elems.first().and_then(|e| self.scalar2_elem_info(&self.infer_expr_type(e))))
                     .is_some()
                 {
+                    let exp_et = expected_ty.and_then(|t| self.list_elem_ty(t));
+                    if !elems.is_empty() {
+                        if let Some(raw_bytes) = self.try_pack_const_scalar_bytes(elems, exp_et.as_ref(), 2) {
+                            let cap_words = ((elems.len() * 2).div_ceil(8).max(1)) as i64;
+                            let gname = self.intern_const_obj_global(20, elems.len() as i64, cap_words, raw_bytes);
+                            let obj = self.fresh_tmp();
+                            self.code.push_str(&format!("  {} = ptrtoint ptr @{} to i64\n", obj, gname));
+                            return Ok(obj);
+                        }
+                    }
                     let obj = self.fresh_tmp();
                     self.code.push_str(&format!(
                         "  {} = call i64 @taut_flat_list_filled(i64 {}, i64 2, ptr null)\n",
@@ -1637,6 +1657,16 @@ impl<'a> LlvmFnGen<'a> {
                     .or_else(|| elems.first().and_then(|e| self.scalar4_elem_info(&self.infer_expr_type(e))))
                     .is_some()
                 {
+                    let exp_et = expected_ty.and_then(|t| self.list_elem_ty(t));
+                    if !elems.is_empty() {
+                        if let Some(raw_bytes) = self.try_pack_const_scalar_bytes(elems, exp_et.as_ref(), 4) {
+                            let cap_words = ((elems.len() * 4).div_ceil(8).max(1)) as i64;
+                            let gname = self.intern_const_obj_global(19, elems.len() as i64, cap_words, raw_bytes);
+                            let obj = self.fresh_tmp();
+                            self.code.push_str(&format!("  {} = ptrtoint ptr @{} to i64\n", obj, gname));
+                            return Ok(obj);
+                        }
+                    }
                     let obj = self.fresh_tmp();
                     self.code.push_str(&format!(
                         "  {} = call i64 @taut_flat_list_filled(i64 {}, i64 4, ptr null)\n",
@@ -1725,6 +1755,15 @@ impl<'a> LlvmFnGen<'a> {
                     .as_ref()
                     .is_some_and(|et| self.type_is_rc(et))
                     || elems.iter().any(|e| self.expr_produces_rc(e));
+                if !elem_is_rc && !elems.is_empty() {
+                    if let Some(raw_bytes) = self.try_pack_const_scalar_bytes(elems, exp_elem_ty.as_ref(), 8) {
+                        let n = elems.len() as i64;
+                        let gname = self.intern_const_obj_global(TAG_LIST, n, n, raw_bytes);
+                        let obj = self.fresh_tmp();
+                        self.code.push_str(&format!("  {} = ptrtoint ptr @{} to i64\n", obj, gname));
+                        return Ok(obj);
+                    }
+                }
                 let obj = self.fresh_tmp();
                 self.code.push_str(&format!(
                     "  {} = call i64 @taut_rc_alloc(i64 {}, i64 {})\n",

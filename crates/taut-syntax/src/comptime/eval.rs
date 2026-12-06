@@ -1402,6 +1402,60 @@ impl<'a> Evaluator<'a> {
                 CtVal::Bytes(_) => return Ok(Some(CtVal::Bytes(Box::new(Vec::new())))),
                 _ => return Err(Flow::Err("bytes_clear expects Bytes".into())),
             },
+            "bytes_push_u16_le" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(dst) => {
+                    let v = expect_int(&vals[1])? as u16;
+                    let mut out = dst.as_ref().clone();
+                    out.extend_from_slice(&v.to_le_bytes());
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_push_u16_le expects (Bytes, Int)".into())),
+            },
+            "bytes_push_u16_be" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(dst) => {
+                    let v = expect_int(&vals[1])? as u16;
+                    let mut out = dst.as_ref().clone();
+                    out.extend_from_slice(&v.to_be_bytes());
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_push_u16_be expects (Bytes, Int)".into())),
+            },
+            "bytes_push_u32_le" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(dst) => {
+                    let v = expect_int(&vals[1])? as u32;
+                    let mut out = dst.as_ref().clone();
+                    out.extend_from_slice(&v.to_le_bytes());
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_push_u32_le expects (Bytes, Int)".into())),
+            },
+            "bytes_push_u32_be" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(dst) => {
+                    let v = expect_int(&vals[1])? as u32;
+                    let mut out = dst.as_ref().clone();
+                    out.extend_from_slice(&v.to_be_bytes());
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_push_u32_be expects (Bytes, Int)".into())),
+            },
+            "bytes_push_u64_le" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(dst) => {
+                    let v = expect_int(&vals[1])? as u64;
+                    let mut out = dst.as_ref().clone();
+                    out.extend_from_slice(&v.to_le_bytes());
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_push_u64_le expects (Bytes, Int)".into())),
+            },
+            "bytes_push_u64_be" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(dst) => {
+                    let v = expect_int(&vals[1])? as u64;
+                    let mut out = dst.as_ref().clone();
+                    out.extend_from_slice(&v.to_be_bytes());
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_push_u64_be expects (Bytes, Int)".into())),
+            },
             "list_slice" if vals.len() == 3 => match &vals[0] {
                 CtVal::List(xs) => {
                     let len = xs.len() as i64;

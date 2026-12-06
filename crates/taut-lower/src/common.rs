@@ -26,6 +26,12 @@ pub fn is_consuming_cow_builtin(name: &str) -> bool {
             | "bytes_write_u32_be"
             | "bytes_write_u64_le"
             | "bytes_write_u64_be"
+            | "bytes_push_u16_le"
+            | "bytes_push_u16_be"
+            | "bytes_push_u32_le"
+            | "bytes_push_u32_be"
+            | "bytes_push_u64_le"
+            | "bytes_push_u64_be"
             | "bytes_copy_range"
             | "bytes_append"
             | "bytes_push_text"
@@ -492,6 +498,12 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "bytes_write_u32_be", c_symbol: "taut_bytes_write_u32_be", arity: 3, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "bytes_write_u64_le", c_symbol: "taut_bytes_write_u64_le", arity: 3, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "bytes_write_u64_be", c_symbol: "taut_bytes_write_u64_be", arity: 3, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
+    CoreSyscallSpec { taut_name: "bytes_push_u16_le", c_symbol: "taut_bytes_push_u16_le", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
+    CoreSyscallSpec { taut_name: "bytes_push_u16_be", c_symbol: "taut_bytes_push_u16_be", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
+    CoreSyscallSpec { taut_name: "bytes_push_u32_le", c_symbol: "taut_bytes_push_u32_le", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
+    CoreSyscallSpec { taut_name: "bytes_push_u32_be", c_symbol: "taut_bytes_push_u32_be", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
+    CoreSyscallSpec { taut_name: "bytes_push_u64_le", c_symbol: "taut_bytes_push_u64_le", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
+    CoreSyscallSpec { taut_name: "bytes_push_u64_be", c_symbol: "taut_bytes_push_u64_be", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "bytes_slice", c_symbol: "taut_bytes_slice", arity: 3, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "BytesSlice" },
     CoreSyscallSpec { taut_name: "slice_len", c_symbol: "taut_slice_len", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "slice_get", c_symbol: "taut_slice_get", arity: 2, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "UInt8" },

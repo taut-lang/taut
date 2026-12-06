@@ -3068,13 +3068,22 @@ impl CheckerCtx {
                         vec![mk_param("self", self_ty, false), mk_param("fallback", inner.clone(), false)],
                         Some(inner),
                     )),
+                    "ok_or" => {
+                        let mut f = mk_fn(
+                            "ok_or",
+                            vec![mk_param("self", self_ty, false), mk_param("err", named_ty("E"), false)],
+                            Some(generic_ty("Result", vec![inner, named_ty("E")])),
+                        );
+                        f.type_params = vec!["E".into()];
+                        Some(f)
+                    }
                     _ => None,
                 }
             }
             "Result" => {
                 let ok_ty = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
                 let err_ty = type_args.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
-                let self_ty = generic_ty("Result", vec![ok_ty.clone(), err_ty]);
+                let self_ty = generic_ty("Result", vec![ok_ty.clone(), err_ty.clone()]);
                 match method_name {
                     "is_ok" => Some(mk_fn("is_ok", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
                     "is_err" => Some(mk_fn("is_err", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
@@ -3083,6 +3092,8 @@ impl CheckerCtx {
                         vec![mk_param("self", self_ty, false), mk_param("fallback", ok_ty.clone(), false)],
                         Some(ok_ty),
                     )),
+                    "ok" => Some(mk_fn("ok", vec![mk_param("self", self_ty, false)], Some(generic_ty("Option", vec![ok_ty])))),
+                    "err" => Some(mk_fn("err", vec![mk_param("self", self_ty, false)], Some(generic_ty("Option", vec![err_ty])))),
                     _ => None,
                 }
             }
@@ -3091,9 +3102,44 @@ impl CheckerCtx {
                 match method_name {
                     "len" => Some(mk_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
                     "is_empty" => Some(mk_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
-                    "push" => Some(mk_fn(
-                        "push",
+                    "push"
+                    | "push_u16_le"
+                    | "push_u16_be"
+                    | "push_u32_le"
+                    | "push_u32_be"
+                    | "push_u64_le"
+                    | "push_u64_be" => Some(mk_fn(
+                        method_name,
                         vec![mk_param("self", self_ty, true), mk_param("val", named_ty("AnyInt"), false)],
+                        None,
+                    )),
+                    "read_u16_le" | "read_u16_be" => Some(mk_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false), mk_param("off", named_ty("AnyInt"), false)],
+                        Some(named_ty("UInt16")),
+                    )),
+                    "read_u32_le" | "read_u32_be" => Some(mk_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false), mk_param("off", named_ty("AnyInt"), false)],
+                        Some(named_ty("UInt32")),
+                    )),
+                    "read_u64_le" | "read_u64_be" => Some(mk_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false), mk_param("off", named_ty("AnyInt"), false)],
+                        Some(named_ty("UInt64")),
+                    )),
+                    "write_u16_le"
+                    | "write_u16_be"
+                    | "write_u32_le"
+                    | "write_u32_be"
+                    | "write_u64_le"
+                    | "write_u64_be" => Some(mk_fn(
+                        method_name,
+                        vec![
+                            mk_param("self", self_ty, true),
+                            mk_param("off", named_ty("AnyInt"), false),
+                            mk_param("val", named_ty("AnyInt"), false),
+                        ],
                         None,
                     )),
                     "append" => Some(mk_fn(
@@ -3126,6 +3172,12 @@ impl CheckerCtx {
                 match method_name {
                     "len" => Some(mk_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
                     "is_empty" => Some(mk_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "byte_at" => Some(mk_fn(
+                        "byte_at",
+                        vec![mk_param("self", self_ty, false), mk_param("idx", named_ty("AnyInt"), false)],
+                        Some(named_ty("Int")),
+                    )),
+                    "to_bytes" => Some(mk_fn("to_bytes", vec![mk_param("self", self_ty, false)], Some(named_ty("Bytes")))),
                     _ => None,
                 }
             }

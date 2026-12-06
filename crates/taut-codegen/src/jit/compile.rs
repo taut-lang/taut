@@ -170,6 +170,12 @@ impl JitProgram {
         jit_builder.symbol("taut_bytes_write_u32_be", systems::taut_bytes_write_u32_be as *const u8);
         jit_builder.symbol("taut_bytes_write_u64_le", systems::taut_bytes_write_u64_le as *const u8);
         jit_builder.symbol("taut_bytes_write_u64_be", systems::taut_bytes_write_u64_be as *const u8);
+        jit_builder.symbol("taut_bytes_push_u16_le", systems::taut_bytes_push_u16_le as *const u8);
+        jit_builder.symbol("taut_bytes_push_u16_be", systems::taut_bytes_push_u16_be as *const u8);
+        jit_builder.symbol("taut_bytes_push_u32_le", systems::taut_bytes_push_u32_le as *const u8);
+        jit_builder.symbol("taut_bytes_push_u32_be", systems::taut_bytes_push_u32_be as *const u8);
+        jit_builder.symbol("taut_bytes_push_u64_le", systems::taut_bytes_push_u64_le as *const u8);
+        jit_builder.symbol("taut_bytes_push_u64_be", systems::taut_bytes_push_u64_be as *const u8);
         jit_builder.symbol("taut_bytes_slice", systems::taut_bytes_slice as *const u8);
         jit_builder.symbol("taut_slice_len", systems::taut_slice_len as *const u8);
         jit_builder.symbol("taut_slice_get", systems::taut_slice_get as *const u8);
@@ -3303,6 +3309,12 @@ mod registry_parity_tests {
                         | "bytes_write_u32_be"
                         | "bytes_write_u64_le"
                         | "bytes_write_u64_be"
+                        | "bytes_push_u16_le"
+                        | "bytes_push_u16_be"
+                        | "bytes_push_u32_le"
+                        | "bytes_push_u32_be"
+                        | "bytes_push_u64_le"
+                        | "bytes_push_u64_be"
                         | "bytes_slice"
                         | "slice_len"
                         | "slice_get"

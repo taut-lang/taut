@@ -1,6 +1,118 @@
 use super::*;
 
 impl<'a, 'b> FnLower<'a, 'b> {
+    fn try_eval_const_scalar_word(&self, e: &Expr, expected_elem_ty: Option<&TypeExpr>) -> Option<i64> {
+        let exp_name = expected_elem_ty.and_then(|t| match resolve_alias_ty(t, self.alias_bases) {
+            TypeExpr::Named { name, .. } => Some(name),
+            _ => None,
+        });
+        if matches!(exp_name.as_deref(), Some("Float16" | "BFloat16")) {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Int(n) => match exp_name.as_deref() {
+                Some("Float32") => Some((*n as f32).to_bits() as u32 as i64),
+                Some("Float" | "Float64") => Some((*n as f64).to_bits() as i64),
+                _ => Some(*n),
+            },
+            ExprKind::Float(x) => match exp_name.as_deref() {
+                Some("Float32") => Some((*x as f32).to_bits() as u32 as i64),
+                _ => Some(x.to_bits() as i64),
+            },
+            ExprKind::Bool(b) => Some(if *b { 1 } else { 0 }),
+            ExprKind::Unary { op: UnOp::Neg, expr: operand } => match &operand.kind {
+                ExprKind::Int(n) => {
+                    let v = n.wrapping_neg();
+                    match exp_name.as_deref() {
+                        Some("Float32") => Some((v as f32).to_bits() as u32 as i64),
+                        Some("Float" | "Float64") => Some((v as f64).to_bits() as i64),
+                        _ => Some(v),
+                    }
+                }
+                ExprKind::Float(x) => {
+                    let v = -*x;
+                    match exp_name.as_deref() {
+                        Some("Float32") => Some((v as f32).to_bits() as u32 as i64),
+                        _ => Some(v.to_bits() as i64),
+                    }
+                }
+                _ => None,
+            },
+            ExprKind::Cast { expr: inner, ty } => {
+                let target_name = match resolve_alias_ty(ty, self.alias_bases) {
+                    TypeExpr::Named { name, .. } => name,
+                    _ => return None,
+                };
+                match target_name.as_str() {
+                    "Float16" | "BFloat16" => None,
+                    "Float32" => match &inner.kind {
+                        ExprKind::Float(x) => Some((*x as f32).to_bits() as u32 as i64),
+                        ExprKind::Int(n) => Some((*n as f32).to_bits() as u32 as i64),
+                        ExprKind::Unary { op: UnOp::Neg, expr: operand } => match &operand.kind {
+                            ExprKind::Float(x) => Some(((-*x) as f32).to_bits() as u32 as i64),
+                            ExprKind::Int(n) => Some((n.wrapping_neg() as f32).to_bits() as u32 as i64),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    "Float" | "Float64" => match &inner.kind {
+                        ExprKind::Float(x) => Some(x.to_bits() as i64),
+                        ExprKind::Int(n) => Some((*n as f64).to_bits() as i64),
+                        ExprKind::Unary { op: UnOp::Neg, expr: operand } => match &operand.kind {
+                            ExprKind::Float(x) => Some((-*x).to_bits() as i64),
+                            ExprKind::Int(n) => Some((n.wrapping_neg() as f64).to_bits() as i64),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    "Int" | "Int64" | "UInt64" | "USize" => self.try_eval_const_scalar_word(inner, None),
+                    "Int32" => self.try_eval_const_scalar_word(inner, None).map(|v| v as i32 as i64),
+                    "UInt32" => self.try_eval_const_scalar_word(inner, None).map(|v| v as u32 as i64),
+                    "Int16" => self.try_eval_const_scalar_word(inner, None).map(|v| v as i16 as i64),
+                    "UInt16" => self.try_eval_const_scalar_word(inner, None).map(|v| v as u16 as i64),
+                    "Int8" => self.try_eval_const_scalar_word(inner, None).map(|v| v as i8 as i64),
+                    "UInt8" => self.try_eval_const_scalar_word(inner, None).map(|v| v as u8 as i64),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn try_pack_const_obj_words(
+        &self,
+        elems: &[Expr],
+        expected_elem_ty: Option<&TypeExpr>,
+        stride: usize,
+        tag: i64,
+        len: i64,
+    ) -> Option<Vec<u64>> {
+        let total_bytes = elems.len() * stride;
+        let cap_words = total_bytes.div_ceil(8).max(1);
+        let mut raw = Vec::with_capacity(cap_words * 8);
+        for e in elems {
+            let w = self.try_eval_const_scalar_word(e, expected_elem_ty)?;
+            match stride {
+                1 => raw.push(w as u8),
+                2 => raw.extend_from_slice(&(w as u16).to_le_bytes()),
+                4 => raw.extend_from_slice(&(w as u32).to_le_bytes()),
+                8 => raw.extend_from_slice(&w.to_le_bytes()),
+                _ => return None,
+            }
+        }
+        raw.resize(cap_words * 8, 0);
+        let mut words = Vec::with_capacity(5 + cap_words);
+        words.push((-1i64) as u64);
+        words.push(tag as u64);
+        words.push(len as u64);
+        words.push(cap_words as u64);
+        words.push(0u64);
+        for chunk in raw.chunks_exact(8) {
+            words.push(u64::from_le_bytes(chunk.try_into().unwrap()));
+        }
+        Some(words)
+    }
+
     pub(super) fn lower_expr_fresh(
         &mut self,
         expr: &Expr,
@@ -173,6 +285,14 @@ impl<'a, 'b> FnLower<'a, 'b> {
             ExprKind::List(elems) => {
                 if let Some(exp) = expected_ty {
                     if let Some((elem_ty, alen, stride, false)) = self.array_layout(exp) {
+                        if !elems.is_empty() && elems.len() == alen && matches!(stride, 1 | 2 | 4 | 8) {
+                            if let Some(words) = self.try_pack_const_obj_words(elems, Some(&elem_ty), stride, 12, (alen * stride) as i64) {
+                                let boxed = words.into_boxed_slice();
+                                let ptr = boxed.as_ptr() as usize as i64;
+                                self.overflow_rc_masks.push(boxed);
+                                return Ok(self.builder.ins().iconst(types::I64, ptr));
+                            }
+                        }
                         let total_bytes = (alen * stride) as i64;
                         let sz_v = self.builder.ins().iconst(types::I64, total_bytes);
                         let obj = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
@@ -197,6 +317,14 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     .as_ref()
                     .is_some_and(|et| self.type_is_rc(et))
                     || elems.iter().any(|e| self.expr_produces_rc(e));
+                if !elem_is_rc && !elems.is_empty() {
+                    if let Some(words) = self.try_pack_const_obj_words(elems, exp_elem_ty.as_ref(), 8, TAG_LIST, elems.len() as i64) {
+                        let boxed = words.into_boxed_slice();
+                        let ptr = boxed.as_ptr() as usize as i64;
+                        self.overflow_rc_masks.push(boxed);
+                        return Ok(self.builder.ins().iconst(types::I64, ptr));
+                    }
+                }
                 let obj = self.call_rt_2(self.rt.rc_alloc, TAG_LIST, elems.len() as i64);
                 if elem_is_rc {
                     let mv = self.builder.ins().iconst(types::I64, RC_MASK_ALL as i64);

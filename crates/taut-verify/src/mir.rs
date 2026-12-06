@@ -225,9 +225,23 @@ pub fn analyze_function_escapes(f: &FnDecl) -> BTreeSet<String> {
     candidates.difference(&escaped).cloned().collect()
 }
 
+fn expr_is_const_scalar_elem(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        ExprKind::Unary {
+            op: taut_syntax::ast::UnOp::Neg,
+            expr,
+        } => matches!(&expr.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        ExprKind::Cast { expr, .. } => expr_is_const_scalar_elem(expr),
+        _ => false,
+    }
+}
+
 fn expr_is_fresh_local_alloc(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::RecordLit { .. } | ExprKind::List(_) => true,
+        ExprKind::RecordLit { .. } => true,
+        // Non-empty all-constant scalar lists/arrays are interned as immortal `.rodata` globals (`rc = -1`).
+        ExprKind::List(elems) => elems.is_empty() || !elems.iter().all(expr_is_const_scalar_elem),
         ExprKind::Call { callee, .. } => matches!(
             &callee.kind,
             ExprKind::Ident(n) if matches!(n.as_str(), "list_filled" | "bytes_new" | "bytes_filled")
@@ -361,6 +375,11 @@ fn mark_escapes_block(
                         mark_escapes_expr(&args[1].value, true, cands, escaped);
                     }
                 } else {
+                    if let ExprKind::Ident(lhs) = &target.kind {
+                        if cands.contains(lhs) && !expr_is_fresh_local_alloc(value) {
+                            escaped.insert(lhs.clone());
+                        }
+                    }
                     mark_escapes_expr(value, true, cands, escaped);
                 }
             }

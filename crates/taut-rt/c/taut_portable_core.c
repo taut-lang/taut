@@ -843,6 +843,56 @@ int64_t taut_bytes_write_u64_be(int64_t b, int64_t off, int64_t val) {
     return u;
 }
 
+int64_t taut_bytes_push_u16_le(int64_t b, int64_t val) {
+    uint16_t v = (uint16_t)val;
+    uint8_t tmp[2];
+    tmp[0] = (uint8_t)(v & 0xFF);
+    tmp[1] = (uint8_t)((v >> 8) & 0xFF);
+    return taut_bytes_append_raw(b, tmp, 2);
+}
+
+int64_t taut_bytes_push_u16_be(int64_t b, int64_t val) {
+    uint16_t v = (uint16_t)val;
+    uint8_t tmp[2];
+    tmp[0] = (uint8_t)((v >> 8) & 0xFF);
+    tmp[1] = (uint8_t)(v & 0xFF);
+    return taut_bytes_append_raw(b, tmp, 2);
+}
+
+int64_t taut_bytes_push_u32_le(int64_t b, int64_t val) {
+    uint32_t v = (uint32_t)val;
+    uint8_t tmp[4];
+    tmp[0] = (uint8_t)(v & 0xFF);
+    tmp[1] = (uint8_t)((v >> 8) & 0xFF);
+    tmp[2] = (uint8_t)((v >> 16) & 0xFF);
+    tmp[3] = (uint8_t)((v >> 24) & 0xFF);
+    return taut_bytes_append_raw(b, tmp, 4);
+}
+
+int64_t taut_bytes_push_u32_be(int64_t b, int64_t val) {
+    uint32_t v = (uint32_t)val;
+    uint8_t tmp[4];
+    tmp[0] = (uint8_t)((v >> 24) & 0xFF);
+    tmp[1] = (uint8_t)((v >> 16) & 0xFF);
+    tmp[2] = (uint8_t)((v >> 8) & 0xFF);
+    tmp[3] = (uint8_t)(v & 0xFF);
+    return taut_bytes_append_raw(b, tmp, 4);
+}
+
+int64_t taut_bytes_push_u64_le(int64_t b, int64_t val) {
+    uint64_t v = (uint64_t)val;
+    uint8_t tmp[8];
+    for (int i = 0; i < 8; i++) tmp[i] = (uint8_t)((v >> (i * 8)) & 0xFF);
+    return taut_bytes_append_raw(b, tmp, 8);
+}
+
+int64_t taut_bytes_push_u64_be(int64_t b, int64_t val) {
+    uint64_t v = (uint64_t)val;
+    uint8_t tmp[8];
+    for (int i = 0; i < 8; i++) tmp[i] = (uint8_t)((v >> ((7 - i) * 8)) & 0xFF);
+    return taut_bytes_append_raw(b, tmp, 8);
+}
+
 int64_t taut_bytes_slice(int64_t owner, int64_t start, int64_t end) {
     int64_t olen = owner == 0 ? 0 : ((TautObj*)(uintptr_t)owner)->len;
     int64_t st = start < 0 ? 0 : (start > olen ? olen : start);

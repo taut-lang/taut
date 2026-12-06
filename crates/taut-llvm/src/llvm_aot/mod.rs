@@ -502,6 +502,7 @@ struct LlvmFnGen<'a> {
     string_intern: &'a mut BTreeMap<String, String>,
     unit_enum_tags: &'a mut BTreeSet<i64>,
     rcmask_globals: &'a mut Vec<(String, Vec<u64>)>,
+    const_obj_globals: &'a mut Vec<(String, i64, i64, i64, Vec<u8>)>,
     debug_sp_id: Option<u32>,
     dbg_locs: &'a mut Vec<(u32, u32, u32, u32)>,
     next_md_id: &'a mut u32,

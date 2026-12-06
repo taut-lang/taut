@@ -14,13 +14,23 @@ pub(super) struct InterprocUniqueness {
     pub non_escaping_record_fields: BTreeSet<(String, usize, String)>,
 }
 
+fn is_const_scalar_elem(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        ExprKind::Unary { op: UnOp::Neg, expr } => matches!(&expr.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        ExprKind::Cast { expr, .. } => is_const_scalar_elem(expr),
+        _ => false,
+    }
+}
+
 fn is_fresh_alloc_expr(
     e: &Expr,
     fresh_unique_fns: &BTreeSet<String>,
     records: &BTreeMap<String, LlvmRecordLayout>,
 ) -> bool {
     match &e.kind {
-        ExprKind::List(_) => true,
+        // Non-empty all-constant scalar lists/arrays are interned as immortal `.rodata` globals (`rc = -1`).
+        ExprKind::List(elems) => elems.is_empty() || !elems.iter().all(is_const_scalar_elem),
         ExprKind::RecordLit { name, .. } => records.contains_key(name),
         ExprKind::Call { callee, .. } => matches!(
             &callee.kind,

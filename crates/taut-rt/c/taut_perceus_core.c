@@ -1477,9 +1477,11 @@ void taut_rc_dec(int64_t ptr) {
     if (TAUT_UNLIKELY(ptr == 0)) return;
     TautObj* obj = (TautObj*)(uintptr_t)ptr;
 #ifdef TAUT_JIT_RUNTIME
-    int64_t prev = TAUT_ATOMIC_FETCH_SUB64(&obj->rc, 1);
-    if (prev == 1) {
-        taut_rc_free_slow(obj);
+    if (TAUT_LIKELY(TAUT_ATOMIC_LOAD64(&obj->rc) > 0)) {
+        int64_t prev = TAUT_ATOMIC_FETCH_SUB64(&obj->rc, 1);
+        if (prev == 1) {
+            taut_rc_free_slow(obj);
+        }
     }
 #elif defined(TAUT_THREAD_SAFE)
     int64_t r = __atomic_load_n(&obj->rc, __ATOMIC_RELAXED);
@@ -1734,9 +1736,9 @@ int64_t taut_list_push(int64_t ptr, int64_t val) {
     int shared = !is_uniq;
     int can_realloc = is_uniq;
 #elif defined(TAUT_NO_LIBC)
-    int shared = obj->rc > 1;
+    int shared = (obj->rc != 1);
 #else
-    int shared = obj->rc > 1;
+    int shared = (obj->rc != 1);
     int can_realloc = (obj->rc == 1);
 #endif
     if (!shared && old_len < obj->cap) {
@@ -1883,9 +1885,9 @@ int64_t taut_flat_list_push(int64_t ptr, int64_t elem_bytes, const void* val_ptr
     int shared = !is_uniq;
     int can_realloc = (obj->rc > 0 && is_uniq);
 #elif defined(TAUT_NO_LIBC)
-    int shared = obj->rc > 1;
+    int shared = (obj->rc != 1);
 #else
-    int shared = obj->rc > 1;
+    int shared = (obj->rc != 1);
     int can_realloc = (obj->rc == 1);
 #endif
     if (!shared && old_len < cap_elems) {
@@ -1981,9 +1983,9 @@ int64_t taut_flat_pod_list_push(int64_t ptr, int64_t elem_bytes, const void* val
     int shared = !is_uniq;
     int can_realloc = (obj->rc > 0 && is_uniq);
 #elif defined(TAUT_NO_LIBC)
-    int shared = obj->rc > 1;
+    int shared = (obj->rc != 1);
 #else
-    int shared = obj->rc > 1;
+    int shared = (obj->rc != 1);
     int can_realloc = (obj->rc == 1);
 #endif
     if (!shared && old_len < cap_elems) {
@@ -2171,9 +2173,9 @@ int64_t taut_list_extend(int64_t dst, int64_t src) {
     int shared = !is_uniq;
     int can_realloc = (obj->rc > 0 && is_uniq);
 #elif defined(TAUT_NO_LIBC)
-    int shared = obj->rc > 1;
+    int shared = (obj->rc != 1);
 #else
-    int shared = obj->rc > 1;
+    int shared = (obj->rc != 1);
     int can_realloc = (obj->rc == 1);
 #endif
 
