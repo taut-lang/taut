@@ -60,6 +60,7 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
             | "preemptible"
             | "rename"
             | "tag"
+            | "skip"
             | "skip_if_none"
             | "builtin_attr"
             | "comptime"

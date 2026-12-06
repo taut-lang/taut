@@ -1,6 +1,7 @@
 # 04 — 系统级版本演化与兼容性推导引擎（System-Level Evolution Calculus）
 
-> 本章定义 Taut 的双层系统级演化体系（依据 [ADR-0001 (D06 & D12)](adr/0001-architecture-decisions.md) 定稿，采用 `loom/Go` 简洁语法）：将**静态精化类型兼容与已证明双向透镜**，与源自 `dast-os-kernel` 的**少版本化按职责能力子集模型**统一为语言与工具链的一等演算。
+> **历史设计文档说明**：本文为 Taut 双层系统演化演算的早期设计文档；现行 `taut evolve` 规范请以 [ADR 架构决策集](adr/) 与 `std/evolve/evolve.taut` 为准。  
+> 本章定义 Taut 的双层系统级演化体系（依据 [ADR-0001 (D06 & D12)](adr/0001-architecture-decisions.md) 定稿，采用 Taut 简洁语法）：将**静态精化类型兼容与已证明双向透镜**，与源自分布式内核实践的**少版本化按职责能力子集模型**统一为语言与工具链的一等演算。
 
 ---
 

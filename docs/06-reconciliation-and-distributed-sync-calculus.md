@@ -1,7 +1,8 @@
 # 06 — 调和状态机形式化、分布式同步协议推导与通用微内核演化
 
+> **历史设计文档说明**：本文为 Taut 分布式调和与同步微内核的早期架构设计文档；现行实现请以 `std/sync/topology.taut` 与 `crates/taut-dist` 为准。  
 > **定位（依据 [ADR-0001 (D02, D06, D07, D10, D12)](adr/0001-architecture-decisions.md) 定稿）**：  
-> 语言核心保持极简通用（仅内建精化、MVS/线性令牌、显式效应、协议公理钩子、`comptime` 特化与 `@evolve.schema`）；本章所有三轴调和、锁序格、双围栏 Attempt、通用同步微内核（`SyncArchetype`）均作为**标准库一等可验证协议模板（`std.reconcile` / `std.sync`）**实现，采用统一 `loom/Go` 简洁语法，直接对接 [`dast-os-kernel`](../../../dast.ai/dast-os-kernel/README.md) 级分布式系统需求。
+> 语言核心保持极简通用（仅内建精化、MVS/线性令牌、显式效应、协议公理钩子、`comptime` 特化与 `@evolve.schema`）；本章所有三轴调和、锁序格、双围栏 Attempt、通用同步微内核（`SyncArchetype`）均作为**标准库一等可验证协议模板（`std.reconcile` / `std.sync`）**实现，采用统一 Taut 简洁语法，直接对接分布式内核级系统需求。
 
 ---
 

@@ -56,7 +56,7 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
     "encoding": (
         "core",
         "Serialization & Compression",
-        "SIMD-scanned JSON, TOML, CSV, Base64, URL encoding, <code>.env</code> parsing, and lossless compression.",
+        "Format-agnostic compile-time reflection <code>serde</code> (<code>@derive(Serialize, Deserialize)</code>), zero-AST streaming SIMD JSON, compact binary <code>wire</code>, TOML, CSV, Base64, URL encoding, <code>.env</code>, and lossless compression.",
     ),
     "regex": (
         "core",
@@ -1089,7 +1089,10 @@ def render_ai_demo_blocks(ai_meta: dict, std_ns: list[dict]) -> dict[str, str]:
             f'          </a>'
         ),
         "AI_DEMO_SUMMARY": (
-            f'          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with <code>@derive(ToJson)</code>, flat-pool 151k-vocab GPT-2 byte-level BPE (<code>std.ai.bpe</code>), Top-K/Top-P sampling, {kernels} quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> ({proofs} proofs), and compiled by <code>taut build</code> into <strong>{wasm_kb_int} KB of Wasm32 SIMD + {wgsl_kb_int} KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p>'
+            f'          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with zero-AST streaming <code>@derive(Serialize)</code> (<code>std.encoding.serde</code>), flat-pool 151k-vocab GPT-2 byte-level BPE (<code>std.ai.bpe</code>), Top-K/Top-P sampling, {kernels} quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> ({proofs} proofs), and compiled by <code>taut build</code> into <strong>{wasm_kb_int} KB of Wasm32 SIMD + {wgsl_kb_int} KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p>'
+        ),
+        "AI_DEMO_NATIVE_CALLOUT": (
+            f'          <p>The exact same Taut compiler that produced this <strong>{wasm_kb_int} KB Wasm32 + {wgsl_kb_int} KB WebGPU WGSL</strong> browser engine also compiles single-source <code>@gpu.kernel</code> / <code>@gpu.specialize</code> / <code>@gpu.graph</code> shaders to native <strong>Metal, CUDA, Vulkan, and ROCm</strong> — running <code>Llama-3.2-1B-Q8</code> at <strong>612.9 tok/s (B=16)</strong> and <strong>315 MiB RSS</strong> in one <strong>1.16 MiB</strong> binary (<a href="../#benchmarks">see benchmarks</a> &middot; <a href="../cookbook/#llama-llm">Llama recipe</a>).</p>'
         ),
         "AI_DEMO_PROOF_STRIP": (
             f'        <div class="ai-proof-strip" aria-label="Taut compiled engine footprint and verification summary">\n'
@@ -1178,6 +1181,7 @@ def sync_all(check_only: bool = False) -> int:
     ai_idx_txt = ai_idx_path.read_text(encoding="utf-8")
     ai_idx_txt = replace_block(ai_idx_txt, "AI_DEMO_SUMMARY", ai_blocks["AI_DEMO_SUMMARY"])
     ai_idx_txt = replace_block(ai_idx_txt, "AI_DEMO_PROOF_STRIP", ai_blocks["AI_DEMO_PROOF_STRIP"])
+    ai_idx_txt = replace_block(ai_idx_txt, "AI_DEMO_NATIVE_CALLOUT", ai_blocks["AI_DEMO_NATIVE_CALLOUT"])
     outputs[ai_idx_path] = ai_idx_txt
 
     # 8. README.md

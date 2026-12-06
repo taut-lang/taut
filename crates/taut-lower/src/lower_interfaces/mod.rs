@@ -174,13 +174,26 @@ fn subst_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
 fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
     let kind = match &expr.kind {
         ExprKind::Field { target, field } => {
-            // Rewrite static generic calls `T.from_json(v)` -> `Concrete.from_json(v)`
+            // Rewrite static generic calls `T.deserialize(d)` -> `Concrete.deserialize(d)`
+            // preserving generic type arguments (e.g. `Page[User].deserialize(d)`).
             let new_target = if let ExprKind::Ident(s) = &target.kind {
                 if let Some(rep) = subst.get(s) {
-                    Box::new(Expr {
-                        kind: ExprKind::Ident(type_head_name(rep)),
-                        span: target.span,
-                    })
+                    match rep {
+                        TypeExpr::Named { name, args, .. } if !args.is_empty() => Box::new(Expr {
+                            kind: ExprKind::GenericInst {
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Ident(name.clone()),
+                                    span: target.span,
+                                }),
+                                type_args: args.clone(),
+                            },
+                            span: target.span,
+                        }),
+                        _ => Box::new(Expr {
+                            kind: ExprKind::Ident(type_head_name(rep)),
+                            span: target.span,
+                        }),
+                    }
                 } else {
                     Box::new(subst_expr_types(target, subst))
                 }

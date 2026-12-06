@@ -46,7 +46,7 @@
   <main id="main">
     <section class="section" style="padding-bottom:1.5rem;">
       <div class="container">
-        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->27 namespaces &middot; 109 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
+        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->27 namespaces &middot; 111 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
         <h1>Pure-Taut Standard Library</h1>
         <p class="lead">Zero-GC modules written in Taut and verified with Perceus <code>live_objects = 0</code> (auto-generated from <code>std/</code> via <code>scripts/sync_site.py</code> and guarded in CI). Import any module via <code>import std.&lt;namespace&gt;.&lt;module&gt;</code> (default-qualified <code>module.symbol</code>, or explicit <code>.*</code> / <code>.{Name}</code>) — click any module chip below to open its source.</p>
       </div>
@@ -135,21 +135,23 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/math/sqrt.taut">sqrt</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/encoding encoding base64 base64_decode base64_decode_text base64_encode base64_encode_text base64_url_decode base64_url_encode base64_url_encode_no_pad compress adler32 crc32 deflate_compress deflate_decompress deflate_decompress_from gzip_compress gzip_decompress zlib_compress zlib_decompress csv csv_encode csv_encode_row csv_parse dotenv dotenv_lookup dotenv_parse lookup parse json FromJson JsonEntry JsonError JsonParsed JsonSchema JsonValue ToJson append array as_bool as_float as_int as_str at codepoint_to_utf8 derive_from_json_impl derive_json_schema_impl derive_to_json_impl display get get_bool get_float get_int get_str toml TomlDoc get_int_array get_raw get_str_array has_key keys len parse_toml section_keys url QueryPair query_encode query_parse url_decode url_encode">
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/encoding encoding base64 base64_decode base64_decode_text base64_encode base64_encode_text base64_url_decode base64_url_encode base64_url_encode_no_pad compress adler32 crc32 deflate_compress deflate_decompress deflate_decompress_from gzip_compress gzip_decompress zlib_compress zlib_decompress csv csv_encode csv_encode_row csv_parse dotenv dotenv_lookup dotenv_parse lookup parse json FromJson JsonDeserializer JsonEntry JsonError JsonParsed JsonSchema JsonSerializer JsonValue ToJson append array as_bool as_float as_int as_str at begin_record begin_seq begin_variant codepoint_to_utf8 derive_from_json_impl derive_json_schema_impl derive_to_json_impl display serde Deserialize Deserializer SerdeError Serialize Serializer derive_deserialize_impl derive_serialize_impl serde_err toml TomlDeserializer TomlDoc TomlFrame TomlSerializer emit_bool emit_bytes emit_float emit_int emit_null emit_text end_record end_seq end_variant expect_bool expect_bytes expect_float expect_int expect_text finish from_toml_string get_bool url QueryPair query_encode query_parse url_decode url_encode wire WireDeserializer WireSerializer is_next_null new next_field next_seq_elem">
             <div class="stdlib-head">
               <span class="language-token">std/encoding</span>
-              <a href="https://github.com/taut-lang/taut/tree/main/std/encoding">7 modules &rarr;</a>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/encoding">9 modules &rarr;</a>
             </div>
             <h3>Serialization &amp; Compression</h3>
-            <p class="stdlib-summary">SIMD-scanned JSON, TOML, CSV, Base64, URL encoding, <code>.env</code> parsing, and lossless compression.</p>
+            <p class="stdlib-summary">Format-agnostic compile-time reflection <code>serde</code> (<code>@derive(Serialize, Deserialize)</code>), zero-AST streaming SIMD JSON, compact binary <code>wire</code>, TOML, CSV, Base64, URL encoding, <code>.env</code>, and lossless compression.</p>
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/base64.taut">base64</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/compress.taut">compress</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/csv.taut">csv</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/dotenv.taut">dotenv</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/json.taut">json</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/serde.taut">serde</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/toml.taut">toml</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/url.taut">url</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/wire.taut">wire</a>
             </div>
           </article>
           <article class="stdlib-card" data-filter-item data-category="core" data-search="std/regex regex CharClass NfaState regex_compile regex_find regex_full_match regex_is_match">

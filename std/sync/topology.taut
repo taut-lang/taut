@@ -133,10 +133,7 @@ pub comptime fn verify_sync_topology() {
                 err_count = err_count + 1
             }
 
-            let sj = "{\"name\":" ++ json_escape(r.name) ++
-            ",\"durability\":" ++ json_escape(durability) ++
-            ",\"db_writes_per_delta\":" ++ int_to_text(db_writes) ++
-            ",\"slow_consumer_policy\":" ++ json_escape(slow_consumer) ++ "}"
+            let sj = f"{{\"name\":{json_escape(r.name)},\"durability\":{json_escape(durability)},\"db_writes_per_delta\":{db_writes},\"slow_consumer_policy\":{json_escape(slow_consumer)}}}"
             stream_json = push(stream_json, sj)
         }
 
@@ -194,15 +191,7 @@ pub comptime fn verify_sync_topology() {
             let uses_anti_join = len(anti_raw) > 0 && anti_raw != "false"
             let bounded_reset = offline_recovery == "BoundedReset"
 
-            let vj = "{\"name\":" ++ json_escape(r.name) ++
-            ",\"sync_id\":" ++ json_escape(sync_id) ++
-            ",\"archetype\":" ++ json_escape(archetype) ++
-            ",\"max_items\":" ++ int_to_text(max_items) ++
-            ",\"max_payload_bytes\":" ++ int_to_text(max_payload) ++
-            ",\"max_frame_bytes\":" ++ int_to_text(max_frame) ++
-            ",\"journal_budget_bytes\":" ++ _sync_opt_int_json(jb_bytes) ++
-            ",\"bounded_reset\":" ++ bool_to_text(bounded_reset) ++
-            ",\"uses_anti_join_overlay\":" ++ bool_to_text(uses_anti_join) ++ "}"
+            let vj = f"{{\"name\":{json_escape(r.name)},\"sync_id\":{json_escape(sync_id)},\"archetype\":{json_escape(archetype)},\"max_items\":{max_items},\"max_payload_bytes\":{max_payload},\"max_frame_bytes\":{max_frame},\"journal_budget_bytes\":{_sync_opt_int_json(jb_bytes)},\"bounded_reset\":{bool_to_text(bounded_reset)},\"uses_anti_join_overlay\":{bool_to_text(uses_anti_join)}}}"
             view_json = push(view_json, vj)
         }
 
@@ -236,16 +225,7 @@ pub comptime fn verify_sync_topology() {
                 if debounce_ms < 0 && cli_idx >= 0 {
                     debounce_ms = _sync_parse_ms(_sync_named(entries[cli_idx], "debounce_cards_ms"), -1)
                 }
-                let cj = "{\"name\":" ++ json_escape(r.name) ++
-                ",\"kind\":\"client\"" ++
-                ",\"channel_id\":null" ++
-                ",\"bound_view\":" ++ json_escape(bound_view) ++
-                ",\"coalesce_ms\":" ++ _sync_opt_int_json(coalesce_ms) ++
-                ",\"throttle_ms\":null" ++
-                ",\"split_bytes\":null" ++
-                ",\"debounce_cards_ms\":" ++ _sync_opt_int_json(debounce_ms) ++
-                ",\"dead_stream_eliminated\":false" ++
-                ",\"persist_overlay_forbidden\":true}"
+                let cj = f"{{\"name\":{json_escape(r.name)},\"kind\":\"client\",\"channel_id\":null,\"bound_view\":{json_escape(bound_view)},\"coalesce_ms\":{_sync_opt_int_json(coalesce_ms)},\"throttle_ms\":null,\"split_bytes\":null,\"debounce_cards_ms\":{_sync_opt_int_json(debounce_ms)},\"dead_stream_eliminated\":false,\"persist_overlay_forbidden\":true}}"
                 sub_json = push(sub_json, cj)
             }
 
@@ -263,28 +243,25 @@ pub comptime fn verify_sync_topology() {
                 let rate_ms = _sync_parse_ms(_sync_named(che, "rate_limit_ms"), -1)
                 let throttle_ms = if supports_edit { rate_ms } else { -1 }
                 let suffix = if len(ch_id) > 0 { ch_id } else { "ch" }
-                let ch_name = r.name ++ "_" ++ suffix
-                let chj = "{\"name\":" ++ json_escape(ch_name) ++
-                ",\"kind\":\"channel\"" ++
-                ",\"channel_id\":" ++ _sync_opt_str_json(ch_id) ++
-                ",\"bound_view\":" ++ json_escape(ch_bound) ++
-                ",\"coalesce_ms\":null" ++
-                ",\"throttle_ms\":" ++ _sync_opt_int_json(throttle_ms) ++
-                ",\"split_bytes\":" ++ _sync_opt_int_json(max_bytes) ++
-                ",\"debounce_cards_ms\":null" ++
-                ",\"dead_stream_eliminated\":" ++ bool_to_text(!supports_edit) ++
-                ",\"persist_overlay_forbidden\":true}"
+                let ch_name = f"{r.name}_{suffix}"
+                let chj = f"{{\"name\":{json_escape(ch_name)},\"kind\":\"channel\",\"channel_id\":{_sync_opt_str_json(ch_id)},\"bound_view\":{json_escape(ch_bound)},\"coalesce_ms\":null,\"throttle_ms\":{_sync_opt_int_json(throttle_ms)},\"split_bytes\":{_sync_opt_int_json(max_bytes)},\"debounce_cards_ms\":null,\"dead_stream_eliminated\":{bool_to_text(!supports_edit)},\"persist_overlay_forbidden\":true}}"
                 sub_json = push(sub_json, chj)
             }
         }
     }
 
     if err_count == 0 && (len(part_json) > 0 || len(stream_json) > 0 || len(view_json) > 0 || len(sub_json) > 0) {
-        let manifest = "{\"partitioned_entities\":[" ++ join(part_json, ",") ++ "]" ++
-        ",\"streams\":[" ++ join(stream_json, ",") ++ "]" ++
-        ",\"views\":[" ++ join(view_json, ",") ++ "]" ++
-        ",\"subscribers\":[" ++ join(sub_json, ",") ++ "]}"
-        comptime_emit_artifact("sync.manifest", manifest)
+        let mh = buf_new()
+        let _ = buf_push_str(mh, "{\"partitioned_entities\":[")
+        let _ = buf_push_str(mh, join(part_json, ","))
+        let _ = buf_push_str(mh, "],\"streams\":[")
+        let _ = buf_push_str(mh, join(stream_json, ","))
+        let _ = buf_push_str(mh, "],\"views\":[")
+        let _ = buf_push_str(mh, join(view_json, ","))
+        let _ = buf_push_str(mh, "],\"subscribers\":[")
+        let _ = buf_push_str(mh, join(sub_json, ","))
+        let _ = buf_push_str(mh, "]}")
+        comptime_emit_artifact("sync.manifest", buf_finish(mh))
     }
 }
 

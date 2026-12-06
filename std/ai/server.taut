@@ -17,10 +17,91 @@
 import std.core.types
 import std.os.io
 import std.text.text
-import std.text.builder
+import std.encoding.serde
 import std.encoding.json
 import std.net.http
 import std.ai.llm as ai
+
+@derive(Serialize)
+record ServerHealthDto {
+    status Text
+    engine Text
+    device Text
+    arch   Text
+    layers Int
+    rss_mb Int
+}
+
+@derive(Serialize)
+record ServerModelItemDto {
+    id       Text
+    object   Text
+    owned_by Text
+}
+
+@derive(Serialize)
+record ServerModelsDto {
+    object Text
+    data   List[ServerModelItemDto]
+}
+
+@derive(Serialize)
+record ServerChatDeltaDto {
+    content Text
+}
+
+@derive(Serialize)
+record ServerChatChunkChoiceDto {
+    index         Int
+    delta         ServerChatDeltaDto
+    finish_reason Option[Text]
+}
+
+@derive(Serialize)
+record ServerChatChunkDto {
+    id      Text
+    object  Text
+    choices List[ServerChatChunkChoiceDto]
+}
+
+@derive(Serialize)
+record ServerChatMsgDto {
+    role    Text
+    content Text
+}
+
+@derive(Serialize)
+record ServerChatChoiceDto {
+    index         Int
+    message       ServerChatMsgDto
+    finish_reason Text
+}
+
+@derive(Serialize)
+record ServerChatUsageDto {
+    prompt_tokens     Int
+    completion_tokens Int
+}
+
+@derive(Serialize)
+record ServerTautMetricsDto {
+    ttft_ms     Float
+    tok_per_sec Float
+}
+
+@derive(Serialize)
+record ServerChatRespDto {
+    id           Text
+    object       Text
+    choices      List[ServerChatChoiceDto]
+    usage        ServerChatUsageDto
+    taut_metrics ServerTautMetricsDto
+}
+
+@derive(Serialize)
+record ServerErrDto {
+    error Text
+}
 
 fn write_all(fd Int, s Text) Bool {
     let total = len(s)
@@ -63,23 +144,6 @@ fn read_http_req(fd Int) Option[http.HttpRequest] {
         }
     }
     None
-}
-
-pure fn json_esc(s Text) Text {
-    var tb = builder.TextBuilder.new()
-    let n = len(s)
-    var i = 0
-    while i < n {
-        let b = byte_at(s, i)
-        if b == 34 { tb.push("\\\"") }
-        else if b == 92 { tb.push("\\\\") }
-        else if b == 10 { tb.push("\\n") }
-        else if b == 13 { tb.push("\\r") }
-        else if b == 9 { tb.push("\\t") }
-        else if b >= 32 { tb.push(str_slice(s, i, i + 1)) }
-        i += 1
-    }
-    tb.finish()
 }
 
 pure fn extract_prompt_and_opts(body Text) (Text, Int, Bool) {
@@ -187,24 +251,32 @@ pub fn serve_main() Int {
                 if req.method == "OPTIONS" {
                     send_http(cfd, 204, "No Content", "text/plain", "")
                 } else if req.method == "GET" && req.path == "/health" {
-                    let body = "{\"status\":\"ok\",\"engine\":\"pure-taut-std-ai\",\"device\":\""
-                    ++ json_esc(model.device_name()) ++ "\",\"arch\":\"" ++ json_esc(model.arch())
-                    ++ "\",\"layers\":" ++ text.int_to_text(model.n_layers())
-                    ++ ",\"rss_mb\":" ++ text.int_to_text(model.rss_mb()) ++ "}"
+                    let body = json.to_json_string(ServerHealthDto {
+                            status = "ok",
+                            engine = "pure-taut-std-ai",
+                            device = model.device_name(),
+                            arch = model.arch(),
+                            layers = model.n_layers(),
+                            rss_mb = model.rss_mb(),
+                    })
                     send_http(cfd, 200, "OK", "application/json", body)
                 } else if req.method == "GET" && req.path == "/v1/models" {
-                    let body = "{\"object\":\"list\",\"data\":[{\"id\":\"" ++ json_esc(model_path)
-                    ++ "\",\"object\":\"model\",\"owned_by\":\"taut-pure-ai\"}]}"
+                    let body = json.to_json_string(ServerModelsDto {
+                            object = "list",
+                            data = [ServerModelItemDto {
+                                    id = model_path,
+                                    object = "model",
+                                    owned_by = "taut-pure-ai",
+                            }],
+                    })
                     send_http(cfd, 200, "OK", "application/json", body)
                 } else if req.method == "GET" && req.path == "/metrics" {
-                    let body = "taut_llm_requests_total " ++ text.int_to_text(req_count)
-                    ++ "\ntaut_llm_tokens_total " ++ text.int_to_text(total_toks)
-                    ++ "\ntaut_llm_last_tok_per_sec " ++ float_to_text(last_tps) ++ "\n"
+                    let body = f"taut_llm_requests_total {req_count}\ntaut_llm_tokens_total {total_toks}\ntaut_llm_last_tok_per_sec {last_tps}\n"
                     send_http(cfd, 200, "OK", "text/plain; charset=utf-8", body)
                 } else if req.method == "POST" && (req.path == "/v1/chat/completions" || req.path == "/v1/completions") {
                     let (prompt, raw_max, stream) = extract_prompt_and_opts(req.body)
                     let max_toks = if raw_max >= 1 { raw_max } else { 64 }
-                    let cid = "chatcmpl-" ++ text.int_to_text(req_count)
+                    let cid = f"chatcmpl-{req_count}"
                     if stream {
                         let sse_hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
                         write_all(cfd, sse_hdr)
@@ -219,9 +291,16 @@ pub fn serve_main() Int {
                                 g = max_toks
                             } else {
                                 let piece = model.detokenize(tok)
-                                let chunk = "data: {\"id\":\"" ++ cid ++ "\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\""
-                                ++ json_esc(piece) ++ "\"},\"finish_reason\":null}]}\n\n"
-                                if !write_all(cfd, chunk) { g = max_toks }
+                                let chunk_json = json.to_json_string(ServerChatChunkDto {
+                                        id = cid,
+                                        object = "chat.completion.chunk",
+                                        choices = [ServerChatChunkChoiceDto {
+                                                index = 0,
+                                                delta = ServerChatDeltaDto { content = piece },
+                                                finish_reason = None,
+                                        }],
+                                })
+                                if !write_all(cfd, f"data: {chunk_json}\n\n") { g = max_toks }
                                 else {
                                     total_toks += 1
                                     tok = model.step(tok, pos)
@@ -240,15 +319,27 @@ pub fn serve_main() Int {
                         let out = model.generate(prompt, max_tokens=max_toks, temperature=0.0)
                         total_toks += len(out.tokens)
                         last_tps = out.tok_per_sec
-                        let resp = "{\"id\":\"" ++ cid ++ "\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
-                        ++ json_esc(out.text) ++ "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":"
-                        ++ text.int_to_text(out.prompt_tokens) ++ ",\"completion_tokens\":" ++ text.int_to_text(len(out.tokens))
-                        ++ "},\"taut_metrics\":{\"ttft_ms\":" ++ float_to_text(out.ttft_ms)
-                        ++ ",\"tok_per_sec\":" ++ float_to_text(out.tok_per_sec) ++ "}}"
+                        let resp = json.to_json_string(ServerChatRespDto {
+                                id = cid,
+                                object = "chat.completion",
+                                choices = [ServerChatChoiceDto {
+                                        index = 0,
+                                        message = ServerChatMsgDto { role = "assistant", content = out.text },
+                                        finish_reason = "stop",
+                                }],
+                                usage = ServerChatUsageDto {
+                                    prompt_tokens = out.prompt_tokens,
+                                    completion_tokens = len(out.tokens),
+                                },
+                                taut_metrics = ServerTautMetricsDto {
+                                    ttft_ms = out.ttft_ms,
+                                    tok_per_sec = out.tok_per_sec,
+                                },
+                        })
                         send_http(cfd, 200, "OK", "application/json", resp)
                     }
                 } else {
-                    send_http(cfd, 404, "Not Found", "application/json", "{\"error\":\"not found\"}")
+                    send_http(cfd, 404, "Not Found", "application/json", json.to_json_string(ServerErrDto { error = "not found" }))
                 }
                 net_close(cfd)
             }

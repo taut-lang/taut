@@ -1,6 +1,7 @@
 # 07 — 重思 `dast-os-kernel`：全新架构提案与七维声明式响应式数据流编译
 
-> **架构依据**：采用 [ADR-0001 (D02, D04, D07, D08, D10, D12)](adr/0001-architecture-decisions.md) 定稿方案与统一 **`loom/Go` 简洁语法**，展示如何在极简通用核心 + 标准库可验证协议模板之上，以全新分布式架构与声明式响应式数据流实现 `dast-os` 全栈（多渠道、多服务器高可用、Fabric 沙箱、防多 Worker 并发执行、Interrupt/Steering/Followup、`LLM 流 → msg_list` 端到端依赖与多端 Wasm/Native 防抖渲染）。
+> **历史设计文档说明**：本文为 Taut 面向早期分布式 OS 场景（`dast-os-kernel`）的架构演进案例研究文档；现行语言规范请以 [README.md](../README.md) 与 [ADR 架构决策集](adr/) 为准。  
+> **架构依据**：采用 [ADR-0001 (D02, D04, D07, D08, D10, D12)](adr/0001-architecture-decisions.md) 定稿方案与统一 **Taut 简洁语法**，展示如何在极简通用核心 + 标准库可验证协议模板之上，以全新分布式架构与声明式响应式数据流实现全栈响应式系统（多渠道、多服务器高可用、Fabric 沙箱、防多 Worker 并发执行、Interrupt/Steering/Followup、`LLM 流 → msg_list` 端到端依赖与多端 Wasm/Native 防抖渲染）。
 
 ---
 

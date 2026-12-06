@@ -7,6 +7,7 @@ import std.core.types
 import std.core.ops
 import std.text.text
 import std.text.builder
+import std.encoding.serde
 
 pub record JsonEntry {
     key Text
@@ -1056,205 +1057,147 @@ comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Tex
     "{\n" ++ body ++ v ++ "\n}"
 }
 
-@derive_impl(ToJson, Serialize, Json)
+@derive_impl(ToJson, Json)
 pub comptime fn derive_to_json_impl(info TypeInfo) Text {
     if len(info.type_params) > 0 {
         return ""
     }
     if info.kind == "Record" {
-        var stmts = "        var __obj = json_obj_new()\n"
-        var i = 0
-        while i < len(info.fields) {
+        let h = buf_new()
+        let _ = buf_push_str(h, f"impl ToJson for {info.name} {{\n    pub pure fn to_json(self) JsonValue {{\n        var __obj = json_obj_new()\n")
+        for i in 0..len(info.fields) {
             let f = info.fields[i]
             if !has_attr(f, "skip") {
                 let ren = attr_arg(f, "rename")
                 let key = if len(ren) > 0 { ren } else { f.name }
+                let qk = _json_quote_str(key)
                 let parts = type_generic_parts(_json_resolve_base(f.ty))
                 if has_attr(f, "skip_if_none") && parts.head == "Option" && len(parts.args) == 1 {
-                    let bind = "__v_" ++ text.int_to_text(i)
+                    let bind = f"__v_{i}"
                     let enc = _json_encode_expr(bind, parts.args[0], i + 1)
-                    stmts = stmts ++ "        match self." ++ f.name ++ " {\n" ++
-                    "            Some(" ++ bind ++ ") => { __obj = json_obj_set(__obj, " ++
-                    _json_quote_str(key) ++ ", " ++ enc ++ ") }\n" ++
-                    "            None => {}\n" ++
-                    "        }\n"
+                    let _ = buf_push_str(h, f"        match self.{f.name} {{\n            Some({bind}) => {{ __obj = json_obj_set(__obj, {qk}, {enc}) }}\n            None => {{}}\n        }}\n")
                 } else {
-                    let enc = _json_encode_expr("self." ++ f.name, f.ty, i + 1)
-                    stmts = stmts ++ "        __obj = json_obj_set(__obj, " ++
-                    _json_quote_str(key) ++ ", " ++ enc ++ ")\n"
+                    let enc = _json_encode_expr(f"self.{f.name}", f.ty, i + 1)
+                    let _ = buf_push_str(h, f"        __obj = json_obj_set(__obj, {qk}, {enc})\n")
                 }
             }
-            i += 1
         }
-        return "impl ToJson for " ++ info.name ++ " {\n" ++
-        "    pub pure fn to_json(self) JsonValue {\n" ++
-        stmts ++
-        "        __obj\n" ++
-        "    }\n" ++
-        "}\n"
+        let _ = buf_push_str(h, "        __obj\n    }\n}\n")
+        return buf_finish(h)
     }
     if info.kind == "Enum" {
         let tag_arg = attr_arg(info, "tag")
         let tag_key = if len(tag_arg) > 0 { tag_arg } else { "type" }
-        var arms = ""
-        var vi = 0
-        while vi < len(info.variant_infos) {
+        let qtag = _json_quote_str(tag_key)
+        let h = buf_new()
+        let _ = buf_push_str(h, f"impl ToJson for {info.name} {{\n    pub pure fn to_json(self) JsonValue {{\n        match self {{\n")
+        for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
+            let qv = _json_quote_str(v.name)
             if v.payload_count == 0 {
-                arms = arms ++ "            " ++ v.name ++ " => {\n" ++
-                "                var __o = json_obj_new()\n" ++
-                "                __o = json_obj_set(__o, " ++ _json_quote_str(tag_key) ++
-                ", JStr(" ++ _json_quote_str(v.name) ++ "))\n" ++
-                "                __o\n" ++
-                "            }\n"
+                let _ = buf_push_str(h, f"            {v.name} => {{\n                var __o = json_obj_new()\n                __o = json_obj_set(__o, {qtag}, JStr({qv}))\n                __o\n            }}\n")
             } else {
-                let bind = "__p_" ++ text.int_to_text(vi)
+                let bind = f"__p_{vi}"
                 let enc = _json_encode_expr(bind, v.payload_types[0], vi + 1)
-                arms = arms ++ "            " ++ v.name ++ "(" ++ bind ++ ") => {\n" ++
-                "                var __o = json_obj_new()\n" ++
-                "                __o = json_obj_set(__o, " ++ _json_quote_str(tag_key) ++
-                ", JStr(" ++ _json_quote_str(v.name) ++ "))\n" ++
-                "                __o = json_obj_set(__o, \"value\", " ++ enc ++ ")\n" ++
-                "                __o\n" ++
-                "            }\n"
+                let _ = buf_push_str(h, f"            {v.name}({bind}) => {{\n                var __o = json_obj_new()\n                __o = json_obj_set(__o, {qtag}, JStr({qv}))\n                __o = json_obj_set(__o, \"value\", {enc})\n                __o\n            }}\n")
             }
-            vi += 1
         }
-        return "impl ToJson for " ++ info.name ++ " {\n" ++
-        "    pub pure fn to_json(self) JsonValue {\n" ++
-        "        match self {\n" ++
-        arms ++
-        "        }\n" ++
-        "    }\n" ++
-        "}\n"
+        let _ = buf_push_str(h, "        }\n    }\n}\n")
+        return buf_finish(h)
     }
     ""
 }
 
-@derive_impl(FromJson, Deserialize)
+@derive_impl(FromJson)
 pub comptime fn derive_from_json_impl(info TypeInfo) Text {
     if len(info.type_params) > 0 {
         return ""
     }
     if info.kind == "Record" {
-        var stmts = "        match v {\n" ++
-        "            JObj(_) => {}\n" ++
-        "            _ => { return " ++ _json_err_expr("expected JSON object for `" ++ info.name ++ "`") ++ " }\n" ++
-        "        }\n"
+        let h = buf_new()
+        let obj_err = _json_err_expr(f"expected JSON object for `{info.name}`")
+        let _ = buf_push_str(h, f"impl FromJson for {info.name} {{\n    pub pure fn from_json(v JsonValue) Result[{info.name}, JsonError] {{\n        match v {{\n            JObj(_) => {{}}\n            _ => {{ return {obj_err} }}\n        }}\n")
         var froms List[Text] = []
         var tos List[Text] = []
-        var k = 0
-        while k < len(info.fields) {
+        for k in 0..len(info.fields) {
             let fk = info.fields[k]
             froms = push(froms, fk.name)
-            tos = push(tos, "__f_" ++ fk.name)
-            k += 1
+            tos = push(tos, f"__f_{fk.name}")
         }
-        var lit_fields = ""
-        var i = 0
-        while i < len(info.fields) {
+        let lf = buf_new()
+        for i in 0..len(info.fields) {
             let f = info.fields[i]
-            let local_name = "__f_" ++ f.name
+            let local_name = f"__f_{f.name}"
             let ren = attr_arg(f, "rename")
             let key = if len(ren) > 0 { ren } else { f.name }
-            let label = info.name ++ "." ++ key
+            let label = f"{info.name}.{key}"
             let base = _json_resolve_base(f.ty)
             let parts = type_generic_parts(base)
-            let jv_bind = "__jf_" ++ text.int_to_text(i)
-            let lookup = "json_get(v, " ++ _json_quote_str(key) ++ ")"
+            let jv_bind = f"__jf_{i}"
+            let lookup = f"json_get(v, {_json_quote_str(key)})"
             if parts.head == "Option" && len(parts.args) == 1 {
                 let inner_dec = _json_decode_expr(jv_bind, parts.args[0], label, i * 10 + 1)
-                stmts = stmts ++ "        let " ++ local_name ++ " = match " ++ lookup ++ " {\n" ++
-                "            None => None\n" ++
-                "            Some(" ++ jv_bind ++ ") => match " ++ jv_bind ++ " {\n" ++
-                "                JNull => None\n" ++
-                "                _ => Some(" ++ inner_dec ++ ")\n" ++
-                "            }\n" ++
-                "        }\n"
+                let _ = buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => None\n                _ => Some({inner_dec})\n            }}\n        }}\n")
             } else {
                 let inner_dec = _json_decode_expr(jv_bind, f.ty, label, i * 10 + 1)
                 let none_arm = if f.has_default {
                     f.default_src
                 } else {
-                    "{ return " ++ _json_err_expr("missing required field `" ++ key ++ "` in `" ++ info.name ++ "`") ++ " }"
+                    let me = _json_err_expr(f"missing required field `{key}` in `{info.name}`")
+                    f"{{ return {me} }}"
                 }
-                stmts = stmts ++ "        let " ++ local_name ++ " = match " ++ lookup ++ " {\n" ++
-                "            Some(" ++ jv_bind ++ ") => " ++ inner_dec ++ "\n" ++
-                "            None => " ++ none_arm ++ "\n" ++
-                "        }\n"
+                let _ = buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            Some({jv_bind}) => {inner_dec}\n            None => {none_arm}\n        }}\n")
             }
             if len(f.alias_refinement) > 0 {
                 let pred = subst_ident_src(f.alias_refinement, "self", local_name)
-                stmts = stmts ++ "        if !(" ++ pred ++ ") {\n" ++
-                "            return " ++ _json_err_expr("field `" ++ key ++ "` violates refinement `" ++ f.ty ++ "`") ++ "\n" ++
-                "        }\n"
+                let re = _json_err_expr(f"field `{key}` violates refinement `{f.ty}`")
+                let _ = buf_push_str(h, f"        if !({pred}) {{\n            return {re}\n        }}\n")
             }
             if len(f.field_refinement) > 0 {
                 let f1 = push(froms, "self")
                 let t1 = push(tos, local_name)
                 let pred = subst_ident_map_src(f.field_refinement, f1, t1)
-                stmts = stmts ++ "        if !(" ++ pred ++ ") {\n" ++
-                "            return " ++ _json_err_expr("field `" ++ key ++ "` violates invariant on `" ++ info.name ++ "`") ++ "\n" ++
-                "        }\n"
+                let fe = _json_err_expr(f"field `{key}` violates invariant on `{info.name}`")
+                let _ = buf_push_str(h, f"        if !({pred}) {{\n            return {fe}\n        }}\n")
             }
-            if i > 0 {
-                lit_fields = lit_fields ++ ", "
-            }
-            lit_fields = lit_fields ++ f.name ++ " = " ++ local_name
-            i += 1
+            if i > 0 { let _ = buf_push_str(lf, ", ") }
+            let _ = buf_push_str(lf, f"{f.name} = {local_name}")
         }
-        var wi = 0
-        while wi < len(info.where_clauses) {
+        for wi in 0..len(info.where_clauses) {
             let wc = info.where_clauses[wi]
             let f2 = push(froms, "self")
             let t2 = push(tos, "__self")
             let pred = subst_ident_map_src(wc, f2, t2)
-            stmts = stmts ++ "        if !(" ++ pred ++ ") {\n" ++
-            "            return " ++ _json_err_expr("record invariant violated for `" ++ info.name ++ "`") ++ "\n" ++
-            "        }\n"
-            wi += 1
+            let we = _json_err_expr(f"record invariant violated for `{info.name}`")
+            let _ = buf_push_str(h, f"        if !({pred}) {{\n            return {we}\n        }}\n")
         }
-        return "impl FromJson for " ++ info.name ++ " {\n" ++
-        "    pub pure fn from_json(v JsonValue) Result[" ++ info.name ++ ", JsonError] {\n" ++
-        stmts ++
-        "        Ok(" ++ info.name ++ " { " ++ lit_fields ++ " })\n" ++
-        "    }\n" ++
-        "}\n"
+        let lit_fields = buf_finish(lf)
+        let _ = buf_push_str(h, f"        Ok({info.name} {{ {lit_fields} }})\n    }}\n}}\n")
+        return buf_finish(h)
     }
     if info.kind == "Enum" {
         let tag_arg = attr_arg(info, "tag")
         let tag_key = if len(tag_arg) > 0 { tag_arg } else { "type" }
-        var stmts = "        let __tag = match json_get_str(v, " ++ _json_quote_str(tag_key) ++ ") {\n" ++
-        "            Some(__t) => __t\n" ++
-        "            None => { return " ++ _json_err_expr("missing tag field `" ++ tag_key ++ "` for enum `" ++ info.name ++ "`") ++ " }\n" ++
-        "        }\n"
-        var vi = 0
-        while vi < len(info.variant_infos) {
+        let qtag = _json_quote_str(tag_key)
+        let mtag_err = _json_err_expr(f"missing tag field `{tag_key}` for enum `{info.name}`")
+        let h = buf_new()
+        let _ = buf_push_str(h, f"impl FromJson for {info.name} {{\n    pub pure fn from_json(v JsonValue) Result[{info.name}, JsonError] {{\n        let __tag = match json_get_str(v, {qtag}) {{\n            Some(__t) => __t\n            None => {{ return {mtag_err} }}\n        }}\n")
+        for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
+            let qv = _json_quote_str(v.name)
             if v.payload_count == 0 {
-                stmts = stmts ++ "        if __tag == " ++ _json_quote_str(v.name) ++ " {\n" ++
-                "            return Ok(" ++ v.name ++ ")\n" ++
-                "        }\n"
+                let _ = buf_push_str(h, f"        if __tag == {qv} {{\n            return Ok({v.name})\n        }}\n")
             } else {
-                let jv = "__ev_" ++ text.int_to_text(vi)
-                let pv = "__pv_" ++ text.int_to_text(vi)
-                let dec = _json_decode_expr(jv, v.payload_types[0], info.name ++ "." ++ v.name, vi + 1)
-                stmts = stmts ++ "        if __tag == " ++ _json_quote_str(v.name) ++ " {\n" ++
-                "            let " ++ pv ++ " = match json_get(v, \"value\") {\n" ++
-                "                Some(" ++ jv ++ ") => " ++ dec ++ "\n" ++
-                "                None => { return " ++ _json_err_expr("missing `value` for variant `" ++ info.name ++ "." ++ v.name ++ "`") ++ " }\n" ++
-                "            }\n" ++
-                "            return Ok(" ++ v.name ++ "(" ++ pv ++ "))\n" ++
-                "        }\n"
+                let jv = f"__ev_{vi}"
+                let pv = f"__pv_{vi}"
+                let dec = _json_decode_expr(jv, v.payload_types[0], f"{info.name}.{v.name}", vi + 1)
+                let mve = _json_err_expr(f"missing `value` for variant `{info.name}.{v.name}`")
+                let _ = buf_push_str(h, f"        if __tag == {qv} {{\n            let {pv} = match json_get(v, \"value\") {{\n                Some({jv}) => {dec}\n                None => {{ return {mve} }}\n            }}\n            return Ok({v.name}({pv}))\n        }}\n")
             }
-            vi += 1
         }
-        return "impl FromJson for " ++ info.name ++ " {\n" ++
-        "    pub pure fn from_json(v JsonValue) Result[" ++ info.name ++ ", JsonError] {\n" ++
-        stmts ++
-        "        " ++ _json_err_expr("unknown enum tag for `" ++ info.name ++ "`") ++ "\n" ++
-        "    }\n" ++
-        "}\n"
+        let unk = _json_err_expr(f"unknown enum tag for `{info.name}`")
+        let _ = buf_push_str(h, f"        {unk}\n    }}\n}}\n")
+        return buf_finish(h)
     }
     ""
 }
@@ -1264,35 +1207,558 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
     if info.kind != "Record" || len(info.type_params) > 0 {
         return ""
     }
-    var stmts = "        var __props = json_obj_new()\n" ++
-    "        var __req = json_arr_new()\n"
-    var i = 0
-    while i < len(info.fields) {
+    let h = buf_new()
+    let _ = buf_push_str(h, f"impl JsonSchema for {info.name} {{\n    pub pure fn json_schema() JsonValue {{\n        var __props = json_obj_new()\n        var __req = json_arr_new()\n")
+    for i in 0..len(info.fields) {
         let f = info.fields[i]
         if !has_attr(f, "skip") {
             let ren = attr_arg(f, "rename")
             let key = if len(ren) > 0 { ren } else { f.name }
+            let qk = _json_quote_str(key)
             let doc = attr_arg(f, "doc")
             let fsch = _json_schema_expr(f.ty, doc, f.field_refinement, i + 1)
-            stmts = stmts ++ "        __props = json_obj_set(__props, " ++
-            _json_quote_str(key) ++ ", " ++ fsch ++ ")\n"
+            let _ = buf_push_str(h, f"        __props = json_obj_set(__props, {qk}, {fsch})\n")
             let parts = type_generic_parts(_json_resolve_base(f.ty))
             let is_opt = parts.head == "Option" && len(parts.args) == 1
             if !is_opt && !f.has_default {
-                stmts = stmts ++ "        __req = json_arr_push(__req, JStr(" ++
-                _json_quote_str(key) ++ "))\n"
+                let _ = buf_push_str(h, f"        __req = json_arr_push(__req, JStr({qk}))\n")
             }
         }
-        i += 1
     }
-    "impl JsonSchema for " ++ info.name ++ " {\n" ++
-    "    pub pure fn json_schema() JsonValue {\n" ++
-    stmts ++
-    "        var __out = json_obj_new()\n" ++
-    "        __out = json_obj_set(__out, \"type\", JStr(\"object\"))\n" ++
-    "        __out = json_obj_set(__out, \"properties\", __props)\n" ++
-    "        __out = json_obj_set(__out, \"required\", __req)\n" ++
-    "        __out\n" ++
-    "    }\n" ++
-    "}\n"
+    let _ = buf_push_str(h, "        var __out = json_obj_new()\n        __out = json_obj_set(__out, \"type\", JStr(\"object\"))\n        __out = json_obj_set(__out, \"properties\", __props)\n        __out = json_obj_set(__out, \"required\", __req)\n        __out\n    }\n}\n")
+    buf_finish(h)
+}
+
+// =========================================================================
+// 8. Zero-AST Streaming `JsonSerializer` & `JsonDeserializer` (`std.encoding.serde`)
+//    Writes directly into `TextBuilder` (`Buf`) and reads directly from a SIMD
+//    `Text` cursor with ZERO intermediate `JsonValue` heap allocations!
+// =========================================================================
+
+pub record JsonSerializer {
+    b          builder.TextBuilder
+    need_comma List[Bool]
+}
+
+impl JsonSerializer {
+    pub pure fn new() JsonSerializer {
+        JsonSerializer { b = builder.TextBuilder.new(), need_comma = [] }
+    }
+
+    pub pure fn finish(self) Text {
+        self.b.finish()
+    }
+
+    pure fn pop_comma(inout self) {
+        let d = len(self.need_comma)
+        if d > 0 {
+            var nxt List[Bool] = []
+            for i in 0..(d - 1) {
+                nxt = push(nxt, self.need_comma[i])
+            }
+            self.need_comma = nxt
+        }
+    }
+}
+
+impl serde.Serializer for JsonSerializer {
+    pub pure fn emit_null(inout self) {
+        self.b.push("null")
+    }
+
+    pub pure fn emit_bool(inout self, v Bool) {
+        if v { self.b.push("true") } else { self.b.push("false") }
+    }
+
+    pub pure fn emit_int(inout self, v Int) {
+        text.buf_push_int(self.b.handle, v)
+    }
+
+    pub pure fn emit_float(inout self, v Float) {
+        let s = float_to_text(v)
+        self.b.push(s)
+        if !s.contains(".") && !s.contains("e") && !s.contains("E") {
+            self.b.push(".0")
+        }
+    }
+
+    pub pure fn emit_text(inout self, v Text) {
+        self.b.push_byte(34)
+        json_write_escaped(self.b, v)
+        self.b.push_byte(34)
+    }
+
+    pub pure fn emit_bytes(inout self, v Bytes) {
+        self.b.push_byte(91)
+        let n = bytes_len(v)
+        for i in 0..n {
+            if i > 0 { self.b.push_byte(44) }
+            text.buf_push_int(self.b.handle, bytes_get(v, i) as Int)
+        }
+        self.b.push_byte(93)
+    }
+
+    pub pure fn begin_record(inout self, name Text, field_count Int) {
+        self.b.push_byte(123)
+        self.need_comma = push(self.need_comma, false)
+    }
+
+    pub pure fn record_field(inout self, key Text) {
+        let d = len(self.need_comma)
+        if d > 0 {
+            if self.need_comma[d - 1] {
+                self.b.push_byte(44)
+            } else {
+                self.need_comma[d - 1] = true
+            }
+        }
+        self.b.push_byte(34)
+        json_write_escaped(self.b, key)
+        self.b.push("\":")
+    }
+
+    pub pure fn end_record(inout self) {
+        self.b.push_byte(125)
+        self.pop_comma()
+    }
+
+    pub pure fn begin_seq(inout self, count Int) {
+        self.b.push_byte(91)
+        self.need_comma = push(self.need_comma, false)
+    }
+
+    pub pure fn seq_elem(inout self) {
+        let d = len(self.need_comma)
+        if d > 0 {
+            if self.need_comma[d - 1] {
+                self.b.push_byte(44)
+            } else {
+                self.need_comma[d - 1] = true
+            }
+        }
+    }
+
+    pub pure fn end_seq(inout self) {
+        self.b.push_byte(93)
+        self.pop_comma()
+    }
+
+    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool) {
+        self.b.push("{\"")
+        json_write_escaped(self.b, tag_key)
+        self.b.push("\":\"")
+        json_write_escaped(self.b, variant)
+        self.b.push_byte(34)
+        if has_payload {
+            self.b.push(",\"value\":")
+        }
+    }
+
+    pub pure fn end_variant(inout self, has_payload Bool) {
+        self.b.push_byte(125)
+    }
+}
+
+pub record JsonDeserializer {
+    src            Text
+    n              Int
+    pos            Int
+    first_stack    List[Bool]
+    variant_resume List[Int]
+}
+
+impl JsonDeserializer {
+    pub pure fn new(src Text) JsonDeserializer {
+        JsonDeserializer {
+            src = src,
+            n = len(src),
+            pos = 0,
+            first_stack = [],
+            variant_resume = [],
+        }
+    }
+
+    pure fn skip_ws(inout self) {
+        json_skip_ws_cursor(self.src, self.n, self.pos)
+    }
+
+    pure fn pop_first(inout self) {
+        let d = len(self.first_stack)
+        if d > 0 {
+            var nxt List[Bool] = []
+            for i in 0..(d - 1) {
+                nxt = push(nxt, self.first_stack[i])
+            }
+            self.first_stack = nxt
+        }
+    }
+
+    pure fn pop_resume(inout self) Int {
+        let d = len(self.variant_resume)
+        if d == 0 { return -1 }
+        let top = self.variant_resume[d - 1]
+        var nxt List[Int] = []
+        for i in 0..(d - 1) {
+            nxt = push(nxt, self.variant_resume[i])
+        }
+        self.variant_resume = nxt
+        top
+    }
+
+    pure fn check_eof(inout self) Result[Bool, serde.SerdeError] {
+        self.skip_ws()
+        if self.pos < self.n {
+            return Err(serde.serde_err(self.pos, "trailing characters after JSON value"))
+        }
+        Ok(true)
+    }
+}
+
+impl serde.Deserializer for JsonDeserializer {
+    pub pure fn is_next_null(inout self) Bool {
+        self.skip_ws()
+        if self.pos + 4 <= self.n &&
+        byte_at(self.src, self.pos) == 110 &&
+        byte_at(self.src, self.pos + 1) == 117 &&
+        byte_at(self.src, self.pos + 2) == 108 &&
+        byte_at(self.src, self.pos + 3) == 108
+        {
+            self.pos += 4
+            return true
+        }
+        false
+    }
+
+    pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
+        self.skip_ws()
+        if self.pos + 4 <= self.n &&
+        byte_at(self.src, self.pos) == 116 &&
+        byte_at(self.src, self.pos + 1) == 114 &&
+        byte_at(self.src, self.pos + 2) == 117 &&
+        byte_at(self.src, self.pos + 3) == 101
+        {
+            self.pos += 4
+            return Ok(true)
+        }
+        if self.pos + 5 <= self.n &&
+        byte_at(self.src, self.pos) == 102 &&
+        byte_at(self.src, self.pos + 1) == 97 &&
+        byte_at(self.src, self.pos + 2) == 108 &&
+        byte_at(self.src, self.pos + 3) == 115 &&
+        byte_at(self.src, self.pos + 4) == 101
+        {
+            self.pos += 5
+            return Ok(false)
+        }
+        Err(serde.serde_err(self.pos, "expected JSON boolean"))
+    }
+
+    pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
+        self.skip_ws()
+        var ep = -1
+        var em = ""
+        let v = json_parse_number_cursor(self.src, self.n, self.pos, ep, em)
+        if ep >= 0 {
+            return Err(serde.serde_err(ep, em))
+        }
+        match v {
+            JInt(n) => Ok(n)
+            _ => Err(serde.serde_err(self.pos, "expected JSON integer"))
+        }
+    }
+
+    pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
+        self.skip_ws()
+        var ep = -1
+        var em = ""
+        let v = json_parse_number_cursor(self.src, self.n, self.pos, ep, em)
+        if ep >= 0 {
+            return Err(serde.serde_err(ep, em))
+        }
+        match v {
+            JFloat(f) => Ok(f)
+            JInt(n) => Ok(n as Float)
+            _ => Err(serde.serde_err(self.pos, "expected JSON number"))
+        }
+    }
+
+    pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
+        self.skip_ws()
+        var ep = -1
+        var em = ""
+        let s = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+        if ep >= 0 {
+            return Err(serde.serde_err(ep, em))
+        }
+        Ok(s)
+    }
+
+    pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
+        match self.begin_seq() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        var out = bytes_new(16)
+        while true {
+            let more = match self.next_seq_elem() {
+                Ok(b) => b
+                Err(e) => { return Err(e) }
+            }
+            if !more { break }
+            let bv = match self.expect_int() {
+                Ok(v) => v
+                Err(e) => { return Err(e) }
+            }
+            if bv < 0 || bv > 255 {
+                return Err(serde.serde_err(self.pos, "JSON byte element out of 0..255 range"))
+            }
+            out = bytes_push(out, bv)
+        }
+        Ok(out)
+    }
+
+    pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
+        self.skip_ws()
+        if self.pos >= self.n || byte_at(self.src, self.pos) != 123 {
+            return Err(serde.serde_err(self.pos, "expected JSON object '{'"))
+        }
+        self.pos += 1
+        self.first_stack = push(self.first_stack, true)
+        Ok(-1)
+    }
+
+    pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError] {
+        self.skip_ws()
+        if self.pos >= self.n {
+            return Err(serde.serde_err(self.pos, "unterminated JSON object"))
+        }
+        if byte_at(self.src, self.pos) == 125 {
+            self.pos += 1
+            self.pop_first()
+            return Ok(None)
+        }
+        let d = len(self.first_stack)
+        if d > 0 && !self.first_stack[d - 1] {
+            if byte_at(self.src, self.pos) != 44 {
+                return Err(serde.serde_err(self.pos, "expected ',' or '}' in JSON object"))
+            }
+            self.pos += 1
+            self.skip_ws()
+        }
+        if d > 0 {
+            self.first_stack[d - 1] = false
+        }
+        var ep = -1
+        var em = ""
+        let key = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+        if ep >= 0 {
+            return Err(serde.serde_err(ep, em))
+        }
+        self.skip_ws()
+        if self.pos >= self.n || byte_at(self.src, self.pos) != 58 {
+            return Err(serde.serde_err(self.pos, "expected ':' after JSON object key"))
+        }
+        self.pos += 1
+        self.skip_ws()
+        Ok(Some(key))
+    }
+
+    pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
+        self.skip_ws()
+        if self.pos >= self.n {
+            return Err(serde.serde_err(self.pos, "unexpected EOF skipping JSON value"))
+        }
+        let b = byte_at(self.src, self.pos)
+        if b == 34 {
+            var ep = -1
+            var em = ""
+            let _ = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+            if ep >= 0 { return Err(serde.serde_err(ep, em)) }
+            return Ok(true)
+        }
+        if b == 123 || b == 91 {
+            let open_b = b
+            let close_b = if b == 123 { 125 } else { 93 }
+            var depth = 0
+            var in_str = false
+            while self.pos < self.n {
+                let c = byte_at(self.src, self.pos)
+                if in_str {
+                    if c == 92 { self.pos += 2 }
+                    else if c == 34 { in_str = false; self.pos += 1 }
+                    else { self.pos += 1 }
+                } else {
+                    if c == 34 { in_str = true; self.pos += 1 }
+                    else if c == open_b { depth += 1; self.pos += 1 }
+                    else if c == close_b {
+                        depth -= 1
+                        self.pos += 1
+                        if depth == 0 { return Ok(true) }
+                    } else { self.pos += 1 }
+                }
+            }
+            return Err(serde.serde_err(self.pos, "unterminated JSON container"))
+        }
+        while self.pos < self.n {
+            let c = byte_at(self.src, self.pos)
+            if c == 44 || c == 125 || c == 93 || c == 32 || c == 9 || c == 10 || c == 13 {
+                return Ok(true)
+            }
+            self.pos += 1
+        }
+        Ok(true)
+    }
+
+    pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
+        self.skip_ws()
+        if self.pos >= self.n || byte_at(self.src, self.pos) != 91 {
+            return Err(serde.serde_err(self.pos, "expected JSON array '['"))
+        }
+        self.pos += 1
+        self.first_stack = push(self.first_stack, true)
+        Ok(-1)
+    }
+
+    pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError] {
+        self.skip_ws()
+        if self.pos >= self.n {
+            return Err(serde.serde_err(self.pos, "unterminated JSON array"))
+        }
+        if byte_at(self.src, self.pos) == 93 {
+            self.pos += 1
+            self.pop_first()
+            return Ok(false)
+        }
+        let d = len(self.first_stack)
+        if d > 0 && !self.first_stack[d - 1] {
+            if byte_at(self.src, self.pos) != 44 {
+                return Err(serde.serde_err(self.pos, "expected ',' or ']' in JSON array"))
+            }
+            self.pos += 1
+            self.skip_ws()
+        }
+        if d > 0 {
+            self.first_stack[d - 1] = false
+        }
+        Ok(true)
+    }
+
+    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
+        self.skip_ws()
+        if self.pos >= self.n || byte_at(self.src, self.pos) != 123 {
+            return Err(serde.serde_err(self.pos, "expected JSON object for enum"))
+        }
+        self.pos += 1
+        self.skip_ws()
+        var ep = -1
+        var em = ""
+        let k1 = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+        if ep >= 0 { return Err(serde.serde_err(ep, em)) }
+        self.skip_ws()
+        if self.pos >= self.n || byte_at(self.src, self.pos) != 58 {
+            return Err(serde.serde_err(self.pos, "expected ':' in JSON enum object"))
+        }
+        self.pos += 1
+        self.skip_ws()
+        if k1 == tag_key {
+            let tag = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+            if ep >= 0 { return Err(serde.serde_err(ep, em)) }
+            self.skip_ws()
+            if self.pos < self.n && byte_at(self.src, self.pos) == 125 {
+                self.pos += 1
+                self.variant_resume = push(self.variant_resume, -1)
+                return Ok((tag, false))
+            }
+            if self.pos >= self.n || byte_at(self.src, self.pos) != 44 {
+                return Err(serde.serde_err(self.pos, "expected ',' or '}' in JSON enum object"))
+            }
+            self.pos += 1
+            self.skip_ws()
+            let k2 = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+            if ep >= 0 { return Err(serde.serde_err(ep, em)) }
+            if k2 != "value" {
+                return Err(serde.serde_err(self.pos, "expected `value` field for enum payload"))
+            }
+            self.skip_ws()
+            if self.pos >= self.n || byte_at(self.src, self.pos) != 58 {
+                return Err(serde.serde_err(self.pos, "expected ':' after `value` in JSON enum"))
+            }
+            self.pos += 1
+            self.skip_ws()
+            self.variant_resume = push(self.variant_resume, -1)
+            return Ok((tag, true))
+        }
+        if k1 == "value" {
+            let val_pos = self.pos
+            match self.skip_value() {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            self.skip_ws()
+            if self.pos >= self.n || byte_at(self.src, self.pos) != 44 {
+                return Err(serde.serde_err(self.pos, "expected ',' before enum tag"))
+            }
+            self.pos += 1
+            self.skip_ws()
+            let k2 = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+            if ep >= 0 { return Err(serde.serde_err(ep, em)) }
+            if k2 != tag_key {
+                return Err(serde.serde_err(self.pos, "missing tag field in JSON enum"))
+            }
+            self.skip_ws()
+            if self.pos >= self.n || byte_at(self.src, self.pos) != 58 {
+                return Err(serde.serde_err(self.pos, "expected ':' after enum tag key"))
+            }
+            self.pos += 1
+            self.skip_ws()
+            let tag = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+            if ep >= 0 { return Err(serde.serde_err(ep, em)) }
+            self.skip_ws()
+            if self.pos >= self.n || byte_at(self.src, self.pos) != 125 {
+                return Err(serde.serde_err(self.pos, "expected '}' closing JSON enum"))
+            }
+            self.pos += 1
+            self.variant_resume = push(self.variant_resume, self.pos)
+            self.pos = val_pos
+            return Ok((tag, true))
+        }
+        Err(serde.serde_err(self.pos, "missing tag field in JSON enum"))
+    }
+
+    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
+        let resume = self.pop_resume()
+        if !has_payload {
+            return Ok(true)
+        }
+        if resume >= 0 {
+            self.pos = resume
+            return Ok(true)
+        }
+        self.skip_ws()
+        if self.pos >= self.n || byte_at(self.src, self.pos) != 125 {
+            return Err(serde.serde_err(self.pos, "expected '}' closing JSON enum payload"))
+        }
+        self.pos += 1
+        Ok(true)
+    }
+}
+
+/// Streams any `@derive(Serialize)` value directly to compact JSON text (ZERO `JsonValue` AST allocation!).
+pub pure fn to_json_string[T serde.Serialize](val T) Text {
+    var s = JsonSerializer.new()
+    val.serialize(s)
+    s.finish()
+}
+
+/// Streams any `@derive(Deserialize)` value directly from JSON text (ZERO `JsonValue` AST allocation!).
+pub pure fn from_json_string[T serde.Deserialize](src Text) Result[T, serde.SerdeError] {
+    var d = JsonDeserializer.new(src)
+    let out = match T.deserialize(d) {
+        Ok(v) => v
+        Err(e) => { return Err(e) }
+    }
+    match d.check_eof() {
+        Ok(_) => Ok(out)
+        Err(e) => Err(e)
+    }
 }
