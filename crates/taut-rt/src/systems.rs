@@ -188,6 +188,8 @@ unsafe extern "C" {
     pub safe fn taut_bytes_copy_range(dst: i64, dst_off: i64, src: i64, src_off: i64, n: i64) -> i64;
     pub safe fn taut_bytes_append(b: i64, other: i64) -> i64;
     pub safe fn taut_bytes_push_text(b: i64, s: i64) -> i64;
+    pub safe fn taut_bytes_append_range(dst: i64, src: i64, start: i64, count: i64) -> i64;
+    pub safe fn taut_bytes_clear(b: i64) -> i64;
     pub safe fn taut_text_to_bytes(s: i64) -> i64;
     pub safe fn taut_bytes_ptr(b: i64) -> i64;
     pub safe fn taut_list_data_ptr(xs: i64) -> i64;

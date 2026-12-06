@@ -11060,4 +11060,198 @@ pub fn main() Int {
     );
 }
 
+#[test]
+fn round5_byte_lits_record_shorthand_bytes_ops_and_slicing_parity_zero_leaks() {
+    // 0. Negative parse controls for byte literals & record shorthand
+    for bad in [
+        "pub pure fn f() Int { b'' }",
+        "pub pure fn f() Int { b'ab' }",
+        "pub pure fn f() Int { b'\\z' }",
+        "pub pure fn f() Int { b'\\xGG' }",
+        "pub record P { x Int }\npub pure fn f(x Int) P { P { x: 1 } }",
+    ] {
+        assert!(
+            taut_syntax::parse(bad).is_err(),
+            "expected parse error for `{}`",
+            bad
+        );
+    }
+
+    let src = r#"
+pub record Point {
+    x Int where self >= 0
+    y Int
+    label Text
+}
+
+pub pure fn make_point(x Int where self >= 0, y Int, label Text) Point {
+    Point { x, y, label }
+}
+
+pub pure fn bump_point(p Point, x Int where self >= 0) Point {
+    Point { ..p, x }
+}
+
+pub pure fn classify_byte(c Int) Int {
+    match c {
+        b'0' => 0
+        b'\r' => 1
+        b'\n' => 2
+        b'"' => 3
+        b'\'' => 4
+        b'\\' => 5
+        b'\xFF' => 6
+        _ => if c >= b'A' && c <= b'Z' { 10 } else { 99 }
+    }
+}
+
+pub fn main() Int {
+    // 1. Byte literals across Int, UInt8, match, and f-string interpolation
+    assert b'A' == 65
+    assert b'\r' == 13
+    assert b'\n' == 10
+    assert b'\t' == 9
+    assert b'\0' == 0
+    assert b'\\' == 92
+    assert b'\'' == 39
+    assert b'"' == 34
+    assert b'\xFF' == 255
+    assert classify_byte(b'0') == 0
+    assert classify_byte(b'\r') == 1
+    assert classify_byte(b'\n') == 2
+    assert classify_byte(b'"') == 3
+    assert classify_byte(b'\'') == 4
+    assert classify_byte(b'\\') == 5
+    assert classify_byte(b'\xFF') == 6
+    assert classify_byte(b'M') == 10
+    assert f"eq={b'A' == b'A'} quote={b'"' == 34}" == "eq=true quote=true"
+
+    // 2. Record field shorthand (`Point { x, y, label }` & `Point { ..p, x }`)
+    let p1 = make_point(3, 7, "ok")
+    assert p1.x == 3
+    assert p1.y == 7
+    assert p1.label == "ok"
+    let p2 = bump_point(p1, 11)
+    assert p2.x == 11
+    assert p2.y == 7
+    assert p2.label == "ok"
+
+    // 3. Bytes indexing (`b[i]`, `b[i] = v`, compound `b[i] ^= 32`), `len(b)`, and zero-import Bytes methods
+    var buf = bytes_new(4)
+    assert buf.is_empty()
+    assert buf.len() == 0
+    buf.push(b'h')
+    buf.push(b'i')
+    buf.push_text(" there")
+    assert len(buf) == 8
+    assert buf.len() == 8
+    assert buf[0] == b'h'
+    assert buf[1] == b'i'
+    buf[0] = b'H'
+    assert buf.to_text() == "Hi there"
+
+    // Shared COW safety on b[i] = v & bytes_append_range & bytes_clear
+    let snap = buf
+    buf[0] = b'X'
+    assert snap[0] == b'H'
+    assert buf[0] == b'X'
+    buf.clear()
+    assert buf.is_empty()
+    assert snap.len() == 8
+
+    // Bulk `bytes_append_range` (normal, clamped, self-append)
+    buf.append_range(snap, 3, 5)
+    assert buf.to_text() == "there"
+    buf = bytes_append_range(buf, buf, 0, 5)
+    assert buf.to_text() == "therethere"
+    buf.append_range(snap, -2, 4)
+    assert buf.to_text() == "therethereHi"
+    buf.append_range(snap, 6, 99)
+    assert buf.to_text() == "therethereHire"
+
+    // 4. Slicing syntax `s[a..b]`, `s[a..=b]`, `b[a..b]`, `xs[a..b]`, `xs[a..=b]` & zero-import Text methods
+    let s = "hello world"
+    assert s.len() == 11
+    assert !s.is_empty()
+    assert "".is_empty()
+    assert s[0..5] == "hello"
+    assert s[6..11] == "world"
+    assert s[0..=4] == "hello"
+    assert s[5..2] == ""
+
+    let bsub = snap[3..8]
+    assert bsub.to_text() == "there"
+    let bsub_inc = snap[0..=1]
+    assert bsub_inc.to_text() == "Hi"
+
+    let ints = [10, 20, 30, 40, 50]
+    assert ints[1..4] == [20, 30, 40]
+    assert ints[1..=3] == [20, 30, 40]
+    assert ints[4..2] == []
+
+    // RC list slicing (`List[Text]`) + flat `List[Float32]` slicing (zero leaks!)
+    let words = ["alpha", "beta", "gamma", "delta"]
+    let wsub = words[1..3]
+    assert wsub == ["beta", "gamma"]
+    let f32s List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    let fsub = f32s[1..3]
+    assert fsub.len() == 2
+    assert fsub[0] == 2.0f32
+    assert fsub[1] == 3.0f32
+
+    100
+}
+"#;
+
+    let prog = taut_syntax::parse(src).expect("parse round5 positive");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify round5 failed: {:?}", rep.diagnostics);
+
+    // 1. Shared-MIR evaluator (Playground WASM parity!)
+    {
+        let mut expanded = prog.clone();
+        taut_syntax::expand_comptime_and_macros(&mut expanded).expect("expand round5");
+        let mir_prog = taut_mir::lower_program_to_mir(&expanded);
+        let (rv, _out) = taut_mir::eval_mir_fn_with_output(&mir_prog, "main", &[])
+            .expect("MIR eval round5");
+        assert_eq!(rv, taut_mir::MirValue::Int(100), "MIR returned {:?}", rv);
+    }
+
+    // 2. Cranelift JIT + Perceus zero-leak verification
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round5");
+        let ret = jit.call_0("main").expect("JIT main round5");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 100, "JIT returned wrong code {}", ret);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 3. LLVM AOT + Perceus zero-leak verification
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let aot_bin = std::env::temp_dir().join(format!(
+        "taut_r5a_ergonomics_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT compile+run round5");
+    let _ = fs::remove_file(&aot_bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 100") && out.contains("live_objects=0"),
+        "AOT round5 test failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+
 

@@ -70,6 +70,7 @@ impl JitProgram {
         jit_builder.symbol("taut_list_pop_shrink", taut_list_pop_shrink as *const u8);
         jit_builder.symbol("taut_list_clear", taut_list_clear as *const u8);
         jit_builder.symbol("taut_list_extend", taut_list_extend as *const u8);
+        jit_builder.symbol("taut_list_slice", taut_list_slice as *const u8);
         jit_builder.symbol("taut_async_frame_alloc", taut_async_frame_alloc as *const u8);
         jit_builder.symbol(
             "taut_async_frame_alloc_overflow",
@@ -179,6 +180,8 @@ impl JitProgram {
         jit_builder.symbol("taut_bytes_copy_range", systems::taut_bytes_copy_range as *const u8);
         jit_builder.symbol("taut_bytes_append", systems::taut_bytes_append as *const u8);
         jit_builder.symbol("taut_bytes_push_text", systems::taut_bytes_push_text as *const u8);
+        jit_builder.symbol("taut_bytes_append_range", systems::taut_bytes_append_range as *const u8);
+        jit_builder.symbol("taut_bytes_clear", systems::taut_bytes_clear as *const u8);
         jit_builder.symbol("taut_text_to_bytes", systems::taut_text_to_bytes as *const u8);
         jit_builder.symbol("taut_bytes_ptr", systems::taut_bytes_ptr as *const u8);
         jit_builder.symbol("taut_list_data_ptr", systems::taut_list_data_ptr as *const u8);
@@ -2620,6 +2623,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     if (f == "list_pop_shrink" || f == "list_clear") && args.len() == 1 {
                         return self.infer_expr_type_with(&args[0].value, extra_vars);
                     }
+                    if f == "list_slice" && args.len() == 3 {
+                        return self.infer_expr_type_with(&args[0].value, extra_vars);
+                    }
                     if f == "list_extend" && args.len() == 2 {
                         let lt = self.infer_expr_type_with(&args[0].value, extra_vars);
                         if self.list_elem_ty(&lt).is_some_and(|e| e.display_name() != "Any") {
@@ -2919,7 +2925,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                     matches!(
                         f.as_str(),
-                        "Ok" | "Err" | "Some" | "push" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend" | "yield_val" | "async_task" | "__box_dyn" | "__make_closure"
+                        "Ok" | "Err" | "Some" | "push" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend" | "list_slice" | "yield_val" | "async_task" | "__box_dyn" | "__make_closure"
                     )
                         || (self.enum_tags.contains_key(f) && !self.func_ids.contains_key(f))
                         || self.fn_metas.get(f).is_some_and(|m| m.returns_rc)
@@ -3307,6 +3313,9 @@ mod registry_parity_tests {
                         | "bytes_copy_range"
                         | "bytes_append"
                         | "bytes_push_text"
+                        | "bytes_append_range"
+                        | "bytes_clear"
+                        | "list_slice"
                         | "int_to_text"
                         | "text_to_bytes"
                 );

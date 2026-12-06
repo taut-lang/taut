@@ -3696,6 +3696,9 @@ impl<'a> LlvmFnGen<'a> {
                     if (f == "list_pop_shrink" || f == "list_clear") && args.len() == 1 {
                         return self.infer_expr_type_with(&args[0].value, extra_vars);
                     }
+                    if f == "list_slice" && args.len() == 3 {
+                        return self.infer_expr_type_with(&args[0].value, extra_vars);
+                    }
                     if f == "list_extend" && args.len() == 2 {
                         let lt = self.infer_expr_type_with(&args[0].value, extra_vars);
                         if self.list_elem_ty(&lt).is_some_and(|e| e.display_name() != "Any") {

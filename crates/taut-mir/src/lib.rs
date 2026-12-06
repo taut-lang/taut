@@ -1409,6 +1409,18 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::Index { target, index } => {
                 let t = self.lower_expr(target, None)?;
+                if let ExprKind::Range { start, end } = &index.kind {
+                    let s = self.lower_expr(start, None)?;
+                    let e = self.lower_expr(end, None)?;
+                    let d = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee: "__mir_slice".into(),
+                        args: vec![t, s, e],
+                        ty: MirType::Any,
+                    });
+                    return Some(d);
+                }
                 let i = self.lower_expr(index, None)?;
                 let d = self.fresh_val(MirType::Any);
                 let safe = self.hints.proved_safe_indices.contains(&expr.span.start);
@@ -3053,7 +3065,22 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
     }
 
     let mut inout_self_methods: BTreeSet<String> = BTreeSet::new();
-    for m in ["set", "insert", "remove", "clear", "extend", "retain", "reserve", "rehash", "push", "pop"] {
+    for m in [
+        "set",
+        "insert",
+        "remove",
+        "clear",
+        "extend",
+        "retain",
+        "reserve",
+        "rehash",
+        "push",
+        "pop",
+        "append",
+        "append_range",
+        "push_text",
+        "append_text",
+    ] {
         inout_self_methods.insert(m.into());
     }
 

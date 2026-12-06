@@ -47,8 +47,20 @@ impl Bytes {
         self = bytes_append(self, other)
     }
 
+    pub fn append_range(inout self, src Bytes, start Int, count Int) {
+        self = bytes_append_range(self, src, start, count)
+    }
+
     pub fn append_text(inout self, s Text) {
         self = bytes_push_text(self, s)
+    }
+
+    pub fn push_text(inout self, s Text) {
+        self = bytes_push_text(self, s)
+    }
+
+    pub fn clear(inout self) {
+        self = bytes_clear(self)
     }
 
     pub pure fn equals(self, other Bytes) Bool {

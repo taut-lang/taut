@@ -184,6 +184,7 @@ unsafe extern "C" {
     pub safe fn taut_list_pop_shrink(ptr: i64) -> i64;
     pub safe fn taut_list_clear(ptr: i64) -> i64;
     pub safe fn taut_list_extend(dst: i64, src: i64) -> i64;
+    pub safe fn taut_list_slice(ptr: i64, start: i64, end: i64) -> i64;
     pub safe fn taut_cell_new(init_val: i64, elem_is_rc: i64) -> i64;
     pub safe fn taut_cell_get(cell: i64) -> i64;
     pub safe fn taut_cell_set(cell: i64, val: i64) -> i64;
