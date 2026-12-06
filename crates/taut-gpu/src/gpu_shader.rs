@@ -223,6 +223,8 @@ fn block_uses_builtin(blk: &Block, names: &[&str]) -> bool {
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
                 block_uses_builtin(b, names)
             }
+            ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(|x| expr_uses(x, names)),
+            ExprKind::ArrayRepeat { value, .. } => expr_uses(value, names),
             _ => false,
         }
     }
@@ -289,12 +291,27 @@ fn expr_has_stmts(expr: &Expr) -> bool {
         ExprKind::Call { callee, args } => {
             expr_has_stmts(callee) || args.iter().any(|a| expr_has_stmts(&a.value))
         }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_has_stmts),
+        ExprKind::ArrayRepeat { value, .. } => expr_has_stmts(value),
         _ => false,
     }
 }
 
 fn is_pure_literal_expr(expr: &Expr) -> bool {
-    matches!(expr.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_))
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        ExprKind::Cast { expr: inner, .. } => is_pure_literal_expr(inner),
+        _ => false,
+    }
+}
+
+fn is_zero_literal_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(0) | ExprKind::Bool(false) => true,
+        ExprKind::Float(f) if *f == 0.0 => true,
+        ExprKind::Cast { expr: inner, .. } => is_zero_literal_expr(inner),
+        _ => false,
+    }
 }
 
 fn is_gpu_barrier_call(expr: &Expr) -> bool {
@@ -1442,6 +1459,100 @@ impl<'a> ShaderEmitCtx<'a> {
                 if name == "_" {
                     self.emit_expr_stmt(value, indent, out);
                     return;
+                }
+                // Fixed-size thread-private stack arrays: `var a = [0.0f32; 4]`, `var a Array[Float32, 4] = [0.0; 4]`,
+                // or `let xs = [e0, e1, e2, e3]`.
+                if let ExprKind::ArrayRepeat { value: init_expr, len } = &value.kind {
+                    let count = (*len).max(1);
+                    let elem_cty = match ty {
+                        Some(TypeExpr::Array { elem, .. }) => map_type_name(elem, self.target),
+                        _ => self.infer_expr_type(init_expr),
+                    };
+                    let init_val = self.emit_expr(init_expr, indent, Some(&elem_cty), out);
+                    let init_ref = if is_pure_literal_expr(init_expr) {
+                        init_val
+                    } else {
+                        self.emit_snapshot_const(indent, "arr_init", &elem_cty, &init_val, out)
+                    };
+                    let emit_name = self.bind_local(name, elem_cty.clone());
+                    let is_zero_lit = is_zero_literal_expr(init_expr);
+                    match self.target {
+                        ShaderTarget::Msl => {
+                            if count <= 16 {
+                                let qual = if *is_mut { "" } else { "const " };
+                                let elems = vec![init_ref; count].join(", ");
+                                out.push_str(&format!(
+                                    "{}{}{} {}[{}] = {{{}}};\n",
+                                    pad, qual, elem_cty, emit_name, count, elems
+                                ));
+                            } else {
+                                let idx_tmp = self.fresh_tmp("ai");
+                                out.push_str(&format!("{}{} {}[{}];\n", pad, elem_cty, emit_name, count));
+                                out.push_str(&format!(
+                                    "{}for (int {idx} = 0; {idx} < {count}; {idx} += 1) {{ {arr}[{idx}] = {val}; }}\n",
+                                    pad, idx = idx_tmp, count = count, arr = emit_name, val = init_ref
+                                ));
+                            }
+                        }
+                        ShaderTarget::Wgsl => {
+                            let kw = if *is_mut { "var" } else { "let" };
+                            if count <= 16 {
+                                let elems = vec![init_ref; count].join(", ");
+                                out.push_str(&format!(
+                                    "{}{} {}: array<{}, {}> = array<{}, {}>({});\n",
+                                    pad, kw, emit_name, elem_cty, count, elem_cty, count, elems
+                                ));
+                            } else if is_zero_lit {
+                                out.push_str(&format!(
+                                    "{}{} {}: array<{}, {}> = array<{}, {}>();\n",
+                                    pad, kw, emit_name, elem_cty, count, elem_cty, count
+                                ));
+                            } else {
+                                let idx_tmp = self.fresh_tmp("ai");
+                                out.push_str(&format!(
+                                    "{}var {}: array<{}, {}>;\n",
+                                    pad, emit_name, elem_cty, count
+                                ));
+                                out.push_str(&format!(
+                                    "{}for (var {idx}: i32 = 0; {idx} < {count}; {idx} += 1) {{ {arr}[{idx}] = {val}; }}\n",
+                                    pad, idx = idx_tmp, count = count, arr = emit_name, val = init_ref
+                                ));
+                            }
+                        }
+                    }
+                    return;
+                }
+                if let ExprKind::List(elems) = &value.kind {
+                    if !elems.is_empty() {
+                        let count = elems.len();
+                        let elem_cty = match ty {
+                            Some(TypeExpr::Array { elem, .. }) => map_type_name(elem, self.target),
+                            _ => self.infer_expr_type(&elems[0]),
+                        };
+                        let mut rendered = Vec::with_capacity(count);
+                        for el in elems {
+                            rendered.push(self.emit_expr(el, indent, Some(&elem_cty), out));
+                        }
+                        let emit_name = self.bind_local(name, elem_cty.clone());
+                        let joined = rendered.join(", ");
+                        match self.target {
+                            ShaderTarget::Msl => {
+                                let qual = if *is_mut { "" } else { "const " };
+                                out.push_str(&format!(
+                                    "{}{}{} {}[{}] = {{{}}};\n",
+                                    pad, qual, elem_cty, emit_name, count, joined
+                                ));
+                            }
+                            ShaderTarget::Wgsl => {
+                                let kw = if *is_mut { "var" } else { "let" };
+                                out.push_str(&format!(
+                                    "{}{} {}: array<{}, {}> = array<{}, {}>({});\n",
+                                    pad, kw, emit_name, elem_cty, count, elem_cty, count, joined
+                                ));
+                            }
+                        }
+                        return;
+                    }
                 }
                 let declared_cty = ty.as_ref().map(|t| map_type_name(t, self.target));
                 let rhs = self.emit_expr(value, indent, declared_cty.as_deref(), out);
@@ -2874,13 +2985,65 @@ fn bounded_contracts(program: &Program, verified: &VerifiedMir) -> BTreeMap<Stri
 }
 
 /// Emits a zero-boilerplate Browser WebGPU ESM Host Dispatcher (`--emit-webgpu <file.mjs>`)
-/// embedding the compiled WGSL module, typed kernel dispatchers, and auto-fused `@gpu.graph` runners!
+/// embedding the compiled WGSL module, typed `@gpu.struct` uniform layouts, typed kernel dispatchers,
+/// and auto-fused `@gpu.graph` runners!
 pub fn emit_webgpu_host_mjs(program: &Program, verified: &VerifiedMir) -> Result<String, String> {
     let wgsl = emit_wgsl(program, verified)?;
     let escaped_wgsl = wgsl.replace('\\', "\\\\").replace('`', "\\`").replace("${", "\\${");
     let mut out = String::new();
     out.push_str("// Auto-generated by Taut Single-Source GPU Compiler (Browser WebGPU ESM Host Bridge)\n");
     out.push_str(&format!("export const TAUT_WGSL = `{}`;\n\n", escaped_wgsl));
+
+    // Compute exact WGSL std430/uniform layouts for every `@gpu.struct(...)` record in the program.
+    #[derive(serde::Serialize)]
+    struct UniformFieldLayout {
+        offset: usize,
+        size: usize,
+        kind: &'static str,
+    }
+    #[derive(serde::Serialize)]
+    struct UniformStructLayout {
+        #[serde(rename = "byteSize")]
+        byte_size: usize,
+        fields: BTreeMap<String, UniformFieldLayout>,
+    }
+    let mut uniform_layouts: BTreeMap<String, UniformStructLayout> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Record(r) = item {
+            if taut_syntax::has_gpu_struct(&r.attrs) {
+                let mut offset = 0usize;
+                let mut max_align = 4usize;
+                let mut fields = BTreeMap::new();
+                for f in &r.fields {
+                    let (sz, align, kind) = match &f.ty {
+                        TypeExpr::Named { name, args, .. } => match name.as_str() {
+                            "Float32" | "Float" | "Float64" => (4, 4, "f32"),
+                            "UInt32" | "UInt64" | "USize" | "UInt16" | "UInt8" | "Bool" => (4, 4, "u32"),
+                            "SimdVec" if args.len() == 2 => {
+                                let lanes: usize = args[1].display_name().parse().unwrap_or(4);
+                                let align = if lanes == 2 { 8 } else { 16 };
+                                (lanes * 4, align, "f32")
+                            }
+                            _ => (4, 4, "i32"),
+                        },
+                        _ => (4, 4, "i32"),
+                    };
+                    max_align = max_align.max(align);
+                    offset = (offset + align - 1) & !(align - 1);
+                    fields.insert(f.name.clone(), UniformFieldLayout { offset, size: sz, kind });
+                    offset += sz;
+                }
+                let aligned = (offset + max_align - 1) & !(max_align - 1);
+                let byte_size = aligned.max(16);
+                uniform_layouts.insert(r.name.clone(), UniformStructLayout { byte_size, fields });
+            }
+        }
+    }
+    out.push_str(&format!(
+        "export const UNIFORM_LAYOUTS = {};\n",
+        serde_json::to_string(&uniform_layouts).unwrap()
+    ));
+
     let contracts = bounded_contracts(program, verified);
     out.push_str(&format!("const dispatchContracts = new Map(Object.entries({}));\n", serde_json::to_string(&contracts).unwrap()));
     out.push_str(
@@ -2948,6 +3111,7 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &VerifiedMir) -> Result
     const count = Math.max(1, slotCount);
     const arrayBuffer = new ArrayBuffer(count * stride);
     const i32 = new Int32Array(arrayBuffer);
+    const u32 = new Uint32Array(arrayBuffer);
     const f32 = new Float32Array(arrayBuffer);
     const buffer = device.createBuffer({
       size: arrayBuffer.byteLength,
@@ -2958,13 +3122,41 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &VerifiedMir) -> Result
       stride,
       arrayBuffer,
       i32,
+      u32,
       f32,
       setSlot(slotIdx, ints = [], floats = []) {
         const base = (slotIdx * stride) >> 2;
         for (let i = 0; i < 8; i++) i32[base + i] = ints[i] || 0;
         for (let i = 0; i < 4; i++) f32[base + 8 + i] = floats[i] || 0;
       },
-      binding(slotIdx, size = 48) {
+      setStruct(slotIdx, structName, values = {}) {
+        const layout = UNIFORM_LAYOUTS[structName];
+        if (!layout) throw new Error(`Unknown @gpu.struct uniform layout: ${structName}`);
+        const baseByte = slotIdx * stride;
+        for (const [fname, spec] of Object.entries(layout.fields)) {
+          const val = values[fname] ?? 0;
+          const idx = (baseByte + spec.offset) >> 2;
+          if (spec.kind === "f32") f32[idx] = val;
+          else if (spec.kind === "u32") u32[idx] = val >>> 0;
+          else i32[idx] = val | 0;
+        }
+      },
+      setField(slotIdx, structName, fieldName, value) {
+        const layout = UNIFORM_LAYOUTS[structName];
+        const spec = layout && layout.fields[fieldName];
+        if (!spec) throw new Error(`Unknown @gpu.struct field: ${structName}.${fieldName}`);
+        const idx = (slotIdx * stride + spec.offset) >> 2;
+        if (spec.kind === "f32") f32[idx] = value;
+        else if (spec.kind === "u32") u32[idx] = value >>> 0;
+        else i32[idx] = value | 0;
+      },
+      binding(slotIdx, structOrSize = 48) {
+        let size = structOrSize;
+        if (typeof structOrSize === "string") {
+          const layout = UNIFORM_LAYOUTS[structOrSize];
+          if (!layout) throw new Error(`Unknown @gpu.struct uniform layout: ${structOrSize}`);
+          size = layout.byteSize;
+        }
         return { buffer, offset: slotIdx * stride, size };
       },
       upload() {
@@ -3109,6 +3301,7 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &VerifiedMir) -> Result
   return {
     device,
     module,
+    uniformLayouts: UNIFORM_LAYOUTS,
     getPipeline,
     makeBuffer,
     allocStorage,
@@ -4326,5 +4519,102 @@ pub fn main() Int { 0 }
         )
         .validate(&module)
         .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+    }
+
+    #[test]
+    fn gpu_stack_arrays_and_typed_uniform_layouts_in_naga_wgsl_and_msl() {
+        let src = r#"
+import std.nn.gpu
+
+@gpu.struct("std430")
+pub record GemvParams {
+    n_rows Int32
+    k_dim Int32
+    add_residual Int32
+    out_offset Int32
+}
+
+@gpu.struct("std430")
+pub record RopeParams {
+    pos Int32
+    head_dim Int32
+    rope_theta Float32
+}
+
+@gpu.device
+fn accum_four(inout acc Array[Float32, 4], xs Array[Float32, 4], scale Float32) {
+    for r in 0..4 {
+        acc[r] = gpu_fma(xs[r], scale, acc[r])
+    }
+}
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_stack_arr(x List[Float32], inout out List[Float32], gp GemvParams, rp RopeParams) {
+    let i = gpu_global_id_x()
+    if i < (gp.n_rows as Int) {
+        var acc = [0.0f32; 4]
+        let base = i * 4
+        let xs Array[Float32, 4] = [x[base], x[base + 1], x[base + 2], x[base + 3]]
+        accum_four(acc, xs, rp.rope_theta)
+        var scratch = [0.0f32; 20]
+        scratch[0] = acc[0] + acc[1]
+        scratch[1] = acc[2] + acc[3]
+        out[i + (gp.out_offset as Int)] = scratch[0] + scratch[1]
+    }
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        assert!(
+            wgsl.contains("var acc: array<f32, 4> = array<f32, 4>("),
+            "missing WGSL stack array repeat:\n{}",
+            wgsl
+        );
+        assert!(
+            wgsl.contains("let xs: array<f32, 4> = array<f32, 4>("),
+            "missing WGSL stack array literal:\n{}",
+            wgsl
+        );
+        assert!(
+            wgsl.contains("var scratch: array<f32, 20> = array<f32, 20>();"),
+            "missing WGSL large zero-init stack array:\n{}",
+            wgsl
+        );
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+
+        let msl = emit_msl(&prog, &rep.mir);
+        assert!(
+            msl.contains("float acc[4] = {"),
+            "missing MSL stack array repeat:\n{}",
+            msl
+        );
+        assert!(
+            msl.contains("const float xs[4] = {"),
+            "missing MSL stack array literal:\n{}",
+            msl
+        );
+        assert!(
+            msl.contains("float scratch[20];"),
+            "missing MSL large stack array:\n{}",
+            msl
+        );
+
+        let mjs = emit_webgpu_host_mjs(&prog, &rep.mir).expect("emit webgpu host mjs");
+        assert!(mjs.contains("export const UNIFORM_LAYOUTS ="), "missing UNIFORM_LAYOUTS");
+        assert!(mjs.contains("\"GemvParams\"") && mjs.contains("\"out_offset\":{\"offset\":12,\"size\":4,\"kind\":\"i32\"}"), "missing GemvParams layout:\n{}", mjs);
+        assert!(mjs.contains("\"RopeParams\"") && mjs.contains("\"rope_theta\":{\"offset\":8,\"size\":4,\"kind\":\"f32\"}"), "missing RopeParams layout:\n{}", mjs);
+        assert!(mjs.contains("setStruct(") && mjs.contains("setField("), "missing typed uniform helpers");
     }
 }

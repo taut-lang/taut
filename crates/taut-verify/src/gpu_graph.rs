@@ -131,6 +131,9 @@ fn collect_ident_refs(expr: &Expr, out: &mut Vec<String>) {
                 collect_ident_refs(e, out);
             }
         }
+        ExprKind::ArrayRepeat { value, .. } => {
+            collect_ident_refs(value, out);
+        }
         ExprKind::RecordLit { fields, .. } => {
             for (_, v) in fields {
                 collect_ident_refs(v, out);
@@ -1512,6 +1515,17 @@ impl<'a> KernelCheckState<'a> {
                     },
                 )
             }
+            ExprKind::ArrayRepeat { value, .. } => {
+                let (v, s) = self.check_expr(value, in_divergent);
+                let (hg, hl) = sym_coord_presence(&s);
+                (
+                    v,
+                    SymIdx::Opaque {
+                        has_global: hg,
+                        has_local: hl,
+                    },
+                )
+            }
             ExprKind::RecordLit { fields, .. } => {
                 let mut any_v = false;
                 let mut hg = false;
@@ -2176,7 +2190,10 @@ impl<'a> GpuDeviceInliner<'a> {
     }
 
     fn is_buffer_ty(ty: &TypeExpr) -> bool {
-        matches!(ty, TypeExpr::Named { name, .. } if name == "List" || name == "Bytes")
+        matches!(
+            ty,
+            TypeExpr::Named { name, .. } if name == "List" || name == "Bytes"
+        ) || matches!(ty, TypeExpr::Array { .. })
     }
 
     fn inline_block(&mut self, blk: &Block, depth: usize) -> Block {
@@ -2392,6 +2409,13 @@ impl<'a> GpuDeviceInliner<'a> {
             },
             ExprKind::Block(b) => ExprKind::Block(self.inline_block(b, depth)),
             ExprKind::Unsafe(b) => ExprKind::Unsafe(self.inline_block(b, depth)),
+            ExprKind::List(es) => {
+                ExprKind::List(es.iter().map(|e| self.inline_expr(e, depth)).collect())
+            }
+            ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
+                value: Box::new(self.inline_expr(value, depth)),
+                len: *len,
+            },
             other => other.clone(),
         };
         Expr { kind, span: expr.span }
@@ -2566,6 +2590,13 @@ impl<'a> GpuDeviceInliner<'a> {
             },
             ExprKind::Block(b) => ExprKind::Block(self.rename_block(b, prefix, env)),
             ExprKind::Unsafe(b) => ExprKind::Unsafe(self.rename_block(b, prefix, env)),
+            ExprKind::List(es) => {
+                ExprKind::List(es.iter().map(|e| self.rename_expr(e, prefix, env)).collect())
+            }
+            ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
+                value: Box::new(self.rename_expr(value, prefix, env)),
+                len: *len,
+            },
             other => other.clone(),
         };
         Expr { kind, span: expr.span }
