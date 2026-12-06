@@ -61,12 +61,7 @@ pub pure fn h2_encode_frame(
     out = bytes_push(out, (sid >> 16) & 255)
     out = bytes_push(out, (sid >> 8) & 255)
     out = bytes_push(out, sid & 255)
-    var i = 0
-    while i < plen {
-        out = bytes_push(out, bytes_get(payload, i) as Int)
-        i += 1
-    }
-    out
+    bytes_append(out, payload)
 }
 
 /// Decodes one RFC 9113 HTTP/2 frame starting at `offset` in `buf`.
@@ -89,17 +84,12 @@ pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative) Result[H2Frame,
     if offset + 9 + plen > n {
         return Err("http2: truncated frame payload")
     }
-    var payload = bytes_new(plen)
-    var i = 0
-    while i < plen {
-        payload = bytes_push(payload, bytes_get(buf, offset + 9 + i) as Int)
-        i += 1
-    }
+    let payload = buf[offset + 9..offset + 9 + plen]
     Ok(H2Frame {
             frame_type = ftype,
-            flags = flags,
+            flags,
             stream_id = types.clamp_non_neg(sid),
-            payload = payload,
+            payload,
             consumed = types.clamp_non_neg(9 + plen),
     })
 }
@@ -333,15 +323,8 @@ pub pure fn hpack_read_int(buf Bytes, off types.NonNegative, prefix_bits Int whe
 }
 
 pub pure fn hpack_push_str(buf Bytes, s Text) Bytes {
-    let sb = text_to_bytes(s)
-    let slen = bytes_len(sb)
-    var out = hpack_push_int(buf, types.clamp_non_neg(slen), 7, 0)
-    var i = 0
-    while i < slen {
-        out = bytes_push(out, bytes_get(sb, i) as Int)
-        i += 1
-    }
-    out
+    let out = hpack_push_int(buf, types.clamp_non_neg(len(s)), 7, 0)
+    bytes_push_text(out, s)
 }
 
 pub record HpackStrDecoded {
@@ -366,13 +349,10 @@ pub pure fn hpack_read_str(buf Bytes, off types.NonNegative) Result[HpackStrDeco
             if start + slen > n {
                 return Err("hpack: truncated string payload")
             }
-            var raw = bytes_new(slen)
-            var i = 0
-            while i < slen {
-                raw = bytes_push(raw, bytes_get(buf, start + i) as Int)
-                i += 1
-            }
-            Ok(HpackStrDecoded { text = bytes_to_text(raw), next = types.clamp_non_neg(start + slen) })
+            Ok(HpackStrDecoded {
+                    text = bytes_slice_to_text(buf, start, start + slen),
+                    next = types.clamp_non_neg(start + slen),
+            })
         }
     }
 }
@@ -582,19 +562,9 @@ pub pure fn h2_count_active_streams(streams List[H2Stream]) types.NonNegative {
 }
 
 pub pure fn h2_bytes_concat(a Bytes, b Bytes) Bytes {
-    let na = bytes_len(a)
-    let nb = bytes_len(b)
-    var out = bytes_new(na + nb)
-    var i = 0
-    while i < na {
-        out = bytes_push(out, bytes_get(a, i) as Int)
-        i += 1
-    }
-    var j = 0
-    while j < nb {
-        out = bytes_push(out, bytes_get(b, j) as Int)
-        j += 1
-    }
+    var out = bytes_new(len(a) + len(b))
+    out.append(a)
+    out.append(b)
     out
 }
 

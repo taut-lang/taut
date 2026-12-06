@@ -394,11 +394,7 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
             if br.byte_pos + blen > dlen {
                 return Err("truncated stored block payload")
             }
-            var i = 0
-            while i < blen {
-                out = bytes_push(out, bytes_get(data, br.byte_pos + i))
-                i += 1
-            }
+            out = bytes_append_range(out, data, br.byte_pos, blen)
             br.byte_pos += blen
         } else if btype == 1 {
             let lt = fixed_lit_table()?
@@ -454,12 +450,8 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
                     return Err("invalid code-length symbol")
                 }
             }
-            var lit_lens = list_filled(hlit, 0)
-            i = 0
-            while i < hlit { lit_lens[i] = all_lens[i]; i += 1 }
-            var dist_lens = list_filled(hdist, 0)
-            i = 0
-            while i < hdist { dist_lens[i] = all_lens[hlit + i]; i += 1 }
+            let lit_lens = all_lens[0..hlit]
+            let dist_lens = all_lens[hlit..total_codes]
             let lt = build_huff_table(lit_lens)?
             let dt = build_huff_table(dist_lens)?
             decode_huff_block(br, lt, dt, out)?

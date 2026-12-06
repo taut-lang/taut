@@ -99,13 +99,8 @@ pub pure fn tls_encode_alpn_wire(protos List[Text]) Result[Bytes, Text] {
         if plen <= 0 || plen > 255 {
             return Err("tls: ALPN protocol name length must be in 1..=255")
         }
-        out = bytes_push(out, plen)
-        let pb = text_to_bytes(p)
-        var j = 0
-        while j < bytes_len(pb) {
-            out = bytes_push(out, bytes_get(pb, j) as Int)
-            j += 1
-        }
+        out.push(plen as UInt8)
+        out.push_text(p)
         i += 1
     }
     Ok(out)

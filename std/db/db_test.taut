@@ -38,11 +38,7 @@ pure fn pg_sasl_offer() Bytes {
     b = bytes_push(b, 0)
     b = bytes_push(b, 0)
     b = bytes_push(b, 10)
-    var i = 0
-    while i < bytes_len(mech) {
-        b = bytes_push(b, bytes_get(mech, i) as Int)
-        i += 1
-    }
+    b = bytes_append(b, mech)
     b = bytes_push(b, 0)
     bytes_push(b, 0)
 }
@@ -60,12 +56,7 @@ pure fn pg_sasl_continue(sf Text) Bytes {
     b = bytes_push(b, 0)
     b = bytes_push(b, 0)
     b = bytes_push(b, 11)
-    var i = 0
-    while i < bytes_len(sb) {
-        b = bytes_push(b, bytes_get(sb, i) as Int)
-        i += 1
-    }
-    b
+    bytes_push_text(b, sf)
 }
 
 @test

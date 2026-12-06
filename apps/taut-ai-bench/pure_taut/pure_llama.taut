@@ -205,14 +205,7 @@ pub fn pure_llama_free(m PureLlamaModel) {
 
 pub fn encode_quant_embed(p gpu_rt.AiPipelines, wbuf Int, w_off Int, w_ty Int, tok_id Int, d Int, outbuf Int) {
     let pipe = if w_ty == 2 { p.embed_q4_0 } else if w_ty == 14 { p.embed_q6_k } else { p.embed_q8_0 }
-    unsafe {
-        tn_gpu_dispatch(
-            pipe,
-            wbuf, w_off, outbuf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            tok_id, d, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(d, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(pipe, b0=wbuf, o0=w_off, b1=outbuf, p0=tok_id, p1=d, gx=gpu_rt.ceil_div(d, 256), tx=256)
 }
 
 pub fn encode_quant_gemv(
@@ -227,41 +220,29 @@ pub fn encode_quant_gemv(
     add_out Int,
 ) {
     if w_ty == 2 {
-        unsafe {
-            tn_gpu_dispatch(
-                p.q4_0_gemv,
-                wbuf, w_off, xbuf, 0, outbuf, 0, 0, 0, 0, 0, 0, 0, 3,
-                n_rows, k_dim, add_out, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_rows, 8), 1, 1, 64, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.q4_0_gemv,
+            b0=wbuf, o0=w_off, b1=xbuf, b2=outbuf,
+            p0=n_rows, p1=k_dim, p2=add_out,
+            gx=gpu_rt.ceil_div(n_rows, 8), tx=64,
+        )
     } else if w_ty == 3 {
-        unsafe {
-            tn_gpu_dispatch(
-                p.q4_1_gemv,
-                wbuf, w_off, xbuf, 0, outbuf, 0, 0, 0, 0, 0, 0, 0, 3,
-                n_rows, k_dim, add_out, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_rows, 8), 1, 1, 64, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.q4_1_gemv,
+            b0=wbuf, o0=w_off, b1=xbuf, b2=outbuf,
+            p0=n_rows, p1=k_dim, p2=add_out,
+            gx=gpu_rt.ceil_div(n_rows, 8), tx=64,
+        )
     } else if w_ty == 14 {
-        unsafe {
-            tn_gpu_dispatch(
-                p.q6_k_gemv,
-                wbuf, w_off, xbuf, 0, outbuf, 0, 0, 0, 0, 0, 0, 0, 3,
-                n_rows, k_dim, add_out, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_rows, 4), 1, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.q6_k_gemv,
+            b0=wbuf, o0=w_off, b1=xbuf, b2=outbuf,
+            p0=n_rows, p1=k_dim, p2=add_out,
+            gx=gpu_rt.ceil_div(n_rows, 4), tx=128,
+        )
     } else {
-        unsafe {
-            tn_gpu_dispatch(
-                p.q8_0_gemv,
-                wbuf, w_off, xbuf, 0, outbuf, 0, 0, 0, 0, 0, 0, 0, 3,
-                n_rows, k_dim, add_out, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_rows, 4), 1, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.q8_0_gemv,
+            b0=wbuf, o0=w_off, b1=xbuf, b2=outbuf,
+            p0=n_rows, p1=k_dim, p2=add_out,
+            gx=gpu_rt.ceil_div(n_rows, 4), tx=128,
+        )
     }
 }
 
@@ -291,85 +272,49 @@ fn encode_llama_step(m PureLlamaModel, tok_id Int, pos Int, compute_logits Bool)
         let kv_off = l * kv_layer_bytes
 
         // Attn RMSNorm
-        unsafe {
-            tn_gpu_dispatch(
-                p.rmsnorm,
-                m.b_x, 0, m.mmap_buf, lo.attn_norm, m.b_xn, 0, 0, 0, 0, 0, 0, 0, 3,
-                d, 0, 0, 0, 0, 0, 0, 0, eps, 0.0, 0.0, 0.0,
-                1, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.rmsnorm, b0=m.b_x, b1=m.mmap_buf, o1=lo.attn_norm, b2=m.b_xn, p0=d, f0=eps, tx=256)
         // Q, K, V projections (auto-dispatched to Q4_0 / Q4_1 / Q6_K / Q8_0 Pure-Taut @gpu.kernel!)
         encode_quant_gemv(p, m.mmap_buf, lo.wq, lo.wq_ty, m.b_xn, m.b_q, d, d, 0)
         encode_quant_gemv(p, m.mmap_buf, lo.wk, lo.wk_ty, m.b_xn, m.b_k, kv_dim, d, 0)
         encode_quant_gemv(p, m.mmap_buf, lo.wv, lo.wv_ty, m.b_xn, m.b_v, kv_dim, d, 0)
-        unsafe {
-            // Fused YaRN RoPE + FP16 KV Cache Write
-            tn_gpu_dispatch(
-                p.rope_kv,
-                m.b_q, 0, m.b_k, 0, m.b_v, 0, m.b_kcache, kv_off, m.b_vcache, kv_off, m.mmap_buf, freq_off, 6,
-                pos, nh, nkv, hd, has_freqs, 0, 0, 0, theta, 0.0, 0.0, 0.0,
-                1, nh, 1, 32, 1, 1,
-            )
-            // Zero-Barrier Simdgroup Online-Softmax GQA Attention (4 heads/TG, 128 threads/TG!)
-            tn_gpu_dispatch(
-                p.gqa_attn,
-                m.b_q, 0, m.b_kcache, kv_off, m.b_vcache, kv_off, m.b_attn, 0, 0, 0, 0, 0, 4,
-                pos + 1, nh, nkv, hd, 0, 0, 0, 0, attn_scale, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(nh, 4), 1, 1, 128, 1, 1,
-            )
-        }
+        // Fused YaRN RoPE + FP16 KV Cache Write
+        gpu_rt.gpu_dispatch(p.rope_kv,
+            b0=m.b_q, b1=m.b_k, b2=m.b_v, b3=m.b_kcache, o3=kv_off, b4=m.b_vcache, o4=kv_off, b5=m.mmap_buf, o5=freq_off,
+            p0=pos, p1=nh, p2=nkv, p3=hd, p4=has_freqs, f0=theta,
+            gy=nh, tx=32,
+        )
+        // Zero-Barrier Simdgroup Online-Softmax GQA Attention (4 heads/TG, 128 threads/TG!)
+        gpu_rt.gpu_dispatch(p.gqa_attn,
+            b0=m.b_q, b1=m.b_kcache, o1=kv_off, b2=m.b_vcache, o2=kv_off, b3=m.b_attn,
+            p0=pos + 1, p1=nh, p2=nkv, p3=hd, f0=attn_scale,
+            gx=gpu_rt.ceil_div(nh, 4), tx=128,
+        )
         // O projection + fused residual add directly into `b_x` (`add_out = 1`)!
         encode_quant_gemv(p, m.mmap_buf, lo.wo, lo.wo_ty, m.b_attn, m.b_x, d, d, 1)
         // FFN RMSNorm
-        unsafe {
-            tn_gpu_dispatch(
-                p.rmsnorm,
-                m.b_x, 0, m.mmap_buf, lo.ffn_norm, m.b_xn, 0, 0, 0, 0, 0, 0, 0, 3,
-                d, 0, 0, 0, 0, 0, 0, 0, eps, 0.0, 0.0, 0.0,
-                1, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.rmsnorm, b0=m.b_x, b1=m.mmap_buf, o1=lo.ffn_norm, b2=m.b_xn, p0=d, f0=eps, tx=256)
         // SwiGLU FFN: Gate + Up -> silu(gate)*up -> Down (+ fused residual add into `b_x`!)
         encode_quant_gemv(p, m.mmap_buf, lo.wgate, lo.wgate_ty, m.b_xn, m.b_gate, dff, d, 0)
         encode_quant_gemv(p, m.mmap_buf, lo.wup, lo.wup_ty, m.b_xn, m.b_up, dff, d, 0)
-        unsafe {
-            tn_gpu_dispatch(
-                p.swiglu_mul,
-                m.b_gate, 0, m.b_up, 0, m.b_gate, 0, 0, 0, 0, 0, 0, 0, 3,
-                dff, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(dff, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.swiglu_mul,
+            b0=m.b_gate, b1=m.b_up, b2=m.b_gate,
+            p0=dff,
+            gx=gpu_rt.ceil_div(dff, 256), tx=256,
+        )
         encode_quant_gemv(p, m.mmap_buf, lo.wdown, lo.wdown_ty, m.b_gate, m.b_x, d, dff, 1)
         l += 1
     }
 
     if compute_logits {
         // 3. Final RMSNorm + LM Head + 2-Stage Parallel GPU Argmax!
-        unsafe {
-            tn_gpu_dispatch(
-                p.rmsnorm,
-                m.b_x, 0, m.mmap_buf, m.out_norm, m.b_xn, 0, 0, 0, 0, 0, 0, 0, 3,
-                d, 0, 0, 0, 0, 0, 0, 0, eps, 0.0, 0.0, 0.0,
-                1, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.rmsnorm, b0=m.b_x, b1=m.mmap_buf, o1=m.out_norm, b2=m.b_xn, p0=d, f0=eps, tx=256)
         encode_quant_gemv(p, m.mmap_buf, m.lm_off, m.lm_ty, m.b_xn, m.b_logits, m.meta.vocab_size, d, 0)
-        unsafe {
-            tn_gpu_dispatch(
-                p.argmax_s1,
-                m.b_logits, 0, m.b_pv, 0, m.b_pi, 0, 0, 0, 0, 0, 0, 0, 3,
-                m.meta.vocab_size, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                256, 1, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                p.argmax_s2,
-                m.b_pv, 0, m.b_pi, 0, m.b_tok, 0, 0, 0, 0, 0, 0, 0, 3,
-                256, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                1, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.argmax_s1,
+            b0=m.b_logits, b1=m.b_pv, b2=m.b_pi,
+            p0=m.meta.vocab_size,
+            gx=256, tx=256,
+        )
+        gpu_rt.gpu_dispatch(p.argmax_s2, b0=m.b_pv, b1=m.b_pi, b2=m.b_tok, p0=256, tx=256)
     }
 }
 
@@ -390,29 +335,22 @@ fn encode_q8_mma_sk(
     let gn = gpu_rt.ceil_div(n_dim, 16)
     let use_sk = if k_splits > 1 && (k_dim % (32 * k_splits)) == 0 { k_splits } else { 1 }
     if use_sk > 1 {
-        unsafe {
-            tn_gpu_dispatch(
-                p.q8_0_gemm_mma,
-                wbuf, w_off, x_f16, 0, split_buf, 0, 0, 0, 0, 0, 0, 0, 3,
-                m_dim, n_dim, k_dim, 0, use_sk, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gn, gm, use_sk, 128, 1, 1,
-            )
-            tn_gpu_dispatch(
-                p.splitk_reduce,
-                split_buf, 0, out_f32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                m_dim * n_dim, use_sk, add_out, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(m_dim * n_dim, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.q8_0_gemm_mma,
+            b0=wbuf, o0=w_off, b1=x_f16, b2=split_buf,
+            p0=m_dim, p1=n_dim, p2=k_dim, p4=use_sk,
+            gx=gn, gy=gm, gz=use_sk, tx=128,
+        )
+        gpu_rt.gpu_dispatch(p.splitk_reduce,
+            b0=split_buf, b1=out_f32,
+            p0=m_dim * n_dim, p1=use_sk, p2=add_out,
+            gx=gpu_rt.ceil_div(m_dim * n_dim, 256), tx=256,
+        )
     } else {
-        unsafe {
-            tn_gpu_dispatch(
-                p.q8_0_gemm_mma,
-                wbuf, w_off, x_f16, 0, out_f32, 0, 0, 0, 0, 0, 0, 0, 3,
-                m_dim, n_dim, k_dim, add_out, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gn, gm, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.q8_0_gemm_mma,
+            b0=wbuf, o0=w_off, b1=x_f16, b2=out_f32,
+            p0=m_dim, p1=n_dim, p2=k_dim, p3=add_out, p4=1,
+            gx=gn, gy=gm, tx=128,
+        )
     }
 }
 
@@ -434,14 +372,11 @@ fn encode_llama_prefill(m PureLlamaModel, n_prompt Int) {
     let attn_scale = 1.0 / 8.0
 
     // 1. Batched Q8_0 Token Embedding `[n_prompt, d]`
-    unsafe {
-        tn_gpu_dispatch(
-            p.embed_q8_0_batch,
-            m.mmap_buf, m.embd_off, m.b_pids, 0, m.b_x, 0, 0, 0, 0, 0, 0, 0, 3,
-            n_prompt, d, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(n_prompt * d, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.embed_q8_0_batch,
+        b0=m.mmap_buf, o0=m.embd_off, b1=m.b_pids, b2=m.b_x,
+        p0=n_prompt, p1=d,
+        gx=gpu_rt.ceil_div(n_prompt * d, 256), tx=256,
+    )
 
     // 2. All 16 Transformer Blocks using Split-K hardware MMA `k_q8_0_gemm_mma` + zero-barrier causal GQA!
     var l = 0
@@ -450,90 +385,63 @@ fn encode_llama_prefill(m PureLlamaModel, n_prompt Int) {
         let kv_off = l * kv_layer_bytes
 
         // Batched Attn RMSNorm -> FP16 `b_xn` directly for MMA!
-        unsafe {
-            tn_gpu_dispatch(
-                p.rmsnorm_f16,
-                m.b_x, 0, m.mmap_buf, lo.attn_norm, m.b_xn, 0, 0, 0, 0, 0, 0, 0, 3,
-                d, 0, 0, 0, 0, 0, 0, 0, eps, 0.0, 0.0, 0.0,
-                n_prompt, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.rmsnorm_f16,
+            b0=m.b_x, b1=m.mmap_buf, o1=lo.attn_norm, b2=m.b_xn,
+            p0=d, f0=eps,
+            gx=n_prompt, tx=256,
+        )
         // Batched Q, K, V projections via Split-K hardware `simdgroup_half8x8` Q8_0 MMA!
         encode_q8_mma_sk(p, m.mmap_buf, lo.wq, m.b_xn, m.b_q, m.b_split, n_prompt, d, d, 0, 4)
         encode_q8_mma_sk(p, m.mmap_buf, lo.wk, m.b_xn, m.b_k, m.b_split, n_prompt, kv_dim, d, 0, 8)
         encode_q8_mma_sk(p, m.mmap_buf, lo.wv, m.b_xn, m.b_v, m.b_split, n_prompt, kv_dim, d, 0, 8)
 
-        unsafe {
-            // Batched YaRN RoPE + FP16 KV Cache Write
-            tn_gpu_dispatch(
-                p.rope_kv_batch,
-                m.b_q, 0, m.b_k, 0, m.b_v, 0, m.b_kcache, kv_off, m.b_vcache, kv_off, m.mmap_buf, freq_off, 6,
-                0, nh, nkv, hd, has_freqs, n_prompt, 0, 0, theta, 0.0, 0.0, 0.0,
-                1, nh, n_prompt, 32, 1, 1,
-            )
-            // Batched Zero-Barrier Causal GQA Attention -> FP16 `b_attn` directly for `o_proj` MMA!
-            tn_gpu_dispatch(
-                p.gqa_prefill_attn,
-                m.b_q, 0, m.b_kcache, kv_off, m.b_vcache, kv_off, m.b_attn, 0, 0, 0, 0, 0, 4,
-                0, nh, nkv, hd, n_prompt, 0, 0, 0, attn_scale, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_prompt, 4), nh, 1, 128, 1, 1,
-            )
-        }
+        // Batched YaRN RoPE + FP16 KV Cache Write
+        gpu_rt.gpu_dispatch(p.rope_kv_batch,
+            b0=m.b_q, b1=m.b_k, b2=m.b_v, b3=m.b_kcache, o3=kv_off, b4=m.b_vcache, o4=kv_off, b5=m.mmap_buf, o5=freq_off,
+            p1=nh, p2=nkv, p3=hd, p4=has_freqs, p5=n_prompt, f0=theta,
+            gy=nh, gz=n_prompt, tx=32,
+        )
+        // Batched Zero-Barrier Causal GQA Attention -> FP16 `b_attn` directly for `o_proj` MMA!
+        gpu_rt.gpu_dispatch(p.gqa_prefill_attn,
+            b0=m.b_q, b1=m.b_kcache, o1=kv_off, b2=m.b_vcache, o2=kv_off, b3=m.b_attn,
+            p1=nh, p2=nkv, p3=hd, p4=n_prompt, f0=attn_scale,
+            gx=gpu_rt.ceil_div(n_prompt, 4), gy=nh, tx=128,
+        )
         // Batched O projection + residual add into `b_x`!
         encode_q8_mma_sk(p, m.mmap_buf, lo.wo, m.b_attn, m.b_x, m.b_split, n_prompt, d, d, 1, 4)
 
         // Batched FFN RMSNorm -> FP16 `b_xn`
-        unsafe {
-            tn_gpu_dispatch(
-                p.rmsnorm_f16,
-                m.b_x, 0, m.mmap_buf, lo.ffn_norm, m.b_xn, 0, 0, 0, 0, 0, 0, 0, 3,
-                d, 0, 0, 0, 0, 0, 0, 0, eps, 0.0, 0.0, 0.0,
-                n_prompt, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.rmsnorm_f16,
+            b0=m.b_x, b1=m.mmap_buf, o1=lo.ffn_norm, b2=m.b_xn,
+            p0=d, f0=eps,
+            gx=n_prompt, tx=256,
+        )
         // Batched SwiGLU FFN: Gate + Up -> silu(gate)*up (FP16) -> Down (+ residual into `b_x`)!
         encode_q8_mma_sk(p, m.mmap_buf, lo.wgate, m.b_xn, m.b_gate, m.b_split, n_prompt, dff, d, 0, 2)
         encode_q8_mma_sk(p, m.mmap_buf, lo.wup, m.b_xn, m.b_up, m.b_split, n_prompt, dff, d, 0, 2)
-        unsafe {
-            tn_gpu_dispatch(
-                p.swiglu_mul_f16,
-                m.b_gate, 0, m.b_up, 0, m.b_act_f16, 0, 0, 0, 0, 0, 0, 0, 3,
-                n_prompt * dff, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_prompt * dff, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(p.swiglu_mul_f16,
+            b0=m.b_gate, b1=m.b_up, b2=m.b_act_f16,
+            p0=n_prompt * dff,
+            gx=gpu_rt.ceil_div(n_prompt * dff, 256), tx=256,
+        )
         encode_q8_mma_sk(p, m.mmap_buf, lo.wdown, m.b_act_f16, m.b_x, m.b_split, n_prompt, d, dff, 1, 8)
         l += 1
     }
 
     // 3. Final RMSNorm on ONLY the last prompt token -> LM Head Q8_0 GEMV -> 2-Stage Argmax!
     let last_off = (n_prompt - 1) * d * 4
-    unsafe {
-        tn_gpu_dispatch(
-            p.rmsnorm,
-            m.b_x, last_off, m.mmap_buf, m.out_norm, m.b_xn, 0, 0, 0, 0, 0, 0, 0, 3,
-            d, 0, 0, 0, 0, 0, 0, 0, eps, 0.0, 0.0, 0.0,
-            1, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.q8_0_gemv,
-            m.mmap_buf, m.lm_off, m.b_xn, 0, m.b_logits, 0, 0, 0, 0, 0, 0, 0, 3,
-            m.meta.vocab_size, d, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(m.meta.vocab_size, 4), 1, 1, 128, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.argmax_s1,
-            m.b_logits, 0, m.b_pv, 0, m.b_pi, 0, 0, 0, 0, 0, 0, 0, 3,
-            m.meta.vocab_size, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            256, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            p.argmax_s2,
-            m.b_pv, 0, m.b_pi, 0, m.b_tok, 0, 0, 0, 0, 0, 0, 0, 3,
-            256, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            1, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(p.rmsnorm,
+        b0=m.b_x, o0=last_off, b1=m.mmap_buf, o1=m.out_norm, b2=m.b_xn,
+        p0=d, f0=eps,
+        tx=256,
+    )
+    gpu_rt.gpu_dispatch(p.q8_0_gemv,
+        b0=m.mmap_buf, o0=m.lm_off, b1=m.b_xn, b2=m.b_logits,
+        p0=m.meta.vocab_size, p1=d,
+        gx=gpu_rt.ceil_div(m.meta.vocab_size, 4), tx=128,
+    )
+    gpu_rt.gpu_dispatch(p.argmax_s1, b0=m.b_logits, b1=m.b_pv, b2=m.b_pi, p0=m.meta.vocab_size, gx=256, tx=256)
+    gpu_rt.gpu_dispatch(p.argmax_s2, b0=m.b_pv, b1=m.b_pi, b2=m.b_tok, p0=256, tx=256)
 }
 
 pub fn pure_llama_generate(

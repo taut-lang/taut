@@ -82,15 +82,8 @@ pure fn push_png_chunk(inout out Bytes, ctype Text, payload Bytes) {
     let plen = bytes_len(payload)
     push_u32_be(out, plen)
     let type_start = bytes_len(out)
-    out = bytes_push(out, byte_at(ctype, 0))
-    out = bytes_push(out, byte_at(ctype, 1))
-    out = bytes_push(out, byte_at(ctype, 2))
-    out = bytes_push(out, byte_at(ctype, 3))
-    var i = 0
-    while i < plen {
-        out = bytes_push(out, bytes_get(payload, i) as Int)
-        i += 1
-    }
+    out = bytes_push_text(out, ctype[0..4])
+    out = bytes_append(out, payload)
     let crc = (png_crc32_update(4294967295, out, type_start, 4 + plen) ^ 4294967295) & 4294967295
     push_u32_be(out, crc)
 }
@@ -137,11 +130,7 @@ pub pure fn encode_rgb_png(width ImageDim, height ImageDim, rgb Bytes) Bytes {
         let nblk = blk ^ 65535
         zbuf = bytes_push(zbuf, nblk & 255)
         zbuf = bytes_push(zbuf, (nblk >> 8) & 255)
-        var k = 0
-        while k < blk {
-            zbuf = bytes_push(zbuf, bytes_get(raw, pos + k) as Int)
-            k += 1
-        }
+        zbuf = bytes_append_range(zbuf, raw, pos, blk)
         pos += blk
     }
     let adler = ((s2 << 16) | s1) & 4294967295

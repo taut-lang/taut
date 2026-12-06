@@ -58,10 +58,12 @@ let activeSession = null;
 let stopRequested = false;
 let busy = false;
 
+const _u32f32Buf = new ArrayBuffer(4);
+const _u32View = new Uint32Array(_u32f32Buf);
+const _f32View = new Float32Array(_u32f32Buf);
 function u32ToF32(u) {
-  const b = new ArrayBuffer(4);
-  new Uint32Array(b)[0] = u >>> 0;
-  return new Float32Array(b)[0];
+  _u32View[0] = u >>> 0;
+  return _f32View[0];
 }
 
 function cacheUrlFor(model) {
@@ -740,15 +742,15 @@ async function handleGenerate({ messages, maxNewTokens, temperature }) {
 
   // Trim oldest conversation turns if needed so prompt + generation fits MAX_CTX
   let turns = messages.slice();
-  let promptIds = [];
+  let promptIds = new Int32Array(0);
   while (turns.length > 0) {
     const promptStr = buildChatMlPrompt(turns, sess.systemPrompt);
-    promptIds = Array.from(eng.bpe_encode(sess.tokHandle, promptStr));
+    promptIds = eng.bpe_encode(sess.tokHandle, promptStr);
     if (promptIds.length + Math.min(maxTokens, 128) < MAX_CTX || turns.length <= 1) break;
     turns = turns.slice(2);
   }
   if (promptIds.length >= MAX_CTX - 4) {
-    promptIds = promptIds.slice(promptIds.length - (MAX_CTX - 64));
+    promptIds = promptIds.subarray(promptIds.length - (MAX_CTX - 64));
   }
 
   // Multi-turn KV Cache Prefix Reuse: keep matching prefix strictly < promptIds.length

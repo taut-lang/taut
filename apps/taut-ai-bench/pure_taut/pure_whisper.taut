@@ -54,14 +54,11 @@ pub record WhisperPosAdd {
 impl gpu_nn.GpuModule for WhisperPosAdd {
     fn forward(self, inout ctx gpu_nn.GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let n = x.numel()
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.add_vec_f16,
-                x.buf, x.off, self.pos_emb.buf, self.pos_emb.off, x.buf, x.off, 0, 0, 0, 0, 0, 0, 3,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.add_vec_f16,
+            b0=x.buf, o0=x.off, b1=self.pos_emb.buf, o1=self.pos_emb.off, b2=x.buf, o2=x.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         x
     }
 }
@@ -113,14 +110,11 @@ impl gpu_nn.GpuModule for WhisperEncoderBlock {
         let k = self.k_proj.forward(ctx, xn)
         let v = self.v_proj.forward(ctx, xn)
         let attn = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, seq, WHISPER_D_MODEL)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.mha_d64,
-                q.buf, q.off, k.buf, k.off, v.buf, v.off, attn.buf, attn.off, 0, 0, 0, 0, 4,
-                seq, seq, WHISPER_N_HEADS, 0, 0, 0, 0, 0, WHISPER_ATTN_SCALE, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(seq, 4), WHISPER_N_HEADS, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.mha_d64,
+            b0=q.buf, o0=q.off, b1=k.buf, o1=k.off, b2=v.buf, o2=v.off, b3=attn.buf, o3=attn.off,
+            p0=seq, p1=seq, p2=WHISPER_N_HEADS, f0=WHISPER_ATTN_SCALE,
+            gx=gpu_rt.ceil_div(seq, 4), gy=WHISPER_N_HEADS, tx=128,
+        )
         self.out_proj.forward_add(ctx, attn, x)
         ctx.arena.rewind(mark)
 
@@ -217,14 +211,11 @@ impl gpu_nn.GpuModule for WhisperDecoderBlock {
         self.self_k_proj.forward_into(ctx, xn, k_dst)
         self.self_v_proj.forward_into(ctx, xn, v_dst)
         let attn = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, n_tok, WHISPER_D_MODEL)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.mha_d64,
-                q.buf, q.off, self.self_k_cache.buf, self.self_k_cache.off, self.self_v_cache.buf, self.self_v_cache.off, attn.buf, attn.off, 0, 0, 0, 0, 4,
-                n_tok, kv_len, WHISPER_N_HEADS, causal, 0, 0, 0, 0, WHISPER_ATTN_SCALE, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_tok, 4), WHISPER_N_HEADS, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.mha_d64,
+            b0=q.buf, o0=q.off, b1=self.self_k_cache.buf, o1=self.self_k_cache.off, b2=self.self_v_cache.buf, o2=self.self_v_cache.off, b3=attn.buf, o3=attn.off,
+            p0=n_tok, p1=kv_len, p2=WHISPER_N_HEADS, p3=causal, f0=WHISPER_ATTN_SCALE,
+            gx=gpu_rt.ceil_div(n_tok, 4), gy=WHISPER_N_HEADS, tx=128,
+        )
         self.self_out.forward_add(ctx, attn, x)
         ctx.arena.rewind(mark)
 
@@ -232,14 +223,11 @@ impl gpu_nn.GpuModule for WhisperDecoderBlock {
         let xn2 = self.cross_attn_ln.forward(ctx, x)
         let qc = self.cross_q.forward(ctx, xn2)
         let attnc = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, n_tok, WHISPER_D_MODEL)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.mha_d64,
-                qc.buf, qc.off, self.cross_k_cache.buf, self.cross_k_cache.off, self.cross_v_cache.buf, self.cross_v_cache.off, attnc.buf, attnc.off, 0, 0, 0, 0, 4,
-                n_tok, WHISPER_ENC_SEQ, WHISPER_N_HEADS, 0, 0, 0, 0, 0, WHISPER_ATTN_SCALE, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_tok, 4), WHISPER_N_HEADS, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.mha_d64,
+            b0=qc.buf, o0=qc.off, b1=self.cross_k_cache.buf, o1=self.cross_k_cache.off, b2=self.cross_v_cache.buf, o2=self.cross_v_cache.off, b3=attnc.buf, o3=attnc.off,
+            p0=n_tok, p1=WHISPER_ENC_SEQ, p2=WHISPER_N_HEADS, f0=WHISPER_ATTN_SCALE,
+            gx=gpu_rt.ceil_div(n_tok, 4), gy=WHISPER_N_HEADS, tx=128,
+        )
         self.cross_out.forward_add(ctx, attnc, x)
         ctx.arena.rewind(mark)
 
@@ -370,14 +358,11 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
             return Err("Failed to allocate GPU FP16 weights buffer")
         }
         gpu_rt.gpu_cmd_begin()
-        unsafe {
-            tn_gpu_dispatch(
-                pipes.f32_to_f16,
-                mmap_buf, st_raw.header_end, fp16_buf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                n_elems, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_elems, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(pipes.f32_to_f16,
+            b0=mmap_buf, o0=st_raw.header_end, b1=fp16_buf,
+            p0=n_elems,
+            gx=gpu_rt.ceil_div(n_elems, 256), tx=256,
+        )
         gpu_rt.gpu_cmd_commit_wait()
         // Release the 151 MiB F32 mmap immediately so peak RSS stays lean!
         gpu_rt.gpu_buf_free(mmap_buf)
@@ -538,20 +523,12 @@ pub fn pure_whisper_free(m PureWhisperModel) {
 }
 
 fn whisper_dispatch_argmax(ctx gpu_nn.GpuContext, logits_buf Int) {
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.argmax_s1,
-            logits_buf, 0, ctx.b_pv, 0, ctx.b_pi, 0, 0, 0, 0, 0, 0, 0, 3,
-            WHISPER_VOCAB_SIZE, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            256, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            ctx.pipes.argmax_s2,
-            ctx.b_pv, 0, ctx.b_pi, 0, ctx.b_tok, 0, 0, 0, 0, 0, 0, 0, 3,
-            256, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            1, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.argmax_s1,
+        b0=logits_buf, b1=ctx.b_pv, b2=ctx.b_pi,
+        p0=WHISPER_VOCAB_SIZE,
+        gx=256, tx=256,
+    )
+    gpu_rt.gpu_dispatch(ctx.pipes.argmax_s2, b0=ctx.b_pv, b1=ctx.b_pi, b2=ctx.b_tok, p0=256, tx=256)
 }
 
 /// Runs end-to-end Whisper ASR (WAV -> GPU Mel -> Encoder -> Greedy Decode -> BPE Text).
@@ -570,26 +547,21 @@ pub fn pure_whisper_transcribe(
 
     // Stage 1: ONE single Metal CommandBuffer runs GPU Log-Mel + Full 10-layer Encoder `Sequential` + Cross-KV Precompute!
     gpu_rt.gpu_cmd_begin()
-    unsafe {
-        tn_gpu_dispatch(
-            m.ctx.pipes.whisper_mel_s1,
-            m.b_sig, 0, m.b_mel_tbl, 0, m.b_mel_filters, 0, m.b_mel_f32, 0, m.b_frame_max, 0, 0, 0, 5,
-            whisper_audio.WHISPER_N_FRAMES, whisper_audio.WHISPER_HOP_LENGTH, whisper_audio.WHISPER_N_MELS, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            whisper_audio.WHISPER_N_FRAMES, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            m.ctx.pipes.whisper_mel_max,
-            m.b_frame_max, 0, m.b_gmax, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            whisper_audio.WHISPER_N_FRAMES, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            1, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            m.ctx.pipes.whisper_mel_norm,
-            m.b_mel_f32, 0, m.b_gmax, 0, m.b_mel_f16, 0, 0, 0, 0, 0, 0, 0, 3,
-            whisper_audio.WHISPER_N_FRAMES * whisper_audio.WHISPER_N_MELS, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(whisper_audio.WHISPER_N_FRAMES * whisper_audio.WHISPER_N_MELS, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(m.ctx.pipes.whisper_mel_s1,
+        b0=m.b_sig, b1=m.b_mel_tbl, b2=m.b_mel_filters, b3=m.b_mel_f32, b4=m.b_frame_max,
+        p0=whisper_audio.WHISPER_N_FRAMES, p1=whisper_audio.WHISPER_HOP_LENGTH, p2=whisper_audio.WHISPER_N_MELS,
+        gx=whisper_audio.WHISPER_N_FRAMES, tx=256,
+    )
+    gpu_rt.gpu_dispatch(m.ctx.pipes.whisper_mel_max,
+        b0=m.b_frame_max, b1=m.b_gmax,
+        p0=whisper_audio.WHISPER_N_FRAMES,
+        tx=256,
+    )
+    gpu_rt.gpu_dispatch(m.ctx.pipes.whisper_mel_norm,
+        b0=m.b_mel_f32, b1=m.b_gmax, b2=m.b_mel_f16,
+        p0=whisper_audio.WHISPER_N_FRAMES * whisper_audio.WHISPER_N_MELS,
+        gx=gpu_rt.ceil_div(whisper_audio.WHISPER_N_FRAMES * whisper_audio.WHISPER_N_MELS, 256), tx=256,
+    )
 
     m.ctx.reset_arena()
     let mel_t = tensor_nn.GpuTensor.view_2d(m.b_mel_f16, 0, tensor_nn.DTYPE_F16, whisper_audio.WHISPER_N_FRAMES, whisper_audio.WHISPER_N_MELS)
@@ -623,14 +595,11 @@ pub fn pure_whisper_transcribe(
     gpu_rt.gpu_cmd_begin()
     m.ctx.reset_arena()
     m.ctx.prefill_start = 0
-    unsafe {
-        tn_gpu_dispatch(
-            m.ctx.pipes.whisper_embed_f16,
-            m.dec_tok_emb.buf, m.dec_tok_emb.off, m.dec_pos_emb.buf, m.dec_pos_emb.off, m.b_dec_ids, 0, m.b_dec_x, 0, 0, 0, 0, 0, 4,
-            4, WHISPER_D_MODEL, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(4 * WHISPER_D_MODEL, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(m.ctx.pipes.whisper_embed_f16,
+        b0=m.dec_tok_emb.buf, o0=m.dec_tok_emb.off, b1=m.dec_pos_emb.buf, o1=m.dec_pos_emb.off, b2=m.b_dec_ids, b3=m.b_dec_x,
+        p0=4, p1=WHISPER_D_MODEL,
+        gx=gpu_rt.ceil_div(4 * WHISPER_D_MODEL, 256), tx=256,
+    )
     let h_pre = m.dec_seq.forward(m.ctx, tensor_nn.GpuTensor.view_2d(m.b_dec_x, 0, tensor_nn.DTYPE_F16, 4, WHISPER_D_MODEL))
     let h_last = h_pre.row_slice(3)
     let xn_pre = m.dec_ln.forward(m.ctx, h_last)
@@ -660,14 +629,11 @@ pub fn pure_whisper_transcribe(
         gpu_rt.gpu_cmd_begin()
         m.ctx.reset_arena()
         m.ctx.prefill_start = pos
-        unsafe {
-            tn_gpu_dispatch(
-                m.ctx.pipes.whisper_embed_f16,
-                m.dec_tok_emb.buf, m.dec_tok_emb.off, m.dec_pos_emb.buf, m.dec_pos_emb.off, m.b_dec_ids, 0, m.b_dec_x, 0, 0, 0, 0, 0, 4,
-                1, WHISPER_D_MODEL, pos, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(WHISPER_D_MODEL, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(m.ctx.pipes.whisper_embed_f16,
+            b0=m.dec_tok_emb.buf, o0=m.dec_tok_emb.off, b1=m.dec_pos_emb.buf, o1=m.dec_pos_emb.off, b2=m.b_dec_ids, b3=m.b_dec_x,
+            p0=1, p1=WHISPER_D_MODEL, p2=pos,
+            gx=gpu_rt.ceil_div(WHISPER_D_MODEL, 256), tx=256,
+        )
         let h_step = m.dec_seq.forward(m.ctx, tensor_nn.GpuTensor.view_2d(m.b_dec_x, 0, tensor_nn.DTYPE_F16, 1, WHISPER_D_MODEL))
         let xn_step = m.dec_ln.forward(m.ctx, h_step)
         m.lm_head.forward_f32_into(m.ctx, xn_step, logits_t)

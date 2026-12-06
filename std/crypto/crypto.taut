@@ -5,6 +5,7 @@
 
 import std.text.text
 import std.text.builder
+import std.encoding.base64
 
 pure fn cr_u32(x Int) Int {
     x & 4294967295
@@ -318,51 +319,23 @@ pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int 
     out
 }
 
-pure fn b64_encode_alpha(data Bytes, alphabet Text, pad Bool) Text {
-    let n = bytes_len(data)
-    var tb = builder.TextBuilder.new()
-    var i = 0
-    while i < n {
-        let b0 = bytes_get(data, i) as Int
-        let has1 = i + 1 < n
-        let has2 = i + 2 < n
-        let b1 = if has1 { bytes_get(data, i + 1) as Int } else { 0 }
-        let b2 = if has2 { bytes_get(data, i + 2) as Int } else { 0 }
-        let triple = (b0 << 16) | (b1 << 8) | b2
-        tb.push_byte(byte_at(alphabet, (triple >> 18) & 63) & 255)
-        tb.push_byte(byte_at(alphabet, (triple >> 12) & 63) & 255)
-        if has1 {
-            tb.push_byte(byte_at(alphabet, (triple >> 6) & 63) & 255)
-        } else if pad {
-            tb.push_byte(61)
-        }
-        if has2 {
-            tb.push_byte(byte_at(alphabet, triple & 63) & 255)
-        } else if pad {
-            tb.push_byte(61)
-        }
-        i += 3
-    }
-    tb.finish()
-}
-
 pure fn b64_val_any(c Int) Int {
-    if c >= 65 && c <= 90 { return c - 65 }
-    if c >= 97 && c <= 122 { return c - 71 }
-    if c >= 48 && c <= 57 { return c + 4 }
-    if c == 43 || c == 45 { return 62 } // '+' or '-'
-    if c == 47 || c == 95 { return 63 } // '/' or '_'
+    if c >= b'A' && c <= b'Z' { return c - b'A' }
+    if c >= b'a' && c <= b'z' { return c - b'a' + 26 }
+    if c >= b'0' && c <= b'9' { return c - b'0' + 52 }
+    if c == b'+' || c == b'-' { return 62 }
+    if c == b'/' || c == b'_' { return 63 }
     -1
 }
 
-/// RFC 4648 Standard Base64 encode (with `=` padding).
+/// RFC 4648 Standard Base64 encode (with `=` padding; delegates to `std.encoding.base64`).
 pub pure fn crypto_base64_encode(data Bytes) Text {
-    b64_encode_alpha(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", true)
+    base64.base64_encode(data)
 }
 
-/// RFC 4648 URL-safe Base64URL encode (unpadded, for JWT / OAuth2).
+/// RFC 4648 URL-safe Base64URL encode (unpadded, for JWT / OAuth2; delegates to `std.encoding.base64`).
 pub pure fn base64url_encode(data Bytes) Text {
-    b64_encode_alpha(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", false)
+    base64.base64_url_encode_no_pad(data)
 }
 
 /// Decodes Standard Base64 or URL-safe Base64URL (padded or unpadded).
@@ -374,14 +347,14 @@ pub pure fn base64_decode_any(s Text) Bytes {
     var i = 0
     while i < n {
         let c = byte_at(s, i)
-        if c == 61 { break }
+        if c == b'=' { break }
         let v = b64_val_any(c)
         if v >= 0 {
             acc = (acc << 6) | v
             bits += 6
             if bits >= 8 {
                 bits -= 8
-                out = bytes_push(out, (acc >> bits) & 255)
+                out.push(((acc >> bits) & 255) as UInt8)
             }
         }
         i += 1

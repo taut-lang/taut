@@ -600,13 +600,13 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
 /// Fast O(header_len) check whether an accumulating HTTP/1.1 `Bytes` buffer has received
 /// both `\r\n\r\n` and all `Content-Length` body bytes, avoiding O(N^2) conversions/reparses.
 pub pure fn http_message_ready(b Bytes) Bool {
-    let n = bytes_len(b)
+    let n = b.len()
     if n < 4 { return false }
     var hdr_end = -1
     var i = 0
     while i + 3 < n {
-        if (bytes_get(b, i) as Int) == 13 && (bytes_get(b, i + 1) as Int) == 10 {
-            if (bytes_get(b, i + 2) as Int) == 13 && (bytes_get(b, i + 3) as Int) == 10 {
+        if b[i] == b'\r' && b[i + 1] == b'\n' {
+            if b[i + 2] == b'\r' && b[i + 3] == b'\n' {
                 hdr_end = i
                 break
             }
@@ -622,9 +622,9 @@ pub pure fn http_message_ready(b Bytes) Bool {
             var matched = true
             var k = 0
             while k < 15 {
-                let actual = bytes_get(b, pos + k) as Int
+                let actual = b[pos + k] as Int
                 let expect = byte_at(key, k)
-                let norm = if actual >= 65 && actual <= 90 { actual + 32 } else { actual }
+                let norm = if actual >= b'A' && actual <= b'Z' { actual + 32 } else { actual }
                 if norm != expect {
                     matched = false
                     break
@@ -633,15 +633,15 @@ pub pure fn http_message_ready(b Bytes) Bool {
             }
             if matched {
                 var p = pos + 15
-                while p < hdr_end && ((bytes_get(b, p) as Int) == 32 || (bytes_get(b, p) as Int) == 9) {
+                while p < hdr_end && (b[p] == b' ' || b[p] == b'\t') {
                     p += 1
                 }
                 var cl = 0
                 var saw = false
                 while p < hdr_end {
-                    let c = bytes_get(b, p) as Int
-                    if c >= 48 && c <= 57 {
-                        cl = cl * 10 + (c - 48)
+                    let c = b[p] as Int
+                    if c >= b'0' && c <= b'9' {
+                        cl = cl * 10 + (c - b'0')
                         saw = true
                         p += 1
                     } else {
@@ -653,7 +653,7 @@ pub pure fn http_message_ready(b Bytes) Bool {
                 }
             }
         }
-        while pos < hdr_end && (bytes_get(b, pos) as Int) != 10 {
+        while pos < hdr_end && b[pos] != b'\n' {
             pos += 1
         }
         pos += 1

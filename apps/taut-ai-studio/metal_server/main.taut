@@ -95,6 +95,23 @@ record MetalImageResp {
 }
 
 @derive(Serialize)
+record MetalModelCard {
+    id       Text
+    object   Text
+    owned_by Text
+    @rename("type")
+    kind     Text
+    @skip_if_none
+    available Option[Bool]
+}
+
+@derive(Serialize)
+record MetalModelsResp {
+    object Text
+    data   List[MetalModelCard]
+}
+
+@derive(Serialize)
 record StudioErrorResp {
     error Text
 }
@@ -227,10 +244,32 @@ pub fn main() Int {
                     })
                     send_http(cfd, 200, "OK", "application/json", body)
                 } else if m == "GET" && p == "/v1/models" {
-                    let body = "{\"object\":\"list\",\"data\":[" ++
-                        "{\"id\":\"" ++ json.escape_string(llm_name) ++ "\",\"object\":\"model\",\"owned_by\":\"taut-metal-gguf\",\"type\":\"llm\"}," ++
-                        "{\"id\":\"sd-turbo\",\"object\":\"model\",\"owned_by\":\"apple-mps-diffusers\",\"type\":\"image\",\"available\":" ++ (if has_diff { "true" } else { "false" }) ++ "}," ++
-                        "{\"id\":\"taut-raytracer\",\"object\":\"model\",\"owned_by\":\"taut-native-pbr\",\"type\":\"image\",\"available\":true}]}"
+                    let body = json.to_json_string(MetalModelsResp {
+                        object = "list",
+                        data = [
+                            MetalModelCard {
+                                id = llm_name,
+                                object = "model",
+                                owned_by = "taut-metal-gguf",
+                                kind = "llm",
+                                available = None,
+                            },
+                            MetalModelCard {
+                                id = "sd-turbo",
+                                object = "model",
+                                owned_by = "apple-mps-diffusers",
+                                kind = "image",
+                                available = Some(has_diff),
+                            },
+                            MetalModelCard {
+                                id = "taut-raytracer",
+                                object = "model",
+                                owned_by = "taut-native-pbr",
+                                kind = "image",
+                                available = Some(true),
+                            },
+                        ],
+                    })
                     send_http(cfd, 200, "OK", "application/json", body)
                 } else if m == "GET" && p == "/metrics" {
                     var tb = builder.TextBuilder.new()
@@ -250,7 +289,7 @@ pub fn main() Int {
                     if iid >= 1 && iid <= len(png_gallery) {
                         send_http(cfd, 200, "OK", "image/png", png_gallery[iid - 1])
                     } else {
-                        send_http(cfd, 404, "Not Found", "application/json", "{\"error\":\"image not found\"}")
+                        send_http(cfd, 404, "Not Found", "application/json", json.to_json_string(StudioErrorResp { error = "image not found" }))
                     }
                 } else if m == "POST" && p == "/v1/chat/completions" {
                     let (req_model, prompt_txt, max_toks, is_stream, perr) = studio_core.parse_chat_payload(req.body)
@@ -389,7 +428,7 @@ pub fn main() Int {
                         }
                     }
                 } else {
-                    send_http(cfd, 404, "Not Found", "application/json", "{\"error\":\"route not found\"}")
+                    send_http(cfd, 404, "Not Found", "application/json", json.to_json_string(StudioErrorResp { error = "route not found" }))
                 }
                 net_close(cfd)
             }

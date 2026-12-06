@@ -56,17 +56,12 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
     }
 
     let stream = http.HttpStream.open("POST", base_url, headers, payload)
-    var acc = ""
+    let acc_buf = buf_new()
     var chunks = 0
     while true {
-        let line = match stream.next_line() {
-            None => { break }
-            Some(l) => l
-        }
-        let data = match line.strip_prefix("data:") {
-            Some(rest) => rest.trim()
-            None => { continue }
-        }
+        let Some(line) = stream.next_line() else { break }
+        let Some(rest) = line.strip_prefix("data:") else { continue }
+        let data = rest.trim()
         if data.is_empty() || data == "[DONE]" {
             continue
         }
@@ -80,7 +75,7 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
                                 Some(delta) => {
                                     let tok = delta.get_str("content").unwrap_or("")
                                     if len(tok) > 0 {
-                                        acc = acc ++ tok
+                                        discard buf_push_str(acc_buf, tok)
                                         chunks += 1
                                     }
                                 }
@@ -94,6 +89,7 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
         }
     }
     discard stream.close()
+    let acc = buf_finish(acc_buf)
     if len(acc) == 0 {
         Err("empty SSE stream")
     } else {

@@ -80,14 +80,11 @@ impl gpu_nn.GpuModule for VlmPatchEmbed {
     fn forward(self, inout ctx gpu_nn.GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let y = self.proj.forward(ctx, x)
         let n = y.numel()
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.add_vec_f16,
-                y.buf, y.off, self.pos_emb.buf, self.pos_emb.off, y.buf, y.off, 0, 0, 0, 0, 0, 0, 3,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.add_vec_f16,
+            b0=y.buf, o0=y.off, b1=self.pos_emb.buf, o1=self.pos_emb.off, b2=y.buf, o2=y.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         y
     }
 }
@@ -144,23 +141,17 @@ impl gpu_nn.GpuModule for SiglipEncoderBlock {
         let attn = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, seq, VLM_VIS_D_MODEL)
         if !self.use_mha && (seq % 32) == 0 {
             // Hardware `simdgroup_half8x8` FlashAttention-2 (1024 is an exact multiple of 32!)
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.flash_attn_d64,
-                    q.buf, q.off, k.buf, k.off, v.buf, v.off, attn.buf, attn.off, 0, 0, 0, 0, 4,
-                    seq, seq, VLM_VIS_N_HEADS, 0, 0, 0, 0, 0, VLM_ATTN_SCALE, 0.0, 0.0, 0.0,
-                    seq / 32, VLM_VIS_N_HEADS, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.flash_attn_d64,
+                b0=q.buf, o0=q.off, b1=k.buf, o1=k.off, b2=v.buf, o2=v.off, b3=attn.buf, o3=attn.off,
+                p0=seq, p1=seq, p2=VLM_VIS_N_HEADS, f0=VLM_ATTN_SCALE,
+                gx=seq / 32, gy=VLM_VIS_N_HEADS, tx=128,
+            )
         } else {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.mha_d64,
-                    q.buf, q.off, k.buf, k.off, v.buf, v.off, attn.buf, attn.off, 0, 0, 0, 0, 4,
-                    seq, seq, VLM_VIS_N_HEADS, 0, 0, 0, 0, 0, VLM_ATTN_SCALE, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(seq, 4), VLM_VIS_N_HEADS, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.mha_d64,
+                b0=q.buf, o0=q.off, b1=k.buf, o1=k.off, b2=v.buf, o2=v.off, b3=attn.buf, o3=attn.off,
+                p0=seq, p1=seq, p2=VLM_VIS_N_HEADS, f0=VLM_ATTN_SCALE,
+                gx=gpu_rt.ceil_div(seq, 4), gy=VLM_VIS_N_HEADS, tx=128,
+            )
         }
         self.out_proj.forward_add(ctx, attn, x)
         ctx.arena.rewind(mark)
@@ -181,14 +172,11 @@ impl gpu_nn.GpuModule for VlmPixelShuffle {
     fn forward(self, inout ctx gpu_nn.GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, vlm_io.VLM_IMAGE_SEQ_LEN, VLM_CONN_IN)
         let total = vlm_io.VLM_IMAGE_SEQ_LEN * VLM_CONN_IN
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.vlm_pixel_shuffle_f16,
-                x.buf, x.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                VLM_VIS_GRID, VLM_SCALE_FACTOR, VLM_VIS_D_MODEL, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(total, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.vlm_pixel_shuffle_f16,
+            b0=x.buf, o0=x.off, b1=out.buf, o1=out.off,
+            p0=VLM_VIS_GRID, p1=VLM_SCALE_FACTOR, p2=VLM_VIS_D_MODEL,
+            gx=gpu_rt.ceil_div(total, 256), tx=256,
+        )
         out
     }
 }
@@ -256,46 +244,35 @@ impl gpu_nn.GpuModule for SmolLm2Block {
             let qkv = ctx.arena.alloc_1d(tensor_nn.DTYPE_F16, qkv_tot)
             let k_off = qkv.off + VLM_TXT_D_MODEL * 2
             let v_off = k_off + VLM_TXT_KV_DIM * 2
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.gemv_qkv_f16,
-                    xn.buf, xn.off, self.q_proj.weight.buf, self.q_proj.weight.off,
-                    self.k_proj.weight.buf, self.k_proj.weight.off, self.v_proj.weight.buf, self.v_proj.weight.off,
-                    qkv.buf, qkv.off, 0, 0, 5,
-                    VLM_TXT_D_MODEL, VLM_TXT_KV_DIM, VLM_TXT_D_MODEL, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(qkv_tot, 4), 1, 1, 128, 1, 1,
-                )
-                tn_gpu_dispatch(
-                    ctx.pipes.rope_split_kv_f16,
-                    qkv.buf, qkv.off, qkv.buf, k_off, qkv.buf, v_off, self.k_cache.buf, self.k_cache.off, self.v_cache.buf, self.v_cache.off, 0, 0, 5,
-                    start_pos, VLM_TXT_N_HEADS, VLM_TXT_N_KV, VLM_TXT_HEAD_DIM, 1, 0, 0, 0, VLM_TXT_ROPE_THETA, 0.0, 0.0, 0.0,
-                    1, VLM_TXT_N_HEADS, 1, 32, 1, 1,
-                )
-                tn_gpu_dispatch(
-                    ctx.pipes.gqa_decode_f16,
-                    qkv.buf, qkv.off, self.k_cache.buf, self.k_cache.off, self.v_cache.buf, self.v_cache.off, attn.buf, attn.off, 0, 0, 0, 0, 4,
-                    start_pos + 1, VLM_TXT_N_HEADS, VLM_TXT_N_KV, VLM_TXT_HEAD_DIM, 0, 0, 0, 0, VLM_ATTN_SCALE, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(VLM_TXT_N_HEADS, 4), 1, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.gemv_qkv_f16,
+                b0=xn.buf, o0=xn.off, b1=self.q_proj.weight.buf, o1=self.q_proj.weight.off, b2=self.k_proj.weight.buf, o2=self.k_proj.weight.off, b3=self.v_proj.weight.buf, o3=self.v_proj.weight.off, b4=qkv.buf, o4=qkv.off,
+                p0=VLM_TXT_D_MODEL, p1=VLM_TXT_KV_DIM, p2=VLM_TXT_D_MODEL,
+                gx=gpu_rt.ceil_div(qkv_tot, 4), tx=128,
+            )
+            gpu_rt.gpu_dispatch(ctx.pipes.rope_split_kv_f16,
+                b0=qkv.buf, o0=qkv.off, b1=qkv.buf, o1=k_off, b2=qkv.buf, o2=v_off, b3=self.k_cache.buf, o3=self.k_cache.off, b4=self.v_cache.buf, o4=self.v_cache.off,
+                p0=start_pos, p1=VLM_TXT_N_HEADS, p2=VLM_TXT_N_KV, p3=VLM_TXT_HEAD_DIM, p4=1, f0=VLM_TXT_ROPE_THETA,
+                gy=VLM_TXT_N_HEADS, tx=32,
+            )
+            gpu_rt.gpu_dispatch(ctx.pipes.gqa_decode_f16,
+                b0=qkv.buf, o0=qkv.off, b1=self.k_cache.buf, o1=self.k_cache.off, b2=self.v_cache.buf, o2=self.v_cache.off, b3=attn.buf, o3=attn.off,
+                p0=start_pos + 1, p1=VLM_TXT_N_HEADS, p2=VLM_TXT_N_KV, p3=VLM_TXT_HEAD_DIM, f0=VLM_ATTN_SCALE,
+                gx=gpu_rt.ceil_div(VLM_TXT_N_HEADS, 4), tx=128,
+            )
         } else {
             let q = self.q_proj.forward(ctx, xn)
             let k = self.k_proj.forward(ctx, xn)
             let v = self.v_proj.forward(ctx, xn)
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.rope_split_kv_f16,
-                    q.buf, q.off, k.buf, k.off, v.buf, v.off, self.k_cache.buf, self.k_cache.off, self.v_cache.buf, self.v_cache.off, 0, 0, 5,
-                    start_pos, VLM_TXT_N_HEADS, VLM_TXT_N_KV, VLM_TXT_HEAD_DIM, n_tok, 0, 0, 0, VLM_TXT_ROPE_THETA, 0.0, 0.0, 0.0,
-                    1, VLM_TXT_N_HEADS, n_tok, 32, 1, 1,
-                )
-                tn_gpu_dispatch(
-                    ctx.pipes.gqa_prefill_f16,
-                    q.buf, q.off, self.k_cache.buf, self.k_cache.off, self.v_cache.buf, self.v_cache.off, attn.buf, attn.off, 0, 0, 0, 0, 4,
-                    start_pos, VLM_TXT_N_HEADS, VLM_TXT_N_KV, VLM_TXT_HEAD_DIM, n_tok, 0, 0, 0, VLM_ATTN_SCALE, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_tok, 4), VLM_TXT_N_HEADS, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.rope_split_kv_f16,
+                b0=q.buf, o0=q.off, b1=k.buf, o1=k.off, b2=v.buf, o2=v.off, b3=self.k_cache.buf, o3=self.k_cache.off, b4=self.v_cache.buf, o4=self.v_cache.off,
+                p0=start_pos, p1=VLM_TXT_N_HEADS, p2=VLM_TXT_N_KV, p3=VLM_TXT_HEAD_DIM, p4=n_tok, f0=VLM_TXT_ROPE_THETA,
+                gy=VLM_TXT_N_HEADS, gz=n_tok, tx=32,
+            )
+            gpu_rt.gpu_dispatch(ctx.pipes.gqa_prefill_f16,
+                b0=q.buf, o0=q.off, b1=self.k_cache.buf, o1=self.k_cache.off, b2=self.v_cache.buf, o2=self.v_cache.off, b3=attn.buf, o3=attn.off,
+                p0=start_pos, p1=VLM_TXT_N_HEADS, p2=VLM_TXT_N_KV, p3=VLM_TXT_HEAD_DIM, p4=n_tok, f0=VLM_ATTN_SCALE,
+                gx=gpu_rt.ceil_div(n_tok, 4), gy=VLM_TXT_N_HEADS, tx=128,
+            )
         }
         self.o_proj.forward_add(ctx, attn, x)
         ctx.arena.rewind(mark)
@@ -305,28 +282,21 @@ impl gpu_nn.GpuModule for SmolLm2Block {
         if n_tok == 1 {
             // Zero-barrier fused Gate + Up + SwiGLU decode GEMV in ONE dispatch (eliminates 64 more GPU barriers/tok!)
             let act = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, 1, VLM_TXT_D_FF)
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.gemv_swiglu_f16,
-                    fn_.buf, fn_.off, self.gate_proj.weight.buf, self.gate_proj.weight.off,
-                    self.up_proj.weight.buf, self.up_proj.weight.off, act.buf, act.off, 0, 0, 0, 0, 4,
-                    VLM_TXT_D_FF, VLM_TXT_D_MODEL, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(VLM_TXT_D_FF, 4), 1, 1, 128, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.gemv_swiglu_f16,
+                b0=fn_.buf, o0=fn_.off, b1=self.gate_proj.weight.buf, o1=self.gate_proj.weight.off, b2=self.up_proj.weight.buf, o2=self.up_proj.weight.off, b3=act.buf, o3=act.off,
+                p0=VLM_TXT_D_FF, p1=VLM_TXT_D_MODEL,
+                gx=gpu_rt.ceil_div(VLM_TXT_D_FF, 4), tx=128,
+            )
             self.down_proj.forward_add(ctx, act, x)
         } else {
             let g = self.gate_proj.forward(ctx, fn_)
             let u = self.up_proj.forward(ctx, fn_)
             let n_ff = g.numel()
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.swiglu_f16_io,
-                    g.buf, g.off, u.buf, u.off, g.buf, g.off, 0, 0, 0, 0, 0, 0, 3,
-                    n_ff, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_ff, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.swiglu_f16_io,
+                b0=g.buf, o0=g.off, b1=u.buf, o1=u.off, b2=g.buf, o2=g.off,
+                p0=n_ff,
+                gx=gpu_rt.ceil_div(n_ff, 256), tx=256,
+            )
             self.down_proj.forward_add(ctx, g, x)
         }
         ctx.arena.rewind(mark)
@@ -530,33 +500,22 @@ pub fn pure_vlm_free(m PureVlmModel) {
 }
 
 fn vlm_dispatch_argmax(ctx gpu_nn.GpuContext, logits_buf Int) {
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.argmax_s1,
-            logits_buf, 0, ctx.b_pv, 0, ctx.b_pi, 0, 0, 0, 0, 0, 0, 0, 3,
-            vlm_io.VLM_VOCAB_SIZE, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            256, 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            ctx.pipes.argmax_s2,
-            ctx.b_pv, 0, ctx.b_pi, 0, ctx.b_tok, 0, 0, 0, 0, 0, 0, 0, 3,
-            256, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            1, 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.argmax_s1,
+        b0=logits_buf, b1=ctx.b_pv, b2=ctx.b_pi,
+        p0=vlm_io.VLM_VOCAB_SIZE,
+        gx=256, tx=256,
+    )
+    gpu_rt.gpu_dispatch(ctx.pipes.argmax_s2, b0=ctx.b_pv, b1=ctx.b_pi, b2=ctx.b_tok, p0=256, tx=256)
 }
 
 fn vlm_dump_f16_as_f32(m PureVlmModel, src tensor_nn.GpuTensor, out_path Text) {
     let n = src.numel()
     gpu_rt.gpu_cmd_begin()
-    unsafe {
-        tn_gpu_dispatch(
-            m.ctx.pipes.f16_to_f32,
-            src.buf, src.off, m.b_dump_f32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(m.ctx.pipes.f16_to_f32,
+        b0=src.buf, o0=src.off, b1=m.b_dump_f32,
+        p0=n,
+        gx=gpu_rt.ceil_div(n, 256), tx=256,
+    )
     gpu_rt.gpu_cmd_commit_wait()
     let raw = gpu_rt.gpu_buf_read_bytes(m.b_dump_f32, 0, n * 4)
     gpu_rt.gpu_write_file_bytes(out_path, raw)
@@ -619,23 +578,17 @@ pub fn pure_vlm_generate(
     m.ctx.reset_arena()
     let patch_total = VLM_VIS_N_PATCHES * VLM_VIS_D_MODEL
     if use_f32_input {
-        unsafe {
-            tn_gpu_dispatch(
-                m.ctx.pipes.vlm_chw_to_patches_f16,
-                m.b_chw_f32, 0, m.b_patches, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                VLM_VIS_GRID, VLM_VIS_PATCH, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(patch_total, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(m.ctx.pipes.vlm_chw_to_patches_f16,
+            b0=m.b_chw_f32, b1=m.b_patches,
+            p0=VLM_VIS_GRID, p1=VLM_VIS_PATCH,
+            gx=gpu_rt.ceil_div(patch_total, 256), tx=256,
+        )
     } else {
-        unsafe {
-            tn_gpu_dispatch(
-                m.ctx.pipes.vlm_rgb_to_patches_f16,
-                m.b_rgb, 0, m.b_patches, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                VLM_VIS_GRID, VLM_VIS_PATCH, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(patch_total, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(m.ctx.pipes.vlm_rgb_to_patches_f16,
+            b0=m.b_rgb, b1=m.b_patches,
+            p0=VLM_VIS_GRID, p1=VLM_VIS_PATCH,
+            gx=gpu_rt.ceil_div(patch_total, 256), tx=256,
+        )
     }
 
     let vis_e = m.vis_embed.forward(m.ctx, patches_t)
@@ -664,14 +617,11 @@ pub fn pure_vlm_generate(
 
     let t_cn0 = gpu_rt.gpu_now_ms()
     let conn_h = m.conn_seq.forward(m.ctx, vis_out_t)
-    unsafe {
-        tn_gpu_dispatch(
-            m.ctx.pipes.copy_f16,
-            conn_h.buf, conn_h.off, img_emb_t.buf, img_emb_t.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            vlm_io.VLM_IMAGE_SEQ_LEN * VLM_TXT_D_MODEL, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(vlm_io.VLM_IMAGE_SEQ_LEN * VLM_TXT_D_MODEL, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(m.ctx.pipes.copy_f16,
+        b0=conn_h.buf, o0=conn_h.off, b1=img_emb_t.buf, o1=img_emb_t.off,
+        p0=vlm_io.VLM_IMAGE_SEQ_LEN * VLM_TXT_D_MODEL,
+        gx=gpu_rt.ceil_div(vlm_io.VLM_IMAGE_SEQ_LEN * VLM_TXT_D_MODEL, 256), tx=256,
+    )
     gpu_rt.gpu_cmd_commit_wait()
     let t_vis = gpu_rt.gpu_now_ms()
     if do_profile || len(dump_dir) > 0 {
@@ -687,14 +637,11 @@ pub fn pure_vlm_generate(
     gpu_rt.gpu_cmd_begin()
     m.ctx.reset_arena()
     m.ctx.prefill_start = 0
-    unsafe {
-        tn_gpu_dispatch(
-            m.ctx.pipes.vlm_embed_scatter_f16,
-            m.txt_emb.buf, m.txt_emb.off, img_emb_t.buf, img_emb_t.off, m.b_tok_ids, 0, m.b_dec_x, 0, 0, 0, 0, 0, 4,
-            n_prompt, VLM_TXT_D_MODEL, vlm_io.VLM_IMAGE_TOK_ID, img_start, vlm_io.VLM_IMAGE_SEQ_LEN, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(n_prompt * VLM_TXT_D_MODEL, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(m.ctx.pipes.vlm_embed_scatter_f16,
+        b0=m.txt_emb.buf, o0=m.txt_emb.off, b1=img_emb_t.buf, o1=img_emb_t.off, b2=m.b_tok_ids, b3=m.b_dec_x,
+        p0=n_prompt, p1=VLM_TXT_D_MODEL, p2=vlm_io.VLM_IMAGE_TOK_ID, p3=img_start, p4=vlm_io.VLM_IMAGE_SEQ_LEN,
+        gx=gpu_rt.ceil_div(n_prompt * VLM_TXT_D_MODEL, 256), tx=256,
+    )
     let h_pre = m.dec_seq.forward(m.ctx, tensor_nn.GpuTensor.view_2d(m.b_dec_x, 0, tensor_nn.DTYPE_F16, n_prompt, VLM_TXT_D_MODEL))
     let h_last = h_pre.row_slice(n_prompt - 1)
     let xn_last = m.txt_norm.forward(m.ctx, h_last)
@@ -729,14 +676,11 @@ pub fn pure_vlm_generate(
         while s < chunk {
             m.ctx.reset_arena()
             m.ctx.prefill_start = pos + s
-            unsafe {
-                tn_gpu_dispatch(
-                    m.ctx.pipes.vlm_embed_step_f16,
-                    m.txt_emb.buf, m.txt_emb.off, m.ctx.b_tok, 0, m.b_tok_ids, 0, m.b_dec_x, 0, 0, 0, 0, 0, 4,
-                    VLM_TXT_D_MODEL, s, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(VLM_TXT_D_MODEL, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(m.ctx.pipes.vlm_embed_step_f16,
+                b0=m.txt_emb.buf, o0=m.txt_emb.off, b1=m.ctx.b_tok, b2=m.b_tok_ids, b3=m.b_dec_x,
+                p0=VLM_TXT_D_MODEL, p1=s,
+                gx=gpu_rt.ceil_div(VLM_TXT_D_MODEL, 256), tx=256,
+            )
             let h_step = m.dec_seq.forward(m.ctx, tensor_nn.GpuTensor.view_2d(m.b_dec_x, 0, tensor_nn.DTYPE_F16, 1, VLM_TXT_D_MODEL))
             let xn_step = m.txt_norm.forward(m.ctx, h_step)
             m.lm_head.forward_f32_into(m.ctx, xn_step, logits_t)

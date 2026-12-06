@@ -66,14 +66,14 @@ pub fn login_handler(ctx router.Context) http.HttpResponse {
     match ctx.json_body[forge.LoginReq]() {
         Ok(req) => {
             if req.password != "forge2026" {
-                http.http_json(401, "{\"error\":\"invalid credentials\"}")
+                ctx.json(401, forge.ForgeError { error = "invalid credentials" })
             } else {
                 let role = if req.username == "admin" { "admin" } else { "user" }
                 let tok = forge.forge_sign_jwt(req.username, role, FORGE_JWT_SECRET)
                 ctx.json(200, forge.LoginResp {
                     token = tok,
                     username = req.username,
-                    role = role,
+                    role,
                     role_lvl = forge.role_level_from_name(role),
                 })
             }
@@ -155,12 +155,12 @@ pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limit
                             Ok(changes) => {
                                 if changes > 0 {
                                     metrics.orders_deleted.fetch_add(1, sync.ORDER_RELAXED)
-                                    ctx.json_raw(200, "{\"deleted\":true,\"id\":" ++ text.int_to_text(oid) ++ "}")
+                                    ctx.json(200, forge.ForgeDeletedResp { deleted = true, id = oid })
                                 } else {
                                     ctx.not_found("order not found")
                                 }
                             }
-                            Err(e) => http.http_json(500, "{\"error\":\"" ++ e ++ "\"}")
+                            Err(e) => ctx.json(500, forge.ForgeError { error = e })
                         }
                     }
                 }

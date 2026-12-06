@@ -35,31 +35,31 @@ impl Bytes {
         bytes_get(self, idx)
     }
 
-    pub fn set(inout self, idx Int, val UInt8) {
+    pub pure fn set(inout self, idx Int, val UInt8) {
         self = bytes_set(self, idx, val)
     }
 
-    pub fn push(inout self, val UInt8) {
+    pub pure fn push(inout self, val UInt8) {
         self = bytes_push(self, val)
     }
 
-    pub fn append(inout self, other Bytes) {
+    pub pure fn append(inout self, other Bytes) {
         self = bytes_append(self, other)
     }
 
-    pub fn append_range(inout self, src Bytes, start Int, count Int) {
+    pub pure fn append_range(inout self, src Bytes, start Int, count Int) {
         self = bytes_append_range(self, src, start, count)
     }
 
-    pub fn append_text(inout self, s Text) {
+    pub pure fn append_text(inout self, s Text) {
         self = bytes_push_text(self, s)
     }
 
-    pub fn push_text(inout self, s Text) {
+    pub pure fn push_text(inout self, s Text) {
         self = bytes_push_text(self, s)
     }
 
-    pub fn clear(inout self) {
+    pub pure fn clear(inout self) {
         self = bytes_clear(self)
     }
 

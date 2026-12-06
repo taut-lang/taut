@@ -79,37 +79,28 @@ impl gpu_nn.GpuModule for KokoroAlbertLayer {
         let k = self.k_proj.forward(ctx, x)
         let v = self.v_proj.forward(ctx, x)
         let attn = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, seq, KOKORO_ALBERT_HID)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.mha_d64_f32,
-                q.buf, q.off, k.buf, k.off, v.buf, v.off, attn.buf, attn.off, 0, 0, 0, 0, 4,
-                seq, seq, KOKORO_ALBERT_HEADS, 0, 0, 0, 0, 0, KOKORO_ATTN_SCALE, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(seq, 4), KOKORO_ALBERT_HEADS, 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.mha_d64_f32,
+            b0=q.buf, o0=q.off, b1=k.buf, o1=k.off, b2=v.buf, o2=v.off, b3=attn.buf, o3=attn.off,
+            p0=seq, p1=seq, p2=KOKORO_ALBERT_HEADS, f0=KOKORO_ATTN_SCALE,
+            gx=gpu_rt.ceil_div(seq, 4), gy=KOKORO_ALBERT_HEADS, tx=128,
+        )
         let proj = self.dense.forward(ctx, attn)
         let n = seq * KOKORO_ALBERT_HID
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.add_vec,
-                x.buf, x.off, proj.buf, proj.off, proj.buf, proj.off, 0, 0, 0, 0, 0, 0, 3,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.add_vec,
+            b0=x.buf, o0=x.off, b1=proj.buf, o1=proj.off, b2=proj.buf, o2=proj.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         let attn_out = self.attn_ln.forward(ctx, proj)
 
         let h = self.ffn.forward(ctx, attn_out)
         let g = self.gelu.forward(ctx, h)
         let fo = self.ffn_out.forward(ctx, g)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.add_vec,
-                attn_out.buf, attn_out.off, fo.buf, fo.off, fo.buf, fo.off, 0, 0, 0, 0, 0, 0, 3,
-                n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.add_vec,
+            b0=attn_out.buf, o0=attn_out.off, b1=fo.buf, o1=fo.off, b2=fo.buf, o2=fo.off,
+            p0=n,
+            gx=gpu_rt.ceil_div(n, 256), tx=256,
+        )
         self.full_ln.forward_into(ctx, fo, out)
         ctx.arena.rewind(mark)
         out
@@ -148,32 +139,26 @@ impl KokoroBiLSTM {
         let wh_off = prep_off
         prep_off += 2 * 256 * 1024 * 4
 
-        unsafe {
-            tn_gpu_dispatch(
-                pipes.add_vec,
-                b_ih_f.buf, b_ih_f.off, b_hh_f.buf, b_hh_f.off, prep_buf, bf_off, 0, 0, 0, 0, 0, 0, 3,
-                1024, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(1024, 256), 1, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                pipes.add_vec,
-                b_ih_b.buf, b_ih_b.off, b_hh_b.buf, b_hh_b.off, prep_buf, bb_off, 0, 0, 0, 0, 0, 0, 3,
-                1024, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(1024, 256), 1, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                pipes.transpose_2d_f32,
-                w_hh_f.buf, w_hh_f.off, prep_buf, wh_off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                1024, 256, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(1024 * 256, 256), 1, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                pipes.transpose_2d_f32,
-                w_hh_b.buf, w_hh_b.off, prep_buf, wh_off + 256 * 1024 * 4, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                1024, 256, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(1024 * 256, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(pipes.add_vec,
+            b0=b_ih_f.buf, o0=b_ih_f.off, b1=b_hh_f.buf, o1=b_hh_f.off, b2=prep_buf, o2=bf_off,
+            p0=1024,
+            gx=gpu_rt.ceil_div(1024, 256), tx=256,
+        )
+        gpu_rt.gpu_dispatch(pipes.add_vec,
+            b0=b_ih_b.buf, o0=b_ih_b.off, b1=b_hh_b.buf, o1=b_hh_b.off, b2=prep_buf, o2=bb_off,
+            p0=1024,
+            gx=gpu_rt.ceil_div(1024, 256), tx=256,
+        )
+        gpu_rt.gpu_dispatch(pipes.transpose_2d_f32,
+            b0=w_hh_f.buf, o0=w_hh_f.off, b1=prep_buf, o1=wh_off,
+            p0=1024, p1=256,
+            gx=gpu_rt.ceil_div(1024 * 256, 256), tx=256,
+        )
+        gpu_rt.gpu_dispatch(pipes.transpose_2d_f32,
+            b0=w_hh_b.buf, o0=w_hh_b.off, b1=prep_buf, o1=wh_off + 256 * 1024 * 4,
+            p0=1024, p1=256,
+            gx=gpu_rt.ceil_div(1024 * 256, 256), tx=256,
+        )
 
         let b_sum_f = tensor_nn.GpuTensor.view_1d(prep_buf, bf_off, tensor_nn.DTYPE_F32, 1024)
         let b_sum_b = tensor_nn.GpuTensor.view_1d(prep_buf, bb_off, tensor_nn.DTYPE_F32, 1024)
@@ -198,14 +183,11 @@ impl gpu_nn.GpuModule for KokoroBiLSTM {
         let xp_b = tensor_nn.GpuTensor.view_2d(x_proj.buf, x_proj.off + t_len * 1024 * 4, tensor_nn.DTYPE_F32, t_len, 1024)
         self.ih_fwd.forward_into(ctx, x, xp_f)
         self.ih_bwd.forward_into(ctx, x, xp_b)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.bilstm_recur_f32,
-                x_proj.buf, x_proj.off, self.w_hh_t.buf, self.w_hh_t.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-                t_len, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                2, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.bilstm_recur_f32,
+            b0=x_proj.buf, o0=x_proj.off, b1=self.w_hh_t.buf, o1=self.w_hh_t.off, b2=out.buf, o2=out.off,
+            p0=t_len,
+            gx=2, tx=256,
+        )
         ctx.arena.rewind(mark)
         out
     }
@@ -227,14 +209,11 @@ impl KokoroAdaLayerNorm {
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_len, self.channels)
         let mark = ctx.arena.mark()
         let gb = self.fc.forward(ctx, style)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.adalayernorm_f32,
-                x.buf, x.off, gb.buf, gb.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-                t_len, self.channels, 0, 0, 0, 0, 0, 0, KOKORO_NORM_EPS, 0.0, 0.0, 0.0,
-                t_len, 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.adalayernorm_f32,
+            b0=x.buf, o0=x.off, b1=gb.buf, o1=gb.off, b2=out.buf, o2=out.off,
+            p0=t_len, p1=self.channels, f0=KOKORO_NORM_EPS,
+            gx=t_len, tx=256,
+        )
         ctx.arena.rewind(mark)
         out
     }
@@ -301,34 +280,27 @@ impl KokoroAdainResBlk1d {
         let st1 = ctx.arena.alloc_1d(tensor_nn.DTYPE_F32, self.dim_in * 2)
         let gb1 = self.norm1_fc.forward(ctx, style)
         let h1 = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_in, self.dim_in)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.adain_stats_f32,
-                x.buf, x.off, st1.buf, st1.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                t_in, self.dim_in, 0, 0, 0, 0, 0, 0, KOKORO_NORM_EPS, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(self.dim_in, 32), 1, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                ctx.pipes.adain_lrelu_f32,
-                x.buf, x.off, st1.buf, st1.off, gb1.buf, gb1.off, h1.buf, h1.off, 0, 0, 0, 0, 4,
-                t_in, self.dim_in, 0, 0, 0, 0, 0, 0, 0.2, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(t_in * self.dim_in, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_stats_f32,
+            b0=x.buf, o0=x.off, b1=st1.buf, o1=st1.off,
+            p0=t_in, p1=self.dim_in, f0=KOKORO_NORM_EPS,
+            gx=gpu_rt.ceil_div(self.dim_in, 32), tx=256,
+        )
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_lrelu_f32,
+            b0=x.buf, o0=x.off, b1=st1.buf, o1=st1.off, b2=gb1.buf, o2=gb1.off, b3=h1.buf, o3=h1.off,
+            p0=t_in, p1=self.dim_in, f0=0.2,
+            gx=gpu_rt.ceil_div(t_in * self.dim_in, 256), tx=256,
+        )
 
         var h_pool = h1
         if self.upsample {
             let hp = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_out, self.dim_in)
             let (pw_buf, pw_off) = match self.pool_w { Some(t) => (t.buf, t.off) None => (0, 0) }
             let (pb_buf, pb_off) = match self.pool_b { Some(t) => (t.buf, t.off) None => (0, 0) }
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.dw_convt1d_k3_s2_f32,
-                    h1.buf, h1.off, pw_buf, pw_off, pb_buf, pb_off, hp.buf, hp.off, 0, 0, 0, 0, 4,
-                    t_in, self.dim_in, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(t_out * self.dim_in, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.dw_convt1d_k3_s2_f32,
+                b0=h1.buf, o0=h1.off, b1=pw_buf, o1=pw_off, b2=pb_buf, o2=pb_off, b3=hp.buf, o3=hp.off,
+                p0=t_in, p1=self.dim_in,
+                gx=gpu_rt.ceil_div(t_out * self.dim_in, 256), tx=256,
+            )
             h_pool = hp
         }
 
@@ -337,33 +309,26 @@ impl KokoroAdainResBlk1d {
         let st2 = ctx.arena.alloc_1d(tensor_nn.DTYPE_F32, self.dim_out * 2)
         let gb2 = self.norm2_fc.forward(ctx, style)
         let h2 = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_out, self.dim_out)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.adain_stats_f32,
-                c1_out.buf, c1_out.off, st2.buf, st2.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                t_out, self.dim_out, 0, 0, 0, 0, 0, 0, KOKORO_NORM_EPS, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(self.dim_out, 32), 1, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                ctx.pipes.adain_lrelu_f32,
-                c1_out.buf, c1_out.off, st2.buf, st2.off, gb2.buf, gb2.off, h2.buf, h2.off, 0, 0, 0, 0, 4,
-                t_out, self.dim_out, 0, 0, 0, 0, 0, 0, 0.2, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(t_out * self.dim_out, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_stats_f32,
+            b0=c1_out.buf, o0=c1_out.off, b1=st2.buf, o1=st2.off,
+            p0=t_out, p1=self.dim_out, f0=KOKORO_NORM_EPS,
+            gx=gpu_rt.ceil_div(self.dim_out, 32), tx=256,
+        )
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_lrelu_f32,
+            b0=c1_out.buf, o0=c1_out.off, b1=st2.buf, o1=st2.off, b2=gb2.buf, o2=gb2.off, b3=h2.buf, o3=h2.off,
+            p0=t_out, p1=self.dim_out, f0=0.2,
+            gx=gpu_rt.ceil_div(t_out * self.dim_out, 256), tx=256,
+        )
         let res = self.conv2.forward(ctx, h2)
 
         var sc = x
         if self.upsample {
             let x_up = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_out, self.dim_in)
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.upsample2x_1d_f32,
-                    x.buf, x.off, x_up.buf, x_up.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                    t_in, self.dim_in, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(t_out * self.dim_in, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.upsample2x_1d_f32,
+                b0=x.buf, o0=x.off, b1=x_up.buf, o1=x_up.off,
+                p0=t_in, p1=self.dim_in,
+                gx=gpu_rt.ceil_div(t_out * self.dim_in, 256), tx=256,
+            )
             sc = x_up
         }
         sc = match self.conv1x1 {
@@ -372,14 +337,11 @@ impl KokoroAdainResBlk1d {
         }
 
         let n_tot = t_out * self.dim_out
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.axpby_f32,
-                res.buf, res.off, sc.buf, sc.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-                n_tot, 0, 0, 0, 0, 0, 0, 0, KOKORO_RSQRT2, KOKORO_RSQRT2, 0.0, 0.0,
-                gpu_rt.ceil_div(n_tot, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.axpby_f32,
+            b0=res.buf, o0=res.off, b1=sc.buf, o1=sc.off, b2=out.buf, o2=out.off,
+            p0=n_tot, f0=KOKORO_RSQRT2, f1=KOKORO_RSQRT2,
+            gx=gpu_rt.ceil_div(n_tot, 256), tx=256,
+        )
         ctx.arena.rewind(mark)
         out
     }
@@ -425,43 +387,33 @@ fn kokoro_run_snake_conv(
     let c = cur.d1
     if force_fp32_conv {
         let xt = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_len, c)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.adain_snake_f32,
-                cur.buf, cur.off, st.buf, st.off, gb.buf, gb.off, alpha.buf, alpha.off, xt.buf, xt.off, 0, 0, 5,
-                t_len, c, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(t_len * c, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_snake_f32,
+            b0=cur.buf, o0=cur.off, b1=st.buf, o1=st.off, b2=gb.buf, o2=gb.off, b3=alpha.buf, o3=alpha.off, b4=xt.buf, o4=xt.off,
+            p0=t_len, p1=c,
+            gx=gpu_rt.ceil_div(t_len * c, 256), tx=256,
+        )
         conv_f32.forward_into(ctx, xt, dst)
         if add_resid {
-            unsafe {
-                tn_gpu_dispatch(
-                    ctx.pipes.add_vec,
-                    resid.buf, resid.off, dst.buf, dst.off, dst.buf, dst.off, 0, 0, 0, 0, 0, 0, 3,
-                    t_len * c, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(t_len * c, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(ctx.pipes.add_vec,
+                b0=resid.buf, o0=resid.off, b1=dst.buf, o1=dst.off, b2=dst.buf, o2=dst.off,
+                p0=t_len * c,
+                gx=gpu_rt.ceil_div(t_len * c, 256), tx=256,
+            )
         }
     } else {
         let t_pad = t_len + 2 * pad + 64
         let xt_pad = ctx.arena.alloc_2d(tensor_nn.DTYPE_F16, t_pad, c)
         let add_flag = if add_resid { 1 } else { 0 }
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.adain_snake_pad_f16,
-                cur.buf, cur.off, st.buf, st.off, gb.buf, gb.off, alpha.buf, alpha.off, xt_pad.buf, xt_pad.off, 0, 0, 5,
-                t_len, c, pad, t_pad, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(t_pad * c, 256), 1, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                ctx.pipes.conv1d_dilated_mma,
-                xt_pad.buf, xt_pad.off, w_mma.buf, w_mma.off, conv_f32.bias.buf, conv_f32.bias.off, resid.buf, resid.off, dst.buf, dst.off, 0, 0, 5,
-                t_len, c, c, k_size, dilation, add_flag, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                c / 64, gpu_rt.ceil_div(t_len, 64), 1, 128, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_snake_pad_f16,
+            b0=cur.buf, o0=cur.off, b1=st.buf, o1=st.off, b2=gb.buf, o2=gb.off, b3=alpha.buf, o3=alpha.off, b4=xt_pad.buf, o4=xt_pad.off,
+            p0=t_len, p1=c, p2=pad, p3=t_pad,
+            gx=gpu_rt.ceil_div(t_pad * c, 256), tx=256,
+        )
+        gpu_rt.gpu_dispatch(ctx.pipes.conv1d_dilated_mma,
+            b0=xt_pad.buf, o0=xt_pad.off, b1=w_mma.buf, o1=w_mma.off, b2=conv_f32.bias.buf, o2=conv_f32.bias.off, b3=resid.buf, o3=resid.off, b4=dst.buf, o4=dst.off,
+            p0=t_len, p1=c, p2=c, p3=k_size, p4=dilation, p5=add_flag,
+            gx=c / 64, gy=gpu_rt.ceil_div(t_len, 64), tx=128,
+        )
     }
 }
 
@@ -472,42 +424,33 @@ fn kokoro_dispatch_adain_stats(inout ctx gpu_nn.GpuContext, x tensor_nn.GpuTenso
         let n_blk = 32
         let mark = ctx.arena.mark()
         let part = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, n_blk, c)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.adain_stats_p1_f32,
-                x.buf, x.off, part.buf, part.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                t_len, c, n_blk, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(c, 32), n_blk, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                ctx.pipes.adain_mean_reduce_f32,
-                part.buf, part.off, st.buf, st.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                t_len, c, n_blk, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(c, 32), 1, 1, 32, 1, 1,
-            )
-            tn_gpu_dispatch(
-                ctx.pipes.adain_stats_p2_f32,
-                x.buf, x.off, st.buf, st.off, part.buf, part.off, 0, 0, 0, 0, 0, 0, 3,
-                t_len, c, n_blk, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(c, 32), n_blk, 1, 256, 1, 1,
-            )
-            tn_gpu_dispatch(
-                ctx.pipes.adain_var_reduce_f32,
-                part.buf, part.off, st.buf, st.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                t_len, c, n_blk, 0, 0, 0, 0, 0, KOKORO_NORM_EPS, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(c, 32), 1, 1, 32, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_stats_p1_f32,
+            b0=x.buf, o0=x.off, b1=part.buf, o1=part.off,
+            p0=t_len, p1=c, p2=n_blk,
+            gx=gpu_rt.ceil_div(c, 32), gy=n_blk, tx=256,
+        )
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_mean_reduce_f32,
+            b0=part.buf, o0=part.off, b1=st.buf, o1=st.off,
+            p0=t_len, p1=c, p2=n_blk,
+            gx=gpu_rt.ceil_div(c, 32), tx=32,
+        )
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_stats_p2_f32,
+            b0=x.buf, o0=x.off, b1=st.buf, o1=st.off, b2=part.buf, o2=part.off,
+            p0=t_len, p1=c, p2=n_blk,
+            gx=gpu_rt.ceil_div(c, 32), gy=n_blk, tx=256,
+        )
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_var_reduce_f32,
+            b0=part.buf, o0=part.off, b1=st.buf, o1=st.off,
+            p0=t_len, p1=c, p2=n_blk, f0=KOKORO_NORM_EPS,
+            gx=gpu_rt.ceil_div(c, 32), tx=32,
+        )
         ctx.arena.rewind(mark)
     } else {
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.adain_stats_f32,
-                x.buf, x.off, st.buf, st.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                t_len, c, 0, 0, 0, 0, 0, 0, KOKORO_NORM_EPS, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(c, 32), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.adain_stats_f32,
+            b0=x.buf, o0=x.off, b1=st.buf, o1=st.off,
+            p0=t_len, p1=c, f0=KOKORO_NORM_EPS,
+            gx=gpu_rt.ceil_div(c, 32), tx=256,
+        )
     }
 }
 
@@ -543,20 +486,16 @@ impl KokoroAdaINResBlock1 {
             let w2_off = mma_off
             mma_off += w_bytes
 
-            unsafe {
-                tn_gpu_dispatch(
-                    pipes.transpose_conv1d_w_f16,
-                    c1.weight.buf, c1.weight.off, mma_buf, w1_off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                    channels, channels, kernel_size, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_w, 256), 1, 1, 256, 1, 1,
-                )
-                tn_gpu_dispatch(
-                    pipes.transpose_conv1d_w_f16,
-                    c2.weight.buf, c2.weight.off, mma_buf, w2_off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                    channels, channels, kernel_size, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                    gpu_rt.ceil_div(n_w, 256), 1, 1, 256, 1, 1,
-                )
-            }
+            gpu_rt.gpu_dispatch(pipes.transpose_conv1d_w_f16,
+                b0=c1.weight.buf, o0=c1.weight.off, b1=mma_buf, o1=w1_off,
+                p0=channels, p1=channels, p2=kernel_size,
+                gx=gpu_rt.ceil_div(n_w, 256), tx=256,
+            )
+            gpu_rt.gpu_dispatch(pipes.transpose_conv1d_w_f16,
+                b0=c2.weight.buf, o0=c2.weight.off, b1=mma_buf, o1=w2_off,
+                p0=channels, p1=channels, p2=kernel_size,
+                gx=gpu_rt.ceil_div(n_w, 256), tx=256,
+            )
             subs = push(subs, KokoroGenResSub {
                 c1_f32 = c1, c2_f32 = c2,
                 w1_mma = tensor_nn.GpuTensor.view_3d(mma_buf, w1_off, tensor_nn.DTYPE_F16, kernel_size, channels, channels),
@@ -637,14 +576,11 @@ impl KokoroConvTranspose1d {
         let n_w = in_channels * out_channels * kernel_size
         let wt_off = prep_off
         prep_off += tensor_nn.align_up_256(n_w * 4)
-        unsafe {
-            tn_gpu_dispatch(
-                pipes.transpose_convt1d_w_f32,
-                w.buf, w.off, prep_buf, wt_off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-                in_channels, out_channels, kernel_size, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(n_w, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(pipes.transpose_convt1d_w_f32,
+            b0=w.buf, o0=w.off, b1=prep_buf, o1=wt_off,
+            p0=in_channels, p1=out_channels, p2=kernel_size,
+            gx=gpu_rt.ceil_div(n_w, 256), tx=256,
+        )
         Ok(KokoroConvTranspose1d {
             w_t = tensor_nn.GpuTensor.view_3d(prep_buf, wt_off, tensor_nn.DTYPE_F32, kernel_size, out_channels, in_channels),
             bias = b,
@@ -657,15 +593,11 @@ impl KokoroConvTranspose1d {
         let t_in = x.d0
         let t_out = (t_in - 1) * self.stride - 2 * self.padding + self.kernel_size
         let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_out, self.out_channels)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.convt1d_tiled_f32,
-                x.buf, x.off, self.w_t.buf, self.w_t.off, self.bias.buf, self.bias.off, out.buf, out.off, 0, 0, 0, 0, 4,
-                t_in, self.in_channels, self.out_channels, t_out, self.kernel_size, self.stride, self.padding, 0,
-                0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(self.out_channels, 32), gpu_rt.ceil_div(t_in + 1, 32), self.stride, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.convt1d_tiled_f32,
+            b0=x.buf, o0=x.off, b1=self.w_t.buf, o1=self.w_t.off, b2=self.bias.buf, o2=self.bias.off, b3=out.buf, o3=out.off,
+            p0=t_in, p1=self.in_channels, p2=self.out_channels, p3=t_out, p4=self.kernel_size, p5=self.stride, p6=self.padding,
+            gx=gpu_rt.ceil_div(self.out_channels, 32), gy=gpu_rt.ceil_div(t_in + 1, 32), gz=self.stride, tx=256,
+        )
         out
     }
 }
@@ -1095,17 +1027,11 @@ fn kokoro_sync_dump4(
 
 fn kokoro_run_albert(inout ctx gpu_nn.GpuContext, albert KokoroAlbert, b_ids Int, t_txt Int) (tensor_nn.GpuTensor, tensor_nn.GpuTensor) {
     let emb_raw = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_txt, KOKORO_ALBERT_EMB)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.albert_embed_f32,
-            albert.word_emb.buf, albert.word_emb.off,
-            albert.pos_emb.buf, albert.pos_emb.off,
-            albert.type_emb.buf, albert.type_emb.off,
-            b_ids, 0, emb_raw.buf, emb_raw.off, 0, 0, 5,
-            t_txt, KOKORO_ALBERT_EMB, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_txt * KOKORO_ALBERT_EMB, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.albert_embed_f32,
+        b0=albert.word_emb.buf, o0=albert.word_emb.off, b1=albert.pos_emb.buf, o1=albert.pos_emb.off, b2=albert.type_emb.buf, o2=albert.type_emb.off, b3=b_ids, b4=emb_raw.buf, o4=emb_raw.off,
+        p0=t_txt, p1=KOKORO_ALBERT_EMB,
+        gx=gpu_rt.ceil_div(t_txt * KOKORO_ALBERT_EMB, 256), tx=256,
+    )
     let emb_ln = albert.emb_ln.forward(ctx, emb_raw)
     var h = albert.emb_map.forward(ctx, emb_ln)
     var i = 0
@@ -1120,14 +1046,11 @@ fn kokoro_run_albert(inout ctx gpu_nn.GpuContext, albert KokoroAlbert, b_ids Int
 fn kokoro_concat_s(inout ctx gpu_nn.GpuContext, x tensor_nn.GpuTensor, s tensor_nn.GpuTensor) tensor_nn.GpuTensor {
     let t_len = x.d0
     let out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_len, x.d1 + 128)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.concat_style_f32,
-            x.buf, x.off, s.buf, s.off, out.buf, out.off, 0, 0, 0, 0, 0, 0, 3,
-            t_len, x.d1, 128, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_len * (x.d1 + 128), 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.concat_style_f32,
+        b0=x.buf, o0=x.off, b1=s.buf, o1=s.off, b2=out.buf, o2=out.off,
+        p0=t_len, p1=x.d1, p2=128,
+        gx=gpu_rt.ceil_div(t_len * (x.d1 + 128), 256), tx=256,
+    )
     out
 }
 
@@ -1150,27 +1073,21 @@ fn kokoro_run_duration(
     let x_dur = pred.pred_lstm.forward(ctx, d_out)
     let dur_logits = pred.dur_proj.forward(ctx, x_dur)
     let inv_speed = if speed > 0.0 { 1.0 / speed } else { 1.0 }
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.dur_sigmoid_sum_f32,
-            dur_logits.buf, dur_logits.off, b_dur_out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            t_txt, KOKORO_MAX_DUR, 0, 0, 0, 0, 0, 0, inv_speed, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_txt, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.dur_sigmoid_sum_f32,
+        b0=dur_logits.buf, o0=dur_logits.off, b1=b_dur_out,
+        p0=t_txt, p1=KOKORO_MAX_DUR, f0=inv_speed,
+        gx=gpu_rt.ceil_div(t_txt, 256), tx=256,
+    )
     (d_out, dur_logits)
 }
 
 fn kokoro_run_text_enc(inout ctx gpu_nn.GpuContext, te KokoroTextEnc, b_ids Int, t_txt Int) tensor_nn.GpuTensor {
     let t_emb = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_txt, KOKORO_HIDDEN_DIM)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.embed_f32,
-            te.embedding.buf, te.embedding.off, b_ids, 0, t_emb.buf, t_emb.off, 0, 0, 0, 0, 0, 0, 3,
-            t_txt, KOKORO_HIDDEN_DIM, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_txt * KOKORO_HIDDEN_DIM, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.embed_f32,
+        b0=te.embedding.buf, o0=te.embedding.off, b1=b_ids, b2=t_emb.buf, o2=t_emb.off,
+        p0=t_txt, p1=KOKORO_HIDDEN_DIM,
+        gx=gpu_rt.ceil_div(t_txt * KOKORO_HIDDEN_DIM, 256), tx=256,
+    )
     let t_cnn = te.cnn_seq.forward(ctx, t_emb)
     te.lstm.forward(ctx, t_cnn)
 }
@@ -1199,53 +1116,38 @@ fn kokoro_run_dec_pre(
     let f0_c = dec.f0_conv.forward(ctx, f0_pred)
     let n_c = dec.n_conv.forward(ctx, n_pred)
     let enc_in = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_frame, 514)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.concat4_f32,
-            asr.buf, asr.off, f0_c.buf, f0_c.off, n_c.buf, n_c.off, asr.buf, asr.off, enc_in.buf, enc_in.off, 0, 0, 5,
-            t_frame, 512, 1, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_frame * 514, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.concat4_f32,
+        b0=asr.buf, o0=asr.off, b1=f0_c.buf, o1=f0_c.off, b2=n_c.buf, o2=n_c.off, b3=asr.buf, o3=asr.off, b4=enc_in.buf, o4=enc_in.off,
+        p0=t_frame, p1=512, p2=1, p3=1,
+        gx=gpu_rt.ceil_div(t_frame * 514, 256), tx=256,
+    )
     var xd = dec.encode.forward_style(ctx, enc_in, s_dec)
     let asr_res = dec.asr_res.forward(ctx, asr)
     let dec_in = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_frame, 1090)
 
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.concat4_f32,
-            xd.buf, xd.off, asr_res.buf, asr_res.off, f0_c.buf, f0_c.off, n_c.buf, n_c.off, dec_in.buf, dec_in.off, 0, 0, 5,
-            t_frame, 1024, 64, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_frame * 1090, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.concat4_f32,
+        b0=xd.buf, o0=xd.off, b1=asr_res.buf, o1=asr_res.off, b2=f0_c.buf, o2=f0_c.off, b3=n_c.buf, o3=n_c.off, b4=dec_in.buf, o4=dec_in.off,
+        p0=t_frame, p1=1024, p2=64, p3=1, p4=1,
+        gx=gpu_rt.ceil_div(t_frame * 1090, 256), tx=256,
+    )
     xd = dec.blk0.forward_style(ctx, dec_in, s_dec)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.concat4_f32,
-            xd.buf, xd.off, asr_res.buf, asr_res.off, f0_c.buf, f0_c.off, n_c.buf, n_c.off, dec_in.buf, dec_in.off, 0, 0, 5,
-            t_frame, 1024, 64, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_frame * 1090, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.concat4_f32,
+        b0=xd.buf, o0=xd.off, b1=asr_res.buf, o1=asr_res.off, b2=f0_c.buf, o2=f0_c.off, b3=n_c.buf, o3=n_c.off, b4=dec_in.buf, o4=dec_in.off,
+        p0=t_frame, p1=1024, p2=64, p3=1, p4=1,
+        gx=gpu_rt.ceil_div(t_frame * 1090, 256), tx=256,
+    )
     xd = dec.blk1.forward_style(ctx, dec_in, s_dec)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.concat4_f32,
-            xd.buf, xd.off, asr_res.buf, asr_res.off, f0_c.buf, f0_c.off, n_c.buf, n_c.off, dec_in.buf, dec_in.off, 0, 0, 5,
-            t_frame, 1024, 64, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_frame * 1090, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.concat4_f32,
+        b0=xd.buf, o0=xd.off, b1=asr_res.buf, o1=asr_res.off, b2=f0_c.buf, o2=f0_c.off, b3=n_c.buf, o3=n_c.off, b4=dec_in.buf, o4=dec_in.off,
+        p0=t_frame, p1=1024, p2=64, p3=1, p4=1,
+        gx=gpu_rt.ceil_div(t_frame * 1090, 256), tx=256,
+    )
     xd = dec.blk2.forward_style(ctx, dec_in, s_dec)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.concat4_f32,
-            xd.buf, xd.off, asr_res.buf, asr_res.off, f0_c.buf, f0_c.off, n_c.buf, n_c.off, dec_in.buf, dec_in.off, 0, 0, 5,
-            t_frame, 1024, 64, 1, 1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_frame * 1090, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.concat4_f32,
+        b0=xd.buf, o0=xd.off, b1=asr_res.buf, o1=asr_res.off, b2=f0_c.buf, o2=f0_c.off, b3=n_c.buf, o3=n_c.off, b4=dec_in.buf, o4=dec_in.off,
+        p0=t_frame, p1=1024, p2=64, p3=1, p4=1,
+        gx=gpu_rt.ceil_div(t_frame * 1090, 256), tx=256,
+    )
     dec.blk3.forward_style(ctx, dec_in, s_dec)
 }
 
@@ -1261,35 +1163,26 @@ fn kokoro_run_gen_stage0(
     let t_s0 = 20 * t_frame
     let xg0_out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_s0, 256)
     let mark = ctx.arena.mark()
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.leaky_relu_f32,
-            dec_out.buf, dec_out.off, dec_out.buf, dec_out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            dec_out.numel(), 0, 0, 0, 0, 0, 0, 0, 0.1, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(dec_out.numel(), 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.leaky_relu_f32,
+        b0=dec_out.buf, o0=dec_out.off, b1=dec_out.buf, o1=dec_out.off,
+        p0=dec_out.numel(), f0=0.1,
+        gx=gpu_rt.ceil_div(dec_out.numel(), 256), tx=256,
+    )
     let x_up0 = gen.ups0.forward_up(ctx, dec_out)
     let ns0 = gen.noise_res0.forward_style(ctx, gen.noise_conv0.forward(ctx, har), s_dec, force_fp32_conv)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.add_vec,
-            x_up0.buf, x_up0.off, ns0.buf, ns0.off, x_up0.buf, x_up0.off, 0, 0, 0, 0, 0, 0, 3,
-            t_s0 * 256, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_s0 * 256, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.add_vec,
+        b0=x_up0.buf, o0=x_up0.off, b1=ns0.buf, o1=ns0.off, b2=x_up0.buf, o2=x_up0.off,
+        p0=t_s0 * 256,
+        gx=gpu_rt.ceil_div(t_s0 * 256, 256), tx=256,
+    )
     let rb0 = gen.resblk0.forward_style(ctx, x_up0, s_dec, force_fp32_conv)
     let rb1 = gen.resblk1.forward_style(ctx, x_up0, s_dec, force_fp32_conv)
     let rb2 = gen.resblk2.forward_style(ctx, x_up0, s_dec, force_fp32_conv)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.add3_scale_f32,
-            rb0.buf, rb0.off, rb1.buf, rb1.off, rb2.buf, rb2.off, xg0_out.buf, xg0_out.off, 0, 0, 0, 0, 4,
-            t_s0 * 256, 0, 0, 0, 0, 0, 0, 0, 1.0 / 3.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_s0 * 256, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.add3_scale_f32,
+        b0=rb0.buf, o0=rb0.off, b1=rb1.buf, o1=rb1.off, b2=rb2.buf, o2=rb2.off, b3=xg0_out.buf, o3=xg0_out.off,
+        p0=t_s0 * 256, f0=1.0 / 3.0,
+        gx=gpu_rt.ceil_div(t_s0 * 256, 256), tx=256,
+    )
     ctx.arena.rewind(mark)
     xg0_out
 }
@@ -1306,69 +1199,51 @@ fn kokoro_run_gen_stage1(
     let t_stft = 120 * t_frame + 1
     let xg1_out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_stft, 128)
     let mark = ctx.arena.mark()
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.leaky_relu_f32,
-            xg0_out.buf, xg0_out.off, xg0_out.buf, xg0_out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            xg0_out.numel(), 0, 0, 0, 0, 0, 0, 0, 0.1, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(xg0_out.numel(), 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.leaky_relu_f32,
+        b0=xg0_out.buf, o0=xg0_out.off, b1=xg0_out.buf, o1=xg0_out.off,
+        p0=xg0_out.numel(), f0=0.1,
+        gx=gpu_rt.ceil_div(xg0_out.numel(), 256), tx=256,
+    )
     let x_up1 = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_stft, 128)
     let m_up1 = ctx.arena.mark()
     let x_up1_raw = gen.ups1.forward_up(ctx, xg0_out)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.reflect_pad_left1_f32,
-            x_up1_raw.buf, x_up1_raw.off, x_up1.buf, x_up1.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            120 * t_frame, 128, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_stft * 128, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.reflect_pad_left1_f32,
+        b0=x_up1_raw.buf, o0=x_up1_raw.off, b1=x_up1.buf, o1=x_up1.off,
+        p0=120 * t_frame, p1=128,
+        gx=gpu_rt.ceil_div(t_stft * 128, 256), tx=256,
+    )
     ctx.arena.rewind(m_up1)
     let m_ns = ctx.arena.mark()
     let ns1 = gen.noise_res1.forward_style(ctx, gen.noise_conv1.forward(ctx, har), s_dec, force_fp32_conv)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.add_vec,
-            x_up1.buf, x_up1.off, ns1.buf, ns1.off, x_up1.buf, x_up1.off, 0, 0, 0, 0, 0, 0, 3,
-            t_stft * 128, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_stft * 128, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.add_vec,
+        b0=x_up1.buf, o0=x_up1.off, b1=ns1.buf, o1=ns1.off, b2=x_up1.buf, o2=x_up1.off,
+        p0=t_stft * 128,
+        gx=gpu_rt.ceil_div(t_stft * 128, 256), tx=256,
+    )
     ctx.arena.rewind(m_ns)
 
     let rb3 = gen.resblk3.forward_style(ctx, x_up1, s_dec, force_fp32_conv)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.axpby_f32,
-            rb3.buf, rb3.off, rb3.buf, rb3.off, xg1_out.buf, xg1_out.off, 0, 0, 0, 0, 0, 0, 3,
-            t_stft * 128, 0, 0, 0, 0, 0, 0, 0, 1.0 / 3.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_stft * 128, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.axpby_f32,
+        b0=rb3.buf, o0=rb3.off, b1=rb3.buf, o1=rb3.off, b2=xg1_out.buf, o2=xg1_out.off,
+        p0=t_stft * 128, f0=1.0 / 3.0,
+        gx=gpu_rt.ceil_div(t_stft * 128, 256), tx=256,
+    )
     ctx.arena.rewind(m_ns)
 
     let rb4 = gen.resblk4.forward_style(ctx, x_up1, s_dec, force_fp32_conv)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.axpby_f32,
-            xg1_out.buf, xg1_out.off, rb4.buf, rb4.off, xg1_out.buf, xg1_out.off, 0, 0, 0, 0, 0, 0, 3,
-            t_stft * 128, 0, 0, 0, 0, 0, 0, 0, 1.0, 1.0 / 3.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_stft * 128, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.axpby_f32,
+        b0=xg1_out.buf, o0=xg1_out.off, b1=rb4.buf, o1=rb4.off, b2=xg1_out.buf, o2=xg1_out.off,
+        p0=t_stft * 128, f0=1.0, f1=1.0 / 3.0,
+        gx=gpu_rt.ceil_div(t_stft * 128, 256), tx=256,
+    )
     ctx.arena.rewind(m_ns)
 
     let rb5 = gen.resblk5.forward_style(ctx, x_up1, s_dec, force_fp32_conv)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.axpby_f32,
-            xg1_out.buf, xg1_out.off, rb5.buf, rb5.off, xg1_out.buf, xg1_out.off, 0, 0, 0, 0, 0, 0, 3,
-            t_stft * 128, 0, 0, 0, 0, 0, 0, 0, 1.0, 1.0 / 3.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_stft * 128, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.axpby_f32,
+        b0=xg1_out.buf, o0=xg1_out.off, b1=rb5.buf, o1=rb5.off, b2=xg1_out.buf, o2=xg1_out.off,
+        p0=t_stft * 128, f0=1.0, f1=1.0 / 3.0,
+        gx=gpu_rt.ceil_div(t_stft * 128, 256), tx=256,
+    )
     ctx.arena.rewind(mark)
     xg1_out
 }
@@ -1396,20 +1271,16 @@ fn kokoro_run_stage2(
 
     let en = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_frame, 640)
     let asr = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_frame, 512)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.gather_rows_f32,
-            d_out.buf, d_out.off, b_aln_idx, 0, en.buf, en.off, 0, 0, 0, 0, 0, 0, 3,
-            t_frame, 640, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_frame * 640, 256), 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            ctx.pipes.gather_rows_f32,
-            t_en.buf, t_en.off, b_aln_idx, 0, asr.buf, asr.off, 0, 0, 0, 0, 0, 0, 3,
-            t_frame, 512, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_frame * 512, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.gather_rows_f32,
+        b0=d_out.buf, o0=d_out.off, b1=b_aln_idx, b2=en.buf, o2=en.off,
+        p0=t_frame, p1=640,
+        gx=gpu_rt.ceil_div(t_frame * 640, 256), tx=256,
+    )
+    gpu_rt.gpu_dispatch(ctx.pipes.gather_rows_f32,
+        b0=t_en.buf, o0=t_en.off, b1=b_aln_idx, b2=asr.buf, o2=asr.off,
+        p0=t_frame, p1=512,
+        gx=gpu_rt.ceil_div(t_frame * 512, 256), tx=256,
+    )
 
     let (f0_pred, n_pred) = kokoro_run_f0n(ctx, pred, en, s_style)
     let t_f0n = kokoro_sync_dump4(do_sync, ts_f0n, dump_dir, "en.f32", en, "asr.f32", asr, "F0_pred.f32", f0_pred, "N_pred.f32", n_pred)
@@ -1427,27 +1298,21 @@ fn kokoro_run_stage2(
     let har = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_stft, 22)
     let use_ext = if ext_randn_buf > 0 { 1 } else { 0 }
     let rbuf = if ext_randn_buf > 0 { ext_randn_buf } else { b_dummy_randn }
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.sinegen_phase_f32,
-            f0_pred.buf, f0_pred.off, phase_down.buf, phase_down.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            t_f0, 300, 0, 0, 0, 0, 0, 0, 24000.0, 0.0, 0.0, 0.0,
-            1, 1, 1, 32, 1, 1,
-        )
-        tn_gpu_dispatch(
-            ctx.pipes.sinegen_source_f32,
-            f0_pred.buf, f0_pred.off, phase_down.buf, phase_down.off, rbuf, 0,
-            gen.src_linear_w.buf, gen.src_linear_w.off, gen.src_linear_b.buf, gen.src_linear_b.off, har_source.buf, har_source.off, 6,
-            t_f0, t_audio, use_ext, seed, 300, 0, 0, 0, 10.0, 0.1, 0.003, 0.0,
-            gpu_rt.ceil_div(t_audio, 256), 1, 1, 256, 1, 1,
-        )
-        tn_gpu_dispatch(
-            ctx.pipes.kokoro_stft_f32,
-            har_source.buf, har_source.off, har.buf, har.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            t_audio, t_stft, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_stft, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.sinegen_phase_f32,
+        b0=f0_pred.buf, o0=f0_pred.off, b1=phase_down.buf, o1=phase_down.off,
+        p0=t_f0, p1=300, f0=24000.0,
+        tx=32,
+    )
+    gpu_rt.gpu_dispatch(ctx.pipes.sinegen_source_f32,
+        b0=f0_pred.buf, o0=f0_pred.off, b1=phase_down.buf, o1=phase_down.off, b2=rbuf, b3=gen.src_linear_w.buf, o3=gen.src_linear_w.off, b4=gen.src_linear_b.buf, o4=gen.src_linear_b.off, b5=har_source.buf, o5=har_source.off,
+        p0=t_f0, p1=t_audio, p2=use_ext, p3=seed, p4=300, f0=10.0, f1=0.1, f2=0.003,
+        gx=gpu_rt.ceil_div(t_audio, 256), tx=256,
+    )
+    gpu_rt.gpu_dispatch(ctx.pipes.kokoro_stft_f32,
+        b0=har_source.buf, o0=har_source.off, b1=har.buf, o1=har.off,
+        p0=t_audio, p1=t_stft,
+        gx=gpu_rt.ceil_div(t_stft, 256), tx=256,
+    )
     let t_sine_stft = kokoro_sync_dump2(do_sync, ts_sine, dump_dir, "har_source.f32", har_source, "har.f32", har)
 
     let ts_s0 = gpu_rt.gpu_now_ms()
@@ -1459,24 +1324,18 @@ fn kokoro_run_stage2(
     let t_gen_s1 = kokoro_sync_ckpt(do_sync, ts_s1)
 
     let ts_istft = gpu_rt.gpu_now_ms()
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.leaky_relu_f32,
-            xg1_out.buf, xg1_out.off, xg1_out.buf, xg1_out.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            t_stft * 128, 0, 0, 0, 0, 0, 0, 0, 0.01, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_stft * 128, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.leaky_relu_f32,
+        b0=xg1_out.buf, o0=xg1_out.off, b1=xg1_out.buf, o1=xg1_out.off,
+        p0=t_stft * 128, f0=0.01,
+        gx=gpu_rt.ceil_div(t_stft * 128, 256), tx=256,
+    )
     let post = gen.conv_post.forward(ctx, xg1_out)
     let audio_t = ctx.arena.alloc_1d(tensor_nn.DTYPE_F32, t_audio)
-    unsafe {
-        tn_gpu_dispatch(
-            ctx.pipes.kokoro_istft_f32,
-            post.buf, post.off, audio_t.buf, audio_t.off, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-            t_stft, t_audio, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-            gpu_rt.ceil_div(t_audio, 256), 1, 1, 256, 1, 1,
-        )
-    }
+    gpu_rt.gpu_dispatch(ctx.pipes.kokoro_istft_f32,
+        b0=post.buf, o0=post.off, b1=audio_t.buf, o1=audio_t.off,
+        p0=t_stft, p1=t_audio,
+        gx=gpu_rt.ceil_div(t_audio, 256), tx=256,
+    )
     gpu_rt.gpu_cmd_commit_wait()
     let t_istft = if do_sync { gpu_rt.gpu_now_ms() - ts_istft } else { 0.0 }
 
@@ -1484,14 +1343,11 @@ fn kokoro_run_stage2(
         gpu_rt.gpu_cmd_begin()
         let spec_dbg = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_stft, 11)
         let phase_dbg = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_stft, 11)
-        unsafe {
-            tn_gpu_dispatch(
-                ctx.pipes.kokoro_spec_phase_f32,
-                post.buf, post.off, spec_dbg.buf, spec_dbg.off, phase_dbg.buf, phase_dbg.off, 0, 0, 0, 0, 0, 0, 3,
-                t_stft, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0,
-                gpu_rt.ceil_div(t_stft * 11, 256), 1, 1, 256, 1, 1,
-            )
-        }
+        gpu_rt.gpu_dispatch(ctx.pipes.kokoro_spec_phase_f32,
+            b0=post.buf, o0=post.off, b1=spec_dbg.buf, o1=spec_dbg.off, b2=phase_dbg.buf, o2=phase_dbg.off,
+            p0=t_stft,
+            gx=gpu_rt.ceil_div(t_stft * 11, 256), tx=256,
+        )
         gpu_rt.gpu_cmd_commit_wait()
         kokoro_dump_tensor(dump_dir, "spec.f32", spec_dbg)
         kokoro_dump_tensor(dump_dir, "phase.f32", phase_dbg)
