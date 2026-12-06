@@ -134,7 +134,7 @@ pub fn run_verified_tensor_pipeline() Int {
     // let bad Matrix[4, 2] = tensor2d_zeros(4, 2)
     // let _ = a @ bad
 
-    float_to_int(c.data[0] as Float)
+    (c.data[0] as Int)
 }
 
 // =========================================================================
@@ -154,7 +154,7 @@ pub fn main() Int {
 
     // 2. FiniteFloat NaN-Free Arithmetic
     let blended = weighted_blend(80.0, 40.0, 2.0)
-    io.println("[2] NaN-free weighted_blend(80.0, 40.0, 2.0)  = " ++ text.int_to_text(float_to_int(blended)))
+    io.println("[2] NaN-free weighted_blend(80.0, 40.0, 2.0)  = " ++ text.int_to_text((blended as Int)))
 
     // 3. MVS `inout` + `@derive(ToJson, FromJson)` + Exhaustive `match`
     var ord = Order { symbol = "BTC-USD", qty = 10, price = 95000 }

@@ -2,7 +2,7 @@
 //
 // Features:
 //   1. Formally Verified Domain Refinement Types (`OrderId`, `PriceCents`, `OrderQty`, `RoleLevel`, `RateCap`)
-//   2. `@derive(ToJson, FromJson, JsonSchema)` Zero-Reflection Request/Response DTOs
+//   2. `@derive(Serialize, Deserialize, JsonSchema)` Zero-AST Streaming Request/Response DTOs
 //   3. Thread-Safe Atomic Token-Bucket Rate Limiter Middleware (RFC 6585 `429 Too Many Requests`)
 //   4. RFC 7519 HS256 JWT Authentication + Constant-Time HMAC Verification + RBAC (`401` / `403`)
 //   5. Production SQLite3 Transactional Migration Runner + Refinement `CHECK(...)` Constraints + Safe SQL Quoting
@@ -13,6 +13,7 @@
 import std.core.types
 import std.text.text
 import std.text.builder
+import std.encoding.serde
 import std.encoding.json
 import std.sync.sync
 import std.crypto.crypto
@@ -39,13 +40,13 @@ pub const ROLE_USER     RoleLevel = 1
 pub const ROLE_OPERATOR RoleLevel = 2
 pub const ROLE_ADMIN    RoleLevel = 3
 
-@derive(ToJson, FromJson, JsonSchema)
+@derive(Serialize, Deserialize, JsonSchema)
 pub record LoginReq {
     username Text
     password Text
 }
 
-@derive(ToJson, FromJson, JsonSchema)
+@derive(Serialize, Deserialize, JsonSchema)
 pub record LoginResp {
     token    Text
     username Text
@@ -53,14 +54,14 @@ pub record LoginResp {
     role_lvl RoleLevel
 }
 
-@derive(ToJson, FromJson, JsonSchema)
+@derive(Serialize, Deserialize, JsonSchema)
 pub record CreateOrderReq {
     sku         Text
     price_cents PriceCents
     qty         OrderQty
 }
 
-@derive(ToJson, FromJson, JsonSchema)
+@derive(Serialize, Deserialize, JsonSchema)
 pub record OrderDto {
     id          OrderId
     sku         Text
@@ -196,7 +197,7 @@ pub pure fn forge_extract_bearer(ctx router.Context) Option[Text] {
     }
 }
 
-@derive(FromJson)
+@derive(Deserialize)
 pub record JwtPayloadDto {
     sub  Text
     role Text
@@ -207,15 +208,8 @@ pub pure fn forge_verify_request(ctx router.Context, secret Text) Result[AuthCla
         Some(t) => t
         None => { return Err("missing Bearer token") }
     }
-    let payload_txt = match crypto.jwt_verify_hs256(tok, secret) {
-        Ok(p) => p
-        Err(e) => { return Err(e) }
-    }
-    let jv = match json.json_parse(payload_txt) {
-        Ok(v) => v
-        Err(_) => { return Err("invalid JWT payload JSON") }
-    }
-    let dto = match JwtPayloadDto.from_json(jv) {
+    let payload_txt = crypto.jwt_verify_hs256(tok, secret)?
+    let dto = match json.from_json_string[JwtPayloadDto](payload_txt) {
         Ok(d) => d
         Err(_) => { return Err("JWT missing sub/role claims") }
     }
@@ -325,23 +319,6 @@ pub pure fn sql_quote_text(raw Text) Text {
         i += 1
     }
     tb.push("'")
-    tb.finish()
-}
-
-/// JSON-safe string escaping for SQLite-backed JSON serialization.
-pub pure fn json_escape_text(raw Text) Text {
-    var tb = builder.TextBuilder.new()
-    let n = len(raw)
-    var i = 0
-    while i < n {
-        let b = byte_at(raw, i)
-        if b == 34 { tb.push("\\\"") }
-        else if b == 92 { tb.push("\\\\") }
-        else if b == 10 { tb.push("\\n") }
-        else if b == 13 { tb.push("\\r") }
-        else if b >= 32 { tb.push_byte(b) }
-        i += 1
-    }
     tb.finish()
 }
 

@@ -99,8 +99,8 @@ fn render_gui_frame(
     let safe_w = if win_w < 320 { 320 } else if win_w > 4096 { 4096 } else { win_w }
     let raw_ch = if win_h > 180 { win_h - 156 } else { 240 }
     let content_h_i = if raw_ch < 160 { 160 } else if raw_ch > 4096 { 4096 } else { raw_ch }
-    let layout_w types.NonNegFloat = int_to_float(safe_w)
-    let layout_h types.NonNegFloat = int_to_float(content_h_i)
+    let layout_w types.NonNegFloat = (safe_w as Float)
+    let layout_h types.NonNegFloat = (content_h_i as Float)
     let boxes = layout.layout_vdom(vdom, layout_w, layout_h)
     let scene = scn.layout_to_scene(boxes, safe_w, content_h_i)
 
@@ -136,20 +136,20 @@ fn render_gui_frame(
     // Interactive AI Generative UI Prompt Input Box
     let p_br = if prompt_focused { 0.22 } else { 0.26 }
     let p_bg = if prompt_focused { 0.78 } else { 0.36 }
-    push_quad_f32(qf, 28.0, int_to_float(prompt_y), int_to_float(inner_w - 134), 38.0, 0.07, 0.10, 0.17, 1.0, 8.0, if prompt_focused { 1.5 } else { 1.0 }, p_br, p_bg)
-    push_quad_f32(qf, int_to_float(28 + inner_w - 124), int_to_float(prompt_y), 124.0, 38.0, 0.05, 0.62, 0.44, 1.0, 8.0, 0.0, 0.0, 0.0)
+    push_quad_f32(qf, 28.0, (prompt_y as Float), ((inner_w - 134) as Float), 38.0, 0.07, 0.10, 0.17, 1.0, 8.0, if prompt_focused { 1.5 } else { 1.0 }, p_br, p_bg)
+    push_quad_f32(qf, ((28 + inner_w - 124) as Float), (prompt_y as Float), 124.0, 38.0, 0.05, 0.62, 0.44, 1.0, 8.0, 0.0, 0.0, 0.0)
 
     // Interactive Action Buttons Row
     let b1_b = if hover_btn == 1 { 0.98 } else { 0.88 }
     let b2_b = if hover_btn == 2 { 0.56 } else { 0.44 }
     let b3_g = if hover_btn == 3 { 0.68 } else { 0.58 }
     let b4_g = if hover_btn == 4 { 0.78 } else { 0.68 }
-    push_quad_f32(qf, 28.0, int_to_float(btn_y), 146.0, 40.0, 0.06, 0.56, b1_b, 1.0, 9.0, 1.0, 0.40, 0.82)
-    push_quad_f32(qf, 188.0, int_to_float(btn_y), 146.0, 40.0, 0.22, 0.30, b2_b, 1.0, 9.0, 1.0, 0.45, 0.55)
-    push_quad_f32(qf, 348.0, int_to_float(btn_y), 175.0, 40.0, 0.94, b3_g, 0.06, 1.0, 9.0, 0.0, 0.0, 0.0)
-    push_quad_f32(qf, 537.0, int_to_float(btn_y), 156.0, 40.0, 0.09, b4_g, 0.48, 1.0, 9.0, 0.0, 0.0, 0.0)
+    push_quad_f32(qf, 28.0, (btn_y as Float), 146.0, 40.0, 0.06, 0.56, b1_b, 1.0, 9.0, 1.0, 0.40, 0.82)
+    push_quad_f32(qf, 188.0, (btn_y as Float), 146.0, 40.0, 0.22, 0.30, b2_b, 1.0, 9.0, 1.0, 0.45, 0.55)
+    push_quad_f32(qf, 348.0, (btn_y as Float), 175.0, 40.0, 0.94, b3_g, 0.06, 1.0, 9.0, 0.0, 0.0, 0.0)
+    push_quad_f32(qf, 537.0, (btn_y as Float), 156.0, 40.0, 0.09, b4_g, 0.48, 1.0, 9.0, 0.0, 0.0, 0.0)
     // Footer telemetry pill
-    push_quad_f32(qf, 28.0, int_to_float(foot_y), int_to_float(inner_w), 30.0, 0.10, 0.14, 0.22, 1.0, 7.0, 1.0, 0.24, 0.34)
+    push_quad_f32(qf, 28.0, (foot_y as Float), (inner_w as Float), 30.0, 0.10, 0.14, 0.22, 1.0, 7.0, 1.0, 0.24, 0.34)
     qcount += 7
 
     // Pass 2: Dynamic R8 GPU Glyph Atlas Instanced Typography!
@@ -157,8 +157,8 @@ fn render_gui_frame(
     var bi = 0
     while bi < len(boxes) {
         let bx = boxes[bi]
-        let rx = float_to_int(bx.rect.x)
-        let ry = float_to_int(bx.rect.y)
+        let rx = (bx.rect.x as Int)
+        let ry = (bx.rect.y as Int)
         if bx.kind == "Header" {
             window.win_draw_text(bx.label, rx + 16, ry + 7, 19, true, 255, 255, 255)
             window.win_draw_text(bx.value, rx + 16, ry + 33, 12, false, 224, 242, 254)

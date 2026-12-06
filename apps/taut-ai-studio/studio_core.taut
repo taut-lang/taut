@@ -18,13 +18,13 @@ import native_image
 pub type MaxTokensPts = Int where self >= 1 && self <= 2048
 pub type StepCountPts = Int where self >= 1 && self <= 12
 
-@derive(ToJson, FromJson)
+@derive(Serialize, Deserialize)
 pub record ChatMessage {
     role    Text
     content Text
 }
 
-@derive(FromJson)
+@derive(Deserialize)
 pub record ChatRequest {
     model      Text
     prompt     Text
@@ -32,7 +32,7 @@ pub record ChatRequest {
     stream     Bool
 }
 
-@derive(FromJson)
+@derive(Deserialize)
 pub record ImageGenRequest {
     prompt Text
     model  Text
@@ -41,7 +41,7 @@ pub record ImageGenRequest {
     steps  StepCountPts
 }
 
-@derive(ToJson, Serialize)
+@derive(Serialize)
 pub record ImageGenItem {
     b64_json       Text
     url            Text
@@ -142,14 +142,8 @@ record StudioImageResp {
 }
 
 // =========================================================================
-// 2. JSON Escaping, Chat Prompt Formatting & OpenAI SSE Chunk Builders
+// 2. Chat Prompt Formatting & OpenAI SSE Chunk Builders
 // =========================================================================
-
-pub pure fn ai_json_escape(s Text) Text {
-    let tb = builder.TextBuilder.new()
-    json.json_write_escaped(tb, s)
-    tb.finish()
-}
 
 /// Extracts user prompt from EITHER OpenAI `{"messages":[{"role":"user","content":"..."}]}`
 /// OR simplified `{"prompt":"..."}` requests, plus `max_tokens` (clamped 1..2048) and `stream`.

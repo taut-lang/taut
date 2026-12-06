@@ -160,11 +160,11 @@ requires len(atlas.pixels) == atlas.atlas_w * atlas.atlas_h && scale > 0.0
     let raw = text_to_bytes(text)
     let n = bytes_len(raw)
     var pen_x = origin_x
-    let advance = int_to_float(GLYPH_CELL_W + GLYPH_PAD_X) * scale
-    let gw_f = int_to_float(GLYPH_CELL_W) * scale
-    let gh_f = int_to_float(GLYPH_CELL_H) * scale
-    let aw_f = int_to_float(aw)
-    let ah_f = int_to_float(ah)
+    let advance = ((GLYPH_CELL_W + GLYPH_PAD_X) as Float) * scale
+    let gw_f = (GLYPH_CELL_W as Float) * scale
+    let gh_f = (GLYPH_CELL_H as Float) * scale
+    let aw_f = (aw as Float)
+    let ah_f = (ah as Float)
 
     var i = 0
     while i < n {
@@ -178,10 +178,10 @@ requires len(atlas.pixels) == atlas.atlas_w * atlas.atlas_h && scale > 0.0
                         y = origin_y,
                         w = gw_f,
                         h = gh_f,
-                        u0 = int_to_float(rect.x) / aw_f,
-                        v0 = int_to_float(rect.y) / ah_f,
-                        u1 = int_to_float(rect.x + rect.w) / aw_f,
-                        v1 = int_to_float(rect.y + rect.h) / ah_f,
+                        u0 = (rect.x as Float) / aw_f,
+                        v0 = (rect.y as Float) / ah_f,
+                        u1 = ((rect.x + rect.w) as Float) / aw_f,
+                        v1 = ((rect.y + rect.h) as Float) / ah_f,
                 })
             }
             None => {
@@ -198,10 +198,10 @@ requires len(atlas.pixels) == atlas.atlas_w * atlas.atlas_h && scale > 0.0
                                 y = origin_y,
                                 w = gw_f,
                                 h = gh_f,
-                                u0 = int_to_float(rect.x) / aw_f,
-                                v0 = int_to_float(rect.y) / ah_f,
-                                u1 = int_to_float(rect.x + rect.w) / aw_f,
-                                v1 = int_to_float(rect.y + rect.h) / ah_f,
+                                u0 = (rect.x as Float) / aw_f,
+                                v0 = (rect.y as Float) / ah_f,
+                                u1 = ((rect.x + rect.w) as Float) / aw_f,
+                                v1 = ((rect.y + rect.h) as Float) / ah_f,
                         })
                     }
                 }

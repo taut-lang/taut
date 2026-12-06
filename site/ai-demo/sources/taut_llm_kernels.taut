@@ -133,7 +133,7 @@ fn gemv_reduce_and_store(
 
 // 64-thread workgroup argmax reduction over parallel `(sh_val, sh_idx)` shared arrays.
 @gpu.device
-fn wg_reduce_argmax_64(inout sh_val List[Float32], inout sh_idx List[Float32], tid Int) {
+fn wg_reduce_argmax_64(inout sh_val List[Float32], inout sh_idx List[Int32], tid Int) {
     var stride = 32
     while stride > 0 {
         if tid < stride {
@@ -447,28 +447,28 @@ pub fn k_argmax_s1(
     p VecParams,
 ) {
     var sh_val = gpu_shared_f32(64)
-    var sh_idx = gpu_shared_f32(64)
+    var sh_idx = gpu_shared_i32(64)
     let wg = gpu_group_id_x()
     let tid = gpu_local_id_x()
     let vocab = p.count as Int
 
     var best_v Float32 = -1000000000.0
-    var best_i = 0
+    var best_i Int32 = 0 as Int32
     for i in (wg * 64 + tid)..vocab step 4096 {
         let v = logits[i]
         if v > best_v {
             best_v = v
-            best_i = i
+            best_i = i as Int32
         }
     }
     sh_val[tid] = best_v
-    sh_idx[tid] = best_i as Float32
+    sh_idx[tid] = best_i
     gpu_barrier()
     wg_reduce_argmax_64(sh_val, sh_idx, tid)
 
     if tid == 0 {
         part_val[wg] = sh_val[0]
-        part_idx[wg] = (sh_idx[0] as Int) as Int32
+        part_idx[wg] = sh_idx[0]
     }
 }
 
@@ -480,17 +480,17 @@ pub fn k_argmax_s2(
     p VecParams,
 ) {
     var sh_val = gpu_shared_f32(64)
-    var sh_idx = gpu_shared_f32(64)
+    var sh_idx = gpu_shared_i32(64)
     let wg = gpu_group_id_x()
     let tid = gpu_local_id_x()
     let n_parts = p.count as Int
     sh_val[tid] = if tid < n_parts { part_val[tid] } else { -1000000000.0 }
-    sh_idx[tid] = if tid < n_parts { (part_idx[tid] as Int) as Float32 } else { 0.0 }
+    sh_idx[tid] = if tid < n_parts { part_idx[tid] } else { 0 as Int32 }
     gpu_barrier()
     wg_reduce_argmax_64(sh_val, sh_idx, tid)
 
     if tid == 0 {
-        out_tok[wg] = (sh_idx[0] as Int) as Int32
+        out_tok[wg] = sh_idx[0]
     }
 }
 

@@ -275,14 +275,8 @@ fn load_st_index(mmap_buf Int) Result[pure_safetensors.SafetensorsIndex, Text] {
 }
 
 pub fn pure_sd_load(model_dir Text) Result[PureSdTurbo, Text] {
-    let pipes = match gpu_rt.ai_compile_pipelines() {
-        Ok(p) => p
-        Err(e) => { return Err(e) }
-    }
-    let clip = match pure_clip.pure_clip_load(model_dir) {
-        Ok(c) => c
-        Err(e) => { return Err(e) }
-    }
+    let pipes = gpu_rt.ai_compile_pipelines()?
+    let clip = pure_clip.pure_clip_load(model_dir)?
     let unet_path = model_dir ++ "/unet/diffusion_pytorch_model.fp16.safetensors"
     let unet_mmap = gpu_rt.gpu_mmap_file(unet_path)
     if unet_mmap == 0 {

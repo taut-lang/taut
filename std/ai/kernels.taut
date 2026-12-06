@@ -969,12 +969,13 @@ pub fn k_swiglu_mul_impl[OutT](gate List[Float32], up List[Float32], inout out L
     }
 }
 
-// 7. Residual Vector Add (`Float32`)
+// 7. Residual Vector Add (`Float32` / `Float16`, FP32 accumulation)
 @gpu.kernel(workgroup_size = (256, 1, 1))
-pub fn k_add_vec(a List[Float32], b List[Float32], inout out List[Float32], p GpuParams) {
+@gpu.specialize(k_add_vec = Float32, k_add_vec_f16 = Float16)
+pub fn k_add_vec_impl[T](a List[T], b List[T], inout out List[T], p GpuParams) {
     let i = gpu_global_id_x()
     if i < (p.p0 as Int) {
-        out[i] = a[i] + b[i]
+        out[i] = ((a[i] as Float32) + (b[i] as Float32)) as T
     }
 }
 
@@ -987,7 +988,7 @@ pub fn k_argmax_stage1(
     p GpuParams,
 ) {
     var sh_v = gpu_shared_f32(256)
-    var sh_i = gpu_shared_f32(256)
+    var sh_i = gpu_shared_i32(256)
     let tid = gpu_local_id_x()
     let tg = gpu_group_id_x()
     let row = gpu_group_id_y()
@@ -996,18 +997,18 @@ pub fn k_argmax_stage1(
     let stride = 256 * 256
 
     var best_v Float32 = -1000000000.0 as Float32
-    var best_i = 0
+    var best_i Int32 = 0 as Int32
     var idx = tg * 256 + tid
     while idx < n {
         let v = logits[row_base + idx]
         if v > best_v {
             best_v = v
-            best_i = idx
+            best_i = idx as Int32
         }
         idx += stride
     }
     sh_v[tid] = best_v
-    sh_i[tid] = best_i as Float32
+    sh_i[tid] = best_i
     gpu_barrier()
 
     var s = 128
@@ -1024,7 +1025,7 @@ pub fn k_argmax_stage1(
     if tid == 0 {
         let po = row * 256 + tg
         part_val[po] = sh_v[0]
-        part_idx[po] = sh_i[0] as Int32
+        part_idx[po] = sh_i[0]
     }
 }
 
@@ -1036,17 +1037,17 @@ pub fn k_argmax_stage2(
     p GpuParams,
 ) {
     var sh_v = gpu_shared_f32(256)
-    var sh_i = gpu_shared_f32(256)
+    var sh_i = gpu_shared_i32(256)
     let tid = gpu_local_id_x()
     let row = gpu_group_id_y()
     let n = p.p0 as Int
     let pbase = row * 256
     if tid < n {
         sh_v[tid] = part_val[pbase + tid]
-        sh_i[tid] = (part_idx[pbase + tid] as Int) as Float32
+        sh_i[tid] = part_idx[pbase + tid]
     } else {
         sh_v[tid] = -1000000000.0 as Float32
-        sh_i[tid] = 0.0 as Float32
+        sh_i[tid] = 0 as Int32
     }
     gpu_barrier()
     var s = 128
@@ -1061,7 +1062,7 @@ pub fn k_argmax_stage2(
         s = s / 2
     }
     if tid == 0 {
-        out_tok[row] = sh_i[0] as Int32
+        out_tok[row] = sh_i[0]
     }
 }
 

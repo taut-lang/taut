@@ -82,7 +82,7 @@ fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = int_to_float((s % 2001) - 1000) / 1000.0
+        let u = (((s % 2001) - 1000) as Float) / 1000.0
         out[i] = (u * scale) as Float16
         i += 1
     }
@@ -95,7 +95,7 @@ fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = int_to_float((s % 2001) - 1000) / 1000.0
+        let u = (((s % 2001) - 1000) as Float) / 1000.0
         out[i] = (u * scale) as Float32
         i += 1
     }
@@ -108,7 +108,7 @@ fn synth_pos_f32(n Int, seed Int, lo Float, span Float) List[Float32] {
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = int_to_float(s % 1000) / 1000.0
+        let u = ((s % 1000) as Float) / 1000.0
         out[i] = (lo + u * span) as Float32
         i += 1
     }
@@ -225,7 +225,7 @@ fn main() Int {
     var g_tgts List[Float32] = list_filled(g_rows, 0.0 as Float32)
     var gr = 0
     while gr < g_rows {
-        g_tgts[gr] = int_to_float((gr * 389 + 7) % g_vocab) as Float32
+        g_tgts[gr] = (((gr * 389 + 7) % g_vocab) as Float) as Float32
         gr += 1
     }
     var bgl = gpu.GpuBuffer.from_f32_list(g_logits)

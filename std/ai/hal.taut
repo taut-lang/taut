@@ -1,115 +1,36 @@
-// std/ai/hal.taut — Thin Zero-AI Cross-Platform GPU Compute HAL Bindings (Metal + CUDA)
+// std/ai/hal.taut — AI LLM Pipeline Wrappers over the Canonical Cross-Platform `std.gpu.common.hal`
 //
-// Automatically links ONLY the razor-thin hardware HAL for the compilation target:
-//   - macOS (`os = "macos"`):     `std/gpu/metal/metal_hal.m` (328L ObjC, zero AI logic)
-//   - Linux/Windows (`non_macos`): `std/gpu/cuda/cuda_hal.c`  (413L C, zero AI logic, dynamic libcuda + NVRTC)
-//
+// Hardware HAL bindings (`tn_gpu_*`, Metal + CUDA) live in `std.gpu.common.hal`.
 // All GPU shaders are compiled directly from Pure-Taut `@gpu.kernel`s in `std/ai/kernels.taut`
 // via `gpu_embedded_msl()` (Metal) or `gpu_embedded_cuda()` (CUDA).
 
 import std.core.types
 import std.core.ops
 import std.ai.kernels
-import std.ffi
+pub import std.gpu.common.hal
 
-@ffi.c_src(os = "macos", path = "../gpu/metal/metal_hal.m")
-@ffi.link(os = "macos", framework = "Metal")
-@ffi.link(os = "macos", framework = "Foundation")
-@ffi.c_src(os = "non_macos", path = "../gpu/cuda/cuda_hal.c")
-extern "C" {
-    fn tn_gpu_backend_kind() Int
-    fn tn_gpu_init() Int
-    fn tn_gpu_device_name() Ptr[UInt8]
-    fn tn_gpu_total_vram_mb() Int
-    fn tn_gpu_mmap_file(path_cstr Ptr[UInt8]) Int
-    fn tn_gpu_mmap_size(h Int) Int
-    fn tn_gpu_mmap_read(h Int, byte_off Int, dst_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_gpu_buf_alloc(byte_len Int) Int
-    fn tn_gpu_buf_write(h Int, byte_off Int, src_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_gpu_buf_read(h Int, byte_off Int, dst_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_gpu_buf_free(h Int) Int
-    fn tn_gpu_lib_compile(src_cstr Ptr[UInt8]) Int
-    fn tn_gpu_pipe_get(lib_h Int, fn_cstr Ptr[UInt8]) Int
-    fn tn_gpu_cmd_begin() Int
-    fn tn_gpu_dispatch(
-        pipe_h Int,
-        b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,
-        b3 Int, o3 Int, b4 Int, o4 Int, b5 Int, o5 Int,
-        n_bufs Int,
-        p0 Int, p1 Int, p2 Int, p3 Int,
-        p4 Int, p5 Int, p6 Int, p7 Int,
-        f0 Float, f1 Float, f2 Float, f3 Float,
-        gx Int, gy Int, gz Int,
-        tx Int, ty Int, tz Int,
-    ) Int
-    fn tn_gpu_dispatch_typed(
-        pipe_h Int,
-        b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,
-        b3 Int, o3 Int, b4 Int, o4 Int, b5 Int, o5 Int,
-        n_bufs Int,
-        params_ptr Ptr[UInt8], params_len Int,
-        gx Int, gy Int, gz Int,
-        tx Int, ty Int, tz Int,
-    ) Int
-    fn tn_gpu_cmd_commit_wait() Int
-    fn tn_gpu_now_ms() Float
-    fn tn_gpu_rss_mb() Int
-    fn tn_gpu_file_write(path_cstr Ptr[UInt8], ptr Ptr[UInt8], len Int) Int
-    fn tn_gpu_fd_open(path_cstr Ptr[UInt8], nocache Int) Int
-    fn tn_gpu_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int
-    fn tn_gpu_fd_close(fd Int) Int
-}
-
-pub fn ai_backend_kind() Int { unsafe { tn_gpu_backend_kind() } }
-pub fn ai_gpu_init() Bool { unsafe { tn_gpu_init() != 0 } }
-pub fn ai_gpu_device_name() Text { unsafe { cstr_to_text(tn_gpu_device_name()) } }
-pub fn ai_gpu_vram_mb() Int { unsafe { tn_gpu_total_vram_mb() } }
-pub fn ai_now_ms() Float { unsafe { tn_gpu_now_ms() } }
-pub fn ai_rss_mb() Int { unsafe { tn_gpu_rss_mb() } }
-pub fn ai_mmap_file(path Text) Int { unsafe { tn_gpu_mmap_file(text_cstr_ptr(path)) } }
-pub fn ai_mmap_size(h Int) Int { unsafe { tn_gpu_mmap_size(h) } }
-pub fn ai_buf_alloc(byte_len Int) Int { unsafe { tn_gpu_buf_alloc(byte_len) } }
-pub fn ai_buf_free(h Int) { unsafe { tn_gpu_buf_free(h) } }
-pub fn ai_cmd_begin() Bool { unsafe { tn_gpu_cmd_begin() != 0 } }
-pub fn ai_cmd_commit_wait() Bool { unsafe { tn_gpu_cmd_commit_wait() != 0 } }
-pub fn ai_fd_open(path Text, nocache Bool) Int { unsafe { tn_gpu_fd_open(text_cstr_ptr(path), if nocache { 1 } else { 0 }) } }
-pub fn ai_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int { unsafe { tn_gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len) } }
-pub fn ai_fd_close(fd Int) { unsafe { tn_gpu_fd_close(fd) } }
-
-pub fn ai_mmap_read_bytes(h Int, byte_off Int, byte_len Int) Bytes {
-    let out = bytes_filled(byte_len, 0)
-    unsafe { tn_gpu_mmap_read(h, byte_off, bytes_ptr(out), byte_len) }
-    out
-}
-
-pub fn ai_buf_write_f32(h Int, byte_off Int, xs List[Float32]) {
-    unsafe { tn_gpu_buf_write(h, byte_off, list_data_ptr(xs), len(xs) * 4) }
-}
-
-pub fn ai_buf_read_f32(h Int, byte_off Int, count Int) List[Float32] {
-    let out List[Float32] = list_filled(count, 0.0 as Float32)
-    unsafe { tn_gpu_buf_read(h, byte_off, list_data_ptr(out), count * 4) }
-    out
-}
-
-pub fn ai_buf_write_i32(h Int, byte_off Int, xs List[Int32]) {
-    unsafe { tn_gpu_buf_write(h, byte_off, list_data_ptr(xs), len(xs) * 4) }
-}
-
-pub fn ai_buf_read_i32(h Int, byte_off Int, count Int) List[Int32] {
-    let out List[Int32] = list_filled(count, 0 as Int32)
-    unsafe { tn_gpu_buf_read(h, byte_off, list_data_ptr(out), count * 4) }
-    out
-}
-
-pub fn ai_buf_write_bytes(h Int, byte_off Int, data Bytes) {
-    unsafe { tn_gpu_buf_write(h, byte_off, bytes_ptr(data), bytes_len(data)) }
-}
-
-pub fn ai_write_file_bytes(path Text, data Bytes) Bool {
-    unsafe { tn_gpu_file_write(text_cstr_ptr(path), bytes_ptr(data), bytes_len(data)) != 0 }
-}
-
+pub fn ai_backend_kind() Int { hal.gpu_backend_kind() }
+pub fn ai_gpu_init() Bool { hal.gpu_init() }
+pub fn ai_gpu_device_name() Text { hal.gpu_device_name() }
+pub fn ai_gpu_vram_mb() Int { hal.gpu_vram_mb() }
+pub fn ai_now_ms() Float { hal.gpu_now_ms() }
+pub fn ai_rss_mb() Int { hal.gpu_rss_mb() }
+pub fn ai_mmap_file(path Text) Int { hal.gpu_mmap_file(path) }
+pub fn ai_mmap_size(h Int) Int { hal.gpu_mmap_size(h) }
+pub fn ai_buf_alloc(byte_len Int) Int { hal.gpu_buf_alloc(byte_len) }
+pub fn ai_buf_free(h Int) { hal.gpu_buf_free(h) }
+pub fn ai_cmd_begin() Bool { hal.gpu_cmd_begin() }
+pub fn ai_cmd_commit_wait() Bool { hal.gpu_cmd_commit_wait() }
+pub fn ai_fd_open(path Text, nocache Bool) Int { hal.gpu_fd_open(path, nocache) }
+pub fn ai_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int { hal.gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len) }
+pub fn ai_fd_close(fd Int) { hal.gpu_fd_close(fd) }
+pub fn ai_mmap_read_bytes(h Int, byte_off Int, byte_len Int) Bytes { hal.gpu_mmap_read_bytes(h, byte_off, byte_len) }
+pub fn ai_buf_write_f32(h Int, byte_off Int, xs List[Float32]) { hal.gpu_buf_write_f32(h, byte_off, xs) }
+pub fn ai_buf_read_f32(h Int, byte_off Int, count Int) List[Float32] { hal.gpu_buf_read_f32(h, byte_off, count) }
+pub fn ai_buf_write_i32(h Int, byte_off Int, xs List[Int32]) { hal.gpu_buf_write_i32(h, byte_off, xs) }
+pub fn ai_buf_read_i32(h Int, byte_off Int, count Int) List[Int32] { hal.gpu_buf_read_i32(h, byte_off, count) }
+pub fn ai_buf_write_bytes(h Int, byte_off Int, data Bytes) { hal.gpu_buf_write_bytes(h, byte_off, data) }
+pub fn ai_write_file_bytes(path Text, data Bytes) Bool { hal.gpu_write_file_bytes(path, data) }
 pub fn ai_dispatch_typed(
     pipe_h Int,
     b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,
@@ -119,21 +40,9 @@ pub fn ai_dispatch_typed(
     gx Int, gy Int, gz Int,
     tx Int, ty Int, tz Int,
 ) Bool {
-    unsafe {
-        tn_gpu_dispatch_typed(
-            pipe_h,
-            b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5,
-            n_bufs,
-            bytes_ptr(params), bytes_len(params),
-            gx, gy, gz, tx, ty, tz,
-        ) != 0
-    }
+    hal.gpu_dispatch_typed(pipe_h, b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5, n_bufs, params, gx, gy, gz, tx, ty, tz)
 }
-
-pub pure fn ai_ceil_div(a Int, b Int) Int {
-    if b <= 0 || a <= 0 { return 1 }
-    (a + b - 1) / b
-}
+pub pure fn ai_ceil_div(a Int, b Int) Int { hal.ceil_div(a, b) }
 
 @derive(Default)
 pub record LlmPipelines {
@@ -181,7 +90,7 @@ pub record LlmPipelines {
 }
 
 fn pipe_get(lib Int, name Text) Int {
-    unsafe { tn_gpu_pipe_get(lib, text_cstr_ptr(name)) }
+    hal.gpu_pipe_get(lib, name)
 }
 
 pub fn ai_compile_llm_pipelines() Result[LlmPipelines, Text] {
@@ -190,7 +99,7 @@ pub fn ai_compile_llm_pipelines() Result[LlmPipelines, Text] {
     }
     let is_metal = ai_backend_kind() == 1
     let src = if is_metal { gpu_embedded_msl() } else { gpu_embedded_cuda() }
-    let lib = unsafe { tn_gpu_lib_compile(text_cstr_ptr(src)) }
+    let lib = hal.gpu_lib_compile(src)
     if lib == 0 {
         return Err("Failed to compile Pure-Taut GPU kernels")
     }

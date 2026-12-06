@@ -162,16 +162,16 @@ pub fn main() Int {
                 } else if m == "GET" && p == "/" {
                     send_http(cfd, 200, "OK", "text/html; charset=utf-8", studio_core.studio_ui_html(llm_name, has_diff))
                 } else if m == "GET" && p == "/health" {
-                    let body = "{\"status\":\"ok\",\"llm\":{\"model\":\"" ++ studio_core.ai_json_escape(llm_name) ++
-                        "\",\"arch\":\"" ++ studio_core.ai_json_escape(arch) ++ "\",\"layers\":" ++ text.int_to_text(n_layers) ++
+                    let body = "{\"status\":\"ok\",\"llm\":{\"model\":\"" ++ json.escape_string(llm_name) ++
+                        "\",\"arch\":\"" ++ json.escape_string(arch) ++ "\",\"layers\":" ++ text.int_to_text(n_layers) ++
                         ",\"d_model\":" ++ text.int_to_text(d_model) ++ ",\"vram_mb\":" ++ text.int_to_text(vram_mb) ++
-                        "},\"image\":{\"diffusion_worker\":\"" ++ studio_core.ai_json_escape(img_worker) ++
+                        "},\"image\":{\"diffusion_worker\":\"" ++ json.escape_string(img_worker) ++
                         "\",\"mps_enabled\":" ++ (if has_diff { "true" } else { "false" }) ++
                         ",\"native_pbr_fallback\":true}}"
                     send_http(cfd, 200, "OK", "application/json", body)
                 } else if m == "GET" && p == "/v1/models" {
                     let body = "{\"object\":\"list\",\"data\":[" ++
-                        "{\"id\":\"" ++ studio_core.ai_json_escape(llm_name) ++ "\",\"object\":\"model\",\"owned_by\":\"taut-metal-gguf\",\"type\":\"llm\"}," ++
+                        "{\"id\":\"" ++ json.escape_string(llm_name) ++ "\",\"object\":\"model\",\"owned_by\":\"taut-metal-gguf\",\"type\":\"llm\"}," ++
                         "{\"id\":\"sd-turbo\",\"object\":\"model\",\"owned_by\":\"apple-mps-diffusers\",\"type\":\"image\",\"available\":" ++ (if has_diff { "true" } else { "false" }) ++ "}," ++
                         "{\"id\":\"taut-raytracer\",\"object\":\"model\",\"owned_by\":\"taut-native-pbr\",\"type\":\"image\",\"available\":true}]}"
                     send_http(cfd, 200, "OK", "application/json", body)
@@ -198,7 +198,7 @@ pub fn main() Int {
                 } else if m == "POST" && p == "/v1/chat/completions" {
                     let (req_model, prompt_txt, max_toks, is_stream, perr) = studio_core.parse_chat_payload(req.body)
                     if len(perr) > 0 {
-                        send_http(cfd, 400, "Bad Request", "application/json", "{\"error\":\"" ++ studio_core.ai_json_escape(perr) ++ "\"}")
+                        send_http(cfd, 400, "Bad Request", "application/json", "{\"error\":\"" ++ json.escape_string(perr) ++ "\"}")
                     } else {
                         chat_reqs += 1
                         let cid = "chatcmpl-" ++ text.int_to_text(req_seq)
@@ -211,7 +211,7 @@ pub fn main() Int {
                         let _first_raw = llm.prefill(ptoks)
                         var next_tok = llm.sample(temperature=0.35, top_k=40, top_p=0.92, seed=2026 + req_seq)
                         let t_first = ai.now_ms()
-                        let ttft = float_to_int(t_first - t_start + 0.5)
+                        let ttft = (t_first - t_start + 0.5) as Int
                         let safe_ttft = if ttft < 1 { 1 } else { ttft }
 
                         if is_stream {
@@ -248,13 +248,13 @@ pub fn main() Int {
                         let t_end = ai.now_ms()
                         let decode_ms = t_end - t_first
                         let tps_f = if decode_ms > 0.5 && n_gen > 1 {
-                            (int_to_float(n_gen - 1) * 1000.0) / decode_ms
+                            (((n_gen - 1) as Float) * 1000.0) / decode_ms
                         } else if t_end - t_start > 0.5 {
-                            (int_to_float(n_gen) * 1000.0) / (t_end - t_start)
+                            ((n_gen as Float) * 1000.0) / (t_end - t_start)
                         } else {
                             0.0
                         }
-                        let tps_x10 = float_to_int(tps_f * 10.0 + 0.5)
+                        let tps_x10 = (tps_f * 10.0 + 0.5) as Int
                         let safe_tps = if tps_x10 < 0 { 0 } else { tps_x10 }
                         total_gen_toks += n_gen
                         last_ttft_ms = safe_ttft
@@ -274,7 +274,7 @@ pub fn main() Int {
                 } else if m == "POST" && p == "/v1/images/generations" {
                     let (prompt, imodel, iw, ih, steps, ierr) = studio_core.parse_image_payload(req.body)
                     if len(ierr) > 0 {
-                        send_http(cfd, 400, "Bad Request", "application/json", "{\"error\":\"" ++ studio_core.ai_json_escape(ierr) ++ "\"}")
+                        send_http(cfd, 400, "Bad Request", "application/json", "{\"error\":\"" ++ json.escape_string(ierr) ++ "\"}")
                     } else {
                         img_reqs += 1
                         let img_id = len(png_gallery) + 1
@@ -295,12 +295,12 @@ pub fn main() Int {
                                                 let wmod = match json.json_get_str(wj, "model") { Some(s) => s None => "stabilityai/sd-turbo" }
                                                 let png_bytes = crypto.base64_decode_any(b64)
                                                 png_gallery = push(png_gallery, bytes_to_text(png_bytes))
-                                                let out_json = "{\"created\":1764660000,\"backend\":\"" ++ studio_core.ai_json_escape(wmod) ++
-                                                    " (" ++ studio_core.ai_json_escape(dev) ++ ")\",\"width\":" ++ text.int_to_text(iw) ++
+                                                let out_json = "{\"created\":1764660000,\"backend\":\"" ++ json.escape_string(wmod) ++
+                                                    " (" ++ json.escape_string(dev) ++ ")\",\"width\":" ++ text.int_to_text(iw) ++
                                                     ",\"height\":" ++ text.int_to_text(ih) ++ ",\"latency_ms\":" ++ text.int_to_text(lat) ++
                                                     ",\"bytes\":" ++ text.int_to_text(nbytes) ++
                                                     ",\"data\":[{\"b64_json\":\"" ++ b64 ++ "\",\"url\":\"" ++ img_url ++
-                                                    "\",\"revised_prompt\":\"" ++ studio_core.ai_json_escape(prompt) ++ "\"}]}"
+                                                    "\",\"revised_prompt\":\"" ++ json.escape_string(prompt) ++ "\"}]}"
                                                 send_http(cfd, 200, "OK", "application/json", out_json)
                                                 io.println("[taut-ai-studio] image #" ++ text.int_to_text(img_id) ++ " via " ++ wmod ++
                                                     " (" ++ dev ++ ") " ++ text.int_to_text(iw) ++ "x" ++ text.int_to_text(ih) ++

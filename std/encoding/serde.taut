@@ -226,23 +226,10 @@ impl Deserialize for {ty} {{
 
         impl[T Deserialize] Deserialize for List[T] {
             pub pure fn deserialize[D Deserializer](inout d D) Result[List[T], SerdeError] {
-                match d.begin_seq() {
-                    Ok(_) => {}
-                    Err(e) => { return Err(e) }
-                }
+                let _ = d.begin_seq()?
                 var out List[T] = []
-                while true {
-                    let has_more = match d.next_seq_elem() {
-                        Ok(b) => b
-                        Err(e) => { return Err(e) }
-                    }
-                    if !has_more {
-                        break
-                    }
-                    match T.deserialize(d) {
-                        Ok(item) => { out = push(out, item) }
-                        Err(e) => { return Err(e) }
-                    }
+                while d.next_seq_elem()? {
+                    out = push(out, T.deserialize(d)?)
                 }
                 Ok(out)
             }
@@ -375,10 +362,7 @@ impl Deserialize for {ty} {{
                 let h = buf_new()
                 let _ = buf_push_str(h, f"{hdr} {{\n")
                 let _ = buf_push_str(h, f"    pub pure fn deserialize[D Deserializer](inout d D) Result[{sty}, SerdeError] {{\n")
-                let _ = buf_push_str(h, "        match d.begin_record() {\n")
-                let _ = buf_push_str(h, "            Ok(_) => {}\n")
-                let _ = buf_push_str(h, "            Err(__e) => { return Err(__e) }\n")
-                let _ = buf_push_str(h, "        }\n")
+                let _ = buf_push_str(h, "        let _ = d.begin_record()?\n")
 
                 var froms List[Text] = []
                 var tos List[Text] = []
@@ -404,14 +388,7 @@ impl Deserialize for {ty} {{
                 }
 
                 // Streaming field dispatch loop (supports arbitrary field order & skips unknown fields!)
-                let _ = buf_push_str(h, "        while true {\n")
-                let _ = buf_push_str(h, "            let __kopt = match d.next_field() {\n")
-                let _ = buf_push_str(h, "                Ok(__k) => __k\n")
-                let _ = buf_push_str(h, "                Err(__e) => { return Err(__e) }\n")
-                let _ = buf_push_str(h, "            }\n")
-                let _ = buf_push_str(h, "            match __kopt {\n")
-                let _ = buf_push_str(h, "                None => { break }\n")
-                let _ = buf_push_str(h, "                Some(__key) => {\n")
+                let _ = buf_push_str(h, "        while let Some(__key) = d.next_field()? {\n")
 
                 var first_branch = true
                 for i in 0..len(info.fields) {
@@ -424,36 +401,22 @@ impl Deserialize for {ty} {{
                         let parts = type_generic_parts(base)
                         let kw = if first_branch { "if" } else { "} else if" }
                         first_branch = false
-                        let _ = buf_push_str(h, f"                    {kw} __key == {qk} {{\n")
+                        let _ = buf_push_str(h, f"            {kw} __key == {qk} {{\n")
                         if parts.head == "Option" && len(parts.args) == 1 {
                             let inner_base = _serde_resolve_base(parts.args[0])
-                            let _ = buf_push_str(h, f"                        __f_{f.name} = match Option[{inner_base}].deserialize(d) {{\n")
-                            let _ = buf_push_str(h, "                            Ok(__val) => __val\n")
-                            let _ = buf_push_str(h, "                            Err(__e) => { return Err(__e) }\n")
-                            let _ = buf_push_str(h, "                        }\n")
+                            let _ = buf_push_str(h, f"                __f_{f.name} = Option[{inner_base}].deserialize(d)?\n")
                         } else {
-                            let _ = buf_push_str(h, f"                        __f_{f.name} = match {base}.deserialize(d) {{\n")
-                            let _ = buf_push_str(h, "                            Ok(__val) => Some(__val)\n")
-                            let _ = buf_push_str(h, "                            Err(__e) => { return Err(__e) }\n")
-                            let _ = buf_push_str(h, "                        }\n")
+                            let _ = buf_push_str(h, f"                __f_{f.name} = Some({base}.deserialize(d)?)\n")
                         }
                     }
                 }
                 if !first_branch {
-                    let _ = buf_push_str(h, "                    } else {\n")
-                    let _ = buf_push_str(h, "                        match d.skip_value() {\n")
-                    let _ = buf_push_str(h, "                            Ok(_) => {}\n")
-                    let _ = buf_push_str(h, "                            Err(__e) => { return Err(__e) }\n")
-                    let _ = buf_push_str(h, "                        }\n")
-                    let _ = buf_push_str(h, "                    }\n")
+                    let _ = buf_push_str(h, "            } else {\n")
+                    let _ = buf_push_str(h, "                let _ = d.skip_value()?\n")
+                    let _ = buf_push_str(h, "            }\n")
                 } else {
-                    let _ = buf_push_str(h, "                    match d.skip_value() {\n")
-                    let _ = buf_push_str(h, "                        Ok(_) => {}\n")
-                    let _ = buf_push_str(h, "                        Err(__e) => { return Err(__e) }\n")
-                    let _ = buf_push_str(h, "                    }\n")
+                    let _ = buf_push_str(h, "            let _ = d.skip_value()?\n")
                 }
-                let _ = buf_push_str(h, "                }\n")
-                let _ = buf_push_str(h, "            }\n")
                 let _ = buf_push_str(h, "        }\n")
 
                 // Unwrap fields, populate defaults, and enforce compile-time-reflected refinement guards!
@@ -532,19 +495,16 @@ impl Deserialize for {ty} {{
                 let h = buf_new()
                 let _ = buf_push_str(h, f"{hdr} {{\n")
                 let _ = buf_push_str(h, f"    pub pure fn deserialize[D Deserializer](inout d D) Result[{sty}, SerdeError] {{\n")
-                let _ = buf_push_str(h, f"        let (__tag, __has_payload) = match d.begin_variant({qtag}) {{\n")
-                let _ = buf_push_str(h, "            Ok(__tv) => __tv\n")
-                let _ = buf_push_str(h, "            Err(__e) => { return Err(__e) }\n")
-                let _ = buf_push_str(h, "        }\n")
+                let _ = buf_push_str(h, f"        let (__tag, __has_payload) = d.begin_variant({qtag})?\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     let qv = _serde_quote_str(v.name)
                     if v.payload_count == 0 {
                         let _ = buf_push_str(h, f"        if __tag == {qv} {{\n")
                         let _ = buf_push_str(h, "            if __has_payload {\n")
-                        let _ = buf_push_str(h, "                match d.skip_value() { Ok(_) => {} Err(__e) => { return Err(__e) } }\n")
+                        let _ = buf_push_str(h, "                let _ = d.skip_value()?\n")
                         let _ = buf_push_str(h, "            }\n")
-                        let _ = buf_push_str(h, "            match d.end_variant(__has_payload) { Ok(_) => {} Err(__e) => { return Err(__e) } }\n")
+                        let _ = buf_push_str(h, "            let _ = d.end_variant(__has_payload)?\n")
                         let _ = buf_push_str(h, f"            return Ok({info.name}.{v.name})\n")
                         let _ = buf_push_str(h, "        }\n")
                     } else {
@@ -554,11 +514,8 @@ impl Deserialize for {ty} {{
                         let _ = buf_push_str(h, "            if !__has_payload {\n")
                         let _ = buf_push_str(h, f"                return Err(SerdeError {{ pos = 0, message = {miss_msg} }})\n")
                         let _ = buf_push_str(h, "            }\n")
-                        let _ = buf_push_str(h, f"            let __pv_{vi} = match {pty}.deserialize(d) {{\n")
-                        let _ = buf_push_str(h, "                Ok(__val) => __val\n")
-                        let _ = buf_push_str(h, "                Err(__e) => { return Err(__e) }\n")
-                        let _ = buf_push_str(h, "            }\n")
-                        let _ = buf_push_str(h, "            match d.end_variant(true) { Ok(_) => {} Err(__e) => { return Err(__e) } }\n")
+                        let _ = buf_push_str(h, f"            let __pv_{vi} = {pty}.deserialize(d)?\n")
+                        let _ = buf_push_str(h, "            let _ = d.end_variant(true)?\n")
                         let _ = buf_push_str(h, f"            return Ok({info.name}.{v.name}(__pv_{vi}))\n")
                         let _ = buf_push_str(h, "        }\n")
                     }

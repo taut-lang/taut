@@ -497,7 +497,7 @@ fn k_swiglu(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 var<workgroup> k_argmax_s1__sh_val: array<f32, 64>;
-var<workgroup> k_argmax_s1__sh_idx: array<f32, 64>;
+var<workgroup> k_argmax_s1__sh_idx: array<i32, 64>;
 @group(0) @binding(0) var<storage, read> k_argmax_s1__logits: array<f32>;
 @group(0) @binding(1) var<storage, read_write> k_argmax_s1__part_val: array<f32>;
 @group(0) @binding(2) var<storage, read_write> k_argmax_s1__part_idx: array<i32>;
@@ -508,18 +508,18 @@ fn k_argmax_s1(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
     let tid = i32(lid.x);
     let vocab = i32(k_argmax_s1__p.count);
     var best_v: f32 = (-1000000000.0);
-    var best_i = 0;
+    var best_i: i32 = i32(0);
     let tn_start_0 = ((wg * 64) + tid);
     let tn_end_1 = vocab;
     for (var i: i32 = tn_start_0; i < tn_end_1; i += 4096) {
         let v = k_argmax_s1__logits[i];
         if ((v > best_v)) {
             best_v = v;
-            best_i = i;
+            best_i = i32(i);
         }
     }
     k_argmax_s1__sh_val[tid] = best_v;
-    k_argmax_s1__sh_idx[tid] = f32(best_i);
+    k_argmax_s1__sh_idx[tid] = best_i;
     workgroupBarrier();
     let taut_gd6_tid: i32 = tid;
     var taut_gd6_stride = 32;
@@ -535,12 +535,12 @@ fn k_argmax_s1(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
     }
     if ((tid == 0)) {
         k_argmax_s1__part_val[wg] = k_argmax_s1__sh_val[0];
-        k_argmax_s1__part_idx[wg] = i32(i32(k_argmax_s1__sh_idx[0]));
+        k_argmax_s1__part_idx[wg] = k_argmax_s1__sh_idx[0];
     }
 }
 
 var<workgroup> k_argmax_s2__sh_val: array<f32, 64>;
-var<workgroup> k_argmax_s2__sh_idx: array<f32, 64>;
+var<workgroup> k_argmax_s2__sh_idx: array<i32, 64>;
 @group(0) @binding(0) var<storage, read> k_argmax_s2__part_val: array<f32>;
 @group(0) @binding(1) var<storage, read> k_argmax_s2__part_idx: array<i32>;
 @group(0) @binding(2) var<storage, read_write> k_argmax_s2__out_tok: array<i32>;
@@ -551,7 +551,7 @@ fn k_argmax_s2(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
     let tid = i32(lid.x);
     let n_parts = i32(k_argmax_s2__p.count);
     k_argmax_s2__sh_val[tid] = select((-1000000000.0), k_argmax_s2__part_val[tid], (tid < n_parts));
-    k_argmax_s2__sh_idx[tid] = select(0.0, f32(i32(k_argmax_s2__part_idx[tid])), (tid < n_parts));
+    k_argmax_s2__sh_idx[tid] = select(i32(0), k_argmax_s2__part_idx[tid], (tid < n_parts));
     workgroupBarrier();
     let taut_gd7_tid: i32 = tid;
     var taut_gd7_stride = 32;
@@ -566,7 +566,7 @@ fn k_argmax_s2(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
         taut_gd7_stride = (taut_gd7_stride >> 1);
     }
     if ((tid == 0)) {
-        k_argmax_s2__out_tok[wg] = i32(i32(k_argmax_s2__sh_idx[0]));
+        k_argmax_s2__out_tok[wg] = k_argmax_s2__sh_idx[0];
     }
 }
 

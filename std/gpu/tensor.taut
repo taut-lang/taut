@@ -1153,7 +1153,7 @@ ensures result.rows == logits.rows && result.cols == logits.cols && len(result.d
         }
         var r = 0
         while r < logits.rows invariant len(out) == count {
-            let tgt = float_to_int(targets.data[r] as Float)
+            let tgt = (targets.data[r] as Int)
             var c = 0
             while c < logits.cols invariant len(out) == count {
                 let idx = r * logits.cols + c

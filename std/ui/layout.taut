@@ -30,7 +30,7 @@ pure fn clamp_nonneg_f(v Float) types.NonNegFloat {
 }
 
 pure fn safe_div_pos(num types.NonNegFloat, denom Int) types.NonNegFloat {
-    let d = if denom <= 0 { 1.0 } else { int_to_float(denom) }
+    let d = if denom <= 0 { 1.0 } else { (denom as Float) }
     clamp_nonneg_f(num / d)
 }
 
@@ -132,12 +132,12 @@ pure fn layout_vnode_rec(
                     return
                 }
                 let gap types.NonNegFloat = 12.0
-                let total_gap = if n > 1 { int_to_float(n - 1) * gap } else { 0.0 }
+                let total_gap = if n > 1 { ((n - 1) as Float) * gap } else { 0.0 }
                 let avail_w = clamp_nonneg_f(w - total_gap)
                 let col_w = safe_div_pos(avail_w, n)
                 var i = 0
                 while i < n {
-                    let cx = clamp_nonneg_f(x + int_to_float(i) * (col_w + gap))
+                    let cx = clamp_nonneg_f(x + (i as Float) * (col_w + gap))
                     layout_vnode_rec(el.children[i], cx, y, col_w, h, depth - 1, out)
                     i += 1
                 }

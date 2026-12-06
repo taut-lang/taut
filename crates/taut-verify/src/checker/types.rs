@@ -778,37 +778,19 @@ impl CheckerCtx {
                         return self.infer_variant_ctor_type(vi, args, var_types);
                     }
                     if let Some(b) = lookup_builtin(fname) {
-                        return if b.ret_type == "List[Any]" {
-                            generic_ty("List", vec![named_ty("Any")])
-                        } else if b.ret_type == "List[Int]" {
-                            generic_ty("List", vec![named_ty("Int")])
-                        } else if b.ret_type == "List[Text]" {
-                            generic_ty("List", vec![named_ty("Text")])
-                        } else if b.ret_type == "List[Float32]" {
-                            generic_ty("List", vec![named_ty("Float32")])
-                        } else if b.ret_type == "Option[Any]" {
-                            generic_ty("Option", vec![named_ty("Any")])
-                        } else if b.ret_type == "Result[Any, Any]" {
-                            generic_ty("Result", vec![named_ty("Any"), named_ty("Any")])
-                        } else if b.ret_type == "Ptr[CVoid]" {
-                            generic_ty("Ptr", vec![named_ty("CVoid")])
-                        } else if b.ret_type == "Ptr[UInt8]" {
-                            generic_ty("Ptr", vec![named_ty("UInt8")])
-                        } else if b.ret_type == "MutPtr[UInt8]" {
-                            generic_ty("MutPtr", vec![named_ty("UInt8")])
-                        } else if b.ret_type == "Ptr[Any]" {
-                            generic_ty("Ptr", vec![named_ty("Any")])
-                        } else if b.ret_type == "MutPtr[Any]" {
-                            generic_ty("MutPtr", vec![named_ty("Any")])
-                        } else if b.ret_type == "Mutex[Any]" {
-                            generic_ty("Mutex", vec![named_ty("Any")])
-                        } else if b.ret_type == "Channel[Any]" {
-                            generic_ty("Channel", vec![named_ty("Any")])
-                        } else if b.ret_type == "Weak[Any]" {
-                            generic_ty("Weak", vec![named_ty("Any")])
-                        } else {
-                            named_ty(b.ret_type)
-                        };
+                        fn parse_builtin_ret_ty(spec: &str) -> TypeExpr {
+                            if let Some((head, rest)) = spec.split_once('[') {
+                                if let Some(inner) = rest.strip_suffix(']') {
+                                    let args = inner
+                                        .split(',')
+                                        .map(|a| parse_builtin_ret_ty(a.trim()))
+                                        .collect();
+                                    return generic_ty(head.trim(), args);
+                                }
+                            }
+                            named_ty(spec)
+                        }
+                        return parse_builtin_ret_ty(b.ret_type);
                     }
                     if !var_types.contains_key(fname) && self.is_known_type_name(fname) {
                         if let Some(m) = self.resolve_assoc_method_overload_best(fname, "new", &[], args, var_types) {

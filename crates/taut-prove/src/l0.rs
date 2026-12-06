@@ -1478,6 +1478,58 @@ impl L0Env {
         self.eval_is_finite_with_prec_depth(expr, self_var, default_prec, 0)
     }
 
+    pub fn expr_is_known_int(&self, expr: &Expr, self_var: Option<&str>) -> bool {
+        match &expr.kind {
+            ExprKind::Int(_) => true,
+            ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Old(_) => {
+                expr_var_name(expr, self_var).is_some_and(|k| {
+                    self.ints.contains_key(&k)
+                        && !self.floats.contains_key(&k)
+                        && !self.float_precisions.contains_key(&k)
+                })
+            }
+            ExprKind::Cast { ty, .. } => self
+                .resolve_base_scalar(ty)
+                .is_some_and(|s| !matches!(s, ScalarKind::F16 | ScalarKind::BF16 | ScalarKind::F32 | ScalarKind::F64)),
+            ExprKind::Unary { op: UnOp::Neg | UnOp::BitNot, expr: inner } => {
+                self.expr_is_known_int(inner, self_var)
+            }
+            ExprKind::Binary { op, left, right }
+                if matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Mod
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                        | BinOp::Shl
+                        | BinOp::Shr
+                ) =>
+            {
+                self.expr_is_known_int(left, self_var) && self.expr_is_known_int(right, self_var)
+            }
+            ExprKind::Call { callee, .. } => matches!(
+                &callee.kind,
+                ExprKind::Ident(n) if matches!(n.as_str(), "len" | "byte_at" | "bytes_len" | "float_to_int")
+            ),
+            ExprKind::If { then_block, else_branch: Some(eb), .. } => {
+                then_block
+                    .tail
+                    .as_deref()
+                    .is_some_and(|t| self.expr_is_known_int(t, self_var))
+                    && self.expr_is_known_int(eb, self_var)
+            }
+            ExprKind::Block(b) => b
+                .tail
+                .as_deref()
+                .is_some_and(|t| self.expr_is_known_int(t, self_var)),
+            _ => false,
+        }
+    }
+
     fn eval_is_finite_with_prec_depth(
         &self,
         expr: &Expr,
@@ -1504,8 +1556,13 @@ impl L0Env {
                 false
             }
             ExprKind::Cast { expr: inner, ty } => match self.resolve_base_scalar(ty) {
-                Some(ScalarKind::F64) => self.eval_is_finite(inner, self_var),
+                Some(ScalarKind::F64) => {
+                    self.expr_is_known_int(inner, self_var) || self.eval_is_finite(inner, self_var)
+                }
                 Some(ScalarKind::F32) => {
+                    if self.expr_is_known_int(inner, self_var) {
+                        return true;
+                    }
                     if self.expr_float_prec(inner, self_var) == Some(FloatPrec::F32)
                         && self.eval_is_finite(inner, self_var)
                     {
@@ -1815,10 +1872,25 @@ impl L0Env {
                     .or_else(|| self.eval_abs_float_with_prec_depth(inner, self_var, default_prec, depth))
             }
             ExprKind::Cast { expr: inner, ty } => match self.resolve_base_scalar(ty) {
-                Some(ScalarKind::F64) => self.eval_abs_float_with_prec_depth(inner, self_var, None, depth),
+                Some(ScalarKind::F64) => {
+                    if self.expr_is_known_int(inner, self_var) {
+                        let a = self.eval_abs_int(inner, self_var);
+                        let lo = if a.interval.min <= i64::MIN as i128 { f64::NEG_INFINITY } else { a.interval.min as f64 };
+                        let hi = if a.interval.max >= i64::MAX as i128 { f64::INFINITY } else { a.interval.max as f64 };
+                        return Some((lo, hi));
+                    }
+                    self.eval_abs_float_with_prec_depth(inner, self_var, None, depth)
+                }
                 Some(ScalarKind::F32) => {
-                    // Narrowing `f64 -> f32` rounds via monotonic IEEE-754 RNE (and may overflow to `±Inf`)!
-                    let (lo, hi) = self.eval_abs_float_with_prec_depth(inner, self_var, None, depth)?;
+                    // Narrowing `f64 -> f32` or widening `int -> f32` rounds via monotonic IEEE-754 RNE!
+                    let (lo, hi) = if self.expr_is_known_int(inner, self_var) {
+                        let a = self.eval_abs_int(inner, self_var);
+                        let lo = if a.interval.min <= i64::MIN as i128 { f64::NEG_INFINITY } else { a.interval.min as f64 };
+                        let hi = if a.interval.max >= i64::MAX as i128 { f64::INFINITY } else { a.interval.max as f64 };
+                        (lo, hi)
+                    } else {
+                        self.eval_abs_float_with_prec_depth(inner, self_var, None, depth)?
+                    };
                     if lo.is_nan() || hi.is_nan() {
                         return None;
                     }

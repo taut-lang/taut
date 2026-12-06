@@ -287,7 +287,7 @@ pub pure fn sqrt(x NonNegFloat) Float {
 /// Overloaded square root for non-negative integers (`NonNegative`).
 @mem.no_heap
 pub pure fn sqrt(n NonNegative) Float {
-    sqrt_nonnegative_float(int_to_float(n))
+    sqrt_nonnegative_float((n as Float))
 }
 
 @mem.no_heap
@@ -295,8 +295,8 @@ pub pure fn floor(x Float) Float {
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
-    let t = float_to_int(x)
-    let tf = int_to_float(t)
+    let t = (x as Int)
+    let tf = (t as Float)
     if x < tf { tf - 1.0 } else { tf }
 }
 
@@ -310,8 +310,8 @@ pub pure fn ceil(x Float) Float {
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
-    let t = float_to_int(x)
-    let tf = int_to_float(t)
+    let t = (x as Int)
+    let tf = (t as Float)
     if x > tf { tf + 1.0 } else { tf }
 }
 
@@ -325,8 +325,8 @@ pub pure fn round(x Float) Float {
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
-    let t = float_to_int(x)
-    let tf = int_to_float(t)
+    let t = (x as Int)
+    let tf = (t as Float)
     let frac = x - tf
     if x >= 0.0 {
         if frac >= 0.5 { tf + 1.0 } else { tf }
@@ -383,7 +383,7 @@ pub pure fn mean(xs List[Float]) Option[Float] {
     if n == 0 {
         return None
     }
-    Some(sum(xs) / int_to_float(n))
+    Some(sum(xs) / (n as Float))
 }
 
 pub pure fn mean(first Float, ...rest Float) Float {
@@ -391,7 +391,7 @@ pub pure fn mean(first Float, ...rest Float) Float {
     for x in rest {
         acc += x
     }
-    acc / int_to_float(1 + len(rest))
+    acc / ((1 + len(rest)) as Float)
 }
 
 pub pure fn mean(xs List[Int]) Option[Float] {
@@ -399,7 +399,7 @@ pub pure fn mean(xs List[Int]) Option[Float] {
     if n == 0 {
         return None
     }
-    Some(int_to_float(sum(xs)) / int_to_float(n))
+    Some(((sum(xs)) as Float) / (n as Float))
 }
 
 pub pure fn mean(first Int, ...rest Int) Float {
@@ -407,7 +407,7 @@ pub pure fn mean(first Int, ...rest Int) Float {
     for x in rest {
         acc += x
     }
-    int_to_float(acc) / int_to_float(1 + len(rest))
+    (acc as Float) / ((1 + len(rest)) as Float)
 }
 
 /// Population variance (Welford's numerically stable single-pass algorithm).
@@ -421,12 +421,12 @@ pub pure fn variance(xs List[Float]) Option[Float] {
     var i = 0
     while i < n {
         let x = xs[i]
-        let k = int_to_float(i + 1)
+        let k = ((i + 1) as Float)
         let delta = x - m
         m = m + delta / k
         let delta2 = x - m
         m2 = m2 + delta * delta2
         i += 1
     }
-    Some(m2 / int_to_float(n))
+    Some(m2 / (n as Float))
 }

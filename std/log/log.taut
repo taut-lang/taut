@@ -6,6 +6,7 @@ import std.core.types
 import std.core.ops
 import std.time.time
 import std.text.text
+import std.encoding.json
 import std.os.io
 
 pub const LOG_DEBUG Int = 10
@@ -24,30 +25,6 @@ pub pure fn log_level_name(level Int) Text {
         return "WARN"
     }
     "ERROR"
-}
-
-pure fn log_json_escape(s Text) Text {
-    let n = len(s)
-    let b = buf_new()
-    var i = 0
-    while i < n {
-        let ch = byte_at(s, i)
-        if ch == 34 {
-            buf_push_str(b, "\\\"")
-        } else if ch == 92 {
-            buf_push_str(b, "\\\\")
-        } else if ch == 10 {
-            buf_push_str(b, "\\n")
-        } else if ch == 13 {
-            buf_push_str(b, "\\r")
-        } else if ch == 9 {
-            buf_push_str(b, "\\t")
-        } else {
-            buf_push_byte(b, ch)
-        }
-        i += 1
-    }
-    buf_finish(b)
 }
 
 pub record Logger {
@@ -98,17 +75,17 @@ impl Logger {
             buf_push_str(b, "\",\"level\":\"")
             buf_push_str(b, lvl)
             buf_push_str(b, "\",\"service\":\"")
-            buf_push_str(b, log_json_escape(self.service))
+            buf_push_str(b, json.escape_string(self.service))
             buf_push_str(b, "\",\"msg\":\"")
-            buf_push_str(b, log_json_escape(msg))
+            buf_push_str(b, json.escape_string(msg))
             buf_push_str(b, "\"")
             var i = 0
             while i < nf {
                 let (k, v) = fields[i]
                 buf_push_str(b, ",\"")
-                buf_push_str(b, log_json_escape(k))
+                buf_push_str(b, json.escape_string(k))
                 buf_push_str(b, "\":\"")
-                buf_push_str(b, log_json_escape(v))
+                buf_push_str(b, json.escape_string(v))
                 buf_push_str(b, "\"")
                 i += 1
             }

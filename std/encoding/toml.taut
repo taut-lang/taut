@@ -690,13 +690,8 @@ impl TomlDeserializer {
     }
 
     pure fn pop_frame(inout self) {
-        let d = len(self.frames)
-        if d > 0 {
-            var nxt List[TomlFrame] = []
-            for i in 0..(d - 1) {
-                nxt = push(nxt, self.frames[i])
-            }
-            self.frames = nxt
+        if len(self.frames) > 0 {
+            self.frames = list_pop_shrink(self.frames)
         }
     }
 }
@@ -707,14 +702,14 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
-        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        let s = self.active_raw()?
         if s == "true" { return Ok(true) }
         if s == "false" { return Ok(false) }
         Err(serde.serde_err(0, f"invalid TOML bool: {s}"))
     }
 
     pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
-        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        let s = self.active_raw()?
         match toml_strip_underscores(s).parse_int() {
             Ok(v) => Ok(v)
             Err(e) => Err(serde.serde_err(0, e))
@@ -722,7 +717,7 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
-        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        let s = self.active_raw()?
         match toml_strip_underscores(s).parse_float() {
             Ok(v) => Ok(v)
             Err(e) => Err(serde.serde_err(0, e))
@@ -730,7 +725,7 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
-        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        let s = self.active_raw()?
         match toml_decode_string_token(s) {
             Ok(v) => Ok(v)
             Err(e) => Err(serde.serde_err(0, e))
@@ -738,12 +733,10 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
-        match self.begin_seq() { Ok(_) => {} Err(e) => { return Err(e) } }
+        let _ = self.begin_seq()?
         var out = bytes_new(16)
-        while true {
-            let more = match self.next_seq_elem() { Ok(b) => b Err(e) => { return Err(e) } }
-            if !more { break }
-            let bv = match self.expect_int() { Ok(v) => v Err(e) => { return Err(e) } }
+        while self.next_seq_elem()? {
+            let bv = self.expect_int()?
             if bv < 0 || bv > 255 {
                 return Err(serde.serde_err(0, "TOML byte out of range"))
             }
@@ -825,7 +818,7 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
-        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        let s = self.active_raw()?
         let n = len(s)
         if n < 2 || byte_at(s, 0) != 91 || byte_at(s, n - 1) != 93 {
             return Err(serde.serde_err(0, "expected TOML array '['...']'"))
@@ -864,10 +857,7 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
-        match self.begin_record() {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
+        let _ = self.begin_record()?
         let d = len(self.frames)
         let fr = self.frames[d - 1]
         let tpath = toml_join_key(fr.prefix, tag_key)

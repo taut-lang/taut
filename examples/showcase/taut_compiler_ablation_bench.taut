@@ -135,7 +135,7 @@ fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = int_to_float((s % 2001) - 1000) / 1000.0
+        let u = (((s % 2001) - 1000) as Float) / 1000.0
         out[i] = (u * scale) as Float16
         i += 1
     }
@@ -158,7 +158,7 @@ fn synth_block_sparse_f16(k Int, n Int, seed Int, scale Float) List[Float16] {
             s = (s * 1103515245 + 12345) % 2147483647
             let tn = c / 32
             if ((kb + tn) % 4) == 0 {
-                let u = int_to_float((s % 2001) - 1000) / 1000.0
+                let u = (((s % 2001) - 1000) as Float) / 1000.0
                 out[r * n + c] = (u * scale) as Float16
             }
             c += 1

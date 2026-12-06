@@ -15,7 +15,7 @@ import std.nn.tensor
 import std.nn.autograd
 
 pure fn init_xavier_weights(in_features tensor.Dim, out_features tensor.Dim, seed Int) List[Float] {
-    let scale = tensor.nn_sqrt(2.0 / int_to_float(in_features + out_features))
+    let scale = tensor.nn_sqrt(2.0 / ((in_features + out_features) as Float))
     var w List[Float] = []
     let total = in_features * out_features
     var i = 0
@@ -113,7 +113,7 @@ impl SelfAttention {
     {
         let q = self.wq(x)
         let k = self.wk(x)
-        let inv_sqrt = 1.0 / tensor.nn_sqrt(int_to_float(self.d_model))
+        let inv_sqrt = 1.0 / tensor.nn_sqrt((self.d_model as Float))
         (q @ k.transpose()).scale(inv_sqrt).softmax()
     }
 
@@ -124,7 +124,7 @@ impl SelfAttention {
         let q = self.wq(x)
         let k = self.wk(x)
         let v = self.wv(x)
-        let inv_sqrt = 1.0 / tensor.nn_sqrt(int_to_float(self.d_model))
+        let inv_sqrt = 1.0 / tensor.nn_sqrt((self.d_model as Float))
         let scores = (q @ k.transpose()).scale(inv_sqrt)
         let attn = scores.softmax()
         self.wo(attn @ v)
