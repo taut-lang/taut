@@ -68,7 +68,7 @@ pure fn hit_rect(px Int, py Int, rx Int, ry Int, rw Int, rh Int) Bool {
 }
 
 pure fn fmt_f2(v Float) Text {
-    let sc = float_to_int(v * 100.0 + (if v >= 0.0 { 0.5 } else { -0.5 }))
+    let sc = ((v * 100.0 + (if v >= 0.0 { 0.5 } else { -0.5 })) as Int)
     let neg = sc < 0
     let a = if neg { 0 - sc } else { sc }
     let w = a / 100
@@ -78,7 +78,7 @@ pure fn fmt_f2(v Float) Text {
 }
 
 pure fn fmt_pct1(v Float) Text {
-    let sc = float_to_int(v * 10.0 + 0.5)
+    let sc = ((v * 10.0 + 0.5) as Int)
     text.int_to_text(sc / 10) ++ "." ++ text.int_to_text(sc % 10) ++ "%"
 }
 
@@ -92,9 +92,9 @@ pure fn make_nonlinear_dataset() TorchDataset {
     {
         let cls = i % 4
         let k = i / 4 // 0..11
-        let r = 0.28 + int_to_float(k) * 0.06
-        let jitter_x = int_to_float(((i * 7 + 3) % 5) - 2) * 0.045
-        let jitter_y = int_to_float(((i * 11 + 5) % 5) - 2) * 0.045
+        let r = 0.28 + (k as Float) * 0.06
+        let jitter_x = ((((i * 7 + 3) % 5) - 2) as Float) * 0.045
+        let jitter_y = ((((i * 11 + 5) % 5) - 2) as Float) * 0.045
         // 4 curved nonlinear clusters around the 4 quadrants
         let bx = if cls == 0 { r } else if cls == 1 { 0.0 - r } else if cls == 2 { 0.0 - r } else { r }
         let by = if cls == 0 { r } else if cls == 1 { r } else if cls == 2 { 0.0 - r } else { 0.0 - r }
@@ -128,7 +128,7 @@ pure fn compute_accuracy(logits List[Float], targets List[Int], n Int, num_cls I
         if best_c == targets[r] { ok += 1 }
         r += 1
     }
-    if n > 0 { (int_to_float(ok) / int_to_float(n)) * 100.0 } else { 0.0 }
+    if n > 0 { ((ok as Float) / (n as Float)) * 100.0 } else { 0.0 }
 }
 
 fn eval_loss_only(ds TorchDataset, l1 nn.Linear, l2 nn.Linear) Float
@@ -252,8 +252,8 @@ fn eval_decision_grid(st TorchState, use_gpu Bool, gpu_ready Bool) GridEvalResul
     while r < 20 {
         var c = 0
         while c < 20 {
-            let gx = -1.50 + (int_to_float(c) + 0.5) * (3.0 / 20.0)
-            let gy = 1.50 - (int_to_float(r) + 0.5) * (3.0 / 20.0)
+            let gx = -1.50 + ((c as Float) + 0.5) * (3.0 / 20.0)
+            let gy = 1.50 - ((r as Float) + 0.5) * (3.0 / 20.0)
             grid_x = push(grid_x, gx)
             grid_x = push(grid_x, gy)
             c += 1
@@ -356,8 +356,8 @@ fn render_torch_frame(
     let hdr_r = if theme == 1 { 0.04 } else { 0.14 }
     let hdr_g = if theme == 1 { 0.36 } else { 0.18 }
     let hdr_b = if theme == 1 { 0.30 } else { 0.48 }
-    push_quad(qf, int_to_float(pad), int_to_float(hdr_y), int_to_float(inner_w), int_to_float(hdr_h), hdr_r, hdr_g, hdr_b, 1.0, 12.0, 1.0, 0.34, 0.56)
-    push_quad(qf, int_to_float(pad), int_to_float(hdr_y + 10), 5.0, int_to_float(hdr_h - 20), 0.96, 0.62, 0.04, 1.0, 2.5, 0.0, 0.0, 0.0)
+    push_quad(qf, (pad as Float), (hdr_y as Float), (inner_w as Float), (hdr_h as Float), hdr_r, hdr_g, hdr_b, 1.0, 12.0, 1.0, 0.34, 0.56)
+    push_quad(qf, (pad as Float), ((hdr_y + 10) as Float), 5.0, ((hdr_h - 20) as Float), 0.96, 0.62, 0.04, 1.0, 2.5, 0.0, 0.0, 0.0)
     qcount += 2
 
     // 2. 4 KPI Cards
@@ -366,17 +366,17 @@ fn render_torch_frame(
     var ki = 0
     while ki < 4 {
         let kx = pad + ki * (kpi_w + kpi_gap)
-        push_quad(qf, int_to_float(kx), int_to_float(kpi_y), int_to_float(kpi_w), int_to_float(kpi_h), card_r, card_g, card_b, 1.0, 10.0, 1.0, brd_r, brd_g)
+        push_quad(qf, (kx as Float), (kpi_y as Float), (kpi_w as Float), (kpi_h as Float), card_r, card_g, card_b, 1.0, 10.0, 1.0, brd_r, brd_g)
         let ar = if ki == 0 { 0.96 } else if ki == 1 { 0.06 } else if ki == 2 { 0.22 } else { 0.66 }
         let ag = if ki == 0 { 0.30 } else if ki == 1 { 0.76 } else if ki == 2 { 0.74 } else { 0.38 }
         let ab = if ki == 0 { 0.42 } else if ki == 1 { 0.52 } else if ki == 2 { 0.97 } else { 0.98 }
-        push_quad(qf, int_to_float(kx + 8), int_to_float(kpi_y + 12), 4.0, int_to_float(kpi_h - 24), ar, ag, ab, 1.0, 2.0, 0.0, 0.0, 0.0)
+        push_quad(qf, ((kx + 8) as Float), ((kpi_y + 12) as Float), 4.0, ((kpi_h - 24) as Float), ar, ag, ab, 1.0, 2.0, 0.0, 0.0, 0.0)
         qcount += 2
         ki += 1
     }
 
     // 3. Left Top: Loss & Accuracy Training Convergence Chart
-    push_quad(qf, int_to_float(pad), int_to_float(main_y), int_to_float(left_w), int_to_float(curve_h), card_r, card_g, card_b, 1.0, 12.0, 1.0, brd_r, brd_g)
+    push_quad(qf, (pad as Float), (main_y as Float), (left_w as Float), (curve_h as Float), card_r, card_g, card_b, 1.0, 12.0, 1.0, brd_r, brd_g)
     qcount += 1
     let cpx = pad + 16
     let cpw = left_w - 32
@@ -385,14 +385,14 @@ fn render_torch_frame(
     var gi = 0
     while gi < 4 {
         let gy = cpy + (cph * gi) / 3
-        push_quad(qf, int_to_float(cpx), int_to_float(gy), int_to_float(cpw), 1.0, 0.16, 0.22, 0.33, 1.0, 0.0, 0.0, 0.0, 0.0)
+        push_quad(qf, (cpx as Float), (gy as Float), (cpw as Float), 1.0, 0.16, 0.22, 0.33, 1.0, 0.0, 0.0, 0.0, 0.0)
         qcount += 1
         gi += 1
     }
 
     let nh = len(st.loss_hist)
     if nh > 0 {
-        let step_x = int_to_float(cpw) / int_to_float(nh)
+        let step_x = (cpw as Float) / (nh as Float)
         var max_l = 1.6
         var li = 0
         while li < nh {
@@ -401,17 +401,17 @@ fn render_torch_frame(
         }
         var hi = 0
         while hi < nh {
-            let ex = int_to_float(cpx) + int_to_float(hi) * step_x
+            let ex = (cpx as Float) + (hi as Float) * step_x
             let acc_v = if hi < len(st.acc_hist) { st.acc_hist[hi] } else { 0.0 }
-            let acc_h = nn.nn_max(2.0, (acc_v / 100.0) * int_to_float(cph))
-            let acc_y = int_to_float(cpy + cph) - acc_h
+            let acc_h = nn.nn_max(2.0, (acc_v / 100.0) * (cph as Float))
+            let acc_y = ((cpy + cph) as Float) - acc_h
             // Subtle emerald accuracy bar + crisp top cap
             push_quad(qf, ex + 0.5, acc_y, nn.nn_max(2.0, step_x - 1.5), acc_h, 0.06, 0.24, 0.22, 1.0, 1.5, 0.0, 0.0, 0.0)
             push_quad(qf, ex + 0.5, acc_y, nn.nn_max(2.0, step_x - 1.5), 2.5, 0.16, 0.84, 0.58, 1.0, 1.0, 0.0, 0.0, 0.0)
 
             // Coral red training loss curve dot
             let lv = st.loss_hist[hi]
-            let ly = int_to_float(cpy) + (1.0 - nn.nn_min(1.0, lv / max_l)) * int_to_float(cph - 6)
+            let ly = (cpy as Float) + (1.0 - nn.nn_min(1.0, lv / max_l)) * ((cph - 6) as Float)
             push_quad(qf, ex, ly, nn.nn_max(4.0, step_x), 4.0, 0.98, 0.34, 0.46, 1.0, 2.0, 0.0, 0.0, 0.0)
             qcount += 3
             hi += 1
@@ -419,7 +419,7 @@ fn render_torch_frame(
     }
 
     // 4. Left Bottom: Transformer Self-Attention 4x4 Matrix + Verified Architecture Card
-    push_quad(qf, int_to_float(pad), int_to_float(attn_y), int_to_float(left_w), int_to_float(attn_h), card_r, card_g, card_b, 1.0, 12.0, 1.0, brd_r, brd_g)
+    push_quad(qf, (pad as Float), (attn_y as Float), (left_w as Float), (attn_h as Float), card_r, card_g, card_b, 1.0, 12.0, 1.0, brd_r, brd_g)
     qcount += 1
     let am_x = pad + 56
     let am_y = attn_y + 42
@@ -437,7 +437,7 @@ fn render_torch_frame(
             let cb = 0.26 + intensity * 0.72
             let cx = am_x + ac * (acell + agap)
             let cy = am_y + ar * (acell + agap)
-            push_quad(qf, int_to_float(cx), int_to_float(cy), int_to_float(acell), int_to_float(acell), cr, cg, cb, 1.0, 5.0, 1.0, 0.28, 0.42)
+            push_quad(qf, (cx as Float), (cy as Float), (acell as Float), (acell as Float), cr, cg, cb, 1.0, 5.0, 1.0, 0.28, 0.42)
             qcount += 1
             ac += 1
         }
@@ -447,16 +447,16 @@ fn render_torch_frame(
     // Architecture summary sub-panel inside bottom-left card
     let arch_x = am_x + 4 * (acell + agap) + 22
     let arch_w = left_w - (arch_x - pad) - 16
-    push_quad(qf, int_to_float(arch_x), int_to_float(attn_y + 34), int_to_float(arch_w), int_to_float(attn_h - 46), 0.06, 0.09, 0.15, 1.0, 8.0, 1.0, 0.20, 0.30)
+    push_quad(qf, (arch_x as Float), ((attn_y + 34) as Float), (arch_w as Float), ((attn_h - 46) as Float), 0.06, 0.09, 0.15, 1.0, 8.0, 1.0, 0.20, 0.30)
     qcount += 1
 
     // 5. Right Panel: Live 20x20 2D Decision Boundary Map (Evaluated on Apple Silicon Metal GPU!)
-    push_quad(qf, int_to_float(right_x), int_to_float(main_y), int_to_float(right_w), int_to_float(main_h), card_r, card_g, card_b, 1.0, 12.0, 1.0, 0.28, 0.46)
+    push_quad(qf, (right_x as Float), (main_y as Float), (right_w as Float), (main_h as Float), card_r, card_g, card_b, 1.0, 12.0, 1.0, 0.28, 0.46)
     qcount += 1
     let g_size = 310
     let gx0 = right_x + (right_w - g_size) / 2
     let gy0 = main_y + 42
-    let cell_f = int_to_float(g_size) / 20.0
+    let cell_f = (g_size as Float) / 20.0
     var gr = 0
     while gr < 20 {
         var gc = 0
@@ -466,7 +466,7 @@ fn render_torch_frame(
             let rr = if cls == 0 { 0.06 } else if cls == 1 { 0.06 } else if cls == 2 { 0.44 } else { 0.46 }
             let gg = if cls == 0 { 0.30 } else if cls == 1 { 0.34 } else if cls == 2 { 0.28 } else { 0.14 }
             let bb = if cls == 0 { 0.46 } else if cls == 1 { 0.24 } else if cls == 2 { 0.07 } else { 0.24 }
-            push_quad(qf, int_to_float(gx0) + int_to_float(gc) * cell_f, int_to_float(gy0) + int_to_float(gr) * cell_f, cell_f - 0.5, cell_f - 0.5, rr, gg, bb, 1.0, 2.0, 0.0, 0.0, 0.0)
+            push_quad(qf, (gx0 as Float) + (gc as Float) * cell_f, (gy0 as Float) + (gr as Float) * cell_f, cell_f - 0.5, cell_f - 0.5, rr, gg, bb, 1.0, 2.0, 0.0, 0.0, 0.0)
             qcount += 1
             gc += 1
         }
@@ -478,8 +478,8 @@ fn render_torch_frame(
         let px_v = ds.x[di * 2]
         let py_v = ds.x[di * 2 + 1]
         let cls = ds.y[di]
-        let sx = int_to_float(gx0) + ((px_v + 1.50) / 3.0) * int_to_float(g_size)
-        let sy = int_to_float(gy0) + ((1.50 - py_v) / 3.0) * int_to_float(g_size)
+        let sx = (gx0 as Float) + ((px_v + 1.50) / 3.0) * (g_size as Float)
+        let sy = (gy0 as Float) + ((1.50 - py_v) / 3.0) * (g_size as Float)
         let rr = if cls == 0 { 0.22 } else if cls == 1 { 0.16 } else if cls == 2 { 0.98 } else { 0.98 }
         let gg = if cls == 0 { 0.78 } else if cls == 1 { 0.90 } else if cls == 2 { 0.70 } else { 0.34 }
         let bb = if cls == 0 { 0.98 } else if cls == 1 { 0.62 } else if cls == 2 { 0.12 } else { 0.52 }
@@ -498,13 +498,13 @@ fn render_torch_frame(
         let rr = if bi == 0 { 0.06 } else if bi == 1 { 0.72 } else if bi == 2 { 0.42 } else if bi == 3 { 0.06 } else { 0.22 }
         let gg = if bi == 0 { if hov { 0.68 } else { 0.56 } } else if bi == 1 { if hov { 0.32 } else { 0.24 } } else if bi == 2 { if hov { 0.34 } else { 0.26 } } else if bi == 3 { if hov { 0.56 } else { 0.46 } } else { if hov { 0.34 } else { 0.26 } }
         let bb = if bi == 0 { 0.44 } else if bi == 1 { 0.34 } else if bi == 2 { 0.76 } else if bi == 3 { 0.86 } else { 0.42 }
-        push_quad(qf, int_to_float(bx), int_to_float(btn_y), int_to_float(b_w), int_to_float(btn_h), rr, gg, bb, 1.0, 8.0, 1.0, 0.38, 0.58)
+        push_quad(qf, (bx as Float), (btn_y as Float), (b_w as Float), (btn_h as Float), rr, gg, bb, 1.0, 8.0, 1.0, 0.38, 0.58)
         qcount += 1
         bi += 1
     }
 
     // 7. Footer Telemetry Pill
-    push_quad(qf, int_to_float(pad), int_to_float(foot_y), int_to_float(inner_w), int_to_float(foot_h), 0.09, 0.13, 0.21, 1.0, 6.0, 1.0, 0.22, 0.32)
+    push_quad(qf, (pad as Float), (foot_y as Float), (inner_w as Float), (foot_h as Float), 0.09, 0.13, 0.21, 1.0, 6.0, 1.0, 0.22, 0.32)
     qcount += 1
 
     // === Pass 2: Dynamic R8 GPU Glyph Atlas Typography ===
@@ -560,7 +560,7 @@ fn render_torch_frame(
         while ac2 < 4 {
             let idx = ar2 * 4 + ac2
             let wv = if idx < len(st.attn_mat) { st.attn_mat[idx] } else { 0.25 }
-            let pct = float_to_int(wv * 100.0 + 0.5)
+            let pct = ((wv * 100.0 + 0.5) as Int)
             window.win_draw_text(text.int_to_text(pct), am_x + ac2 * (acell + agap) + 5, am_y + ar2 * (acell + agap) + 7, 10, true, 248, 250, 252)
             ac2 += 1
         }

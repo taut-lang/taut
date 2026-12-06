@@ -236,7 +236,7 @@ pub pure fn reduce_mean_f64(xs List[Float]) Result[Float, Text] {
     if n == 0 {
         return Err("domain error: reduce_mean_f64 called on empty input")
     }
-    Ok(reduce_sum_f64_kahan(xs) / int_to_float(n))
+    Ok(reduce_sum_f64_kahan(xs) / (n as Float))
 }
 
 // =========================================================================

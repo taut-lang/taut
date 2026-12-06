@@ -120,7 +120,7 @@ impl Int {
     }
 
     pub pure fn to_float(self) Float {
-        int_to_float(self)
+        (self as Float)
     }
 
     pub pure fn parse(s Text) Result[Int, Text] {

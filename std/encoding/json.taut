@@ -196,7 +196,7 @@ pub pure fn json_as_int(v JsonValue) Option[Int] {
 pub pure fn json_as_float(v JsonValue) Option[Float] {
     match v {
         JFloat(f) => Some(f)
-        JInt(n) => Some(int_to_float(n))
+        JInt(n) => Some((n as Float))
         JNull => None
         JBool(_) => None
         JStr(_) => None
@@ -1250,13 +1250,8 @@ impl JsonSerializer {
     }
 
     pure fn pop_comma(inout self) {
-        let d = len(self.need_comma)
-        if d > 0 {
-            var nxt List[Bool] = []
-            for i in 0..(d - 1) {
-                nxt = push(nxt, self.need_comma[i])
-            }
-            self.need_comma = nxt
+        if len(self.need_comma) > 0 {
+            self.need_comma = list_pop_shrink(self.need_comma)
         }
     }
 }
@@ -1383,13 +1378,8 @@ impl JsonDeserializer {
     }
 
     pure fn pop_first(inout self) {
-        let d = len(self.first_stack)
-        if d > 0 {
-            var nxt List[Bool] = []
-            for i in 0..(d - 1) {
-                nxt = push(nxt, self.first_stack[i])
-            }
-            self.first_stack = nxt
+        if len(self.first_stack) > 0 {
+            self.first_stack = list_pop_shrink(self.first_stack)
         }
     }
 
@@ -1397,11 +1387,7 @@ impl JsonDeserializer {
         let d = len(self.variant_resume)
         if d == 0 { return -1 }
         let top = self.variant_resume[d - 1]
-        var nxt List[Int] = []
-        for i in 0..(d - 1) {
-            nxt = push(nxt, self.variant_resume[i])
-        }
-        self.variant_resume = nxt
+        self.variant_resume = list_pop_shrink(self.variant_resume)
         top
     }
 
@@ -1494,21 +1480,10 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
-        match self.begin_seq() {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
+        let _ = self.begin_seq()?
         var out = bytes_new(16)
-        while true {
-            let more = match self.next_seq_elem() {
-                Ok(b) => b
-                Err(e) => { return Err(e) }
-            }
-            if !more { break }
-            let bv = match self.expect_int() {
-                Ok(v) => v
-                Err(e) => { return Err(e) }
-            }
+        while self.next_seq_elem()? {
+            let bv = self.expect_int()?
             if bv < 0 || bv > 255 {
                 return Err(serde.serde_err(self.pos, "JSON byte element out of 0..255 range"))
             }
@@ -1690,10 +1665,7 @@ impl serde.Deserializer for JsonDeserializer {
         }
         if k1 == "value" {
             let val_pos = self.pos
-            match self.skip_value() {
-                Ok(_) => {}
-                Err(e) => { return Err(e) }
-            }
+            let _ = self.skip_value()?
             self.skip_ws()
             if self.pos >= self.n || byte_at(self.src, self.pos) != 44 {
                 return Err(serde.serde_err(self.pos, "expected ',' before enum tag"))
@@ -1743,6 +1715,18 @@ impl serde.Deserializer for JsonDeserializer {
     }
 }
 
+/// Escapes a raw string for JSON string content (without surrounding quotes).
+pub pure fn escape_string(s Text) Text {
+    var b = builder.TextBuilder.new()
+    json_write_escaped(b, s)
+    b.finish()
+}
+
+/// Appends JSON-escaped string content (without surrounding quotes) directly into a `TextBuilder`.
+pub pure fn push_escaped(inout b builder.TextBuilder, s Text) {
+    json_write_escaped(b, s)
+}
+
 /// Streams any `@derive(Serialize)` value directly to compact JSON text (ZERO `JsonValue` AST allocation!).
 pub pure fn to_json_string[T serde.Serialize](val T) Text {
     var s = JsonSerializer.new()
@@ -1753,12 +1737,7 @@ pub pure fn to_json_string[T serde.Serialize](val T) Text {
 /// Streams any `@derive(Deserialize)` value directly from JSON text (ZERO `JsonValue` AST allocation!).
 pub pure fn from_json_string[T serde.Deserialize](src Text) Result[T, serde.SerdeError] {
     var d = JsonDeserializer.new(src)
-    let out = match T.deserialize(d) {
-        Ok(v) => v
-        Err(e) => { return Err(e) }
-    }
-    match d.check_eof() {
-        Ok(_) => Ok(out)
-        Err(e) => Err(e)
-    }
+    let out = T.deserialize(d)?
+    let _ = d.check_eof()?
+    Ok(out)
 }

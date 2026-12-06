@@ -72,10 +72,7 @@ pub record PureLlamaModel {
 }
 
 pub fn pure_llama_load(model_path Text, max_ctx Int) Result[PureLlamaModel, Text] {
-    let pipes = match gpu_rt.ai_compile_pipelines() {
-        Ok(p) => p
-        Err(e) => { return Err(e) }
-    }
+    let pipes = gpu_rt.ai_compile_pipelines()?
     let mmap_buf = gpu_rt.gpu_mmap_file(model_path)
     if mmap_buf == 0 {
         return Err("Failed to mmap GGUF file: " ++ model_path)

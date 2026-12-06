@@ -327,11 +327,11 @@ pub pure fn sample_next_token(
 }
 
 // =========================================================================
-// 4. Pure-Taut Wasm32 SIMD (`-msimd128`) CPU Transformer Fallback Kernels
+// 4. Zero-Allocation Pure-Taut Wasm32 SIMD (`-msimd128`) CPU Transformer Kernels
+//    All hot ops mutate pre-allocated Perceus `inout` scratch buffers in place!
 // =========================================================================
 
-pure fn cpu_embed_q4_0(w Bytes, tok_id Int, d_model Int) List[Float32] {
-    var out = list_filled(d_model, 0.0f32)
+pure fn cpu_embed_q4_0_into(w Bytes, tok_id Int, d_model Int, inout out List[Float32]) {
     let n_blks = d_model / 32
     let row_off = tok_id * n_blks * 18
     for blk in 0..n_blks {
@@ -344,11 +344,9 @@ pure fn cpu_embed_q4_0(w Bytes, tok_id Int, d_model Int) List[Float32] {
             out[base + j + 16] = ((((b >> 4) & 15) - 8) as Float32) * scale
         }
     }
-    out
 }
 
-pure fn cpu_embed_q8_0(w Bytes, tok_id Int, d_model Int) List[Float32] {
-    var out = list_filled(d_model, 0.0f32)
+pure fn cpu_embed_q8_0_into(w Bytes, tok_id Int, d_model Int, inout out List[Float32]) {
     let n_blks = d_model / 32
     let row_off = tok_id * n_blks * 34
     for blk in 0..n_blks {
@@ -359,11 +357,9 @@ pure fn cpu_embed_q8_0(w Bytes, tok_id Int, d_model Int) List[Float32] {
             out[base + j] = gpu_u8_to_i8_f32(bytes_get(w, bo + 2 + j) as Int) * scale
         }
     }
-    out
 }
 
-pub pure fn cpu_rmsnorm(x List[Float32], w_f32 Bytes, d Int, eps Float) List[Float32] {
-    var out = list_filled(d, 0.0f32)
+pure fn cpu_rmsnorm_into(x List[Float32], w_f32 Bytes, d Int, eps Float, inout out List[Float32]) {
     var ss Float32 = 0.0
     for i in 0..d {
         let v = x[i]
@@ -374,11 +370,15 @@ pub pure fn cpu_rmsnorm(x List[Float32], w_f32 Bytes, d Int, eps Float) List[Flo
         let wk = f32_from_bits(bytes_read_u32_le(w_f32, k * 4) as Int)
         out[k] = x[k] * inv * wk
     }
+}
+
+pub pure fn cpu_rmsnorm(x List[Float32], w_f32 Bytes, d Int, eps Float) List[Float32] {
+    var out = list_filled(d, 0.0f32)
+    cpu_rmsnorm_into(x, w_f32, d, eps, out)
     out
 }
 
-pub pure fn cpu_q4_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
-    var out = list_filled(n_rows, 0.0f32)
+pure fn cpu_q4_0_gemv_into(w Bytes, x List[Float32], n_rows Int, k_dim Int, inout out List[Float32]) {
     let n_blks = k_dim / 32
     let row_bytes = n_blks * 18
     for r in 0..n_rows {
@@ -398,11 +398,15 @@ pub pure fn cpu_q4_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[
         }
         out[r] = acc
     }
+}
+
+pub pure fn cpu_q4_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
+    var out = list_filled(n_rows, 0.0f32)
+    cpu_q4_0_gemv_into(w, x, n_rows, k_dim, out)
     out
 }
 
-pure fn cpu_q4_1_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
-    var out = list_filled(n_rows, 0.0f32)
+pure fn cpu_q4_1_gemv_into(w Bytes, x List[Float32], n_rows Int, k_dim Int, inout out List[Float32]) {
     let n_blks = k_dim / 32
     let row_bytes = n_blks * 20
     for r in 0..n_rows {
@@ -426,11 +430,9 @@ pure fn cpu_q4_1_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Floa
         }
         out[r] = acc
     }
-    out
 }
 
-pure fn cpu_q8_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
-    var out = list_filled(n_rows, 0.0f32)
+pure fn cpu_q8_0_gemv_into(w Bytes, x List[Float32], n_rows Int, k_dim Int, inout out List[Float32]) {
     let n_blks = k_dim / 32
     let row_bytes = n_blks * 34
     for r in 0..n_rows {
@@ -448,28 +450,21 @@ pure fn cpu_q8_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Floa
         }
         out[r] = acc
     }
-    out
 }
 
-pure fn cpu_add_f32_bytes(a List[Float32], bias_f32 Bytes, n Int) List[Float32] {
-    var out = list_filled(n, 0.0f32)
+pure fn cpu_add_f32_bytes_inplace(inout a List[Float32], bias_f32 Bytes, n Int) {
     for i in 0..n {
-        out[i] = a[i] + f32_from_bits(bytes_read_u32_le(bias_f32, i * 4) as Int)
+        a[i] = a[i] + f32_from_bits(bytes_read_u32_le(bias_f32, i * 4) as Int)
     }
-    out
 }
 
-pure fn cpu_add_vec(a List[Float32], b List[Float32], n Int) List[Float32] {
-    var out = list_filled(n, 0.0f32)
+pure fn cpu_add_vec_inplace(inout a List[Float32], b List[Float32], n Int) {
     for i in 0..n {
-        out[i] = a[i] + b[i]
+        a[i] = a[i] + b[i]
     }
-    out
 }
 
-pure fn cpu_rope(vec List[Float32], pos Int, n_heads Int, hd Int, is_neox Int, rope_theta Float) List[Float32] {
-    let total = n_heads * hd
-    var out = list_filled(total, 0.0f32)
+pure fn cpu_rope_inplace(inout vec List[Float32], pos Int, n_heads Int, hd Int, is_neox Int, rope_theta Float) {
     let half_d = hd / 2
     let theta32 = rope_theta as Float32
     for h in 0..n_heads {
@@ -483,14 +478,13 @@ pure fn cpu_rope(vec List[Float32], pos Int, n_heads Int, hd Int, is_neox Int, r
             let i1 = if is_neox != 0 { h * hd + pair + half_d } else { h * hd + pair * 2 + 1 }
             let v0 = vec[i0]
             let v1 = vec[i1]
-            out[i0] = v0 * cs - v1 * sn
-            out[i1] = v0 * sn + v1 * cs
+            vec[i0] = v0 * cs - v1 * sn
+            vec[i1] = v0 * sn + v1 * cs
         }
     }
-    out
 }
 
-pure fn cpu_gqa_attn_at(
+pure fn cpu_gqa_attn_into(
     q List[Float32],
     kcache List[Float32],
     vcache List[Float32],
@@ -500,13 +494,13 @@ pure fn cpu_gqa_attn_at(
     n_kv Int,
     hd Int,
     max_ctx Int,
-) List[Float32] {
-    var out = list_filled(n_heads * hd, 0.0f32)
+    inout scores List[Float32],
+    inout out List[Float32],
+) {
     let raw_ratio = if n_kv > 0 { n_heads / n_kv } else { 1 }
     let gqa_ratio = if raw_ratio > 0 { raw_ratio } else { 1 }
     let inv_sqrt_hd = if hd > 0 { gpu_rsqrt(hd as Float32) } else { 1.0f32 }
 
-    var scores = list_filled(if seq_len > 0 { seq_len } else { 1 }, 0.0f32)
     for h in 0..n_heads {
         let kv_h = h / gqa_ratio
         let q_base = h * hd
@@ -540,7 +534,13 @@ pure fn cpu_gqa_attn_at(
             out[q_base + d2] = acc * inv_sum
         }
     }
-    out
+}
+
+pure fn cpu_swiglu_inplace(inout gate List[Float32], up List[Float32], n Int) {
+    for i in 0..n {
+        let g = gate[i]
+        gate[i] = (g / (1.0f32 + gpu_exp(-g))) * up[i]
+    }
 }
 
 pub pure fn cpu_swiglu(gate List[Float32], up List[Float32], n Int) List[Float32] {
@@ -554,7 +554,8 @@ pub pure fn cpu_swiglu(gate List[Float32], up List[Float32], n Int) List[Float32
 
 // =========================================================================
 // 5. Full Pure-Taut Wasm32 SIMD CPU Transformer Model (1 JS <-> Wasm call/token!)
-//    Uses `@derive(Default)` + Perceus `inout` unique in-place KV cache updates.
+//    Uses `@derive(Default)` + Perceus `inout` pre-allocated scratch buffers
+//    so `cpu_model_forward_token` runs with ZERO per-layer heap allocations!
 // =========================================================================
 
 @derive(Default)
@@ -576,11 +577,8 @@ pub record CpuLayer {
     wdown     Bytes
     wdown_ty  Int
     bq        Bytes
-    has_bq    Bool
     bk        Bytes
-    has_bk    Bool
     bv        Bytes
-    has_bv    Bool
 }
 
 @derive(Default)
@@ -601,16 +599,31 @@ pub record CpuModel {
     out_norm   Bytes
     lm_head    Bytes
     lm_head_ty Int
-    has_lm     Bool
     layers     List[CpuLayer]
     k_cache    List[Float32]
     v_cache    List[Float32]
+    // Pre-allocated decode scratch buffers (reused in-place via Perceus unique `inout`!)
+    buf_x      List[Float32]
+    buf_xn     List[Float32]
+    buf_q      List[Float32]
+    buf_k      List[Float32]
+    buf_v      List[Float32]
+    buf_attn   List[Float32]
+    buf_o      List[Float32]
+    buf_gate   List[Float32]
+    buf_up     List[Float32]
+    buf_scores List[Float32]
+    buf_logits List[Float32]
 }
 
-pure fn cpu_gemv_dispatch(w Bytes, ty Int, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
-    if ty == 2 { return cpu_q4_0_gemv(w, x, n_rows, k_dim) }
-    if ty == 3 { return cpu_q4_1_gemv(w, x, n_rows, k_dim) }
-    cpu_q8_0_gemv(w, x, n_rows, k_dim)
+pure fn cpu_gemv_into(w Bytes, ty Int, x List[Float32], n_rows Int, k_dim Int, inout out List[Float32]) {
+    if ty == 2 {
+        cpu_q4_0_gemv_into(w, x, n_rows, k_dim, out)
+    } else if ty == 3 {
+        cpu_q4_1_gemv_into(w, x, n_rows, k_dim, out)
+    } else {
+        cpu_q8_0_gemv_into(w, x, n_rows, k_dim, out)
+    }
 }
 
 pub pure fn cpu_model_create(
@@ -644,8 +657,21 @@ pub pure fn cpu_model_create(
     }
     m.layers = layers
     let kv_total = n_layers * n_kv * max_ctx * head_dim
+    let q_dim = n_heads * head_dim
+    let kv_dim = n_kv * head_dim
     m.k_cache = list_filled(if kv_total > 0 { kv_total } else { 1 }, 0.0f32)
     m.v_cache = list_filled(if kv_total > 0 { kv_total } else { 1 }, 0.0f32)
+    m.buf_x = list_filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
+    m.buf_xn = list_filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
+    m.buf_q = list_filled(if q_dim > 0 { q_dim } else { 1 }, 0.0f32)
+    m.buf_k = list_filled(if kv_dim > 0 { kv_dim } else { 1 }, 0.0f32)
+    m.buf_v = list_filled(if kv_dim > 0 { kv_dim } else { 1 }, 0.0f32)
+    m.buf_attn = list_filled(if q_dim > 0 { q_dim } else { 1 }, 0.0f32)
+    m.buf_o = list_filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
+    m.buf_gate = list_filled(if d_ff > 0 { d_ff } else { 1 }, 0.0f32)
+    m.buf_up = list_filled(if d_ff > 0 { d_ff } else { 1 }, 0.0f32)
+    m.buf_scores = list_filled(if max_ctx > 0 { max_ctx } else { 1 }, 0.0f32)
+    m.buf_logits = list_filled(if vocab > 0 { vocab } else { 1 }, 0.0f32)
     m
 }
 
@@ -659,7 +685,6 @@ pub pure fn cpu_model_set_global(inout m CpuModel, slot Int, data Bytes, ty Int)
     } else if slot == 2 {
         m.lm_head = data
         m.lm_head_ty = ty
-        m.has_lm = true
     }
     0
 }
@@ -677,14 +702,15 @@ pub pure fn cpu_model_set_layer(inout m CpuModel, layer Int, slot Int, data Byte
     else if slot == 6 { ly.wgate = data; ly.wgate_ty = ty }
     else if slot == 7 { ly.wup = data; ly.wup_ty = ty }
     else if slot == 8 { ly.wdown = data; ly.wdown_ty = ty }
-    else if slot == 9 { ly.bq = data; ly.has_bq = true }
-    else if slot == 10 { ly.bk = data; ly.has_bk = true }
-    else if slot == 11 { ly.bv = data; ly.has_bv = true }
+    else if slot == 9 { ly.bq = data }
+    else if slot == 10 { ly.bk = data }
+    else if slot == 11 { ly.bv = data }
     m.layers[layer] = ly
     0
 }
 
-// Runs the complete N-layer Transformer forward pass + KV scatter + LM head + sampler inside Wasm32 SIMD!
+// Runs the complete N-layer Transformer forward pass + KV scatter + LM head + sampler inside Wasm32 SIMD
+// with ZERO per-layer allocations (all intermediate tensors live in pre-allocated Perceus scratch buffers).
 pub pure fn cpu_model_forward_token(
     inout m CpuModel,
     tok_id Int,
@@ -705,56 +731,60 @@ pub pure fn cpu_model_forward_token(
     let max_ctx = m.max_ctx
     let layer_kv_stride = n_kv * max_ctx * hd
 
-    var x = if m.embd_ty == 2 {
-        cpu_embed_q4_0(m.embd, tok_id, d_model)
+    if m.embd_ty == 2 {
+        cpu_embed_q4_0_into(m.embd, tok_id, d_model, m.buf_x)
     } else {
-        cpu_embed_q8_0(m.embd, tok_id, d_model)
+        cpu_embed_q8_0_into(m.embd, tok_id, d_model, m.buf_x)
     }
 
     for l in 0..m.n_layers {
         let ly = m.layers[l]
-        let xn = cpu_rmsnorm(x, ly.attn_norm, d_model, m.rms_eps)
-        var q = cpu_gemv_dispatch(ly.wq, ly.wq_ty, xn, q_dim, d_model)
-        var k = cpu_gemv_dispatch(ly.wk, ly.wk_ty, xn, kv_dim, d_model)
-        var v = cpu_gemv_dispatch(ly.wv, ly.wv_ty, xn, kv_dim, d_model)
-        if ly.has_bq { q = cpu_add_f32_bytes(q, ly.bq, q_dim) }
-        if ly.has_bk { k = cpu_add_f32_bytes(k, ly.bk, kv_dim) }
-        if ly.has_bv { v = cpu_add_f32_bytes(v, ly.bv, kv_dim) }
+        cpu_rmsnorm_into(m.buf_x, ly.attn_norm, d_model, m.rms_eps, m.buf_xn)
+        cpu_gemv_into(ly.wq, ly.wq_ty, m.buf_xn, q_dim, d_model, m.buf_q)
+        cpu_gemv_into(ly.wk, ly.wk_ty, m.buf_xn, kv_dim, d_model, m.buf_k)
+        cpu_gemv_into(ly.wv, ly.wv_ty, m.buf_xn, kv_dim, d_model, m.buf_v)
+        if bytes_len(ly.bq) > 0 { cpu_add_f32_bytes_inplace(m.buf_q, ly.bq, q_dim) }
+        if bytes_len(ly.bk) > 0 { cpu_add_f32_bytes_inplace(m.buf_k, ly.bk, kv_dim) }
+        if bytes_len(ly.bv) > 0 { cpu_add_f32_bytes_inplace(m.buf_v, ly.bv, kv_dim) }
 
-        q = cpu_rope(q, pos, n_heads, hd, m.is_neox, m.rope_theta)
-        k = cpu_rope(k, pos, n_kv, hd, m.is_neox, m.rope_theta)
+        cpu_rope_inplace(m.buf_q, pos, n_heads, hd, m.is_neox, m.rope_theta)
+        cpu_rope_inplace(m.buf_k, pos, n_kv, hd, m.is_neox, m.rope_theta)
 
         let layer_kv_off = l * layer_kv_stride
         for kh in 0..n_kv {
             let dst_base = layer_kv_off + (kh * max_ctx + pos) * hd
             let src_base = kh * hd
             for d in 0..hd {
-                m.k_cache[dst_base + d] = k[src_base + d]
-                m.v_cache[dst_base + d] = v[src_base + d]
+                m.k_cache[dst_base + d] = m.buf_k[src_base + d]
+                m.v_cache[dst_base + d] = m.buf_v[src_base + d]
             }
         }
 
-        let attn = cpu_gqa_attn_at(q, m.k_cache, m.v_cache, layer_kv_off, pos + 1, n_heads, n_kv, hd, max_ctx)
-        let o = cpu_gemv_dispatch(ly.wo, ly.wo_ty, attn, d_model, q_dim)
-        x = cpu_add_vec(x, o, d_model)
+        cpu_gqa_attn_into(
+            m.buf_q, m.k_cache, m.v_cache,
+            layer_kv_off, pos + 1, n_heads, n_kv, hd, max_ctx,
+            m.buf_scores, m.buf_attn,
+        )
+        cpu_gemv_into(ly.wo, ly.wo_ty, m.buf_attn, d_model, q_dim, m.buf_o)
+        cpu_add_vec_inplace(m.buf_x, m.buf_o, d_model)
 
-        let fn_x = cpu_rmsnorm(x, ly.ffn_norm, d_model, m.rms_eps)
-        let gate = cpu_gemv_dispatch(ly.wgate, ly.wgate_ty, fn_x, d_ff, d_model)
-        let up = cpu_gemv_dispatch(ly.wup, ly.wup_ty, fn_x, d_ff, d_model)
-        let swi = cpu_swiglu(gate, up, d_ff)
-        let down = cpu_gemv_dispatch(ly.wdown, ly.wdown_ty, swi, d_model, d_ff)
-        x = cpu_add_vec(x, down, d_model)
+        cpu_rmsnorm_into(m.buf_x, ly.ffn_norm, d_model, m.rms_eps, m.buf_xn)
+        cpu_gemv_into(ly.wgate, ly.wgate_ty, m.buf_xn, d_ff, d_model, m.buf_gate)
+        cpu_gemv_into(ly.wup, ly.wup_ty, m.buf_xn, d_ff, d_model, m.buf_up)
+        cpu_swiglu_inplace(m.buf_gate, m.buf_up, d_ff)
+        cpu_gemv_into(ly.wdown, ly.wdown_ty, m.buf_gate, d_model, d_ff, m.buf_o)
+        cpu_add_vec_inplace(m.buf_x, m.buf_o, d_model)
     }
 
     if want_logits == 0 { return -1 }
 
-    let out_xn = cpu_rmsnorm(x, m.out_norm, d_model, m.rms_eps)
-    let logits = if m.has_lm {
-        cpu_gemv_dispatch(m.lm_head, m.lm_head_ty, out_xn, m.vocab, d_model)
+    cpu_rmsnorm_into(m.buf_x, m.out_norm, d_model, m.rms_eps, m.buf_xn)
+    if bytes_len(m.lm_head) > 0 {
+        cpu_gemv_into(m.lm_head, m.lm_head_ty, m.buf_xn, m.vocab, d_model, m.buf_logits)
     } else {
-        cpu_gemv_dispatch(m.embd, m.embd_ty, out_xn, m.vocab, d_model)
+        cpu_gemv_into(m.embd, m.embd_ty, m.buf_xn, m.vocab, d_model, m.buf_logits)
     }
-    sample_next_token(logits, m.vocab, temp_milli, top_k, top_p_milli, seed)
+    sample_next_token(m.buf_logits, m.vocab, temp_milli, top_k, top_p_milli, seed)
 }
 
 pub fn main() Int {

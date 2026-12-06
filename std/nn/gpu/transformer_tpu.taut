@@ -329,8 +329,8 @@ pub fn shlo_llama3_gqa_int8mxu_unrolled(
     let wdks = text.int_to_text(wd_k_in)
     let wfks = text.int_to_text(wf_k_in)
     let wt = if mode == 16 { "bf16" } else if mode == 88 || mode == 488 { "i8" } else { "i4" }
-    let inv_d = float_to_text(1.0 / int_to_float(d))
-    let inv_sqrt_dh = float_to_text(1.0 / (gpu_sqrt(int_to_float(dh) as Float32) as Float))
+    let inv_d = float_to_text(1.0 / (d as Float))
+    let inv_sqrt_dh = float_to_text(1.0 / (gpu_sqrt((dh as Float) as Float32) as Float))
 
     let out = buf_new()
     let _ = buf_push_str(out, "module @taut_tpu_llama3_gqa_int8mxu {\n"
@@ -458,8 +458,8 @@ pub fn shlo_llama3_fused_unrolled(
     let wo_cs = text.int_to_text(wo_c)
     let gu_cs = text.int_to_text(gu_c)
     let wd_cs = text.int_to_text(wd_c)
-    let inv_d = float_to_text(1.0 / int_to_float(d))
-    let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt(int_to_float(d) as Float32) as Float))
+    let inv_d = float_to_text(1.0 / (d as Float))
+    let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
 
     let out = buf_new()
     let _ = buf_push_str(out, "module @taut_tpu_llama3_fused_unrolled {\n"
@@ -574,8 +574,8 @@ pub fn shlo_llama3_block_bf16(seq Int where self > 0, d Int where self > 0, dff 
     let s = text.int_to_text(seq)
     let ds = text.int_to_text(d)
     let fs = text.int_to_text(dff)
-    let inv_d = float_to_text(1.0 / int_to_float(d))
-    let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt(int_to_float(d) as Float32) as Float))
+    let inv_d = float_to_text(1.0 / (d as Float))
+    let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
     "module @taut_tpu_llama3_block {\n"
     ++ "  func.func public @main(\n"
     ++ f"    %x: tensor<{s}x{ds}xbf16>,\n"
@@ -668,8 +668,8 @@ pub fn shlo_llama3_full_model(n_layers Int where self > 0, seq Int where self > 
     let ds = text.int_to_text(d)
     let fs = text.int_to_text(dff)
     let wt = if w8 { "i8" } else { "bf16" }
-    let inv_d = float_to_text(1.0 / int_to_float(d))
-    let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt(int_to_float(d) as Float32) as Float))
+    let inv_d = float_to_text(1.0 / (d as Float))
+    let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
     let conv_q = if w8 {
         f"      %wq = stablehlo.convert %wq_r : (tensor<{ds}x{ds}xi8>) -> tensor<{ds}x{ds}xbf16>\n"
         ++ f"      %wk = stablehlo.convert %wk_r : (tensor<{ds}x{ds}xi8>) -> tensor<{ds}x{ds}xbf16>\n"

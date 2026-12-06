@@ -520,10 +520,7 @@ pure fn sample_exp_approx(x Float) Float {
 
 impl LLM {
     pub fn load(path Text, max_ctx types.Positive = 2048) Result[LLM, Text] {
-        let pipes = match hal.ai_compile_llm_pipelines() {
-            Ok(p) => p
-            Err(e) => { return Err(e) }
-        }
+        let pipes = hal.ai_compile_llm_pipelines()?
         let mmap_buf = hal.ai_mmap_file(path)
         if mmap_buf == 0 {
             return Err("Failed to load GGUF model: " ++ path)

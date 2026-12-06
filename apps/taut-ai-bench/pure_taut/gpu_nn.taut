@@ -331,8 +331,8 @@ pub record LayerNorm {
 
 impl LayerNorm {
     pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNorm, Text] {
-        let w = match vb.tensor_1d("weight", tensor_nn.DTYPE_F16, d_model) { Ok(t) => t Err(e) => { return Err(e) } }
-        let b = match vb.tensor_1d("bias", tensor_nn.DTYPE_F16, d_model) { Ok(t) => t Err(e) => { return Err(e) } }
+        let w = vb.tensor_1d("weight", tensor_nn.DTYPE_F16, d_model)?
+        let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F16, d_model)?
         Ok(LayerNorm { weight = w, bias = b, d_model = d_model, eps = eps })
     }
 
@@ -426,14 +426,8 @@ impl Conv1d {
         out_channels Int,
         stride Int,
     ) Result[Conv1d, Text] {
-        let w = match vb.tensor_3d("weight", tensor_nn.DTYPE_F16, out_channels, in_channels, 3) {
-            Ok(t) => t
-            Err(e) => { return Err(e) }
-        }
-        let b = match vb.tensor_1d("bias", tensor_nn.DTYPE_F16, out_channels) {
-            Ok(t) => t
-            Err(e) => { return Err(e) }
-        }
+        let w = vb.tensor_3d("weight", tensor_nn.DTYPE_F16, out_channels, in_channels, 3)?
+        let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F16, out_channels)?
         Ok(Conv1d {
             weight = w,
             bias = b,
@@ -571,10 +565,7 @@ pub record Linear {
 
 impl Linear {
     pub pure fn load(vb tensor_nn.VarBuilder, in_features Int, out_features Int, with_bias Bool) Result[Linear, Text] {
-        let w = match vb.tensor_2d("weight", tensor_nn.DTYPE_F16, out_features, in_features) {
-            Ok(t) => t
-            Err(e) => { return Err(e) }
-        }
+        let w = vb.tensor_2d("weight", tensor_nn.DTYPE_F16, out_features, in_features)?
         let b = if with_bias {
             vb.tensor_opt_1d("bias", tensor_nn.DTYPE_F16, out_features)
         } else {
@@ -767,9 +758,9 @@ pub record SwiGLUMLP {
 
 impl SwiGLUMLP {
     pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, d_ff Int) Result[SwiGLUMLP, Text] {
-        let g = match Q8Linear.load(vb, "ffn_gate.weight", d_model, d_ff, 2) { Ok(x) => x Err(e) => { return Err(e) } }
-        let u = match Q8Linear.load(vb, "ffn_up.weight", d_model, d_ff, 2) { Ok(x) => x Err(e) => { return Err(e) } }
-        let d = match Q8Linear.load(vb, "ffn_down.weight", d_ff, d_model, 8) { Ok(x) => x Err(e) => { return Err(e) } }
+        let g = Q8Linear.load(vb, "ffn_gate.weight", d_model, d_ff, 2)?
+        let u = Q8Linear.load(vb, "ffn_up.weight", d_model, d_ff, 2)?
+        let d = Q8Linear.load(vb, "ffn_down.weight", d_ff, d_model, 8)?
         Ok(SwiGLUMLP { gate = g, up = u, down = d })
     }
 
@@ -848,10 +839,10 @@ impl PagedGQAAttn {
         head_dim Int,
     ) Result[PagedGQAAttn, Text] {
         let kv_dim = n_kv * head_dim
-        let wq = match Q8Linear.load(vb, "attn_q.weight", d_model, d_model, 4) { Ok(x) => x Err(e) => { return Err(e) } }
-        let wk = match Q8Linear.load(vb, "attn_k.weight", d_model, kv_dim, 8) { Ok(x) => x Err(e) => { return Err(e) } }
-        let wv = match Q8Linear.load(vb, "attn_v.weight", d_model, kv_dim, 8) { Ok(x) => x Err(e) => { return Err(e) } }
-        let wo = match Q8Linear.load(vb, "attn_output.weight", d_model, d_model, 4) { Ok(x) => x Err(e) => { return Err(e) } }
+        let wq = Q8Linear.load(vb, "attn_q.weight", d_model, d_model, 4)?
+        let wk = Q8Linear.load(vb, "attn_k.weight", d_model, kv_dim, 8)?
+        let wv = Q8Linear.load(vb, "attn_v.weight", d_model, kv_dim, 8)?
+        let wo = Q8Linear.load(vb, "attn_output.weight", d_model, d_model, 4)?
         Ok(PagedGQAAttn {
             wq = wq, wk = wk, wv = wv, wo = wo,
             layer_idx = layer_idx, n_heads = n_heads, n_kv = n_kv, head_dim = head_dim,
@@ -935,10 +926,10 @@ impl LlamaBlock {
     pub pure fn load(vb tensor_nn.VarBuilder, layer_idx Int, meta pure_gguf.GgufModelMeta) Result[LlamaBlock, Text] {
         let d = meta.d_model
         let hd = if meta.n_heads > 0 { d / meta.n_heads } else { 64 }
-        let an = match RMSNorm.load(vb, "attn_norm.weight", d, meta.rms_eps) { Ok(x) => x Err(e) => { return Err(e) } }
-        let at = match PagedGQAAttn.load(vb, layer_idx, d, meta.n_heads, meta.n_kv, hd) { Ok(x) => x Err(e) => { return Err(e) } }
-        let fn_ = match RMSNorm.load(vb, "ffn_norm.weight", d, meta.rms_eps) { Ok(x) => x Err(e) => { return Err(e) } }
-        let ml = match SwiGLUMLP.load(vb, d, meta.d_ff) { Ok(x) => x Err(e) => { return Err(e) } }
+        let an = RMSNorm.load(vb, "attn_norm.weight", d, meta.rms_eps)?
+        let at = PagedGQAAttn.load(vb, layer_idx, d, meta.n_heads, meta.n_kv, hd)?
+        let fn_ = RMSNorm.load(vb, "ffn_norm.weight", d, meta.rms_eps)?
+        let ml = SwiGLUMLP.load(vb, d, meta.d_ff)?
         Ok(LlamaBlock { attn_norm = an, attn = at, ffn_norm = fn_, mlp = ml })
     }
 }
@@ -969,26 +960,14 @@ pub record LlamaModel {
 impl LlamaModel {
     pub pure fn load(vb tensor_nn.VarBuilder, meta pure_gguf.GgufModelMeta) Result[LlamaModel, Text] {
         let d = meta.d_model
-        let emb = match EmbeddingQ8.load(vb, "token_embd.weight", meta.vocab_size, d) {
-            Ok(x) => x
-            Err(e) => { return Err(e) }
-        }
+        let emb = EmbeddingQ8.load(vb, "token_embd.weight", meta.vocab_size, d)?
         let lm_name = if vb.has("output.weight") { "output.weight" } else { "token_embd.weight" }
-        let lm = match Q8Linear.load(vb, lm_name, d, meta.vocab_size, 1) {
-            Ok(x) => x
-            Err(e) => { return Err(e) }
-        }
-        let on = match RMSNorm.load(vb, "output_norm.weight", d, meta.rms_eps) {
-            Ok(x) => x
-            Err(e) => { return Err(e) }
-        }
+        let lm = Q8Linear.load(vb, lm_name, d, meta.vocab_size, 1)?
+        let on = RMSNorm.load(vb, "output_norm.weight", d, meta.rms_eps)?
         var seq = Sequential.new()
         var l = 0
         while l < meta.n_layers {
-            let blk = match LlamaBlock.load(vb.pp("blk").pp(text.int_to_text(l)), l, meta) {
-                Ok(b) => b
-                Err(e) => { return Err(e) }
-            }
+            let blk = LlamaBlock.load(vb.pp("blk").pp(text.int_to_text(l)), l, meta)?
             seq = seq.add(blk)
             l += 1
         }
@@ -1053,10 +1032,7 @@ pub record LinearF32 {
 
 impl LinearF32 {
     pub pure fn load(vb tensor_nn.VarBuilder, in_features Int, out_features Int, with_bias Bool) Result[LinearF32, Text] {
-        let w = match vb.tensor_2d("weight", tensor_nn.DTYPE_F32, out_features, in_features) {
-            Ok(t) => t
-            Err(e) => { return Err(e) }
-        }
+        let w = vb.tensor_2d("weight", tensor_nn.DTYPE_F32, out_features, in_features)?
         let b = if with_bias {
             vb.tensor_opt_1d("bias", tensor_nn.DTYPE_F32, out_features)
         } else {
@@ -1126,14 +1102,14 @@ pub record LayerNormF32 {
 
 impl LayerNormF32 {
     pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNormF32, Text] {
-        let w = match vb.tensor_1d("weight", tensor_nn.DTYPE_F32, d_model) { Ok(t) => t Err(e) => { return Err(e) } }
-        let b = match vb.tensor_1d("bias", tensor_nn.DTYPE_F32, d_model) { Ok(t) => t Err(e) => { return Err(e) } }
+        let w = vb.tensor_1d("weight", tensor_nn.DTYPE_F32, d_model)?
+        let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F32, d_model)?
         Ok(LayerNormF32 { weight = w, bias = b, d_model = d_model, eps = eps })
     }
 
     pub pure fn load_gamma_beta(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNormF32, Text] {
-        let w = match vb.tensor_1d("gamma", tensor_nn.DTYPE_F32, d_model) { Ok(t) => t Err(e) => { return Err(e) } }
-        let b = match vb.tensor_1d("beta", tensor_nn.DTYPE_F32, d_model) { Ok(t) => t Err(e) => { return Err(e) } }
+        let w = vb.tensor_1d("gamma", tensor_nn.DTYPE_F32, d_model)?
+        let b = vb.tensor_1d("beta", tensor_nn.DTYPE_F32, d_model)?
         Ok(LayerNormF32 { weight = w, bias = b, d_model = d_model, eps = eps })
     }
 
@@ -1216,14 +1192,8 @@ impl Conv1dF32 {
         padding Int,
         dilation Int,
     ) Result[Conv1dF32, Text] {
-        let w = match vb.tensor_3d("weight", tensor_nn.DTYPE_F32, out_channels, in_channels, kernel_size) {
-            Ok(t) => t
-            Err(e) => { return Err(e) }
-        }
-        let b = match vb.tensor_1d("bias", tensor_nn.DTYPE_F32, out_channels) {
-            Ok(t) => t
-            Err(e) => { return Err(e) }
-        }
+        let w = vb.tensor_3d("weight", tensor_nn.DTYPE_F32, out_channels, in_channels, kernel_size)?
+        let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F32, out_channels)?
         Ok(Conv1dF32 {
             weight = w,
             bias = b,

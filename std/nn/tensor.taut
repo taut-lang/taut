@@ -58,8 +58,8 @@ pub pure fn nn_exp(x Float) Float {
     let ln2 = 0.6931471805599453
     let inv_ln2 = 1.4426950408889634
     let kf = xc * inv_ln2
-    let k = if kf >= 0.0 { float_to_int(kf + 0.5) } else { float_to_int(kf - 0.5) }
-    let r = xc - int_to_float(k) * ln2
+    let k = if kf >= 0.0 { ((kf + 0.5) as Int) } else { ((kf - 0.5) as Int) }
+    let r = xc - (k as Float) * ln2
     // Degree-10 Horner Taylor polynomial on |r| <= 0.347 (accuracy < 1e-13)
     var p = 1.0 + r / 10.0
     p = 1.0 + r * p / 9.0
@@ -110,7 +110,7 @@ pub pure fn nn_ln(x Float) Float {
     sum += term / 9.0
     term = term * y2
     sum += term / 11.0
-    2.0 * sum + int_to_float(k) * 0.6931471805599453
+    2.0 * sum + (k as Float) * 0.6931471805599453
 }
 
 pub pure fn nn_tanh(x Float) Float {
@@ -128,7 +128,7 @@ pub pure fn nn_tanh(x Float) Float {
 /// Deterministic LCG pseudo-random initializer in `[-scale, scale]` for reproducible neural weights.
 pub pure fn nn_det_weight(seed Int, idx Int, scale Float) Float {
     let h = ((seed * 1103515245 + idx * 12345 + 98765) % 20001) - 10000
-    (int_to_float(h) / 10000.0) * scale
+    ((h as Float) / 10000.0) * scale
 }
 
 // =========================================================================

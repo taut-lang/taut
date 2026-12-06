@@ -1,17 +1,18 @@
-// Domain models with Taut refinement types + automatic JSON / JsonSchema derivation!
+// Domain models with Taut refinement types + automatic streaming Serde / JsonSchema derivation!
 import std.core.types
+import std.encoding.serde
 import std.encoding.json
 
 pub type UserId = Int where self > 0
 pub type UserAge = Int where 0 <= self && self <= 150
 
-@derive(ToJson, FromJson, JsonSchema)
+@derive(Serialize, Deserialize, JsonSchema)
 pub record CreateUserReq {
     name Text
     age  UserAge
 }
 
-@derive(ToJson, FromJson, JsonSchema)
+@derive(Serialize, Deserialize, JsonSchema)
 pub record UserDto {
     id   UserId
     name Text

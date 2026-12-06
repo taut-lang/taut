@@ -4364,6 +4364,17 @@ impl CheckerCtx {
                     && self.expr_smt_encodable(body)
             }
             ExprKind::Unary { expr: inner, .. } => self.expr_smt_encodable(inner),
+            ExprKind::Cast { expr: inner, ty } => {
+                let base = self.resolve_base_type(ty);
+                let supported = matches!(
+                    &base,
+                    TypeExpr::Named { name, args, .. }
+                        if args.is_empty()
+                            && ScalarKind::from_name(name)
+                                .is_some_and(|sk| !matches!(sk, ScalarKind::F16 | ScalarKind::BF16))
+                );
+                supported && self.expr_smt_encodable(inner)
+            }
             ExprKind::Binary { op, left, right } => {
                 !matches!(op, BinOp::Concat)
                     && self.expr_smt_encodable(left)

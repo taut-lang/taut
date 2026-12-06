@@ -3,6 +3,7 @@
 
 import std.core.types
 import std.core.ops
+import std.encoding.serde
 import std.encoding.json
 import std.text.builder
 import std.db.ddl as db
@@ -72,7 +73,7 @@ build_openapi_31_catalog!()
 build_static_endpoint_dispatcher!()
 
 /// Verified API response envelope with compile-time derived JSON codec & JSON Schema!
-@derive(ToJson, FromJson, JsonSchema)
+@derive(Serialize, Deserialize, JsonSchema)
 pub record ApiEnvelope {
     status  Int where self >= 100 && self <= 599
     code    Text

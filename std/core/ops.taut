@@ -308,7 +308,7 @@ impl Display for Float {
 
 impl Float {
     pub pure fn to_int(self) Int {
-        float_to_int(self)
+        (self as Int)
     }
 
     pub pure fn to_text(self) Text {

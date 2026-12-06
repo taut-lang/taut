@@ -41,8 +41,8 @@ pub pure fn c_abs2(a Complex) Float {
 
 /// Range-reduced pure-Taut `sin(x)` accurate to `< 1e-13` across all finite angles.
 pub pure fn sin_f64(x Float) Float {
-    let k = float_to_int(x / math.TAU)
-    var r = x - int_to_float(k) * math.TAU
+    let k = ((x / math.TAU) as Int)
+    var r = x - (k as Float) * math.TAU
     while r > math.PI { r = r - math.TAU }
     while r < (0.0 - math.PI) { r = r + math.TAU }
     // Fold to [-PI/2, PI/2]
@@ -86,7 +86,7 @@ pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex] {
     if n == 0 {
         return []
     }
-    let nf = int_to_float(n)
+    let nf = (n as Float)
     let sign = if inverse { 1.0 } else { -1.0 }
     var out List[Complex] = []
     var k = 0
@@ -95,7 +95,7 @@ pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex] {
         var im = 0.0
         var t = 0
         while t < n {
-            let angle = sign * math.TAU * int_to_float((k * t) % n) / nf
+            let angle = sign * math.TAU * (((k * t) % n) as Float) / nf
             let c = cos_f64(angle)
             let s = sin_f64(angle)
             let xt = xs[t]
@@ -146,12 +146,12 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
     var stage_len = 2
     while stage_len <= n {
         let half = stage_len >> 1
-        let ang_step = sign * math.TAU / int_to_float(stage_len)
+        let ang_step = sign * math.TAU / (stage_len as Float)
         var start = 0
         while start < n {
             var k = 0
             while k < half {
-                let ang = ang_step * int_to_float(k)
+                let ang = ang_step * (k as Float)
                 let w = Complex { re = cos_f64(ang), im = sin_f64(ang) }
                 let u = buf[start + k]
                 let v = c_mul(w, buf[start + k + half])
@@ -164,7 +164,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
         stage_len = stage_len << 1
     }
     if inverse {
-        let nf = int_to_float(n)
+        let nf = (n as Float)
         var idx = 0
         while idx < n {
             let cur = buf[idx]

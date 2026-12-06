@@ -1,6 +1,7 @@
 // packages/taut-web/web_test.taut — Verification & Zero-Leak Tests for `taut_web`
 
 import std.core.ops
+import std.encoding.serde
 import std.encoding.json
 import std.db.pool as dbpool
 import std.db.postgres
@@ -39,8 +40,8 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
 
     // 3. Derived JSON + JsonSchema on refined ApiEnvelope
     let env = ApiEnvelope { status = 200, code = "OK", message = "ready" }
-    let encoded = json.json_encode(env)
-    match json.json_decode[ApiEnvelope](encoded) {
+    let encoded = json.to_json_string(env)
+    match json.from_json_string[ApiEnvelope](encoded) {
         Ok(dec) => {
             assert dec.status == 200 && dec.code == "OK" && dec.message == "ready"
         }

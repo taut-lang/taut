@@ -165,7 +165,7 @@ pure fn pack_u32_le(v0 Int, v1 Int, v2 Int, v3 Int) Bytes {
 }
 
 pure fn fmt_usd(v Float) Text {
-    let n = float_to_int(v + 0.5)
+    let n = ((v + 0.5) as Int)
     let neg = n < 0
     let a = if neg { 0 - n } else { n }
     let thou = a / 1000
@@ -180,7 +180,7 @@ pure fn fmt_usd(v Float) Text {
 }
 
 pure fn fmt_pct(pct Float) Text {
-    let scaled = float_to_int(pct * 10.0 + (if pct >= 0.0 { 0.5 } else { -0.5 }))
+    let scaled = ((pct * 10.0 + (if pct >= 0.0 { 0.5 } else { -0.5 })) as Int)
     let neg = scaled < 0
     let a = if neg { 0 - scaled } else { scaled }
     let whole = a / 10
@@ -205,15 +205,15 @@ pure fn generate_candles(asset Int) List[Candle] {
         let d = deltas[i]
         let wave = ((i * 7 + 3) % 5) - 2
         let open = prev_close
-        let close = f_max(base_price * 0.6, open + int_to_float(d) * step_scale)
+        let close = f_max(base_price * 0.6, open + (d as Float) * step_scale)
         let body_hi = f_max(open, close)
         let body_lo = f_min(open, close)
-        let wick_up = int_to_float(2 + ((i * 5 + 1) % 6)) * (step_scale * 0.45)
-        let wick_dn = int_to_float(2 + ((i * 3 + 2) % 6)) * (step_scale * 0.45)
+        let wick_up = ((2 + ((i * 5 + 1) % 6)) as Float) * (step_scale * 0.45)
+        let wick_dn = ((2 + ((i * 3 + 2) % 6)) as Float) * (step_scale * 0.45)
         let high = body_hi + wick_up
         let low = f_max(1.0, body_lo - wick_dn)
         let abs_d = if d < 0 { 0 - d } else { d }
-        let vol = 22.0 + int_to_float(abs_d * 5 + (wave + 3) * 4)
+        let vol = 22.0 + ((abs_d * 5 + (wave + 3) * 4) as Float)
         out = push(out, Candle { open = open, high = high, low = low, close = close, vol = vol })
         prev_close = close
         i += 1
@@ -235,7 +235,7 @@ pure fn compute_sma(candles List[Candle], window Int) List[Float] {
             cnt += 1
             j += 1
         }
-        let avg = if cnt > 0 { sum / int_to_float(cnt) } else { candles[i].close }
+        let avg = if cnt > 0 { sum / (cnt as Float) } else { candles[i].close }
         out = push(out, avg)
         i += 1
     }
@@ -490,8 +490,8 @@ fn render_quant_frame(
     let hdr_r = if theme == 1 { 0.04 } else { 0.07 }
     let hdr_g = if theme == 1 { 0.38 } else { 0.25 }
     let hdr_b = if theme == 1 { 0.30 } else { 0.48 }
-    push_quad(qf, int_to_float(pad), int_to_float(hdr_y), int_to_float(inner_w), int_to_float(hdr_h), hdr_r, hdr_g, hdr_b, 1.0, 12.0, 1.0, 0.22, 0.62)
-    push_quad(qf, int_to_float(pad), int_to_float(hdr_y + 10), 5.0, int_to_float(hdr_h - 20), 0.22, 0.78, 0.96, 1.0, 2.5, 0.0, 0.0, 0.0)
+    push_quad(qf, (pad as Float), (hdr_y as Float), (inner_w as Float), (hdr_h as Float), hdr_r, hdr_g, hdr_b, 1.0, 12.0, 1.0, 0.22, 0.62)
+    push_quad(qf, (pad as Float), ((hdr_y + 10) as Float), 5.0, ((hdr_h - 20) as Float), 0.22, 0.78, 0.96, 1.0, 2.5, 0.0, 0.0, 0.0)
     qcount += 2
 
     // 2. 4 KPI Cards
@@ -500,42 +500,42 @@ fn render_quant_frame(
     var ki = 0
     while ki < 4 {
         let kx = pad + ki * (kpi_w + kpi_gap)
-        push_quad(qf, int_to_float(kx), int_to_float(kpi_y), int_to_float(kpi_w), int_to_float(kpi_h), card_r, card_g, card_b, 1.0, 10.0, 1.0, brd_r, brd_g)
+        push_quad(qf, (kx as Float), (kpi_y as Float), (kpi_w as Float), (kpi_h as Float), card_r, card_g, card_b, 1.0, 10.0, 1.0, brd_r, brd_g)
         let ar = if ki == 0 { 0.22 } else if ki == 1 { 0.06 } else if ki == 2 { 0.96 } else { 0.96 }
         let ag = if ki == 0 { 0.74 } else if ki == 1 { 0.72 } else if ki == 2 { 0.30 } else { 0.62 }
         let ab = if ki == 0 { 0.97 } else if ki == 1 { 0.50 } else if ki == 2 { 0.42 } else { 0.04 }
-        push_quad(qf, int_to_float(kx + 8), int_to_float(kpi_y + 12), 4.0, int_to_float(kpi_h - 24), ar, ag, ab, 1.0, 2.0, 0.0, 0.0, 0.0)
+        push_quad(qf, ((kx + 8) as Float), ((kpi_y + 12) as Float), 4.0, ((kpi_h - 24) as Float), ar, ag, ab, 1.0, 2.0, 0.0, 0.0, 0.0)
         qcount += 2
         ki += 1
     }
 
     // 3. Main K-Line Chart Panel + Gridlines
-    push_quad(qf, int_to_float(pad), int_to_float(chart_y), int_to_float(left_w), int_to_float(chart_h), card_r, card_g, card_b, 1.0, 12.0, 1.0, brd_r, brd_g)
+    push_quad(qf, (pad as Float), (chart_y as Float), (left_w as Float), (chart_h as Float), card_r, card_g, card_b, 1.0, 12.0, 1.0, brd_r, brd_g)
     qcount += 1
     var gi = 0
     while gi < 4 {
         let gy = plot_y + (plot_h * gi) / 3
-        push_quad(qf, int_to_float(plot_x), int_to_float(gy), int_to_float(plot_w), 1.0, 0.16, 0.22, 0.33, 1.0, 0.0, 0.0, 0.0, 0.0)
+        push_quad(qf, (plot_x as Float), (gy as Float), (plot_w as Float), 1.0, 0.16, 0.22, 0.33, 1.0, 0.0, 0.0, 0.0, 0.0)
         qcount += 1
         gi += 1
     }
 
-    let step_f = if n > 0 { int_to_float(plot_w) / int_to_float(n) } else { 12.0 }
+    let step_f = if n > 0 { (plot_w as Float) / (n as Float) } else { 12.0 }
     if hover_idx >= 0 {
-        let cx = int_to_float(plot_x) + (int_to_float(hover_idx) + 0.5) * step_f
-        push_quad(qf, cx - 1.0, int_to_float(plot_y), 2.0, int_to_float(plot_h), 0.28, 0.42, 0.62, 1.0, 0.0, 0.0, 0.0, 0.0)
+        let cx = (plot_x as Float) + ((hover_idx as Float) + 0.5) * step_f
+        push_quad(qf, cx - 1.0, (plot_y as Float), 2.0, (plot_h as Float), 0.28, 0.42, 0.62, 1.0, 0.0, 0.0, 0.0, 0.0)
         qcount += 1
     }
 
     // 4. Candlesticks + Volume + Signals
-    let plot_hf = int_to_float(plot_h)
-    let plot_yf = int_to_float(plot_y)
+    let plot_hf = (plot_h as Float)
+    let plot_yf = (plot_y as Float)
     let body_w = f_max(3.5, step_f * 0.60)
     let candle_hf = plot_hf * 0.84
     var ci = 0
     while ci < n {
         let c = candles[ci]
-        let cx = int_to_float(plot_x) + (int_to_float(ci) + 0.5) * step_f
+        let cx = (plot_x as Float) + ((ci as Float) + 0.5) * step_f
         let bull = c.close >= c.open
 
         let vh = f_max(2.0, (c.vol / max_v) * (plot_hf * 0.18))
@@ -578,15 +578,15 @@ fn render_quant_frame(
     // 5. Dual-MA Lines
     var mi = 0
     while mi + 1 < n && mi + 1 < len(bt.ma_fast) && mi + 1 < len(bt.ma_slow) {
-        let x0 = int_to_float(plot_x) + (int_to_float(mi) + 0.5) * step_f
-        let x1 = int_to_float(plot_x) + (int_to_float(mi + 1) + 0.5) * step_f
+        let x0 = (plot_x as Float) + ((mi as Float) + 0.5) * step_f
+        let x1 = (plot_x as Float) + (((mi + 1) as Float) + 0.5) * step_f
         let fy0 = plot_yf + ((max_p - bt.ma_fast[mi]) / p_span) * candle_hf
         let fy1 = plot_yf + ((max_p - bt.ma_fast[mi + 1]) / p_span) * candle_hf
         let sy0 = plot_yf + ((max_p - bt.ma_slow[mi]) / p_span) * candle_hf
         let sy1 = plot_yf + ((max_p - bt.ma_slow[mi + 1]) / p_span) * candle_hf
         var sub = 0
         while sub < 4 {
-            let t = int_to_float(sub) / 4.0
+            let t = (sub as Float) / 4.0
             let mx = x0 + (x1 - x0) * t
             let mfy = fy0 + (fy1 - fy0) * t
             let msy = sy0 + (sy1 - sy0) * t
@@ -599,22 +599,22 @@ fn render_quant_frame(
     }
 
     // 6. Equity Curve Panel (Left Bottom)
-    push_quad(qf, int_to_float(pad), int_to_float(eq_y), int_to_float(left_w), int_to_float(eq_h), card_r, card_g, card_b, 1.0, 12.0, 1.0, brd_r, brd_g)
+    push_quad(qf, (pad as Float), (eq_y as Float), (left_w as Float), (eq_h as Float), card_r, card_g, card_b, 1.0, 12.0, 1.0, brd_r, brd_g)
     qcount += 1
     let eq_px = pad + 12
     let eq_pw = left_w - 24
     let eq_py = eq_y + 26
     let eq_ph = eq_h - 34
-    let eq_step = if len(bt.equity) > 0 { int_to_float(eq_pw) / int_to_float(len(bt.equity)) } else { 10.0 }
-    let base_y = int_to_float(eq_py) + ((max_eq - 100000.0) / eq_span) * int_to_float(eq_ph)
-    push_quad(qf, int_to_float(eq_px), base_y, int_to_float(eq_pw), 1.0, 0.25, 0.33, 0.48, 1.0, 0.0, 0.0, 0.0, 0.0)
+    let eq_step = if len(bt.equity) > 0 { (eq_pw as Float) / ((len(bt.equity)) as Float) } else { 10.0 }
+    let base_y = (eq_py as Float) + ((max_eq - 100000.0) / eq_span) * (eq_ph as Float)
+    push_quad(qf, (eq_px as Float), base_y, (eq_pw as Float), 1.0, 0.25, 0.33, 0.48, 1.0, 0.0, 0.0, 0.0, 0.0)
     qcount += 1
     var qi = 0
     while qi < len(bt.equity) {
         let eq = bt.equity[qi]
-        let ex = int_to_float(eq_px) + int_to_float(qi) * eq_step
-        let ey = int_to_float(eq_py) + ((max_eq - eq) / eq_span) * int_to_float(eq_ph)
-        let eh = f_max(2.0, int_to_float(eq_py + eq_ph) - ey)
+        let ex = (eq_px as Float) + (qi as Float) * eq_step
+        let ey = (eq_py as Float) + ((max_eq - eq) / eq_span) * (eq_ph as Float)
+        let eh = f_max(2.0, ((eq_py + eq_ph) as Float) - ey)
         if eq >= 100000.0 {
             push_quad(qf, ex + 1.0, ey, f_max(2.0, eq_step - 2.0), eh, 0.06, 0.30, 0.26, 1.0, 1.5, 0.0, 0.0, 0.0)
             push_quad(qf, ex + 1.0, ey, f_max(2.0, eq_step - 2.0), 3.0, 0.16, 0.86, 0.62, 1.0, 1.5, 0.0, 0.0, 0.0)
@@ -627,7 +627,7 @@ fn render_quant_frame(
     }
 
     // 7. RIGHT PANEL: Apple Silicon Metal GPU 10x10 Parallel Parameter Grid Heatmap (100 Backtests!)
-    push_quad(qf, int_to_float(heat_x), int_to_float(chart_y), int_to_float(heat_w), int_to_float(heat_h), card_r, card_g, card_b, 1.0, 12.0, 1.0, 0.18, 0.48)
+    push_quad(qf, (heat_x as Float), (chart_y as Float), (heat_w as Float), (heat_h as Float), card_r, card_g, card_b, 1.0, 12.0, 1.0, 0.18, 0.48)
     qcount += 1
     let grid_x = heat_x + 34
     let grid_y = chart_y + 52
@@ -667,7 +667,7 @@ fn render_quant_frame(
             let bw = if is_sel { 2.0 } else if is_best { 1.5 } else { 0.0 }
             let br_c = if is_sel { 0.98 } else if is_best { 0.98 } else { 0.0 }
             let bg_c = if is_sel { 0.98 } else if is_best { 0.80 } else { 0.0 }
-            push_quad(qf, int_to_float(cx), int_to_float(cy), int_to_float(cell_sz), int_to_float(cell_sz), rr, gg, bb, 1.0, 4.0, bw, br_c, bg_c)
+            push_quad(qf, (cx as Float), (cy as Float), (cell_sz as Float), (cell_sz as Float), rr, gg, bb, 1.0, 4.0, bw, br_c, bg_c)
             qcount += 1
             hc += 1
         }
@@ -676,7 +676,7 @@ fn render_quant_frame(
 
     // Optimal GPU Strategy Apply Card at bottom of Heatmap Panel
     let opt_y = grid_y + 10 * (cell_sz + cell_gap) + 18
-    push_quad(qf, int_to_float(heat_x + 12), int_to_float(opt_y), int_to_float(heat_w - 24), 48.0, 0.06, 0.36, 0.28, 1.0, 8.0, 1.0, 0.18, 0.82)
+    push_quad(qf, ((heat_x + 12) as Float), (opt_y as Float), ((heat_w - 24) as Float), 48.0, 0.06, 0.36, 0.28, 1.0, 8.0, 1.0, 0.18, 0.82)
     qcount += 1
 
     // 8. Interactive Strategy Toolbar Buttons (6 buttons)
@@ -689,13 +689,13 @@ fn render_quant_frame(
         let rr = if bi == 0 || bi == 1 { 0.06 } else if bi == 2 || bi == 3 { 0.72 } else if bi == 4 { 0.06 } else { 0.22 }
         let gg = if bi == 0 || bi == 1 { if hov { 0.56 } else { 0.45 } } else if bi == 2 || bi == 3 { if hov { 0.52 } else { 0.44 } } else if bi == 4 { if hov { 0.66 } else { 0.56 } } else { if hov { 0.34 } else { 0.26 } }
         let bb = if bi == 0 || bi == 1 { if hov { 0.88 } else { 0.74 } } else if bi == 2 || bi == 3 { 0.06 } else if bi == 4 { 0.44 } else { 0.42 }
-        push_quad(qf, int_to_float(bx), int_to_float(btn_y), int_to_float(b_w), int_to_float(btn_h), rr, gg, bb, 1.0, 8.0, 1.0, 0.35, 0.55)
+        push_quad(qf, (bx as Float), (btn_y as Float), (b_w as Float), (btn_h as Float), rr, gg, bb, 1.0, 8.0, 1.0, 0.35, 0.55)
         qcount += 1
         bi += 1
     }
 
     // 9. Footer Status Pill
-    push_quad(qf, int_to_float(pad), int_to_float(foot_y), int_to_float(inner_w), int_to_float(foot_h), 0.09, 0.13, 0.21, 1.0, 6.0, 1.0, 0.22, 0.32)
+    push_quad(qf, (pad as Float), (foot_y as Float), (inner_w as Float), (foot_h as Float), 0.09, 0.13, 0.21, 1.0, 6.0, 1.0, 0.22, 0.32)
     qcount += 1
 
     // === Pass 2: Dynamic R8 GPU Glyph Atlas Instanced Typography ===
@@ -747,7 +747,7 @@ fn render_quant_frame(
     // Price Axis Labels
     var li = 0
     while li < 4 {
-        let lvl_p = max_p - (p_span * int_to_float(li)) / 3.0
+        let lvl_p = max_p - (p_span * (li as Float)) / 3.0
         let ly = plot_y + (plot_h * li) / 3 - 7
         window.win_draw_text(fmt_usd(lvl_p), plot_x + plot_w + 8, ly, 11, false, 148, 163, 184)
         li += 1
@@ -759,9 +759,9 @@ fn render_quant_frame(
         let sig = bt.signals[si]
         if sig != 0 {
             let c = candles[si]
-            let cx = float_to_int(int_to_float(plot_x) + (int_to_float(si) + 0.5) * step_f)
-            let hi_y = float_to_int(plot_yf + ((max_p - c.high) / p_span) * candle_hf)
-            let lo_y = float_to_int(plot_yf + ((max_p - c.low) / p_span) * candle_hf)
+            let cx = (((plot_x as Float) + ((si as Float) + 0.5) * step_f) as Int)
+            let hi_y = ((plot_yf + ((max_p - c.high) / p_span) * candle_hf) as Int)
+            let lo_y = ((plot_yf + ((max_p - c.low) / p_span) * candle_hf) as Int)
             if sig == 1 {
                 let by = if lo_y + 4 < plot_y + plot_h - 16 { lo_y + 4 } else { plot_y + plot_h - 16 }
                 window.win_draw_text("B", cx - 3, by - 1, 10, true, 10, 20, 20)

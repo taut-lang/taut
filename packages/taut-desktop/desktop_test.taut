@@ -1,6 +1,7 @@
 // packages/taut-desktop/desktop_test.taut — Verification & Zero-Leak Tests for `taut_desktop`
 
 import std.core.ops
+import std.encoding.serde
 import std.encoding.json
 import std.ui.scene
 import std.ui.font_raster
@@ -35,26 +36,26 @@ fn test_webview_ipc_and_state_machine_zero_leaks() {
 
     // 2. Typed WebView <-> Native JSON-RPC IPC roundtrip
     let req1 = IpcRequest { id = 1, cmd = "increment", payload = "" }
-    let (s1, resp1_json) = dispatch_webview_ipc(s0, json.json_encode(req1))
+    let (s1, resp1_json) = dispatch_webview_ipc(s0, json.to_json_string(req1))
     assert s1.counter == 1
-    match json.json_decode[IpcResponse](resp1_json) {
+    match json.from_json_string[IpcResponse](resp1_json) {
         Ok(r1) => { assert r1.id == 1 && r1.ok && r1.result == "1" }
         Err(_) => { assert false }
     }
 
     let req2 = IpcRequest { id = 2, cmd = "switch_view", payload = "settings" }
-    let (s2, resp2_json) = dispatch_webview_ipc(s1, json.json_encode(req2))
+    let (s2, resp2_json) = dispatch_webview_ipc(s1, json.to_json_string(req2))
     assert s2.active_view == "settings"
-    match json.json_decode[IpcResponse](resp2_json) {
+    match json.from_json_string[IpcResponse](resp2_json) {
         Ok(r2) => { assert r2.id == 2 && r2.ok && r2.result == "settings" }
         Err(_) => { assert false }
     }
 
     // Unknown command rejected safely without mutating state
     let req3 = IpcRequest { id = 3, cmd = "drop_table", payload = "" }
-    let (s3, resp3_json) = dispatch_webview_ipc(s2, json.json_encode(req3))
+    let (s3, resp3_json) = dispatch_webview_ipc(s2, json.to_json_string(req3))
     assert s3.active_view == "settings"
-    match json.json_decode[IpcResponse](resp3_json) {
+    match json.from_json_string[IpcResponse](resp3_json) {
         Ok(r3) => { assert !r3.ok && len(r3.error) > 0 }
         Err(_) => { assert false }
     }
@@ -63,9 +64,9 @@ fn test_webview_ipc_and_state_machine_zero_leaks() {
     let cmds = registered_ipc_commands()
     assert len(cmds) == 4 && cmds[0] == "increment" && cmds[3] == "reset"
     let req4 = IpcRequest { id = 4, cmd = "reset", payload = "" }
-    let (s4, resp4_json) = dispatch_webview_ipc(s3, json.json_encode(req4))
+    let (s4, resp4_json) = dispatch_webview_ipc(s3, json.to_json_string(req4))
     assert s4.counter == 0 && s4.active_view == "home"
-    match json.json_decode[IpcResponse](resp4_json) {
+    match json.from_json_string[IpcResponse](resp4_json) {
         Ok(r4) => { assert r4.ok && r4.result == "reset" }
         Err(_) => { assert false }
     }
@@ -124,8 +125,8 @@ fn test_webview_ipc_and_state_machine_zero_leaks() {
         Ok(a) => { assert a.body.contains("bridge.js") }
         Err(_) => { assert false }
     }
-    let (sess1, _) = desktop_session_handle_ipc(sess0, json.json_encode(IpcRequest { id = 10, cmd = "increment", payload = "" }))
-    let (sess2, _) = desktop_session_handle_ipc(sess1, json.json_encode(IpcRequest { id = 11, cmd = "switch_view", payload = "inspector" }))
+    let (sess1, _) = desktop_session_handle_ipc(sess0, json.to_json_string(IpcRequest { id = 10, cmd = "increment", payload = "" }))
+    let (sess2, _) = desktop_session_handle_ipc(sess1, json.to_json_string(IpcRequest { id = 11, cmd = "switch_view", payload = "inspector" }))
     assert sess2.ipc_handled == 2 && sess2.state.counter == 1 && sess2.state.active_view == "inspector"
     assert len(sess2.js_eval_log) == 2 && sess2.js_eval_log[0].contains("window.__tautOnReply(")
 }

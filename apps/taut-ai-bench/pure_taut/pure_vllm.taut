@@ -77,10 +77,7 @@ pub record PureVllmEngine {
 }
 
 pub fn pure_vllm_load(model_path Text, num_blocks Int) Result[PureVllmEngine, Text] {
-    let pipes = match gpu_rt.ai_compile_pipelines() {
-        Ok(p) => p
-        Err(e) => { return Err(e) }
-    }
+    let pipes = gpu_rt.ai_compile_pipelines()?
     let mmap_buf = gpu_rt.gpu_mmap_file(model_path)
     if mmap_buf == 0 {
         return Err("Failed to mmap GGUF file: " ++ model_path)

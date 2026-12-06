@@ -13,6 +13,7 @@ import std.core.types
 import std.os.io
 import std.text.text
 import std.text.builder
+import std.encoding.json
 import gpu_rt
 import formats.pure_safetensors
 import formats.tensor_nn
@@ -53,14 +54,14 @@ pub record KokoroAlbertLayer {
 impl KokoroAlbertLayer {
     pub pure fn load(vb tensor_nn.VarBuilder) Result[KokoroAlbertLayer, Text] {
         let avb = vb.pp("attention")
-        let q = match gpu_nn.LinearF32.load(avb.pp("query"), KOKORO_ALBERT_HID, KOKORO_ALBERT_HID, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let k = match gpu_nn.LinearF32.load(avb.pp("key"), KOKORO_ALBERT_HID, KOKORO_ALBERT_HID, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let v = match gpu_nn.LinearF32.load(avb.pp("value"), KOKORO_ALBERT_HID, KOKORO_ALBERT_HID, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let d = match gpu_nn.LinearF32.load(avb.pp("dense"), KOKORO_ALBERT_HID, KOKORO_ALBERT_HID, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let aln = match gpu_nn.LayerNormF32.load(avb.pp("LayerNorm"), KOKORO_ALBERT_HID, KOKORO_ALBERT_EPS) { Ok(x) => x Err(e) => { return Err(e) } }
-        let ffn = match gpu_nn.LinearF32.load(vb.pp("ffn"), KOKORO_ALBERT_HID, KOKORO_ALBERT_FF, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let ffo = match gpu_nn.LinearF32.load(vb.pp("ffn_output"), KOKORO_ALBERT_FF, KOKORO_ALBERT_HID, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let fln = match gpu_nn.LayerNormF32.load(vb.pp("full_layer_layer_norm"), KOKORO_ALBERT_HID, KOKORO_ALBERT_EPS) { Ok(x) => x Err(e) => { return Err(e) } }
+        let q = gpu_nn.LinearF32.load(avb.pp("query"), KOKORO_ALBERT_HID, KOKORO_ALBERT_HID, true)?
+        let k = gpu_nn.LinearF32.load(avb.pp("key"), KOKORO_ALBERT_HID, KOKORO_ALBERT_HID, true)?
+        let v = gpu_nn.LinearF32.load(avb.pp("value"), KOKORO_ALBERT_HID, KOKORO_ALBERT_HID, true)?
+        let d = gpu_nn.LinearF32.load(avb.pp("dense"), KOKORO_ALBERT_HID, KOKORO_ALBERT_HID, true)?
+        let aln = gpu_nn.LayerNormF32.load(avb.pp("LayerNorm"), KOKORO_ALBERT_HID, KOKORO_ALBERT_EPS)?
+        let ffn = gpu_nn.LinearF32.load(vb.pp("ffn"), KOKORO_ALBERT_HID, KOKORO_ALBERT_FF, true)?
+        let ffo = gpu_nn.LinearF32.load(vb.pp("ffn_output"), KOKORO_ALBERT_FF, KOKORO_ALBERT_HID, true)?
+        let fln = gpu_nn.LayerNormF32.load(vb.pp("full_layer_layer_norm"), KOKORO_ALBERT_HID, KOKORO_ALBERT_EPS)?
         Ok(KokoroAlbertLayer {
             q_proj = q, k_proj = k, v_proj = v, dense = d, attn_ln = aln,
             ffn = ffn, gelu = gpu_nn.GELUTanhF32 {}, ffn_out = ffo, full_ln = fln,
@@ -130,15 +131,15 @@ impl KokoroBiLSTM {
         inout prep_off Int,
         in_features Int,
     ) Result[KokoroBiLSTM, Text] {
-        let w_ih_f = match vb.tensor_2d("weight_ih_l0", tensor_nn.DTYPE_F32, 1024, in_features) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b_ih_f = match vb.tensor_1d("bias_ih_l0", tensor_nn.DTYPE_F32, 1024) { Ok(x) => x Err(e) => { return Err(e) } }
-        let w_hh_f = match vb.tensor_2d("weight_hh_l0", tensor_nn.DTYPE_F32, 1024, 256) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b_hh_f = match vb.tensor_1d("bias_hh_l0", tensor_nn.DTYPE_F32, 1024) { Ok(x) => x Err(e) => { return Err(e) } }
+        let w_ih_f = vb.tensor_2d("weight_ih_l0", tensor_nn.DTYPE_F32, 1024, in_features)?
+        let b_ih_f = vb.tensor_1d("bias_ih_l0", tensor_nn.DTYPE_F32, 1024)?
+        let w_hh_f = vb.tensor_2d("weight_hh_l0", tensor_nn.DTYPE_F32, 1024, 256)?
+        let b_hh_f = vb.tensor_1d("bias_hh_l0", tensor_nn.DTYPE_F32, 1024)?
 
-        let w_ih_b = match vb.tensor_2d("weight_ih_l0_reverse", tensor_nn.DTYPE_F32, 1024, in_features) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b_ih_b = match vb.tensor_1d("bias_ih_l0_reverse", tensor_nn.DTYPE_F32, 1024) { Ok(x) => x Err(e) => { return Err(e) } }
-        let w_hh_b = match vb.tensor_2d("weight_hh_l0_reverse", tensor_nn.DTYPE_F32, 1024, 256) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b_hh_b = match vb.tensor_1d("bias_hh_l0_reverse", tensor_nn.DTYPE_F32, 1024) { Ok(x) => x Err(e) => { return Err(e) } }
+        let w_ih_b = vb.tensor_2d("weight_ih_l0_reverse", tensor_nn.DTYPE_F32, 1024, in_features)?
+        let b_ih_b = vb.tensor_1d("bias_ih_l0_reverse", tensor_nn.DTYPE_F32, 1024)?
+        let w_hh_b = vb.tensor_2d("weight_hh_l0_reverse", tensor_nn.DTYPE_F32, 1024, 256)?
+        let b_hh_b = vb.tensor_1d("bias_hh_l0_reverse", tensor_nn.DTYPE_F32, 1024)?
 
         let bf_off = prep_off
         prep_off += 1024 * 4
@@ -217,7 +218,7 @@ pub record KokoroAdaLayerNorm {
 
 impl KokoroAdaLayerNorm {
     pub pure fn load(vb tensor_nn.VarBuilder, style_dim Int, channels Int) Result[KokoroAdaLayerNorm, Text] {
-        let fc = match gpu_nn.LinearF32.load(vb.pp("fc"), style_dim, channels * 2, true) { Ok(x) => x Err(e) => { return Err(e) } }
+        let fc = gpu_nn.LinearF32.load(vb.pp("fc"), style_dim, channels * 2, true)?
         Ok(KokoroAdaLayerNorm { fc = fc, channels = channels })
     }
 
@@ -261,25 +262,25 @@ impl KokoroAdainResBlk1d {
         style_dim Int,
         upsample Bool,
     ) Result[KokoroAdainResBlk1d, Text] {
-        let n1 = match gpu_nn.LinearF32.load(vb.pp("norm1").pp("fc"), style_dim, dim_in * 2, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let n2 = match gpu_nn.LinearF32.load(vb.pp("norm2").pp("fc"), style_dim, dim_out * 2, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let c1 = match gpu_nn.Conv1dF32.load(vb.pp("conv1"), dim_in, dim_out, 3, 1, 1, 1) { Ok(x) => x Err(e) => { return Err(e) } }
-        let c2 = match gpu_nn.Conv1dF32.load(vb.pp("conv2"), dim_out, dim_out, 3, 1, 1, 1) { Ok(x) => x Err(e) => { return Err(e) } }
+        let n1 = gpu_nn.LinearF32.load(vb.pp("norm1").pp("fc"), style_dim, dim_in * 2, true)?
+        let n2 = gpu_nn.LinearF32.load(vb.pp("norm2").pp("fc"), style_dim, dim_out * 2, true)?
+        let c1 = gpu_nn.Conv1dF32.load(vb.pp("conv1"), dim_in, dim_out, 3, 1, 1, 1)?
+        let c2 = gpu_nn.Conv1dF32.load(vb.pp("conv2"), dim_out, dim_out, 3, 1, 1, 1)?
         let learned_sc = dim_in != dim_out
         let sc = if learned_sc {
-            let w1 = match vb.pp("conv1x1").tensor_2d("weight", tensor_nn.DTYPE_F32, dim_out, dim_in) { Ok(x) => x Err(e) => { return Err(e) } }
+            let w1 = vb.pp("conv1x1").tensor_2d("weight", tensor_nn.DTYPE_F32, dim_out, dim_in)?
             Some(gpu_nn.LinearF32.from_weight(w1, None, dim_in, dim_out))
         } else {
             None
         }
         let pw = if upsample {
-            let t = match vb.pp("pool").tensor_3d("weight", tensor_nn.DTYPE_F32, dim_in, 1, 3) { Ok(x) => x Err(e) => { return Err(e) } }
+            let t = vb.pp("pool").tensor_3d("weight", tensor_nn.DTYPE_F32, dim_in, 1, 3)?
             Some(t)
         } else {
             None
         }
         let pb = if upsample {
-            let t = match vb.pp("pool").tensor_1d("bias", tensor_nn.DTYPE_F32, dim_in) { Ok(x) => x Err(e) => { return Err(e) } }
+            let t = vb.pp("pool").tensor_1d("bias", tensor_nn.DTYPE_F32, dim_in)?
             Some(t)
         } else {
             None
@@ -528,12 +529,12 @@ impl KokoroAdaINResBlock1 {
             let d = dils[i]
             let p1 = (kernel_size * d - d) / 2
             let p2 = (kernel_size - 1) / 2
-            let c1 = match gpu_nn.Conv1dF32.load(vb.pp("convs1").pp(idx_s), channels, channels, kernel_size, 1, p1, d) { Ok(x) => x Err(e) => { return Err(e) } }
-            let c2 = match gpu_nn.Conv1dF32.load(vb.pp("convs2").pp(idx_s), channels, channels, kernel_size, 1, p2, 1) { Ok(x) => x Err(e) => { return Err(e) } }
-            let n1 = match gpu_nn.LinearF32.load(vb.pp("adain1").pp(idx_s).pp("fc"), style_dim, channels * 2, true) { Ok(x) => x Err(e) => { return Err(e) } }
-            let n2 = match gpu_nn.LinearF32.load(vb.pp("adain2").pp(idx_s).pp("fc"), style_dim, channels * 2, true) { Ok(x) => x Err(e) => { return Err(e) } }
-            let a1 = match vb.pp("alpha1").tensor_1d(idx_s, tensor_nn.DTYPE_F32, channels) { Ok(x) => x Err(e) => { return Err(e) } }
-            let a2 = match vb.pp("alpha2").tensor_1d(idx_s, tensor_nn.DTYPE_F32, channels) { Ok(x) => x Err(e) => { return Err(e) } }
+            let c1 = gpu_nn.Conv1dF32.load(vb.pp("convs1").pp(idx_s), channels, channels, kernel_size, 1, p1, d)?
+            let c2 = gpu_nn.Conv1dF32.load(vb.pp("convs2").pp(idx_s), channels, channels, kernel_size, 1, p2, 1)?
+            let n1 = gpu_nn.LinearF32.load(vb.pp("adain1").pp(idx_s).pp("fc"), style_dim, channels * 2, true)?
+            let n2 = gpu_nn.LinearF32.load(vb.pp("adain2").pp(idx_s).pp("fc"), style_dim, channels * 2, true)?
+            let a1 = vb.pp("alpha1").tensor_1d(idx_s, tensor_nn.DTYPE_F32, channels)?
+            let a2 = vb.pp("alpha2").tensor_1d(idx_s, tensor_nn.DTYPE_F32, channels)?
 
             let n_w = channels * channels * kernel_size
             let w_bytes = tensor_nn.align_up_256(n_w * 2)
@@ -631,8 +632,8 @@ impl KokoroConvTranspose1d {
         stride Int,
         padding Int,
     ) Result[KokoroConvTranspose1d, Text] {
-        let w = match vb.tensor_3d("weight", tensor_nn.DTYPE_F32, in_channels, out_channels, kernel_size) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b = match vb.tensor_1d("bias", tensor_nn.DTYPE_F32, out_channels) { Ok(x) => x Err(e) => { return Err(e) } }
+        let w = vb.tensor_3d("weight", tensor_nn.DTYPE_F32, in_channels, out_channels, kernel_size)?
+        let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F32, out_channels)?
         let n_w = in_channels * out_channels * kernel_size
         let wt_off = prep_off
         prep_off += tensor_nn.align_up_256(n_w * 4)
@@ -687,13 +688,13 @@ impl KokoroAlbert {
     pub pure fn load(vb tensor_nn.VarBuilder) Result[KokoroAlbert, Text] {
         let bvb = vb.pp("bert")
         let evb = bvb.pp("embeddings")
-        let we = match evb.pp("word_embeddings").tensor_2d("weight", tensor_nn.DTYPE_F32, KOKORO_N_TOKEN, KOKORO_ALBERT_EMB) { Ok(x) => x Err(e) => { return Err(e) } }
-        let pe = match evb.pp("position_embeddings").tensor_2d("weight", tensor_nn.DTYPE_F32, 512, KOKORO_ALBERT_EMB) { Ok(x) => x Err(e) => { return Err(e) } }
-        let te = match evb.pp("token_type_embeddings").tensor_2d("weight", tensor_nn.DTYPE_F32, 2, KOKORO_ALBERT_EMB) { Ok(x) => x Err(e) => { return Err(e) } }
-        let eln = match gpu_nn.LayerNormF32.load(evb.pp("LayerNorm"), KOKORO_ALBERT_EMB, KOKORO_ALBERT_EPS) { Ok(x) => x Err(e) => { return Err(e) } }
-        let em = match gpu_nn.LinearF32.load(bvb.pp("encoder").pp("embedding_hidden_mapping_in"), KOKORO_ALBERT_EMB, KOKORO_ALBERT_HID, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let lyr = match KokoroAlbertLayer.load(bvb.pp("encoder").pp("albert_layer_groups").pp("0").pp("albert_layers").pp("0")) { Ok(x) => x Err(e) => { return Err(e) } }
-        let be = match gpu_nn.LinearF32.load(vb.pp("bert_encoder"), KOKORO_ALBERT_HID, KOKORO_HIDDEN_DIM, true) { Ok(x) => x Err(e) => { return Err(e) } }
+        let we = evb.pp("word_embeddings").tensor_2d("weight", tensor_nn.DTYPE_F32, KOKORO_N_TOKEN, KOKORO_ALBERT_EMB)?
+        let pe = evb.pp("position_embeddings").tensor_2d("weight", tensor_nn.DTYPE_F32, 512, KOKORO_ALBERT_EMB)?
+        let te = evb.pp("token_type_embeddings").tensor_2d("weight", tensor_nn.DTYPE_F32, 2, KOKORO_ALBERT_EMB)?
+        let eln = gpu_nn.LayerNormF32.load(evb.pp("LayerNorm"), KOKORO_ALBERT_EMB, KOKORO_ALBERT_EPS)?
+        let em = gpu_nn.LinearF32.load(bvb.pp("encoder").pp("embedding_hidden_mapping_in"), KOKORO_ALBERT_EMB, KOKORO_ALBERT_HID, true)?
+        let lyr = KokoroAlbertLayer.load(bvb.pp("encoder").pp("albert_layer_groups").pp("0").pp("albert_layers").pp("0"))?
+        let be = gpu_nn.LinearF32.load(vb.pp("bert_encoder"), KOKORO_ALBERT_HID, KOKORO_HIDDEN_DIM, true)?
         Ok(KokoroAlbert { word_emb = we, pos_emb = pe, type_emb = te, emb_ln = eln, emb_map = em, layer = lyr, bert_encoder = be })
     }
 }
@@ -722,23 +723,23 @@ impl KokoroPredictor {
     pub fn load(vb tensor_nn.VarBuilder, pipes gpu_rt.AiPipelines, b_bilstm Int, inout off Int) Result[KokoroPredictor, Text] {
         let pvb = vb.pp("predictor")
         let dvb = pvb.pp("text_encoder").pp("lstms")
-        let dl0 = match KokoroBiLSTM.load_and_prep(dvb.pp("0"), pipes, b_bilstm, off, 640) { Ok(x) => x Err(e) => { return Err(e) } }
-        let da0 = match KokoroAdaLayerNorm.load(dvb.pp("1"), KOKORO_STYLE_DIM, KOKORO_HIDDEN_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let dl1 = match KokoroBiLSTM.load_and_prep(dvb.pp("2"), pipes, b_bilstm, off, 640) { Ok(x) => x Err(e) => { return Err(e) } }
-        let da1 = match KokoroAdaLayerNorm.load(dvb.pp("3"), KOKORO_STYLE_DIM, KOKORO_HIDDEN_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let dl2 = match KokoroBiLSTM.load_and_prep(dvb.pp("4"), pipes, b_bilstm, off, 640) { Ok(x) => x Err(e) => { return Err(e) } }
-        let da2 = match KokoroAdaLayerNorm.load(dvb.pp("5"), KOKORO_STYLE_DIM, KOKORO_HIDDEN_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let pl = match KokoroBiLSTM.load_and_prep(pvb.pp("lstm"), pipes, b_bilstm, off, 640) { Ok(x) => x Err(e) => { return Err(e) } }
-        let dp = match gpu_nn.LinearF32.load(pvb.pp("duration_proj").pp("linear_layer"), KOKORO_HIDDEN_DIM, KOKORO_MAX_DUR, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let ps = match KokoroBiLSTM.load_and_prep(pvb.pp("shared"), pipes, b_bilstm, off, 640) { Ok(x) => x Err(e) => { return Err(e) } }
-        let f0 = match KokoroAdainResBlk1d.load(pvb.pp("F0").pp("0"), 512, 512, KOKORO_STYLE_DIM, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let f1 = match KokoroAdainResBlk1d.load(pvb.pp("F0").pp("1"), 512, 256, KOKORO_STYLE_DIM, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let f2 = match KokoroAdainResBlk1d.load(pvb.pp("F0").pp("2"), 256, 256, KOKORO_STYLE_DIM, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let fp = match gpu_nn.LinearF32.load(pvb.pp("F0_proj"), 256, 1, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let n0 = match KokoroAdainResBlk1d.load(pvb.pp("N").pp("0"), 512, 512, KOKORO_STYLE_DIM, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let n1 = match KokoroAdainResBlk1d.load(pvb.pp("N").pp("1"), 512, 256, KOKORO_STYLE_DIM, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let n2 = match KokoroAdainResBlk1d.load(pvb.pp("N").pp("2"), 256, 256, KOKORO_STYLE_DIM, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let np = match gpu_nn.LinearF32.load(pvb.pp("N_proj"), 256, 1, true) { Ok(x) => x Err(e) => { return Err(e) } }
+        let dl0 = KokoroBiLSTM.load_and_prep(dvb.pp("0"), pipes, b_bilstm, off, 640)?
+        let da0 = KokoroAdaLayerNorm.load(dvb.pp("1"), KOKORO_STYLE_DIM, KOKORO_HIDDEN_DIM)?
+        let dl1 = KokoroBiLSTM.load_and_prep(dvb.pp("2"), pipes, b_bilstm, off, 640)?
+        let da1 = KokoroAdaLayerNorm.load(dvb.pp("3"), KOKORO_STYLE_DIM, KOKORO_HIDDEN_DIM)?
+        let dl2 = KokoroBiLSTM.load_and_prep(dvb.pp("4"), pipes, b_bilstm, off, 640)?
+        let da2 = KokoroAdaLayerNorm.load(dvb.pp("5"), KOKORO_STYLE_DIM, KOKORO_HIDDEN_DIM)?
+        let pl = KokoroBiLSTM.load_and_prep(pvb.pp("lstm"), pipes, b_bilstm, off, 640)?
+        let dp = gpu_nn.LinearF32.load(pvb.pp("duration_proj").pp("linear_layer"), KOKORO_HIDDEN_DIM, KOKORO_MAX_DUR, true)?
+        let ps = KokoroBiLSTM.load_and_prep(pvb.pp("shared"), pipes, b_bilstm, off, 640)?
+        let f0 = KokoroAdainResBlk1d.load(pvb.pp("F0").pp("0"), 512, 512, KOKORO_STYLE_DIM, false)?
+        let f1 = KokoroAdainResBlk1d.load(pvb.pp("F0").pp("1"), 512, 256, KOKORO_STYLE_DIM, true)?
+        let f2 = KokoroAdainResBlk1d.load(pvb.pp("F0").pp("2"), 256, 256, KOKORO_STYLE_DIM, false)?
+        let fp = gpu_nn.LinearF32.load(pvb.pp("F0_proj"), 256, 1, true)?
+        let n0 = KokoroAdainResBlk1d.load(pvb.pp("N").pp("0"), 512, 512, KOKORO_STYLE_DIM, false)?
+        let n1 = KokoroAdainResBlk1d.load(pvb.pp("N").pp("1"), 512, 256, KOKORO_STYLE_DIM, true)?
+        let n2 = KokoroAdainResBlk1d.load(pvb.pp("N").pp("2"), 256, 256, KOKORO_STYLE_DIM, false)?
+        let np = gpu_nn.LinearF32.load(pvb.pp("N_proj"), 256, 1, true)?
         Ok(KokoroPredictor {
             dur_lstm0 = dl0, dur_aln0 = da0, dur_lstm1 = dl1, dur_aln1 = da1,
             dur_lstm2 = dl2, dur_aln2 = da2, pred_lstm = pl, dur_proj = dp, pred_shared = ps,
@@ -757,17 +758,17 @@ pub record KokoroTextEnc {
 impl KokoroTextEnc {
     pub fn load(vb tensor_nn.VarBuilder, pipes gpu_rt.AiPipelines, b_bilstm Int, inout off Int) Result[KokoroTextEnc, Text] {
         let tvb = vb.pp("text_encoder")
-        let emb = match tvb.pp("embedding").tensor_2d("weight", tensor_nn.DTYPE_F32, KOKORO_N_TOKEN, KOKORO_HIDDEN_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
+        let emb = tvb.pp("embedding").tensor_2d("weight", tensor_nn.DTYPE_F32, KOKORO_N_TOKEN, KOKORO_HIDDEN_DIM)?
         var seq = gpu_nn.Sequential.new()
         var ci = 0
         while ci < 3 {
             let cvb = tvb.pp("cnn").pp(text.int_to_text(ci))
-            let conv = match gpu_nn.Conv1dF32.load(cvb.pp("0"), 512, 512, 5, 1, 2, 1) { Ok(x) => x Err(e) => { return Err(e) } }
-            let ln = match gpu_nn.LayerNormF32.load_gamma_beta(cvb.pp("1"), 512, KOKORO_NORM_EPS) { Ok(x) => x Err(e) => { return Err(e) } }
+            let conv = gpu_nn.Conv1dF32.load(cvb.pp("0"), 512, 512, 5, 1, 2, 1)?
+            let ln = gpu_nn.LayerNormF32.load_gamma_beta(cvb.pp("1"), 512, KOKORO_NORM_EPS)?
             seq = seq.add(conv).add(ln).add(gpu_nn.LeakyReLUF32 { slope = 0.2 })
             ci += 1
         }
-        let lstm = match KokoroBiLSTM.load_and_prep(tvb.pp("lstm"), pipes, b_bilstm, off, 512) { Ok(x) => x Err(e) => { return Err(e) } }
+        let lstm = KokoroBiLSTM.load_and_prep(tvb.pp("lstm"), pipes, b_bilstm, off, 512)?
         Ok(KokoroTextEnc { embedding = emb, cnn_seq = seq, lstm = lstm })
     }
 }
@@ -786,14 +787,14 @@ pub record KokoroDecoderPre {
 impl KokoroDecoderPre {
     pub pure fn load(vb tensor_nn.VarBuilder) Result[KokoroDecoderPre, Text] {
         let dvb = vb.pp("decoder")
-        let fc = match gpu_nn.Conv1dF32.load(dvb.pp("F0_conv"), 1, 1, 3, 2, 1, 1) { Ok(x) => x Err(e) => { return Err(e) } }
-        let nc = match gpu_nn.Conv1dF32.load(dvb.pp("N_conv"), 1, 1, 3, 2, 1, 1) { Ok(x) => x Err(e) => { return Err(e) } }
-        let enc = match KokoroAdainResBlk1d.load(dvb.pp("encode"), 514, 1024, KOKORO_STYLE_DIM, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let ar = match gpu_nn.LinearF32.load(dvb.pp("asr_res").pp("0"), 512, 64, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b0 = match KokoroAdainResBlk1d.load(dvb.pp("decode").pp("0"), 1090, 1024, KOKORO_STYLE_DIM, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b1 = match KokoroAdainResBlk1d.load(dvb.pp("decode").pp("1"), 1090, 1024, KOKORO_STYLE_DIM, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b2 = match KokoroAdainResBlk1d.load(dvb.pp("decode").pp("2"), 1090, 1024, KOKORO_STYLE_DIM, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let b3 = match KokoroAdainResBlk1d.load(dvb.pp("decode").pp("3"), 1090, 512, KOKORO_STYLE_DIM, true) { Ok(x) => x Err(e) => { return Err(e) } }
+        let fc = gpu_nn.Conv1dF32.load(dvb.pp("F0_conv"), 1, 1, 3, 2, 1, 1)?
+        let nc = gpu_nn.Conv1dF32.load(dvb.pp("N_conv"), 1, 1, 3, 2, 1, 1)?
+        let enc = KokoroAdainResBlk1d.load(dvb.pp("encode"), 514, 1024, KOKORO_STYLE_DIM, false)?
+        let ar = gpu_nn.LinearF32.load(dvb.pp("asr_res").pp("0"), 512, 64, true)?
+        let b0 = KokoroAdainResBlk1d.load(dvb.pp("decode").pp("0"), 1090, 1024, KOKORO_STYLE_DIM, false)?
+        let b1 = KokoroAdainResBlk1d.load(dvb.pp("decode").pp("1"), 1090, 1024, KOKORO_STYLE_DIM, false)?
+        let b2 = KokoroAdainResBlk1d.load(dvb.pp("decode").pp("2"), 1090, 1024, KOKORO_STYLE_DIM, false)?
+        let b3 = KokoroAdainResBlk1d.load(dvb.pp("decode").pp("3"), 1090, 512, KOKORO_STYLE_DIM, true)?
         Ok(KokoroDecoderPre { f0_conv = fc, n_conv = nc, encode = enc, asr_res = ar, blk0 = b0, blk1 = b1, blk2 = b2, blk3 = b3 })
     }
 }
@@ -826,21 +827,21 @@ impl KokoroGenerator {
         inout mma_off Int,
     ) Result[KokoroGenerator, Text] {
         let gvb = vb.pp("decoder").pp("generator")
-        let slw = match gvb.pp("m_source").pp("l_linear").tensor_1d("weight", tensor_nn.DTYPE_F32, 9) { Ok(x) => x Err(e) => { return Err(e) } }
-        let slb = match gvb.pp("m_source").pp("l_linear").tensor_1d("bias", tensor_nn.DTYPE_F32, 1) { Ok(x) => x Err(e) => { return Err(e) } }
-        let u0 = match KokoroConvTranspose1d.load_and_prep(gvb.pp("ups").pp("0"), pipes, b_ups, ups_off, 512, 256, 20, 10, 5) { Ok(x) => x Err(e) => { return Err(e) } }
-        let u1 = match KokoroConvTranspose1d.load_and_prep(gvb.pp("ups").pp("1"), pipes, b_ups, ups_off, 256, 128, 12, 6, 3) { Ok(x) => x Err(e) => { return Err(e) } }
-        let nc0 = match gpu_nn.Conv1dF32.load(gvb.pp("noise_convs").pp("0"), 22, 256, 12, 6, 3, 1) { Ok(x) => x Err(e) => { return Err(e) } }
-        let nc1 = match gpu_nn.LinearF32.load(gvb.pp("noise_convs").pp("1"), 22, 128, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let nr0 = match KokoroAdaINResBlock1.load_and_prep(gvb.pp("noise_res").pp("0"), pipes, b_mma, mma_off, 256, 7, KOKORO_STYLE_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let nr1 = match KokoroAdaINResBlock1.load_and_prep(gvb.pp("noise_res").pp("1"), pipes, b_mma, mma_off, 128, 11, KOKORO_STYLE_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let r0 = match KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("0"), pipes, b_mma, mma_off, 256, 3, KOKORO_STYLE_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let r1 = match KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("1"), pipes, b_mma, mma_off, 256, 7, KOKORO_STYLE_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let r2 = match KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("2"), pipes, b_mma, mma_off, 256, 11, KOKORO_STYLE_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let r3 = match KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("3"), pipes, b_mma, mma_off, 128, 3, KOKORO_STYLE_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let r4 = match KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("4"), pipes, b_mma, mma_off, 128, 7, KOKORO_STYLE_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let r5 = match KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("5"), pipes, b_mma, mma_off, 128, 11, KOKORO_STYLE_DIM) { Ok(x) => x Err(e) => { return Err(e) } }
-        let cp = match gpu_nn.Conv1dF32.load(gvb.pp("conv_post"), 128, 22, 7, 1, 3, 1) { Ok(x) => x Err(e) => { return Err(e) } }
+        let slw = gvb.pp("m_source").pp("l_linear").tensor_1d("weight", tensor_nn.DTYPE_F32, 9)?
+        let slb = gvb.pp("m_source").pp("l_linear").tensor_1d("bias", tensor_nn.DTYPE_F32, 1)?
+        let u0 = KokoroConvTranspose1d.load_and_prep(gvb.pp("ups").pp("0"), pipes, b_ups, ups_off, 512, 256, 20, 10, 5)?
+        let u1 = KokoroConvTranspose1d.load_and_prep(gvb.pp("ups").pp("1"), pipes, b_ups, ups_off, 256, 128, 12, 6, 3)?
+        let nc0 = gpu_nn.Conv1dF32.load(gvb.pp("noise_convs").pp("0"), 22, 256, 12, 6, 3, 1)?
+        let nc1 = gpu_nn.LinearF32.load(gvb.pp("noise_convs").pp("1"), 22, 128, true)?
+        let nr0 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("noise_res").pp("0"), pipes, b_mma, mma_off, 256, 7, KOKORO_STYLE_DIM)?
+        let nr1 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("noise_res").pp("1"), pipes, b_mma, mma_off, 128, 11, KOKORO_STYLE_DIM)?
+        let r0 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("0"), pipes, b_mma, mma_off, 256, 3, KOKORO_STYLE_DIM)?
+        let r1 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("1"), pipes, b_mma, mma_off, 256, 7, KOKORO_STYLE_DIM)?
+        let r2 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("2"), pipes, b_mma, mma_off, 256, 11, KOKORO_STYLE_DIM)?
+        let r3 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("3"), pipes, b_mma, mma_off, 128, 3, KOKORO_STYLE_DIM)?
+        let r4 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("4"), pipes, b_mma, mma_off, 128, 7, KOKORO_STYLE_DIM)?
+        let r5 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("5"), pipes, b_mma, mma_off, 128, 11, KOKORO_STYLE_DIM)?
+        let cp = gpu_nn.Conv1dF32.load(gvb.pp("conv_post"), 128, 22, 7, 1, 3, 1)?
         Ok(KokoroGenerator {
             src_linear_w = slw, src_linear_b = slb, ups0 = u0, ups1 = u1,
             noise_conv0 = nc0, noise_conv1 = nc1, noise_res0 = nr0, noise_res1 = nr1,
@@ -960,12 +961,12 @@ pub pure fn kokoro_encode_wav_pcm16(samples List[Float32], sample_rate Int) Byte
 }
 
 pub fn pure_kokoro_load(model_dir Text) Result[PureKokoroModel, Text] {
-    let pipes = match gpu_rt.ai_compile_pipelines() { Ok(p) => p Err(e) => { return Err(e) } }
+    let pipes = gpu_rt.ai_compile_pipelines()?
 
     // Parse Kokoro IPA vocab (`config.json`) & zero-copy US English lexicon (`en_lexicon.tsv`)
-    let cfg_bytes = match kokoro_read_file(model_dir ++ "/config.json") { Ok(b) => b Err(e) => { return Err(e) } }
-    let vocab = match kokoro_g2p.parse_kokoro_vocab(cfg_bytes) { Ok(v) => v Err(e) => { return Err(e) } }
-    let lex_bytes = match kokoro_read_file(model_dir ++ "/en_lexicon.tsv") { Ok(b) => b Err(e) => { return Err(e) } }
+    let cfg_bytes = kokoro_read_file(model_dir ++ "/config.json")?
+    let vocab = kokoro_g2p.parse_kokoro_vocab(cfg_bytes)?
+    let lex_bytes = kokoro_read_file(model_dir ++ "/en_lexicon.tsv")?
     let lex = kokoro_g2p.parse_kokoro_lexicon(lex_bytes)
 
     let st_path = model_dir ++ "/kokoro_v1_0.safetensors"
@@ -995,11 +996,11 @@ pub fn pure_kokoro_load(model_dir Text) Result[PureKokoroModel, Text] {
     var mma_off = 0
 
     gpu_rt.gpu_cmd_begin()
-    let albert = match KokoroAlbert.load(vb) { Ok(x) => x Err(e) => { return Err(e) } }
-    let pred = match KokoroPredictor.load(vb, pipes, b_bilstm_prep, bilstm_off) { Ok(x) => x Err(e) => { return Err(e) } }
-    let text_enc = match KokoroTextEnc.load(vb, pipes, b_bilstm_prep, bilstm_off) { Ok(x) => x Err(e) => { return Err(e) } }
-    let dec_pre = match KokoroDecoderPre.load(vb) { Ok(x) => x Err(e) => { return Err(e) } }
-    let gen = match KokoroGenerator.load(vb, pipes, b_ups_prep, ups_off, b_mma_prep, mma_off) { Ok(x) => x Err(e) => { return Err(e) } }
+    let albert = KokoroAlbert.load(vb)?
+    let pred = KokoroPredictor.load(vb, pipes, b_bilstm_prep, bilstm_off)?
+    let text_enc = KokoroTextEnc.load(vb, pipes, b_bilstm_prep, bilstm_off)?
+    let dec_pre = KokoroDecoderPre.load(vb)?
+    let gen = KokoroGenerator.load(vb, pipes, b_ups_prep, ups_off, b_mma_prep, mma_off)?
     gpu_rt.gpu_cmd_commit_wait()
 
     let ctx = gpu_nn.GpuContext.new(pipes, 384 * 1024 * 1024, 256, 1)
@@ -1670,7 +1671,7 @@ pure fn k_median(xs List[Float]) Float {
 }
 
 fn read_i32_file(path Text) Result[List[Int32], Text] {
-    let raw = match kokoro_read_file(path) { Ok(b) => b Err(e) => { return Err(e) } }
+    let raw = kokoro_read_file(path)?
     let n = bytes_len(raw) / 4
     var out List[Int32] = list_filled(n, 0 as Int32)
     var i = 0
@@ -1679,23 +1680,6 @@ fn read_i32_file(path Text) Result[List[Int32], Text] {
         i += 1
     }
     Ok(out)
-}
-
-pure fn k_json_escape(s Text) Text {
-    let h = buf_new()
-    let n = len(s)
-    var i = 0
-    while i < n {
-        let b = byte_at(s, i)
-        if b == 34 { buf_push_byte(h, 92); buf_push_byte(h, 34) }
-        else if b == 92 { buf_push_byte(h, 92); buf_push_byte(h, 92) }
-        else if b == 10 { buf_push_byte(h, 92); buf_push_byte(h, 110) }
-        else if b == 13 { buf_push_byte(h, 92); buf_push_byte(h, 114) }
-        else if b == 9  { buf_push_byte(h, 92); buf_push_byte(h, 116) }
-        else { buf_push_byte(h, b) }
-        i += 1
-    }
-    buf_finish(h)
 }
 
 pure fn k_ids_json(ids List[Int32]) Text {
@@ -1855,7 +1839,7 @@ pub fn run_pure_kokoro_bench() Int {
         ",\"t_audio\":" ++ text.int_to_text(last_t_audio) ++
         ",\"peak_arena_mb\":" ++ text.int_to_text(last_peak_mb) ++
         ",\"phys_mb\":" ++ text.int_to_text(phys_mb) ++
-        ",\"phonemes\":\"" ++ k_json_escape(phonemes_out) ++ "\"" ++
+        ",\"phonemes\":\"" ++ json.escape_string(phonemes_out) ++ "\"" ++
         ",\"token_ids\":" ++ k_ids_json(ids) ++ "}"
     )
     0

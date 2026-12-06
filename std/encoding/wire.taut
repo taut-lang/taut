@@ -42,11 +42,8 @@ pure fn push_u64_le(inout out Bytes, v Int) {
 }
 
 pure fn push_str_bytes(inout out Bytes, s Text) {
-    let n = len(s)
-    push_u32_le(out, n)
-    for i in 0..n {
-        out = bytes_push(out, byte_at(s, i))
-    }
+    push_u32_le(out, len(s))
+    out = bytes_push_text(out, s)
 }
 
 pub record WireSerializer {
@@ -96,11 +93,8 @@ impl serde.Serializer for WireSerializer {
 
     pub pure fn emit_bytes(inout self, v Bytes) {
         self.buf = bytes_push(self.buf, WIRE_TAG_BYTES)
-        let n = bytes_len(v)
-        push_u32_le(self.buf, n)
-        for i in 0..n {
-            self.buf = bytes_push(self.buf, bytes_get(v, i) as Int)
-        }
+        push_u32_le(self.buf, bytes_len(v))
+        self.buf = bytes_append(self.buf, v)
     }
 
     pub pure fn begin_record(inout self, name Text, field_count Int) {
@@ -125,14 +119,8 @@ impl serde.Serializer for WireSerializer {
             let off = self.rec_count_offs[d - 1]
             let cnt = self.rec_field_cnts[d - 1]
             self.buf = bytes_write_u32_le(self.buf, off, cnt)
-            var next_offs List[Int] = []
-            var next_cnts List[Int] = []
-            for i in 0..(d - 1) {
-                next_offs = push(next_offs, self.rec_count_offs[i])
-                next_cnts = push(next_cnts, self.rec_field_cnts[i])
-            }
-            self.rec_count_offs = next_offs
-            self.rec_field_cnts = next_cnts
+            self.rec_count_offs = list_pop_shrink(self.rec_count_offs)
+            self.rec_field_cnts = list_pop_shrink(self.rec_field_cnts)
         }
     }
 
@@ -193,10 +181,7 @@ impl WireDeserializer {
     }
 
     pure fn read_str_raw(inout self) Result[Text, serde.SerdeError] {
-        let slen = match self.read_u32() {
-            Ok(n) => n
-            Err(e) => { return Err(e) }
-        }
+        let slen = self.read_u32()?
         if slen < 0 || self.pos + slen > bytes_len(self.raw) {
             return Err(serde.serde_err(self.pos, "wire string length out of bounds"))
         }
@@ -206,13 +191,8 @@ impl WireDeserializer {
     }
 
     pure fn pop_rem(inout self) {
-        let d = len(self.rem_stack)
-        if d > 0 {
-            var nxt List[Int] = []
-            for i in 0..(d - 1) {
-                nxt = push(nxt, self.rem_stack[i])
-            }
-            self.rem_stack = nxt
+        if len(self.rem_stack) > 0 {
+            self.rem_stack = list_pop_shrink(self.rem_stack)
         }
     }
 }
@@ -227,16 +207,16 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag != WIRE_TAG_BOOL {
             return Err(serde.serde_err(self.pos, "expected wire bool"))
         }
-        let b = match self.read_u8() { Ok(v) => v Err(e) => { return Err(e) } }
+        let b = self.read_u8()?
         Ok(b != 0)
     }
 
     pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag != WIRE_TAG_INT {
             return Err(serde.serde_err(self.pos, "expected wire int"))
         }
@@ -244,20 +224,20 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag == WIRE_TAG_FLOAT {
-            let bits = match self.read_i64() { Ok(v) => v Err(e) => { return Err(e) } }
+            let bits = self.read_i64()?
             return Ok(f64_from_bits(bits))
         }
         if tag == WIRE_TAG_INT {
-            let iv = match self.read_i64() { Ok(v) => v Err(e) => { return Err(e) } }
+            let iv = self.read_i64()?
             return Ok(iv as Float)
         }
         Err(serde.serde_err(self.pos, "expected wire float"))
     }
 
     pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag != WIRE_TAG_TEXT {
             return Err(serde.serde_err(self.pos, "expected wire text"))
         }
@@ -265,11 +245,11 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag != WIRE_TAG_BYTES {
             return Err(serde.serde_err(self.pos, "expected wire bytes"))
         }
-        let blen = match self.read_u32() { Ok(n) => n Err(e) => { return Err(e) } }
+        let blen = self.read_u32()?
         if blen < 0 || self.pos + blen > bytes_len(self.raw) {
             return Err(serde.serde_err(self.pos, "wire bytes length out of bounds"))
         }
@@ -282,11 +262,11 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag != WIRE_TAG_RECORD {
             return Err(serde.serde_err(self.pos, "expected wire record"))
         }
-        let cnt = match self.read_u32() { Ok(n) => n Err(e) => { return Err(e) } }
+        let cnt = self.read_u32()?
         self.rem_stack = push(self.rem_stack, cnt)
         Ok(cnt)
     }
@@ -302,25 +282,24 @@ impl serde.Deserializer for WireDeserializer {
             return Ok(None)
         }
         self.rem_stack[d - 1] = rem - 1
-        match self.read_str_raw() {
-            Ok(k) => Ok(Some(k))
-            Err(e) => Err(e)
-        }
+        Ok(Some(self.read_str_raw()?))
     }
 
     pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag == WIRE_TAG_NULL {
             return Ok(true)
         }
         if tag == WIRE_TAG_BOOL {
-            match self.read_u8() { Ok(_) => { return Ok(true) } Err(e) => { return Err(e) } }
+            let _ = self.read_u8()?
+            return Ok(true)
         }
         if tag == WIRE_TAG_INT || tag == WIRE_TAG_FLOAT {
-            match self.read_i64() { Ok(_) => { return Ok(true) } Err(e) => { return Err(e) } }
+            let _ = self.read_i64()?
+            return Ok(true)
         }
         if tag == WIRE_TAG_TEXT || tag == WIRE_TAG_BYTES {
-            let n = match self.read_u32() { Ok(v) => v Err(e) => { return Err(e) } }
+            let n = self.read_u32()?
             if n < 0 || self.pos + n > bytes_len(self.raw) {
                 return Err(serde.serde_err(self.pos, "wire skip length out of bounds"))
             }
@@ -328,23 +307,23 @@ impl serde.Deserializer for WireDeserializer {
             return Ok(true)
         }
         if tag == WIRE_TAG_RECORD {
-            let cnt = match self.read_u32() { Ok(v) => v Err(e) => { return Err(e) } }
+            let cnt = self.read_u32()?
             for _ in 0..cnt {
-                match self.read_str_raw() { Ok(_) => {} Err(e) => { return Err(e) } }
-                match self.skip_value() { Ok(_) => {} Err(e) => { return Err(e) } }
+                let _ = self.read_str_raw()?
+                let _ = self.skip_value()?
             }
             return Ok(true)
         }
         if tag == WIRE_TAG_SEQ {
-            let cnt = match self.read_u32() { Ok(v) => v Err(e) => { return Err(e) } }
+            let cnt = self.read_u32()?
             for _ in 0..cnt {
-                match self.skip_value() { Ok(_) => {} Err(e) => { return Err(e) } }
+                let _ = self.skip_value()?
             }
             return Ok(true)
         }
         if tag == WIRE_TAG_VARIANT {
-            match self.read_str_raw() { Ok(_) => {} Err(e) => { return Err(e) } }
-            let hp = match self.read_u8() { Ok(v) => v Err(e) => { return Err(e) } }
+            let _ = self.read_str_raw()?
+            let hp = self.read_u8()?
             if hp != 0 {
                 return self.skip_value()
             }
@@ -354,11 +333,11 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag != WIRE_TAG_SEQ {
             return Err(serde.serde_err(self.pos, "expected wire seq"))
         }
-        let cnt = match self.read_u32() { Ok(n) => n Err(e) => { return Err(e) } }
+        let cnt = self.read_u32()?
         self.rem_stack = push(self.rem_stack, cnt)
         Ok(cnt)
     }
@@ -378,12 +357,12 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
-        let tag = match self.read_u8() { Ok(t) => t Err(e) => { return Err(e) } }
+        let tag = self.read_u8()?
         if tag != WIRE_TAG_VARIANT {
             return Err(serde.serde_err(self.pos, "expected wire variant"))
         }
-        let vname = match self.read_str_raw() { Ok(s) => s Err(e) => { return Err(e) } }
-        let hp = match self.read_u8() { Ok(v) => v Err(e) => { return Err(e) } }
+        let vname = self.read_str_raw()?
+        let hp = self.read_u8()?
         Ok((vname, hp != 0))
     }
 

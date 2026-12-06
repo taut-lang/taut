@@ -21,6 +21,7 @@ import std.core.types
 import std.os.io
 import std.text.text as txt
 import std.text.builder
+import std.encoding.json
 import std.math
 import std.math.fft
 import gpu_rt
@@ -80,21 +81,15 @@ pub record WhisperEncoderBlock {
 
 impl WhisperEncoderBlock {
     pub pure fn load(vb tensor_nn.VarBuilder) Result[WhisperEncoderBlock, Text] {
-        let sa_ln = match gpu_nn.LayerNorm.load(vb.pp("self_attn_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS) {
-            Ok(x) => x
-            Err(e) => { return Err(e) }
-        }
+        let sa_ln = gpu_nn.LayerNorm.load(vb.pp("self_attn_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS)?
         let sa = vb.pp("self_attn")
-        let q = match gpu_nn.Linear.load(sa.pp("q_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let k = match gpu_nn.Linear.load(sa.pp("k_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let v = match gpu_nn.Linear.load(sa.pp("v_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let o = match gpu_nn.Linear.load(sa.pp("out_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let f_ln = match gpu_nn.LayerNorm.load(vb.pp("final_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS) {
-            Ok(x) => x
-            Err(e) => { return Err(e) }
-        }
-        let fc1 = match gpu_nn.Linear.load(vb.pp("fc1"), WHISPER_D_MODEL, WHISPER_D_FF, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let fc2 = match gpu_nn.Linear.load(vb.pp("fc2"), WHISPER_D_FF, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
+        let q = gpu_nn.Linear.load(sa.pp("q_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true)?
+        let k = gpu_nn.Linear.load(sa.pp("k_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, false)?
+        let v = gpu_nn.Linear.load(sa.pp("v_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true)?
+        let o = gpu_nn.Linear.load(sa.pp("out_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true)?
+        let f_ln = gpu_nn.LayerNorm.load(vb.pp("final_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS)?
+        let fc1 = gpu_nn.Linear.load(vb.pp("fc1"), WHISPER_D_MODEL, WHISPER_D_FF, true)?
+        let fc2 = gpu_nn.Linear.load(vb.pp("fc2"), WHISPER_D_FF, WHISPER_D_MODEL, true)?
         Ok(WhisperEncoderBlock {
             self_attn_ln = sa_ln,
             q_proj = q,
@@ -168,21 +163,21 @@ impl WhisperDecoderBlock {
         cross_k_cache tensor_nn.GpuTensor,
         cross_v_cache tensor_nn.GpuTensor,
     ) Result[WhisperDecoderBlock, Text] {
-        let sa_ln = match gpu_nn.LayerNorm.load(vb.pp("self_attn_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS) { Ok(x) => x Err(e) => { return Err(e) } }
+        let sa_ln = gpu_nn.LayerNorm.load(vb.pp("self_attn_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS)?
         let sa = vb.pp("self_attn")
-        let sq = match gpu_nn.Linear.load(sa.pp("q_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let sk = match gpu_nn.Linear.load(sa.pp("k_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, false) { Ok(x) => x Err(e) => { return Err(e) } }
-        let sv = match gpu_nn.Linear.load(sa.pp("v_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let so = match gpu_nn.Linear.load(sa.pp("out_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
+        let sq = gpu_nn.Linear.load(sa.pp("q_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true)?
+        let sk = gpu_nn.Linear.load(sa.pp("k_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, false)?
+        let sv = gpu_nn.Linear.load(sa.pp("v_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true)?
+        let so = gpu_nn.Linear.load(sa.pp("out_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true)?
 
-        let ca_ln = match gpu_nn.LayerNorm.load(vb.pp("encoder_attn_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS) { Ok(x) => x Err(e) => { return Err(e) } }
+        let ca_ln = gpu_nn.LayerNorm.load(vb.pp("encoder_attn_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS)?
         let ca = vb.pp("encoder_attn")
-        let cq = match gpu_nn.Linear.load(ca.pp("q_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let co = match gpu_nn.Linear.load(ca.pp("out_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
+        let cq = gpu_nn.Linear.load(ca.pp("q_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true)?
+        let co = gpu_nn.Linear.load(ca.pp("out_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true)?
 
-        let f_ln = match gpu_nn.LayerNorm.load(vb.pp("final_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS) { Ok(x) => x Err(e) => { return Err(e) } }
-        let fc1 = match gpu_nn.Linear.load(vb.pp("fc1"), WHISPER_D_MODEL, WHISPER_D_FF, true) { Ok(x) => x Err(e) => { return Err(e) } }
-        let fc2 = match gpu_nn.Linear.load(vb.pp("fc2"), WHISPER_D_FF, WHISPER_D_MODEL, true) { Ok(x) => x Err(e) => { return Err(e) } }
+        let f_ln = gpu_nn.LayerNorm.load(vb.pp("final_layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS)?
+        let fc1 = gpu_nn.Linear.load(vb.pp("fc1"), WHISPER_D_MODEL, WHISPER_D_FF, true)?
+        let fc2 = gpu_nn.Linear.load(vb.pp("fc2"), WHISPER_D_FF, WHISPER_D_MODEL, true)?
 
         Ok(WhisperDecoderBlock {
             self_attn_ln = sa_ln,
@@ -331,20 +326,11 @@ pure fn build_gpu_mel_trig_table() List[Float32] {
 }
 
 pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
-    let pipes = match gpu_rt.ai_compile_pipelines() {
-        Ok(p) => p
-        Err(e) => { return Err(e) }
-    }
+    let pipes = gpu_rt.ai_compile_pipelines()?
 
     // 1. Parse GPT-2 BPE vocab.json directly in Pure Taut
-    let vocab_bytes = match whisper_read_file(model_dir ++ "/vocab.json") {
-        Ok(b) => b
-        Err(e) => { return Err(e) }
-    }
-    let vocab = match whisper_audio.parse_whisper_vocab(vocab_bytes) {
-        Ok(v) => v
-        Err(e) => { return Err(e) }
-    }
+    let vocab_bytes = whisper_read_file(model_dir ++ "/vocab.json")?
+    let vocab = whisper_audio.parse_whisper_vocab(vocab_bytes)?
 
     // 2. Zero-copy mmap `model.safetensors`, parse header, and convert F32 -> FP16 on GPU in < 0.5 ms!
     let st_path = model_dir ++ "/model.safetensors"
@@ -575,14 +561,8 @@ pub fn pure_whisper_transcribe(
     dump_mel_path Text,
 ) Result[WhisperResult, Text] {
     let t0 = gpu_rt.gpu_now_ms()
-    let raw_wav = match whisper_read_file(wav_path) {
-        Ok(b) => b
-        Err(e) => { return Err(e) }
-    }
-    let wav = match whisper_audio.parse_wav_pcm16_mono(raw_wav) {
-        Ok(w) => w
-        Err(e) => { return Err(e) }
-    }
+    let raw_wav = whisper_read_file(wav_path)?
+    let wav = whisper_audio.parse_wav_pcm16_mono(raw_wav)?
     let audio_sec = int_to_float(wav.num_samples) / 16000.0
     let ref_sig = whisper_audio.whisper_pad_and_reflect(wav.samples)
     gpu_rt.gpu_buf_write_f32(m.b_sig, 0, ref_sig)
@@ -747,23 +727,6 @@ pure fn w_tokens_json(toks List[Int]) Text {
     tb.finish()
 }
 
-pure fn w_json_escape(s Text) Text {
-    let h = buf_new()
-    let n = len(s)
-    var i = 0
-    while i < n {
-        let b = byte_at(s, i)
-        if b == 34 { buf_push_byte(h, 92); buf_push_byte(h, 34) }
-        else if b == 92 { buf_push_byte(h, 92); buf_push_byte(h, 92) }
-        else if b == 10 { buf_push_byte(h, 92); buf_push_byte(h, 110) }
-        else if b == 13 { buf_push_byte(h, 92); buf_push_byte(h, 114) }
-        else if b == 9  { buf_push_byte(h, 92); buf_push_byte(h, 116) }
-        else { buf_push_byte(h, b) }
-        i += 1
-    }
-    buf_finish(h)
-}
-
 pure fn w_parse_pos_int(s Text, def_v Int) Int {
     if len(s) == 0 { return def_v }
     var v = 0
@@ -874,7 +837,7 @@ pub fn run_pure_whisper_bench() Int {
         ",\"warm_encode_ms\":" ++ w_fmt2(warm_enc_ms) ++ ",\"warm_decode_ms\":" ++ w_fmt2(warm_dec_ms) ++
         ",\"warm_total_ms\":" ++ w_fmt2(warm_ms) ++ ",\"rtf\":" ++ w_fmt4(rtf) ++ ",\"xrt\":" ++ w_fmt2(xrt) ++
         ",\"phys_mb\":" ++ txt.int_to_text(rss) ++ ",\"tokens\":" ++ w_tokens_json(last_r.tokens) ++
-        ",\"text\":\"" ++ w_json_escape(last_r.text) ++ "\"}")
+        ",\"text\":\"" ++ json.escape_string(last_r.text) ++ "\"}")
 
     pure_whisper_free(m)
     0

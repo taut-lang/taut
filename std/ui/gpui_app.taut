@@ -50,10 +50,10 @@ pub pure fn gpui_extract_targets(boxes List[layout.LayoutBox]) List[HitTarget] {
                     id = tid,
                     kind = bx.kind,
                     action = act,
-                    x = float_to_int(bx.rect.x),
-                    y = float_to_int(bx.rect.y),
-                    w = float_to_int(bx.rect.w),
-                    h = float_to_int(bx.rect.h),
+                    x = (bx.rect.x as Int),
+                    y = (bx.rect.y as Int),
+                    w = (bx.rect.w as Int),
+                    h = (bx.rect.h as Int),
             })
         }
         i += 1

@@ -4,6 +4,7 @@
 
 import std.core.types
 import std.text.text
+import std.encoding.serde
 import std.encoding.json
 import std.net.http
 
@@ -324,9 +325,8 @@ impl Context {
         self.req.body
     }
 
-    pub pure fn json_body[T json.FromJson](self) Result[T, json.JsonError] {
-        let jv = json.json_parse(self.req.body)?
-        T.from_json(jv)
+    pub pure fn json_body[T serde.Deserialize](self) Result[T, serde.SerdeError] {
+        json.from_json_string[T](self.req.body)
     }
 
     pub pure fn ok(self, body Text) http.HttpResponse {
@@ -341,8 +341,8 @@ impl Context {
         http.http_json(status, raw)
     }
 
-    pub pure fn json[T json.ToJson](self, status Int, val T) http.HttpResponse {
-        http.http_json(status, json.json_stringify(val.to_json()))
+    pub pure fn json[T serde.Serialize](self, status Int, val T) http.HttpResponse {
+        http.http_json(status, json.to_json_string(val))
     }
 
     pub pure fn bad_request(self, msg Text) http.HttpResponse {

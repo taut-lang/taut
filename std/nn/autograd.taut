@@ -415,7 +415,7 @@ pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps tns.PosFloat) Int
     let x = tape.nodes[x_id]
     let sz = len(x.data)
     var out = ag_zeros_f64(sz)
-    let d_f = if x.cols > 0 { int_to_float(x.cols) } else { 1.0 }
+    let d_f = if x.cols > 0 { (x.cols as Float) } else { 1.0 }
     var r = 0
     while r < x.rows {
         var mean = 0.0
@@ -495,7 +495,7 @@ pure fn tape_cross_entropy(inout tape AutogradTape, logits_id Int, targets List[
         }
         r += 1
     }
-    let denom = if rows > 0 { int_to_float(rows) } else { 1.0 }
+    let denom = if rows > 0 { (rows as Float) } else { 1.0 }
     let loss = loss_sum / denom
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
@@ -524,7 +524,7 @@ pure fn tape_mse_loss(inout tape AutogradTape, pred_id Int, target_id Int) Int {
         acc += d * d
         i += 1
     }
-    let denom = if sz > 0 { int_to_float(sz) } else { 1.0 }
+    let denom = if sz > 0 { (sz as Float) } else { 1.0 }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
             op = OpMSE,
@@ -771,7 +771,7 @@ pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
             OpLayerNorm => {
                 if nd.lhs >= 0 && nd.lhs < len(tape.nodes) {
                     let x = tape.nodes[nd.lhs]
-                    let d_f = if nd.cols > 0 { int_to_float(nd.cols) } else { 1.0 }
+                    let d_f = if nd.cols > 0 { (nd.cols as Float) } else { 1.0 }
                     let eps = nd.aux
                     var dx = ag_zeros_f64(len(dout))
                     var r = 0
@@ -825,7 +825,7 @@ pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
                     let rows = lg.rows
                     let cols = lg.cols
                     let sz = len(lg.data)
-                    let scale = if rows > 0 && len(dout) > 0 { dout[0] / int_to_float(rows) } else { 0.0 }
+                    let scale = if rows > 0 && len(dout) > 0 { dout[0] / (rows as Float) } else { 0.0 }
                     var dx = ag_zeros_f64(sz)
                     var r = 0
                     while r < rows && r < len(nd.targets) {
@@ -869,7 +869,7 @@ pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
                     let p = tape.nodes[nd.lhs]
                     let t = tape.nodes[nd.rhs]
                     let sz = len(p.data)
-                    let scale = if sz > 0 && len(dout) > 0 { (2.0 * dout[0]) / int_to_float(sz) } else { 0.0 }
+                    let scale = if sz > 0 && len(dout) > 0 { (2.0 * dout[0]) / (sz as Float) } else { 0.0 }
                     var dp = ag_zeros_f64(sz)
                     var i = 0
                     while i < sz && i < len(t.data) {

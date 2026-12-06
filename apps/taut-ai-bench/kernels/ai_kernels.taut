@@ -1313,13 +1313,7 @@ pub fn k_concat_nhwc_f16(a List[Float16], b List[Float16], inout out List[Float1
     }
 }
 
-@gpu.kernel
-pub fn k_add_vec_f16(a List[Float16], b List[Float16], inout out List[Float16], p GpuParams) {
-    let i = gpu_global_id_x()
-    if i < (p.p0 as Int) {
-        out[i] = ((a[i] as Float32) + (b[i] as Float32)) as Float16
-    }
-}
+// (`k_add_vec_f16` is now specialized via `@gpu.specialize` on `std.ai.kernels.k_add_vec_impl[T]`.)
 
 @gpu.kernel
 pub fn k_copy_f16(src List[Float16], inout dst List[Float16], p GpuParams) {

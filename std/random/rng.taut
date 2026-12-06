@@ -98,7 +98,7 @@ impl Rng {
     pub pure fn next_float01(inout self) Float {
         // 53-bit integer in [0, 2^53) divided by 2^53 (9007199254740992.0)
         let bits = self.next_non_neg() & 9007199254740991
-        int_to_float(bits) / 9007199254740992.0
+        (bits as Float) / 9007199254740992.0
     }
 
     /// In-place unbiased O(n) Fisher-Yates shuffle on any `List[T]`.

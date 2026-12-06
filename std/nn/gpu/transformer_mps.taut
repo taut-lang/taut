@@ -257,7 +257,7 @@ pure fn tf_init_f16_vec(n Int, seed Int, scale Float) List[Float16] {
     var i = 0
     while i < n {
         let h = ((seed * 1103515245 + i * 2654435761 + 1013904223) % 20001) - 10000
-        let v = (int_to_float(h) / 10000.0) * scale
+        let v = ((h as Float) / 10000.0) * scale
         out[i] = v as Float16
         i += 1
     }

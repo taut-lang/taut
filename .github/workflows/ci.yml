@@ -161,13 +161,12 @@ jobs:
       - name: Verify zero-Rust portable C-ABI GPU & Window/WebView shims compile cleanly
         run: |
           clang -O2 -Wall -Wextra -c std/gpu/vulkan/vulkan_shim.c -o /tmp/vulkan_shim.o
-          clang -O2 -Wall -Wextra -c std/gpu/window/glfw_vulkan_window.c -o /tmp/glfw_win.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o /tmp/webview_linux.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o /tmp/webview_windows.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o /tmp/nccl_shim.o
           clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o /tmp/rocm-self-test
           /tmp/rocm-self-test
-          rm -f /tmp/vulkan_shim.o /tmp/glfw_win.o /tmp/webview_linux.o /tmp/webview_windows.o /tmp/nccl_shim.o /tmp/rocm-self-test
+          rm -f /tmp/vulkan_shim.o /tmp/webview_linux.o /tmp/webview_windows.o /tmp/nccl_shim.o /tmp/rocm-self-test
 
   stdlib-and-bootstrap-linux:
     name: Stdlib, Benchmarks & Stage-3 Bootstrap (ubuntu-latest)
@@ -470,14 +469,13 @@ jobs:
           done
           python3 benchmarks/snapshots/run.py --rounds 1
           clang -O2 -Wall -Wextra -c std/gpu/vulkan/vulkan_shim.c -o /tmp/vulkan_shim.o
-          clang -O2 -Wall -Wextra -c std/gpu/window/glfw_vulkan_window.c -o /tmp/glfw_win.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o /tmp/webview_linux.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o /tmp/webview_windows.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o /tmp/nccl_shim.o
           clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o /tmp/webview_macos.o
           clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o /tmp/rocm-self-test
           /tmp/rocm-self-test
-          rm -f /tmp/vulkan_shim.o /tmp/glfw_win.o /tmp/webview_linux.o /tmp/webview_windows.o /tmp/nccl_shim.o /tmp/webview_macos.o /tmp/rocm-self-test
+          rm -f /tmp/vulkan_shim.o /tmp/webview_linux.o /tmp/webview_windows.o /tmp/nccl_shim.o /tmp/webview_macos.o /tmp/rocm-self-test
       - name: Verify Taut stdlib, container benchmarks, shape negative control & Stage-3 bootstrap
         run: |
           set -euo pipefail

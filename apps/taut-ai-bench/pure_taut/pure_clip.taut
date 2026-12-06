@@ -395,14 +395,8 @@ fn read_file_via_mmap(path Text) Result[Bytes, Text] {
 }
 
 pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
-    let vocab_b = match read_file_via_mmap(model_dir ++ "/tokenizer/vocab.json") {
-        Ok(b) => b
-        Err(e) => { return Err(e) }
-    }
-    let merges_b = match read_file_via_mmap(model_dir ++ "/tokenizer/merges.txt") {
-        Ok(b) => b
-        Err(e) => { return Err(e) }
-    }
+    let vocab_b = read_file_via_mmap(model_dir ++ "/tokenizer/vocab.json")?
+    let merges_b = read_file_via_mmap(model_dir ++ "/tokenizer/merges.txt")?
     let tok = parse_clip_tokenizer(vocab_b, merges_b)
 
     let st_path = model_dir ++ "/text_encoder/model.fp16.safetensors"

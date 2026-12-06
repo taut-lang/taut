@@ -27,7 +27,7 @@ pure fn abs_f32(v Float32) Float32 {
 }
 
 pure fn format_fixed3(v Float) Text {
-    let scaled = float_to_int(v * 1000.0 + 0.5)
+    let scaled = ((v * 1000.0 + 0.5) as Int)
     let whole = scaled / 1000
     let frac = scaled % 1000
     let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
@@ -155,10 +155,10 @@ fn main() Int {
     let t_pre0 = time_now_ns()
     let pre_logits = llm.forward_tokens(prefill_toks)
     let pre_us = (time_now_ns() - t_pre0) / 1000
-    let pre_ms = int_to_float(pre_us) / 1000.0
+    let pre_ms = (pre_us as Float) / 1000.0
     // Approximate dense matmul FLOPs: 2 * n_params * seq_len
-    let pre_gflops = (2.0 * int_to_float(n_params) * 64.0) / (int_to_float(if pre_us > 0 { pre_us } else { 1 }) * 1000.0)
-    let pre_toks_s = (64.0 * 1000000.0) / int_to_float(if pre_us > 0 { pre_us } else { 1 })
+    let pre_gflops = (2.0 * (n_params as Float) * 64.0) / (((if pre_us > 0 { pre_us } else { 1 }) as Float) * 1000.0)
+    let pre_toks_s = (64.0 * 1000000.0) / ((if pre_us > 0 { pre_us } else { 1 }) as Float)
 
     // Benchmark 32-token Autoregressive KV-Cache Generation!
     var next_tok = transformer_mps.argmax_f16(pre_logits)
@@ -175,8 +175,8 @@ fn main() Int {
         step += 1
     }
     let dec_us = (time_now_ns() - t_dec0) / 1000
-    let dec_ms_tok = (int_to_float(dec_us) / 1000.0) / int_to_float(gen_steps)
-    let dec_toks_s = (int_to_float(gen_steps) * 1000000.0) / int_to_float(if dec_us > 0 { dec_us } else { 1 })
+    let dec_ms_tok = ((dec_us as Float) / 1000.0) / (gen_steps as Float)
+    let dec_toks_s = ((gen_steps as Float) * 1000000.0) / ((if dec_us > 0 { dec_us } else { 1 }) as Float)
 
     // Deterministic `@linear` teardown of ALL 31 Metal VRAM buffers & 9 compute pipelines!
     llm.destroy()

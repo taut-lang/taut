@@ -39,8 +39,8 @@ fn test_compile_time_verified_matrix_and_tensor_shapes() {
     ])
     let c tensor.Matrix[2, 2] = verified_matmul_op(a, b)
     assert c.rows == 2 && c.cols == 2
-    assert float_to_int(c.data[0] as Float) == 58
-    assert float_to_int(c.data[3] as Float) == 154
+    assert (c.data[0] as Int) == 58
+    assert (c.data[3] as Int) == 154
 
     let d tensor.Matrix[2, 2] = tensor.tensor2d_from_data(2, 2, [
             2.0 as Float32, 4.0 as Float32,
@@ -49,9 +49,9 @@ fn test_compile_time_verified_matrix_and_tensor_shapes() {
     let sum_m tensor.Matrix[2, 2] = c + d
     let diff_m tensor.Matrix[2, 2] = c - d
     let prod_m tensor.Matrix[2, 2] = d * d
-    assert float_to_int(sum_m.data[0] as Float) == 60
-    assert float_to_int(diff_m.data[3] as Float) == 148
-    assert float_to_int(prod_m.data[1] as Float) == 16
+    assert (sum_m.data[0] as Int) == 60
+    assert (diff_m.data[3] as Int) == 148
+    assert (prod_m.data[1] as Int) == 16
 
     let m34 tensor.Matrix[3, 4] = tensor.tensor2d_from_data(3, 4, [
             1.0 as Float32, 0.0 as Float32, 0.0 as Float32, 0.0 as Float32,
@@ -65,8 +65,8 @@ fn test_compile_time_verified_matrix_and_tensor_shapes() {
             0.0 as Float32, 0.0 as Float32,
     ])
     let ch tensor.Matrix[2, 2] = verified_chained_matmul_op(a, m34, m42)
-    assert float_to_int(ch.data[0] as Float) == 58
-    assert float_to_int(ch.data[3] as Float) == 154
+    assert (ch.data[0] as Int) == 58
+    assert (ch.data[3] as Int) == 154
 
     // 2. Overloaded `tensor(data)` (1D `[1, N]`) & `tensor(rows, cols, data)` (2D `[R, C]`) + `Tensor[R, C]` proofs
     let v autograd.Tensor[1, 3] = autograd.tensor([1.0, 2.0, 3.0])

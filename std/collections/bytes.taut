@@ -44,36 +44,16 @@ impl Bytes {
     }
 
     pub fn append(inout self, other Bytes) {
-        let n = bytes_len(other)
-        var i = 0
-        while i < n {
-            self = bytes_push(self, bytes_get(other, i))
-            i += 1
-        }
+        self = bytes_append(self, other)
     }
 
     pub fn append_text(inout self, s Text) {
-        let n = len(s)
-        var i = 0
-        while i < n {
-            self = bytes_push(self, byte_at(s, i) as UInt8)
-            i += 1
-        }
+        self = bytes_push_text(self, s)
     }
 
     pub pure fn equals(self, other Bytes) Bool {
         let n = bytes_len(self)
-        if n != bytes_len(other) {
-            return false
-        }
-        var i = 0
-        while i < n {
-            if bytes_get(self, i) != bytes_get(other, i) {
-                return false
-            }
-            i += 1
-        }
-        true
+        n == bytes_len(other) && bytes_eq_range(self, 0, other, 0, n)
     }
 
     pub pure fn find_byte(self, target UInt8) Option[types.NonNegative] {

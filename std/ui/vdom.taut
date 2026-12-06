@@ -9,6 +9,7 @@
 import std.core.types
 import std.text.text
 import std.text.builder
+import std.encoding.json
 
 pub record VProp {
     name  Text
@@ -398,27 +399,9 @@ pure fn push_html_escaped(inout tb builder.TextBuilder, s Text) {
     }
 }
 
-pure fn push_json_escaped(inout tb builder.TextBuilder, s Text) {
+pure fn push_json_quoted(inout tb builder.TextBuilder, s Text) {
     tb.push_byte(34)
-    var i = 0
-    let n = len(s)
-    while i < n {
-        let b = byte_at(s, i) & 255
-        if b == 34 {        // '"'
-            tb.push_str("\\\"")
-        } else if b == 92 { // '\\'
-            tb.push_str("\\\\")
-        } else if b == 10 { // '\n'
-            tb.push_str("\\n")
-        } else if b == 13 { // '\r'
-            tb.push_str("\\r")
-        } else if b == 9 {  // '\t'
-            tb.push_str("\\t")
-        } else {
-            tb.push_byte(b)
-        }
-        i += 1
-    }
+    json.push_escaped(tb, s)
     tb.push_byte(34)
 }
 
@@ -476,16 +459,16 @@ pub pure fn patches_to_json(patches List[VDomPatch]) Text {
         }
         let p = patches[i]
         tb.push_str("{\"op\":")
-        push_json_escaped(tb, p.op)
+        push_json_quoted(tb, p.op)
         tb.push_str(",\"path\":")
-        push_json_escaped(tb, p.path)
+        push_json_quoted(tb, p.path)
         if len(p.key) > 0 {
             tb.push_str(",\"key\":")
-            push_json_escaped(tb, p.key)
+            push_json_quoted(tb, p.key)
         }
         if len(p.value) > 0 {
             tb.push_str(",\"value\":")
-            push_json_escaped(tb, p.value)
+            push_json_quoted(tb, p.value)
         }
         if p.op == "insert_child" || p.op == "remove_child" || p.op == "move_child" {
             tb.push_str(",\"index\":")
