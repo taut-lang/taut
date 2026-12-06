@@ -4,7 +4,23 @@
 use std::collections::BTreeMap;
 use taut_syntax::*;
 
-pub(crate) const TAUT_AOT_SYSTEMS_CORE_C: &str = include_str!("../runtime/c/taut_systems_core.c");
+const TAUT_AOT_SYSTEMS_EXT_C: &str = include_str!("../runtime/c/taut_systems_core.c");
+
+/// Composes the LLVM AOT systems runtime from the unified portable systems core
+/// (`taut_rt::PORTABLE_CORE_C_SRC` with `TAUT_PORTABLE_SYSTEMS`) plus native host extensions
+/// (`taut_raw_*`, `taut_cstr_to_text`, and libm `taut_gpu_*` math).
+pub(crate) fn taut_aot_systems_core_c() -> &'static str {
+    static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMBINED.get_or_init(|| {
+        let portable = taut_rt::PORTABLE_CORE_C_SRC;
+        let mut s = String::with_capacity(portable.len() + TAUT_AOT_SYSTEMS_EXT_C.len() + 96);
+        s.push_str("\n#define TAUT_PORTABLE_SYSTEMS 1\n");
+        s.push_str(portable);
+        s.push_str("\n#undef TAUT_PORTABLE_SYSTEMS\n");
+        s.push_str(TAUT_AOT_SYSTEMS_EXT_C);
+        s
+    })
+}
 
 pub(crate) const TAUT_AOT_SYNC_C: &str = include_str!("../runtime/c/taut_sync.c");
 

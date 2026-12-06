@@ -129,98 +129,22 @@ pub extern "C" fn taut_buf_finish(handle: i64) -> i64 {
 }
 
 // =========================================================================
-// 1. Minimal Core Byte / Text Primitives (4)
+// 1. Portable Byte / Text & IEEE-754 Float64 Primitives (11)
+//    Implemented once in `crates/taut-rt/c/taut_portable_core.c` (shared with AOT & Wasm32).
 // =========================================================================
 
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_byte_at(s: i64, idx: i64) -> i64 {
-    if idx < 0 {
-        return -1;
-    }
-    let bytes = read_text_bytes(s);
-    let i = idx as usize;
-    if i >= bytes.len() {
-        return -1;
-    }
-    bytes[i] as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_str_slice(s: i64, start: i64, end: i64) -> i64 {
-    let bytes = read_text_bytes(s);
-    let len = bytes.len();
-    let st = (start.max(0) as usize).min(len);
-    let en = (end.max(0) as usize).min(len);
-    if st >= en {
-        return make_text_bytes(&[]);
-    }
-    make_text_bytes(&bytes[st..en])
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_byte_to_text(b: i64) -> i64 {
-    let byte = [(b & 0xFF) as u8];
-    make_text_bytes(&byte)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_str_concat(a: i64, b: i64) -> i64 {
-    let ba = read_text_bytes(a);
-    let bb = read_text_bytes(b);
-    let mut out = Vec::with_capacity(ba.len() + bb.len());
-    out.extend_from_slice(ba);
-    out.extend_from_slice(bb);
-    make_text_bytes(&out)
-}
-
-// =========================================================================
-// 1c. Minimal IEEE-754 Float64 Primitives (6)
-// =========================================================================
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_int_to_float(v: i64) -> i64 {
-    (v as f64).to_bits() as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_float_to_int(bits: i64) -> i64 {
-    f64::from_bits(bits as u64) as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_float_to_text(bits: i64) -> i64 {
-    let v = f64::from_bits(bits as u64);
-    let clean = if v == 0.0 { 0.0 } else { v };
-    make_text(&format!("{}", clean))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_parse_float(s: i64) -> i64 {
-    let txt = read_text(s);
-    match txt.trim().parse::<f64>() {
-        Ok(v) => v.to_bits() as i64,
-        Err(_) => f64::NAN.to_bits() as i64,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_float_is_nan(bits: i64) -> i64 {
-    if f64::from_bits(bits as u64).is_nan() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_float_is_finite(bits: i64) -> i64 {
-    if f64::from_bits(bits as u64).is_finite() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_float_bits(bits: i64) -> i64 {
-    let v = f64::from_bits(bits as u64);
-    if v == 0.0 {
-        0.0f64.to_bits() as i64
-    } else {
-        bits
-    }
+unsafe extern "C" {
+    pub safe fn taut_byte_at(s: i64, idx: i64) -> i64;
+    pub safe fn taut_str_slice(s: i64, start: i64, end: i64) -> i64;
+    pub safe fn taut_byte_to_text(b: i64) -> i64;
+    pub safe fn taut_str_concat(a: i64, b: i64) -> i64;
+    pub safe fn taut_int_to_float(v: i64) -> i64;
+    pub safe fn taut_float_to_int(bits: i64) -> i64;
+    pub safe fn taut_float_to_text(bits: i64) -> i64;
+    pub safe fn taut_parse_float(s: i64) -> i64;
+    pub safe fn taut_float_is_nan(bits: i64) -> i64;
+    pub safe fn taut_float_is_finite(bits: i64) -> i64;
+    pub safe fn taut_float_bits(bits: i64) -> i64;
 }
 
 // =========================================================================

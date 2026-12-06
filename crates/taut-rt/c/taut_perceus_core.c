@@ -2035,7 +2035,6 @@ int64_t taut_flat_pod_list_push(int64_t ptr, int64_t elem_bytes, const void* val
     return (int64_t)(uintptr_t)fresh;
 }
 
-#ifdef TAUT_NO_LIBC
 int64_t taut_cstruct_alloc(int64_t byte_size) {
     int64_t bs = byte_size < 0 ? 0 : byte_size;
     int64_t words = (bs + 7) / 8;
@@ -2047,7 +2046,6 @@ int64_t taut_cstruct_alloc(int64_t byte_size) {
 int64_t taut_cstruct_data_ptr(int64_t obj) {
     return obj == 0 ? 0 : (int64_t)(uintptr_t)((TautObj*)(uintptr_t)obj)->fields;
 }
-#endif
 
 int64_t taut_list_pop_shrink(int64_t ptr) {
     if (ptr == 0) return 0;
@@ -2196,3 +2194,7 @@ int64_t taut_async_wait_hint(int64_t frame) {
     }
     return 0;
 }
+
+#ifdef TAUT_INCLUDE_PORTABLE_CORE
+#  include "taut_portable_core.c"
+#endif

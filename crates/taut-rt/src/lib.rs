@@ -7,6 +7,10 @@
 /// Authoritative C11 Perceus RC core source shared between JIT (`build.rs`) and LLVM AOT.
 pub const PERCEUS_CORE_C_SRC: &str = include_str!("../c/taut_perceus_core.c");
 
+/// Authoritative zero-libc-capable portable core C source (text, float, bitops, Bytes, BytesSlice,
+/// GPU scalar stubs) shared across JIT, Native LLVM AOT, and Standalone Wasm32.
+pub const PORTABLE_CORE_C_SRC: &str = include_str!("../c/taut_portable_core.c");
+
 pub mod perceus;
 pub mod syscalls;
 pub mod systems;

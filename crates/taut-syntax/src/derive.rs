@@ -64,7 +64,7 @@ comptime fn __core_derive_hash(info TypeInfo) Text {
     }
     body = body ++ "        __h & 9223372036854775807\n"
     "impl Hash for " ++ info.name ++ " {\n" ++
-        "    pub pure fn hash(self) NonNegative {\n" ++
+        "    pub pure fn hash(self) Int {\n" ++
         body ++
         "    }\n" ++
         "}\n"
@@ -117,6 +117,27 @@ comptime fn __core_derive_default(info TypeInfo) Text {
         "    }\n" ++
         "}\n"
 }
+
+@derive_impl(Display)
+comptime fn __core_derive_display(info TypeInfo) Text {
+    if info.kind != "Record" || len(info.type_params) > 0 {
+        return ""
+    }
+    var expr = "\"" ++ info.name ++ "(\""
+    var i = 0
+    while i < len(info.fields) {
+        let f = info.fields[i]
+        let sep = if i > 0 { ", " } else { "" }
+        expr = expr ++ " ++ \"" ++ sep ++ f.name ++ "=\" ++ self." ++ f.name ++ ".display()"
+        i += 1
+    }
+    expr = expr ++ " ++ \")\""
+    "impl Display for " ++ info.name ++ " {\n" ++
+        "    pub pure fn display(self) Text {\n" ++
+        "        " ++ expr ++ "\n" ++
+        "    }\n" ++
+        "}\n"
+}
 "#;
 
 fn extract_derives(attrs: &[Attr]) -> Vec<String> {
@@ -150,7 +171,14 @@ pub fn expand_derives(program: &mut Program) {
         }
     }
 
-    let mut needs_fallback = false;
+    let mut existing_ifaces: BTreeSet<String> = BTreeSet::new();
+    for item in &program.items {
+        if let Item::Interface(iface) = item {
+            existing_ifaces.insert(iface.name.clone());
+        }
+    }
+
+    let mut needed_traits: BTreeSet<String> = BTreeSet::new();
     for item in &program.items {
         let (name, attrs) = match item {
             Item::Record(r) => (&r.name, &r.attrs),
@@ -158,18 +186,35 @@ pub fn expand_derives(program: &mut Program) {
             _ => continue,
         };
         for d in extract_derives(attrs) {
-            if (d == "Eq" || d == "Hash" || d == "Default") && !existing_impls.contains(&(name.clone(), d)) {
-                needs_fallback = true;
-                break;
+            if (d == "Eq" || d == "Hash" || d == "Default" || d == "Display")
+                && !existing_impls.contains(&(name.clone(), d.clone()))
+            {
+                needed_traits.insert(d);
             }
-        }
-        if needs_fallback {
-            break;
         }
     }
 
-    if !needs_fallback {
+    if needed_traits.is_empty() {
         return;
+    }
+
+    let mut iface_stubs = String::new();
+    if needed_traits.contains("Eq") && !existing_ifaces.contains("Eq") {
+        iface_stubs.push_str("pub interface Eq { pure fn eq(self, other Self) Bool }\n");
+    }
+    if needed_traits.contains("Hash") && !existing_ifaces.contains("Hash") {
+        iface_stubs.push_str("pub interface Hash { pure fn hash(self) Int }\n");
+    }
+    if needed_traits.contains("Default") && !existing_ifaces.contains("Default") {
+        iface_stubs.push_str("pub interface Default { pure fn default() Self }\n");
+    }
+    if needed_traits.contains("Display") && !existing_ifaces.contains("Display") {
+        iface_stubs.push_str("pub interface Display { pure fn display(self) Text }\n");
+    }
+    if !iface_stubs.is_empty() {
+        if let Ok(stub_prog) = crate::parser::parse_with_file_id(&iface_stubs, 0) {
+            program.items.extend(stub_prog.items);
+        }
     }
 
     if let Ok(fallback) = crate::parser::parse_with_file_id(CORE_EQ_HASH_FALLBACK_TN, 0) {

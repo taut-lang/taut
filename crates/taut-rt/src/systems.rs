@@ -8,8 +8,8 @@
 //! - Dynamic `dlsym` lookup for JIT `extern "C"` calls
 
 use crate::perceus::{
-    ObjHeader, RC_MASK_ALL, TAG_ATOMIC, TAG_BYTES, TAG_CHANNEL, TAG_CSTRUCT, TAG_LIST, TAG_MUTEX,
-    TAG_NONE, TAG_SIMD, TAG_SLICE, TAG_SOME, TAG_TEXT, fields_ptr, make_text, make_text_bytes,
+    ObjHeader, RC_MASK_ALL, TAG_ATOMIC, TAG_BYTES, TAG_CHANNEL, TAG_LIST, TAG_MUTEX,
+    TAG_NONE, TAG_SIMD, TAG_SOME, TAG_TEXT, fields_ptr, make_text, make_text_bytes,
     read_text, read_text_bytes, taut_rc_alloc, taut_rc_dec, taut_rc_ensure_unique,
     taut_rc_inc, taut_rc_set_rc_mask,
 };
@@ -143,574 +143,91 @@ pub fn lookup_c_symbol_with_lib(name: &str, link_lib: Option<&str>) -> Option<*c
 }
 
 // =========================================================================
-// 1. Hardware Bit / Overflow / Float32 Runtime Helpers
+// 1. Unified Portable Systems Core (Bitops, F32, Bytes, BytesSlice, CStruct, GPU Stubs)
+//    Implemented once in `crates/taut-rt/c/taut_perceus_core.c` + `taut_portable_core.c`
+//    and shared bit-for-bit across JIT, Native LLVM AOT, and Standalone Wasm32.
 // =========================================================================
 
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_clz(x: i64) -> i64 {
-    (x as u64).leading_zeros() as i64
-}
+unsafe extern "C" {
+    pub safe fn taut_clz(x: i64) -> i64;
+    pub safe fn taut_ctz(x: i64) -> i64;
+    pub safe fn taut_popcnt(x: i64) -> i64;
+    pub safe fn taut_bswap16(x: i64) -> i64;
+    pub safe fn taut_bswap32(x: i64) -> i64;
+    pub safe fn taut_bswap64(x: i64) -> i64;
+    pub safe fn taut_rotl64(x: i64, n: i64) -> i64;
+    pub safe fn taut_rotr64(x: i64, n: i64) -> i64;
+    pub safe fn taut_f32_to_text(bits: i64) -> i64;
+    pub safe fn taut_parse_f32(s: i64) -> i64;
 
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_ctz(x: i64) -> i64 {
-    (x as u64).trailing_zeros() as i64
-}
+    pub safe fn taut_bytes_new(cap_bytes: i64) -> i64;
+    pub safe fn taut_bytes_filled(len_bytes: i64, fill_byte: i64) -> i64;
+    pub safe fn taut_bytes_len(b: i64) -> i64;
+    pub safe fn taut_bytes_get(b: i64, idx: i64) -> i64;
+    pub safe fn taut_bytes_set(b: i64, idx: i64, byte_val: i64) -> i64;
+    pub safe fn taut_bytes_push(b: i64, byte_val: i64) -> i64;
+    pub safe fn taut_bytes_read_u16_le(b: i64, off: i64) -> i64;
+    pub safe fn taut_bytes_read_u16_be(b: i64, off: i64) -> i64;
+    pub safe fn taut_bytes_read_u32_le(b: i64, off: i64) -> i64;
+    pub safe fn taut_bytes_read_u32_be(b: i64, off: i64) -> i64;
+    pub safe fn taut_bytes_read_u64_le(b: i64, off: i64) -> i64;
+    pub safe fn taut_bytes_read_u64_be(b: i64, off: i64) -> i64;
+    pub safe fn taut_bytes_write_u16_le(b: i64, off: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_write_u16_be(b: i64, off: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_write_u32_le(b: i64, off: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_write_u32_be(b: i64, off: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_write_u64_le(b: i64, off: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_write_u64_be(b: i64, off: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_slice(owner: i64, start: i64, end: i64) -> i64;
+    pub safe fn taut_slice_len(sl: i64) -> i64;
+    pub safe fn taut_slice_get(sl: i64, idx: i64) -> i64;
+    pub safe fn taut_bytes_to_text(b: i64) -> i64;
+    pub safe fn taut_bytes_slice_to_text(b: i64, start: i64, end: i64) -> i64;
+    pub safe fn taut_bytes_eq_range(a: i64, a_off: i64, b: i64, b_off: i64, n: i64) -> i64;
+    pub safe fn taut_bytes_eq_text_range(b: i64, off: i64, n: i64, s: i64) -> i64;
+    pub safe fn taut_bytes_copy_range(dst: i64, dst_off: i64, src: i64, src_off: i64, n: i64) -> i64;
+    pub safe fn taut_text_to_bytes(s: i64) -> i64;
+    pub safe fn taut_bytes_ptr(b: i64) -> i64;
+    pub safe fn taut_list_data_ptr(xs: i64) -> i64;
+    pub safe fn taut_text_cstr_ptr(s: i64) -> i64;
+    pub safe fn taut_cstruct_alloc(byte_size: i64) -> i64;
+    pub safe fn taut_cstruct_data_ptr(obj: i64) -> i64;
 
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_popcnt(x: i64) -> i64 {
-    (x as u64).count_ones() as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bswap16(x: i64) -> i64 {
-    ((x as u16).swap_bytes()) as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bswap32(x: i64) -> i64 {
-    ((x as u32).swap_bytes()) as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bswap64(x: i64) -> i64 {
-    (x as u64).swap_bytes() as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_rotl64(x: i64, n: i64) -> i64 {
-    (x as u64).rotate_left((n as u32) & 63) as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_rotr64(x: i64, n: i64) -> i64 {
-    (x as u64).rotate_right((n as u32) & 63) as i64
+    pub safe fn taut_gpu_gid_x() -> i64;
+    pub safe fn taut_gpu_gid_y() -> i64;
+    pub safe fn taut_gpu_gid_z() -> i64;
+    pub safe fn taut_gpu_lid_x() -> i64;
+    pub safe fn taut_gpu_lid_y() -> i64;
+    pub safe fn taut_gpu_lid_z() -> i64;
+    pub safe fn taut_gpu_wgid_x() -> i64;
+    pub safe fn taut_gpu_wgid_y() -> i64;
+    pub safe fn taut_gpu_wgid_z() -> i64;
+    pub safe fn taut_gpu_lane_id() -> i64;
+    pub safe fn taut_gpu_sg_id() -> i64;
+    pub safe fn taut_gpu_simd_sum(bits: i64) -> i64;
+    pub safe fn taut_gpu_simd_max(bits: i64) -> i64;
+    pub safe fn taut_gpu_mma_zero(slot: i64) -> i64;
+    pub safe fn taut_gpu_mma_load_a(r: i64, b: i64, o: i64, st: i64, tr: i64) -> i64;
+    pub safe fn taut_gpu_mma_load_b(r: i64, b: i64, o: i64, st: i64, tr: i64) -> i64;
+    pub safe fn taut_gpu_mma_load_c(c: i64, b: i64, o: i64, st: i64) -> i64;
+    pub safe fn taut_gpu_mma_mad(c: i64, a: i64, b: i64) -> i64;
+    pub safe fn taut_gpu_mma_store_sh(c: i64, b: i64, o: i64, st: i64) -> i64;
+    pub safe fn taut_gpu_simd_barrier() -> i64;
+    pub safe fn taut_gpu_barrier() -> i64;
+    pub safe fn taut_gpu_shared_f32(n: i64) -> i64;
+    pub safe fn taut_gpu_shared_f16(n: i64) -> i64;
+    pub safe fn taut_gpu_target_has_subgroups() -> i64;
+    pub safe fn taut_gpu_target_has_f16() -> i64;
+    pub safe fn taut_gpu_target_is_wgsl() -> i64;
+    pub safe fn taut_gpu_u16_bits_to_f16(u: i64) -> i64;
+    pub safe fn taut_gpu_u16_bits_to_f32(u: i64) -> i64;
+    pub safe fn taut_gpu_u8_to_i8_f32(b: i64) -> i64;
+    pub safe fn taut_gpu_fma(a: i64, b: i64, c: i64) -> i64;
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn taut_overflow_trap(line: i64) {
     crate::perceus::taut_rt_overflow_trap(line);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_f32_to_text(bits: i64) -> i64 {
-    let v = f32::from_bits(bits as u32);
-    let clean = if v == 0.0 { 0.0f32 } else { v };
-    make_text(&format!("{}", clean))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_parse_f32(s: i64) -> i64 {
-    let txt = read_text(s);
-    match txt.trim().parse::<f32>() {
-        Ok(v) => v.to_bits() as i64,
-        Err(_) => f32::NAN.to_bits() as i64,
-    }
-}
-
-// =========================================================================
-// 2. Compact 1-Byte `Bytes` + Zero-Copy `BytesSlice` + Endian I/O
-// =========================================================================
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_new(cap_bytes: i64) -> i64 {
-    let cb = cap_bytes.max(0) as usize;
-    let words = cb.div_ceil(8).max(1);
-    let obj = taut_rc_alloc(TAG_BYTES, words as i64) as *mut ObjHeader;
-    unsafe {
-        (*obj).len = 0;
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_filled(len_bytes: i64, fill_byte: i64) -> i64 {
-    let lb = len_bytes.max(0) as usize;
-    let words = lb.div_ceil(8).max(1);
-    let obj = taut_rc_alloc(TAG_BYTES, words as i64) as *mut ObjHeader;
-    unsafe {
-        (*obj).len = lb as i64;
-        if lb > 0 {
-            let dst = fields_ptr(obj) as *mut u8;
-            std::ptr::write_bytes(dst, (fill_byte & 0xFF) as u8, lb);
-        }
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_len(b: i64) -> i64 {
-    if b == 0 {
-        return 0;
-    }
-    unsafe { (*(b as *const ObjHeader)).len }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_get(b: i64, idx: i64) -> i64 {
-    if b == 0 || idx < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = b as *mut ObjHeader;
-        let i = idx as usize;
-        if i >= (*hdr).len.max(0) as usize {
-            return 0;
-        }
-        *(fields_ptr(hdr) as *const u8).add(i) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_set(b: i64, idx: i64, byte_val: i64) -> i64 {
-    if b == 0 || idx < 0 {
-        return b;
-    }
-    let uniq = taut_rc_ensure_unique(b);
-    unsafe {
-        let hdr = uniq as *mut ObjHeader;
-        let i = idx as usize;
-        if i < (*hdr).len.max(0) as usize {
-            *(fields_ptr(hdr) as *mut u8).add(i) = (byte_val & 0xFF) as u8;
-        }
-    }
-    uniq
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_push(b: i64, byte_val: i64) -> i64 {
-    let bval = (byte_val & 0xFF) as u8;
-    if b == 0 {
-        let fresh = taut_bytes_filled(1, bval as i64);
-        return fresh;
-    }
-    unsafe {
-        let hdr = b as *mut ObjHeader;
-        let old_len = (*hdr).len.max(0) as usize;
-        let cap_bytes = ((*hdr).cap.max(0) as usize).saturating_mul(8);
-        if (*hdr).rc.load(Ordering::SeqCst) == 1 && old_len < cap_bytes {
-            *(fields_ptr(hdr) as *mut u8).add(old_len) = bval;
-            (*hdr).len = (old_len + 1) as i64;
-            return b;
-        }
-        let new_cap_bytes = if old_len >= cap_bytes {
-            (old_len + 1).max(cap_bytes * 2).max(16)
-        } else {
-            (old_len + 16).max(16)
-        };
-        let new_words = new_cap_bytes.div_ceil(8).max(1);
-        let fresh = taut_rc_alloc(TAG_BYTES, new_words as i64) as *mut ObjHeader;
-        (*fresh).len = (old_len + 1) as i64;
-        let dst = fields_ptr(fresh) as *mut u8;
-        if old_len > 0 {
-            std::ptr::copy_nonoverlapping(fields_ptr(hdr) as *const u8, dst, old_len);
-        }
-        *dst.add(old_len) = bval;
-        taut_rc_dec(b);
-        fresh as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_read_u16_le(b: i64, off: i64) -> i64 {
-    if b == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = b as *mut ObjHeader;
-        let o = off as usize;
-        if o + 2 > (*hdr).len.max(0) as usize {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        u16::from_le_bytes([*p, *p.add(1)]) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_read_u16_be(b: i64, off: i64) -> i64 {
-    if b == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = b as *mut ObjHeader;
-        let o = off as usize;
-        if o + 2 > (*hdr).len.max(0) as usize {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        u16::from_be_bytes([*p, *p.add(1)]) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_read_u32_le(b: i64, off: i64) -> i64 {
-    if b == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = b as *mut ObjHeader;
-        let o = off as usize;
-        if o + 4 > (*hdr).len.max(0) as usize {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        let mut buf = [0u8; 4];
-        std::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), 4);
-        u32::from_le_bytes(buf) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_read_u32_be(b: i64, off: i64) -> i64 {
-    if b == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = b as *mut ObjHeader;
-        let o = off as usize;
-        if o + 4 > (*hdr).len.max(0) as usize {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        let mut buf = [0u8; 4];
-        std::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), 4);
-        u32::from_be_bytes(buf) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_read_u64_le(b: i64, off: i64) -> i64 {
-    if b == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = b as *mut ObjHeader;
-        let o = off as usize;
-        if o + 8 > (*hdr).len.max(0) as usize {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        let mut buf = [0u8; 8];
-        std::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), 8);
-        u64::from_le_bytes(buf) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_read_u64_be(b: i64, off: i64) -> i64 {
-    if b == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = b as *mut ObjHeader;
-        let o = off as usize;
-        if o + 8 > (*hdr).len.max(0) as usize {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        let mut buf = [0u8; 8];
-        std::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), 8);
-        u64::from_be_bytes(buf) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_write_u16_le(b: i64, off: i64, val: i64) -> i64 {
-    let uniq = taut_rc_ensure_unique(b);
-    if uniq == 0 || off < 0 {
-        return uniq;
-    }
-    unsafe {
-        let hdr = uniq as *mut ObjHeader;
-        let o = off as usize;
-        if o + 2 <= (*hdr).len.max(0) as usize {
-            let bs = (val as u16).to_le_bytes();
-            std::ptr::copy_nonoverlapping(bs.as_ptr(), (fields_ptr(hdr) as *mut u8).add(o), 2);
-        }
-    }
-    uniq
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_write_u16_be(b: i64, off: i64, val: i64) -> i64 {
-    let uniq = taut_rc_ensure_unique(b);
-    if uniq == 0 || off < 0 {
-        return uniq;
-    }
-    unsafe {
-        let hdr = uniq as *mut ObjHeader;
-        let o = off as usize;
-        if o + 2 <= (*hdr).len.max(0) as usize {
-            let bs = (val as u16).to_be_bytes();
-            std::ptr::copy_nonoverlapping(bs.as_ptr(), (fields_ptr(hdr) as *mut u8).add(o), 2);
-        }
-    }
-    uniq
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_write_u32_le(b: i64, off: i64, val: i64) -> i64 {
-    let uniq = taut_rc_ensure_unique(b);
-    if uniq == 0 || off < 0 {
-        return uniq;
-    }
-    unsafe {
-        let hdr = uniq as *mut ObjHeader;
-        let o = off as usize;
-        if o + 4 <= (*hdr).len.max(0) as usize {
-            let bs = (val as u32).to_le_bytes();
-            std::ptr::copy_nonoverlapping(bs.as_ptr(), (fields_ptr(hdr) as *mut u8).add(o), 4);
-        }
-    }
-    uniq
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_write_u32_be(b: i64, off: i64, val: i64) -> i64 {
-    let uniq = taut_rc_ensure_unique(b);
-    if uniq == 0 || off < 0 {
-        return uniq;
-    }
-    unsafe {
-        let hdr = uniq as *mut ObjHeader;
-        let o = off as usize;
-        if o + 4 <= (*hdr).len.max(0) as usize {
-            let bs = (val as u32).to_be_bytes();
-            std::ptr::copy_nonoverlapping(bs.as_ptr(), (fields_ptr(hdr) as *mut u8).add(o), 4);
-        }
-    }
-    uniq
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_write_u64_le(b: i64, off: i64, val: i64) -> i64 {
-    let uniq = taut_rc_ensure_unique(b);
-    if uniq == 0 || off < 0 {
-        return uniq;
-    }
-    unsafe {
-        let hdr = uniq as *mut ObjHeader;
-        let o = off as usize;
-        if o + 8 <= (*hdr).len.max(0) as usize {
-            let bs = (val as u64).to_le_bytes();
-            std::ptr::copy_nonoverlapping(bs.as_ptr(), (fields_ptr(hdr) as *mut u8).add(o), 8);
-        }
-    }
-    uniq
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_write_u64_be(b: i64, off: i64, val: i64) -> i64 {
-    let uniq = taut_rc_ensure_unique(b);
-    if uniq == 0 || off < 0 {
-        return uniq;
-    }
-    unsafe {
-        let hdr = uniq as *mut ObjHeader;
-        let o = off as usize;
-        if o + 8 <= (*hdr).len.max(0) as usize {
-            let bs = (val as u64).to_be_bytes();
-            std::ptr::copy_nonoverlapping(bs.as_ptr(), (fields_ptr(hdr) as *mut u8).add(o), 8);
-        }
-    }
-    uniq
-}
-
-/// Zero-copy slice `(owner_rc, offset, len)` over `Bytes` or `Text`.
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_slice(owner: i64, start: i64, end: i64) -> i64 {
-    let olen = if owner == 0 {
-        0
-    } else {
-        unsafe { (*(owner as *const ObjHeader)).len }
-    };
-    let st = start.clamp(0, olen);
-    let en = end.clamp(st, olen);
-    let sl = taut_rc_alloc(TAG_SLICE, 3) as *mut ObjHeader;
-    taut_rc_set_rc_mask(sl as i64, 1); // field 0 = owner RC pointer
-    unsafe {
-        let fp = fields_ptr(sl);
-        *fp = taut_rc_inc(owner);
-        *fp.add(1) = st;
-        *fp.add(2) = en - st;
-    }
-    sl as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_slice_len(sl: i64) -> i64 {
-    if sl == 0 {
-        return 0;
-    }
-    unsafe { *fields_ptr(sl as *mut ObjHeader).add(2) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_slice_get(sl: i64, idx: i64) -> i64 {
-    if sl == 0 || idx < 0 {
-        return 0;
-    }
-    unsafe {
-        let fp = fields_ptr(sl as *mut ObjHeader);
-        let owner = *fp;
-        let off = *fp.add(1);
-        let len = *fp.add(2);
-        if owner == 0 || idx >= len {
-            return 0;
-        }
-        *(fields_ptr(owner as *mut ObjHeader) as *const u8).add((off + idx) as usize) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_to_text(b: i64) -> i64 {
-    if b == 0 {
-        return make_text_bytes(&[]);
-    }
-    let bs = read_text_bytes(b);
-    make_text_bytes(bs)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_slice_to_text(b: i64, start: i64, end: i64) -> i64 {
-    if b == 0 {
-        return make_text_bytes(&[]);
-    }
-    let bs = read_text_bytes(b);
-    let len = bs.len();
-    let st = if start < 0 { 0 } else { (start as usize).min(len) };
-    let en = if end < 0 { 0 } else { (end as usize).min(len) };
-    if en <= st {
-        return make_text_bytes(&[]);
-    }
-    make_text_bytes(&bs[st..en])
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_eq_range(a: i64, a_off: i64, b: i64, b_off: i64, n: i64) -> i64 {
-    if n <= 0 {
-        return 1;
-    }
-    if a == 0 || b == 0 || a_off < 0 || b_off < 0 {
-        return 0;
-    }
-    let ba = read_text_bytes(a);
-    let bb = read_text_bytes(b);
-    let ao = a_off as usize;
-    let bo = b_off as usize;
-    let nu = n as usize;
-    if ao.saturating_add(nu) > ba.len() || bo.saturating_add(nu) > bb.len() {
-        return 0;
-    }
-    if ba[ao..ao + nu] == bb[bo..bo + nu] { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_eq_text_range(b: i64, off: i64, n: i64, s: i64) -> i64 {
-    let bs = read_text_bytes(s);
-    if n < 0 || (n as usize) != bs.len() {
-        return 0;
-    }
-    if n == 0 {
-        return 1;
-    }
-    if b == 0 || off < 0 {
-        return 0;
-    }
-    let bb = read_text_bytes(b);
-    let bo = off as usize;
-    let nu = n as usize;
-    if bo.saturating_add(nu) > bb.len() {
-        return 0;
-    }
-    if bb[bo..bo + nu] == *bs { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_copy_range(dst: i64, dst_off: i64, src: i64, src_off: i64, n: i64) -> i64 {
-    if dst == 0 || src == 0 || n <= 0 || dst_off < 0 || src_off < 0 {
-        return dst;
-    }
-    let uniq = taut_rc_ensure_unique(dst);
-    unsafe {
-        let hd = uniq as *mut ObjHeader;
-        let hs = src as *mut ObjHeader;
-        let dlen = (*hd).len as usize;
-        let slen = (*hs).len as usize;
-        let doff = dst_off as usize;
-        let soff = src_off as usize;
-        let nu = n as usize;
-        if doff.saturating_add(nu) <= dlen && soff.saturating_add(nu) <= slen {
-            let dp = (fields_ptr(hd) as *mut u8).add(doff);
-            let sp = (fields_ptr(hs) as *const u8).add(soff);
-            std::ptr::copy(sp, dp, nu);
-        }
-    }
-    uniq
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_text_to_bytes(s: i64) -> i64 {
-    let bs = read_text_bytes(s);
-    let words = bs.len().div_ceil(8).max(1);
-    let obj = taut_rc_alloc(TAG_BYTES, words as i64) as *mut ObjHeader;
-    unsafe {
-        (*obj).len = bs.len() as i64;
-        if !bs.is_empty() {
-            std::ptr::copy_nonoverlapping(bs.as_ptr(), fields_ptr(obj) as *mut u8, bs.len());
-        }
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bytes_ptr(b: i64) -> i64 {
-    if b == 0 {
-        return 0;
-    }
-    unsafe { fields_ptr(b as *mut ObjHeader) as i64 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_list_data_ptr(xs: i64) -> i64 {
-    if xs == 0 {
-        return 0;
-    }
-    unsafe { fields_ptr(xs as *mut ObjHeader) as i64 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_gid_x() -> i64 { 0 }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_gid_y() -> i64 { 0 }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_gid_z() -> i64 { 0 }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_lid_x() -> i64 { 0 }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_lid_y() -> i64 { 0 }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_wgid_x() -> i64 { 0 }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_wgid_y() -> i64 { 0 }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_barrier() -> i64 { 0 }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_shared_f32(n: i64) -> i64 {
-    crate::perceus::taut_list_filled(n, 0, 0)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_shared_f16(n: i64) -> i64 {
-    crate::perceus::taut_list_filled(n, 0, 0)
 }
 
 #[unsafe(no_mangle)]
@@ -749,80 +266,6 @@ pub extern "C" fn taut_gpu_tanh(bits: i64) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_lid_z() -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_wgid_z() -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_lane_id() -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_sg_id() -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_simd_sum(bits: i64) -> i64 { bits }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_simd_max(bits: i64) -> i64 { bits }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_mma_zero(_slot: i64) -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_mma_load_a(_r: i64, _b: i64, _o: i64, _st: i64, _tr: i64) -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_mma_load_b(_r: i64, _b: i64, _o: i64, _st: i64, _tr: i64) -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_mma_load_c(_c: i64, _b: i64, _o: i64, _st: i64) -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_mma_mad(_c: i64, _a: i64, _b: i64) -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_mma_store_sh(_c: i64, _b: i64, _o: i64, _st: i64) -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_simd_barrier() -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_target_has_subgroups() -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_target_has_f16() -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_target_is_wgsl() -> i64 { 0 }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_u16_bits_to_f16(u: i64) -> i64 { taut_gpu_u16_bits_to_f32(u) }
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_u16_bits_to_f32(u: i64) -> i64 {
-    let h = (u & 0xFFFF) as u16;
-    let s = ((h >> 15) as u32) << 31;
-    let e = ((h >> 10) & 31) as u32;
-    let mut m = (h & 1023) as u32;
-    let f32_bits = if e == 0 {
-        if m == 0 { s } else {
-            let mut sh = 0u32;
-            while (m & 1024) == 0 { m <<= 1; sh += 1; }
-            s | ((127 - 14 - sh) << 23) | ((m & 1023) << 13)
-        }
-    } else if e == 31 {
-        s | (255 << 23) | (m << 13)
-    } else {
-        s | ((e + 112) << 23) | (m << 13)
-    };
-    f32_bits as i64
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_u8_to_i8_f32(b: i64) -> i64 {
-    ((b as u8) as i8 as f32).to_bits() as i64
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_gpu_fma(a: i64, b: i64, c: i64) -> i64 {
-    let fa = f32::from_bits(a as u32);
-    let fb = f32::from_bits(b as u32);
-    let fc = f32::from_bits(c as u32);
-    fa.mul_add(fb, fc).to_bits() as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_text_cstr_ptr(s: i64) -> i64 {
-    if s == 0 {
-        return c"".as_ptr() as i64;
-    }
-    // `taut_text_new` guarantees trailing NUL termination!
-    unsafe { fields_ptr(s as *mut ObjHeader) as i64 }
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn taut_cstr_to_text(ptr: i64) -> i64 {
     if ptr == 0 {
         return make_text_bytes(&[]);
@@ -831,29 +274,6 @@ pub extern "C" fn taut_cstr_to_text(ptr: i64) -> i64 {
         let cs = CStr::from_ptr(ptr as *const c_char);
         make_text_bytes(cs.to_bytes())
     }
-}
-
-// =========================================================================
-// 3. C-Struct / Union Raw Allocation & Raw Memory Ops
-// =========================================================================
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_cstruct_alloc(byte_size: i64) -> i64 {
-    let bs = byte_size.max(0) as usize;
-    let words = bs.div_ceil(8).max(1);
-    let obj = taut_rc_alloc(TAG_CSTRUCT, words as i64) as *mut ObjHeader;
-    unsafe {
-        (*obj).len = bs as i64;
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_cstruct_data_ptr(obj: i64) -> i64 {
-    if obj == 0 {
-        return 0;
-    }
-    unsafe { fields_ptr(obj as *mut ObjHeader) as i64 }
 }
 
 #[unsafe(no_mangle)]

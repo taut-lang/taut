@@ -17,6 +17,7 @@
 #endif
 #define TAUT_THREAD_SAFE 1
 #include "../../../taut-rt/c/taut_perceus_core.c"
+#include "../../../taut-rt/c/taut_portable_core.c"
 #include "taut_aot_core.c"
 #include "taut_systems_core.c"
 #include "taut_sync.c"

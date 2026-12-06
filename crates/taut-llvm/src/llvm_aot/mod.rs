@@ -3,7 +3,7 @@ use crate::llvm_aot_rt::{
     TAUT_INLINE_IR_HELPERS, TAUT_NONATOMIC_RC_IR_HELPERS, TAUT_TBAA_METADATA, taut_aot_runtime_c,
 };
 use crate::llvm_runtime::{
-    TAUT_AOT_NET_C, TAUT_AOT_SYNC_C, TAUT_AOT_SYSTEMS_CORE_C, TAUT_ATOMIC_RC_IR_HELPERS,
+    TAUT_AOT_NET_C, TAUT_AOT_SYNC_C, TAUT_ATOMIC_RC_IR_HELPERS, taut_aot_systems_core_c,
 };
 pub use crate::llvm_runtime::emit_c_header;
 use crate::lower_interfaces::DynInterfaceLayout;
@@ -351,7 +351,7 @@ fn runtime_c_templates_digest() -> &'static str {
         sha256_hex_parts(&[
             env!("CARGO_PKG_VERSION").as_bytes(),
             taut_aot_runtime_c().as_bytes(),
-            TAUT_AOT_SYSTEMS_CORE_C.as_bytes(),
+            taut_aot_systems_core_c().as_bytes(),
             TAUT_AOT_SYNC_C.as_bytes(),
             TAUT_AOT_NET_C.as_bytes(),
             TAUT_AOT_OS_C.as_bytes(),

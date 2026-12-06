@@ -17,14 +17,19 @@ static WASM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 const TAUT_WASM32_RUNTIME_EXT_C: &str = include_str!("../runtime/c/taut_wasm32_rt.c");
 
 /// Composes the standalone Wasm32 zero-libc runtime from the single canonical Perceus core
-/// (`taut_rt::PERCEUS_CORE_C_SRC`) + the Wasm32 platform shell (`taut_wasm32_rt.c`).
+/// (`taut_rt::PERCEUS_CORE_C_SRC`) + unified portable core (`taut_rt::PORTABLE_CORE_C_SRC`)
+/// + the thin Wasm32 platform shell (`taut_wasm32_rt.c`).
 fn taut_wasm32_runtime_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
         let core = taut_rt::PERCEUS_CORE_C_SRC;
-        let mut s = String::with_capacity(core.len() + TAUT_WASM32_RUNTIME_EXT_C.len() + 96);
-        s.push_str("#define TAUT_TARGET_WASM32 1\n#define TAUT_PERCEUS_CORE_INCLUDED 1\n");
+        let portable = taut_rt::PORTABLE_CORE_C_SRC;
+        let mut s =
+            String::with_capacity(core.len() + portable.len() + TAUT_WASM32_RUNTIME_EXT_C.len() + 160);
+        s.push_str("#define TAUT_TARGET_WASM32 1\n#define TAUT_PERCEUS_CORE_INCLUDED 1\n#define TAUT_PORTABLE_CORE_INCLUDED 1\n");
         s.push_str(core);
+        s.push('\n');
+        s.push_str(portable);
         s.push('\n');
         s.push_str(TAUT_WASM32_RUNTIME_EXT_C);
         s
@@ -712,6 +717,15 @@ pub pure fn test_p1() Text {
     }
     let f32v = f32_from_bits(0x3FC00000)
     let f32b = f32_to_bits(f32v)
+    let f32s = f32_to_text(f32v)
+    let pf32 = parse_f32("2.25")
+    let pf32_ok = f32_to_bits(pf32) == 0x40100000
+    let bad_nan = float_is_nan(parse_float("not-a-float"))
+    let bs32 = bswap32(0x12345678)
+    var bb = bytes_filled(4, 0)
+    bb = bytes_write_u32_le(bb, 0, 0x04030201)
+    let sl = bytes_slice(bb, 1, 3)
+    let sl_ok = slice_len(sl) == 2 && slice_get(sl, 0) == 2 && slice_get(sl, 1) == 3
     let f64v = f64_from_bits(0x400921FB54442D18)
     let f64b = f64_to_bits(f64v)
     let parsed = parse_float("  -12.375e2 ")
@@ -724,7 +738,7 @@ pub pure fn test_p1() Text {
     let ml = f"""
       ct={ct}
       sum={sum}
-      f32={f32v}({f32b})
+      f32={f32v}({f32b},{f32s},pf32={pf32_ok},nan={bad_nan},bs32={bs32},sl={sl_ok})
       f64ok={f64b == 0x400921FB54442D18}
       pf={parsed}
       tag={tag}
@@ -786,7 +800,7 @@ console.log(JSON.stringify({{ txt, r, out, live }}));
                 run.status.success()
                     && stdout.contains("ct=ct:12")
                     && stdout.contains("sum=25")
-                    && stdout.contains("f32=1.5(1069547520)")
+                    && stdout.contains("f32=1.5(1069547520,1.5,pf32=true,nan=true,bs32=2018915346,sl=true)")
                     && stdout.contains("f64ok=true")
                     && stdout.contains("pf=-1237.5")
                     && stdout.contains("tag=YES")

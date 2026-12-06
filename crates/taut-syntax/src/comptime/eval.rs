@@ -10,6 +10,7 @@ pub(super) struct Evaluator<'a> {
     pub(super) depth: usize,
     pub(super) diagnostics: Vec<ComptimeDiagnostic>,
     pub(super) artifacts: BTreeMap<String, String>,
+    pub(super) bufs: Vec<Vec<u8>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -20,6 +21,7 @@ impl<'a> Evaluator<'a> {
             depth: 0,
             diagnostics: Vec::new(),
             artifacts: BTreeMap::new(),
+            bufs: Vec::new(),
         }
     }
 
@@ -930,6 +932,377 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    #[inline(never)]
+    fn eval_portable_builtin(&mut self, fname: &str, vals: &[CtVal]) -> Result<Option<CtVal>, Flow> {
+        match fname {
+            "str_concat" if vals.len() == 2 => {
+                let a = expect_text(&vals[0])?;
+                let b = expect_text(&vals[1])?;
+                return Ok(Some(CtVal::Text(format!("{a}{b}"))));
+            }
+            "byte_to_text" if vals.len() == 1 => {
+                let b = (expect_int(&vals[0])? & 0xFF) as u8;
+                return Ok(Some(CtVal::Text(String::from_utf8_lossy(&[b]).into_owned())));
+            }
+            "int_to_float" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Float(expect_int(&vals[0])? as f64)));
+            }
+            "float_to_int" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Int(expect_float(&vals[0])? as i64)));
+            }
+            "f32_to_text" if vals.len() == 1 => {
+                let v = expect_float(&vals[0])? as f32;
+                let clean = if v == 0.0 { 0.0f32 } else { v };
+                return Ok(Some(CtVal::Text(format!("{}", clean))));
+            }
+            "parse_int" if vals.len() == 1 => {
+                let s = expect_text(&vals[0])?;
+                return Ok(Some(CtVal::Int(s.trim().parse::<i64>().unwrap_or(0))));
+            }
+            "parse_float" if vals.len() == 1 => {
+                let s = expect_text(&vals[0])?;
+                return Ok(Some(CtVal::Float(s.trim().parse::<f64>().unwrap_or(f64::NAN))));
+            }
+            "parse_f32" if vals.len() == 1 => {
+                let s = expect_text(&vals[0])?;
+                return Ok(Some(CtVal::Float(s.trim().parse::<f32>().unwrap_or(f32::NAN) as f64)));
+            }
+            "float_is_nan" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Bool(expect_float(&vals[0])?.is_nan())));
+            }
+            "float_is_finite" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Bool(expect_float(&vals[0])?.is_finite())));
+            }
+            "clz" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Int((expect_int(&vals[0])? as u64).leading_zeros() as i64)));
+            }
+            "ctz" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Int((expect_int(&vals[0])? as u64).trailing_zeros() as i64)));
+            }
+            "popcnt" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Int((expect_int(&vals[0])? as u64).count_ones() as i64)));
+            }
+            "bswap16" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Int((expect_int(&vals[0])? as u16).swap_bytes() as i64)));
+            }
+            "bswap32" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Int((expect_int(&vals[0])? as u32).swap_bytes() as i64)));
+            }
+            "bswap64" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Int((expect_int(&vals[0])? as u64).swap_bytes() as i64)));
+            }
+            "rotl64" if vals.len() == 2 => {
+                let x = expect_int(&vals[0])? as u64;
+                let n = (expect_int(&vals[1])? as u32) & 63;
+                return Ok(Some(CtVal::Int(x.rotate_left(n) as i64)));
+            }
+            "rotr64" if vals.len() == 2 => {
+                let x = expect_int(&vals[0])? as u64;
+                let n = (expect_int(&vals[1])? as u32) & 63;
+                return Ok(Some(CtVal::Int(x.rotate_right(n) as i64)));
+            }
+            "math_sqrt" | "gpu_sqrt" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Float(expect_float(&vals[0])?.sqrt())));
+            }
+            "math_exp" | "gpu_exp" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Float(expect_float(&vals[0])?.exp())));
+            }
+            "math_log" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Float(expect_float(&vals[0])?.ln())));
+            }
+            "math_sin" | "gpu_sin" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Float(expect_float(&vals[0])?.sin())));
+            }
+            "math_cos" | "gpu_cos" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Float(expect_float(&vals[0])?.cos())));
+            }
+            "math_tanh" | "gpu_tanh" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Float(expect_float(&vals[0])?.tanh())));
+            }
+            "math_pow" | "gpu_pow" if vals.len() == 2 => {
+                return Ok(Some(CtVal::Float(expect_float(&vals[0])?.powf(expect_float(&vals[1])?))));
+            }
+            "buf_new" if vals.is_empty() => {
+                self.bufs.push(Vec::new());
+                return Ok(Some(CtVal::Int(self.bufs.len() as i64)));
+            }
+            "buf_push_str" if vals.len() == 2 => {
+                let h = expect_int(&vals[0])?;
+                let s = expect_text(&vals[1])?;
+                if h >= 1 && (h as usize) <= self.bufs.len() {
+                    let b = &mut self.bufs[(h - 1) as usize];
+                    b.extend_from_slice(s.as_bytes());
+                    return Ok(Some(CtVal::Int(b.len() as i64)));
+                }
+                return Ok(Some(CtVal::Int(0)));
+            }
+            "buf_push_slice" if vals.len() == 4 => {
+                let h = expect_int(&vals[0])?;
+                let s = expect_text(&vals[1])?;
+                let st = expect_int(&vals[2])?.clamp(0, s.len() as i64) as usize;
+                let en = expect_int(&vals[3])?.clamp(st as i64, s.len() as i64) as usize;
+                if h >= 1 && (h as usize) <= self.bufs.len() {
+                    let b = &mut self.bufs[(h - 1) as usize];
+                    b.extend_from_slice(&s.as_bytes()[st..en]);
+                    return Ok(Some(CtVal::Int(b.len() as i64)));
+                }
+                return Ok(Some(CtVal::Int(0)));
+            }
+            "buf_push_bytes_range" if vals.len() == 4 => {
+                let h = expect_int(&vals[0])?;
+                let CtVal::Bytes(src) = &vals[1] else {
+                    return Err(Flow::Err("buf_push_bytes_range expects Bytes".into()));
+                };
+                let st = expect_int(&vals[2])?.clamp(0, src.len() as i64) as usize;
+                let en = expect_int(&vals[3])?.clamp(st as i64, src.len() as i64) as usize;
+                if h >= 1 && (h as usize) <= self.bufs.len() {
+                    let b = &mut self.bufs[(h - 1) as usize];
+                    b.extend_from_slice(&src[st..en]);
+                    return Ok(Some(CtVal::Int(b.len() as i64)));
+                }
+                return Ok(Some(CtVal::Int(0)));
+            }
+            "buf_push_byte" if vals.len() == 2 => {
+                let h = expect_int(&vals[0])?;
+                let bv = (expect_int(&vals[1])? & 0xFF) as u8;
+                if h >= 1 && (h as usize) <= self.bufs.len() {
+                    let b = &mut self.bufs[(h - 1) as usize];
+                    b.push(bv);
+                    return Ok(Some(CtVal::Int(b.len() as i64)));
+                }
+                return Ok(Some(CtVal::Int(0)));
+            }
+            "buf_finish" if vals.len() == 1 => {
+                let h = expect_int(&vals[0])?;
+                if h >= 1 && (h as usize) <= self.bufs.len() {
+                    let raw = std::mem::take(&mut self.bufs[(h - 1) as usize]);
+                    return Ok(Some(CtVal::Text(String::from_utf8_lossy(&raw).into_owned())));
+                }
+                return Ok(Some(CtVal::Text(String::new())));
+            }
+            "bytes_new" if vals.len() == 1 => {
+                let cap = expect_int(&vals[0])?.max(0) as usize;
+                return Ok(Some(CtVal::Bytes(Vec::with_capacity(cap.min(1 << 20)))));
+            }
+            "bytes_filled" if vals.len() == 2 => {
+                let n = expect_int(&vals[0])?.max(0) as usize;
+                let fill = (expect_int(&vals[1])? & 0xFF) as u8;
+                return Ok(Some(CtVal::Bytes(vec![fill; n])));
+            }
+            "bytes_len" if vals.len() == 1 => match &vals[0] {
+                CtVal::Bytes(bs) => return Ok(Some(CtVal::Int(bs.len() as i64))),
+                other => return Err(Flow::Err(format!("bytes_len expects Bytes, got {:?}", other))),
+            },
+            "bytes_get" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let idx = expect_int(&vals[1])?;
+                    let v = if idx >= 0 && (idx as usize) < bs.len() {
+                        bs[idx as usize] as i64
+                    } else {
+                        0
+                    };
+                    return Ok(Some(CtVal::Int(v)));
+                }
+                other => return Err(Flow::Err(format!("bytes_get expects Bytes, got {:?}", other))),
+            },
+            "bytes_set" if vals.len() == 3 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let mut out = bs.clone();
+                    let idx = expect_int(&vals[1])?;
+                    let bv = (expect_int(&vals[2])? & 0xFF) as u8;
+                    if idx >= 0 && (idx as usize) < out.len() {
+                        out[idx as usize] = bv;
+                    }
+                    return Ok(Some(CtVal::Bytes(out)));
+                }
+                other => return Err(Flow::Err(format!("bytes_set expects Bytes, got {:?}", other))),
+            },
+            "bytes_push" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let mut out = bs.clone();
+                    out.push((expect_int(&vals[1])? & 0xFF) as u8);
+                    return Ok(Some(CtVal::Bytes(out)));
+                }
+                other => return Err(Flow::Err(format!("bytes_push expects Bytes, got {:?}", other))),
+            },
+            "bytes_read_u16_le" | "bytes_read_u16_be" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let off = expect_int(&vals[1])?;
+                    let v = if off >= 0 && (off as usize) + 2 <= bs.len() {
+                        let s = &bs[off as usize..(off as usize) + 2];
+                        if fname.ends_with("_le") {
+                            u16::from_le_bytes([s[0], s[1]]) as i64
+                        } else {
+                            u16::from_be_bytes([s[0], s[1]]) as i64
+                        }
+                    } else {
+                        0
+                    };
+                    return Ok(Some(CtVal::Int(v)));
+                }
+                other => return Err(Flow::Err(format!("{fname} expects Bytes, got {:?}", other))),
+            },
+            "bytes_read_u32_le" | "bytes_read_u32_be" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let off = expect_int(&vals[1])?;
+                    let v = if off >= 0 && (off as usize) + 4 <= bs.len() {
+                        let s = &bs[off as usize..(off as usize) + 4];
+                        if fname.ends_with("_le") {
+                            u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as i64
+                        } else {
+                            u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as i64
+                        }
+                    } else {
+                        0
+                    };
+                    return Ok(Some(CtVal::Int(v)));
+                }
+                other => return Err(Flow::Err(format!("{fname} expects Bytes, got {:?}", other))),
+            },
+            "bytes_read_u64_le" | "bytes_read_u64_be" if vals.len() == 2 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let off = expect_int(&vals[1])?;
+                    let v = if off >= 0 && (off as usize) + 8 <= bs.len() {
+                        let mut arr = [0u8; 8];
+                        arr.copy_from_slice(&bs[off as usize..(off as usize) + 8]);
+                        if fname.ends_with("_le") {
+                            u64::from_le_bytes(arr) as i64
+                        } else {
+                            u64::from_be_bytes(arr) as i64
+                        }
+                    } else {
+                        0
+                    };
+                    return Ok(Some(CtVal::Int(v)));
+                }
+                other => return Err(Flow::Err(format!("{fname} expects Bytes, got {:?}", other))),
+            },
+            "bytes_write_u16_le" | "bytes_write_u16_be" if vals.len() == 3 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let mut out = bs.clone();
+                    let off = expect_int(&vals[1])?;
+                    let val = expect_int(&vals[2])? as u16;
+                    if off >= 0 && (off as usize) + 2 <= out.len() {
+                        let enc = if fname.ends_with("_le") { val.to_le_bytes() } else { val.to_be_bytes() };
+                        out[off as usize..(off as usize) + 2].copy_from_slice(&enc);
+                    }
+                    return Ok(Some(CtVal::Bytes(out)));
+                }
+                other => return Err(Flow::Err(format!("{fname} expects Bytes, got {:?}", other))),
+            },
+            "bytes_write_u32_le" | "bytes_write_u32_be" if vals.len() == 3 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let mut out = bs.clone();
+                    let off = expect_int(&vals[1])?;
+                    let val = expect_int(&vals[2])? as u32;
+                    if off >= 0 && (off as usize) + 4 <= out.len() {
+                        let enc = if fname.ends_with("_le") { val.to_le_bytes() } else { val.to_be_bytes() };
+                        out[off as usize..(off as usize) + 4].copy_from_slice(&enc);
+                    }
+                    return Ok(Some(CtVal::Bytes(out)));
+                }
+                other => return Err(Flow::Err(format!("{fname} expects Bytes, got {:?}", other))),
+            },
+            "bytes_write_u64_le" | "bytes_write_u64_be" if vals.len() == 3 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let mut out = bs.clone();
+                    let off = expect_int(&vals[1])?;
+                    let val = expect_int(&vals[2])? as u64;
+                    if off >= 0 && (off as usize) + 8 <= out.len() {
+                        let enc = if fname.ends_with("_le") { val.to_le_bytes() } else { val.to_be_bytes() };
+                        out[off as usize..(off as usize) + 8].copy_from_slice(&enc);
+                    }
+                    return Ok(Some(CtVal::Bytes(out)));
+                }
+                other => return Err(Flow::Err(format!("{fname} expects Bytes, got {:?}", other))),
+            },
+            "bytes_slice" if vals.len() == 3 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let st = expect_int(&vals[1])?.clamp(0, bs.len() as i64) as usize;
+                    let en = expect_int(&vals[2])?.clamp(st as i64, bs.len() as i64) as usize;
+                    return Ok(Some(CtVal::BytesSlice { data: bs.clone(), start: st, len: en - st }));
+                }
+                other => return Err(Flow::Err(format!("bytes_slice expects Bytes, got {:?}", other))),
+            },
+            "slice_len" if vals.len() == 1 => match &vals[0] {
+                CtVal::BytesSlice { len, .. } => return Ok(Some(CtVal::Int(*len as i64))),
+                other => return Err(Flow::Err(format!("slice_len expects BytesSlice, got {:?}", other))),
+            },
+            "slice_get" if vals.len() == 2 => match &vals[0] {
+                CtVal::BytesSlice { data, start, len } => {
+                    let idx = expect_int(&vals[1])?;
+                    let v = if idx >= 0 && (idx as usize) < *len {
+                        data[*start + idx as usize] as i64
+                    } else {
+                        0
+                    };
+                    return Ok(Some(CtVal::Int(v)));
+                }
+                other => return Err(Flow::Err(format!("slice_get expects BytesSlice, got {:?}", other))),
+            },
+            "bytes_to_text" if vals.len() == 1 => match &vals[0] {
+                CtVal::Bytes(bs) => return Ok(Some(CtVal::Text(String::from_utf8_lossy(bs).into_owned()))),
+                other => return Err(Flow::Err(format!("bytes_to_text expects Bytes, got {:?}", other))),
+            },
+            "bytes_slice_to_text" if vals.len() == 3 => match &vals[0] {
+                CtVal::Bytes(bs) => {
+                    let st = expect_int(&vals[1])?.clamp(0, bs.len() as i64) as usize;
+                    let en = expect_int(&vals[2])?.clamp(st as i64, bs.len() as i64) as usize;
+                    return Ok(Some(CtVal::Text(String::from_utf8_lossy(&bs[st..en]).into_owned())));
+                }
+                other => return Err(Flow::Err(format!("bytes_slice_to_text expects Bytes, got {:?}", other))),
+            },
+            "bytes_eq_range" if vals.len() == 5 => match (&vals[0], &vals[2]) {
+                (CtVal::Bytes(a), CtVal::Bytes(b)) => {
+                    let ao = expect_int(&vals[1])?;
+                    let bo = expect_int(&vals[3])?;
+                    let n = expect_int(&vals[4])?;
+                    let eq = if n <= 0 { true } else if ao < 0 || bo < 0 { false } else {
+                        let (au, bu, nu) = (ao as usize, bo as usize, n as usize);
+                        au + nu <= a.len() && bu + nu <= b.len() && a[au..au + nu] == b[bu..bu + nu]
+                    };
+                    return Ok(Some(CtVal::Bool(eq)));
+                }
+                _ => return Err(Flow::Err("bytes_eq_range expects (Bytes, Int, Bytes, Int, Int)".into())),
+            },
+            "bytes_eq_text_range" if vals.len() == 4 => match &vals[0] {
+                CtVal::Bytes(b) => {
+                    let off = expect_int(&vals[1])?;
+                    let n = expect_int(&vals[2])?;
+                    let s = expect_text(&vals[3])?;
+                    let sb = s.as_bytes();
+                    let eq = if n != sb.len() as i64 { false } else if n <= 0 { true } else if off < 0 { false } else {
+                        let (ou, nu) = (off as usize, n as usize);
+                        ou + nu <= b.len() && &b[ou..ou + nu] == sb
+                    };
+                    return Ok(Some(CtVal::Bool(eq)));
+                }
+                _ => return Err(Flow::Err("bytes_eq_text_range expects Bytes".into())),
+            },
+            "bytes_copy_range" if vals.len() == 5 => match (&vals[0], &vals[2]) {
+                (CtVal::Bytes(dst), CtVal::Bytes(src)) => {
+                    let mut out = dst.clone();
+                    let doff = expect_int(&vals[1])?;
+                    let soff = expect_int(&vals[3])?;
+                    let n = expect_int(&vals[4])?;
+                    if n > 0 && doff >= 0 && soff >= 0 {
+                        let (du, su, nu) = (doff as usize, soff as usize, n as usize);
+                        if du + nu <= out.len() && su + nu <= src.len() {
+                            out[du..du + nu].copy_from_slice(&src[su..su + nu]);
+                        }
+                    }
+                    return Ok(Some(CtVal::Bytes(out)));
+                }
+                _ => return Err(Flow::Err("bytes_copy_range expects Bytes".into())),
+            },
+            "text_to_bytes" if vals.len() == 1 => {
+                let s = expect_text(&vals[0])?;
+                return Ok(Some(CtVal::Bytes(s.as_bytes().to_vec())));
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn eval_call(
         &mut self,
         callee: &Expr,
@@ -1089,6 +1462,10 @@ impl<'a> Evaluator<'a> {
         let mut vals = Vec::with_capacity(args.len());
         for a in args {
             vals.push(self.eval_expr_env(&a.value, env)?);
+        }
+
+        if let Some(res) = self.eval_portable_builtin(fname, &vals)? {
+            return Ok(res);
         }
 
         match fname.as_str() {
@@ -1400,7 +1777,9 @@ impl<'a> Evaluator<'a> {
             "len" if vals.len() == 1 => match &vals[0] {
                 CtVal::Text(s) => return Ok(CtVal::Int(s.len() as i64)),
                 CtVal::List(xs) => return Ok(CtVal::Int(xs.len() as i64)),
-                _ => return Err(Flow::Err("len() expects Text or List in comptime".into())),
+                CtVal::Bytes(bs) => return Ok(CtVal::Int(bs.len() as i64)),
+                CtVal::BytesSlice { len, .. } => return Ok(CtVal::Int(*len as i64)),
+                _ => return Err(Flow::Err("len() expects Text, List, or Bytes in comptime".into())),
             },
             "push" if vals.len() == 2 => {
                 let mut xs = match vals.remove(0) {
@@ -1753,6 +2132,9 @@ pub(super) fn ctval_to_ast_expr(val: &CtVal, span: Span) -> Result<Expr, String>
         }
         CtVal::QuoteItems(_) => {
             return Err("cannot splice `quote items` directly into expression position".into());
+        }
+        CtVal::Bytes(_) | CtVal::BytesSlice { .. } => {
+            return Err("cannot splice raw Bytes directly into AST expression position".into());
         }
     };
     Ok(Expr { kind, span })
