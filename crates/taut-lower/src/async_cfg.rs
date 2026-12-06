@@ -1236,10 +1236,12 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
         Stmt::For {
             binding,
             iter,
+            step,
             body,
             span,
         } => {
             let li = rename_expr(iter, rename);
+            let ls = step.as_deref().map(|e| Box::new(rename_expr(e, rename)));
             let mut fb = rename.clone();
             match binding {
                 ForBinding::Ident(v) => { fb.remove(v); }
@@ -1248,6 +1250,7 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             Stmt::For {
                 binding: binding.clone(),
                 iter: li,
+                step: ls,
                 body: rename_block(body, &fb),
                 span: *span,
             }

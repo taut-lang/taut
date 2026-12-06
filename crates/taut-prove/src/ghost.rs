@@ -1256,9 +1256,22 @@ impl<'a> GhostAnalyzer<'a> {
                 Stmt::For {
                     binding,
                     iter,
+                    step,
                     body,
                     span,
                 } => {
+                    if let Some(se) = step {
+                        let sinfo = self.check_expr(
+                            se,
+                            fn_name,
+                            var_tys,
+                            tainted,
+                            pc_ghost,
+                            in_ghost_sink,
+                            false,
+                        );
+                        block_side_effect |= sinfo.side_effect;
+                    }
                     let iinfo = self.check_expr(
                         iter,
                         fn_name,

@@ -140,8 +140,11 @@ fn rewrite_attr_ids_in_block(
                 rewrite_attr_ids_in_expr(cond, ns_attrs, direct_attrs);
                 rewrite_attr_ids_in_block(body, ns_attrs, direct_attrs);
             }
-            Stmt::For { iter, body, .. } => {
+            Stmt::For { iter, step, body, .. } => {
                 rewrite_attr_ids_in_expr(iter, ns_attrs, direct_attrs);
+                if let Some(se) = step {
+                    rewrite_attr_ids_in_expr(se, ns_attrs, direct_attrs);
+                }
                 rewrite_attr_ids_in_block(body, ns_attrs, direct_attrs);
             }
             Stmt::Expr { expr, .. } => {

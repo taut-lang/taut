@@ -378,11 +378,13 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                 Stmt::For {
                     binding,
                     iter,
+                    step,
                     body,
                     span,
                 } => Stmt::For {
                     binding: binding.clone(),
                     iter: subst_expr_types(iter, subst),
+                    step: step.as_deref().map(|e| Box::new(subst_expr_types(e, subst))),
                     body: subst_block_types(body, subst),
                     span: *span,
                 },

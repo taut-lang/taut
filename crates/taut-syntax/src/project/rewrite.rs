@@ -430,8 +430,11 @@ pub(super) fn rewrite_block_bindings(
                 }
                 rewrite_block_bindings(body, bindings, vis, &locals);
             }
-            Stmt::For { binding, iter, body, .. } => {
+            Stmt::For { binding, iter, step, body, .. } => {
                 rewrite_expr_bindings(iter, bindings, vis, &locals);
+                if let Some(se) = step {
+                    rewrite_expr_bindings(se, bindings, vis, &locals);
+                }
                 let mut inner = locals.clone();
                 match binding {
                     ForBinding::Ident(v) => {

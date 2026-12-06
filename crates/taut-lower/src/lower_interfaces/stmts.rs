@@ -542,6 +542,7 @@ impl LowerCtx {
                 Stmt::For {
                     binding,
                     iter,
+                    step,
                     body,
                     span,
                 } => {
@@ -551,10 +552,24 @@ impl LowerCtx {
                     let end_name = format!("__for_end_{}", id);
                     let mut body_vars = var_types.clone();
 
-                    // Case 1: Range literal `for i in start..end { body }`
+                    // Case 1: Range literal `for i in start..end [step k] { body }`
                     if let ExprKind::Range { start, end } = &iter.kind {
                         let ls = self.lower_expr(start, var_types, ret_ty, None);
                         let le = self.lower_expr(end, var_types, ret_ty, None);
+                        let step_name = if let Some(se) = step {
+                            let lst = self.lower_expr(se, var_types, ret_ty, None);
+                            let sn = format!("__for_step_{}", id);
+                            stmts.push(Stmt::Let {
+                                name: sn.clone(),
+                                ty: Some(named_ty("Int")),
+                                value: lst,
+                                is_mut: false,
+                                span: sp,
+                            });
+                            Some(sn)
+                        } else {
+                            None
+                        };
                         stmts.push(Stmt::Let {
                             name: idx_name.clone(),
                             ty: Some(named_ty("Int")),
@@ -585,16 +600,24 @@ impl LowerCtx {
                                 });
                             }
                         }
+                        let step_val_expr = if let Some(sn) = step_name {
+                            Expr {
+                                kind: ExprKind::Ident(sn),
+                                span: sp,
+                            }
+                        } else {
+                            Expr {
+                                kind: ExprKind::Int(1),
+                                span: sp,
+                            }
+                        };
                         loop_stmts.push(Stmt::Assign {
                             target: Expr {
                                 kind: ExprKind::Ident(idx_name.clone()),
                                 span: sp,
                             },
                             op: AssignOp::AddSet,
-                            value: Expr {
-                                kind: ExprKind::Int(1),
-                                span: sp,
-                            },
+                            value: step_val_expr,
                             span: sp,
                         });
                         let lb = self.lower_block(body, &mut body_vars, ret_ty);

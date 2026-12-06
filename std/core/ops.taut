@@ -82,100 +82,62 @@ pub pure fn replay[M StateMachine](initial M, events List[M.Event]) Result[M, M.
     Ok(state)
 }
 
-impl Zero for Int {
-    pub pure fn zero() Int { 0 }
-}
-
-impl Zero for Int8 {
-    pub pure fn zero() Int8 { 0 as Int8 }
-}
-
-impl Zero for Int16 {
-    pub pure fn zero() Int16 { 0 as Int16 }
-}
-
-impl Zero for Int32 {
-    pub pure fn zero() Int32 { 0 as Int32 }
-}
-
-impl Zero for Int64 {
-    pub pure fn zero() Int64 { 0 as Int64 }
-}
-
-impl Zero for UInt8 {
-    pub pure fn zero() UInt8 { 0 as UInt8 }
-}
-
-impl Zero for UInt16 {
-    pub pure fn zero() UInt16 { 0 as UInt16 }
-}
-
-impl Zero for UInt32 {
-    pub pure fn zero() UInt32 { 0 as UInt32 }
-}
-
-impl Zero for UInt64 {
-    pub pure fn zero() UInt64 { 0 as UInt64 }
-}
-
-impl Zero for Float {
-    pub pure fn zero() Float { 0.0 }
-}
-
-impl Zero for Float32 {
-    pub pure fn zero() Float32 { 0.0 as Float32 }
-}
-
-impl Zero for Float64 {
-    pub pure fn zero() Float64 { 0.0 as Float64 }
-}
-
-impl Default for Int {
-    pub pure fn default() Int { 0 }
-}
-
-impl Default for Int8 {
-    pub pure fn default() Int8 { 0i8 }
-}
-
-impl Default for Int16 {
-    pub pure fn default() Int16 { 0i16 }
-}
-
-impl Default for Int32 {
-    pub pure fn default() Int32 { 0i32 }
-}
-
-impl Default for Int64 {
-    pub pure fn default() Int64 { 0i64 }
-}
-
-impl Default for UInt8 {
-    pub pure fn default() UInt8 { 0u8 }
-}
-
-impl Default for UInt16 {
-    pub pure fn default() UInt16 { 0u16 }
-}
-
-impl Default for UInt32 {
-    pub pure fn default() UInt32 { 0u32 }
-}
-
-impl Default for UInt64 {
-    pub pure fn default() UInt64 { 0u64 }
-}
-
-impl Default for Float {
-    pub pure fn default() Float { 0.0 }
-}
-
-impl Default for Float32 {
-    pub pure fn default() Float32 { 0.0f32 }
-}
-
-impl Default for Float64 {
-    pub pure fn default() Float64 { 0.0f64 }
+// Comptime-generated numeric `Zero`, `Default`, and `PartialOrd` impls (replaces 210 lines of copy-paste!).
+comptime {
+    let int_tys = [
+        ("Int", "0"), ("Int8", "0i8"), ("Int16", "0i16"), ("Int32", "0i32"), ("Int64", "0i64"),
+        ("UInt8", "0u8"), ("UInt16", "0u16"), ("UInt32", "0u32"), ("UInt64", "0u64"),
+    ]
+    let float_tys = [
+        ("Float", "0.0", "self", "other"),
+        ("Float32", "0.0f32", "self as Float", "other as Float"),
+        ("Float64", "0.0f64", "self", "other"),
+    ]
+    var out = ""
+    for pair in int_tys {
+        let ty = pair.0
+        let z = pair.1
+        out = out ++ f"""
+impl Zero for {ty} {{
+    pub pure fn zero() {ty} {{ {z} }}
+}}
+impl Default for {ty} {{
+    pub pure fn default() {ty} {{ {z} }}
+}}
+impl PartialOrd for {ty} {{
+    pub pure fn partial_cmp(self, other {ty}) Option[Int] {{
+        if self < other {{ return Some(-1) }}
+        if self > other {{ return Some(1) }}
+        Some(0)
+    }}
+}}
+"""
+    }
+    for triple in float_tys {
+        let ty = triple.0
+        let z = triple.1
+        let a = triple.2
+        let b = triple.3
+        out = out ++ f"""
+impl Zero for {ty} {{
+    pub pure fn zero() {ty} {{ {z} }}
+}}
+impl Default for {ty} {{
+    pub pure fn default() {ty} {{ {z} }}
+}}
+impl PartialOrd for {ty} {{
+    pub pure fn partial_cmp(self, other {ty}) Option[Int] {{
+        if float_is_nan({a}) || float_is_nan({b}) {{
+            return None
+        }}
+        if self < other {{ return Some(-1) }}
+        if self > other {{ return Some(1) }}
+        Some(0)
+    }}
+}}
+"""
+    }
+    out
 }
 
 impl Default for Bool {
@@ -188,111 +150,6 @@ impl Default for Text {
 
 impl Default for Bytes {
     pub pure fn default() Bytes { bytes_new(0) }
-}
-
-impl PartialOrd for Int {
-    pub pure fn partial_cmp(self, other Int) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for Int8 {
-    pub pure fn partial_cmp(self, other Int8) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for Int16 {
-    pub pure fn partial_cmp(self, other Int16) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for Int32 {
-    pub pure fn partial_cmp(self, other Int32) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for Int64 {
-    pub pure fn partial_cmp(self, other Int64) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for UInt8 {
-    pub pure fn partial_cmp(self, other UInt8) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for UInt16 {
-    pub pure fn partial_cmp(self, other UInt16) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for UInt32 {
-    pub pure fn partial_cmp(self, other UInt32) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for UInt64 {
-    pub pure fn partial_cmp(self, other UInt64) Option[Int] {
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for Float {
-    pub pure fn partial_cmp(self, other Float) Option[Int] {
-        if float_is_nan(self) || float_is_nan(other) {
-            return None
-        }
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for Float32 {
-    pub pure fn partial_cmp(self, other Float32) Option[Int] {
-        if float_is_nan(self as Float) || float_is_nan(other as Float) {
-            return None
-        }
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
-}
-
-impl PartialOrd for Float64 {
-    pub pure fn partial_cmp(self, other Float64) Option[Int] {
-        if float_is_nan(self) || float_is_nan(other) {
-            return None
-        }
-        if self < other { return Some(-1) }
-        if self > other { return Some(1) }
-        Some(0)
-    }
 }
 
 /// Generic non-negative refinement alias parameterized by `Zero + PartialOrd` (ADR-0004).

@@ -764,6 +764,10 @@ fn is_known_safe_kernel_builtin(fname: &str) -> bool {
             | "float_is_nan"
             | "is_finite"
             | "float_bits"
+            | "f32_from_bits"
+            | "f32_to_bits"
+            | "f64_from_bits"
+            | "f64_to_bits"
     )
 }
 
@@ -1846,8 +1850,12 @@ impl<'a> KernelCheckState<'a> {
                     self.break_wgs = saved_breaks;
                     self.sym_store = base_sym;
                 }
-                Stmt::For { binding, iter, body, span } => {
-                    let (iter_varies, _) = self.check_expr(iter, in_divergent);
+                Stmt::For { binding, iter, step, body, span } => {
+                    let (mut iter_varies, _) = self.check_expr(iter, in_divergent);
+                    if let Some(se) = step {
+                        let (sv, _) = self.check_expr(se, in_divergent);
+                        iter_varies |= sv;
+                    }
                     let outer_env = self.env.clone();
                     let for_outer_var_id = self.next_var_id;
 
@@ -2297,10 +2305,11 @@ impl<'a> GpuDeviceInliner<'a> {
                     span: *span,
                 });
             }
-            Stmt::For { binding, iter, body, span } => {
+            Stmt::For { binding, iter, step, body, span } => {
                 out.push(Stmt::For {
                     binding: binding.clone(),
                     iter: self.inline_expr(iter, depth),
+                    step: step.as_deref().map(|e| Box::new(self.inline_expr(e, depth))),
                     body: self.inline_block(body, depth),
                     span: *span,
                 });
@@ -2454,8 +2463,9 @@ impl<'a> GpuDeviceInliner<'a> {
                         span: *span,
                     });
                 }
-                Stmt::For { binding, iter, body, span } => {
+                Stmt::For { binding, iter, step, body, span } => {
                     let ni = self.rename_expr(iter, prefix, &cur_env);
+                    let ns = step.as_deref().map(|e| Box::new(self.rename_expr(e, prefix, &cur_env)));
                     let mut b_env = cur_env.clone();
                     let new_binding = match binding {
                         ForBinding::Ident(v) => {
@@ -2484,6 +2494,7 @@ impl<'a> GpuDeviceInliner<'a> {
                     stmts.push(Stmt::For {
                         binding: new_binding,
                         iter: ni,
+                        step: ns,
                         body: self.rename_block(body, prefix, &b_env),
                         span: *span,
                     });
@@ -2810,10 +2821,11 @@ pub fn fold_gpu_target_capabilities(
                         span: *span,
                     });
                 }
-                Stmt::For { binding, iter, body, span } => {
+                Stmt::For { binding, iter, step, body, span } => {
                     out.push(Stmt::For {
                         binding: binding.clone(),
                         iter: fold_expr(iter, has_sg, has_f16, is_wgsl),
+                        step: step.as_deref().map(|e| Box::new(fold_expr(e, has_sg, has_f16, is_wgsl))),
                         body: fold_block(body, has_sg, has_f16, is_wgsl),
                         span: *span,
                     });

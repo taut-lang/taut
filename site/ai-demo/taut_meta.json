@@ -1,10 +1,10 @@
 {
   "compiler_version": "taut 0.4.0",
-  "wasm_bytes": 64952,
-  "wasm_mjs_bytes": 8426,
+  "wasm_bytes": 64531,
+  "wasm_mjs_bytes": 8800,
   "wgsl_bytes": 25236,
   "webgpu_mjs_bytes": 35131,
-  "engine_loc": 1281,
+  "engine_loc": 1269,
   "kernel_loc": 483,
   "wgsl_loc": 556,
   "kernel_count": 12,

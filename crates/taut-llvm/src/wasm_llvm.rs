@@ -676,4 +676,130 @@ console.log(JSON.stringify({{ s1, s2, heapDelta: h1 - h0, liveDelta: l1 - l0, li
         }
         let _ = fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn fstring_multiline_bitcasts_strided_for_and_wasm_parse_float_stdout_in_v8() {
+        if !has_llvm_wasm32_toolchain() {
+            return;
+        }
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let tmp_dir = repo_root.join(format!("target/tmp_p1_v8_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let src_path = tmp_dir.join("p1_test.taut");
+        let out_wasm = tmp_dir.join("p1_test.wasm");
+        let out_mjs = tmp_dir.join("p1_test.mjs");
+
+        let src = r#"
+import std.encoding.json
+
+comptime fn ct_banner(name Text, n Int) Text {
+    var acc = 0
+    for i in 0..=n step 2 {
+        acc += i
+    }
+    f"{name}:{acc}"
+}
+
+pub pure fn test_p1() Text {
+    let ct = comptime { ct_banner("ct", 6) }
+    var sum = 0
+    for i in 1..=9 step 2 {
+        sum += i
+    }
+    let f32v = f32_from_bits(0x3FC00000)
+    let f32b = f32_to_bits(f32v)
+    let f64v = f64_from_bits(0x400921FB54442D18)
+    let f64b = f64_to_bits(f64v)
+    let parsed = parse_float("  -12.375e2 ")
+    let jv = match json.parse("{\"pi\":3.125,\"neg\":-0.5}") {
+        Ok(v) => v.stringify()
+        Err(e) => e
+    }
+    let ok = true
+    let tag = if ok { "YES" } else { "NO" }
+    let ml = f"""
+      ct={ct}
+      sum={sum}
+      f32={f32v}({f32b})
+      f64ok={f64b == 0x400921FB54442D18}
+      pf={parsed}
+      tag={tag}
+      json={jv}
+    """
+    ml
+}
+
+pub fn test_print(x Int) Int {
+    print(f"val={x},ok={true}")
+    x + 1
+}
+
+pub fn main() Int { 0 }
+"#;
+        fs::write(&src_path, src).unwrap();
+        let prog = taut_syntax::project::load_package(
+            &src_path,
+            taut_syntax::project::LoadMode::Production,
+        )
+        .expect("load_package failed");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions::default();
+        opts.opt_level = "O2".into();
+        opts.apply_verified_mir(&rep.mir);
+        compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).unwrap();
+        let mjs_src = crate::bindings::emit_wasm_mjs_loader(&prog);
+        fs::write(&out_mjs, mjs_src).unwrap();
+
+        if Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let js = format!(
+                r#"
+import fs from 'node:fs';
+import {{ pathToFileURL }} from 'node:url';
+const {{ loadTautWasm }} = await import(pathToFileURL({:?}).href);
+const eng = await loadTautWasm(fs.readFileSync({:?}));
+const txt = eng.test_p1();
+eng.clearStdout();
+const r = eng.test_print(41);
+const out = eng.readStdout();
+const live = eng.liveObjects();
+console.log(JSON.stringify({{ txt, r, out, live }}));
+"#,
+                out_mjs.to_string_lossy(),
+                out_wasm.to_string_lossy()
+            );
+            let run = Command::new("node")
+                .args(["--input-type=module", "-e", &js])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success()
+                    && stdout.contains("ct=ct:12")
+                    && stdout.contains("sum=25")
+                    && stdout.contains("f32=1.5(1069547520)")
+                    && stdout.contains("f64ok=true")
+                    && stdout.contains("pf=-1237.5")
+                    && stdout.contains("tag=YES")
+                    && stdout.contains("3.125")
+                    && stdout.contains("-0.5")
+                    && stdout.contains("\"r\":42")
+                    && stdout.contains("\"out\":\"val=41,ok=true\\n\"")
+                    && stdout.contains("\"live\":0"),
+                "P1 V8 test failed: stdout={} stderr={}",
+                stdout,
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }

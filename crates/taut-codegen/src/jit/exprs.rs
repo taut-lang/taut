@@ -1250,6 +1250,23 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         let eq = self.builder.ins().icmp(IntCC::Equal, p, z);
                         return Ok(self.builder.ins().uextend(types::I64, eq));
                     }
+                    if matches!(
+                        fname.as_str(),
+                        "f32_from_bits" | "f32_to_bits" | "f64_from_bits" | "f64_to_bits"
+                    ) && args.len() == 1
+                    {
+                        let mut temps = Vec::new();
+                        let v = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                        if self.terminated {
+                            return Ok(v);
+                        }
+                        self.flush_temps(&temps);
+                        if matches!(fname.as_str(), "f32_from_bits" | "f32_to_bits") {
+                            let mask = self.builder.ins().iconst(types::I64, 0xFFFF_FFFFi64);
+                            return Ok(self.builder.ins().band(v, mask));
+                        }
+                        return Ok(v);
+                    }
                     if (fname == "ptr_of" || fname == "mut_ptr_of") && args.len() == 1 {
                         let arg = &args[0].value;
                         let aty = self.infer_expr_type(arg);

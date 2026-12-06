@@ -7,19 +7,6 @@ import std.text.text
 import std.text.builder
 pub import std.nn.gguf
 
-pub union U32FloatBits {
-    u UInt32
-    f Float32
-}
-
-pure fn u32_bits_to_f64(bits Int) Float {
-    let f32 = unsafe {
-        let x = U32FloatBits { u = (bits & 4294967295) as UInt32 }
-        x.f
-    }
-    f32 as Float
-}
-
 pub record GgufTensorInfo {
     name     Text
     ndims    Int
@@ -134,10 +121,10 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
             n_kv_heads = bytes_read_u32_le(hdr_buf, vpos) as Int
             cur = vpos + 4
         } else if (key == "llama.rope.freq_base" || key == arch ++ ".rope.freq_base") && vtype == 6 {
-            rope_theta = u32_bits_to_f64(bytes_read_u32_le(hdr_buf, vpos) as Int)
+            rope_theta = f32_from_bits(bytes_read_u32_le(hdr_buf, vpos) as Int) as Float
             cur = vpos + 4
         } else if (key == "llama.attention.layer_norm_rms_epsilon" || key == arch ++ ".attention.layer_norm_rms_epsilon") && vtype == 6 {
-            rms_eps = u32_bits_to_f64(bytes_read_u32_le(hdr_buf, vpos) as Int)
+            rms_eps = f32_from_bits(bytes_read_u32_le(hdr_buf, vpos) as Int) as Float
             cur = vpos + 4
         } else if key == "tokenizer.ggml.bos_token_id" && vtype == 4 {
             bos_id = bytes_read_u32_le(hdr_buf, vpos) as Int

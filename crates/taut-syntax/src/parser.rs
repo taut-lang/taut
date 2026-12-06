@@ -2157,11 +2157,18 @@ impl Parser {
                 };
                 self.expect(TokenKind::In)?;
                 let iter = self.parse_expr()?;
+                let step = if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "step") {
+                    self.bump();
+                    Some(Box::new(self.parse_expr()?))
+                } else {
+                    None
+                };
                 let body = self.parse_block()?;
                 let span = start.merge(body.span);
                 Ok(Stmt::For {
                     binding,
                     iter,
+                    step,
                     body,
                     span,
                 })
@@ -2298,6 +2305,30 @@ impl Parser {
                 kind: ExprKind::Range {
                     start: Box::new(left),
                     end: Box::new(right),
+                },
+                span,
+            });
+        }
+        if self.peek().kind == TokenKind::DotDotEq {
+            self.bump();
+            let right = self.parse_or()?;
+            let rspan = right.span;
+            let span = left.span.merge(rspan);
+            let excl_end = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Add,
+                    left: Box::new(right),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(1),
+                        span: rspan,
+                    }),
+                },
+                span: rspan,
+            };
+            return Ok(Expr {
+                kind: ExprKind::Range {
+                    start: Box::new(left),
+                    end: Box::new(excl_end),
                 },
                 span,
             });
@@ -3570,8 +3601,22 @@ impl Parser {
                 i += 1;
                 let expr_start = i;
                 let mut depth = 1usize;
+                let mut in_str = false;
                 while i < bytes.len() && depth > 0 {
-                    if bytes[i] == b'{' {
+                    if in_str {
+                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == b'"' {
+                            in_str = false;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        in_str = true;
+                    } else if bytes[i] == b'{' {
                         depth += 1;
                     } else if bytes[i] == b'}' {
                         depth -= 1;

@@ -59,6 +59,7 @@ pub enum TokenKind {
     Colon,
     Dot,
     DotDot,
+    DotDotEq,
     DotDotDot,
     Tilde,
     Question,
@@ -285,17 +286,167 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                 let start = i;
                 let sline = line;
                 let scol = col;
+                // Multi-line dedented interpolated string: `f"""..."""`
+                if i + 3 < bytes.len() && bytes[i + 2] == b'"' && bytes[i + 3] == b'"' {
+                    i += 4;
+                    col += 4;
+                    if i < bytes.len() && bytes[i] == b'\n' {
+                        i += 1;
+                        line += 1;
+                        col = 1;
+                    } else if i + 1 < bytes.len() && bytes[i] == b'\r' && bytes[i + 1] == b'\n' {
+                        i += 2;
+                        line += 1;
+                        col = 1;
+                    }
+                    let mut raw: Vec<u8> = Vec::new();
+                    let mut closed = false;
+                    let mut brace_depth = 0usize;
+                    let mut in_expr_str = false;
+                    while i < bytes.len() {
+                        if brace_depth == 0
+                            && i + 2 < bytes.len()
+                            && bytes[i] == b'"'
+                            && bytes[i + 1] == b'"'
+                            && bytes[i + 2] == b'"'
+                        {
+                            i += 3;
+                            col += 3;
+                            closed = true;
+                            break;
+                        }
+                        let b = bytes[i];
+                        if brace_depth > 0 {
+                            if in_expr_str {
+                                raw.push(b);
+                                if b == b'\\' && i + 1 < bytes.len() {
+                                    i += 1;
+                                    col += 1;
+                                    raw.push(bytes[i]);
+                                } else if b == b'"' {
+                                    in_expr_str = false;
+                                }
+                                if b == b'\n' { line += 1; col = 1; } else { col += 1; }
+                                i += 1;
+                                continue;
+                            }
+                            if b == b'"' {
+                                in_expr_str = true;
+                            } else if b == b'{' {
+                                brace_depth += 1;
+                            } else if b == b'}' {
+                                brace_depth -= 1;
+                            }
+                            raw.push(b);
+                            if b == b'\n' { line += 1; col = 1; } else { col += 1; }
+                            i += 1;
+                            continue;
+                        }
+                        if b == b'{' {
+                            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                                raw.push(b'{');
+                                raw.push(b'{');
+                                i += 2;
+                                col += 2;
+                                continue;
+                            }
+                            brace_depth = 1;
+                            raw.push(b'{');
+                            i += 1;
+                            col += 1;
+                            continue;
+                        }
+                        if b == b'\\' && i + 1 < bytes.len() {
+                            i += 1;
+                            col += 1;
+                            match bytes[i] {
+                                b'n' => raw.push(b'\n'),
+                                b't' => raw.push(b'\t'),
+                                b'r' => raw.push(b'\r'),
+                                b'0' => raw.push(0),
+                                b'\\' => raw.push(b'\\'),
+                                b'"' => raw.push(b'"'),
+                                other => {
+                                    raw.push(b'\\');
+                                    raw.push(other);
+                                }
+                            }
+                            i += 1;
+                            col += 1;
+                        } else {
+                            if b == b'\n' { line += 1; col = 1; } else { col += 1; }
+                            raw.push(b);
+                            i += 1;
+                        }
+                    }
+                    if !closed {
+                        return Err(ParseError {
+                            message: "unterminated triple-quoted interpolated string literal".into(),
+                            span: mk_span(start, i, sline, scol),
+                        });
+                    }
+                    let s = String::from_utf8_lossy(&raw).into_owned();
+                    let trimmed = s.strip_suffix('\n').unwrap_or(&s);
+                    let dedented = dedent_multiline(trimmed);
+                    tokens.push(Token {
+                        kind: TokenKind::FStr(dedented),
+                        span: mk_span(start, i, sline, scol),
+                    });
+                    continue;
+                }
                 i += 2;
                 col += 2;
                 let mut raw: Vec<u8> = Vec::new();
                 let mut closed = false;
+                let mut brace_depth = 0usize;
+                let mut in_expr_str = false;
                 while i < bytes.len() {
                     let b = bytes[i];
+                    if brace_depth > 0 {
+                        if in_expr_str {
+                            raw.push(b);
+                            if b == b'\\' && i + 1 < bytes.len() {
+                                i += 1;
+                                col += 1;
+                                raw.push(bytes[i]);
+                            } else if b == b'"' {
+                                in_expr_str = false;
+                            }
+                            if b == b'\n' { line += 1; col = 1; } else { col += 1; }
+                            i += 1;
+                            continue;
+                        }
+                        if b == b'"' {
+                            in_expr_str = true;
+                        } else if b == b'{' {
+                            brace_depth += 1;
+                        } else if b == b'}' {
+                            brace_depth -= 1;
+                        }
+                        raw.push(b);
+                        if b == b'\n' { line += 1; col = 1; } else { col += 1; }
+                        i += 1;
+                        continue;
+                    }
                     if b == b'"' {
                         i += 1;
                         col += 1;
                         closed = true;
                         break;
+                    }
+                    if b == b'{' {
+                        if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                            raw.push(b'{');
+                            raw.push(b'{');
+                            i += 2;
+                            col += 2;
+                            continue;
+                        }
+                        brace_depth = 1;
+                        raw.push(b'{');
+                        i += 1;
+                        col += 1;
+                        continue;
                     }
                     if b == b'\\' && i + 1 < bytes.len() {
                         i += 1;
@@ -520,6 +671,8 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                 let rem = &src[i..];
                 let (kind, len) = if rem.starts_with("...") {
                     (TokenKind::DotDotDot, 3)
+                } else if rem.starts_with("..=") {
+                    (TokenKind::DotDotEq, 3)
                 } else if rem.starts_with("<<=") {
                     (TokenKind::ShlEq, 3)
                 } else if rem.starts_with(">>=") {

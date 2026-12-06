@@ -777,6 +777,29 @@ fn try_eval_builtin_call(
             MirValue::Float(x) => Ok(Some(MirValue::Text(format!("{}", x)))),
             other => Err(format!("`float_to_text` expects Float, got {:?}", other)),
         },
+        "f32_from_bits" if args.len() == 1 => Ok(Some(MirValue::Float(
+            f32::from_bits(args[0].as_i64()? as u32) as f64,
+        ))),
+        "f32_to_bits" if args.len() == 1 => match &args[0] {
+            MirValue::Float(x) => Ok(Some(MirValue::Int((*x as f32).to_bits() as i64))),
+            MirValue::Int(n) => Ok(Some(MirValue::Int((*n as f32).to_bits() as i64))),
+            other => Err(format!("`f32_to_bits` expects Float32, got {:?}", other)),
+        },
+        "f64_from_bits" if args.len() == 1 => Ok(Some(MirValue::Float(f64::from_bits(
+            args[0].as_i64()? as u64,
+        )))),
+        "f64_to_bits" | "float_bits" if args.len() == 1 => match &args[0] {
+            MirValue::Float(x) => Ok(Some(MirValue::Int(x.to_bits() as i64))),
+            MirValue::Int(n) => Ok(Some(MirValue::Int((*n as f64).to_bits() as i64))),
+            other => Err(format!("`f64_to_bits` expects Float, got {:?}", other)),
+        },
+        "display" if args.len() == 1 => match &args[0] {
+            MirValue::Text(s) => Ok(Some(MirValue::Text(s.clone()))),
+            MirValue::Int(n) => Ok(Some(MirValue::Text(n.to_string()))),
+            MirValue::Float(x) => Ok(Some(MirValue::Text(format!("{}", x)))),
+            MirValue::Bool(b) => Ok(Some(MirValue::Text(if *b { "true" } else { "false" }.into()))),
+            _ => Ok(None),
+        },
         "clz" if args.len() == 1 => Ok(Some(MirValue::Int(
             (args[0].as_i64()? as u64).leading_zeros() as i64,
         ))),

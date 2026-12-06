@@ -1848,6 +1848,20 @@ impl CheckerCtx {
                                     Err(diag) => self.diagnostics.push(diag),
                                 }
                                 lambdas_checked = true;
+                            } else if field == "display"
+                                && args.is_empty()
+                                && matches!(
+                                    self.resolve_base_type(&recv_ty),
+                                    TypeExpr::Named { ref name, .. }
+                                        if matches!(
+                                            name.as_str(),
+                                            "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                                            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+                                            | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
+                                        )
+                                )
+                            {
+                                lambdas_checked = true;
                             } else if recv_ty.display_name() != "Any" {
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0207".into(),
@@ -1937,6 +1951,20 @@ impl CheckerCtx {
                                 }
                                 Err(diag) => self.diagnostics.push(diag),
                             }
+                            lambdas_checked = true;
+                        } else if field == "display"
+                            && args.is_empty()
+                            && matches!(
+                                self.resolve_base_type(&recv_ty),
+                                TypeExpr::Named { ref name, .. }
+                                    if matches!(
+                                        name.as_str(),
+                                        "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                                        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+                                        | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
+                                    )
+                            )
+                        {
                             lambdas_checked = true;
                         } else if recv_ty.display_name() != "Any" {
                             self.diagnostics.push(Diagnostic {
@@ -2225,6 +2253,20 @@ impl CheckerCtx {
                                 }
                                 Err(diag) => self.diagnostics.push(diag),
                             }
+                            lambdas_checked = true;
+                        } else if field == "display"
+                            && args.is_empty()
+                            && matches!(
+                                self.resolve_base_type(&recv_ty),
+                                TypeExpr::Named { ref name, .. }
+                                    if matches!(
+                                        name.as_str(),
+                                        "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                                        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+                                        | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
+                                    )
+                            )
+                        {
                             lambdas_checked = true;
                         } else if recv_ty.display_name() != "Any" {
                             self.diagnostics.push(Diagnostic {

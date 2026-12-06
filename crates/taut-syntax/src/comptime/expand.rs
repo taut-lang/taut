@@ -423,8 +423,11 @@ pub(super) fn expand_block(
                 expand_block(ctx, body, type_params, var_types, depth)?;
                 new_stmts.push(s);
             }
-            Stmt::For { iter, body, .. } => {
+            Stmt::For { iter, step, body, .. } => {
                 expand_expr(ctx, iter, type_params, var_types, depth)?;
+                if let Some(se) = step {
+                    expand_expr(ctx, se, type_params, var_types, depth)?;
+                }
                 expand_block(ctx, body, type_params, var_types, depth)?;
                 new_stmts.push(s);
             }

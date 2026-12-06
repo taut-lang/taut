@@ -68,6 +68,16 @@ return ex.taut_wasm_live_objects ? Number(ex.taut_wasm_live_objects()) : 0;
 function heapBytes() {
 return ex.taut_wasm_heap_bytes ? Number(ex.taut_wasm_heap_bytes()) : ex.memory.buffer.byteLength;
 }
+function readStdout() {
+if (!ex.taut_wasm_stdout_ptr || !ex.taut_wasm_stdout_len) return '';
+const len = ex.taut_wasm_stdout_len();
+if (len <= 0) return '';
+const ptr = ex.taut_wasm_stdout_ptr();
+return _dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
+}
+function clearStdout() {
+if (ex.taut_wasm_stdout_clear) ex.taut_wasm_stdout_clear();
+}
 return {
 exports: ex,
 writeText,
@@ -80,6 +90,8 @@ freeHandle,
 boxHandle,
 liveObjects,
 heapBytes,
+readStdout,
+clearStdout,
     parse_gguf_header_json(hdr) {
       const __h_hdr = (typeof hdr === 'bigint') ? hdr : writeBytes(hdr);
       const __own_hdr = (typeof hdr !== 'bigint');

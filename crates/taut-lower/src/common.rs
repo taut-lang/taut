@@ -396,6 +396,10 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "float_is_nan", c_symbol: "taut_float_is_nan", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
     CoreSyscallSpec { taut_name: "is_finite", c_symbol: "taut_float_is_finite", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
     CoreSyscallSpec { taut_name: "float_bits", c_symbol: "taut_float_bits", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
+    CoreSyscallSpec { taut_name: "f32_from_bits", c_symbol: "", arity: 1, returns_rc: false, returns_text: false, returns_float: true, ret_ty: "Float32" },
+    CoreSyscallSpec { taut_name: "f32_to_bits", c_symbol: "", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
+    CoreSyscallSpec { taut_name: "f64_from_bits", c_symbol: "", arity: 1, returns_rc: false, returns_text: false, returns_float: true, ret_ty: "Float" },
+    CoreSyscallSpec { taut_name: "f64_to_bits", c_symbol: "", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     // 2. Minimal OS / I/O / FS / Process syscalls (10)
     CoreSyscallSpec { taut_name: "sys_write_stdout", c_symbol: "taut_sys_write_stdout", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "sys_write_stderr", c_symbol: "taut_sys_write_stderr", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },

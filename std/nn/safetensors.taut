@@ -11,11 +11,6 @@
 import std.core.types
 import std.text.text
 
-pub union Float64Bits {
-    f Float
-    u UInt64
-}
-
 pub record SafeTensorEntry {
     name       Text
     dtype      Text
@@ -32,10 +27,7 @@ pub record SafeTensorsFile {
 
 /// Converts a finite/special binary64 value to its exact IEEE-754 binary16 16-bit pattern (RNE).
 pub pure fn f64_to_f16_bits(v Float) Int {
-    let bits_u = unsafe {
-        let u = Float64Bits { f = v }
-        u.u as Int
-    }
+    let bits_u = f64_to_bits(v)
     let sign = (bits_u >> 48) & 32768
     let exp = ((bits_u >> 52) & 2047) - 1023
     let mant = bits_u & 4503599627370495
@@ -77,10 +69,7 @@ pub pure fn f16_bits_to_f64(h Int) Float {
     var out_bits = sign << 63
     if exp == 0 {
         if mant == 0 {
-            return unsafe {
-                let u = Float64Bits { u = out_bits as UInt64 }
-                u.f
-            }
+            return f64_from_bits(out_bits)
         }
         // Normalize subnormal
         var m = mant
@@ -96,10 +85,7 @@ pub pure fn f16_bits_to_f64(h Int) Float {
     } else {
         out_bits = out_bits | ((exp - 15 + 1023) << 52) | (mant << 42)
     }
-    unsafe {
-        let u = Float64Bits { u = out_bits as UInt64 }
-        u.f
-    }
+    f64_from_bits(out_bits)
 }
 
 pure fn format_int_list(xs List[Int]) Text {

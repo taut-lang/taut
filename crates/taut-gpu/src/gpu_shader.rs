@@ -586,6 +586,7 @@ impl<'a> ShaderEmitCtx<'a> {
                             | "gpu_simd_max"
                             | "gpu_u16_bits_to_f32"
                             | "gpu_u8_to_i8_f32"
+                            | "f32_from_bits"
                             | "gpu_fma"
                             | "sqrt"
                     ) {
@@ -1007,6 +1008,24 @@ impl<'a> ShaderEmitCtx<'a> {
                                 format!("((float)as_type<half>((ushort)({})))", a0)
                             } else {
                                 format!("unpack2x16float(u32({})).x", a0)
+                            };
+                        }
+                        "f32_from_bits" => {
+                            let av = eval_args(self, out);
+                            let a0 = av.first().cloned().unwrap_or_else(|| "0".into());
+                            return if self.target == ShaderTarget::Msl {
+                                format!("as_type<float>((uint)({}))", a0)
+                            } else {
+                                format!("bitcast<f32>(u32({}))", a0)
+                            };
+                        }
+                        "f32_to_bits" => {
+                            let av = eval_args(self, out);
+                            let a0 = av.first().cloned().unwrap_or_else(|| "0.0".into());
+                            return if self.target == ShaderTarget::Msl {
+                                format!("((int)as_type<uint>((float)({})))", a0)
+                            } else {
+                                format!("i32(bitcast<u32>(f32({})))", a0)
                             };
                         }
                         "gpu_u16_bits_to_f16" => {
@@ -1495,7 +1514,7 @@ impl<'a> ShaderEmitCtx<'a> {
                     out.push_str(&format!("{}}}\n", pad));
                 }
             }
-            Stmt::For { binding, iter, body, .. } => {
+            Stmt::For { binding, iter, step, body, .. } => {
                 if let (ForBinding::Ident(vname), ExprKind::Range { start, end }) =
                     (binding, &iter.kind)
                 {
@@ -1508,6 +1527,16 @@ impl<'a> ShaderEmitCtx<'a> {
                     };
                     let e_val = self.emit_expr(end, indent, Some(&int_ty), out);
                     let end_tmp = self.emit_snapshot_const(indent, "end", &int_ty, &e_val, out);
+                    let step_str = if let Some(se) = step {
+                        let st_v = self.emit_expr(se, indent, Some(&int_ty), out);
+                        if is_pure_literal_expr(se) {
+                            st_v
+                        } else {
+                            self.emit_snapshot_const(indent, "step", &int_ty, &st_v, out)
+                        }
+                    } else {
+                        "1".into()
+                    };
                     let saved_types = self.var_types.clone();
                     let saved_rename = self.rename_env.clone();
                     let saved_visible = self.visible_names.clone();
@@ -1515,14 +1544,14 @@ impl<'a> ShaderEmitCtx<'a> {
                     match self.target {
                         ShaderTarget::Msl => {
                             out.push_str(&format!(
-                                "{}for ({} {} = {}; {} < {}; {} += 1) {{\n",
-                                pad, int_ty, emit_v, s_val, emit_v, end_tmp, emit_v
+                                "{}for ({} {} = {}; {} < {}; {} += {}) {{\n",
+                                pad, int_ty, emit_v, s_val, emit_v, end_tmp, emit_v, step_str
                             ));
                         }
                         ShaderTarget::Wgsl => {
                             out.push_str(&format!(
-                                "{}for (var {}: {} = {}; {} < {}; {} += 1) {{\n",
-                                pad, emit_v, int_ty, s_val, emit_v, end_tmp, emit_v
+                                "{}for (var {}: {} = {}; {} < {}; {} += {}) {{\n",
+                                pad, emit_v, int_ty, s_val, emit_v, end_tmp, emit_v, step_str
                             ));
                         }
                     }
@@ -4268,10 +4297,12 @@ pub fn k_ergonomic(w List[UInt32], inout out List[Float32], p SimpleParams) {
         let dm = w[i]
         let lo = (dm & 0xFFFFu32) as Int
         let hi = ((dm >> 16u32) & 0xFFFFu32) as Int
-        for k in 0..4 {
+        for k in 0..=6 step 2 {
             acc = gpu_fma((lo + k) as Float32, 0.25f32, acc)
         }
-        let silu = acc / (1.0 + gpu_exp(-acc))
+        let fbits = f32_to_bits(acc)
+        let rt = f32_from_bits(fbits)
+        let silu = rt / (1.0 + gpu_exp(-rt))
         let safe = if n > 0 { silu + p.eps } else { 0.0 }
         out[i] = safe + (hi as Float32) * 0.5
     }
@@ -4284,6 +4315,9 @@ pub fn main() Int { 0 }
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
         let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        assert!(wgsl.contains("+= 2") && wgsl.contains("bitcast<f32>(") && wgsl.contains("bitcast<u32>("), "wgsl={}", wgsl);
+        let msl = emit_msl(&prog, &rep.mir);
+        assert!(msl.contains("+= 2") && msl.contains("as_type<float>(") && msl.contains("as_type<uint>("), "msl={}", msl);
         let module = naga::front::wgsl::parse_str(&wgsl)
             .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
         naga::valid::Validator::new(
