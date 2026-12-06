@@ -605,39 +605,33 @@ pub pure fn http_message_ready(b Bytes) Bool {
     var hdr_end = -1
     var i = 0
     while i + 3 < n {
-        if (bytes_get(b, i) as Int) == 13 &&
-            (bytes_get(b, i + 1) as Int) == 10 &&
-            (bytes_get(b, i + 2) as Int) == 13 &&
-            (bytes_get(b, i + 3) as Int) == 10 {
-            hdr_end = i
-            break
+        if (bytes_get(b, i) as Int) == 13 && (bytes_get(b, i + 1) as Int) == 10 {
+            if (bytes_get(b, i + 2) as Int) == 13 && (bytes_get(b, i + 3) as Int) == 10 {
+                hdr_end = i
+                break
+            }
         }
         i += 1
     }
     if hdr_end < 0 { return false }
     // Scan header lines for case-insensitive `content-length:`
+    let key = "content-length:"
     var pos = 0
     while pos < hdr_end {
         if pos + 15 <= hdr_end {
-            let b0 = (bytes_get(b, pos) as Int) | 32
-            let b1 = (bytes_get(b, pos + 1) as Int) | 32
-            let b2 = (bytes_get(b, pos + 2) as Int) | 32
-            let b3 = (bytes_get(b, pos + 3) as Int) | 32
-            let b4 = (bytes_get(b, pos + 4) as Int) | 32
-            let b5 = (bytes_get(b, pos + 5) as Int) | 32
-            let b6 = (bytes_get(b, pos + 6) as Int) | 32
-            let b7 = bytes_get(b, pos + 7) as Int
-            let b8 = (bytes_get(b, pos + 8) as Int) | 32
-            let b9 = (bytes_get(b, pos + 9) as Int) | 32
-            let b10 = (bytes_get(b, pos + 10) as Int) | 32
-            let b11 = (bytes_get(b, pos + 11) as Int) | 32
-            let b12 = (bytes_get(b, pos + 12) as Int) | 32
-            let b13 = (bytes_get(b, pos + 13) as Int) | 32
-            let b14 = bytes_get(b, pos + 14) as Int
-            if b0 == 99 && b1 == 111 && b2 == 110 && b3 == 116 && b4 == 101 && b5 == 110 && b6 == 116 &&
-                b7 == 45 &&
-                b8 == 108 && b9 == 101 && b10 == 110 && b11 == 103 && b12 == 116 && b13 == 104 &&
-                b14 == 58 {
+            var matched = true
+            var k = 0
+            while k < 15 {
+                let actual = bytes_get(b, pos + k) as Int
+                let expect = byte_at(key, k)
+                let norm = if actual >= 65 && actual <= 90 { actual + 32 } else { actual }
+                if norm != expect {
+                    matched = false
+                    break
+                }
+                k += 1
+            }
+            if matched {
                 var p = pos + 15
                 while p < hdr_end && ((bytes_get(b, p) as Int) == 32 || (bytes_get(b, p) as Int) == 9) {
                     p += 1
