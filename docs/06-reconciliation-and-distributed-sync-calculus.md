@@ -6,9 +6,9 @@
 
 ---
 
-## 1. 从 `dast-os-kernel` 提取的真实系统第一性原理
+## 1. 从分布式控制面内核实践提取的系统第一性原理
 
-| `dast-os-kernel` 的架构铁律 | 原 Go + TLA+ 的实现代价 | Taut 极简核心 + 标准库模板的破局点 |
+| 分布式控制面内核的架构铁律 | 原 Go + TLA+ 的实现代价 | Taut 极简核心 + 标准库模板的破局点 |
 | --- | --- | --- |
 | **正交三轴状态**（`Intent × Authority × Observed`） | 靠 `AGENTS.md` + `state-machines.json` 人工审阅 | 标准库 `ReconciledEntity` 模板 + 能力域字段写隔离，越权写编译期报错 |
 | **三窄写入接口**（`AuthorityTxn` / `EffectPort` / `ReceiptPort`） | 靠包边界单测与 DB 角色反复审计旁路 | 显式能力效应类型直接锁死写入入口 |
@@ -215,7 +215,7 @@ pub protocol SyncArchetype FencedIncremental[V SyncViewSchema]
 
 ---
 
-## 5. 双层自演化：静态精化透镜 + 少版本化能力子集（`dast-os-kernel/docs/10`）
+## 5. 双层自演化：静态精化透镜 + 少版本化能力子集
 
 1. **普通发布不升对象版本**：编译器从源码按 `read` / `execute` / `settle` / `write` 四个正交职责自动推导 `required(record, op)` 与 `supported(consumer, op)`（核心累计能力自动压缩为 `implementedThrough >= requiredLevel`，正交扩展自动投影为不可复用 bit 槽位）；
 2. **双门禁自动注入**：在 **Claim（路由）** 与 **Commit（锁内当前策略复验）** 两处自动生成 `required ⊆ supported` 检查；

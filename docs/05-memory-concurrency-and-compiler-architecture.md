@@ -75,7 +75,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    SRC[".taut 源文件 (loom/Go 风格)\n+ taut.evolution.lock"] --> LEX["无损容错 Parser (Salsa Query)"]
+    SRC[".taut 源文件 (Taut 简洁语法)\n+ taut.evolution.lock"] --> LEX["无损容错 Parser (Salsa Query)"]
     LEX --> HIR["HIR (名称/可见性/@evolve.schema 身份)"]
     HIR --> THIR["THIR (精化类型/效应/线性令牌)"]
     THIR --> VIR["VIR (Verification & Protocol IR)\n• L0 <1ms 抽象域  • L1 增量 SMT\n• L2-a Ghost/Lemma  • L2-b 双引擎 modelcheck"]
@@ -85,7 +85,7 @@ flowchart LR
     MIR --> REL["Release Backend: LLVM\n(原生服务端 O2/O3 + iOS/Android/Desktop C-ABI)"]
 ```
 
-- **为什么前期不急于自举？** 吸取 `loom-lang` 教训：在验证分层、MVS/Perceus、双层演化与协议验证彻底稳定前，用 Rust + Salsa 保持极高迭代速度和增量编译体验；待 M3 经真实服务检验后再评估分阶段自举（M4）。
+- **为什么前期不急于自举？** 吸取早期原型过早自举的教训：在验证分层、MVS/Perceus、双层演化与协议验证彻底稳定前，用 Rust 保持极高迭代速度和增量编译体验；待核心能力经真实服务检验后再推进分阶段自举（M4）。
 - **多端统一二进制核（[ADR-0001 D08](adr/0001-architecture-decisions.md)）**：
   - Web 前端：编译为 **Wasm + 自动生成的薄 TypeScript 类型胶水**（配合声明式 `33ms` 帧合并，跨 Wasm↔JS 边界每秒仅 ~30 次极小 Patch）；
   - iOS / macOS / Android / Desktop：编译为 **Native C-ABI 静态库 + 自动生成的薄 Swift / Kotlin 强类型绑定**；四端 100% 运行同一份经验证的 `SyncCoordinator` 与增量融合状态机。
@@ -95,7 +95,7 @@ flowchart LR
 ## 5. 分阶段实现路线（M0 → M4，[ADR-0001 D13](adr/0001-architecture-decisions.md)）
 
 ### M0 — 核心前端 + L0/L1 精化与契约 + Cranelift 纵向切片（6–8 周）
-- **交付**：Rust Cargo Workspace + Salsa 增量骨架 + `loom/Go` 风格 Lexer/Parser/HIR/THIR/VIR；L0 进程内求解器（区间/同余/八边形/有界 CTFE）+ L1 常驻增量 Z3 + 反例反演器 + JSON 诊断；Cranelift 原生后端；标量精化、`Date` 跨字段记录、`Date.parse`、`mutate` 块、严格 Fail-Closed `requires`/`ensures`。
+- **交付**：Rust Cargo Workspace + Taut 风格 Lexer/Parser/HIR/THIR/VIR；L0 进程内求解器（区间/同余/八边形/有界 CTFE）+ L1 常驻增量 Z3 + 反例反演器 + JSON 诊断；Cranelift 原生后端；标量精化、`Date` 跨字段记录、`Date.parse`、`mutate` 块、严格 Fail-Closed `requires`/`ensures`。
 - **门禁**：`Date { year = 2024, month = 2, day = 29 }` 静态零检查通过，`2023-02-29` 编译期报错并指出 `29 <= 28`；`add_odds(Odd, Odd) Even` 零 Z3 毫秒级通过且汇编无冗余检查；接入 `xorshift32` 与 `Date` 批量校验的 C/Rust/Go/Zig 自动基准对照。
 
 ### M1 — MVS / Perceus 内存引擎 + 无栈协程 + 编译期反射派生（8–10 周）
