@@ -1509,21 +1509,29 @@ impl<'a, 'b> FnLower<'a, 'b> {
             }
 
             let saved_arm = self.save_lexical();
+            let arm_scope_idx = self.rc_scopes.len();
+            self.rc_scopes.push(Vec::new());
             for (bname, bval, bty) in bindings {
                 let bvar = self.declare_fresh_var(&bname, types::I64);
-                self.builder.def_var(bvar, bval);
-                self.owned_rc_vars.remove(&bname);
                 if self.type_is_rc(&bty) {
-                    self.borrowed_rc_vars.insert(bname.clone());
+                    let retained = self.call_rt_1(self.rt.rc_inc, bval);
+                    self.builder.def_var(bvar, retained);
+                    self.borrowed_rc_vars.remove(&bname);
+                    self.owned_rc_vars.insert(bname.clone());
+                    self.rc_scopes[arm_scope_idx].push((bname.clone(), bvar));
                 } else {
+                    self.builder.def_var(bvar, bval);
+                    self.owned_rc_vars.remove(&bname);
                     self.borrowed_rc_vars.remove(&bname);
                 }
                 self.var_types.insert(bname, bty);
             }
+            let arm_has_rc_bindings = !self.rc_scopes[arm_scope_idx].is_empty();
             if let Some(guard_expr) = &arm.guard {
                 let mut gtemps = Vec::new();
                 let gv = self.lower_expr_borrowed(guard_expr, &mut gtemps)?;
                 if self.terminated {
+                    self.rc_scopes.pop();
                     self.restore_lexical(saved_arm);
                     self.terminated = false;
                     self.builder.switch_to_block(next_b);
@@ -1534,12 +1542,39 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 let gz = self.builder.ins().iconst(types::I64, 0);
                 let gc = self.builder.ins().icmp(IntCC::NotEqual, gv, gz);
                 let body_b = self.builder.create_block();
-                self.builder.ins().brif(gc, body_b, &[], next_b, &[]);
+                if arm_has_rc_bindings {
+                    let gfail_b = self.builder.create_block();
+                    self.builder.ins().brif(gc, body_b, &[], gfail_b, &[]);
+                    self.builder.switch_to_block(gfail_b);
+                    self.builder.seal_block(gfail_b);
+                    self.emit_cleanup_scopes_from(arm_scope_idx, None);
+                    self.builder.ins().jump(next_b, &[]);
+                } else {
+                    self.builder.ins().brif(gc, body_b, &[], next_b, &[]);
+                }
                 self.builder.switch_to_block(body_b);
                 self.builder.seal_block(body_b);
             }
+            let mut move_skip_var: Option<Variable> = None;
             let v = if want_owned {
-                self.lower_expr_owned(&arm.body, expected_ty)?
+                if let ExprKind::Ident(tname) = &arm.body.kind {
+                    if !self.inout_vars.contains(tname) {
+                        if let Some(&tv) = self.vars.get(tname) {
+                            if self.find_owned_var_in_scopes(tv, arm_scope_idx) {
+                                move_skip_var = Some(tv);
+                                self.builder.use_var(tv)
+                            } else {
+                                self.lower_expr_owned(&arm.body, expected_ty)?
+                            }
+                        } else {
+                            self.lower_expr_owned(&arm.body, expected_ty)?
+                        }
+                    } else {
+                        self.lower_expr_owned(&arm.body, expected_ty)?
+                    }
+                } else {
+                    self.lower_expr_owned(&arm.body, expected_ty)?
+                }
             } else {
                 let mut atemps = Vec::new();
                 let av = self.lower_expr_borrowed(&arm.body, &mut atemps)?;
@@ -1548,6 +1583,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 }
                 av
             };
+            if !self.terminated {
+                self.emit_cleanup_scopes_from(arm_scope_idx, move_skip_var);
+            }
+            self.rc_scopes.pop();
             self.restore_lexical(saved_arm);
             if !self.terminated {
                 self.builder.ins().jump(merge_b, &[v.into()]);

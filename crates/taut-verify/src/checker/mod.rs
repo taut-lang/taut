@@ -2775,7 +2775,11 @@ impl CheckerCtx {
         let base = self.resolve_base_type(ty);
         match &base {
             TypeExpr::Dyn { interface, .. } => interface == iface_name,
-            TypeExpr::Named { name, .. } => {
+            TypeExpr::Tuple(elems, _) => {
+                matches!(iface_name, "Eq" | "Hash" | "Display")
+                    && elems.iter().all(|e| self.type_implements(e, iface_name))
+            }
+            TypeExpr::Named { name, args, .. } => {
                 if name == "Any" {
                     return true;
                 }
@@ -2792,9 +2796,57 @@ impl CheckerCtx {
                         return true;
                     }
                 }
+                if matches!(iface_name, "Eq" | "Hash" | "Display") {
+                    if name == "Bool"
+                        || name == "Text"
+                        || name == "Bytes"
+                        || self.is_int_type_name(name)
+                        || self.is_float_type_name(name)
+                    {
+                        return true;
+                    }
+                    if name == "Option" || name == "List" {
+                        return args.first().map_or(true, |a| self.type_implements(a, iface_name));
+                    }
+                    if name == "Result" {
+                        let ok_ok = args.first().map_or(true, |a| self.type_implements(a, iface_name));
+                        let err_ok = args.get(1).map_or(true, |a| self.type_implements(a, iface_name));
+                        return ok_ok && err_ok;
+                    }
+                    if iface_name == "Eq" && self.enums.contains_key(name) {
+                        return true;
+                    }
+                }
                 false
             }
             _ => false,
+        }
+    }
+
+    fn builtin_structural_method_ret(&self, recv_ty: &TypeExpr, field: &str, arity: usize) -> Option<TypeExpr> {
+        let base = self.resolve_base_type(recv_ty);
+        let is_structural_ty = match &base {
+            TypeExpr::Tuple(_, _) => true,
+            TypeExpr::Named { name, .. } => {
+                name == "Bool"
+                    || name == "Text"
+                    || name == "Bytes"
+                    || name == "Option"
+                    || name == "List"
+                    || name == "Result"
+                    || self.is_int_type_name(name)
+                    || self.is_float_type_name(name)
+            }
+            _ => false,
+        };
+        if !is_structural_ty {
+            return None;
+        }
+        match (field, arity) {
+            ("display", 0) if self.type_implements(recv_ty, "Display") => Some(named_ty("Text")),
+            ("hash", 0) if self.type_implements(recv_ty, "Hash") => Some(named_ty("Int")),
+            ("eq", 1) if self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
+            _ => None,
         }
     }
 

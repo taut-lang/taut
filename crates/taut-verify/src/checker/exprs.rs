@@ -314,14 +314,21 @@ impl CheckerCtx {
                                 notes: vec![],
                                 counterexample: BTreeMap::new(),
                             });
-                        } else if let TypeExpr::Named { name: ln, .. } = &lt {
-                            let is_prim = ln == "Any"
-                                || ln == "Bool"
-                                || ln == "Text"
-                                || self.is_int_type_name(ln)
-                                || self.is_float_type_name(ln)
-                                || self.enums.contains_key(ln);
-                            if !is_prim && !self.type_implements(&lt, "Eq") {
+                        } else {
+                            let need_eq = match &lt {
+                                TypeExpr::Named { name: ln, .. } => {
+                                    let is_prim = ln == "Any"
+                                        || ln == "Bool"
+                                        || ln == "Text"
+                                        || self.is_int_type_name(ln)
+                                        || self.is_float_type_name(ln)
+                                        || self.enums.contains_key(ln);
+                                    !is_prim
+                                }
+                                TypeExpr::Tuple(_, _) => true,
+                                _ => false,
+                            };
+                            if need_eq && !self.type_implements(&lt, "Eq") {
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0505".into(),
                                     message: format!(
@@ -1848,19 +1855,7 @@ impl CheckerCtx {
                                     Err(diag) => self.diagnostics.push(diag),
                                 }
                                 lambdas_checked = true;
-                            } else if field == "display"
-                                && args.is_empty()
-                                && matches!(
-                                    self.resolve_base_type(&recv_ty),
-                                    TypeExpr::Named { ref name, .. }
-                                        if matches!(
-                                            name.as_str(),
-                                            "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-                                            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-                                            | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
-                                        )
-                                )
-                            {
+                            } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some() {
                                 lambdas_checked = true;
                             } else if recv_ty.display_name() != "Any" {
                                 self.diagnostics.push(Diagnostic {
@@ -1952,19 +1947,7 @@ impl CheckerCtx {
                                 Err(diag) => self.diagnostics.push(diag),
                             }
                             lambdas_checked = true;
-                        } else if field == "display"
-                            && args.is_empty()
-                            && matches!(
-                                self.resolve_base_type(&recv_ty),
-                                TypeExpr::Named { ref name, .. }
-                                    if matches!(
-                                        name.as_str(),
-                                        "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-                                        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-                                        | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
-                                    )
-                            )
-                        {
+                        } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some() {
                             lambdas_checked = true;
                         } else if recv_ty.display_name() != "Any" {
                             self.diagnostics.push(Diagnostic {
@@ -2254,19 +2237,7 @@ impl CheckerCtx {
                                 Err(diag) => self.diagnostics.push(diag),
                             }
                             lambdas_checked = true;
-                        } else if field == "display"
-                            && args.is_empty()
-                            && matches!(
-                                self.resolve_base_type(&recv_ty),
-                                TypeExpr::Named { ref name, .. }
-                                    if matches!(
-                                        name.as_str(),
-                                        "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-                                        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-                                        | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
-                                    )
-                            )
-                        {
+                        } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some() {
                             lambdas_checked = true;
                         } else if recv_ty.display_name() != "Any" {
                             self.diagnostics.push(Diagnostic {

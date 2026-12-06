@@ -91,6 +91,7 @@ impl JitProgram {
         jit_builder.symbol("taut_buf_finish", syscalls::taut_buf_finish as *const u8);
         jit_builder.symbol("taut_int_to_float", syscalls::taut_int_to_float as *const u8);
         jit_builder.symbol("taut_float_to_int", syscalls::taut_float_to_int as *const u8);
+        jit_builder.symbol("taut_int_to_text", syscalls::taut_int_to_text as *const u8);
         jit_builder.symbol("taut_float_to_text", syscalls::taut_float_to_text as *const u8);
         jit_builder.symbol("taut_parse_float", syscalls::taut_parse_float as *const u8);
         jit_builder.symbol("taut_float_is_nan", syscalls::taut_float_is_nan as *const u8);
@@ -172,6 +173,8 @@ impl JitProgram {
         jit_builder.symbol("taut_bytes_eq_range", systems::taut_bytes_eq_range as *const u8);
         jit_builder.symbol("taut_bytes_eq_text_range", systems::taut_bytes_eq_text_range as *const u8);
         jit_builder.symbol("taut_bytes_copy_range", systems::taut_bytes_copy_range as *const u8);
+        jit_builder.symbol("taut_bytes_append", systems::taut_bytes_append as *const u8);
+        jit_builder.symbol("taut_bytes_push_text", systems::taut_bytes_push_text as *const u8);
         jit_builder.symbol("taut_text_to_bytes", systems::taut_text_to_bytes as *const u8);
         jit_builder.symbol("taut_bytes_ptr", systems::taut_bytes_ptr as *const u8);
         jit_builder.symbol("taut_list_data_ptr", systems::taut_list_data_ptr as *const u8);
@@ -202,6 +205,8 @@ impl JitProgram {
         jit_builder.symbol("taut_gpu_simd_barrier", systems::taut_gpu_simd_barrier as *const u8);
         jit_builder.symbol("taut_gpu_shared_f32", systems::taut_gpu_shared_f32 as *const u8);
         jit_builder.symbol("taut_gpu_shared_f16", systems::taut_gpu_shared_f16 as *const u8);
+        jit_builder.symbol("taut_gpu_shared_i32", systems::taut_gpu_shared_i32 as *const u8);
+        jit_builder.symbol("taut_gpu_shared_u32", systems::taut_gpu_shared_u32 as *const u8);
         jit_builder.symbol("taut_gpu_target_has_subgroups", systems::taut_gpu_target_has_subgroups as *const u8);
         jit_builder.symbol("taut_gpu_target_has_f16", systems::taut_gpu_target_has_f16 as *const u8);
         jit_builder.symbol("taut_gpu_target_is_wgsl", systems::taut_gpu_target_is_wgsl as *const u8);
@@ -3285,6 +3290,9 @@ mod registry_parity_tests {
                         | "bytes_eq_range"
                         | "bytes_eq_text_range"
                         | "bytes_copy_range"
+                        | "bytes_append"
+                        | "bytes_push_text"
+                        | "int_to_text"
                         | "text_to_bytes"
                 );
                 if is_portable_wasm_core {

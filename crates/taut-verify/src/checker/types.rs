@@ -513,20 +513,8 @@ impl CheckerCtx {
                         let inst = self.instantiate_method_from_args(&m, true, args, var_types);
                         return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
                     }
-                    if field == "display"
-                        && args.is_empty()
-                        && matches!(
-                            self.resolve_base_type(&recv_ty),
-                            TypeExpr::Named { ref name, .. }
-                                if matches!(
-                                    name.as_str(),
-                                    "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-                                    | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-                                    | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
-                                )
-                        )
-                    {
-                        return named_ty("Text");
+                    if let Some(bty) = self.builtin_structural_method_ret(&recv_ty, field, args.len()) {
+                        return bty;
                     }
                     // Callable field on a record (e.g. `obj.callback(x)` or callable record field `self.head(x)`)
                     let raw_fty = self.infer_expr_type(callee, var_types);

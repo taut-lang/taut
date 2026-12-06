@@ -2207,6 +2207,76 @@ impl Parser {
             }
             TokenKind::While => {
                 let start = self.bump().span;
+                if self.eat(&TokenKind::Let) {
+                    let pat = self.parse_pattern()?;
+                    self.expect(TokenKind::Eq)?;
+                    let scrutinee = self.parse_expr_no_struct_lit()?;
+                    let mut invariants = Vec::new();
+                    let mut decreases = None;
+                    loop {
+                        self.skip_newlines();
+                        if self.is_kw("invariant") {
+                            self.bump();
+                            invariants.push(self.parse_expr_no_struct_lit()?);
+                        } else if self.is_kw("decreases") {
+                            self.bump();
+                            decreases = Some(self.parse_expr_no_struct_lit()?);
+                        } else {
+                            break;
+                        }
+                    }
+                    let body = self.parse_block()?;
+                    let span = start.merge(body.span);
+                    let bspan = body.span;
+                    let match_expr = Expr {
+                        kind: ExprKind::Match {
+                            scrutinee: Box::new(scrutinee),
+                            arms: vec![
+                                MatchArm {
+                                    patterns: vec![pat],
+                                    guard: None,
+                                    body: Expr {
+                                        kind: ExprKind::Block(body),
+                                        span: bspan,
+                                    },
+                                    span: bspan,
+                                },
+                                MatchArm {
+                                    patterns: vec![Pattern::Wildcard(bspan)],
+                                    guard: None,
+                                    body: Expr {
+                                        kind: ExprKind::Block(Block {
+                                            stmts: vec![Stmt::Break { span: bspan }],
+                                            tail: None,
+                                            span: bspan,
+                                        }),
+                                        span: bspan,
+                                    },
+                                    span: bspan,
+                                },
+                            ],
+                        },
+                        span,
+                    };
+                    return Ok(Stmt::While {
+                        cond: Expr {
+                            kind: ExprKind::Bool(true),
+                            span: start,
+                        },
+                        invariants,
+                        decreases,
+                        body: Block {
+                            stmts: vec![Stmt::Expr {
+                                expr: match_expr,
+                                is_discard: false,
+                                span,
+                            }],
+                            tail: None,
+                            span,
+                        },
+                        span,
+                    });
+                }
                 let cond = self.parse_expr_no_struct_lit()?;
                 let mut invariants = Vec::new();
                 let mut decreases = None;
@@ -3083,6 +3153,70 @@ impl Parser {
             }
             TokenKind::If => {
                 self.bump();
+                if self.eat(&TokenKind::Let) {
+                    let pat = self.parse_pattern()?;
+                    self.expect(TokenKind::Eq)?;
+                    let scrutinee = self.parse_expr_no_struct_lit()?;
+                    let then_block = self.parse_block()?;
+                    let then_span = then_block.span;
+                    let saved_pos = self.pos;
+                    let else_branch = if self.eat(&TokenKind::Else) {
+                        self.skip_newlines();
+                        if self.peek().kind == TokenKind::If {
+                            Some(Box::new(self.parse_primary()?))
+                        } else {
+                            let blk = self.parse_block()?;
+                            let bspan = blk.span;
+                            Some(Box::new(Expr {
+                                kind: ExprKind::Block(blk),
+                                span: bspan,
+                            }))
+                        }
+                    } else {
+                        self.pos = saved_pos;
+                        None
+                    };
+                    let end = else_branch
+                        .as_ref()
+                        .map(|e| e.span)
+                        .unwrap_or(then_span);
+                    let span = tok.span.merge(end);
+                    let else_expr = match else_branch {
+                        Some(eb) => *eb,
+                        None => Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: Vec::new(),
+                                tail: None,
+                                span: then_span,
+                            }),
+                            span: then_span,
+                        },
+                    };
+                    let else_span = else_expr.span;
+                    return Ok(Expr {
+                        kind: ExprKind::Match {
+                            scrutinee: Box::new(scrutinee),
+                            arms: vec![
+                                MatchArm {
+                                    patterns: vec![pat],
+                                    guard: None,
+                                    body: Expr {
+                                        kind: ExprKind::Block(then_block),
+                                        span: then_span,
+                                    },
+                                    span: then_span,
+                                },
+                                MatchArm {
+                                    patterns: vec![Pattern::Wildcard(else_span)],
+                                    guard: None,
+                                    body: else_expr,
+                                    span: else_span,
+                                },
+                            ],
+                        },
+                        span,
+                    });
+                }
                 let cond = self.parse_expr_no_struct_lit()?;
                 let then_block = self.parse_block()?;
                 let saved_pos = self.pos;

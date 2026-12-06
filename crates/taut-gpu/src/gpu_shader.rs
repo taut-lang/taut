@@ -110,10 +110,57 @@ fn subword_buf_info(ty: &TypeExpr) -> Option<(u8, bool)> {
     }
 }
 
-/// Scans a block (recursively) for `let/var name = gpu_shared_f32(N)` / `gpu_shared_f16(N)`
-/// declarations (used for WGSL module-level `var<workgroup>`). Returns `(name, len, is_f16)`.
-fn collect_shared_arrays(blk: &Block, out: &mut Vec<(String, i64, bool)>) {
-    fn collect_in_expr(e: &Expr, out: &mut Vec<(String, i64, bool)>) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SharedElemKind {
+    F32,
+    F16,
+    I32,
+    U32,
+}
+
+impl SharedElemKind {
+    fn from_builtin(name: &str) -> Option<Self> {
+        match name {
+            "gpu_shared_f32" => Some(Self::F32),
+            "gpu_shared_f16" => Some(Self::F16),
+            "gpu_shared_i32" => Some(Self::I32),
+            "gpu_shared_u32" => Some(Self::U32),
+            _ => None,
+        }
+    }
+
+    fn taut_scalar_name(self) -> &'static str {
+        match self {
+            Self::F32 => "Float32",
+            Self::F16 => "Float16",
+            Self::I32 => "Int32",
+            Self::U32 => "UInt32",
+        }
+    }
+
+    fn wgsl_ty(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F16 => "f16",
+            Self::I32 => "i32",
+            Self::U32 => "u32",
+        }
+    }
+
+    fn glsl_ty(self) -> &'static str {
+        match self {
+            Self::F32 => "float",
+            Self::F16 => "float16_t",
+            Self::I32 => "int",
+            Self::U32 => "uint",
+        }
+    }
+}
+
+/// Scans a block (recursively) for `let/var name = gpu_shared_{f32,f16,i32,u32}(N)`
+/// declarations (used for WGSL module-level `var<workgroup>` and Vulkan GLSL `shared`).
+fn collect_shared_arrays(blk: &Block, out: &mut Vec<(String, i64, SharedElemKind)>) {
+    fn collect_in_expr(e: &Expr, out: &mut Vec<(String, i64, SharedElemKind)>) {
         match &e.kind {
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
                 collect_shared_arrays(b, out);
@@ -159,10 +206,12 @@ fn collect_shared_arrays(blk: &Block, out: &mut Vec<(String, i64, bool)>) {
             Stmt::Let { name, value, .. } => {
                 if let ExprKind::Call { callee, args } = &value.kind {
                     if let ExprKind::Ident(s) = &callee.kind {
-                        if (s == "gpu_shared_f32" || s == "gpu_shared_f16") && args.len() == 1 {
-                            if let ExprKind::Int(sz) = &args[0].value.kind {
-                                out.push((name.clone(), (*sz).max(1), s == "gpu_shared_f16"));
-                                continue;
+                        if let Some(kind) = SharedElemKind::from_builtin(s) {
+                            if args.len() == 1 {
+                                if let ExprKind::Int(sz) = &args[0].value.kind {
+                                    out.push((name.clone(), (*sz).max(1), kind));
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1418,28 +1467,26 @@ impl<'a> ShaderEmitCtx<'a> {
         let pad = " ".repeat(indent);
         match stmt {
             Stmt::Let { name, ty, value, is_mut, .. } => {
-                // `let tile = gpu_shared_f32(N)` / `gpu_shared_f16(N)` -> MSL `threadgroup float/half tile[N];`
+                // `let tile = gpu_shared_{f32,f16,i32,u32}(N)` -> MSL `threadgroup T tile[N];`
                 if let ExprKind::Call { callee, args } = &value.kind {
                     if let ExprKind::Ident(s) = &callee.kind {
-                        if (s == "gpu_shared_f32" || s == "gpu_shared_f16") && args.len() == 1 {
-                            if let ExprKind::Int(sz) = &args[0].value.kind {
-                                let elem_t = if s == "gpu_shared_f16" {
-                                    map_gpu_scalar("Float16", self.target)
-                                } else {
-                                    map_gpu_scalar("Float32", self.target)
-                                };
-                                self.var_types.insert(name.clone(), elem_t.to_string());
-                                self.visible_names.insert(name.clone());
-                                if self.target == ShaderTarget::Msl {
-                                    out.push_str(&format!(
-                                        "{}threadgroup {} {}[{}];\n",
-                                        pad,
-                                        elem_t,
-                                        name,
-                                        (*sz).max(1)
-                                    ));
+                        if let Some(kind) = SharedElemKind::from_builtin(s) {
+                            if args.len() == 1 {
+                                if let ExprKind::Int(sz) = &args[0].value.kind {
+                                    let elem_t = map_gpu_scalar(kind.taut_scalar_name(), self.target);
+                                    self.var_types.insert(name.clone(), elem_t.to_string());
+                                    self.visible_names.insert(name.clone());
+                                    if self.target == ShaderTarget::Msl {
+                                        out.push_str(&format!(
+                                            "{}threadgroup {} {}[{}];\n",
+                                            pad,
+                                            elem_t,
+                                            name,
+                                            (*sz).max(1)
+                                        ));
+                                    }
+                                    return;
                                 }
-                                return;
                             }
                         }
                     }
@@ -2473,6 +2520,8 @@ pub fn emit_cuda(program: &Program, verified: &VerifiedMir) -> String {
             let cuda_body = body_s
                 .replace("threadgroup half ", "__shared__ __half ")
                 .replace("threadgroup float ", "__shared__ float ")
+                .replace("threadgroup int ", "__shared__ int ")
+                .replace("threadgroup uint ", "__shared__ unsigned int ")
                 .replace("threadgroup_barrier(mem_flags::mem_threadgroup);", "__syncthreads();")
                 .replace("threadgroup_barrier(mem_flags::mem_threadgroup)", "__syncthreads()")
                 .replace("simdgroup_barrier(mem_flags::mem_threadgroup);", "__syncwarp();")
@@ -2634,10 +2683,9 @@ pub fn emit_spirv_glsl(program: &Program, _verified: &VerifiedMir) -> String {
             }
             let mut sh = Vec::new();
             collect_shared_arrays(&f.body, &mut sh);
-            for (sn, sz, is_h) in &sh {
-                if *is_h { uses_f16 = true; }
-                let st = if *is_h { "float16_t" } else { "float" };
-                body.push_str(&format!("shared {} {}[{}];\n", st, sn, sz));
+            for (sn, sz, kind) in &sh {
+                if *kind == SharedElemKind::F16 { uses_f16 = true; }
+                body.push_str(&format!("shared {} {}[{}];\n", kind.glsl_ty(), sn, sz));
             }
             body.push_str("void main() {\n");
             body.push_str("    uvec3 gid = gl_GlobalInvocationID;\n");
@@ -2851,10 +2899,9 @@ fn emit_shaders(program: &Program, verified: &VerifiedMir, target: ShaderTarget)
                         continue;
                     }
                     let mut subst = BTreeMap::new();
-                    for (sname, sz, is_f16) in &shared_arrs {
+                    for (sname, sz, kind) in &shared_arrs {
                         let mname = wgsl_global_name(&mut wgsl_globals, &f.name, sname);
-                        let wt = if *is_f16 { "f16" } else { "f32" };
-                        out.push_str(&format!("var<workgroup> {}: array<{}, {}>;\n", mname, wt, sz));
+                        out.push_str(&format!("var<workgroup> {}: array<{}, {}>;\n", mname, kind.wgsl_ty(), sz));
                         subst.insert(sname.clone(), mname);
                     }
                     for (idx, p) in f.params.iter().enumerate() {
@@ -4695,5 +4742,51 @@ pub fn main() Int { 0 }
         )
         .validate(&module)
         .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+    }
+
+    #[test]
+    fn gpu_shared_i32_and_u32_emit_valid_naga_wgsl_msl_cuda() {
+        let src = r#"
+import std.nn.gpu
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_idx_reduce(inp List[Int32], inout out List[Int32]) {
+    var sh_i = gpu_shared_i32(64)
+    var sh_u = gpu_shared_u32(64)
+    let wg = gpu_group_id_x()
+    let tid = gpu_local_id_x()
+    sh_i[tid] = inp[tid]
+    sh_u[tid] = (tid as UInt32)
+    gpu_barrier()
+    if tid == 0 {
+        out[wg] = sh_i[0] + (sh_u[1] as Int32)
+    }
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        assert!(wgsl.contains("array<i32, 64>"), "missing WGSL i32 shared:\n{}", wgsl);
+        assert!(wgsl.contains("array<u32, 64>"), "missing WGSL u32 shared:\n{}", wgsl);
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+
+        let msl = emit_msl(&prog, &rep.mir);
+        assert!(msl.contains("threadgroup int sh_i[64];"), "missing MSL int shared:\n{}", msl);
+        assert!(msl.contains("threadgroup uint sh_u[64];"), "missing MSL uint shared:\n{}", msl);
+
+        let cuda = emit_cuda(&prog, &rep.mir);
+        assert!(cuda.contains("__shared__ int sh_i[64];"), "missing CUDA int shared:\n{}", cuda);
+        assert!(cuda.contains("__shared__ unsigned int sh_u[64];"), "missing CUDA uint shared:\n{}", cuda);
     }
 }

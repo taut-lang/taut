@@ -738,6 +738,8 @@ fn is_known_safe_kernel_builtin(fname: &str) -> bool {
             | "gpu_simd_barrier"
             | "gpu_shared_f32"
             | "gpu_shared_f16"
+            | "gpu_shared_i32"
+            | "gpu_shared_u32"
             | "gpu_exp"
             | "gpu_sqrt"
             | "gpu_rsqrt"
