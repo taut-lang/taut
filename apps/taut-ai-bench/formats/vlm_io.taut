@@ -104,12 +104,6 @@ pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
     Ok(RgbImage { width = w, height = h, rgb = rgb })
 }
 
-pure fn vlm_read_u16_le(buf Bytes, off Int) Int {
-    let b0 = bytes_get(buf, off) as Int
-    let b1 = bytes_get(buf, off + 1) as Int
-    b0 | (b1 << 8)
-}
-
 pure fn vlm_read_i32_le(buf Bytes, off Int) Int {
     let u = bytes_read_u32_le(buf, off) as Int
     if u >= 2147483648 { u - 4294967296 } else { u }
@@ -127,7 +121,7 @@ pub pure fn parse_bmp_rgb(raw Bytes) Result[RgbImage, Text] {
     let pix_off = bytes_read_u32_le(raw, 10) as Int
     let w = vlm_read_i32_le(raw, 18)
     let raw_h = vlm_read_i32_le(raw, 22)
-    let bpp = vlm_read_u16_le(raw, 28)
+    let bpp = bytes_read_u16_le(raw, 28) as Int
     let comp = bytes_read_u32_le(raw, 30) as Int
     let top_down = raw_h < 0
     let h = if top_down { 0 - raw_h } else { raw_h }
@@ -202,26 +196,26 @@ pub pure fn resize_rgb_bilinear(img RgbImage, dst_w Int, dst_h Int) RgbImage {
     }
     let sw = img.width
     let sh = img.height
-    let scale_x = int_to_float(sw) / int_to_float(dst_w)
-    let scale_y = int_to_float(sh) / int_to_float(dst_h)
+    let scale_x = (sw as Float) / (dst_w as Float)
+    let scale_y = (sh as Float) / (dst_h as Float)
     var out = bytes_filled(dst_w * dst_h * 3, 0)
 
     var y = 0
     while y < dst_h {
-        let fy_raw = (int_to_float(y) + 0.5) * scale_y - 0.5
-        let fy = if fy_raw < 0.0 { 0.0 } else if fy_raw > int_to_float(sh - 1) { int_to_float(sh - 1) } else { fy_raw }
-        let y0 = float_to_int(fy)
+        let fy_raw = ((y as Float) + 0.5) * scale_y - 0.5
+        let fy = if fy_raw < 0.0 { 0.0 } else if fy_raw > ((sh - 1) as Float) { ((sh - 1) as Float) } else { fy_raw }
+        let y0 = (fy as Int)
         let y1 = vlm_clamp_int(y0 + 1, 0, sh - 1)
-        let wy1 = fy - int_to_float(y0)
+        let wy1 = fy - (y0 as Float)
         let wy0 = 1.0 - wy1
 
         var x = 0
         while x < dst_w {
-            let fx_raw = (int_to_float(x) + 0.5) * scale_x - 0.5
-            let fx = if fx_raw < 0.0 { 0.0 } else if fx_raw > int_to_float(sw - 1) { int_to_float(sw - 1) } else { fx_raw }
-            let x0 = float_to_int(fx)
+            let fx_raw = ((x as Float) + 0.5) * scale_x - 0.5
+            let fx = if fx_raw < 0.0 { 0.0 } else if fx_raw > ((sw - 1) as Float) { ((sw - 1) as Float) } else { fx_raw }
+            let x0 = (fx as Int)
             let x1 = vlm_clamp_int(x0 + 1, 0, sw - 1)
-            let wx1 = fx - int_to_float(x0)
+            let wx1 = fx - (x0 as Float)
             let wx0 = 1.0 - wx1
 
             let p00 = (y0 * sw + x0) * 3
@@ -232,13 +226,13 @@ pub pure fn resize_rgb_bilinear(img RgbImage, dst_w Int, dst_h Int) RgbImage {
 
             var c = 0
             while c < 3 {
-                let v00 = int_to_float(bytes_get(img.rgb, p00 + c) as Int)
-                let v01 = int_to_float(bytes_get(img.rgb, p01 + c) as Int)
-                let v10 = int_to_float(bytes_get(img.rgb, p10 + c) as Int)
-                let v11 = int_to_float(bytes_get(img.rgb, p11 + c) as Int)
+                let v00 = ((bytes_get(img.rgb, p00 + c) as Int) as Float)
+                let v01 = ((bytes_get(img.rgb, p01 + c) as Int) as Float)
+                let v10 = ((bytes_get(img.rgb, p10 + c) as Int) as Float)
+                let v11 = ((bytes_get(img.rgb, p11 + c) as Int) as Float)
                 let top = v00 * wx0 + v01 * wx1
                 let bot = v10 * wx0 + v11 * wx1
-                let val = float_to_int(top * wy0 + bot * wy1 + 0.5)
+                let val = ((top * wy0 + bot * wy1 + 0.5) as Int)
                 out = bytes_set(out, dp + c, vlm_clamp_int(val, 0, 255))
                 c += 1
             }
@@ -257,9 +251,9 @@ pub pure fn normalize_siglip_chw(img RgbImage) List[Float32] {
     var i = 0
     while i < hw {
         let base = i * 3
-        let r = ((int_to_float(bytes_get(img.rgb, base) as Int) * rescale) - 0.5) * 2.0
-        let g = ((int_to_float(bytes_get(img.rgb, base + 1) as Int) * rescale) - 0.5) * 2.0
-        let b = ((int_to_float(bytes_get(img.rgb, base + 2) as Int) * rescale) - 0.5) * 2.0
+        let r = ((((bytes_get(img.rgb, base) as Int) as Float) * rescale) - 0.5) * 2.0
+        let g = ((((bytes_get(img.rgb, base + 1) as Int) as Float) * rescale) - 0.5) * 2.0
+        let b = ((((bytes_get(img.rgb, base + 2) as Int) as Float) * rescale) - 0.5) * 2.0
         out[i] = r as Float32
         out[hw + i] = g as Float32
         out[2 * hw + i] = b as Float32

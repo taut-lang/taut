@@ -51,7 +51,7 @@ pub pure fn sse_parse_stream(raw Text) List[SseEvent] {
     var out List[SseEvent] = []
     var cur_event = ""
     var cur_id = ""
-    var cur_data = ""
+    var cur_data = bytes_new(64)
     var has_data = false
     let n = len(raw)
     var line_start = 0
@@ -69,11 +69,11 @@ pub pure fn sse_parse_stream(raw Text) List[SseEvent] {
                     out = push(out, SseEvent {
                             event = cur_event
                             id = cur_id
-                            data = cur_data
+                            data = bytes_to_text(cur_data)
                     })
                     cur_event = ""
                     cur_id = ""
-                    cur_data = ""
+                    cur_data = bytes_new(64)
                     has_data = false
                 }
             } else if line.starts_with("event:") {
@@ -83,9 +83,10 @@ pub pure fn sse_parse_stream(raw Text) List[SseEvent] {
             } else if line.starts_with("data:") {
                 let d = str_slice(line, 5, len(line)).trim()
                 if has_data {
-                    cur_data = cur_data ++ "\n" ++ d
+                    cur_data = bytes_push_text(cur_data, "\n")
+                    cur_data = bytes_push_text(cur_data, d)
                 } else {
-                    cur_data = d
+                    cur_data = bytes_push_text(cur_data, d)
                     has_data = true
                 }
             }
@@ -97,7 +98,7 @@ pub pure fn sse_parse_stream(raw Text) List[SseEvent] {
         out = push(out, SseEvent {
                 event = cur_event
                 id = cur_id
-                data = cur_data
+                data = bytes_to_text(cur_data)
         })
     }
     out

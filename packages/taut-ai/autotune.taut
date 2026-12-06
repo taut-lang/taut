@@ -26,8 +26,8 @@ ensures result == (tm * tk + tk * tn) * elem_bytes
 
 /// Arithmetic intensity (FLOPs per byte loaded into shared memory) for a candidate tile.
 pub pure fn tile_arith_intensity(cfg TileConfig) Float {
-    let flops = int_to_float(2 * cfg.tile_m * cfg.tile_n * cfg.tile_k)
-    let bytes = int_to_float(cfg.shared_bytes)
+    let flops = ((2 * cfg.tile_m * cfg.tile_n * cfg.tile_k) as Float)
+    let bytes = (cfg.shared_bytes as Float)
     flops / bytes
 }
 

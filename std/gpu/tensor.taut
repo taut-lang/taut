@@ -520,17 +520,18 @@ ensures result.rows == q.rows && result.cols == q.cols && len(result.data) == q.
         let n_q_heads = dq / width
         let group_size = dq / dk
         let inv_scale = 1.0 / sqrt.sqrt_nonnegative_float(width as Float)
+        var scores List[Float] = list_filled(s, 0.0)
+        var weights List[Float] = list_filled(s, 0.0)
         var row = 0
-        while row < s invariant len(out) == count {
+        while row < s invariant len(out) == count && len(scores) == s && len(weights) == s {
             var head = 0
-            while head < n_q_heads invariant len(out) == count {
+            while head < n_q_heads invariant len(out) == count && len(scores) == s && len(weights) == s {
                 let qi = row * dq + head * width
                 let kv_head = head / group_size
                 let kv_off = kv_head * width
-                var scores List[Float] = list_filled(row + 1, 0.0)
                 var max_sc = -1000000000.0
                 var t = 0
-                while t <= row invariant len(scores) == row + 1 {
+                while t <= row invariant len(scores) == s {
                     let ki = t * dk + kv_off
                     var dot = 0.0
                     var j = 0
@@ -543,20 +544,19 @@ ensures result.rows == q.rows && result.cols == q.cols && len(result.data) == q.
                     if sc > max_sc { max_sc = sc }
                     t += 1
                 }
-                var weights List[Float] = list_filled(row + 1, 0.0)
                 var wsum = 0.0
                 var t2 = 0
-                while t2 <= row invariant len(weights) == row + 1 && len(scores) == row + 1 {
+                while t2 <= row invariant len(weights) == s && len(scores) == s {
                     let w = _tg_exp_f64(scores[t2] - max_sc)
                     weights[t2] = w
                     wsum = wsum + w
                     t2 += 1
                 }
                 var j2 = 0
-                while j2 < width invariant len(out) == count && len(weights) == row + 1 {
+                while j2 < width invariant len(out) == count && len(weights) == s {
                     var acc = 0.0
                     var t3 = 0
-                    while t3 <= row invariant len(weights) == row + 1 {
+                    while t3 <= row invariant len(weights) == s {
                         let vi = t3 * dk + kv_off + j2
                         acc = acc + weights[t3] * (v.data[vi] as Float)
                         t3 += 1

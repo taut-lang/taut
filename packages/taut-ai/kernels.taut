@@ -17,7 +17,7 @@ pub pure fn exp_float(x Float) Float {
     var sum = 1.0
     var k = 1
     while k <= 14 {
-        term = term * u / int_to_float(k)
+        term = term * u / (k as Float)
         sum = sum + term
         k += 1
     }
@@ -111,7 +111,7 @@ ensures len(result) == len(x)
         sq_sum = sq_sum + v * v
         i += 1
     }
-    let mean_sq = sq_sum / int_to_float(n)
+    let mean_sq = sq_sum / (n as Float)
     let inv_rms = 1.0 / math.sqrt(types.clamp_non_neg(mean_sq + eps))
     var out List[Float] = []
     var j = 0
@@ -172,7 +172,7 @@ requires len(x) > 0 && len(x) == len(gamma) && len(x) == len(beta) && eps > 0.0
 ensures len(result) == len(x)
 {
     let n = len(x)
-    let nf = int_to_float(n)
+    let nf = (n as Float)
     var mean = 0.0
     var i = 0
     while i < n {
@@ -278,7 +278,7 @@ requires len(a) == len(b) && scale_a > 0.0 && scale_b > 0.0
         acc = acc + a[i] * b[i]
         i += 1
     }
-    int_to_float(acc) * scale_a * scale_b
+    (acc as Float) * scale_a * scale_b
 }
 
 /// Verified symmetric INT8 quantized matrix multiplication (`[m x k] * [k x n] -> [m x n]`).
@@ -313,7 +313,7 @@ ensures len(result) == m * n
             }
             let o_idx = r * n + c
             if o_idx >= 0 && o_idx < len(out) {
-                out[o_idx] = int_to_float(acc) * scale
+                out[o_idx] = (acc as Float) * scale
             }
             c += 1
         }

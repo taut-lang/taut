@@ -1177,7 +1177,7 @@ fn expand_record_updates(program: &mut Program) {
                             name: name.clone(),
                             args: Vec::new(),
                             version: version.clone(),
-                            span: base_span,
+                            span: sp,
                         })
                     }
                 } else {

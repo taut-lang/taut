@@ -22,20 +22,11 @@ pure fn push_u64_le(inout b Bytes, v Int) {
 pure fn push_gguf_str(inout b Bytes, s Text) {
     let n = len(s)
     push_u64_le(b, n)
-    var i = 0
-    while i < n {
-        b = bytes_push(b, byte_at(s, i))
-        i += 1
-    }
+    b = bytes_push_text(b, s)
 }
 
 pure fn push_raw_text(inout b Bytes, s Text) {
-    let n = len(s)
-    var i = 0
-    while i < n {
-        b = bytes_push(b, byte_at(s, i))
-        i += 1
-    }
+    b = bytes_push_text(b, s)
 }
 
 @test

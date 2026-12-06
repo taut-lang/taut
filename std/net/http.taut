@@ -597,25 +597,92 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
 // High-Performance Keep-Alive HTTP/1.1 Connection & Multi-Worker Server
 // =========================================================================
 
+/// Fast O(header_len) check whether an accumulating HTTP/1.1 `Bytes` buffer has received
+/// both `\r\n\r\n` and all `Content-Length` body bytes, avoiding O(N^2) conversions/reparses.
+pub pure fn http_message_ready(b Bytes) Bool {
+    let n = bytes_len(b)
+    if n < 4 { return false }
+    var hdr_end = -1
+    var i = 0
+    while i + 3 < n {
+        if (bytes_get(b, i) as Int) == 13 &&
+            (bytes_get(b, i + 1) as Int) == 10 &&
+            (bytes_get(b, i + 2) as Int) == 13 &&
+            (bytes_get(b, i + 3) as Int) == 10 {
+            hdr_end = i
+            break
+        }
+        i += 1
+    }
+    if hdr_end < 0 { return false }
+    // Scan header lines for case-insensitive `content-length:`
+    var pos = 0
+    while pos < hdr_end {
+        if pos + 15 <= hdr_end {
+            let b0 = (bytes_get(b, pos) as Int) | 32
+            let b1 = (bytes_get(b, pos + 1) as Int) | 32
+            let b2 = (bytes_get(b, pos + 2) as Int) | 32
+            let b3 = (bytes_get(b, pos + 3) as Int) | 32
+            let b4 = (bytes_get(b, pos + 4) as Int) | 32
+            let b5 = (bytes_get(b, pos + 5) as Int) | 32
+            let b6 = (bytes_get(b, pos + 6) as Int) | 32
+            let b7 = bytes_get(b, pos + 7) as Int
+            let b8 = (bytes_get(b, pos + 8) as Int) | 32
+            let b9 = (bytes_get(b, pos + 9) as Int) | 32
+            let b10 = (bytes_get(b, pos + 10) as Int) | 32
+            let b11 = (bytes_get(b, pos + 11) as Int) | 32
+            let b12 = (bytes_get(b, pos + 12) as Int) | 32
+            let b13 = (bytes_get(b, pos + 13) as Int) | 32
+            let b14 = bytes_get(b, pos + 14) as Int
+            if b0 == 99 && b1 == 111 && b2 == 110 && b3 == 116 && b4 == 101 && b5 == 110 && b6 == 116 &&
+                b7 == 45 &&
+                b8 == 108 && b9 == 101 && b10 == 110 && b11 == 103 && b12 == 116 && b13 == 104 &&
+                b14 == 58 {
+                var p = pos + 15
+                while p < hdr_end && ((bytes_get(b, p) as Int) == 32 || (bytes_get(b, p) as Int) == 9) {
+                    p += 1
+                }
+                var cl = 0
+                var saw = false
+                while p < hdr_end {
+                    let c = bytes_get(b, p) as Int
+                    if c >= 48 && c <= 57 {
+                        cl = cl * 10 + (c - 48)
+                        saw = true
+                        p += 1
+                    } else {
+                        break
+                    }
+                }
+                if saw {
+                    return n >= hdr_end + 4 + cl
+                }
+            }
+        }
+        while pos < hdr_end && (bytes_get(b, pos) as Int) != 10 {
+            pos += 1
+        }
+        pos += 1
+    }
+    true
+}
+
 pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_requests Int) Int {
     net_set_nodelay(fd, true)
-    var buf = ""
+    var rbuf = bytes_new(8192)
     var served = 0
     var alive = true
     while alive && (max_requests <= 0 || served < max_requests) {
-        let parsed = parse_http_request(buf)
+        var parsed Option[(HttpRequest, Int)] = None
+        if http_message_ready(rbuf) {
+            parsed = parse_http_request(bytes_to_text(rbuf))
+        }
         match parsed {
             Some((req, consumed)) => {
                 let req_ka = req.keep_alive
                 var res = handler(req)
                 if !req_ka {
-                    res = HttpResponse {
-                        status = res.status
-                        reason = res.reason
-                        headers = res.headers
-                        body = res.body
-                        keep_alive = false
-                    }
+                    res = HttpResponse { ..res, keep_alive = false }
                 }
                 let wire = encode_http_response(res)
                 let wn = net_write_text(fd, wire)
@@ -623,10 +690,14 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
                 if wn < 0 || !res.keep_alive {
                     alive = false
                 } else {
-                    if consumed < len(buf) {
-                        buf = str_slice(buf, consumed, len(buf))
+                    let cur_len = bytes_len(rbuf)
+                    if consumed < cur_len {
+                        let rem = cur_len - consumed
+                        var next_b = bytes_filled(rem, 0)
+                        next_b = bytes_copy_range(next_b, 0, rbuf, consumed, rem)
+                        rbuf = next_b
                     } else {
-                        buf = ""
+                        rbuf = bytes_new(8192)
                     }
                 }
             }
@@ -635,7 +706,7 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
                 if len(chunk) == 0 {
                     alive = false
                 } else {
-                    buf = buf ++ chunk
+                    rbuf = bytes_push_text(rbuf, chunk)
                 }
             }
         }
@@ -1095,24 +1166,33 @@ impl HttpConn {
         if wn < 0 {
             return Err("write failed")
         }
+        var rbuf = bytes_new(8192)
+        if len(self.buf) > 0 {
+            rbuf = bytes_push_text(rbuf, self.buf)
+            self.buf = ""
+        }
         while true {
-            match parse_http_response(self.buf) {
-                Some((res, consumed)) => {
-                    if consumed < len(self.buf) {
-                        self.buf = str_slice(self.buf, consumed, len(self.buf))
-                    } else {
-                        self.buf = ""
+            var parsed Option[(HttpResponse, Int)] = None
+            if http_message_ready(rbuf) {
+                let raw = bytes_to_text(rbuf)
+                parsed = parse_http_response(raw)
+                match parsed {
+                    Some((res, consumed)) => {
+                        if consumed < len(raw) {
+                            self.buf = str_slice(raw, consumed, len(raw))
+                        } else {
+                            self.buf = ""
+                        }
+                        return Ok(res)
                     }
-                    return Ok(res)
-                }
-                None => {
-                    let chunk = net_read_text(self.fd, 16384)
-                    if len(chunk) == 0 {
-                        return Err("unexpected EOF while reading HTTP response")
-                    }
-                    self.buf = self.buf ++ chunk
+                    None => {}
                 }
             }
+            let chunk = net_read_text(self.fd, 16384)
+            if len(chunk) == 0 {
+                return Err("unexpected EOF while reading HTTP response")
+            }
+            rbuf = bytes_push_text(rbuf, chunk)
         }
         Err("unreachable")
     }

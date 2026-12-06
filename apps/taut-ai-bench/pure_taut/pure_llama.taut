@@ -594,16 +594,11 @@ pub fn pure_llama_generate(
     let t2 = gpu_rt.gpu_now_ms()
     let dec_ms = t2 - t1
     let dec_tps = if dec_ms > 0.1 && gen > 1 {
-        (int_to_float(gen - 1) * 1000.0) / dec_ms
+        (((gen - 1) as Float) * 1000.0) / dec_ms
     } else {
         0.0
     }
     (tb.finish(), n_prompt, gen, ttft_ms, dec_tps)
-}
-
-pure fn llama_fmt1(v Float) Text {
-    let s = float_to_int(v * 10.0 + 0.5)
-    text.int_to_text(s / 10) ++ "." ++ text.int_to_text(s % 10)
 }
 
 pub fn run_pure_llama_bench() Int {
@@ -636,16 +631,11 @@ pub fn run_pure_llama_bench() Int {
     io.println("=== 100% PURE-TAUT LLAMA-3.2-1B-INSTRUCT (" ++ qlabel ++ " GGUF + TAUT @gpu.kernel MSL) ===")
     io.println("GPU: " ++ gpu_rt.gpu_device_name() ++ " | Layers: " ++ text.int_to_text(m.meta.n_layers) ++
         " | Dim: " ++ text.int_to_text(m.meta.d_model) ++ " | Vocab: " ++ text.int_to_text(m.meta.vocab_size))
-    io.println("Load (mmap + GGUF parse + MSL compile): " ++ llama_fmt1(load_ms) ++ " ms | RSS: " ++ text.int_to_text(rss) ++ " MiB")
-    io.println("Run 1 (cold): prompt=" ++ text.int_to_text(np1) ++ " tok, gen=" ++ text.int_to_text(ng1) ++
-        " tok, TTFT=" ++ llama_fmt1(ttft1) ++ " ms, Decode=" ++ llama_fmt1(tps1) ++ " tok/s")
-    io.println("Run 2 (warm): prompt=" ++ text.int_to_text(np2) ++ " tok, gen=" ++ text.int_to_text(ng2) ++
-        " tok, TTFT=" ++ llama_fmt1(ttft2) ++ " ms, Decode=" ++ llama_fmt1(tps2) ++ " tok/s")
+    io.println(f"Load (mmap + GGUF parse + MSL compile): {load_ms:.1f} ms | RSS: {rss} MiB")
+    io.println(f"Run 1 (cold): prompt={np1} tok, gen={ng1} tok, TTFT={ttft1:.1f} ms, Decode={tps1:.1f} tok/s")
+    io.println(f"Run 2 (warm): prompt={np2} tok, gen={ng2} tok, TTFT={ttft2:.1f} ms, Decode={tps2:.1f} tok/s")
     io.println("OUTPUT:\n" ++ reply2)
-    io.println("JSON_METRIC={\"engine\":\"pure-taut\",\"model\":\"Llama-3.2-1B-" ++ qlabel ++ "\",\"load_ms\":" ++ llama_fmt1(load_ms) ++
-        ",\"ttft_ms\":" ++ llama_fmt1(ttft2) ++ ",\"decode_tps\":" ++ llama_fmt1(tps2) ++
-        ",\"prompt_toks\":" ++ text.int_to_text(np2) ++ ",\"gen_toks\":" ++ text.int_to_text(ng2) ++
-        ",\"rss_mb\":" ++ text.int_to_text(rss) ++ "}")
+    io.println(f"JSON_METRIC={{\"engine\":\"pure-taut\",\"model\":\"Llama-3.2-1B-{qlabel}\",\"load_ms\":{load_ms:.1f},\"ttft_ms\":{ttft2:.1f},\"decode_tps\":{tps2:.1f},\"prompt_toks\":{np2},\"gen_toks\":{ng2},\"rss_mb\":{rss}}}")
     pure_llama_free(m)
     0
 }

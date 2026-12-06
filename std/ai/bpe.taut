@@ -250,7 +250,19 @@ impl BpeTokenizer {
         encode_ids(self, text)
     }
 
-    /// Encodes text into a comma-separated string of token IDs (ideal for Wasm32 FFI).
+    /// Encodes text directly into compact flat 4-byte `List[Int32]` token IDs
+    /// (zero-CSV native `Int32Array` auto-marshaling across the Wasm32 ESM bridge).
+    pub pure fn encode_i32(self, text Text) List[Int32] {
+        let ids = encode_ids(self, text)
+        let n = len(ids)
+        var out List[Int32] = list_filled(n, 0i32)
+        for i in 0..n {
+            out[i] = ids[i] as Int32
+        }
+        out
+    }
+
+    /// Encodes text into a comma-separated string of token IDs.
     pub pure fn encode_csv(self, text Text) Text {
         let ids = encode_ids(self, text)
         let hb = buf_new()

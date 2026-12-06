@@ -97,11 +97,11 @@ fn main() Int {
     buf_out.read_into_f32(out_f32)
 
     // Verify exact FP16 * FP16 -> FP32 results: row r has [1,2,3,4] * 2*I_4 = [2, 4, 6, 8]!
-    let c0 = float_to_int(out_f32[0] as Float)
-    let c1 = float_to_int(out_f32[1] as Float)
-    let c2 = float_to_int(out_f32[2] as Float)
-    let c3 = float_to_int(out_f32[3] as Float)
-    let c23 = float_to_int(out_f32[23] as Float)
+    let c0 = ((out_f32[0] as Float) as Int)
+    let c1 = ((out_f32[1] as Float) as Int)
+    let c2 = ((out_f32[2] as Float) as Int)
+    let c3 = ((out_f32[3] as Float) as Int)
+    let c23 = ((out_f32[23] as Float) as Int)
     io.println("Metal FP16 GEMM Row 0: [" ++ text.int_to_text(c0) ++ ", " ++ text.int_to_text(c1) ++ ", " ++ text.int_to_text(c2) ++ ", " ++ text.int_to_text(c3) ++ "] (last=" ++ text.int_to_text(c23) ++ ")")
     assert c0 == 2 && c1 == 4 && c2 == 6 && c3 == 8 && c23 == 8
 

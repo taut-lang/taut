@@ -317,7 +317,7 @@ pure fn build_gpu_mel_trig_table() List[Float32] {
     var i = 0
     while i < 400 {
         tbl[i] = win[i]
-        let ang = math.TAU * int_to_float(i) / 400.0
+        let ang = math.TAU * (i as Float) / 400.0
         tbl[400 + i] = fft.cos_f64(ang) as Float32
         tbl[800 + i] = (0.0 - fft.sin_f64(ang)) as Float32
         i += 1
@@ -563,7 +563,7 @@ pub fn pure_whisper_transcribe(
     let t0 = gpu_rt.gpu_now_ms()
     let raw_wav = whisper_read_file(wav_path)?
     let wav = whisper_audio.parse_wav_pcm16_mono(raw_wav)?
-    let audio_sec = int_to_float(wav.num_samples) / 16000.0
+    let audio_sec = (wav.num_samples as Float) / 16000.0
     let ref_sig = whisper_audio.whisper_pad_and_reflect(wav.samples)
     gpu_rt.gpu_buf_write_f32(m.b_sig, 0, ref_sig)
     let t_wav = gpu_rt.gpu_now_ms()
@@ -695,25 +695,6 @@ pub fn pure_whisper_transcribe(
     })
 }
 
-pure fn w_fmt2(v Float) Text {
-    let neg = v < 0.0
-    let av = if neg { 0.0 - v } else { v }
-    let s = float_to_int(av * 100.0 + 0.5)
-    let whole = s / 100
-    let frac = s % 100
-    let fstr = if frac < 10 { "0" ++ txt.int_to_text(frac) } else { txt.int_to_text(frac) }
-    if neg { "-" ++ txt.int_to_text(whole) ++ "." ++ fstr } else { txt.int_to_text(whole) ++ "." ++ fstr }
-}
-
-pure fn w_fmt4(v Float) Text {
-    let av = if v < 0.0 { 0.0 - v } else { v }
-    let s = float_to_int(av * 10000.0 + 0.5)
-    let whole = s / 10000
-    let frac = s % 10000
-    let p0 = if frac < 10 { "000" } else if frac < 100 { "00" } else if frac < 1000 { "0" } else { "" }
-    txt.int_to_text(whole) ++ "." ++ p0 ++ txt.int_to_text(frac)
-}
-
 pure fn w_tokens_json(toks List[Int]) Text {
     var tb = builder.TextBuilder.new()
     tb.push("[")
@@ -824,20 +805,12 @@ pub fn run_pure_whisper_bench() Int {
     let xrt = if warm_ms > 0.0 { (last_r.audio_sec * 1000.0) / warm_ms } else { 0.0 }
 
     io.println("=== 100% PURE-TAUT METAL WHISPER ASR (`openai/whisper-tiny`, `gpu_nn.taut` Sequential) ===")
-    io.println("GPU: " ++ gpu_rt.gpu_device_name() ++ " | Audio: " ++ audio_path ++ " (" ++ w_fmt2(last_r.audio_sec) ++ "s)")
-    io.println("Load (mmap + F32->FP16 + MSL + vocab): " ++ w_fmt2(load_ms) ++ " ms | Cold Total: " ++ w_fmt2(cold_total_ms) ++ " ms | PhysMem: " ++ txt.int_to_text(rss) ++ " MiB")
-    io.println("Warm Median (" ++ txt.int_to_text(len(warm_totals)) ++ " runs): wav=" ++ w_fmt2(warm_wav_ms) ++
-        " ms | mel+encode=" ++ w_fmt2(warm_enc_ms) ++ " ms | decode=" ++ w_fmt2(warm_dec_ms) ++
-        " ms | total=" ++ w_fmt2(warm_ms) ++ " ms | RTF=" ++ w_fmt4(rtf) ++ " (" ++ w_fmt2(xrt) ++ "x RT)")
-    io.println("Tokens (" ++ txt.int_to_text(len(last_r.tokens)) ++ "): " ++ w_tokens_json(last_r.tokens))
+    io.println(f"GPU: {gpu_rt.gpu_device_name()} | Audio: {audio_path} ({last_r.audio_sec:.2f}s)")
+    io.println(f"Load (mmap + F32->FP16 + MSL + vocab): {load_ms:.2f} ms | Cold Total: {cold_total_ms:.2f} ms | PhysMem: {rss} MiB")
+    io.println(f"Warm Median ({len(warm_totals)} runs): wav={warm_wav_ms:.2f} ms | mel+encode={warm_enc_ms:.2f} ms | decode={warm_dec_ms:.2f} ms | total={warm_ms:.2f} ms | RTF={rtf:.4f} ({xrt:.2f}x RT)")
+    io.println(f"Tokens ({len(last_r.tokens)}): {w_tokens_json(last_r.tokens)}")
     io.println("Transcript: " ++ last_r.text)
-    io.println("JSON_WHISPER={\"engine\":\"pure-taut\",\"model\":\"openai/whisper-tiny\",\"audio_sec\":" ++ w_fmt2(last_r.audio_sec) ++
-        ",\"load_ms\":" ++ w_fmt2(load_ms) ++ ",\"cold_total_ms\":" ++ w_fmt2(cold_total_ms) ++
-        ",\"cold_infer_ms\":" ++ w_fmt2(r0.total_ms) ++ ",\"warm_wav_ms\":" ++ w_fmt2(warm_wav_ms) ++
-        ",\"warm_encode_ms\":" ++ w_fmt2(warm_enc_ms) ++ ",\"warm_decode_ms\":" ++ w_fmt2(warm_dec_ms) ++
-        ",\"warm_total_ms\":" ++ w_fmt2(warm_ms) ++ ",\"rtf\":" ++ w_fmt4(rtf) ++ ",\"xrt\":" ++ w_fmt2(xrt) ++
-        ",\"phys_mb\":" ++ txt.int_to_text(rss) ++ ",\"tokens\":" ++ w_tokens_json(last_r.tokens) ++
-        ",\"text\":\"" ++ json.escape_string(last_r.text) ++ "\"}")
+    io.println(f"JSON_WHISPER={{\"engine\":\"pure-taut\",\"model\":\"openai/whisper-tiny\",\"audio_sec\":{last_r.audio_sec:.2f},\"load_ms\":{load_ms:.2f},\"cold_total_ms\":{cold_total_ms:.2f},\"cold_infer_ms\":{r0.total_ms:.2f},\"warm_wav_ms\":{warm_wav_ms:.2f},\"warm_encode_ms\":{warm_enc_ms:.2f},\"warm_decode_ms\":{warm_dec_ms:.2f},\"warm_total_ms\":{warm_ms:.2f},\"rtf\":{rtf:.4f},\"xrt\":{xrt:.2f},\"phys_mb\":{rss},\"tokens\":{w_tokens_json(last_r.tokens)},\"text\":\"{json.escape_string(last_r.text)}\"}}")
 
     pure_whisper_free(m)
     0

@@ -56,6 +56,32 @@ const ptr = ex.taut_wasm_text_ptr(handle);
 const len = ex.taut_wasm_text_len(handle);
 return new Float32Array(ex.memory.buffer, ptr, len).slice();
 }
+function writeI32List(arr) {
+const src = arr instanceof Int32Array ? arr : new Int32Array(arr);
+const alloc = ex.taut_wasm_alloc_i32_list || ex.taut_wasm_alloc_f32_list;
+const h = alloc(src.length);
+const ptr = ex.taut_wasm_text_ptr(h);
+new Int32Array(ex.memory.buffer, ptr, src.length).set(src);
+return h;
+}
+function readI32List(handle) {
+const ptr = ex.taut_wasm_text_ptr(handle);
+const len = ex.taut_wasm_text_len(handle);
+return new Int32Array(ex.memory.buffer, ptr, len).slice();
+}
+function writeU32List(arr) {
+const src = arr instanceof Uint32Array ? arr : new Uint32Array(arr);
+const alloc = ex.taut_wasm_alloc_i32_list || ex.taut_wasm_alloc_f32_list;
+const h = alloc(src.length);
+const ptr = ex.taut_wasm_text_ptr(h);
+new Uint32Array(ex.memory.buffer, ptr, src.length).set(src);
+return h;
+}
+function readU32List(handle) {
+const ptr = ex.taut_wasm_text_ptr(handle);
+const len = ex.taut_wasm_text_len(handle);
+return new Uint32Array(ex.memory.buffer, ptr, len).slice();
+}
 function freeHandle(handle) {
 if (handle && ex.taut_wasm_rc_dec) ex.taut_wasm_rc_dec(handle);
 }
@@ -86,6 +112,10 @@ writeBytes,
 readBytes,
 writeF32List,
 readF32List,
+writeI32List,
+readI32List,
+writeU32List,
+readU32List,
 freeHandle,
 boxHandle,
 liveObjects,
@@ -117,11 +147,11 @@ clearStdout,
         return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
       } finally {}
     },
-    bpe_encode_csv(tok, text) {
+    bpe_encode(tok, text) {
       const __h_text = writeText(text);
       try {
-        const __ret = ex.bpe_encode_csv(tok, __h_text);
-        try { return readText(__ret); } finally { freeHandle(__ret); }
+        const __ret = ex.bpe_encode(tok, __h_text);
+        try { return readI32List(__ret); } finally { freeHandle(__ret); }
       } finally {
         freeHandle(__h_text);
       }

@@ -496,11 +496,7 @@ pub pure fn gzip_compress(data Bytes) Bytes {
     out = bytes_push(out, 0 as UInt8)
     out = bytes_push(out, 0 as UInt8)
     out = bytes_push(out, 255 as UInt8)
-    var i = 0
-    while i < bytes_len(payload) {
-        out = bytes_push(out, bytes_get(payload, i))
-        i += 1
-    }
+    out = bytes_append(out, payload)
     // Little-endian CRC32
     out = bytes_push(out, (checksum & 255) as UInt8)
     out = bytes_push(out, ((checksum >> 8) & 255) as UInt8)
@@ -566,11 +562,7 @@ pub pure fn zlib_compress(data Bytes) Bytes {
     var out = bytes_new(6 + bytes_len(payload))
     out = bytes_push(out, 120 as UInt8)
     out = bytes_push(out, 156 as UInt8)
-    var i = 0
-    while i < bytes_len(payload) {
-        out = bytes_push(out, bytes_get(payload, i))
-        i += 1
-    }
+    out = bytes_append(out, payload)
     out = bytes_push(out, ((adl >> 24) & 255) as UInt8)
     out = bytes_push(out, ((adl >> 16) & 255) as UInt8)
     out = bytes_push(out, ((adl >> 8) & 255) as UInt8)

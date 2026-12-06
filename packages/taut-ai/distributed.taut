@@ -66,7 +66,7 @@ ensures len(result) == world_size * count
 {
     let summed = ring_allreduce_sum_flat(rank_bufs, world_size, count)
     let total = world_size * count
-    let inv_ws = 1.0 / int_to_float(world_size)
+    let inv_ws = 1.0 / (world_size as Float)
     var out = list_filled(total, 0.0)
     var i = 0
     while i < total invariant len(out) == total {
@@ -165,11 +165,11 @@ lr > 0.0
     let all_db_total = world_size * d_out
     var all_dw = list_filled(all_dw_total, 0.0)
     var all_db = list_filled(all_db_total, 0.0)
+    var xr = list_filled(d_in, 0.0)
     var loss_sum = 0.0
 
     var r = 0
-    while r < world_size invariant len(all_dw) == all_dw_total && len(all_db) == all_db_total {
-        var xr = list_filled(d_in, 0.0)
+    while r < world_size invariant len(all_dw) == all_dw_total && len(all_db) == all_db_total && len(xr) == d_in {
         var k = 0
         while k < d_in invariant len(xr) == d_in {
             let xidx = r * d_in + k
@@ -238,7 +238,7 @@ lr > 0.0
     let next_w = verified_adamw_step(w_state, mean_dw, lr, 0.9, 0.999, 0.001, 0.00000001)
     let next_b = verified_adamw_step(b_state, mean_db, lr, 0.9, 0.999, 0.0, 0.00000001)
     DpTrainResult {
-        mean_loss = loss_sum / int_to_float(world_size),
+        mean_loss = loss_sum / (world_size as Float),
         w_state = next_w,
         b_state = next_b,
         max_skew = max_skew,

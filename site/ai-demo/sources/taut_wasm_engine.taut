@@ -5,7 +5,7 @@
 // zero-GC Perceus linear-memory `.wasm` module with deterministic `live_objects == 0`:
 //   1. Zero-copy GGUF v3 binary header & tensor table parser (`parse_gguf_header_json`, reusing `std.nn.gguf`)
 //   2. Flat-pool zero-copy GPT-2 byte-level BPE tokenizer & UTF-8 streaming detokenizer
-//      (`bpe_load`, `bpe_encode_csv`, `bpe_decode_token`) — ~10 Perceus objects total for 151k vocab!
+//      (`bpe_load`, `bpe_encode` -> `Int32Array`, `bpe_decode_token`) — ~10 Perceus objects total for 151k vocab!
 //   3. Numerically-stable Greedy + Top-K / Top-P / Temperature sampler (`sample_next_token`)
 //   4. Full Wasm32 SIMD (`-msimd128`) CPU Transformer (`CpuModel` with `@derive(Default)` +
 //      Perceus unique `inout` KV cache — 1 JS <-> Wasm call per token!)
@@ -228,7 +228,7 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
 
 pub pure fn bpe_load(hdr Bytes) bpe.BpeTokenizer { bpe.BpeTokenizer.load(hdr) }
 pub pure fn bpe_vocab_size(tok bpe.BpeTokenizer) Int { tok.vocab_size() }
-pub pure fn bpe_encode_csv(tok bpe.BpeTokenizer, text Text) Text { tok.encode_csv(text) }
+pub pure fn bpe_encode(tok bpe.BpeTokenizer, text Text) List[Int32] { tok.encode_i32(text) }
 pub pure fn bpe_decode_token(tok bpe.BpeTokenizer, tok_id Int) Bytes { tok.decode_token(tok_id) }
 
 // =========================================================================

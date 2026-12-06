@@ -9209,6 +9209,7 @@ pub pure fn bad() Int { total(1, "nope", 3) }
             r#"pub type Positive = Int where self > 0
 pub pure fn double_pos(x Positive) Positive { x + x }
 pub const BASE Positive = 10
+pub record Pair { a Positive, b Int }
 "#,
         )
         .unwrap();
@@ -9220,7 +9221,9 @@ pub const BASE Positive = 10
             r#"import helpers
 pub pure fn run() helpers.Positive {
     let x helpers.Positive = helpers.BASE
-    helpers.double_pos(x)
+    let p = helpers.Pair { a = x, b = 1 }
+    let q = helpers.Pair { ..p, b = 2 }
+    helpers.double_pos(q.a)
 }
 "#,
         )
@@ -9268,6 +9271,7 @@ pub pure fn a() Positive { double_pos(BASE) }
             ("unqualified fn", "import helpers\npub pure fn bad() Int { double_pos(1) }\n"),
             ("unqualified type", "import helpers\npub pure fn bad(x Positive) Int { x }\n"),
             ("unqualified const", "import helpers\npub pure fn bad() Int { BASE }\n"),
+            ("unqualified record update", "import helpers\npub pure fn bad(p helpers.Pair) Int { let q = Pair { ..p, b = 2 }\nq.b }\n"),
             ("non-selected item", "import helpers.{Positive}\npub pure fn bad(x Positive) Int { double_pos(x) }\n"),
         ] {
             let f = tmp.join(format!("bad_{}.taut", label.replace(' ', "_")));

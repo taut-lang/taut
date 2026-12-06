@@ -773,7 +773,7 @@ pub fn pure_vlm_generate(
     let decode_ms = t_end - t_pre1
     let n_dec_steps = len(gen_tokens) - 1
     let decode_tps = if decode_ms > 0.05 && n_dec_steps > 0 {
-        (int_to_float(n_dec_steps) * 1000.0) / decode_ms
+        ((n_dec_steps as Float) * 1000.0) / decode_ms
     } else {
         0.0
     }
@@ -801,16 +801,6 @@ pub fn pure_vlm_generate(
 // =========================================================================
 // 3. CLI / Benchmark Harness Entrypoint (`PURE_BENCH_MODE=vlm`)
 // =========================================================================
-
-pure fn vlm_fmt2(v Float) Text {
-    let neg = v < 0.0
-    let av = if neg { 0.0 - v } else { v }
-    let s = float_to_int(av * 100.0 + 0.5)
-    let whole = s / 100
-    let frac = s % 100
-    let fstr = if frac < 10 { "0" ++ txt.int_to_text(frac) } else { txt.int_to_text(frac) }
-    if neg { "-" ++ txt.int_to_text(whole) ++ "." ++ fstr } else { txt.int_to_text(whole) ++ "." ++ fstr }
-}
 
 pure fn vlm_ints_json(xs List[Int]) Text {
     var tb = builder.TextBuilder.new()
@@ -961,35 +951,13 @@ pub fn run_pure_vlm_bench() Int {
 
     io.println("=== 100% PURE-TAUT SMOLVLM2-500M-VIDEO-INSTRUCT (FP16 METAL + TAUT @gpu.kernel MSL) ===")
     io.println("GPU: " ++ gpu_rt.gpu_device_name() ++ " | Vision: SigLIP 12L (512x512 -> 64 toks) | Decoder: SmolLM2-360M 32L GQA (15:5)")
-    io.println("Load (mmap + tokenizer.json + MSL compile): " ++ vlm_fmt2(load_ms) ++ " ms | Phys: " ++ txt.int_to_text(phys_mb) ++ " MiB")
-    io.println("Warm (median): img=" ++ vlm_fmt2(warm_img) ++ " ms | vision=" ++ vlm_fmt2(warm_vis) ++
-        " ms | prefill=" ++ vlm_fmt2(warm_pre) ++ " ms | TTFT=" ++ vlm_fmt2(warm_ttft) ++
-        " ms | decode=" ++ vlm_fmt2(warm_dec) ++ " ms (" ++ vlm_fmt2(warm_tps) ++ " tok/s) | total=" ++ vlm_fmt2(warm_tot) ++ " ms")
+    io.println(f"Load (mmap + tokenizer.json + MSL compile): {load_ms:.2f} ms | Phys: {phys_mb} MiB")
+    io.println(f"Warm (median): img={warm_img:.2f} ms | vision={warm_vis:.2f} ms | prefill={warm_pre:.2f} ms | TTFT={warm_ttft:.2f} ms | decode={warm_dec:.2f} ms ({warm_tps:.2f} tok/s) | total={warm_tot:.2f} ms")
     if do_profile {
-        io.println("Stage Profile: vision_embed=" ++ vlm_fmt2(prof_ve) ++ " ms | vision_blocks=" ++ vlm_fmt2(prof_vb) ++
-            " ms | connector=" ++ vlm_fmt2(prof_cn) ++ " ms | prefill=" ++ vlm_fmt2(prof_pr) ++
-            " ms | decode=" ++ vlm_fmt2(prof_dc) ++ " ms")
+        io.println(f"Stage Profile: vision_embed={prof_ve:.2f} ms | vision_blocks={prof_vb:.2f} ms | connector={prof_cn:.2f} ms | prefill={prof_pr:.2f} ms | decode={prof_dc:.2f} ms")
     }
     io.println("OUTPUT: " ++ last_res.text)
-    io.println("JSON_VLM={\"engine\":\"Pure-Taut Metal\",\"load_ms\":" ++ vlm_fmt2(load_ms) ++
-        ",\"warm_img_ms\":" ++ vlm_fmt2(warm_img) ++
-        ",\"warm_vision_ms\":" ++ vlm_fmt2(warm_vis) ++
-        ",\"warm_prefill_ms\":" ++ vlm_fmt2(warm_pre) ++
-        ",\"warm_ttft_ms\":" ++ vlm_fmt2(warm_ttft) ++
-        ",\"warm_decode_ms\":" ++ vlm_fmt2(warm_dec) ++
-        ",\"warm_decode_tps\":" ++ vlm_fmt2(warm_tps) ++
-        ",\"warm_total_ms\":" ++ vlm_fmt2(warm_tot) ++
-        ",\"phys_mb\":" ++ txt.int_to_text(phys_mb) ++
-        ",\"prompt_len\":" ++ txt.int_to_text(len(last_res.prompt_tokens)) ++
-        ",\"gen_len\":" ++ txt.int_to_text(len(last_res.gen_tokens)) ++
-        ",\"prompt_tokens\":" ++ vlm_ints_json(last_res.prompt_tokens) ++
-        ",\"gen_tokens\":" ++ vlm_ints_json(last_res.gen_tokens) ++
-        ",\"text\":\"" ++ json.escape_string(last_res.text) ++ "\"" ++
-        ",\"prof_v_embed_ms\":" ++ vlm_fmt2(prof_ve) ++
-        ",\"prof_v_blks_ms\":" ++ vlm_fmt2(prof_vb) ++
-        ",\"prof_conn_ms\":" ++ vlm_fmt2(prof_cn) ++
-        ",\"prof_prefill_ms\":" ++ vlm_fmt2(prof_pr) ++
-        ",\"prof_decode_ms\":" ++ vlm_fmt2(prof_dc) ++ "}")
+    io.println(f"JSON_VLM={{\"engine\":\"Pure-Taut Metal\",\"load_ms\":{load_ms:.2f},\"warm_img_ms\":{warm_img:.2f},\"warm_vision_ms\":{warm_vis:.2f},\"warm_prefill_ms\":{warm_pre:.2f},\"warm_ttft_ms\":{warm_ttft:.2f},\"warm_decode_ms\":{warm_dec:.2f},\"warm_decode_tps\":{warm_tps:.2f},\"warm_total_ms\":{warm_tot:.2f},\"phys_mb\":{phys_mb},\"prompt_len\":{len(last_res.prompt_tokens)},\"gen_len\":{len(last_res.gen_tokens)},\"prompt_tokens\":{vlm_ints_json(last_res.prompt_tokens)},\"gen_tokens\":{vlm_ints_json(last_res.gen_tokens)},\"text\":\"{json.escape_string(last_res.text)}\",\"prof_v_embed_ms\":{prof_ve:.2f},\"prof_v_blks_ms\":{prof_vb:.2f},\"prof_conn_ms\":{prof_cn:.2f},\"prof_prefill_ms\":{prof_pr:.2f},\"prof_decode_ms\":{prof_dc:.2f}}}")
 
     pure_vlm_free(model)
     0
