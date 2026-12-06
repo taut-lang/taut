@@ -74,11 +74,11 @@ pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative) Result[H2Frame,
     }
     let payload = buf[offset + 9..offset + 9 + plen]
     Ok(H2Frame {
-        frame_type = ftype,
-        flags,
-        stream_id = types.clamp_non_neg(sid),
-        payload,
-        consumed = types.clamp_non_neg(9 + plen),
+            frame_type = ftype,
+            flags,
+            stream_id = types.clamp_non_neg(sid),
+            payload,
+            consumed = types.clamp_non_neg(9 + plen),
     })
 }
 
@@ -690,10 +690,10 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
                 }
                 let next_state = if end_stream { StreamHalfClosedRemote } else { st.state }
                 updated = push(updated, H2Stream {
-                    ..st,
-                    state = next_state,
-                    recv_window = st.recv_window - plen,
-                    body = h2_bytes_concat(st.body, frame.payload)
+                        ..st,
+                        state = next_state,
+                        recv_window = st.recv_window - plen,
+                        body = h2_bytes_concat(st.body, frame.payload)
                 })
             } else {
                 updated = push(updated, st)

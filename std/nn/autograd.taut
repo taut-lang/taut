@@ -137,14 +137,14 @@ pure fn tape_add(inout tape AutogradTape, a_id Int, b_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..a,
-        op = OpAdd,
-        lhs = a_id,
-        rhs = b_id,
-        aux = 0.0,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..a,
+            op = OpAdd,
+            lhs = a_id,
+            rhs = b_id,
+            aux = 0.0,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -161,14 +161,14 @@ pure fn tape_sub(inout tape AutogradTape, a_id Int, b_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..a,
-        op = OpSub,
-        lhs = a_id,
-        rhs = b_id,
-        aux = 0.0,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..a,
+            op = OpSub,
+            lhs = a_id,
+            rhs = b_id,
+            aux = 0.0,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -185,14 +185,14 @@ pure fn tape_mul(inout tape AutogradTape, a_id Int, b_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..a,
-        op = OpMul,
-        lhs = a_id,
-        rhs = b_id,
-        aux = 0.0,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..a,
+            op = OpMul,
+            lhs = a_id,
+            rhs = b_id,
+            aux = 0.0,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -210,14 +210,14 @@ pure fn tape_div(inout tape AutogradTape, a_id Int, b_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..a,
-        op = OpDiv,
-        lhs = a_id,
-        rhs = b_id,
-        aux = 0.0,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..a,
+            op = OpDiv,
+            lhs = a_id,
+            rhs = b_id,
+            aux = 0.0,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -238,14 +238,14 @@ pure fn tape_add_bias(inout tape AutogradTape, x_id Int, bias_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..x,
-        op = OpAddBias,
-        lhs = x_id,
-        rhs = bias_id,
-        aux = 0.0,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..x,
+            op = OpAddBias,
+            lhs = x_id,
+            rhs = bias_id,
+            aux = 0.0,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -260,14 +260,14 @@ pure fn tape_scale(inout tape AutogradTape, x_id Int, factor Float) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..x,
-        op = OpScale,
-        lhs = x_id,
-        rhs = -1,
-        aux = factor,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..x,
+            op = OpScale,
+            lhs = x_id,
+            rhs = -1,
+            aux = factor,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -314,14 +314,14 @@ pure fn tape_relu(inout tape AutogradTape, x_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..x,
-        op = OpReLU,
-        lhs = x_id,
-        rhs = -1,
-        aux = 0.0,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..x,
+            op = OpReLU,
+            lhs = x_id,
+            rhs = -1,
+            aux = 0.0,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -341,14 +341,14 @@ pure fn tape_gelu(inout tape AutogradTape, x_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..x,
-        op = OpGELU,
-        lhs = x_id,
-        rhs = -1,
-        aux = 0.0,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..x,
+            op = OpGELU,
+            lhs = x_id,
+            rhs = -1,
+            aux = 0.0,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -389,14 +389,14 @@ pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..x,
-        op = OpSoftmax,
-        lhs = x_id,
-        rhs = -1,
-        aux = 0.0,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..x,
+            op = OpSoftmax,
+            lhs = x_id,
+            rhs = -1,
+            aux = 0.0,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
@@ -440,14 +440,14 @@ pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps tns.PosFloat) Int
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
-        ..x,
-        op = OpLayerNorm,
-        lhs = x_id,
-        rhs = -1,
-        aux = eps,
-        data = out,
-        grad = ag_zeros_f64(sz),
-        targets = []
+            ..x,
+            op = OpLayerNorm,
+            lhs = x_id,
+            rhs = -1,
+            aux = eps,
+            data = out,
+            grad = ag_zeros_f64(sz),
+            targets = []
     })
     id
 }
