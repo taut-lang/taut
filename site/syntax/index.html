@@ -266,7 +266,11 @@ answer!()</code></pre>
 pub attr get(path Text)
 import std.web.app as web
 @web.get("/orders")
-@derive(Eq, Hash, ToJson, FromJson, JsonSchema)
+@derive(Eq, Hash, Display, Serialize, Deserialize, JsonSchema)
+
+// Concise pattern guards (`if let` / `while let`) &amp; deep structural `==` on tuples/containers:
+if let Some(pair) = lookup_pair() { assert pair == (1, "ok") }
+while let Some(tok) = next_token() { consume(tok) }
 
 // User-defined static verification hooks (`@comptime.check`):
 @comptime.check
