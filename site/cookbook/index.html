@@ -253,7 +253,7 @@ pub pure fn checksum_series(n Int where 0 &lt;= self &amp;&amp; self &lt;= 1000)
 
       <section class="guide-section" id="gpu">
         <h2>6. Single-Source Verified <code>@gpu.kernel</code> GPU Compute</h2>
-        <p>Write a GPU compute kernel once in Taut. The compiler checks thread-indexed memory safety and emits Metal (MSL), CUDA, Vulkan SPIR-V, WGSL, and ROCm HIP from the exact same source — the foundation powering Taut's 116-kernel LLM/Whisper/Kokoro/SmolVLM2 engine.</p>
+        <p>Write a GPU compute kernel once in Taut (optionally parameterized by dtype via <code>@gpu.specialize(k_f16 = Float16, k_f32 = Float32)</code> with zero runtime dispatch). The compiler checks thread-indexed memory safety and emits Metal (MSL), CUDA, Vulkan SPIR-V, WGSL, and ROCm HIP from the exact same source — the foundation powering Taut's 123-kernel LLM/Whisper/Kokoro/SmolVLM2 engine.</p>
         <div class="command-card">
           <div class="command-header">
             <span>saxpy_kernel.taut (see <code>apps/taut-ai-bench/kernels/ai_kernels.taut</code>)</span>

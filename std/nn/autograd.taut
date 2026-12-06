@@ -49,13 +49,7 @@ record AutogradTape {
 }
 
 pure fn ag_zeros_f64(n Int) List[Float] {
-    var out List[Float] = []
-    var i = 0
-    while i < n {
-        out = push(out, 0.0)
-        i += 1
-    }
-    out
+    list_filled(if n > 0 { n } else { 0 }, 0.0)
 }
 
 pure fn tape_new() AutogradTape {
@@ -102,25 +96,19 @@ pure fn tape_matmul(inout tape AutogradTape, a_id Int, b_id Int) Int {
     let k_dim = a.cols
     let n = b.cols
     var out = ag_zeros_f64(m * n)
-    var r = 0
-    while r < m {
-        var c = 0
-        while c < n {
+    for r in 0..m {
+        for c in 0..n {
             var acc = 0.0
-            var k = 0
-            while k < k_dim {
+            for k in 0..k_dim {
                 let ia = r * k_dim + k
                 let ib = k * n + c
                 if ia < len(a.data) && ib < len(b.data) {
                     acc += a.data[ia] * b.data[ib]
                 }
-                k += 1
             }
             let io = r * n + c
             if io < len(out) { out[io] = acc }
-            c += 1
         }
-        r += 1
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
@@ -142,11 +130,10 @@ pure fn tape_add(inout tape AutogradTape, a_id Int, b_id Int) Int {
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
     let sz = len(a.data)
+    let lim = if sz < len(b.data) { sz } else { len(b.data) }
     var out = ag_zeros_f64(sz)
-    var i = 0
-    while i < sz && i < len(b.data) {
+    for i in 0..lim {
         out[i] = a.data[i] + b.data[i]
-        i += 1
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
@@ -168,11 +155,10 @@ pure fn tape_sub(inout tape AutogradTape, a_id Int, b_id Int) Int {
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
     let sz = len(a.data)
+    let lim = if sz < len(b.data) { sz } else { len(b.data) }
     var out = ag_zeros_f64(sz)
-    var i = 0
-    while i < sz && i < len(b.data) {
+    for i in 0..lim {
         out[i] = a.data[i] - b.data[i]
-        i += 1
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
@@ -194,11 +180,10 @@ pure fn tape_mul(inout tape AutogradTape, a_id Int, b_id Int) Int {
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
     let sz = len(a.data)
+    let lim = if sz < len(b.data) { sz } else { len(b.data) }
     var out = ag_zeros_f64(sz)
-    var i = 0
-    while i < sz && i < len(b.data) {
+    for i in 0..lim {
         out[i] = a.data[i] * b.data[i]
-        i += 1
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
@@ -220,12 +205,11 @@ pure fn tape_div(inout tape AutogradTape, a_id Int, b_id Int) Int {
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
     let sz = len(a.data)
+    let lim = if sz < len(b.data) { sz } else { len(b.data) }
     var out = ag_zeros_f64(sz)
-    var i = 0
-    while i < sz && i < len(b.data) {
+    for i in 0..lim {
         let bv = b.data[i]
         out[i] = if tns.nn_abs(bv) > 0.000000000001 { a.data[i] / bv } else { 0.0 }
-        i += 1
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
@@ -248,17 +232,13 @@ pure fn tape_add_bias(inout tape AutogradTape, x_id Int, bias_id Int) Int {
     let b = tape.nodes[bias_id]
     let sz = len(x.data)
     var out = ag_zeros_f64(sz)
-    var r = 0
-    while r < x.rows {
-        var c = 0
-        while c < x.cols {
+    for r in 0..x.rows {
+        for c in 0..x.cols {
             let idx = r * x.cols + c
             if idx < sz && c < len(b.data) {
                 out[idx] = x.data[idx] + b.data[c]
             }
-            c += 1
         }
-        r += 1
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
@@ -280,10 +260,8 @@ pure fn tape_scale(inout tape AutogradTape, x_id Int, factor Float) Int {
     let x = tape.nodes[x_id]
     let sz = len(x.data)
     var out = ag_zeros_f64(sz)
-    var i = 0
-    while i < sz {
+    for i in 0..sz {
         out[i] = x.data[i] * factor
-        i += 1
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {
@@ -305,18 +283,14 @@ pure fn tape_transpose(inout tape AutogradTape, x_id Int) Int {
     let x = tape.nodes[x_id]
     let sz = x.rows * x.cols
     var out = ag_zeros_f64(sz)
-    var r = 0
-    while r < x.rows {
-        var c = 0
-        while c < x.cols {
+    for r in 0..x.rows {
+        for c in 0..x.cols {
             let src = r * x.cols + c
             let dst = c * x.rows + r
             if src < len(x.data) && dst < len(out) {
                 out[dst] = x.data[src]
             }
-            c += 1
         }
-        r += 1
     }
     let id = len(tape.nodes)
     tape.nodes = push(tape.nodes, TapeNode {

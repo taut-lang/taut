@@ -50,13 +50,13 @@
         <div class="guide-intro">
           <p class="eyebrow">100% Written &amp; Compiled in Taut &middot; Zero ONNX / Transformers.js</p>
           <h1>Run a Taut-compiled LLM engine directly in your browser</h1>
-<!-- BEGIN AUTO-GENERATED:AI_DEMO_SUMMARY -->          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with <code>@derive(ToJson)</code>, flat-pool 151k-vocab GPT-2 byte-level BPE (<code>std.ai.bpe</code>), Top-K/Top-P sampling, 12 quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> (359 proofs), and compiled by <code>taut build</code> into <strong>80 KB of Wasm32 SIMD + 25 KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p><!-- END AUTO-GENERATED:AI_DEMO_SUMMARY -->
+<!-- BEGIN AUTO-GENERATED:AI_DEMO_SUMMARY -->          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with zero-AST streaming <code>@derive(Serialize)</code> (<code>std.encoding.serde</code>), flat-pool 151k-vocab GPT-2 byte-level BPE (<code>std.ai.bpe</code>), Top-K/Top-P sampling, 12 quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> (476 proofs), and compiled by <code>taut build</code> into <strong>72 KB of Wasm32 SIMD + 25 KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p><!-- END AUTO-GENERATED:AI_DEMO_SUMMARY -->
         </div>
 
 <!-- BEGIN AUTO-GENERATED:AI_DEMO_PROOF_STRIP -->
         <div class="ai-proof-strip" aria-label="Taut compiled engine footprint and verification summary">
           <div class="ai-proof-card">
-            <strong id="proof-wasm">80.0 KB .wasm</strong>
+            <strong id="proof-wasm">72.0 KB .wasm</strong>
             <span>Standalone Wasm32 SIMD (<code>-msimd128</code>, zero libc) vs ~25 MB ONNX Runtime</span>
           </div>
           <div class="ai-proof-card">
@@ -64,7 +64,7 @@
             <span>Portable zero-extension WebGPU WGSL, <code>naga</code>-validated from single-source <code>@gpu.kernel</code></span>
           </div>
           <div class="ai-proof-card">
-            <strong id="proof-proofs">359 proofs</strong>
+            <strong id="proof-proofs">476 proofs</strong>
             <span>L0/L1 verified by <code>taut check</code> (barrier uniformity, race-freedom &amp; bounds)</span>
           </div>
           <div class="ai-proof-card">
@@ -274,7 +274,7 @@ python3 scripts/verify_site_and_examples.py</code></pre>
 
         <div class="callout callout-ok" style="margin-top:1.5rem;">
           <strong>One Source Language: Browser WebGPU &amp; Wasm32 Today, Native Metal/CUDA in Production</strong>
-          <p>The exact same Taut compiler that produced this <strong>63 KB Wasm32 + 25 KB WebGPU WGSL</strong> browser engine also compiles single-source <code>@gpu.kernel</code> / <code>@gpu.graph</code> shaders to native <strong>Metal, CUDA, Vulkan, and ROCm</strong> — running <code>Llama-3.2-1B-Q8</code> at <strong>612.9 tok/s (B=16)</strong> and <strong>315 MiB RSS</strong> in one <strong>1.16 MiB</strong> binary (<a href="../#benchmarks">see benchmarks</a> &middot; <a href="../cookbook/#llama-llm">Llama recipe</a>).</p>
+          <!-- BEGIN AUTO-GENERATED:AI_DEMO_NATIVE_CALLOUT -->          <p>The exact same Taut compiler that produced this <strong>72 KB Wasm32 + 25 KB WebGPU WGSL</strong> browser engine also compiles single-source <code>@gpu.kernel</code> / <code>@gpu.specialize</code> / <code>@gpu.graph</code> shaders to native <strong>Metal, CUDA, Vulkan, and ROCm</strong> — running <code>Llama-3.2-1B-Q8</code> at <strong>612.9 tok/s (B=16)</strong> and <strong>315 MiB RSS</strong> in one <strong>1.16 MiB</strong> binary (<a href="../#benchmarks">see benchmarks</a> &middot; <a href="../cookbook/#llama-llm">Llama recipe</a>).</p><!-- END AUTO-GENERATED:AI_DEMO_NATIVE_CALLOUT -->
         </div>
       </div>
     </section>

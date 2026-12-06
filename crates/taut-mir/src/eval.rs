@@ -749,6 +749,29 @@ fn try_eval_builtin_call(
             output.push(parts.join(" "));
             Ok(Some(MirValue::Unit))
         }
+        "__mir_assert" if args.len() == 1 => {
+            if matches!(args[0], MirValue::Bool(true)) {
+                Ok(Some(MirValue::Unit))
+            } else {
+                Err(format!("assertion failed (value={})", args[0].format_taut_expr()))
+            }
+        }
+        "__mir_to_int" if args.len() == 1 => match &args[0] {
+            MirValue::Int(n) => Ok(Some(MirValue::Int(*n))),
+            MirValue::Float(f) => Ok(Some(MirValue::Int(*f as i64))),
+            MirValue::Bool(b) => Ok(Some(MirValue::Int(if *b { 1 } else { 0 }))),
+            other => Err(format!("cannot cast `{}` to Int", other.format_taut_expr())),
+        },
+        "__mir_to_float" if args.len() == 1 => match &args[0] {
+            MirValue::Float(f) => Ok(Some(MirValue::Float(*f))),
+            MirValue::Int(n) => Ok(Some(MirValue::Float(*n as f64))),
+            other => Err(format!("cannot cast `{}` to Float", other.format_taut_expr())),
+        },
+        "__mir_to_f32" if args.len() == 1 => match &args[0] {
+            MirValue::Float(f) => Ok(Some(MirValue::Float((*f as f32) as f64))),
+            MirValue::Int(n) => Ok(Some(MirValue::Float((*n as f32) as f64))),
+            other => Err(format!("cannot cast `{}` to Float32", other.format_taut_expr())),
+        },
         "sys_write_stdout" | "sys_write_stderr" if args.len() == 1 => {
             let text = match &args[0] {
                 MirValue::Text(s) => s.clone(),

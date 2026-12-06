@@ -1,5 +1,6 @@
 # 03 — 三层分层形式化验证引擎与双引擎协议验证设计
 
+> **历史设计文档说明**：本文为 Taut 立项阶段的三层验证内核设计文档；现行实现细节请以 [ADR 架构决策集](adr/) 与 `crates/taut-verify` / `crates/taut-prove` 为准。  
 > 本章定义 Taut 内置的 **L0 / L1 / L2 三层验证内核**（依据 [ADR-0001 (D03, D05, D10)](adr/0001-architecture-decisions.md) 定稿）：既保证日常 85%–90% 精化约束在 <1ms 内无外部依赖完成，又对全部 `ensures` 严格 Fail-Closed，并将**多节点分布式协议模型检验（`taut modelcheck`）**升级为一等工具链能力。
 
 ---

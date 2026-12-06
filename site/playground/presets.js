@@ -537,5 +537,45 @@ pub fn main() Int {
     f + r
 }
 `
+  },
+  {
+    id: "modern-ergonomics",
+    title: "Modern Ergonomics & Bytes",
+    pillar: "Systems & Comptime",
+    defaultAction: "run",
+    description: "Zero-import standalone `@derive(Eq, Default, Display)`, interpolated `f\"...\"`, strided `for ... step`, `Bytes`/`Buf`, IEEE-754 `f32_from_bits`, and `parse_float` running live in-browser.",
+    source: `// Modern Taut Ergonomics & Portable Systems Builtins (Zero Imports!)
+// Runs identically in Playground Shared-MIR, Cranelift JIT, LLVM AOT, and Wasm32!
+
+@derive(Eq, Default, Display)
+pub record Packet {
+    tag   Int = 7
+    label Text = "ok"
+}
+
+pub fn main() Int {
+    let p1 = Packet.default()
+    let p2 = Packet { tag = 7, label = "ok" }
+    assert p1 == p2
+
+    // Strided range loop + linear byte buffer (Buf)
+    let h = buf_new()
+    for i in 0..8 step 2 {
+        let _ = buf_push_str(h, f"{i}")
+    }
+    let seq = buf_finish(h)
+
+    // Compact Bytes endian I/O + IEEE-754 f32 bit-casting + parse_float
+    var raw = bytes_filled(4, 0)
+    raw = bytes_write_u32_le(raw, 0, 1069547520) // 1.5f32
+    let bits = bytes_read_u32_le(raw, 0) as Int
+    let f = f32_from_bits(bits) as Float
+    let parsed = parse_float("2.5")
+    let total = (f + parsed) as Int
+
+    print(f"{p1.display()} seq={seq} sum={total}")
+    total
+}
+`
   }
 ];

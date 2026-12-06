@@ -1,6 +1,7 @@
 # 05 — 内存模型、无栈并发、多端编译与编译器实现路线
 
-> 本章严格依据 [ADR-0001 (D03, D04, D08, D09, D11, D13)](adr/0001-architecture-decisions.md) 定稿，融合 [`lang-research`](../../lang-research) 对 Perceus、Goose 数据栈与区域回收的实测结论，以及对 Goose 硬限制的彻底规避方案。  
+> **历史设计文档说明**：本文为 Taut 内存模型与多端编译器的早期设计文档；现行实现细节请以 [README.md](../README.md) 与 [ADR 架构决策集](adr/) 为准。  
+> 本章严格依据 [ADR-0001 (D03, D04, D08, D09, D11, D13)](adr/0001-architecture-decisions.md) 定稿，融合早期语言研究 `lang-research` 对 Perceus、Goose 数据栈与区域回收的实测结论，以及对 Goose 硬限制的彻底规避方案。  
 > **效率标杆**：开发期编译速度对标 **Go / Zig**，发布期执行性能对标 **Rust / C**，同时无缝支撑 **原生服务端 + Wasm 前端 + 移动端/桌面 C-ABI + 无 MMU 嵌入式**。
 
 ---

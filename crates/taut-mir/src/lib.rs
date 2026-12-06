@@ -827,13 +827,15 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 Stmt::Assert { cond, .. } => {
-                    if self.lower_expr(cond, None).is_none() {
+                    let Some(cv) = self.lower_expr(cond, None) else {
                         break;
-                    }
-                    let u = self.fresh_val(MirType::Any);
-                    self.emit(MirInst::Unsupported {
+                    };
+                    let u = self.fresh_val(MirType::Unit);
+                    self.emit(MirInst::Call {
                         dst: u,
-                        reason: "runtime `assert` statement not lowered in MIR Milestone 1".into(),
+                        callee: "__mir_assert".into(),
+                        args: vec![cv],
+                        ty: MirType::Unit,
                     });
                 }
                 Stmt::While { cond, invariants, decreases, body, .. } => {
@@ -2282,6 +2284,41 @@ impl<'a> FnLowerer<'a> {
                     operand: tmp,
                     bits,
                     signed,
+                });
+                return Some(d);
+            }
+        } else if src_ty == MirType::Any {
+            if let Some((bits, signed)) =
+                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+            {
+                let tmp = self.fresh_val(MirType::Int);
+                self.emit(MirInst::Call {
+                    dst: tmp,
+                    callee: "__mir_to_int".into(),
+                    args: vec![v],
+                    ty: MirType::Int,
+                });
+                let d = self.fresh_val(MirType::Int);
+                self.val_int_specs.insert(d, (bits, signed));
+                self.emit(MirInst::CastInt {
+                    dst: d,
+                    operand: tmp,
+                    bits,
+                    signed,
+                });
+                return Some(d);
+            }
+            if matches!(dst_name.as_str(), "Float" | "Float64" | "Float32") {
+                let d = self.fresh_val(MirType::Float);
+                self.emit(MirInst::Call {
+                    dst: d,
+                    callee: if dst_name == "Float32" {
+                        "__mir_to_f32".into()
+                    } else {
+                        "__mir_to_float".into()
+                    },
+                    args: vec![v],
+                    ty: MirType::Float,
                 });
                 return Some(d);
             }

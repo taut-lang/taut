@@ -17,6 +17,7 @@ import std.core.types
 import std.os.io
 import std.text.text as txt
 import std.text.builder
+import std.encoding.serde
 import std.encoding.json
 import std.net.http
 import std.net.reactor as rct
@@ -353,12 +354,130 @@ pure fn vllm_fmt1(v Float) Text {
     txt.int_to_text(s / 10) ++ "." ++ txt.int_to_text(s % 10)
 }
 
-pure fn vllm_json_escape(s Text) Text {
-    var b = builder.TextBuilder.new()
-    b.push("\"")
-    json.json_write_escaped(b, s)
-    b.push("\"")
-    b.finish()
+@derive(Serialize)
+record VllmCompChoice {
+    index         Int
+    text          Text
+    finish_reason Option[Text] = None
+}
+
+@derive(Serialize)
+record VllmChatDelta {
+    @skip_if_none
+    content Option[Text] = None
+}
+
+@derive(Serialize)
+record VllmChatChunkChoice {
+    index         Int
+    delta         VllmChatDelta
+    finish_reason Option[Text] = None
+}
+
+@derive(Serialize)
+record VllmChatMsg {
+    role    Text
+    content Text
+}
+
+@derive(Serialize)
+record VllmChatFinalChoice {
+    index         Int
+    message       VllmChatMsg
+    finish_reason Text
+}
+
+@derive(Serialize)
+record VllmUsage {
+    prompt_tokens     Int
+    completion_tokens Int
+    total_tokens      Int
+}
+
+@derive(Serialize)
+record VllmCachedUsage {
+    prompt_tokens     Int
+    completion_tokens Int
+    total_tokens      Int
+    cached_tokens     Int
+}
+
+@derive(Serialize)
+record VllmCompChunk {
+    id      Text
+    object  Text
+    model   Text
+    choices List[VllmCompChoice]
+}
+
+@derive(Serialize)
+record VllmChatChunk {
+    id      Text
+    object  Text
+    model   Text
+    choices List[VllmChatChunkChoice]
+}
+
+@derive(Serialize)
+record VllmCompDone {
+    id      Text
+    object  Text
+    model   Text
+    choices List[VllmCompChoice]
+    usage   VllmUsage
+}
+
+@derive(Serialize)
+record VllmChatDone {
+    id      Text
+    object  Text
+    model   Text
+    choices List[VllmChatChunkChoice]
+    usage   VllmUsage
+}
+
+@derive(Serialize)
+record VllmCompFinal {
+    id      Text
+    object  Text
+    model   Text
+    choices List[VllmCompChoice]
+    usage   VllmCachedUsage
+}
+
+@derive(Serialize)
+record VllmChatFinal {
+    id      Text
+    object  Text
+    model   Text
+    choices List[VllmChatFinalChoice]
+    usage   VllmCachedUsage
+}
+
+@derive(Serialize)
+record VllmHealthResp {
+    status         Text
+    engine         Text
+    model          Text
+    rss_mb         Int
+    active         Int
+    waiting        Int
+    blocks_used    Int
+    blocks_total   Int
+    prefix_hit_pct Int
+}
+
+@derive(Serialize)
+record VllmModelEntry {
+    id       Text
+    object   Text
+    owned_by Text
+}
+
+@derive(Serialize)
+record VllmModelsResp {
+    object Text
+    data   List[VllmModelEntry]
 }
 
 // =========================================================================
@@ -402,30 +521,85 @@ fn vllm_send_sse_headers(fd Int) Bool {
 }
 
 fn vllm_send_sse_chunk(fd Int, req_id Int, is_comp Bool, piece Text) Bool {
-    let esc = vllm_json_escape(piece)
-    let payload = if is_comp {
-        "data: {\"id\":\"cmpl-" ++ txt.int_to_text(req_id) ++ "\",\"object\":\"text_completion\",\"model\":\"Llama-3.2-1B-Q8_0\",\"choices\":[{\"index\":0,\"text\":" ++ esc ++ ",\"finish_reason\":null}]}\n\n"
+    let body = if is_comp {
+        json.to_json_string(VllmCompChunk {
+            id = f"cmpl-{req_id}",
+            object = "text_completion",
+            model = "Llama-3.2-1B-Q8_0",
+            choices = [VllmCompChoice { index = 0, text = piece, finish_reason = None }],
+        })
     } else {
-        "data: {\"id\":\"chatcmpl-" ++ txt.int_to_text(req_id) ++ "\",\"object\":\"chat.completion.chunk\",\"model\":\"Llama-3.2-1B-Q8_0\",\"choices\":[{\"index\":0,\"delta\":{\"content\":" ++ esc ++ "},\"finish_reason\":null}]}\n\n"
+        json.to_json_string(VllmChatChunk {
+            id = f"chatcmpl-{req_id}",
+            object = "chat.completion.chunk",
+            model = "Llama-3.2-1B-Q8_0",
+            choices = [VllmChatChunkChoice {
+                index = 0,
+                delta = VllmChatDelta { content = Some(piece) },
+                finish_reason = None,
+            }],
+        })
     }
-    vllm_write_all(fd, payload)
+    vllm_write_all(fd, f"data: {body}\n\n")
 }
 
 fn vllm_send_sse_done(fd Int, req_id Int, is_comp Bool, prompt_toks Int, gen_toks Int) {
-    let payload = if is_comp {
-        "data: {\"id\":\"cmpl-" ++ txt.int_to_text(req_id) ++ "\",\"object\":\"text_completion\",\"model\":\"Llama-3.2-1B-Q8_0\",\"choices\":[{\"index\":0,\"text\":\"\",\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" ++ txt.int_to_text(prompt_toks) ++ ",\"completion_tokens\":" ++ txt.int_to_text(gen_toks) ++ ",\"total_tokens\":" ++ txt.int_to_text(prompt_toks + gen_toks) ++ "}}\n\ndata: [DONE]\n\n"
-    } else {
-        "data: {\"id\":\"chatcmpl-" ++ txt.int_to_text(req_id) ++ "\",\"object\":\"chat.completion.chunk\",\"model\":\"Llama-3.2-1B-Q8_0\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" ++ txt.int_to_text(prompt_toks) ++ ",\"completion_tokens\":" ++ txt.int_to_text(gen_toks) ++ ",\"total_tokens\":" ++ txt.int_to_text(prompt_toks + gen_toks) ++ "}}\n\ndata: [DONE]\n\n"
+    let u = VllmUsage {
+        prompt_tokens = prompt_toks,
+        completion_tokens = gen_toks,
+        total_tokens = prompt_toks + gen_toks,
     }
-    vllm_write_all(fd, payload)
+    let body = if is_comp {
+        json.to_json_string(VllmCompDone {
+            id = f"cmpl-{req_id}",
+            object = "text_completion",
+            model = "Llama-3.2-1B-Q8_0",
+            choices = [VllmCompChoice { index = 0, text = "", finish_reason = Some("stop") }],
+            usage = u,
+        })
+    } else {
+        json.to_json_string(VllmChatDone {
+            id = f"chatcmpl-{req_id}",
+            object = "chat.completion.chunk",
+            model = "Llama-3.2-1B-Q8_0",
+            choices = [VllmChatChunkChoice {
+                index = 0,
+                delta = VllmChatDelta { content = None },
+                finish_reason = Some("stop"),
+            }],
+            usage = u,
+        })
+    }
+    vllm_write_all(fd, f"data: {body}\n\ndata: [DONE]\n\n")
 }
 
 fn vllm_send_final_json(fd Int, req_id Int, is_comp Bool, text Text, prompt_toks Int, gen_toks Int, cached_toks Int) {
-    let esc = vllm_json_escape(text)
+    let u = VllmCachedUsage {
+        prompt_tokens = prompt_toks,
+        completion_tokens = gen_toks,
+        total_tokens = prompt_toks + gen_toks,
+        cached_tokens = cached_toks,
+    }
     let body = if is_comp {
-        "{\"id\":\"cmpl-" ++ txt.int_to_text(req_id) ++ "\",\"object\":\"text_completion\",\"model\":\"Llama-3.2-1B-Q8_0\",\"choices\":[{\"index\":0,\"text\":" ++ esc ++ ",\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" ++ txt.int_to_text(prompt_toks) ++ ",\"completion_tokens\":" ++ txt.int_to_text(gen_toks) ++ ",\"total_tokens\":" ++ txt.int_to_text(prompt_toks + gen_toks) ++ ",\"cached_tokens\":" ++ txt.int_to_text(cached_toks) ++ "}}"
+        json.to_json_string(VllmCompFinal {
+            id = f"cmpl-{req_id}",
+            object = "text_completion",
+            model = "Llama-3.2-1B-Q8_0",
+            choices = [VllmCompChoice { index = 0, text = text, finish_reason = Some("stop") }],
+            usage = u,
+        })
     } else {
-        "{\"id\":\"chatcmpl-" ++ txt.int_to_text(req_id) ++ "\",\"object\":\"chat.completion\",\"model\":\"Llama-3.2-1B-Q8_0\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":" ++ esc ++ "},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" ++ txt.int_to_text(prompt_toks) ++ ",\"completion_tokens\":" ++ txt.int_to_text(gen_toks) ++ ",\"total_tokens\":" ++ txt.int_to_text(prompt_toks + gen_toks) ++ ",\"cached_tokens\":" ++ txt.int_to_text(cached_toks) ++ "}}"
+        json.to_json_string(VllmChatFinal {
+            id = f"chatcmpl-{req_id}",
+            object = "chat.completion",
+            model = "Llama-3.2-1B-Q8_0",
+            choices = [VllmChatFinalChoice {
+                index = 0,
+                message = VllmChatMsg { role = "assistant", content = text },
+                finish_reason = "stop",
+            }],
+            usage = u,
+        })
     }
     vllm_send_http(fd, 200, "OK", "application/json", body)
 }
@@ -617,16 +791,28 @@ pub fn run_pure_vllm_server() Int {
                         vllm_send_http(c.fd, 204, "No Content", "text/plain", "")
                         net_close(c.fd)
                     } else if meth == "GET" && path == "/health" {
-                        let body = "{\"status\":\"ok\",\"engine\":\"pure-taut-vllm\",\"model\":\"Llama-3.2-1B-Q8_0\",\"rss_mb\":" ++
-                            txt.int_to_text(gpu_rt.gpu_rss_mb()) ++ ",\"active\":" ++ txt.int_to_text(len(active)) ++
-                            ",\"waiting\":" ++ txt.int_to_text(len(waiting)) ++
-                            ",\"blocks_used\":" ++ txt.int_to_text(vllm_scheduler.kv_pool_used_blocks(eng.pool)) ++
-                            ",\"blocks_total\":" ++ txt.int_to_text(eng.num_blocks) ++
-                            ",\"prefix_hit_pct\":" ++ txt.int_to_text(vllm_scheduler.kv_pool_hit_rate_pct(eng.pool)) ++ "}"
+                        let body = json.to_json_string(VllmHealthResp {
+                            status = "ok",
+                            engine = "pure-taut-vllm",
+                            model = "Llama-3.2-1B-Q8_0",
+                            rss_mb = gpu_rt.gpu_rss_mb(),
+                            active = len(active),
+                            waiting = len(waiting),
+                            blocks_used = vllm_scheduler.kv_pool_used_blocks(eng.pool),
+                            blocks_total = eng.num_blocks,
+                            prefix_hit_pct = vllm_scheduler.kv_pool_hit_rate_pct(eng.pool),
+                        })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
                         net_close(c.fd)
                     } else if meth == "GET" && path == "/v1/models" {
-                        let body = "{\"object\":\"list\",\"data\":[{\"id\":\"Llama-3.2-1B-Q8_0\",\"object\":\"model\",\"owned_by\":\"pure-taut-vllm\"}]}"
+                        let body = json.to_json_string(VllmModelsResp {
+                            object = "list",
+                            data = [VllmModelEntry {
+                                id = "Llama-3.2-1B-Q8_0",
+                                object = "model",
+                                owned_by = "pure-taut-vllm",
+                            }],
+                        })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
                         net_close(c.fd)
                     } else if meth == "GET" && path == "/metrics" {

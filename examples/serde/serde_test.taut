@@ -1,0 +1,255 @@
+// examples/serde_test.taut
+// End-to-End Test Suite for Format-Agnostic Compile-Time Reflection Serialization (`std.encoding.serde`):
+//   ONE `@derive(Serialize, Deserialize)` declaration round-trips across:
+//     1. Zero-AST streaming JSON (`std.encoding.json`: `to_json_string` / `from_json_string`)
+//     2. Compact little-endian binary Wire (`std.encoding.wire`: `wire_encode` / `wire_decode`)
+//     3. Streaming TOML (`std.encoding.toml`: `to_toml_string` / `from_toml_string`)
+//   Tests generic records (`Page[T]`), nested records, `Option[T]`, `List[T]`, `Bytes`,
+//   unit & payload enums (`@tag("kind")`), `@rename`, `@skip`, `@skip_if_none`, defaults,
+//   out-of-order fields, unknown field skipping, refinement validation, and `live == 0`!
+
+import std.core.types
+import std.core.ops
+import std.encoding.serde
+import std.encoding.json
+import std.encoding.wire
+import std.encoding.toml
+
+pub type Port = Int where 1 <= self && self <= 65535
+
+@derive(Eq, Serialize, Deserialize)
+pub record Endpoint {
+    host Text
+    port Port
+}
+
+@tag("kind")
+@derive(Eq, Serialize, Deserialize)
+pub enum Shape {
+    Empty
+    Circle(Int)
+    Labeled(Endpoint)
+}
+
+@derive(Eq, Serialize, Deserialize)
+pub record ServiceConfig {
+    @rename("service_name")
+    name     Text
+    endpoint Endpoint
+    retries  Int = 3
+    @skip_if_none
+    note     Option[Text] = None
+    @skip
+    cached   Int = 99
+    tags     List[Text]
+    weight   Float
+    enabled  Bool
+    shape    Shape
+}
+
+@derive(Eq, Serialize, Deserialize)
+pub record Page[T] {
+    items List[T]
+    total Int
+    next  Option[Text] = None
+}
+
+@derive(Eq, Serialize, Deserialize)
+pub record Packet {
+    seq     Int
+    payload Bytes
+}
+
+@test
+fn test_serde_json_wire_toml_tri_codec_roundtrip() {
+    let cfg = ServiceConfig {
+        name = "taut-gateway",
+        endpoint = Endpoint { host = "127.0.0.1", port = 8080 },
+        retries = 5,
+        note = Some("primary"),
+        cached = 99,
+        tags = ["edge", "verified"],
+        weight = 1.5,
+        enabled = true,
+        shape = Shape.Circle(42),
+    }
+
+    // 1. Streaming zero-AST JSON round-trip
+    let js = json.to_json_string(cfg)
+    assert(js.contains("\"service_name\":\"taut-gateway\""))
+    assert(!js.contains("cached"))
+    let dec_j = match json.from_json_string[ServiceConfig](js) {
+        Ok(v) => v
+        Err(e) => {
+            assert(false)
+            cfg
+        }
+    }
+    assert(dec_j == cfg)
+
+    // 2. Compact binary Wire round-trip
+    let wb = wire.wire_encode(cfg)
+    assert(bytes_len(wb) > 0)
+    let dec_w = match wire.wire_decode[ServiceConfig](wb) {
+        Ok(v) => v
+        Err(_) => {
+            assert(false)
+            cfg
+        }
+    }
+    assert(dec_w == cfg)
+
+    // 3. Streaming TOML round-trip
+    let ts = toml.to_toml_string(cfg)
+    assert(ts.contains("service_name = \"taut-gateway\""))
+    assert(!ts.contains("cached"))
+    let dec_t = match toml.from_toml_string[ServiceConfig](ts) {
+        Ok(v) => v
+        Err(_) => {
+            assert(false)
+            cfg
+        }
+    }
+    assert(dec_t == cfg)
+}
+
+@test
+fn test_serde_generic_record_page_roundtrip() {
+    let page = Page {
+        items = [
+            Endpoint { host = "a.local", port = 80 },
+            Endpoint { host = "b.local", port = 443 },
+        ],
+        total = 2,
+        next = None,
+    }
+
+    // Generic `Page[Endpoint]` over JSON
+    let js = json.to_json_string(page)
+    let dec_j = match json.from_json_string[Page[Endpoint]](js) {
+        Ok(v) => v
+        Err(_) => {
+            assert(false)
+            page
+        }
+    }
+    assert(dec_j == page)
+
+    // Generic `Page[Endpoint]` over compact binary Wire
+    let wb = wire.wire_encode(page)
+    let dec_w = match wire.wire_decode[Page[Endpoint]](wb) {
+        Ok(v) => v
+        Err(_) => {
+            assert(false)
+            page
+        }
+    }
+    assert(dec_w == page)
+
+    // Generic `Page[Endpoint]` over TOML (`next = None` omitted cleanly!)
+    let ts = toml.to_toml_string(page)
+    assert(!ts.contains("next ="))
+    let dec_t = match toml.from_toml_string[Page[Endpoint]](ts) {
+        Ok(v) => v
+        Err(_) => {
+            assert(false)
+            page
+        }
+    }
+    assert(dec_t == page)
+}
+
+@test
+fn test_serde_refinement_defaults_skip_unknown_and_out_of_order() {
+    // Out-of-order fields, unknown extra field skipped, default `retries = 3`, omitted `note = None`
+    let raw = "{\"extra_future\":{\"nested\":[1,2,3]},\"enabled\":false,\"weight\":2.25,\"tags\":[],\"shape\":{\"value\":{\"port\":443,\"host\":\"api\"},\"kind\":\"Labeled\"},\"endpoint\":{\"port\":8443,\"host\":\"0.0.0.0\"},\"service_name\":\"svc\"}"
+    let dec = match json.from_json_string[ServiceConfig](raw) {
+        Ok(v) => v
+        Err(_) => {
+            assert(false)
+            ServiceConfig {
+                name = "",
+                endpoint = Endpoint { host = "", port = 1 },
+                retries = 0,
+                note = None,
+                cached = 0,
+                tags = [],
+                weight = 0.0,
+                enabled = false,
+                shape = Shape.Empty,
+            }
+        }
+    }
+    assert(dec.name == "svc")
+    assert(dec.retries == 3)
+    assert(dec.cached == 99)
+    match dec.note {
+        None => {}
+        Some(_) => { assert(false) }
+    }
+    assert(dec.endpoint.port == 8443)
+    assert(dec.shape == Shape.Labeled(Endpoint { host = "api", port = 443 }))
+
+    // Refinement rejection: `port = 0` violates `Port = Int where 1 <= self && self <= 65535`
+    let bad_json = "{\"host\":\"bad\",\"port\":0}"
+    match json.from_json_string[Endpoint](bad_json) {
+        Ok(_) => { assert(false) }
+        Err(e) => { assert(e.message.contains("Port")) }
+    }
+    let bad_toml = "host = \"bad\"\nport = 70000\n"
+    match toml.from_toml_string[Endpoint](bad_toml) {
+        Ok(_) => { assert(false) }
+        Err(e) => { assert(e.message.contains("Port")) }
+    }
+}
+
+@test
+fn test_serde_bytes_and_unit_enum_across_codecs() {
+    var payload = bytes_new(4)
+    payload = bytes_push(payload, 0)
+    payload = bytes_push(payload, 42)
+    payload = bytes_push(payload, 127)
+    payload = bytes_push(payload, 255)
+    let pkt = Packet { seq = 7, payload = payload }
+
+    let js = json.to_json_string(pkt)
+    match json.from_json_string[Packet](js) {
+        Ok(d) => { assert(d == pkt) }
+        Err(_) => { assert(false) }
+    }
+
+    let wb = wire.wire_encode(pkt)
+    match wire.wire_decode[Packet](wb) {
+        Ok(d) => { assert(d == pkt) }
+        Err(_) => { assert(false) }
+    }
+
+    let ts = toml.to_toml_string(pkt)
+    match toml.from_toml_string[Packet](ts) {
+        Ok(d) => { assert(d == pkt) }
+        Err(_) => { assert(false) }
+    }
+
+    // Unit enum variant across JSON & Wire
+    let empty_s = Shape.Empty
+    let ej = json.to_json_string(empty_s)
+    assert(ej == "{\"kind\":\"Empty\"}")
+    match json.from_json_string[Shape](ej) {
+        Ok(v) => { assert(v == Shape.Empty) }
+        Err(_) => { assert(false) }
+    }
+    let ew = wire.wire_encode(empty_s)
+    match wire.wire_decode[Shape](ew) {
+        Ok(v) => { assert(v == Shape.Empty) }
+        Err(_) => { assert(false) }
+    }
+}
+
+pub fn main() Int {
+    let ep = Endpoint { host = "127.0.0.1", port = 8080 }
+    let wb = wire.wire_encode(ep)
+    match wire.wire_decode[Endpoint](wb) {
+        Ok(d) => if d.port == 8080 { 0 } else { 1 }
+        Err(_) => 2
+    }
+}

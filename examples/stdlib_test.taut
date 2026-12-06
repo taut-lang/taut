@@ -166,9 +166,9 @@ pub fn main() Int {
     assert items[2].display() == "hello"
 
     // 2. Layer 1: `Text` & `Int` OOP methods, generic `Map[K, V]`, `TextBuilder.new()`
-    let r = types.SliceRange { start = 0, end = 5 }
-    assert "taut-lang".len() == 10
-    assert "taut-lang".slice(0, 5) == "taut"
+    let r = types.SliceRange { start = 0, end = 4 }
+    assert "taut-lang".len() == 9
+    assert "taut-lang".slice(0, 4) == "taut"
     assert "taut-lang".slice_range(r) == "taut"
     assert "data: {\"a\":1}".starts_with("data:")
     assert "hello.taut".ends_with(".taut")
@@ -522,7 +522,7 @@ pub fn main() Int {
     // 12. Generic `enum Tree[T]` + Multi-Payload & Nested Pattern Matching
     let int_tree Tree[Int] = Node(Node(Leaf(1), 2, Leaf(3)), 4, Leaf(5))
     assert tree_sum(int_tree) == 15
-    let txt_tree Tree[Text] = Node(Leaf("te"), "n", Node(Leaf("o"), "n", Empty))
+    let txt_tree Tree[Text] = Node(Leaf("ta"), "u", Node(Leaf("t"), "", Empty))
     assert tree_join(txt_tree) == "taut"
 
     let nested Option[Result[(Int, Text), Text]] = Some(Ok((9, "ok")))

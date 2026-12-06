@@ -13,15 +13,16 @@
 import std.core.ops
 import std.nn.gguf
 import std.ai.bpe
+import std.encoding.serde
 import std.encoding.json
 
-@derive(ToJson)
+@derive(Serialize)
 pub record GgufErrorJson {
     ok    Bool
     error Text
 }
 
-@derive(ToJson)
+@derive(Serialize)
 pub record GgufTensorJson {
     name    Text
     ty      Int
@@ -31,7 +32,7 @@ pub record GgufTensorJson {
     bytes   Int
 }
 
-@derive(ToJson)
+@derive(Serialize)
 pub record GgufHeaderJson {
     ok             Bool
     version        Int
@@ -53,17 +54,17 @@ pub record GgufHeaderJson {
 
 // =========================================================================
 // 1. Zero-Copy Pure-Taut GGUF v3 Binary Header & Tensor Descriptor Parser
-//    Uses `@derive(ToJson)` for zero-boilerplate typed JSON serialization!
+//    Uses zero-AST streaming `@derive(Serialize)` (`std.encoding.serde`)!
 // =========================================================================
 
 pub pure fn parse_gguf_header_json(hdr Bytes) Text {
     let blen = bytes_len(hdr)
     if blen < 24 {
-        return json.json_encode(GgufErrorJson { ok = false, error = "header too short" })
+        return json.to_json_string(GgufErrorJson { ok = false, error = "header too short" })
     }
     let magic = bytes_read_u32_le(hdr, 0) as Int
     if magic != gguf.GGUF_MAGIC_LE {
-        return json.json_encode(GgufErrorJson { ok = false, error = "invalid GGUF magic" })
+        return json.to_json_string(GgufErrorJson { ok = false, error = "invalid GGUF magic" })
     }
 
     let ver = bytes_read_u32_le(hdr, 4) as Int
@@ -201,7 +202,7 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
         "llama"
     }
 
-    json.json_encode(GgufHeaderJson {
+    json.to_json_string(GgufHeaderJson {
         ok = true,
         version = ver,
         arch = arch_name,

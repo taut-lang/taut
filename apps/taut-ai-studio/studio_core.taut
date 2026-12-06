@@ -5,6 +5,7 @@
 import std.core.types
 import std.text.text
 import std.text.builder
+import std.encoding.serde
 import std.encoding.json
 import std.crypto.crypto
 import std.net.http
@@ -40,11 +41,104 @@ pub record ImageGenRequest {
     steps  StepCountPts
 }
 
-@derive(ToJson)
+@derive(ToJson, Serialize)
 pub record ImageGenItem {
     b64_json       Text
     url            Text
     revised_prompt Text
+}
+
+@derive(Serialize)
+record StudioSseDelta {
+    @skip_if_none
+    content Option[Text] = None
+}
+
+@derive(Serialize)
+record StudioSseChoice {
+    index         Int
+    delta         StudioSseDelta
+    finish_reason Option[Text] = None
+}
+
+@derive(Serialize)
+record StudioSseChunk {
+    id      Text
+    object  Text
+    model   Text
+    choices List[StudioSseChoice]
+}
+
+@derive(Serialize)
+record StudioSseDoneUsage {
+    prompt_tokens     Int
+    completion_tokens Int
+    ttft_ms           Int
+    tok_per_sec       Float
+}
+
+@derive(Serialize)
+record StudioSseDoneChunk {
+    id      Text
+    object  Text
+    model   Text
+    choices List[StudioSseChoice]
+    usage   StudioSseDoneUsage
+}
+
+@derive(Serialize)
+record StudioChatMsg {
+    role    Text
+    content Text
+}
+
+@derive(Serialize)
+record StudioChatChoice {
+    index         Int
+    message       StudioChatMsg
+    finish_reason Text
+}
+
+@derive(Serialize)
+record StudioChatUsage {
+    prompt_tokens     Int
+    completion_tokens Int
+    total_tokens      Int
+}
+
+@derive(Serialize)
+record StudioChatTelemetry {
+    ttft_ms     Int
+    tok_per_sec Float
+}
+
+@derive(Serialize)
+record StudioChatResp {
+    id        Text
+    object    Text
+    model     Text
+    choices   List[StudioChatChoice]
+    usage     StudioChatUsage
+    telemetry StudioChatTelemetry
+}
+
+@derive(Serialize)
+record StudioDiffusionReq {
+    prompt    Text
+    width     Int
+    height    Int
+    steps     Int
+    save_path Text
+}
+
+@derive(Serialize)
+record StudioImageResp {
+    created Int
+    backend Text
+    width   Int
+    height  Int
+    bytes   Int
+    data    List[ImageGenItem]
 }
 
 // =========================================================================
@@ -52,19 +146,8 @@ pub record ImageGenItem {
 // =========================================================================
 
 pub pure fn ai_json_escape(s Text) Text {
-    var tb = builder.TextBuilder.new()
-    let n = len(s)
-    var i = 0
-    while i < n {
-        let b = byte_at(s, i)
-        if b == 34 { tb.push("\\\"") }
-        else if b == 92 { tb.push("\\\\") }
-        else if b == 10 { tb.push("\\n") }
-        else if b == 13 { tb.push("\\r") }
-        else if b == 9 { tb.push("\\t") }
-        else if b >= 32 { tb.push_byte(b) }
-        i += 1
-    }
+    let tb = builder.TextBuilder.new()
+    json.json_write_escaped(tb, s)
     tb.finish()
 }
 
@@ -125,17 +208,37 @@ pub pure fn is_stop_piece(tok Int, eos Int, piece Text) Bool {
 }
 
 pub pure fn format_sse_delta_chunk(req_id Text, model Text, piece Text) Text {
-    "data: {\"id\":\"" ++ req_id ++ "\",\"object\":\"chat.completion.chunk\",\"model\":\"" ++
-    ai_json_escape(model) ++ "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" ++
-    ai_json_escape(piece) ++ "\"},\"finish_reason\":null}]}\n\n"
+    let payload = json.to_json_string(StudioSseChunk {
+        id = req_id,
+        object = "chat.completion.chunk",
+        model = model,
+        choices = [StudioSseChoice {
+            index = 0,
+            delta = StudioSseDelta { content = Some(piece) },
+            finish_reason = None,
+        }],
+    })
+    f"data: {payload}\n\n"
 }
 
 pub pure fn format_sse_done_chunk(req_id Text, model Text, prompt_toks Int, gen_toks Int, ttft_ms Int, tps_x10 Int) Text {
-    "data: {\"id\":\"" ++ req_id ++ "\",\"object\":\"chat.completion.chunk\",\"model\":\"" ++
-    ai_json_escape(model) ++ "\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]," ++
-    "\"usage\":{\"prompt_tokens\":" ++ text.int_to_text(prompt_toks) ++ ",\"completion_tokens\":" ++ text.int_to_text(gen_toks) ++
-    ",\"ttft_ms\":" ++ text.int_to_text(ttft_ms) ++ ",\"tok_per_sec\":" ++ text.int_to_text(tps_x10 / 10) ++ "." ++ text.int_to_text(tps_x10 % 10) ++ "}}\n\n" ++
-    "data: [DONE]\n\n"
+    let payload = json.to_json_string(StudioSseDoneChunk {
+        id = req_id,
+        object = "chat.completion.chunk",
+        model = model,
+        choices = [StudioSseChoice {
+            index = 0,
+            delta = StudioSseDelta { content = None },
+            finish_reason = Some("stop"),
+        }],
+        usage = StudioSseDoneUsage {
+            prompt_tokens = prompt_toks,
+            completion_tokens = gen_toks,
+            ttft_ms = ttft_ms,
+            tok_per_sec = (tps_x10 as Float) / 10.0,
+        },
+    })
+    f"data: {payload}\n\ndata: [DONE]\n\n"
 }
 
 pub pure fn format_chat_completion_json(
@@ -147,12 +250,25 @@ pub pure fn format_chat_completion_json(
     ttft_ms Int,
     tps_x10 Int,
 ) Text {
-    "{\"id\":\"" ++ req_id ++ "\",\"object\":\"chat.completion\",\"model\":\"" ++ ai_json_escape(model) ++
-    "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"" ++ ai_json_escape(content) ++
-    "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" ++ text.int_to_text(prompt_toks) ++
-    ",\"completion_tokens\":" ++ text.int_to_text(gen_toks) ++ ",\"total_tokens\":" ++ text.int_to_text(prompt_toks + gen_toks) ++
-    "},\"telemetry\":{\"ttft_ms\":" ++ text.int_to_text(ttft_ms) ++ ",\"tok_per_sec\":" ++
-    text.int_to_text(tps_x10 / 10) ++ "." ++ text.int_to_text(tps_x10 % 10) ++ "}}"
+    json.to_json_string(StudioChatResp {
+        id = req_id,
+        object = "chat.completion",
+        model = model,
+        choices = [StudioChatChoice {
+            index = 0,
+            message = StudioChatMsg { role = "assistant", content = content },
+            finish_reason = "stop",
+        }],
+        usage = StudioChatUsage {
+            prompt_tokens = prompt_toks,
+            completion_tokens = gen_toks,
+            total_tokens = prompt_toks + gen_toks,
+        },
+        telemetry = StudioChatTelemetry {
+            ttft_ms = ttft_ms,
+            tok_per_sec = (tps_x10 as Float) / 10.0,
+        },
+    })
 }
 
 pub pure fn parse_image_payload(body Text) (Text, Text, native_image.ImageDim, native_image.ImageDim, StepCountPts, Text) {
@@ -196,11 +312,13 @@ pub fn call_diffusion_worker(
         Ok(c) => c
         Err(e) => { return Err(e) }
     }
-    let payload = "{\"prompt\":\"" ++ ai_json_escape(prompt) ++
-        "\",\"width\":" ++ text.int_to_text(width) ++
-        ",\"height\":" ++ text.int_to_text(height) ++
-        ",\"steps\":" ++ text.int_to_text(steps) ++
-        ",\"save_path\":\"" ++ ai_json_escape(save_path) ++ "\"}"
+    let payload = json.to_json_string(StudioDiffusionReq {
+        prompt = prompt,
+        width = width,
+        height = height,
+        steps = steps,
+        save_path = save_path,
+    })
     let hdrs = [http.HttpHeader { name = "Content-Type", value = "application/json" }]
     let res = conn.send_request("POST", "/generate", hdrs, payload, false)
     net_close(conn.fd)
@@ -217,10 +335,18 @@ pub fn call_diffusion_worker(
 pub pure fn generate_native_image_json(prompt Text, width native_image.ImageDim, height native_image.ImageDim, img_url Text) (Bytes, Text) {
     let png = native_image.render_prompt_pbr_png(prompt, width, height)
     let b64 = crypto.crypto_base64_encode(png)
-    let resp = "{\"created\":1764660000,\"backend\":\"taut-native-pbr-raytracer\",\"width\":" ++ text.int_to_text(width) ++
-        ",\"height\":" ++ text.int_to_text(height) ++ ",\"bytes\":" ++ text.int_to_text(bytes_len(png)) ++
-        ",\"data\":[{\"b64_json\":\"" ++ b64 ++ "\",\"url\":\"" ++ ai_json_escape(img_url) ++
-        "\",\"revised_prompt\":\"" ++ ai_json_escape(prompt) ++ "\"}]}"
+    let resp = json.to_json_string(StudioImageResp {
+        created = 1764660000,
+        backend = "taut-native-pbr-raytracer",
+        width = width,
+        height = height,
+        bytes = bytes_len(png),
+        data = [ImageGenItem {
+            b64_json = b64,
+            url = img_url,
+            revised_prompt = prompt,
+        }],
+    })
     (png, resp)
 }
 

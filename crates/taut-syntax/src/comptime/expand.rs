@@ -68,13 +68,19 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                         let ExprKind::Ident(dname) = &arg.value.kind else {
                             continue;
                         };
-                        let canonical = match dname.as_str() {
-                            "Serialize" => "ToJson",
-                            "Deserialize" => "FromJson",
-                            other => other,
+                        let has_direct_impl = ctx.derive_impls.contains_key(dname);
+                        let canonical = if has_direct_impl {
+                            dname.as_str()
+                        } else {
+                            match dname.as_str() {
+                                "Serialize" => "ToJson",
+                                "Deserialize" => "FromJson",
+                                other => other,
+                            }
                         };
                         if existing_explicit_impls.contains(&(tname.clone(), dname.clone()))
-                            || existing_explicit_impls.contains(&(tname.clone(), canonical.to_string()))
+                            || (!has_direct_impl
+                                && existing_explicit_impls.contains(&(tname.clone(), canonical.to_string())))
                         {
                             continue;
                         }
@@ -95,7 +101,9 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                             let items = splice_items_from_ctval(&val, 0)?;
                             if !items.is_empty() {
                                 existing_explicit_impls.insert((tname.clone(), dname.clone()));
-                                existing_explicit_impls.insert((tname.clone(), canonical.to_string()));
+                                if !has_direct_impl {
+                                    existing_explicit_impls.insert((tname.clone(), canonical.to_string()));
+                                }
                                 for it in &items {
                                     if let Item::Impl(imp) = it {
                                         if let Some(iface) = &imp.interface {

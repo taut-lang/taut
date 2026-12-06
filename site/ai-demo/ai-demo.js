@@ -9,7 +9,7 @@ const MODEL_LABELS = {
 };
 
 const MODEL_NOTES = {
-  'qwen2.5-0.5b': '24-layer Qwen2.5 (NeoX RoPE + QKV bias + Q4_0/Q8_0, 151,936 flat-pool BPE vocab + multi-turn KV prefix reuse). Compiled from Taut to 63 KB Wasm32 SIMD + 25 KB zero-extension WGSL.',
+  'qwen2.5-0.5b': '24-layer Qwen2.5 (NeoX RoPE + QKV bias + Q4_0/Q8_0, 151,936 flat-pool BPE vocab + multi-turn KV prefix reuse). Compiled directly from Pure Taut to standalone Wasm32 SIMD + zero-extension WebGPU WGSL.',
   'smollm2-135m': '30-layer SmolLM2 (88 MiB, Q4_0/Q4_1/Q8_0). Downloads in seconds and runs briskly on both Taut WebGPU and Taut Wasm32 SIMD CPU.',
   'smollm2-360m': '32-layer SmolLM2 (369 MiB, 100% 8-bit Q8_0 weights). Tests Taut’s coalesced Q8_0 GEMV and tied Q8_0 embeddings.',
 };

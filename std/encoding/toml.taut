@@ -10,6 +10,8 @@ import std.core.types
 import std.core.ops
 import std.collections.map
 import std.text.text
+import std.text.builder
+import std.encoding.serde
 
 pub record TomlDoc {
     /// Flattened dotted key -> raw value token (`"hello"`, `42`, `true`, `["a", "b"]`, etc.)
@@ -433,4 +435,494 @@ impl TomlDoc {
         }
         out
     }
+}
+
+// =========================================================================
+// Streaming `TomlSerializer` & `TomlDeserializer` (`std.encoding.serde`)
+// =========================================================================
+
+pure fn toml_push_escaped(inout b builder.TextBuilder, s Text) {
+    b.push_byte(34)
+    let n = len(s)
+    for i in 0..n {
+        let ch = byte_at(s, i)
+        if ch == 34 { b.push("\\\"") }
+        else if ch == 92 { b.push("\\\\") }
+        else if ch == 10 { b.push("\\n") }
+        else if ch == 13 { b.push("\\r") }
+        else if ch == 9 { b.push("\\t") }
+        else { let _ = buf_push_byte(b.handle, ch) }
+    }
+    b.push_byte(34)
+}
+
+pub record TomlSerializer {
+    b               builder.TextBuilder
+    depth           Int
+    need_sep        List[Bool]
+    has_pending_key Bool
+    pending_key     Text
+}
+
+impl TomlSerializer {
+    pub pure fn new() TomlSerializer {
+        TomlSerializer {
+            b = builder.TextBuilder.new(),
+            depth = 0,
+            need_sep = [],
+            has_pending_key = false,
+            pending_key = "",
+        }
+    }
+
+    pub pure fn finish(self) Text {
+        self.b.finish()
+    }
+
+    pure fn flush_pending_key(inout self) {
+        if !self.has_pending_key {
+            return
+        }
+        let k = self.pending_key
+        self.has_pending_key = false
+        self.pending_key = ""
+        let d = len(self.need_sep)
+        if d > 0 {
+            if self.need_sep[d - 1] {
+                if self.depth == 1 {
+                    self.b.push_byte(10)
+                } else {
+                    self.b.push(", ")
+                }
+            } else {
+                self.need_sep[d - 1] = true
+            }
+        }
+        self.b.push(k)
+        self.b.push(" = ")
+    }
+
+    pure fn pop_sep(inout self) {
+        let d = len(self.need_sep)
+        if d > 0 {
+            var nxt List[Bool] = []
+            for i in 0..(d - 1) {
+                nxt = push(nxt, self.need_sep[i])
+            }
+            self.need_sep = nxt
+        }
+    }
+}
+
+impl serde.Serializer for TomlSerializer {
+    pub pure fn emit_null(inout self) {
+        // TOML omits keys whose value is `Option.None`!
+        if self.has_pending_key {
+            self.has_pending_key = false
+            self.pending_key = ""
+        } else {
+            self.b.push("\"\"")
+        }
+    }
+
+    pub pure fn emit_bool(inout self, v Bool) {
+        self.flush_pending_key()
+        if v { self.b.push("true") } else { self.b.push("false") }
+    }
+
+    pub pure fn emit_int(inout self, v Int) {
+        self.flush_pending_key()
+        text.buf_push_int(self.b.handle, v)
+    }
+
+    pub pure fn emit_float(inout self, v Float) {
+        self.flush_pending_key()
+        let s = float_to_text(v)
+        self.b.push(s)
+        if !s.contains(".") && !s.contains("e") && !s.contains("E") {
+            self.b.push(".0")
+        }
+    }
+
+    pub pure fn emit_text(inout self, v Text) {
+        self.flush_pending_key()
+        toml_push_escaped(self.b, v)
+    }
+
+    pub pure fn emit_bytes(inout self, v Bytes) {
+        self.flush_pending_key()
+        self.b.push_byte(91)
+        let n = bytes_len(v)
+        for i in 0..n {
+            if i > 0 { self.b.push(", ") }
+            text.buf_push_int(self.b.handle, bytes_get(v, i) as Int)
+        }
+        self.b.push_byte(93)
+    }
+
+    pub pure fn begin_record(inout self, name Text, field_count Int) {
+        self.flush_pending_key()
+        self.depth += 1
+        if self.depth > 1 {
+            self.b.push("{ ")
+        }
+        self.need_sep = push(self.need_sep, false)
+    }
+
+    pub pure fn record_field(inout self, key Text) {
+        self.has_pending_key = true
+        self.pending_key = key
+    }
+
+    pub pure fn end_record(inout self) {
+        self.has_pending_key = false
+        self.pending_key = ""
+        if self.depth > 1 {
+            self.b.push(" }")
+        } else {
+            let d = len(self.need_sep)
+            if d > 0 && self.need_sep[d - 1] {
+                self.b.push_byte(10)
+            }
+        }
+        self.depth -= 1
+        self.pop_sep()
+    }
+
+    pub pure fn begin_seq(inout self, count Int) {
+        self.flush_pending_key()
+        self.depth += 1
+        self.b.push_byte(91)
+        self.need_sep = push(self.need_sep, false)
+    }
+
+    pub pure fn seq_elem(inout self) {
+        let d = len(self.need_sep)
+        if d > 0 {
+            if self.need_sep[d - 1] {
+                self.b.push(", ")
+            } else {
+                self.need_sep[d - 1] = true
+            }
+        }
+    }
+
+    pub pure fn end_seq(inout self) {
+        self.b.push_byte(93)
+        self.depth -= 1
+        self.pop_sep()
+    }
+
+    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool) {
+        self.flush_pending_key()
+        self.depth += 1
+        self.b.push("{ ")
+        self.b.push(tag_key)
+        self.b.push(" = ")
+        toml_push_escaped(self.b, variant)
+        if has_payload {
+            self.b.push(", value = ")
+        }
+    }
+
+    pub pure fn end_variant(inout self, has_payload Bool) {
+        self.b.push(" }")
+        self.depth -= 1
+    }
+}
+
+pure fn toml_immediate_children(doc TomlDoc, prefix Text) List[Text] {
+    let all = doc.entries.keys()
+    let pfx = if len(prefix) == 0 { "" } else { prefix ++ "." }
+    let plen = len(pfx)
+    var out List[Text] = []
+    for i in 0..len(all) {
+        let full = all[i]
+        var rest = full
+        if plen > 0 {
+            match full.strip_prefix(pfx) {
+                Some(r) => { rest = r }
+                None => { continue }
+            }
+        }
+        var dot = -1
+        for j in 0..len(rest) {
+            if byte_at(rest, j) == 46 {
+                dot = j
+                break
+            }
+        }
+        let child = if dot >= 0 { str_slice(rest, 0, dot) } else { rest }
+        var seen = false
+        for k in 0..len(out) {
+            if out[k] == child {
+                seen = true
+                break
+            }
+        }
+        if !seen && len(child) > 0 {
+            out = push(out, child)
+        }
+    }
+    out
+}
+
+pub record TomlFrame {
+    is_seq   Bool
+    doc      TomlDoc
+    prefix   Text
+    keys     List[Text]
+    idx      Int
+}
+
+pub record TomlDeserializer {
+    frames   List[TomlFrame]
+    cur_doc  TomlDoc
+    cur_key  Text
+    cur_raw  Option[Text]
+}
+
+impl TomlDeserializer {
+    pub pure fn new(doc TomlDoc) TomlDeserializer {
+        TomlDeserializer {
+            frames = [],
+            cur_doc = doc,
+            cur_key = "",
+            cur_raw = None,
+        }
+    }
+
+    pure fn active_raw(self) Result[Text, serde.SerdeError] {
+        match self.cur_raw {
+            Some(r) => Ok(r.trim())
+            None => match self.cur_doc.entries.get(self.cur_key) {
+                Some(r) => Ok(r.trim())
+                None => Err(serde.serde_err(0, f"missing TOML value for `{self.cur_key}`"))
+            }
+        }
+    }
+
+    pure fn pop_frame(inout self) {
+        let d = len(self.frames)
+        if d > 0 {
+            var nxt List[TomlFrame] = []
+            for i in 0..(d - 1) {
+                nxt = push(nxt, self.frames[i])
+            }
+            self.frames = nxt
+        }
+    }
+}
+
+impl serde.Deserializer for TomlDeserializer {
+    pub pure fn is_next_null(inout self) Bool {
+        false
+    }
+
+    pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
+        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        if s == "true" { return Ok(true) }
+        if s == "false" { return Ok(false) }
+        Err(serde.serde_err(0, f"invalid TOML bool: {s}"))
+    }
+
+    pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
+        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        match toml_strip_underscores(s).parse_int() {
+            Ok(v) => Ok(v)
+            Err(e) => Err(serde.serde_err(0, e))
+        }
+    }
+
+    pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
+        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        match toml_strip_underscores(s).parse_float() {
+            Ok(v) => Ok(v)
+            Err(e) => Err(serde.serde_err(0, e))
+        }
+    }
+
+    pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
+        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        match toml_decode_string_token(s) {
+            Ok(v) => Ok(v)
+            Err(e) => Err(serde.serde_err(0, e))
+        }
+    }
+
+    pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
+        match self.begin_seq() { Ok(_) => {} Err(e) => { return Err(e) } }
+        var out = bytes_new(16)
+        while true {
+            let more = match self.next_seq_elem() { Ok(b) => b Err(e) => { return Err(e) } }
+            if !more { break }
+            let bv = match self.expect_int() { Ok(v) => v Err(e) => { return Err(e) } }
+            if bv < 0 || bv > 255 {
+                return Err(serde.serde_err(0, "TOML byte out of range"))
+            }
+            out = bytes_push(out, bv)
+        }
+        Ok(out)
+    }
+
+    pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
+        match self.cur_raw {
+            Some(raw) => {
+                let s = raw.trim()
+                if len(s) >= 2 && byte_at(s, 0) == 123 && byte_at(s, len(s) - 1) == 125 {
+                    var sub_entries = map.Map[Text, Text].new()
+                    match toml_insert_inline_table(sub_entries, "", s) {
+                        Ok(_) => {}
+                        Err(e) => { return Err(serde.serde_err(0, e)) }
+                    }
+                    let sub_doc = TomlDoc { entries = sub_entries }
+                    let ks = toml_immediate_children(sub_doc, "")
+                    self.frames = push(self.frames, TomlFrame {
+                            is_seq = false,
+                            doc = sub_doc,
+                            prefix = "",
+                            keys = ks,
+                            idx = 0,
+                    })
+                    self.cur_doc = sub_doc
+                    self.cur_key = ""
+                    self.cur_raw = None
+                    return Ok(len(ks))
+                }
+                return Err(serde.serde_err(0, "expected TOML inline table for nested record"))
+            }
+            None => {
+                let ks = toml_immediate_children(self.cur_doc, self.cur_key)
+                self.frames = push(self.frames, TomlFrame {
+                        is_seq = false,
+                        doc = self.cur_doc,
+                        prefix = self.cur_key,
+                        keys = ks,
+                        idx = 0,
+                })
+                return Ok(len(ks))
+            }
+        }
+    }
+
+    pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError] {
+        let d = len(self.frames)
+        if d == 0 { return Ok(None) }
+        let fr = self.frames[d - 1]
+        if fr.idx >= len(fr.keys) {
+            self.pop_frame()
+            let nd = len(self.frames)
+            if nd > 0 {
+                self.cur_doc = self.frames[nd - 1].doc
+                self.cur_key = self.frames[nd - 1].prefix
+            }
+            self.cur_raw = None
+            return Ok(None)
+        }
+        let k = fr.keys[fr.idx]
+        self.frames[d - 1] = TomlFrame {
+            is_seq = false,
+            doc = fr.doc,
+            prefix = fr.prefix,
+            keys = fr.keys,
+            idx = fr.idx + 1,
+        }
+        self.cur_doc = fr.doc
+        self.cur_key = toml_join_key(fr.prefix, k)
+        self.cur_raw = None
+        Ok(Some(k))
+    }
+
+    pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
+        Ok(true)
+    }
+
+    pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
+        let s = match self.active_raw() { Ok(r) => r Err(e) => { return Err(e) } }
+        let n = len(s)
+        if n < 2 || byte_at(s, 0) != 91 || byte_at(s, n - 1) != 93 {
+            return Err(serde.serde_err(0, "expected TOML array '['...']'"))
+        }
+        let inner = str_slice(s, 1, n - 1).trim()
+        let parts = if len(inner) == 0 { [] } else { toml_split_top_commas(inner) }
+        self.frames = push(self.frames, TomlFrame {
+                is_seq = true,
+                doc = self.cur_doc,
+                prefix = self.cur_key,
+                keys = parts,
+                idx = 0,
+        })
+        Ok(len(parts))
+    }
+
+    pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError] {
+        let d = len(self.frames)
+        if d == 0 { return Ok(false) }
+        let fr = self.frames[d - 1]
+        if fr.idx >= len(fr.keys) {
+            self.pop_frame()
+            self.cur_raw = None
+            return Ok(false)
+        }
+        let elem = fr.keys[fr.idx]
+        self.frames[d - 1] = TomlFrame {
+            is_seq = true,
+            doc = fr.doc,
+            prefix = fr.prefix,
+            keys = fr.keys,
+            idx = fr.idx + 1,
+        }
+        self.cur_raw = Some(elem)
+        Ok(true)
+    }
+
+    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
+        match self.begin_record() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let d = len(self.frames)
+        let fr = self.frames[d - 1]
+        let tpath = toml_join_key(fr.prefix, tag_key)
+        let tag = match fr.doc.get_str(tpath) {
+            Ok(t) => t
+            Err(e) => { return Err(serde.serde_err(0, e)) }
+        }
+        let vpath = toml_join_key(fr.prefix, "value")
+        let has_val = fr.doc.has_key(vpath) || len(toml_immediate_children(fr.doc, vpath)) > 0
+        if has_val {
+            self.cur_doc = fr.doc
+            self.cur_key = vpath
+            self.cur_raw = None
+        }
+        Ok((tag, has_val))
+    }
+
+    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
+        self.pop_frame()
+        let nd = len(self.frames)
+        if nd > 0 {
+            self.cur_doc = self.frames[nd - 1].doc
+            self.cur_key = self.frames[nd - 1].prefix
+        }
+        self.cur_raw = None
+        Ok(true)
+    }
+}
+
+/// Serializes any `@derive(Serialize)` record directly into TOML text.
+pub pure fn to_toml_string[T serde.Serialize](val T) Text {
+    var s = TomlSerializer.new()
+    val.serialize(s)
+    s.finish()
+}
+
+/// Deserializes any `@derive(Deserialize)` record directly from TOML text (with refinement validation).
+pub pure fn from_toml_string[T serde.Deserialize](src Text) Result[T, serde.SerdeError] {
+    let doc = match parse_toml(src) {
+        Ok(d) => d
+        Err(e) => { return Err(serde.serde_err(0, e)) }
+    }
+    var d = TomlDeserializer.new(doc)
+    T.deserialize(d)
 }
