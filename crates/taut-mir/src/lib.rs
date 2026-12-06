@@ -945,7 +945,7 @@ impl<'a> FnLowerer<'a> {
                     }
                     self.switch_to(exit);
                 }
-                Stmt::For { binding, iter, body, .. } => {
+                Stmt::For { binding, iter, step: step_expr, body, .. } => {
                     self.has_try_or_closure_or_loop_break = true;
                     for frame in &self.loop_stack {
                         if let Some(pidx) = frame.loop_info_idx {
@@ -953,14 +953,22 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                     let is_range = matches!(&iter.kind, ExprKind::Range { .. });
-                    let (idx_slot, end_slot, iter_slot) = if let ExprKind::Range { start, end } = &iter.kind {
+                    let (idx_slot, end_slot, step_slot, iter_slot) = if let ExprKind::Range { start, end } = &iter.kind {
                         let Some(sv) = self.lower_expr(start, None) else { break; };
                         let Some(ev) = self.lower_expr(end, None) else { break; };
+                        let sslot = if let Some(se) = step_expr {
+                            let Some(stv) = self.lower_expr(se, None) else { break; };
+                            let sl = self.alloc_local_slot("__for_step", MirType::Int);
+                            self.emit(MirInst::StoreLocal { name: sl.clone(), val: stv });
+                            Some(sl)
+                        } else {
+                            None
+                        };
                         let islot = self.alloc_local_slot("__for_idx", MirType::Int);
                         self.emit(MirInst::StoreLocal { name: islot.clone(), val: sv });
                         let eslot = self.alloc_local_slot("__for_end", MirType::Int);
                         self.emit(MirInst::StoreLocal { name: eslot.clone(), val: ev });
-                        (islot, eslot, None)
+                        (islot, eslot, sslot, None)
                     } else {
                         let Some(iv) = self.lower_expr(iter, None) else { break; };
                         let lslot = self.alloc_local_slot("__for_iter", MirType::Any);
@@ -978,7 +986,7 @@ impl<'a> FnLowerer<'a> {
                         self.emit(MirInst::StoreLocal { name: islot.clone(), val: zero });
                         let eslot = self.alloc_local_slot("__for_end", MirType::Int);
                         self.emit(MirInst::StoreLocal { name: eslot.clone(), val: lv });
-                        (islot, eslot, Some(lslot))
+                        (islot, eslot, None, Some(lslot))
                     };
 
                     let hdr = self.new_block("for_hdr");
@@ -1096,17 +1104,30 @@ impl<'a> FnLowerer<'a> {
                         is_last_use_move: false,
                         span_start: 0,
                     });
-                    let one = self.fresh_val(MirType::Int);
-                    self.emit(MirInst::ConstInt { dst: one, val: 1 });
+                    let (inc_v, no_ovf) = if let Some(ref sslot) = step_slot {
+                        let sv = self.fresh_val(MirType::Int);
+                        self.emit(MirInst::LoadLocal {
+                            dst: sv,
+                            name: sslot.clone(),
+                            ty: MirType::Int,
+                            is_last_use_move: false,
+                            span_start: 0,
+                        });
+                        (sv, false)
+                    } else {
+                        let one = self.fresh_val(MirType::Int);
+                        self.emit(MirInst::ConstInt { dst: one, val: 1 });
+                        (one, true)
+                    };
                     let next_i = self.fresh_val(MirType::Int);
                     self.emit(MirInst::BinOp {
                         dst: next_i,
                         op: "Add".into(),
                         lhs: prev_i,
-                        rhs: one,
+                        rhs: inc_v,
                         ty: MirType::Int,
-                        // Sound: loop body only executes after `prev_i < cur_end`, so `prev_i < i64::MAX`.
-                        proved_no_overflow: true,
+                        // Sound when step==1: loop body only executes after `prev_i < cur_end`, so `prev_i < i64::MAX`.
+                        proved_no_overflow: no_ovf,
                     });
                     self.emit(MirInst::StoreLocal { name: idx_slot, val: next_i });
                     self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });

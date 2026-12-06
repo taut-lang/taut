@@ -82,6 +82,10 @@ pub(crate) const BUILTIN_SIGS: &[BuiltinSig] = &[
     BuiltinSig { name: "float_is_nan", arity: 1, is_pure: true, allocates: false, param_types: &["Float"], ret_type: "Bool" },
     BuiltinSig { name: "is_finite", arity: 1, is_pure: true, allocates: false, param_types: &["Float"], ret_type: "Bool" },
     BuiltinSig { name: "float_bits", arity: 1, is_pure: true, allocates: false, param_types: &["Float"], ret_type: "Int" },
+    BuiltinSig { name: "f32_from_bits", arity: 1, is_pure: true, allocates: false, param_types: &["AnyInt"], ret_type: "Float32" },
+    BuiltinSig { name: "f32_to_bits", arity: 1, is_pure: true, allocates: false, param_types: &["Float32"], ret_type: "Int" },
+    BuiltinSig { name: "f64_from_bits", arity: 1, is_pure: true, allocates: false, param_types: &["AnyInt"], ret_type: "Float" },
+    BuiltinSig { name: "f64_to_bits", arity: 1, is_pure: true, allocates: false, param_types: &["Float"], ret_type: "Int" },
     // 4 O(n) Byte buffer primitives (pure)
     BuiltinSig { name: "buf_new", arity: 0, is_pure: true, allocates: true, param_types: &[], ret_type: "Int" },
     BuiltinSig { name: "buf_push_str", arity: 2, is_pure: true, allocates: true, param_types: &["Int", "Text"], ret_type: "Int" },

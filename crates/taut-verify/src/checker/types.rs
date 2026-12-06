@@ -513,6 +513,21 @@ impl CheckerCtx {
                         let inst = self.instantiate_method_from_args(&m, true, args, var_types);
                         return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
                     }
+                    if field == "display"
+                        && args.is_empty()
+                        && matches!(
+                            self.resolve_base_type(&recv_ty),
+                            TypeExpr::Named { ref name, .. }
+                                if matches!(
+                                    name.as_str(),
+                                    "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                                    | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+                                    | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
+                                )
+                        )
+                    {
+                        return named_ty("Text");
+                    }
                     // Callable field on a record (e.g. `obj.callback(x)` or callable record field `self.head(x)`)
                     let raw_fty = self.infer_expr_type(callee, var_types);
                     let fty = self.resolve_base_type(&raw_fty);
@@ -1241,10 +1256,14 @@ impl CheckerCtx {
                 Stmt::For {
                     binding,
                     iter,
+                    step,
                     body,
                     span,
                 } => {
                     let new_iter = self.alpha_rename_expr(iter, &local_map, old_map, used_names);
+                    let new_step = step.as_deref().map(|e| {
+                        Box::new(self.alpha_rename_expr(e, &local_map, old_map, used_names))
+                    });
                     let mut body_map = local_map.clone();
                     let new_binding = match binding {
                         ForBinding::Ident(v) => {
@@ -1259,6 +1278,7 @@ impl CheckerCtx {
                     Stmt::For {
                         binding: new_binding,
                         iter: new_iter,
+                        step: new_step,
                         body: self.alpha_rename_block(body, &body_map, old_map, used_names),
                         span: *span,
                     }

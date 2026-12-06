@@ -106,6 +106,120 @@ impl LowerCtx {
                     len: *len,
                 }
             }
+            ExprKind::Binary { op: BinOp::Concat, .. } => {
+                fn collect_concat_parts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+                    if let ExprKind::Binary { op: BinOp::Concat, left, right } = &e.kind {
+                        collect_concat_parts(left, out);
+                        collect_concat_parts(right, out);
+                    } else {
+                        out.push(e);
+                    }
+                }
+                fn has_early_exit(e: &Expr) -> bool {
+                    match &e.kind {
+                        ExprKind::Try(_) => true,
+                        ExprKind::Binary { left, right, .. } => has_early_exit(left) || has_early_exit(right),
+                        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::TryCast { expr, .. } | ExprKind::Await(expr) => has_early_exit(expr),
+                        ExprKind::Call { callee, args } => has_early_exit(callee) || args.iter().any(|a| has_early_exit(&a.value)),
+                        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => has_early_exit(target),
+                        ExprKind::Index { target, index } => has_early_exit(target) || has_early_exit(index),
+                        ExprKind::If { cond, then_block, else_branch } => {
+                            has_early_exit(cond)
+                                || block_has_early_exit(then_block)
+                                || else_branch.as_deref().is_some_and(has_early_exit)
+                        }
+                        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => block_has_early_exit(b),
+                        ExprKind::Match { scrutinee, arms } => {
+                            has_early_exit(scrutinee) || arms.iter().any(|a| has_early_exit(&a.body))
+                        }
+                        _ => false,
+                    }
+                }
+                fn block_has_early_exit(b: &Block) -> bool {
+                    b.stmts.iter().any(|s| match s {
+                        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+                        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => has_early_exit(value),
+                        Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => has_early_exit(expr),
+                        Stmt::While { cond, body, .. } => has_early_exit(cond) || block_has_early_exit(body),
+                        Stmt::For { iter, step, body, .. } => {
+                            has_early_exit(iter)
+                                || step.as_deref().is_some_and(has_early_exit)
+                                || block_has_early_exit(body)
+                        }
+                        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => block_has_early_exit(body),
+                        Stmt::Ghost { .. } => false,
+                    }) || b.tail.as_deref().is_some_and(has_early_exit)
+                }
+
+                let mut raw_parts = Vec::new();
+                collect_concat_parts(expr, &mut raw_parts);
+                // Fuse 3+ part string concatenations (including `f"..."` / `f"""..."""`) into ONE `TautBuf`!
+                if raw_parts.len() >= 3 && !raw_parts.iter().any(|p| has_early_exit(p)) {
+                    let sid = self.fresh_id();
+                    let sb = format!("__sb_{}", sid);
+                    let mut bstmts = Vec::with_capacity(raw_parts.len() + 1);
+                    bstmts.push(Stmt::Let {
+                        name: sb.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr { kind: ExprKind::Ident("buf_new".into()), span: sp }),
+                                args: Vec::new(),
+                            },
+                            span: sp,
+                        },
+                        is_mut: false,
+                        span: sp,
+                    });
+                    for p in raw_parts {
+                        if matches!(&p.kind, ExprKind::Str(s) if s.is_empty()) {
+                            continue;
+                        }
+                        let lp = self.lower_expr(p, var_types, ret_ty, None);
+                        bstmts.push(Stmt::Let {
+                            name: "_".into(),
+                            ty: None,
+                            value: Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr { kind: ExprKind::Ident("buf_push_str".into()), span: p.span }),
+                                    args: vec![
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(sb.clone()), span: p.span } },
+                                        CallArg { name: None, value: lp },
+                                    ],
+                                },
+                                span: p.span,
+                            },
+                            is_mut: false,
+                            span: p.span,
+                        });
+                    }
+                    return Expr {
+                        kind: ExprKind::Block(Block {
+                            stmts: bstmts,
+                            tail: Some(Box::new(Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr { kind: ExprKind::Ident("buf_finish".into()), span: sp }),
+                                    args: vec![CallArg {
+                                        name: None,
+                                        value: Expr { kind: ExprKind::Ident(sb), span: sp },
+                                    }],
+                                },
+                                span: sp,
+                            })),
+                            span: sp,
+                        }),
+                        span: sp,
+                    };
+                }
+                let ExprKind::Binary { op, left, right } = &expr.kind else { unreachable!() };
+                let ll = self.lower_expr(left, var_types, ret_ty, None);
+                let lr = self.lower_expr(right, var_types, ret_ty, None);
+                ExprKind::Binary {
+                    op: *op,
+                    left: Box::new(ll),
+                    right: Box::new(lr),
+                }
+            }
             ExprKind::Binary { op, left, right } => {
                 let arith_exp = if matches!(
                     op,
@@ -1785,6 +1899,55 @@ impl LowerCtx {
                                             }),
                                             args: full_args,
                                         }
+                                    }
+                                } else if field == "display"
+                                    && args.is_empty()
+                                    && matches!(
+                                        name.as_str(),
+                                        "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                                        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+                                        | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
+                                    )
+                                {
+                                    match name.as_str() {
+                                        "Text" => return lowered_target,
+                                        "Int" | "Int64" | "ISize" => ExprKind::Call {
+                                            callee: Box::new(Expr { kind: ExprKind::Ident("int_to_text".into()), span: callee.span }),
+                                            args: vec![CallArg { name: None, value: lowered_target }],
+                                        },
+                                        "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" => ExprKind::Call {
+                                            callee: Box::new(Expr { kind: ExprKind::Ident("int_to_text".into()), span: callee.span }),
+                                            args: vec![CallArg {
+                                                name: None,
+                                                value: Expr {
+                                                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Int") },
+                                                    span: sp,
+                                                },
+                                            }],
+                                        },
+                                        "Float" | "Float64" => ExprKind::Call {
+                                            callee: Box::new(Expr { kind: ExprKind::Ident("float_to_text".into()), span: callee.span }),
+                                            args: vec![CallArg { name: None, value: lowered_target }],
+                                        },
+                                        "Float32" | "Float16" | "BFloat16" => ExprKind::Call {
+                                            callee: Box::new(Expr { kind: ExprKind::Ident("float_to_text".into()), span: callee.span }),
+                                            args: vec![CallArg {
+                                                name: None,
+                                                value: Expr {
+                                                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
+                                                    span: sp,
+                                                },
+                                            }],
+                                        },
+                                        _ => ExprKind::If {
+                                            cond: Box::new(lowered_target),
+                                            then_block: Block {
+                                                stmts: Vec::new(),
+                                                tail: Some(Box::new(Expr { kind: ExprKind::Str("true".into()), span: sp })),
+                                                span: sp,
+                                            },
+                                            else_branch: Some(Box::new(Expr { kind: ExprKind::Str("false".into()), span: sp })),
+                                        },
                                     }
                                 } else {
                                     // Callable record field `obj.callback(args)` -> `__call_closure(obj.callback, args...)`

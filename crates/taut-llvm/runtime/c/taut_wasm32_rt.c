@@ -21,14 +21,73 @@ void taut_trace_push(int64_t f, int64_t fi, int64_t l) { (void)f; (void)fi; (voi
 void taut_trace_pop(void) {}
 int64_t taut_rt_panic(int64_t m, int64_t fi, int64_t l) { (void)m; (void)fi; (void)l; __builtin_trap(); }
 void taut_rt_overflow_trap(int64_t line) { (void)line; __builtin_trap(); }
-int64_t taut_rt_print_int(int64_t v) { return v; }
-int64_t taut_rt_print_float(int64_t bits) { (void)bits; return 0; }
-int64_t taut_rt_print_bool(int64_t v) { (void)v; return 0; }
-int64_t taut_rt_print_text(int64_t s) { (void)s; return 0; }
-int64_t taut_rt_print_int_part(int64_t v) { return v; }
-int64_t taut_rt_print_float_part(int64_t bits) { (void)bits; return 0; }
-int64_t taut_rt_print_bool_part(int64_t v) { (void)v; return 0; }
-int64_t taut_rt_print_text_part(int64_t s) { (void)s; return 0; }
+
+/* Zero-import Wasm32 stdout capture buffer (outside Perceus g_live tracking). */
+static uint8_t* g_wasm_stdout = NULL;
+static uint32_t g_wasm_stdout_len = 0;
+static uint32_t g_wasm_stdout_cap = 0;
+
+static void wasm_stdout_append(const void* data, size_t n) {
+    if (n == 0) return;
+    if ((uint64_t)g_wasm_stdout_len + (uint64_t)n > (uint64_t)g_wasm_stdout_cap) {
+        uint32_t nc = g_wasm_stdout_cap ? g_wasm_stdout_cap * 2 : 256;
+        while ((uint64_t)nc < (uint64_t)g_wasm_stdout_len + (uint64_t)n) nc *= 2;
+        uint8_t* nb = (uint8_t*)wasm_big_alloc((size_t)nc);
+        if (g_wasm_stdout && g_wasm_stdout_len > 0) {
+            memcpy(nb, g_wasm_stdout, (size_t)g_wasm_stdout_len);
+        }
+        if (g_wasm_stdout) wasm_big_free(g_wasm_stdout, (size_t)g_wasm_stdout_cap);
+        g_wasm_stdout = nb;
+        g_wasm_stdout_cap = nc;
+    }
+    memcpy(g_wasm_stdout + g_wasm_stdout_len, data, n);
+    g_wasm_stdout_len += (uint32_t)n;
+}
+
+static void wasm_stdout_append_i64(int64_t v) {
+    char tmp[32];
+    int n = 0;
+    uint64_t uv;
+    if (v < 0) {
+        wasm_stdout_append("-", 1);
+        uv = (uint64_t)(-(v + 1)) + 1ULL;
+    } else {
+        uv = (uint64_t)v;
+    }
+    if (uv == 0) {
+        tmp[n++] = '0';
+    } else {
+        while (uv > 0) {
+            tmp[n++] = (char)('0' + (uv % 10));
+            uv /= 10;
+        }
+        for (int a = 0, b = n - 1; a < b; a++, b--) {
+            char c = tmp[a]; tmp[a] = tmp[b]; tmp[b] = c;
+        }
+    }
+    wasm_stdout_append(tmp, (size_t)n);
+}
+
+int64_t taut_float_to_text(int64_t bits);
+
+int64_t taut_rt_print_int_part(int64_t v) { wasm_stdout_append_i64(v); return v; }
+int64_t taut_rt_print_int(int64_t v) { wasm_stdout_append_i64(v); wasm_stdout_append("\n", 1); return v; }
+int64_t taut_rt_print_float_part(int64_t bits) {
+    int64_t t = taut_float_to_text(bits);
+    if (t) { TautObj* h = (TautObj*)(uintptr_t)t; wasm_stdout_append(h->fields, (size_t)h->len); taut_rc_dec(t); }
+    return 0;
+}
+int64_t taut_rt_print_float(int64_t bits) { taut_rt_print_float_part(bits); wasm_stdout_append("\n", 1); return 0; }
+int64_t taut_rt_print_bool_part(int64_t v) {
+    if (v) wasm_stdout_append("true", 4); else wasm_stdout_append("false", 5);
+    return 0;
+}
+int64_t taut_rt_print_bool(int64_t v) { taut_rt_print_bool_part(v); wasm_stdout_append("\n", 1); return 0; }
+int64_t taut_rt_print_text_part(int64_t s) {
+    if (s) { TautObj* h = (TautObj*)(uintptr_t)s; wasm_stdout_append(h->fields, (size_t)h->len); }
+    return 0;
+}
+int64_t taut_rt_print_text(int64_t s) { taut_rt_print_text_part(s); wasm_stdout_append("\n", 1); return 0; }
 
 int64_t taut_byte_at(int64_t s, int64_t idx) {
     if (s == 0 || idx < 0) return -1;
@@ -148,7 +207,99 @@ int64_t taut_float_to_text(int64_t bits) {
     return taut_text_new((int64_t)(uintptr_t)out, (int64_t)pos);
 }
 
-int64_t taut_parse_float(int64_t s) { (void)s; return 0; }
+/* Zero-libc IEEE-754 decimal float parser matching `strtod` semantics (signs, frac, exp, nan/inf). */
+int64_t taut_parse_float(int64_t s) {
+    if (s == 0) return 0;
+    TautObj* hdr = (TautObj*)(uintptr_t)s;
+    const uint8_t* p = (const uint8_t*)hdr->fields;
+    int64_t n = hdr->len;
+    int64_t i = 0;
+    while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\n' || p[i] == '\r')) i++;
+    if (i >= n) return 0;
+
+    int neg = 0;
+    if (p[i] == '-') { neg = 1; i++; }
+    else if (p[i] == '+') { i++; }
+    if (i >= n) return 0;
+
+    uint8_t c0 = (uint8_t)(p[i] | 32);
+    if (c0 == 'n' && i + 2 < n && (p[i + 1] | 32) == 'a' && (p[i + 2] | 32) == 'n') {
+        uint64_t qnan = 0x7FF8000000000000ULL | (neg ? (1ULL << 63) : 0ULL);
+        return (int64_t)qnan;
+    }
+    if (c0 == 'i' && i + 2 < n && (p[i + 1] | 32) == 'n' && (p[i + 2] | 32) == 'f') {
+        uint64_t inf = 0x7FF0000000000000ULL | (neg ? (1ULL << 63) : 0ULL);
+        return (int64_t)inf;
+    }
+
+    uint64_t mant = 0;
+    int sig_digits = 0;
+    int exp10 = 0;
+    int saw_digit = 0;
+    while (i < n && p[i] >= '0' && p[i] <= '9') {
+        saw_digit = 1;
+        uint64_t d = (uint64_t)(p[i] - '0');
+        if (sig_digits < 19) {
+            if (mant != 0 || d != 0) {
+                mant = mant * 10ULL + d;
+                sig_digits++;
+            }
+        } else {
+            exp10++;
+        }
+        i++;
+    }
+    if (i < n && p[i] == '.') {
+        i++;
+        while (i < n && p[i] >= '0' && p[i] <= '9') {
+            saw_digit = 1;
+            uint64_t d = (uint64_t)(p[i] - '0');
+            if (sig_digits < 19) {
+                if (mant != 0 || d != 0) {
+                    mant = mant * 10ULL + d;
+                    sig_digits++;
+                }
+                exp10--;
+            }
+            i++;
+        }
+    }
+    if (!saw_digit) return 0;
+    if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+        i++;
+        int eneg = 0;
+        if (i < n && p[i] == '-') { eneg = 1; i++; }
+        else if (i < n && p[i] == '+') { i++; }
+        int ev = 0;
+        while (i < n && p[i] >= '0' && p[i] <= '9') {
+            if (ev < 10000) ev = ev * 10 + (int)(p[i] - '0');
+            i++;
+        }
+        exp10 += eneg ? -ev : ev;
+    }
+
+    double val = (double)mant;
+    if (mant != 0 && exp10 != 0) {
+        static const double pow_pos[9] = { 1e1, 1e2, 1e4, 1e8, 1e16, 1e32, 1e64, 1e128, 1e256 };
+        static const double pow_neg[9] = { 1e-1, 1e-2, 1e-4, 1e-8, 1e-16, 1e-32, 1e-64, 1e-128, 1e-256 };
+        int ae = exp10 < 0 ? -exp10 : exp10;
+        if (ae > 350) {
+            val = exp10 > 0 ? __builtin_inf() : 0.0;
+        } else {
+            const double* tbl = exp10 > 0 ? pow_pos : pow_neg;
+            for (int bit = 0; bit < 9 && ae > 0; bit++) {
+                if (ae & (1 << bit)) {
+                    val *= tbl[bit];
+                    ae &= ~(1 << bit);
+                }
+            }
+        }
+    }
+    if (neg) val = -val;
+    union { double d; int64_t i; } u;
+    u.d = val;
+    return u.i;
+}
 
 typedef struct { uint8_t* data; uint32_t _pad0; uint64_t len; uint64_t cap; } TautBuf;
 static TautBuf* g_buf_fl = NULL;
@@ -628,4 +779,19 @@ __attribute__((export_name("taut_wasm_box_slot")))
 int64_t taut_wasm_box_slot(int64_t box) {
     if (box == 0) return 0;
     return (int64_t)(uintptr_t)&((TautObj*)(uintptr_t)box)->fields[0];
+}
+
+__attribute__((export_name("taut_wasm_stdout_ptr")))
+int32_t taut_wasm_stdout_ptr(void) {
+    return g_wasm_stdout ? (int32_t)(uintptr_t)g_wasm_stdout : 0;
+}
+
+__attribute__((export_name("taut_wasm_stdout_len")))
+int32_t taut_wasm_stdout_len(void) {
+    return (int32_t)g_wasm_stdout_len;
+}
+
+__attribute__((export_name("taut_wasm_stdout_clear")))
+void taut_wasm_stdout_clear(void) {
+    g_wasm_stdout_len = 0;
 }

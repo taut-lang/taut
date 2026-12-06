@@ -166,6 +166,12 @@ impl LowerCtx {
         id
     }
 
+    pub(super) fn fresh_closure_id(&mut self) -> usize {
+        let id = self.next_closure_id;
+        self.next_closure_id += 1;
+        id
+    }
+
     pub(super) fn resolve_alias(&self, ty: &TypeExpr) -> TypeExpr {
         let mut cur = ty.clone();
         for _ in 0..8 {
@@ -859,6 +865,15 @@ impl LowerCtx {
                     if fname.starts_with("simd_u8x16_") {
                         return named_ty("UInt8x16");
                     }
+                    if fname == "f32_from_bits" {
+                        return named_ty("Float32");
+                    }
+                    if fname == "f64_from_bits" {
+                        return named_ty("Float");
+                    }
+                    if matches!(fname.as_str(), "f32_to_bits" | "f64_to_bits" | "float_bits") {
+                        return named_ty("Int");
+                    }
                     if matches!(
                         fname.as_str(),
                         "str_slice"
@@ -1102,6 +1117,21 @@ impl LowerCtx {
                             }
                         }
                         _ => {}
+                    }
+                    if field == "display"
+                        && args.is_empty()
+                        && matches!(
+                            self.resolve_alias(&self.infer_expr_ty(target, var_types)),
+                            TypeExpr::Named { ref name, .. }
+                                if matches!(
+                                    name.as_str(),
+                                    "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                                    | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+                                    | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
+                                )
+                        )
+                    {
+                        return named_ty("Text");
                     }
                     let raw_fty = self.infer_expr_ty(callee, var_types);
                     if let TypeExpr::Fn { ret, .. } = self.resolve_alias(&raw_fty) {
@@ -1920,6 +1950,8 @@ impl LowerCtx {
 
     pub(super) fn lower_fn(&mut self, f: &FnDecl) -> FnDecl {
         let prev_fid = self.cur_file_id;
+        let prev_tmp_id = self.next_tmp_id;
+        self.next_tmp_id = 0;
         if f.span.file_id != 0 {
             self.cur_file_id = f.span.file_id;
         }
@@ -1930,6 +1962,7 @@ impl LowerCtx {
         let mut out = f.clone();
         out.body = self.lower_block(&f.body, &mut var_types, f.ret_ty.as_ref());
         self.cur_file_id = prev_fid;
+        self.next_tmp_id = prev_tmp_id;
         out
     }
 

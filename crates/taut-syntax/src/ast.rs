@@ -639,6 +639,7 @@ pub enum Stmt {
     For {
         binding: ForBinding,
         iter: Expr,
+        step: Option<Box<Expr>>,
         body: Block,
         span: Span,
     },

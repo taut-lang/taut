@@ -3567,10 +3567,11 @@ impl CheckerCtx {
                 Stmt::For {
                     binding,
                     iter,
+                    step,
                     body,
                     span,
                 } => {
-                    // 1. Check the once-evaluated `iter` expression FIRST in the pre-loop environment,
+                    // 1. Check the once-evaluated `iter` (and optional `step`) expression FIRST in the pre-loop environment,
                     // BEFORE widening variables mutated by `body`, so mutations inside `iter`
                     // (e.g. `for i in { x = 1.0; 0..n } { x = y }`) are properly widened for both
                     // loop entry and post-loop exit!
@@ -3585,6 +3586,22 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
+                    let step_is_positive = if let Some(se) = step {
+                        self.check_expr(
+                            se,
+                            cur_fn,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            var_types,
+                            mutable_vars,
+                            active_mutate,
+                            saw_return,
+                        );
+                        env.eval_abs_int(se, None).interval.min > 0
+                    } else {
+                        true
+                    };
                     let iter_ty = self.resolve_base_type(&self.infer_expr_type(iter, var_types));
                     // Pre-compute loop-body variable types including `binding` so method calls on
                     // the loop element receiver resolve `inout` arguments accurately.
@@ -3630,6 +3647,7 @@ impl CheckerCtx {
                     // Snapshot pre-loop range endpoints if `body` mutates any variable mentioned
                     // in `start` or `end` (so `i < end` never conflates entry bound with mutated `end`).
                     let range_bounds_snap: Option<(Expr, Expr, AbsInt, AbsInt)> =
+                        if step_is_positive {
                         if let ExprKind::Range { start, end } = &iter.kind {
                             let start_abs = env.eval_abs_int(start, None);
                             let end_abs = env.eval_abs_int(end, None);
@@ -3652,6 +3670,9 @@ impl CheckerCtx {
                                 (**end).clone()
                             };
                             Some((eff_start, eff_end, start_abs, end_abs))
+                        } else {
+                            None
+                        }
                         } else {
                             None
                         };

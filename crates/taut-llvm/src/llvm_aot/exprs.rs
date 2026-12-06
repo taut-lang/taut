@@ -2759,6 +2759,26 @@ impl<'a> LlvmFnGen<'a> {
                     if let Some(simd_res) = self.try_emit_simd_builtin(fname, args, expected_ty)? {
                         return Ok(simd_res);
                     }
+                    // Zero-cost IEEE-754 float bitcast intrinsics (all targets: Native/Wasm32/Freestanding)
+                    if matches!(
+                        fname.as_str(),
+                        "f32_from_bits" | "f32_to_bits" | "f64_from_bits" | "f64_to_bits"
+                    ) && args.len() == 1
+                    {
+                        let mut temps = Vec::new();
+                        let v = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        self.flush_temps(&temps);
+                        if matches!(fname.as_str(), "f32_from_bits" | "f32_to_bits") {
+                            let res = self.fresh_tmp();
+                            self.code
+                                .push_str(&format!("  {} = and i64 {}, 4294967295\n", res, v));
+                            return Ok(res);
+                        }
+                        return Ok(v);
+                    }
                     // Native LLVM hardware bit intrinsics
                     if matches!(
                         fname.as_str(),

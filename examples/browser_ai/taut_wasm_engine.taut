@@ -13,18 +13,6 @@
 import std.core.ops
 import std.nn.gguf
 
-pub union U32FloatBits {
-    u UInt32
-    f Float32
-}
-
-pure fn u32_bits_to_f32(bits Int) Float32 {
-    unsafe {
-        let x = U32FloatBits { u = (bits & 0xFFFFFFFF) as UInt32 }
-        x.f
-    }
-}
-
 pure fn push_int_dec(h Int, n Int) {
     if n == 0 {
         let _ = buf_push_byte(h, 48)
@@ -890,7 +878,7 @@ pub pure fn cpu_rmsnorm(x List[Float32], w_f32 Bytes, d Int, eps Float) List[Flo
     }
     let inv = if d > 0 { gpu_rsqrt(ss / (d as Float32) + (eps as Float32)) } else { 1.0f32 }
     for k in 0..d {
-        let wk = u32_bits_to_f32(bytes_read_u32_le(w_f32, k * 4) as Int)
+        let wk = f32_from_bits(bytes_read_u32_le(w_f32, k * 4) as Int)
         out[k] = x[k] * inv * wk
     }
     out
@@ -973,7 +961,7 @@ pure fn cpu_q8_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Floa
 pure fn cpu_add_f32_bytes(a List[Float32], bias_f32 Bytes, n Int) List[Float32] {
     var out = list_filled(n, 0.0f32)
     for i in 0..n {
-        out[i] = a[i] + u32_bits_to_f32(bytes_read_u32_le(bias_f32, i * 4) as Int)
+        out[i] = a[i] + f32_from_bits(bytes_read_u32_le(bias_f32, i * 4) as Int)
     }
     out
 }
@@ -1155,8 +1143,8 @@ pub pure fn cpu_model_create(
     m.vocab = vocab
     m.max_ctx = max_ctx
     m.is_neox = is_neox
-    m.rms_eps = u32_bits_to_f32(rms_eps_u32) as Float
-    m.rope_theta = u32_bits_to_f32(rope_theta_u32) as Float
+    m.rms_eps = f32_from_bits(rms_eps_u32) as Float
+    m.rope_theta = f32_from_bits(rope_theta_u32) as Float
     var layers List[CpuLayer] = []
     for _ in 0..n_layers {
         layers = push(layers, CpuLayer.default())

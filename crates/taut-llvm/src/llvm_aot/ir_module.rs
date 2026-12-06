@@ -104,7 +104,9 @@ fn emit_llvm_ir_units_inner(
     let mut fn_metas: BTreeMap<String, LlvmFnMeta> = BTreeMap::new();
     let mut syscall_map: BTreeMap<String, &'static str> = BTreeMap::new();
     for spec in CORE_SYSCALLS {
-        syscall_map.insert(spec.taut_name.to_string(), spec.c_symbol);
+        if !spec.c_symbol.is_empty() {
+            syscall_map.insert(spec.taut_name.to_string(), spec.c_symbol);
+        }
         fn_metas.insert(
             spec.taut_name.to_string(),
             LlvmFnMeta {
@@ -867,6 +869,9 @@ fn emit_llvm_ir_units_inner(
             ir.push_str("declare i64 @taut_sched_spawn_owned(i64)\n");
         }
         for spec in CORE_SYSCALLS {
+            if spec.c_symbol.is_empty() {
+                continue;
+            }
             let params = vec!["i64"; spec.arity].join(", ");
             ir.push_str(&format!("declare i64 @{}({})\n", spec.c_symbol, params));
         }

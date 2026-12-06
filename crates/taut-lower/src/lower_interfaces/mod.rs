@@ -378,11 +378,13 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                 Stmt::For {
                     binding,
                     iter,
+                    step,
                     body,
                     span,
                 } => Stmt::For {
                     binding: binding.clone(),
                     iter: subst_expr_types(iter, subst),
+                    step: step.as_deref().map(|e| Box::new(subst_expr_types(e, subst))),
                     body: subst_block_types(body, subst),
                     span: *span,
                 },
@@ -523,6 +525,7 @@ struct LowerCtx {
     c_callbacks: BTreeSet<String>,
     /// Counter for unique synthetic temporary / closure names
     next_tmp_id: usize,
+    next_closure_id: usize,
     /// Interface dynamic layouts
     dyn_interfaces: BTreeMap<String, DynInterfaceLayout>,
     /// Comptime & reflection context for evaluating generic `comptime if` / `comptime for` on monomorphization
@@ -660,6 +663,7 @@ where
         lifted_closures: Vec::new(),
         c_callbacks: BTreeSet::new(),
         next_tmp_id: 0,
+        next_closure_id: 0,
         dyn_interfaces: BTreeMap::new(),
         defer_stack: Vec::new(),
         comptime_ctx,

@@ -166,12 +166,31 @@ impl<'a> Evaluator<'a> {
                         Err(other) => return Err(other),
                     }
                 },
-                Stmt::For { binding, iter, body, .. } => {
+                Stmt::For { binding, iter, step, body, .. } => {
                     let items: Vec<CtVal> = match &iter.kind {
                         ExprKind::Range { start, end } => {
                             let s = expect_int(&self.eval_expr_env(start, env)?)?;
                             let e = expect_int(&self.eval_expr_env(end, env)?)?;
-                            (s..e).map(CtVal::Int).collect()
+                            let st = if let Some(se) = step {
+                                expect_int(&self.eval_expr_env(se, env)?)?
+                            } else {
+                                1
+                            };
+                            let mut out = Vec::new();
+                            if st > 0 {
+                                let mut cur = s;
+                                while cur < e {
+                                    out.push(CtVal::Int(cur));
+                                    cur = cur.saturating_add(st);
+                                }
+                            } else if st < 0 {
+                                let mut cur = s;
+                                while cur > e {
+                                    out.push(CtVal::Int(cur));
+                                    cur = cur.saturating_add(st);
+                                }
+                            }
+                            out
                         }
                         _ => match self.eval_expr_env(iter, env)? {
                             CtVal::List(xs) => xs,
@@ -1040,6 +1059,12 @@ impl<'a> Evaluator<'a> {
                     return Ok(CtVal::List(parts));
                 }
                 (CtVal::Text(s), "trim") => return Ok(CtVal::Text(s.trim().to_string())),
+                (CtVal::Text(s), "display") if vals.is_empty() => return Ok(CtVal::Text(s.clone())),
+                (CtVal::Int(n), "display") if vals.is_empty() => return Ok(CtVal::Text(n.to_string())),
+                (CtVal::Float(x), "display") if vals.is_empty() => return Ok(CtVal::Text(format!("{}", x))),
+                (CtVal::Bool(b), "display") if vals.is_empty() => {
+                    return Ok(CtVal::Text(if *b { "true" } else { "false" }.to_string()));
+                }
                 _ => {}
             }
         }
@@ -1067,6 +1092,30 @@ impl<'a> Evaluator<'a> {
         }
 
         match fname.as_str() {
+            "f32_from_bits" if vals.len() == 1 => {
+                let bits = expect_int(&vals[0])? as u32;
+                return Ok(CtVal::Float(f32::from_bits(bits) as f64));
+            }
+            "f32_to_bits" if vals.len() == 1 => {
+                let f = match &vals[0] {
+                    CtVal::Float(x) => *x as f32,
+                    CtVal::Int(n) => *n as f32,
+                    other => return Err(Flow::Err(format!("f32_to_bits expects float, got {:?}", other))),
+                };
+                return Ok(CtVal::Int(f.to_bits() as i64));
+            }
+            "f64_from_bits" if vals.len() == 1 => {
+                let bits = expect_int(&vals[0])? as u64;
+                return Ok(CtVal::Float(f64::from_bits(bits)));
+            }
+            "f64_to_bits" | "float_bits" if vals.len() == 1 => {
+                let f = match &vals[0] {
+                    CtVal::Float(x) => *x,
+                    CtVal::Int(n) => *n as f64,
+                    other => return Err(Flow::Err(format!("f64_to_bits expects float, got {:?}", other))),
+                };
+                return Ok(CtVal::Int(f.to_bits() as i64));
+            }
             "fns_with_attr" | "annotated_fns" if vals.len() == 1 => {
                 let aname = expect_text(&vals[0])?;
                 return Ok(CtVal::List(self.ctx.fns_with_attr_of_program(&aname)));

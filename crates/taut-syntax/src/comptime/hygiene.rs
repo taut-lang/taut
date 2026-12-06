@@ -42,8 +42,10 @@ pub(super) fn block_mentions_type_params(blk: &Block, tps: &BTreeSet<String>) ->
         Stmt::While { cond, body, .. } => {
             expr_mentions_type_params(cond, tps) || block_mentions_type_params(body, tps)
         }
-        Stmt::For { iter, body, .. } => {
-            expr_mentions_type_params(iter, tps) || block_mentions_type_params(body, tps)
+        Stmt::For { iter, step, body, .. } => {
+            expr_mentions_type_params(iter, tps)
+                || step.as_deref().is_some_and(|e| expr_mentions_type_params(e, tps))
+                || block_mentions_type_params(body, tps)
         }
         Stmt::Mutate { body, .. }
         | Stmt::Phase { body, .. }
@@ -176,10 +178,14 @@ pub(super) fn hygienize_block(
             Stmt::For {
                 binding,
                 iter,
+                step,
                 body,
                 ..
             } => {
                 hygienize_expr(iter, param_set, renames, hyg_id);
+                if let Some(se) = step {
+                    hygienize_expr(se, param_set, renames, hyg_id);
+                }
                 let mut inner_renames = renames.clone();
                 match binding {
                     ForBinding::Ident(nm) => {
@@ -453,8 +459,11 @@ pub(super) fn subst_block_params(blk: &mut Block, subst: &BTreeMap<String, Expr>
                 subst_expr_params(cond, subst);
                 subst_block_params(body, subst);
             }
-            Stmt::For { iter, body, .. } => {
+            Stmt::For { iter, step, body, .. } => {
                 subst_expr_params(iter, subst);
+                if let Some(se) = step {
+                    subst_expr_params(se, subst);
+                }
                 subst_block_params(body, subst);
             }
             Stmt::Mutate { body, .. }
@@ -488,8 +497,11 @@ pub(super) fn subst_ctval_in_block(blk: &mut Block, binding: &str, val: &CtVal) 
                 subst_ctval_in_expr(cond, binding, val);
                 subst_ctval_in_block(body, binding, val);
             }
-            Stmt::For { iter, body, .. } => {
+            Stmt::For { iter, step, body, .. } => {
                 subst_ctval_in_expr(iter, binding, val);
+                if let Some(se) = step {
+                    subst_ctval_in_expr(se, binding, val);
+                }
                 subst_ctval_in_block(body, binding, val);
             }
             Stmt::Mutate { body, .. }
@@ -912,8 +924,11 @@ pub(super) fn collect_callees_block(blk: &Block, out: &mut Vec<String>, seen: &m
                 collect_callees_expr(cond, out, seen);
                 collect_callees_block(body, out, seen);
             }
-            Stmt::For { iter, body, .. } => {
+            Stmt::For { iter, step, body, .. } => {
                 collect_callees_expr(iter, out, seen);
+                if let Some(se) = step {
+                    collect_callees_expr(se, out, seen);
+                }
                 collect_callees_block(body, out, seen);
             }
             Stmt::Mutate { body, .. }

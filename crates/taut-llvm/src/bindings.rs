@@ -355,6 +355,16 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
   function heapBytes() {\n\
     return ex.taut_wasm_heap_bytes ? Number(ex.taut_wasm_heap_bytes()) : ex.memory.buffer.byteLength;\n\
   }\n\
+  function readStdout() {\n\
+    if (!ex.taut_wasm_stdout_ptr || !ex.taut_wasm_stdout_len) return '';\n\
+    const len = ex.taut_wasm_stdout_len();\n\
+    if (len <= 0) return '';\n\
+    const ptr = ex.taut_wasm_stdout_ptr();\n\
+    return _dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));\n\
+  }\n\
+  function clearStdout() {\n\
+    if (ex.taut_wasm_stdout_clear) ex.taut_wasm_stdout_clear();\n\
+  }\n\
   return {\n\
     exports: ex,\n\
     writeText,\n\
@@ -366,7 +376,9 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
     freeHandle,\n\
     boxHandle,\n\
     liveObjects,\n\
-    heapBytes,\n",
+    heapBytes,\n\
+    readStdout,\n\
+    clearStdout,\n",
     );
 
     let root_pkg = program.file_packages.get(1).copied();

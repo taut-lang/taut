@@ -1642,14 +1642,6 @@ pub(super) fn declare_core_syscalls(
     fn_metas: &mut BTreeMap<String, FnMeta>,
 ) -> Result<(), String> {
     for spec in CORE_SYSCALLS {
-        let fid = if spec.c_symbol == "taut_str_concat" {
-            str_concat_id
-        } else if spec.c_symbol == "taut_raw_memcpy" {
-            raw_memcpy_id
-        } else {
-            declare_sig(module, spec.c_symbol, spec.arity, true)?
-        };
-        func_ids.insert(spec.taut_name.to_string(), fid);
         fn_metas.insert(
             spec.taut_name.to_string(),
             FnMeta {
@@ -1659,6 +1651,17 @@ pub(super) fn declare_core_syscalls(
                 returns_rc: spec.returns_rc,
             },
         );
+        if spec.c_symbol.is_empty() {
+            continue;
+        }
+        let fid = if spec.c_symbol == "taut_str_concat" {
+            str_concat_id
+        } else if spec.c_symbol == "taut_raw_memcpy" {
+            raw_memcpy_id
+        } else {
+            declare_sig(module, spec.c_symbol, spec.arity, true)?
+        };
+        func_ids.insert(spec.taut_name.to_string(), fid);
     }
     Ok(())
 }
