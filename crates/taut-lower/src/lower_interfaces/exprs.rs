@@ -441,103 +441,7 @@ impl LowerCtx {
                 }
             }
             ExprKind::Index { target, index } => {
-                let lt = self.lower_expr(target, var_types, ret_ty, None);
-                let raw_tty = self.infer_expr_ty(&lt, var_types);
-                let tty = self.resolve_alias(&raw_tty);
-                if let ExprKind::Range { start, end } = &index.kind {
-                    let ls = self.lower_expr(start, var_types, ret_ty, Some(&named_ty("Int")));
-                    let le = self.lower_expr(end, var_types, ret_ty, Some(&named_ty("Int")));
-                    match &tty {
-                        TypeExpr::Named { name, .. } if name == "Text" => {
-                            return Expr {
-                                kind: ExprKind::Call {
-                                    callee: Box::new(Expr {
-                                        kind: ExprKind::Ident("str_slice".into()),
-                                        span: sp,
-                                    }),
-                                    args: vec![
-                                        CallArg { name: None, value: lt },
-                                        CallArg { name: None, value: ls },
-                                        CallArg { name: None, value: le },
-                                    ],
-                                },
-                                span: sp,
-                            };
-                        }
-                        TypeExpr::Named { name, .. } if name == "Bytes" => {
-                            let helper = self.ensure_builtin_bytes_slice_copy(sp);
-                            return Expr {
-                                kind: ExprKind::Call {
-                                    callee: Box::new(Expr {
-                                        kind: ExprKind::Ident(helper),
-                                        span: sp,
-                                    }),
-                                    args: vec![
-                                        CallArg { name: None, value: lt },
-                                        CallArg { name: None, value: ls },
-                                        CallArg { name: None, value: le },
-                                    ],
-                                },
-                                span: sp,
-                            };
-                        }
-                        TypeExpr::Named { name, .. } if name == "List" => {
-                            return Expr {
-                                kind: ExprKind::Call {
-                                    callee: Box::new(Expr {
-                                        kind: ExprKind::Ident("list_slice".into()),
-                                        span: sp,
-                                    }),
-                                    args: vec![
-                                        CallArg { name: None, value: lt },
-                                        CallArg { name: None, value: ls },
-                                        CallArg { name: None, value: le },
-                                    ],
-                                },
-                                span: sp,
-                            };
-                        }
-                        _ => {}
-                    }
-                }
-                let li = self.lower_expr(index, var_types, ret_ty, None);
-                if matches!(&tty, TypeExpr::Named { name, .. } if name == "Bytes") {
-                    return Expr {
-                        kind: ExprKind::Call {
-                            callee: Box::new(Expr {
-                                kind: ExprKind::Ident("bytes_get".into()),
-                                span: sp,
-                            }),
-                            args: vec![
-                                CallArg { name: None, value: lt },
-                                CallArg { name: None, value: li },
-                            ],
-                        },
-                        span: sp,
-                    };
-                }
-                if matches!(&tty, TypeExpr::Named { name, .. } if name == "BytesSlice") {
-                    return Expr {
-                        kind: ExprKind::Call {
-                            callee: Box::new(Expr {
-                                kind: ExprKind::Ident("slice_get".into()),
-                                span: sp,
-                            }),
-                            args: vec![
-                                CallArg { name: None, value: lt },
-                                CallArg { name: None, value: li },
-                            ],
-                        },
-                        span: sp,
-                    };
-                }
-                if let Some(call_expr) = self.lower_user_op("index", lt.clone(), Some(li.clone()), var_types, sp) {
-                    return call_expr;
-                }
-                ExprKind::Index {
-                    target: Box::new(lt),
-                    index: Box::new(li),
-                }
+                return self.lower_index_or_slice_expr(target, index, var_types, ret_ty, sp);
             }
             ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
                 target: Box::new(self.lower_expr(target, var_types, ret_ty, None)),
@@ -3345,6 +3249,7 @@ impl LowerCtx {
         fn_name
     }
 
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn lower_builtin_container_method(
         &mut self,
@@ -3714,6 +3619,148 @@ impl LowerCtx {
                     span: sp,
                 })
             }
+            ("Bytes" | "Text", _, _) => self.lower_builtin_bytes_text_method(
+                tname,
+                field,
+                raw_target,
+                lowered_target,
+                args,
+                var_types,
+                ret_ty,
+                callee_span,
+                sp,
+            ),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_index_or_slice_expr(
+        &mut self,
+        target: &Expr,
+        index: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Expr {
+        let lt = self.lower_expr(target, var_types, ret_ty, None);
+        let raw_tty = self.infer_expr_ty(&lt, var_types);
+        let tty = self.resolve_alias(&raw_tty);
+        if let ExprKind::Range { start, end } = &index.kind {
+            let ls = self.lower_expr(start, var_types, ret_ty, Some(&named_ty("Int")));
+            let le = self.lower_expr(end, var_types, ret_ty, Some(&named_ty("Int")));
+            match &tty {
+                TypeExpr::Named { name, .. } if name == "Text" => {
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("str_slice".into()),
+                                span: sp,
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: lt },
+                                CallArg { name: None, value: ls },
+                                CallArg { name: None, value: le },
+                            ],
+                        },
+                        span: sp,
+                    };
+                }
+                TypeExpr::Named { name, .. } if name == "Bytes" => {
+                    let helper = self.ensure_builtin_bytes_slice_copy(sp);
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident(helper),
+                                span: sp,
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: lt },
+                                CallArg { name: None, value: ls },
+                                CallArg { name: None, value: le },
+                            ],
+                        },
+                        span: sp,
+                    };
+                }
+                TypeExpr::Named { name, .. } if name == "List" => {
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("list_slice".into()),
+                                span: sp,
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: lt },
+                                CallArg { name: None, value: ls },
+                                CallArg { name: None, value: le },
+                            ],
+                        },
+                        span: sp,
+                    };
+                }
+                _ => {}
+            }
+        }
+        let li = self.lower_expr(index, var_types, ret_ty, None);
+        if matches!(&tty, TypeExpr::Named { name, .. } if name == "Bytes") {
+            return Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("bytes_get".into()),
+                        span: sp,
+                    }),
+                    args: vec![
+                        CallArg { name: None, value: lt },
+                        CallArg { name: None, value: li },
+                    ],
+                },
+                span: sp,
+            };
+        }
+        if matches!(&tty, TypeExpr::Named { name, .. } if name == "BytesSlice") {
+            return Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("slice_get".into()),
+                        span: sp,
+                    }),
+                    args: vec![
+                        CallArg { name: None, value: lt },
+                        CallArg { name: None, value: li },
+                    ],
+                },
+                span: sp,
+            };
+        }
+        if let Some(call_expr) = self.lower_user_op("index", lt.clone(), Some(li.clone()), var_types, sp) {
+            return call_expr;
+        }
+        Expr {
+            kind: ExprKind::Index {
+                target: Box::new(lt),
+                index: Box::new(li),
+            },
+            span: sp,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_builtin_bytes_text_method(
+        &mut self,
+        type_name: &str,
+        field: &str,
+        raw_target: &Expr,
+        lowered_target: Expr,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        callee_span: Span,
+        sp: Span,
+    ) -> Option<Expr> {
+        match (type_name, field, args.len()) {
             ("Bytes", "len", 0) => Some(Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
