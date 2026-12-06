@@ -138,28 +138,52 @@ impl Bytes {
         bytes_read_u64_be(self, off)
     }
 
-    pub fn write_u16_le(inout self, off Int, val UInt16) {
+    pub pure fn write_u16_le(inout self, off Int, val UInt16) {
         self = bytes_write_u16_le(self, off, val)
     }
 
-    pub fn write_u16_be(inout self, off Int, val UInt16) {
+    pub pure fn write_u16_be(inout self, off Int, val UInt16) {
         self = bytes_write_u16_be(self, off, val)
     }
 
-    pub fn write_u32_le(inout self, off Int, val UInt32) {
+    pub pure fn write_u32_le(inout self, off Int, val UInt32) {
         self = bytes_write_u32_le(self, off, val)
     }
 
-    pub fn write_u32_be(inout self, off Int, val UInt32) {
+    pub pure fn write_u32_be(inout self, off Int, val UInt32) {
         self = bytes_write_u32_be(self, off, val)
     }
 
-    pub fn write_u64_le(inout self, off Int, val UInt64) {
+    pub pure fn write_u64_le(inout self, off Int, val UInt64) {
         self = bytes_write_u64_le(self, off, val)
     }
 
-    pub fn write_u64_be(inout self, off Int, val UInt64) {
+    pub pure fn write_u64_be(inout self, off Int, val UInt64) {
         self = bytes_write_u64_be(self, off, val)
+    }
+
+    pub pure fn push_u16_le(inout self, val Int) {
+        self = bytes_push_u16_le(self, val)
+    }
+
+    pub pure fn push_u16_be(inout self, val Int) {
+        self = bytes_push_u16_be(self, val)
+    }
+
+    pub pure fn push_u32_le(inout self, val Int) {
+        self = bytes_push_u32_le(self, val)
+    }
+
+    pub pure fn push_u32_be(inout self, val Int) {
+        self = bytes_push_u32_be(self, val)
+    }
+
+    pub pure fn push_u64_le(inout self, val Int) {
+        self = bytes_push_u64_le(self, val)
+    }
+
+    pub pure fn push_u64_be(inout self, val Int) {
+        self = bytes_push_u64_be(self, val)
     }
 
     pub pure fn slice(self, start Int, end Int) BytesSlice {

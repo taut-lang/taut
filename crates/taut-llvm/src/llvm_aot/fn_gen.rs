@@ -30,6 +30,7 @@ impl<'a> LlvmFnGen<'a> {
         string_intern: &'a mut BTreeMap<String, String>,
         unit_enum_tags: &'a mut BTreeSet<i64>,
         rcmask_globals: &'a mut Vec<(String, Vec<u64>)>,
+        const_obj_globals: &'a mut Vec<(String, i64, i64, i64, Vec<u8>)>,
         debug_sp_id: Option<u32>,
         dbg_locs: &'a mut Vec<(u32, u32, u32, u32)>,
         next_md_id: &'a mut u32,
@@ -62,6 +63,7 @@ impl<'a> LlvmFnGen<'a> {
             string_intern,
             unit_enum_tags,
             rcmask_globals,
+            const_obj_globals,
             debug_sp_id,
             dbg_locs,
             next_md_id,
@@ -198,6 +200,118 @@ impl<'a> LlvmFnGen<'a> {
         let name = format!(".rcmask.{}.{}", self.string_prefix, self.rcmask_globals.len());
         self.rcmask_globals.push((name.clone(), words.to_vec()));
         name
+    }
+
+    pub(super) fn intern_const_obj_global(&mut self, tag: i64, len: i64, cap: i64, bytes: Vec<u8>) -> String {
+        for (existing_name, etag, elen, ecap, ebytes) in self.const_obj_globals.iter() {
+            if *etag == tag && *elen == len && *ecap == cap && *ebytes == bytes {
+                return existing_name.clone();
+            }
+        }
+        let name = format!(".cobj.{}.{}", self.string_prefix, self.const_obj_globals.len());
+        self.const_obj_globals.push((name.clone(), tag, len, cap, bytes));
+        name
+    }
+
+    pub(super) fn try_eval_const_scalar_word(&self, e: &Expr, expected_elem_ty: Option<&TypeExpr>) -> Option<i64> {
+        let exp_name = expected_elem_ty.and_then(|t| match resolve_alias_ty(t, self.alias_bases) {
+            TypeExpr::Named { name, .. } => Some(name),
+            _ => None,
+        });
+        if matches!(exp_name.as_deref(), Some("Float16" | "BFloat16")) {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Int(n) => match exp_name.as_deref() {
+                Some("Float32") => Some((*n as f32).to_bits() as u32 as i64),
+                Some("Float" | "Float64") => Some((*n as f64).to_bits() as i64),
+                _ => Some(*n),
+            },
+            ExprKind::Float(x) => match exp_name.as_deref() {
+                Some("Float32") => Some((*x as f32).to_bits() as u32 as i64),
+                _ => Some(x.to_bits() as i64),
+            },
+            ExprKind::Bool(b) => Some(if *b { 1 } else { 0 }),
+            ExprKind::Unary { op: UnOp::Neg, expr: operand } => match &operand.kind {
+                ExprKind::Int(n) => {
+                    let v = n.wrapping_neg();
+                    match exp_name.as_deref() {
+                        Some("Float32") => Some((v as f32).to_bits() as u32 as i64),
+                        Some("Float" | "Float64") => Some((v as f64).to_bits() as i64),
+                        _ => Some(v),
+                    }
+                }
+                ExprKind::Float(x) => {
+                    let v = -*x;
+                    match exp_name.as_deref() {
+                        Some("Float32") => Some((v as f32).to_bits() as u32 as i64),
+                        _ => Some(v.to_bits() as i64),
+                    }
+                }
+                _ => None,
+            },
+            ExprKind::Cast { expr: inner, ty } => {
+                let target_name = match resolve_alias_ty(ty, self.alias_bases) {
+                    TypeExpr::Named { name, .. } => name,
+                    _ => return None,
+                };
+                match target_name.as_str() {
+                    "Float16" | "BFloat16" => None,
+                    "Float32" => match &inner.kind {
+                        ExprKind::Float(x) => Some((*x as f32).to_bits() as u32 as i64),
+                        ExprKind::Int(n) => Some((*n as f32).to_bits() as u32 as i64),
+                        ExprKind::Unary { op: UnOp::Neg, expr: operand } => match &operand.kind {
+                            ExprKind::Float(x) => Some(((-*x) as f32).to_bits() as u32 as i64),
+                            ExprKind::Int(n) => Some((n.wrapping_neg() as f32).to_bits() as u32 as i64),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    "Float" | "Float64" => match &inner.kind {
+                        ExprKind::Float(x) => Some(x.to_bits() as i64),
+                        ExprKind::Int(n) => Some((*n as f64).to_bits() as i64),
+                        ExprKind::Unary { op: UnOp::Neg, expr: operand } => match &operand.kind {
+                            ExprKind::Float(x) => Some((-*x).to_bits() as i64),
+                            ExprKind::Int(n) => Some((n.wrapping_neg() as f64).to_bits() as i64),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    "Int" | "Int64" | "UInt64" | "USize" => self.try_eval_const_scalar_word(inner, None),
+                    "Int32" => self.try_eval_const_scalar_word(inner, None).map(|v| v as i32 as i64),
+                    "UInt32" => self.try_eval_const_scalar_word(inner, None).map(|v| v as u32 as i64),
+                    "Int16" => self.try_eval_const_scalar_word(inner, None).map(|v| v as i16 as i64),
+                    "UInt16" => self.try_eval_const_scalar_word(inner, None).map(|v| v as u16 as i64),
+                    "Int8" => self.try_eval_const_scalar_word(inner, None).map(|v| v as i8 as i64),
+                    "UInt8" => self.try_eval_const_scalar_word(inner, None).map(|v| v as u8 as i64),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn try_pack_const_scalar_bytes(
+        &self,
+        elems: &[Expr],
+        expected_elem_ty: Option<&TypeExpr>,
+        stride: usize,
+    ) -> Option<Vec<u8>> {
+        let total_bytes = elems.len() * stride;
+        let padded_bytes = total_bytes.div_ceil(8).max(1) * 8;
+        let mut out = Vec::with_capacity(padded_bytes);
+        for e in elems {
+            let w = self.try_eval_const_scalar_word(e, expected_elem_ty)?;
+            match stride {
+                1 => out.push(w as u8),
+                2 => out.extend_from_slice(&(w as u16).to_le_bytes()),
+                4 => out.extend_from_slice(&(w as u32).to_le_bytes()),
+                8 => out.extend_from_slice(&w.to_le_bytes()),
+                _ => return None,
+            }
+        }
+        out.resize(padded_bytes, 0);
+        Some(out)
     }
 
     pub(super) fn emit_unit_enum_const(&mut self, tag: i64) -> String {

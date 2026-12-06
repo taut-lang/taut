@@ -339,6 +339,7 @@ fn emit_llvm_ir_units_inner(
         string_intern: BTreeMap<String, String>,
         unit_enum_tags: BTreeSet<i64>,
         rcmask_globals: Vec<(String, Vec<u64>)>,
+        const_obj_globals: Vec<(String, i64, i64, i64, Vec<u8>)>,
         dbg_subprograms: Vec<(u32, String, String, u32, u32)>,
         dbg_locs: Vec<(u32, u32, u32, u32)>,
         next_md_id: u32,
@@ -383,6 +384,7 @@ fn emit_llvm_ir_units_inner(
             string_intern: BTreeMap::new(),
             unit_enum_tags: BTreeSet::new(),
             rcmask_globals: Vec::new(),
+            const_obj_globals: Vec::new(),
             dbg_subprograms: Vec::new(),
             dbg_locs: Vec::new(),
             next_md_id: md_start,
@@ -458,6 +460,7 @@ fn emit_llvm_ir_units_inner(
             &mut acc.string_intern,
             &mut acc.unit_enum_tags,
             &mut acc.rcmask_globals,
+            &mut acc.const_obj_globals,
             sp_id,
             &mut acc.dbg_locs,
             &mut acc.next_md_id,
@@ -510,6 +513,7 @@ fn emit_llvm_ir_units_inner(
                 &mut acc.string_intern,
                 &mut acc.unit_enum_tags,
             &mut acc.rcmask_globals,
+            &mut acc.const_obj_globals,
                 None,
                 &mut acc.dbg_locs,
                 &mut acc.next_md_id,
@@ -552,6 +556,7 @@ fn emit_llvm_ir_units_inner(
                 &mut acc.string_intern,
                 &mut acc.unit_enum_tags,
             &mut acc.rcmask_globals,
+            &mut acc.const_obj_globals,
                 None,
                 &mut acc.dbg_locs,
                 &mut acc.next_md_id,
@@ -631,6 +636,7 @@ fn emit_llvm_ir_units_inner(
             &mut acc.string_intern,
             &mut acc.unit_enum_tags,
             &mut acc.rcmask_globals,
+            &mut acc.const_obj_globals,
             None,
             &mut acc.dbg_locs,
             &mut acc.next_md_id,
@@ -679,6 +685,7 @@ fn emit_llvm_ir_units_inner(
             &mut acc.string_intern,
             &mut acc.unit_enum_tags,
             &mut acc.rcmask_globals,
+            &mut acc.const_obj_globals,
             None,
             &mut acc.dbg_locs,
             &mut acc.next_md_id,
@@ -957,6 +964,23 @@ fn emit_llvm_ir_units_inner(
             ));
         }
         if !acc.rcmask_globals.is_empty() {
+            ir.push('\n');
+        }
+
+        for (gname, tag, len, cap, raw_bytes) in &acc.const_obj_globals {
+            let escaped = escape_llvm_bytes(raw_bytes);
+            ir.push_str(&format!(
+                "@{} = private unnamed_addr constant {{ i64, i64, i64, i64, i64, [{} x i8] }} {{ i64 -1, i64 {}, i64 {}, i64 {}, i64 0, [{} x i8] c\"{}\" }}, align 8\n",
+                gname,
+                raw_bytes.len(),
+                tag,
+                len,
+                cap,
+                raw_bytes.len(),
+                escaped
+            ));
+        }
+        if !acc.const_obj_globals.is_empty() {
             ir.push('\n');
         }
 

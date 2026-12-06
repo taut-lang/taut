@@ -1095,6 +1095,11 @@ impl LowerCtx {
                                 }
                                 return self.infer_expr_ty(&args[0].value, var_types);
                             }
+                            ("Option", "ok_or", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                let err_ty = self.infer_expr_ty(&args[0].value, var_types);
+                                return generic_ty("Result", vec![inner, err_ty]);
+                            }
                             ("Result", "is_ok" | "is_err", 0) => return named_ty("Bool"),
                             ("Result", "unwrap_or", 1) => {
                                 let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -1103,6 +1108,19 @@ impl LowerCtx {
                                 }
                                 return self.infer_expr_ty(&args[0].value, var_types);
                             }
+                            ("Result", "ok", 0) => {
+                                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                return generic_ty("Option", vec![ok_ty]);
+                            }
+                            ("Result", "err", 0) => {
+                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+                                return generic_ty("Option", vec![err_ty]);
+                            }
+                            ("Bytes", "read_u16_le" | "read_u16_be", 1) => return named_ty("UInt16"),
+                            ("Bytes", "read_u32_le" | "read_u32_be", 1) => return named_ty("UInt32"),
+                            ("Bytes", "read_u64_le" | "read_u64_be", 1) => return named_ty("UInt64"),
+                            ("Text", "byte_at", 1) => return named_ty("Int"),
+                            ("Text", "to_bytes", 0) => return named_ty("Bytes"),
                             _ => {}
                         }
                     }

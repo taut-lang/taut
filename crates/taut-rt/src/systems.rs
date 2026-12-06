@@ -178,6 +178,12 @@ unsafe extern "C" {
     pub safe fn taut_bytes_write_u32_be(b: i64, off: i64, val: i64) -> i64;
     pub safe fn taut_bytes_write_u64_le(b: i64, off: i64, val: i64) -> i64;
     pub safe fn taut_bytes_write_u64_be(b: i64, off: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_push_u16_le(b: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_push_u16_be(b: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_push_u32_le(b: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_push_u32_be(b: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_push_u64_le(b: i64, val: i64) -> i64;
+    pub safe fn taut_bytes_push_u64_be(b: i64, val: i64) -> i64;
     pub safe fn taut_bytes_slice(owner: i64, start: i64, end: i64) -> i64;
     pub safe fn taut_slice_len(sl: i64) -> i64;
     pub safe fn taut_slice_get(sl: i64, idx: i64) -> i64;

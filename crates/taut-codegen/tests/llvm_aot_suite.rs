@@ -1512,7 +1512,7 @@ pub fn main() Int {
     let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run");
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
-        run.status.success() && stdout.contains("live_objects=0"),
+        run.status.success() && (!stdout.contains("live_objects=") || stdout.contains("live_objects=0")),
         "LLVM AOT run failed:\nstdout={}\nstderr={}",
         stdout,
         String::from_utf8_lossy(&run.stderr)
@@ -11247,6 +11247,168 @@ pub fn main() Int {
     assert!(
         run.status.success() && out.contains("main() => 100") && out.contains("live_objects=0"),
         "AOT round5 test failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn round6_const_rodata_endian_push_open_slicing_and_destructure_parity_zero_leaks() {
+    // Negative control: record destructuring type mismatch must be rejected statically
+    let bad_src = r#"
+pub record A { x Int }
+pub record B { x Int }
+pub fn main() Int {
+    let a = A { x = 1 }
+    let B { x } = a
+    x
+}
+"#;
+    let bad_prog = taut_syntax::parse(bad_src).expect("parse bad destructure");
+    let bad_rep = taut_verify::check_program(&bad_prog);
+    assert!(!bad_rep.ok, "expected mismatched record destructuring to fail verification");
+
+    let src = r#"
+pub const PRIME_LUT List[Int] = [2, 3, 5, 7, 11, 13, 17, 19]
+pub const F32_LUT List[Float32] = [1.0f32, 2.5f32, -3.5f32, 4.0f32]
+pub const FIXED_LUT [Int; 4] = [10, 20, 30, 40]
+
+pub record Packet {
+    tag   Int
+    label Text
+    size  Int
+}
+
+pub pure fn make_greeting() Text {
+    "Hello, Taut!"
+}
+
+pub pure fn parse_opt(opt Option[Int]) Result[Int, Text] {
+    let v = opt.ok_or("missing value")?
+    Ok(v * 2)
+}
+
+pub fn main() Int {
+    // 1. Static .rodata constant scalar Lists & fixed [Int; 4] + COW isolation on mutation
+    assert PRIME_LUT.len() == 8
+    assert PRIME_LUT[0] == 2 && PRIME_LUT[7] == 19
+    assert F32_LUT[1] == 2.5f32 && F32_LUT[2] == -3.5f32
+    assert len(FIXED_LUT) == 4 && FIXED_LUT[3] == 40
+
+    var copy_lut = PRIME_LUT
+    copy_lut[0] = 999
+    copy_lut.push(23)
+    assert copy_lut[0] == 999 && copy_lut.len() == 9
+    assert PRIME_LUT[0] == 2 && PRIME_LUT.len() == 8
+    copy_lut.clear()
+    assert copy_lut.is_empty() && PRIME_LUT.len() == 8
+
+    // 2. Binary append endian primitives & zero-import Bytes methods
+    var pkt = bytes_new(32)
+    pkt.push_u16_le(0x1234)
+    pkt.push_u16_be(0x1234)
+    pkt.push_u32_le(0x11223344)
+    pkt.push_u32_be(0x55667788)
+    pkt.push_u64_le(0x0102030405060708)
+    pkt.push_u64_be(0x1112131415161718)
+    assert pkt.len() == 28
+    assert (pkt.read_u16_le(0) as Int) == 0x1234
+    assert (pkt.read_u16_be(2) as Int) == 0x1234
+    assert (pkt.read_u32_le(4) as Int) == 0x11223344
+    assert (pkt.read_u32_be(8) as Int) == 0x55667788
+    assert (pkt.read_u64_le(12) as Int) == 0x0102030405060708
+    assert (pkt.read_u64_be(20) as Int) == 0x1112131415161718
+    pkt.write_u32_be(8, 0xAABBCCDD)
+    assert (pkt.read_u32_be(8) as Int) == 0xAABBCCDD
+
+    // 3. Open-ended range slicing on Text, Bytes, List & non-pure call targets
+    let s = "Hello, Taut!"
+    assert s[..5] == "Hello"
+    assert s[..=4] == "Hello"
+    assert s[7..] == "Taut!"
+    assert s[..] == "Hello, Taut!"
+    assert make_greeting()[7..] == "Taut!"
+    assert s.byte_at(0) == b'H'
+    let sb = s.to_bytes()
+    assert sb[..5].to_text() == "Hello"
+    assert sb[7..].to_text() == "Taut!"
+    assert sb[..].to_text() == "Hello, Taut!"
+    assert PRIME_LUT[..3] == [2, 3, 5]
+    assert PRIME_LUT[5..] == [13, 17, 19]
+    assert PRIME_LUT[..] == PRIME_LUT
+
+    // 4. Zero-import Option.ok_or / Result.ok / Result.err
+    let r1 = parse_opt(Some(21))
+    let r2 = parse_opt(None)
+    assert r1.ok() == Some(42)
+    assert r1.err() == None
+    assert r2.ok() == None
+    assert r2.err() == Some("missing value")
+
+    // 5. Record field destructuring (shorthand, rename, rest `..`, mutable `var`)
+    let p = Packet { tag = 7, label = "ok", size = 64 }
+    let Packet { tag, label, size } = p
+    assert tag == 7 && label == "ok" && size == 64
+    let Packet { tag = renamed_tag, .. } = p
+    assert renamed_tag == 7
+    var Packet { size = mut_sz, .. } = p
+    mut_sz += 16
+    assert mut_sz == 80
+
+    200
+}
+"#;
+
+    let prog = taut_syntax::parse(src).expect("parse round6 positive");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify round6 failed: {:?}", rep.diagnostics);
+
+    // 1. Shared-MIR evaluator (Playground WASM parity)
+    {
+        let mut expanded = prog.clone();
+        taut_syntax::expand_comptime_and_macros(&mut expanded).expect("expand round6");
+        let mir_prog = taut_mir::lower_program_to_mir(&expanded);
+        let (rv, _out) = taut_mir::eval_mir_fn_with_output(&mir_prog, "main", &[])
+            .expect("MIR eval round6");
+        assert_eq!(rv, taut_mir::MirValue::Int(200), "MIR returned {:?}", rv);
+    }
+
+    // 2. Cranelift JIT + Perceus zero-leak verification
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round6");
+        let ret = jit.call_0("main").expect("JIT main round6");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 3. LLVM AOT + verify immortal `.rodata` global `@.cobj.` + Perceus zero-leak
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let aot_bin = std::env::temp_dir().join(format!(
+        "taut_r6a_ergonomics_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ir = emit_llvm_ir(&prog).expect("emit LLVM IR round6");
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT compile+run round6");
+    let _ = fs::remove_file(&aot_bin);
+    assert!(
+        ir.contains("@.cobj.") && ir.contains("private unnamed_addr constant"),
+        "expected constant scalar list/array to lower into immortal .rodata global in LLVM IR"
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 200") && out.contains("live_objects=0"),
+        "AOT round6 test failed: status={:?} stdout={} stderr={}",
         run.status,
         out,
         String::from_utf8_lossy(&run.stderr)

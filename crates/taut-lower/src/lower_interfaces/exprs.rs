@@ -3527,6 +3527,100 @@ impl LowerCtx {
                     span: sp,
                 })
             }
+            ("Option", "ok_or", 1) => {
+                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let err_val = self.lower_expr(&args[0].value, var_types, ret_ty, None);
+                let err_ty = self.infer_expr_ty(&err_val, var_types);
+                let res_ty = generic_ty("Result", vec![ok_ty, err_ty.clone()]);
+                let id = self.fresh_id();
+                let ev_var = format!("__okor_e_{}", id);
+                let u_var = format!("__okor_v_{}", id);
+                let out_var = format!("__okor_r_{}", id);
+                let m_expr = Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(lowered_target),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "Some".into(),
+                                    binding: Some(u_var.clone()),
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("Ok".into()),
+                                            span: sp,
+                                        }),
+                                        args: vec![CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident(u_var),
+                                                span: sp,
+                                            },
+                                        }],
+                                    },
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "None".into(),
+                                    binding: None,
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("Err".into()),
+                                            span: sp,
+                                        }),
+                                        args: vec![CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident(ev_var.clone()),
+                                                span: sp,
+                                            },
+                                        }],
+                                    },
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                };
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![
+                            Stmt::Let {
+                                name: ev_var,
+                                ty: (err_ty.display_name() != "Any").then_some(err_ty),
+                                value: err_val,
+                                is_mut: false,
+                                span: sp,
+                            },
+                            Stmt::Let {
+                                name: out_var.clone(),
+                                ty: Some(res_ty),
+                                value: m_expr,
+                                is_mut: false,
+                                span: sp,
+                            },
+                        ],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Ident(out_var),
+                            span: sp,
+                        })),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
             ("Result", "is_ok", 0) | ("Result", "is_err", 0) => {
                 let ok_val = field == "is_ok";
                 Some(Expr {
@@ -3612,6 +3706,106 @@ impl LowerCtx {
                                     },
                                 ],
                             },
+                            span: sp,
+                        })),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
+            ("Result", "ok", 0) | ("Result", "err", 0) => {
+                let want_ok = field == "ok";
+                let elem_ty = if want_ok {
+                    rargs.first().cloned().unwrap_or_else(|| named_ty("Any"))
+                } else {
+                    rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"))
+                };
+                let opt_ty = generic_ty("Option", vec![elem_ty]);
+                let id = self.fresh_id();
+                let v_var = format!("__ro_{}", id);
+                let out_var = format!("__ro_out_{}", id);
+                let ok_arm = MatchArm {
+                    patterns: vec![Pattern::Variant {
+                        name: "Ok".into(),
+                        binding: Some(if want_ok { v_var.clone() } else { "_".into() }),
+                        span: sp,
+                    }],
+                    guard: None,
+                    body: if want_ok {
+                        Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("Some".into()),
+                                    span: sp,
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Ident(v_var.clone()),
+                                        span: sp,
+                                    },
+                                }],
+                            },
+                            span: sp,
+                        }
+                    } else {
+                        Expr {
+                            kind: ExprKind::Ident("None".into()),
+                            span: sp,
+                        }
+                    },
+                    span: sp,
+                };
+                let err_arm = MatchArm {
+                    patterns: vec![Pattern::Variant {
+                        name: "Err".into(),
+                        binding: Some(if want_ok { "_".into() } else { v_var.clone() }),
+                        span: sp,
+                    }],
+                    guard: None,
+                    body: if want_ok {
+                        Expr {
+                            kind: ExprKind::Ident("None".into()),
+                            span: sp,
+                        }
+                    } else {
+                        Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("Some".into()),
+                                    span: sp,
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Ident(v_var),
+                                        span: sp,
+                                    },
+                                }],
+                            },
+                            span: sp,
+                        }
+                    },
+                    span: sp,
+                };
+                let m_expr = Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(lowered_target),
+                        arms: vec![ok_arm, err_arm],
+                    },
+                    span: sp,
+                };
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![Stmt::Let {
+                            name: out_var.clone(),
+                            ty: Some(opt_ty),
+                            value: m_expr,
+                            is_mut: false,
+                            span: sp,
+                        }],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Ident(out_var),
                             span: sp,
                         })),
                         span: sp,
@@ -3810,7 +4004,40 @@ impl LowerCtx {
                 },
                 span: sp,
             }),
+            ("Bytes", "read_u16_le", 1)
+            | ("Bytes", "read_u16_be", 1)
+            | ("Bytes", "read_u32_le", 1)
+            | ("Bytes", "read_u32_be", 1)
+            | ("Bytes", "read_u64_le", 1)
+            | ("Bytes", "read_u64_be", 1) => {
+                let off_arg = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident(format!("bytes_{}", field)),
+                            span: callee_span,
+                        }),
+                        args: vec![
+                            CallArg { name: None, value: lowered_target },
+                            CallArg { name: None, value: off_arg },
+                        ],
+                    },
+                    span: sp,
+                })
+            }
             ("Bytes", "push", 1)
+            | ("Bytes", "push_u16_le", 1)
+            | ("Bytes", "push_u16_be", 1)
+            | ("Bytes", "push_u32_le", 1)
+            | ("Bytes", "push_u32_be", 1)
+            | ("Bytes", "push_u64_le", 1)
+            | ("Bytes", "push_u64_be", 1)
+            | ("Bytes", "write_u16_le", 2)
+            | ("Bytes", "write_u16_be", 2)
+            | ("Bytes", "write_u32_le", 2)
+            | ("Bytes", "write_u32_be", 2)
+            | ("Bytes", "write_u64_le", 2)
+            | ("Bytes", "write_u64_be", 2)
             | ("Bytes", "append", 1)
             | ("Bytes", "append_range", 3)
             | ("Bytes", "push_text", 1)
@@ -3818,10 +4045,31 @@ impl LowerCtx {
             | ("Bytes", "clear", 0) => {
                 let final_fn = self.ensure_builtin_bytes_method(field, sp);
                 let lowered_args: Vec<CallArg> = match field {
-                    "push" => vec![CallArg {
+                    "push"
+                    | "push_u16_le"
+                    | "push_u16_be"
+                    | "push_u32_le"
+                    | "push_u32_be"
+                    | "push_u64_le"
+                    | "push_u64_be" => vec![CallArg {
                         name: None,
                         value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int"))),
                     }],
+                    "write_u16_le"
+                    | "write_u16_be"
+                    | "write_u32_le"
+                    | "write_u32_be"
+                    | "write_u64_le"
+                    | "write_u64_be" => vec![
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int"))),
+                        },
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Int"))),
+                        },
+                    ],
                     "append" => vec![CallArg {
                         name: None,
                         value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Bytes"))),
@@ -3975,6 +4223,35 @@ impl LowerCtx {
                 },
                 span: sp,
             }),
+            ("Text", "byte_at", 1) => {
+                let idx_arg = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("byte_at".into()),
+                            span: callee_span,
+                        }),
+                        args: vec![
+                            CallArg { name: None, value: lowered_target },
+                            CallArg { name: None, value: idx_arg },
+                        ],
+                    },
+                    span: sp,
+                })
+            }
+            ("Text", "to_bytes", 0) => Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("text_to_bytes".into()),
+                        span: callee_span,
+                    }),
+                    args: vec![CallArg {
+                        name: None,
+                        value: lowered_target,
+                    }],
+                },
+                span: sp,
+            }),
             _ => None,
         }
     }
@@ -4113,15 +4390,35 @@ impl LowerCtx {
                 span: sp,
             };
             let id = |n: &str| Expr { kind: ExprKind::Ident(n.into()), span: sp };
-            let (params, call_name, extra_arg_names): (Vec<ParamDecl>, &str, Vec<&str>) = match canon {
-                "push" => (
+            let (params, call_name, extra_arg_names): (Vec<ParamDecl>, String, Vec<&str>) = match canon {
+                "push"
+                | "push_u16_le"
+                | "push_u16_be"
+                | "push_u32_le"
+                | "push_u32_be"
+                | "push_u64_le"
+                | "push_u64_be" => (
                     vec![mk_param("self", named_ty("Bytes"), true), mk_param("val", named_ty("Int"), false)],
-                    "bytes_push",
+                    format!("bytes_{}", canon),
                     vec!["val"],
+                ),
+                "write_u16_le"
+                | "write_u16_be"
+                | "write_u32_le"
+                | "write_u32_be"
+                | "write_u64_le"
+                | "write_u64_be" => (
+                    vec![
+                        mk_param("self", named_ty("Bytes"), true),
+                        mk_param("off", named_ty("Int"), false),
+                        mk_param("val", named_ty("Int"), false),
+                    ],
+                    format!("bytes_{}", canon),
+                    vec!["off", "val"],
                 ),
                 "append" => (
                     vec![mk_param("self", named_ty("Bytes"), true), mk_param("other", named_ty("Bytes"), false)],
-                    "bytes_append",
+                    "bytes_append".into(),
                     vec!["other"],
                 ),
                 "append_range" => (
@@ -4131,17 +4428,17 @@ impl LowerCtx {
                         mk_param("start", named_ty("Int"), false),
                         mk_param("count", named_ty("Int"), false),
                     ],
-                    "bytes_append_range",
+                    "bytes_append_range".into(),
                     vec!["src", "start", "count"],
                 ),
                 "push_text" => (
                     vec![mk_param("self", named_ty("Bytes"), true), mk_param("s", named_ty("Text"), false)],
-                    "bytes_push_text",
+                    "bytes_push_text".into(),
                     vec!["s"],
                 ),
                 _ => (
                     vec![mk_param("self", named_ty("Bytes"), true)],
-                    "bytes_clear",
+                    "bytes_clear".into(),
                     vec![],
                 ),
             };
@@ -4155,7 +4452,7 @@ impl LowerCtx {
                     op: AssignOp::Set,
                     value: Expr {
                         kind: ExprKind::Call {
-                            callee: Box::new(id(call_name)),
+                            callee: Box::new(id(&call_name)),
                             args: call_args,
                         },
                         span: sp,

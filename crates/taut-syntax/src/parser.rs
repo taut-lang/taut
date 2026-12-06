@@ -1902,6 +1902,13 @@ impl Parser {
                 self.eat_sep();
                 continue;
             }
+            if self.peek().kind == TokenKind::Let || self.peek().kind == TokenKind::Var {
+                if let Some(destr_stmts) = self.try_parse_let_record_destructure()? {
+                    stmts.extend(destr_stmts);
+                    self.eat_sep();
+                    continue;
+                }
+            }
             if self.is_discard_stmt_start()
                 || self.is_phase_stmt_start()
                 || matches!(
@@ -1986,6 +1993,138 @@ impl Parser {
                 let _ = self.eat(&TokenKind::Semi);
             }
         }
+    }
+
+    fn try_parse_let_record_destructure(&mut self) -> Result<Option<Vec<Stmt>>, ParseError> {
+        let saved = self.pos;
+        let start = self.peek().span;
+        let is_mut = self.bump().kind == TokenKind::Var;
+        let mut type_name = match &self.peek().kind {
+            TokenKind::Ident(s) => s.clone(),
+            _ => {
+                self.pos = saved;
+                return Ok(None);
+            }
+        };
+        let mut type_end = self.bump().span;
+        while self.peek().kind == TokenKind::Dot {
+            if let TokenKind::Ident(seg) = &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind {
+                let seg = seg.clone();
+                self.bump(); // `.`
+                type_end = self.bump().span;
+                type_name.push('.');
+                type_name.push_str(&seg);
+            } else {
+                self.pos = saved;
+                return Ok(None);
+            }
+        }
+        let last_seg = type_name.rsplit('.').next().unwrap_or("");
+        if !last_seg.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            self.pos = saved;
+            return Ok(None);
+        }
+        let mut type_args = Vec::new();
+        if self.peek().kind == TokenKind::LBracket {
+            self.bump();
+            loop {
+                self.skip_newlines();
+                if self.peek().kind == TokenKind::RBracket {
+                    type_end = self.bump().span;
+                    break;
+                }
+                match self.parse_type_expr() {
+                    Ok(t) => type_args.push(t),
+                    Err(_) => {
+                        self.pos = saved;
+                        return Ok(None);
+                    }
+                }
+                if !self.eat(&TokenKind::Comma) {
+                    if self.peek().kind == TokenKind::RBracket {
+                        type_end = self.bump().span;
+                        break;
+                    }
+                    self.pos = saved;
+                    return Ok(None);
+                }
+            }
+        }
+        if self.peek().kind != TokenKind::LBrace {
+            self.pos = saved;
+            return Ok(None);
+        }
+        // Unambiguously a record destructuring pattern: `let [mod.]Record[T] { f1, f2 = alias, .. } = expr`
+        self.bump(); // `{`
+        let mut bindings: Vec<(String, String, Span)> = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.peek().kind == TokenKind::RBrace {
+                self.bump();
+                break;
+            }
+            if self.peek().kind == TokenKind::DotDot {
+                self.bump();
+                self.skip_newlines();
+                let _ = self.eat(&TokenKind::Comma);
+                self.skip_newlines();
+                self.expect(TokenKind::RBrace)?;
+                break;
+            }
+            let (fname, fspan) = self.expect_ident()?;
+            let (bname, bspan) = if self.eat(&TokenKind::Eq) {
+                self.expect_ident()?
+            } else {
+                (fname.clone(), fspan)
+            };
+            bindings.push((fname, bname, fspan.merge(bspan)));
+            self.skip_newlines();
+            if !self.eat(&TokenKind::Comma) {
+                self.skip_newlines();
+                self.expect(TokenKind::RBrace)?;
+                break;
+            }
+        }
+        self.expect(TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+        let full_span = start.merge(value.span);
+        let rec_tmp = format!("__rec_destr_{}", start.start);
+        let rec_ty = TypeExpr::Named {
+            name: type_name,
+            args: type_args,
+            version: None,
+            span: start.merge(type_end),
+        };
+        let mut out = Vec::with_capacity(bindings.len() + 1);
+        out.push(Stmt::Let {
+            name: rec_tmp.clone(),
+            ty: Some(rec_ty),
+            value,
+            is_mut: false,
+            span: full_span,
+        });
+        for (fname, bname, bspan) in bindings {
+            if bname == "_" {
+                continue;
+            }
+            out.push(Stmt::Let {
+                name: bname,
+                ty: None,
+                value: Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(Expr {
+                            kind: ExprKind::Ident(rec_tmp.clone()),
+                            span: bspan,
+                        }),
+                        field: fname,
+                    },
+                    span: bspan,
+                },
+                is_mut,
+                span: bspan,
+            });
+        }
+        Ok(Some(out))
     }
 
     fn is_discard_stmt_start(&self) -> bool {
@@ -3062,17 +3201,174 @@ impl Parser {
                         };
                     } else {
                         self.pos = saved;
-                        self.bump();
-                        let idx = self.parse_expr()?;
+                        self.bump(); // `[`
+                        let mut open_end = false;
+                        let mut start_opt: Option<Expr> = None;
+                        let mut end_opt: Option<Expr> = None;
+                        let mut plain_idx: Option<Expr> = None;
+                        if self.peek().kind == TokenKind::DotDot {
+                            let dspan = self.bump().span;
+                            if self.peek().kind == TokenKind::RBracket {
+                                open_end = true;
+                            } else {
+                                end_opt = Some(self.parse_coalesce()?);
+                            }
+                            let _ = dspan;
+                        } else if self.peek().kind == TokenKind::DotDotEq {
+                            self.bump();
+                            let r = self.parse_coalesce()?;
+                            let rspan = r.span;
+                            end_opt = Some(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Add,
+                                    left: Box::new(r),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Int(1),
+                                        span: rspan,
+                                    }),
+                                },
+                                span: rspan,
+                            });
+                        } else {
+                            let first = self.parse_coalesce()?;
+                            if self.peek().kind == TokenKind::DotDot {
+                                self.bump();
+                                start_opt = Some(first);
+                                if self.peek().kind == TokenKind::RBracket {
+                                    open_end = true;
+                                } else {
+                                    end_opt = Some(self.parse_coalesce()?);
+                                }
+                            } else if self.peek().kind == TokenKind::DotDotEq {
+                                self.bump();
+                                let r = self.parse_coalesce()?;
+                                let rspan = r.span;
+                                start_opt = Some(first);
+                                end_opt = Some(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Add,
+                                        left: Box::new(r),
+                                        right: Box::new(Expr {
+                                            kind: ExprKind::Int(1),
+                                            span: rspan,
+                                        }),
+                                    },
+                                    span: rspan,
+                                });
+                            } else {
+                                plain_idx = Some(first);
+                            }
+                        }
                         let end = self.expect(TokenKind::RBracket)?.span;
                         let span = expr.span.merge(end);
-                        expr = Expr {
-                            kind: ExprKind::Index {
-                                target: Box::new(expr),
-                                index: Box::new(idx),
-                            },
-                            span,
-                        };
+                        if let Some(idx) = plain_idx {
+                            expr = Expr {
+                                kind: ExprKind::Index {
+                                    target: Box::new(expr),
+                                    index: Box::new(idx),
+                                },
+                                span,
+                            };
+                        } else if !open_end {
+                            let lo = start_opt.unwrap_or(Expr {
+                                kind: ExprKind::Int(0),
+                                span,
+                            });
+                            let hi = end_opt.unwrap();
+                            let rspan = lo.span.merge(hi.span);
+                            expr = Expr {
+                                kind: ExprKind::Index {
+                                    target: Box::new(expr),
+                                    index: Box::new(Expr {
+                                        kind: ExprKind::Range {
+                                            start: Box::new(lo),
+                                            end: Box::new(hi),
+                                        },
+                                        span: rspan,
+                                    }),
+                                },
+                                span,
+                            };
+                        } else {
+                            let lo = start_opt.unwrap_or(Expr {
+                                kind: ExprKind::Int(0),
+                                span,
+                            });
+                            let is_pure_place = Self::is_pure_place_expr(&expr);
+                            if is_pure_place {
+                                let hi = Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("len".into()),
+                                            span,
+                                        }),
+                                        args: vec![CallArg {
+                                            name: None,
+                                            value: expr.clone(),
+                                        }],
+                                    },
+                                    span,
+                                };
+                                expr = Expr {
+                                    kind: ExprKind::Index {
+                                        target: Box::new(expr),
+                                        index: Box::new(Expr {
+                                            kind: ExprKind::Range {
+                                                start: Box::new(lo),
+                                                end: Box::new(hi),
+                                            },
+                                            span,
+                                        }),
+                                    },
+                                    span,
+                                };
+                            } else {
+                                let tmp = format!("__sl_t_{}", span.start);
+                                let tmp_ident = Expr {
+                                    kind: ExprKind::Ident(tmp.clone()),
+                                    span,
+                                };
+                                let hi = Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("len".into()),
+                                            span,
+                                        }),
+                                        args: vec![CallArg {
+                                            name: None,
+                                            value: tmp_ident.clone(),
+                                        }],
+                                    },
+                                    span,
+                                };
+                                expr = Expr {
+                                    kind: ExprKind::Block(Block {
+                                        stmts: vec![Stmt::Let {
+                                            name: tmp,
+                                            ty: None,
+                                            value: expr,
+                                            is_mut: false,
+                                            span,
+                                        }],
+                                        tail: Some(Box::new(Expr {
+                                            kind: ExprKind::Index {
+                                                target: Box::new(tmp_ident),
+                                                index: Box::new(Expr {
+                                                    kind: ExprKind::Range {
+                                                        start: Box::new(lo),
+                                                        end: Box::new(hi),
+                                                    },
+                                                    span,
+                                                }),
+                                            },
+                                            span,
+                                        })),
+                                        span,
+                                    }),
+                                    span,
+                                };
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -3088,6 +3384,14 @@ impl Parser {
             }
         }
         Ok(expr)
+    }
+
+    fn is_pure_place_expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(_) => true,
+            ExprKind::Field { target, .. } => Self::is_pure_place_expr(target),
+            _ => false,
+        }
     }
 
     fn parse_numeric_suffix(&mut self, lit_end: usize, is_float: bool) -> Option<(&'static str, Span)> {

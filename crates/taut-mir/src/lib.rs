@@ -379,6 +379,7 @@ struct FnLowerer<'a> {
     fn_overloads: &'a BTreeMap<String, Vec<(String, Vec<MirType>, Option<MirType>)>>,
     fn_variadic: &'a BTreeMap<String, (usize, MirType)>,
     const_values: &'a BTreeMap<String, MirConst>,
+    const_exprs: &'a BTreeMap<String, Expr>,
     /// Maps unqualified variant name (e.g. `Takeover`, `TermNone`, `Ok`) or qualified
     /// `Enum.Variant` to `(enum_name, arity)`.
     enum_variants: &'a BTreeMap<String, (String, usize)>,
@@ -425,6 +426,7 @@ impl<'a> FnLowerer<'a> {
         fn_overloads: &'a BTreeMap<String, Vec<(String, Vec<MirType>, Option<MirType>)>>,
     fn_variadic: &'a BTreeMap<String, (usize, MirType)>,
         const_values: &'a BTreeMap<String, MirConst>,
+    const_exprs: &'a BTreeMap<String, Expr>,
         enum_variants: &'a BTreeMap<String, (String, usize)>,
         known_type_names: &'a BTreeSet<String>,
         inout_self_methods: &'a BTreeSet<String>,
@@ -454,6 +456,7 @@ impl<'a> FnLowerer<'a> {
             fn_overloads,
             fn_variadic,
             const_values,
+            const_exprs,
             enum_variants,
             known_type_names,
             inout_self_methods,
@@ -1260,6 +1263,9 @@ impl<'a> FnLowerer<'a> {
                             d
                         }
                     });
+                }
+                if let Some(cexpr) = self.const_exprs.get(name).cloned() {
+                    return self.lower_expr(&cexpr, bind_name);
                 }
                 // 3. Unit enum variant (`None`, `TermNone`, `Expire`, ...)
                 if let Some((enum_name, arity)) = self.enum_variants.get(name) {
@@ -3049,6 +3055,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
     let mut record_field_types: BTreeMap<(String, String), MirType> = BTreeMap::new();
     let mut record_field_int_specs: BTreeMap<(String, String), (u8, bool)> = BTreeMap::new();
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
+    let mut const_exprs: BTreeMap<String, Expr> = BTreeMap::new();
     let mut enum_variants: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut known_type_names: BTreeSet<String> = BTreeSet::new();
     // Built-in Option / Result variants & standard collections
@@ -3080,6 +3087,18 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
         "append_range",
         "push_text",
         "append_text",
+        "push_u16_le",
+        "push_u16_be",
+        "push_u32_le",
+        "push_u32_be",
+        "push_u64_le",
+        "push_u64_be",
+        "write_u16_le",
+        "write_u16_be",
+        "write_u32_le",
+        "write_u32_be",
+        "write_u64_le",
+        "write_u64_be",
     ] {
         inout_self_methods.insert(m.into());
     }
@@ -3126,6 +3145,8 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
                 };
                 if let Some(val) = cv {
                     const_values.insert(c.name.clone(), val);
+                } else {
+                    const_exprs.insert(c.name.clone(), c.value.clone());
                 }
             }
             Item::Impl(imp) => {
@@ -3324,6 +3345,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             &fn_overloads,
             &fn_variadic,
             &const_values,
+            &const_exprs,
             &enum_variants,
             &known_type_names,
             &inout_self_methods,
