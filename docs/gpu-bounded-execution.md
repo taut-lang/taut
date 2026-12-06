@@ -9,7 +9,7 @@ import std.nn.gpu
 
 @gpu.kernel(grid_x = 8, grid_y = 2, grid_z = 1)
 pub fn clear(inout out List[Float32]) {
-    out[gpu_global_id_y() * 8 + gpu_global_id_x()] = 0.0 as Float32
+    out[gpu_global_id_y() * 8 + gpu_global_id_x()] = 0.0f32
 }
 ```
 

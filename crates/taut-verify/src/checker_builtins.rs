@@ -9,7 +9,7 @@ pub enum BuiltinTier {
     StdIntrinsic,
 }
 
-pub(crate) struct BuiltinSig {
+pub struct BuiltinSig {
     pub name: &'static str,
     pub arity: usize,
     pub is_pure: bool,
@@ -50,7 +50,7 @@ pub fn builtin_tier(name: &str) -> Option<BuiltinTier> {
     }
 }
 
-pub(crate) const BUILTIN_SIGS: &[BuiltinSig] = &[
+pub const BUILTIN_SIGS: &[BuiltinSig] = &[
     // Minimal Core language builtins (note: `print` is variadic: 1+ args of Int/Float/Bool/Text;
     // `min`/`max`/`round`/`abs`/`floor`/`ceil`/`clamp`/`sqrt` live strictly in `std.math`!)
     BuiltinSig { name: "print", arity: 1, is_pure: false, allocates: false, param_types: &["Any"], ret_type: "Unit" },

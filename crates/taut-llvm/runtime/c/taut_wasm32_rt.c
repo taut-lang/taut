@@ -455,17 +455,134 @@ int64_t taut_bytes_write_u64_le(int64_t b, int64_t off, int64_t val) {
     }
     return uniq;
 }
-int64_t taut_bytes_slice(int64_t b, int64_t start, int64_t end) {
-    if (b == 0) return taut_bytes_new(0);
+int64_t taut_bytes_read_u16_be(int64_t b, int64_t off) {
+    if (b == 0 || off < 0) return 0;
     TautObj* hdr = (TautObj*)(uintptr_t)b;
-    if (start < 0) start = 0;
-    if (end > hdr->len) end = hdr->len;
-    if (end <= start) return taut_bytes_new(0);
-    int64_t n = end - start;
-    int64_t words = (n + 7) / 8; if (words < 1) words = 1;
-    TautObj* fresh = taut_rc_alloc_raw(10, n, words);
-    memcpy(fresh->fields, (const uint8_t*)hdr->fields + start, (size_t)n);
-    return (int64_t)(uintptr_t)fresh;
+    if (off + 2 > hdr->len) return 0;
+    const uint8_t* p = (const uint8_t*)hdr->fields + off;
+    return (int64_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+int64_t taut_bytes_read_u32_be(int64_t b, int64_t off) {
+    if (b == 0 || off < 0) return 0;
+    TautObj* hdr = (TautObj*)(uintptr_t)b;
+    if (off + 4 > hdr->len) return 0;
+    const uint8_t* p = (const uint8_t*)hdr->fields + off;
+    return (int64_t)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]);
+}
+int64_t taut_bytes_read_u64_be(int64_t b, int64_t off) {
+    if (b == 0 || off < 0) return 0;
+    TautObj* hdr = (TautObj*)(uintptr_t)b;
+    if (off + 8 > hdr->len) return 0;
+    const uint8_t* p = (const uint8_t*)hdr->fields + off;
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v = (v << 8) | (uint64_t)p[i];
+    return (int64_t)v;
+}
+int64_t taut_bytes_write_u16_le(int64_t b, int64_t off, int64_t val) {
+    if (b == 0 || off < 0) return b;
+    int64_t uniq = taut_rc_ensure_unique(b);
+    TautObj* hdr = (TautObj*)(uintptr_t)uniq;
+    if (off + 2 <= hdr->len) {
+        uint8_t* p = (uint8_t*)hdr->fields + off;
+        uint16_t v = (uint16_t)val;
+        p[0] = (uint8_t)(v & 0xFF);
+        p[1] = (uint8_t)((v >> 8) & 0xFF);
+    }
+    return uniq;
+}
+int64_t taut_bytes_write_u16_be(int64_t b, int64_t off, int64_t val) {
+    if (b == 0 || off < 0) return b;
+    int64_t uniq = taut_rc_ensure_unique(b);
+    TautObj* hdr = (TautObj*)(uintptr_t)uniq;
+    if (off + 2 <= hdr->len) {
+        uint8_t* p = (uint8_t*)hdr->fields + off;
+        uint16_t v = (uint16_t)val;
+        p[0] = (uint8_t)((v >> 8) & 0xFF);
+        p[1] = (uint8_t)(v & 0xFF);
+    }
+    return uniq;
+}
+int64_t taut_bytes_write_u32_be(int64_t b, int64_t off, int64_t val) {
+    if (b == 0 || off < 0) return b;
+    int64_t uniq = taut_rc_ensure_unique(b);
+    TautObj* hdr = (TautObj*)(uintptr_t)uniq;
+    if (off + 4 <= hdr->len) {
+        uint8_t* p = (uint8_t*)hdr->fields + off;
+        uint32_t v = (uint32_t)val;
+        p[0] = (uint8_t)((v >> 24) & 0xFF);
+        p[1] = (uint8_t)((v >> 16) & 0xFF);
+        p[2] = (uint8_t)((v >> 8) & 0xFF);
+        p[3] = (uint8_t)(v & 0xFF);
+    }
+    return uniq;
+}
+int64_t taut_bytes_write_u64_be(int64_t b, int64_t off, int64_t val) {
+    if (b == 0 || off < 0) return b;
+    int64_t uniq = taut_rc_ensure_unique(b);
+    TautObj* hdr = (TautObj*)(uintptr_t)uniq;
+    if (off + 8 <= hdr->len) {
+        uint8_t* p = (uint8_t*)hdr->fields + off;
+        uint64_t v = (uint64_t)val;
+        for (int i = 0; i < 8; i++) p[i] = (uint8_t)((v >> ((7 - i) * 8)) & 0xFF);
+    }
+    return uniq;
+}
+int64_t taut_clz(int64_t x) {
+    uint64_t u = (uint64_t)x;
+    return u == 0 ? 64 : (int64_t)__builtin_clzll(u);
+}
+int64_t taut_ctz(int64_t x) {
+    uint64_t u = (uint64_t)x;
+    return u == 0 ? 64 : (int64_t)__builtin_ctzll(u);
+}
+int64_t taut_popcnt(int64_t x) { return (int64_t)__builtin_popcountll((uint64_t)x); }
+int64_t taut_bswap16(int64_t x) { return (int64_t)__builtin_bswap16((uint16_t)x); }
+int64_t taut_bswap32(int64_t x) { return (int64_t)__builtin_bswap32((uint32_t)x); }
+int64_t taut_bswap64(int64_t x) { return (int64_t)__builtin_bswap64((uint64_t)x); }
+int64_t taut_rotl64(int64_t x, int64_t n) {
+    uint64_t u = (uint64_t)x;
+    unsigned k = (unsigned)n & 63u;
+    return k == 0 ? x : (int64_t)((u << k) | (u >> (64u - k)));
+}
+int64_t taut_rotr64(int64_t x, int64_t n) {
+    uint64_t u = (uint64_t)x;
+    unsigned k = (unsigned)n & 63u;
+    return k == 0 ? x : (int64_t)((u >> k) | (u << (64u - k)));
+}
+int64_t taut_f32_to_text(int64_t bits) {
+    union { float f; uint32_t u; } u;
+    u.u = (uint32_t)bits;
+    double d = (double)u.f;
+    return taut_float_to_text(d);
+}
+int64_t taut_parse_f32(int64_t s) {
+    double d = taut_parse_float(s);
+    union { float f; uint32_t u; } u;
+    u.f = (float)d;
+    return (int64_t)u.u;
+}
+int64_t taut_bytes_slice(int64_t owner, int64_t start, int64_t end) {
+    int64_t olen = owner == 0 ? 0 : ((TautObj*)(uintptr_t)owner)->len;
+    int64_t st = start < 0 ? 0 : (start > olen ? olen : start);
+    int64_t en = end < st ? st : (end > olen ? olen : end);
+    TautObj* sl = taut_rc_alloc_raw(11, 3, 3);
+    sl->rc_mask = 1;
+    sl->fields[0] = taut_rc_inc(owner);
+    sl->fields[1] = st;
+    sl->fields[2] = en - st;
+    return (int64_t)(uintptr_t)sl;
+}
+int64_t taut_slice_len(int64_t sl) {
+    return sl == 0 ? 0 : ((TautObj*)(uintptr_t)sl)->fields[2];
+}
+int64_t taut_slice_get(int64_t sl, int64_t idx) {
+    if (sl == 0 || idx < 0) return 0;
+    TautObj* hdr = (TautObj*)(uintptr_t)sl;
+    int64_t owner = hdr->fields[0];
+    int64_t off = hdr->fields[1];
+    int64_t len = hdr->fields[2];
+    if (owner == 0 || idx >= len) return 0;
+    return (int64_t)((const uint8_t*)((TautObj*)(uintptr_t)owner)->fields)[off + idx];
 }
 int64_t taut_bytes_eq_range(int64_t a, int64_t a_off, int64_t b, int64_t b_off, int64_t n) {
     if (n <= 0) return 1;

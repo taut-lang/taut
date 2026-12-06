@@ -779,10 +779,17 @@ impl LowerCtx {
                         }
                         return generic_ty("Option", vec![named_ty("Any")]);
                     }
-                    if matches!(fname.as_str(), "int_to_float" | "parse_float" | "simd_f64x4_lane" | "simd_f64x4_reduce_sum" | "simd_f64x4_dot") {
+                    if let Some(spec) = crate::common::lookup_core_syscall(fname) {
+                        return if spec.ret_ty == "CStr" {
+                            generic_ty("Ptr", vec![named_ty("UInt8")])
+                        } else {
+                            crate::common::parse_syscall_ret_ty(spec.ret_ty)
+                        };
+                    }
+                    if matches!(fname.as_str(), "simd_f64x4_lane" | "simd_f64x4_reduce_sum" | "simd_f64x4_dot") {
                         return named_ty("Float");
                     }
-                    if matches!(fname.as_str(), "parse_f32" | "simd_f32x4_lane" | "simd_f32x4_reduce_sum" | "simd_f32x4_dot" | "simd_f32x8_lane" | "simd_f32x8_reduce_sum" | "simd_f32x8_dot") {
+                    if matches!(fname.as_str(), "simd_f32x4_lane" | "simd_f32x4_reduce_sum" | "simd_f32x4_dot" | "simd_f32x8_lane" | "simd_f32x8_reduce_sum" | "simd_f32x8_dot") {
                         return named_ty("Float32");
                     }
                     if matches!(
@@ -799,53 +806,11 @@ impl LowerCtx {
                     ) {
                         return named_ty("Int");
                     }
-                    if matches!(fname.as_str(), "bytes_get" | "slice_get" | "simd_u8x16_lane") {
+                    if fname == "simd_u8x16_lane" {
                         return named_ty("UInt8");
-                    }
-                    if matches!(fname.as_str(), "bswap16" | "bytes_read_u16_le" | "bytes_read_u16_be") {
-                        return named_ty("UInt16");
-                    }
-                    if matches!(fname.as_str(), "bswap32" | "bytes_read_u32_le" | "bytes_read_u32_be") {
-                        return named_ty("UInt32");
-                    }
-                    if matches!(fname.as_str(), "bswap64" | "rotl64" | "rotr64" | "bytes_read_u64_le" | "bytes_read_u64_be") {
-                        return named_ty("UInt64");
                     }
                     if matches!(fname.as_str(), "simd_i32x4_lane" | "simd_i32x4_reduce_sum") {
                         return named_ty("Int32");
-                    }
-                    if matches!(
-                        fname.as_str(),
-                        "bytes_new"
-                            | "bytes_filled"
-                            | "bytes_set"
-                            | "bytes_push"
-                            | "bytes_write_u16_le"
-                            | "bytes_write_u16_be"
-                            | "bytes_write_u32_le"
-                            | "bytes_write_u32_be"
-                            | "bytes_write_u64_le"
-                            | "bytes_write_u64_be"
-                            | "bytes_copy_range"
-                            | "text_to_bytes"
-                            | "net_read"
-                    ) {
-                        return named_ty("Bytes");
-                    }
-                    if fname == "bytes_slice" {
-                        return named_ty("BytesSlice");
-                    }
-                    if fname == "atomic_new" {
-                        return named_ty("AtomicInt");
-                    }
-                    if matches!(fname.as_str(), "bytes_eq_range" | "bytes_eq_text_range") {
-                        return named_ty("Bool");
-                    }
-                    if matches!(fname.as_str(), "bytes_ptr" | "text_cstr_ptr") {
-                        return generic_ty("Ptr", vec![named_ty("UInt8")]);
-                    }
-                    if matches!(fname.as_str(), "raw_alloc" | "raw_memcpy" | "raw_memset") {
-                        return generic_ty("MutPtr", vec![named_ty("UInt8")]);
                     }
                     if fname.starts_with("simd_f32x4_") {
                         return named_ty("Float32x4");
@@ -865,49 +830,7 @@ impl LowerCtx {
                     if fname.starts_with("simd_u8x16_") {
                         return named_ty("UInt8x16");
                     }
-                    if fname == "f32_from_bits" {
-                        return named_ty("Float32");
-                    }
-                    if fname == "f64_from_bits" {
-                        return named_ty("Float");
-                    }
-                    if matches!(fname.as_str(), "f32_to_bits" | "f64_to_bits" | "float_bits") {
-                        return named_ty("Int");
-                    }
-                    if matches!(
-                        fname.as_str(),
-                        "str_slice"
-                            | "byte_to_text"
-                            | "str_concat"
-                            | "buf_finish"
-                            | "float_to_text"
-                            | "f32_to_text"
-                            | "bytes_to_text"
-                            | "bytes_slice_to_text"
-                            | "cstr_to_text"
-                            | "sys_read_line"
-                            | "sys_env"
-                            | "sys_cwd"
-                            | "sys_read_file"
-                            | "sys_exec"
-                            | "sys_http_sse_next_line"
-                            | "sys_http_sse_error"
-                    ) {
-                        return named_ty("Text");
-                    }
-                    if matches!(
-                        fname.as_str(),
-                        "float_is_nan"
-                            | "is_finite"
-                            | "ptr_is_null"
-                            | "atomic_cas"
-                            | "chan_send"
-                            | "net_set_nonblocking"
-                            | "sys_is_eof"
-                            | "sys_file_ok"
-                            | "sys_write_file"
-                            | "sys_http_sse_eof"
-                    ) {
+                    if matches!(fname.as_str(), "is_finite" | "ptr_is_null") {
                         return named_ty("Bool");
                     }
                     named_ty("Int")
