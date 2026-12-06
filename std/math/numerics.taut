@@ -374,7 +374,7 @@ pub pure fn plan_graph(
         i += 1
     }
     Ok(ExecutionPlan {
-            stages = stages,
+            stages,
             total_copied_bytes = types.clamp_non_neg(total_copied),
             total_workspace_bytes = types.clamp_non_neg(total_ws),
     })

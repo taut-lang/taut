@@ -142,20 +142,30 @@ pub pure fn ipc_handle_reset(state DesktopState, payload Text) Result[(DesktopSt
 /// Zero runtime reflection, zero hand-maintained string dispatch tables.
 pub comptime fn generate_ipc_router() Text {
     let cmds = fns_with_attr(attr_id(ipc_cmd))
-    var dispatch = "pub pure fn dispatch_registered_ipc(state DesktopState, cmd Text, payload Text) Result[(DesktopState, Text), Text] {\n"
-    var names_lit = ""
+    let disp = buf_new()
+    buf_push_str(disp, "pub pure fn dispatch_registered_ipc(state DesktopState, cmd Text, payload Text) Result[(DesktopState, Text), Text] {\n")
+    let names = buf_new()
     var i = 0
     while i < len(cmds) {
         let c = cmds[i]
         let kw = if i == 0 { "    if" } else { "    else if" }
-        dispatch = dispatch ++ kw ++ " cmd == \"" ++ c.arg ++ "\" { " ++ c.name ++ "(state, payload) }\n"
-        if i > 0 { names_lit = names_lit ++ ", " }
-        names_lit = names_lit ++ "\"" ++ c.arg ++ "\""
+        buf_push_str(disp, kw)
+        buf_push_str(disp, " cmd == \"")
+        buf_push_str(disp, c.arg)
+        buf_push_str(disp, "\" { ")
+        buf_push_str(disp, c.name)
+        buf_push_str(disp, "(state, payload) }\n")
+        if i > 0 { buf_push_str(names, ", ") }
+        buf_push_str(names, "\"")
+        buf_push_str(names, c.arg)
+        buf_push_str(names, "\"")
         i += 1
     }
-    dispatch = dispatch ++ "    else { Err(\"unknown IPC command: \" ++ cmd) }\n}\n\n"
-    let list_fn = "pub pure fn registered_ipc_commands() List[Text] { [" ++ names_lit ++ "] }\n"
-    dispatch ++ list_fn
+    buf_push_str(disp, "    else { Err(\"unknown IPC command: \" ++ cmd) }\n}\n\n")
+    buf_push_str(disp, "pub pure fn registered_ipc_commands() List[Text] { [")
+    buf_push_str(disp, buf_finish(names))
+    buf_push_str(disp, "] }\n")
+    buf_finish(disp)
 }
 
 generate_ipc_router!()
@@ -202,7 +212,7 @@ pub pure fn is_safe_asset_path(p Text) Bool {
 
 pub pure fn resolve_virtual_asset(assets List[VirtualAsset], req_url Text) Result[VirtualAsset, Text] {
     let path = if req_url.starts_with("taut://app") {
-        str_slice(req_url, 10, len(req_url))
+        req_url[10..]
     } else {
         req_url
     }

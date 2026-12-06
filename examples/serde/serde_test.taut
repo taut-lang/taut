@@ -210,7 +210,7 @@ fn test_serde_bytes_and_unit_enum_across_codecs() {
     payload = bytes_push(payload, 42)
     payload = bytes_push(payload, 127)
     payload = bytes_push(payload, 255)
-    let pkt = Packet { seq = 7, payload = payload }
+    let pkt = Packet { seq = 7, payload }
 
     let js = json.to_json_string(pkt)
     match json.from_json_string[Packet](js) {

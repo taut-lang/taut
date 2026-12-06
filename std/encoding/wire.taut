@@ -30,15 +30,11 @@ const WIRE_TAG_SEQ     Int = 7
 const WIRE_TAG_VARIANT Int = 8
 
 pure fn push_u32_le(inout out Bytes, v Int) {
-    out = bytes_push(out, v & 255)
-    out = bytes_push(out, (v >> 8) & 255)
-    out = bytes_push(out, (v >> 16) & 255)
-    out = bytes_push(out, (v >> 24) & 255)
+    out = bytes_push_u32_le(out, v)
 }
 
 pure fn push_u64_le(inout out Bytes, v Int) {
-    push_u32_le(out, v & 4294967295)
-    push_u32_le(out, (v >> 32) & 4294967295)
+    out = bytes_push_u64_le(out, v)
 }
 
 pure fn push_str_bytes(inout out Bytes, s Text) {
@@ -150,7 +146,7 @@ pub record WireDeserializer {
 
 impl WireDeserializer {
     pub pure fn new(raw Bytes) WireDeserializer {
-        WireDeserializer { raw = raw, pos = 0, rem_stack = [] }
+        WireDeserializer { raw, pos = 0, rem_stack = [] }
     }
 
     pure fn read_u8(inout self) Result[Int, serde.SerdeError] {

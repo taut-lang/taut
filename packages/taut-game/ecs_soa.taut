@@ -79,10 +79,13 @@ impl ArchetypePhysicsTable {
             i += 1
         }
         ArchetypePhysicsTable {
-            px = npx, py = npy, pz = npz,
-            vx = nvx, vy = nvy, vz = nvz,
-            inv_mass = self.inv_mass,
-            radius = self.radius,
+            ..self,
+            px = npx,
+            py = npy,
+            pz = npz,
+            vx = nvx,
+            vy = nvy,
+            vz = nvz
         }
     }
 }

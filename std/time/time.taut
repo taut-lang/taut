@@ -357,40 +357,40 @@ impl TimeZone {
     /// Resolves common IANA time zone names (fixed + US/EU DST rules).
     pub pure fn from_iana(name Text) Result[TimeZone, Text] {
         if name == "UTC" || name == "Etc/UTC" || name == "GMT" {
-            return Ok(TimeZone { name = name, std_offset_s = 0, dst_rule = 0 })
+            return Ok(TimeZone { name, std_offset_s = 0, dst_rule = 0 })
         }
         if name == "Asia/Shanghai" || name == "Asia/Hong_Kong" || name == "Asia/Singapore" || name == "Asia/Taipei" {
-            return Ok(TimeZone { name = name, std_offset_s = 28800, dst_rule = 0 })
+            return Ok(TimeZone { name, std_offset_s = 28800, dst_rule = 0 })
         }
         if name == "Asia/Tokyo" || name == "Asia/Seoul" {
-            return Ok(TimeZone { name = name, std_offset_s = 32400, dst_rule = 0 })
+            return Ok(TimeZone { name, std_offset_s = 32400, dst_rule = 0 })
         }
         if name == "Asia/Kolkata" {
-            return Ok(TimeZone { name = name, std_offset_s = 19800, dst_rule = 0 })
+            return Ok(TimeZone { name, std_offset_s = 19800, dst_rule = 0 })
         }
         if name == "Asia/Dubai" {
-            return Ok(TimeZone { name = name, std_offset_s = 14400, dst_rule = 0 })
+            return Ok(TimeZone { name, std_offset_s = 14400, dst_rule = 0 })
         }
         if name == "Australia/Sydney" {
-            return Ok(TimeZone { name = name, std_offset_s = 36000, dst_rule = 0 })
+            return Ok(TimeZone { name, std_offset_s = 36000, dst_rule = 0 })
         }
         if name == "America/New_York" {
-            return Ok(TimeZone { name = name, std_offset_s = -18000, dst_rule = 1 })
+            return Ok(TimeZone { name, std_offset_s = -18000, dst_rule = 1 })
         }
         if name == "America/Chicago" {
-            return Ok(TimeZone { name = name, std_offset_s = -21600, dst_rule = 1 })
+            return Ok(TimeZone { name, std_offset_s = -21600, dst_rule = 1 })
         }
         if name == "America/Denver" {
-            return Ok(TimeZone { name = name, std_offset_s = -25200, dst_rule = 1 })
+            return Ok(TimeZone { name, std_offset_s = -25200, dst_rule = 1 })
         }
         if name == "America/Los_Angeles" {
-            return Ok(TimeZone { name = name, std_offset_s = -28800, dst_rule = 1 })
+            return Ok(TimeZone { name, std_offset_s = -28800, dst_rule = 1 })
         }
         if name == "Europe/London" {
-            return Ok(TimeZone { name = name, std_offset_s = 0, dst_rule = 2 })
+            return Ok(TimeZone { name, std_offset_s = 0, dst_rule = 2 })
         }
         if name == "Europe/Berlin" || name == "Europe/Paris" || name == "Europe/Zurich" {
-            return Ok(TimeZone { name = name, std_offset_s = 3600, dst_rule = 2 })
+            return Ok(TimeZone { name, std_offset_s = 3600, dst_rule = 2 })
         }
         Err("unknown IANA timezone: " ++ name)
     }
@@ -493,9 +493,9 @@ impl ZonedDateTime {
         if len(s) < 20 {
             return Err("RFC3339 timestamp too short")
         }
-        let base_s = str_slice(s, 0, 19) ++ "Z"
+        let base_s = s[..19] ++ "Z"
         let dt = parse_rfc3339(base_s)?
-        let tz_part = str_slice(s, 19, len(s))
+        let tz_part = s[19..]
         if tz_part == "Z" || tz_part == "z" {
             return Ok(ZonedDateTime { local_dt = dt, offset_secs = 0, zone_name = "UTC" })
         }

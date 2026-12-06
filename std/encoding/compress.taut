@@ -4,31 +4,90 @@
 
 import std.core.types
 
-/// IEEE 802.3 CRC-32 checksum (used by GZIP & ZIP).
-pub pure fn crc32(data Bytes) Int {
-    let n = bytes_len(data)
-    var crc = 4294967295
-    var i = 0
-    while i < n {
-        let b = bytes_get(data, i) as Int
-        crc = crc ^ b
-        var bit = 0
-        while bit < 8 {
-            if (crc & 1) != 0 {
-                crc = ((crc >> 1) & 2147483647) ^ 3988292384
-            } else {
-                crc = (crc >> 1) & 2147483647
-            }
-            bit += 1
-        }
+const CRC32_TABLE List[Int] = [
+    0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f, 0xe963a535, 0x9e6495a3,
+    0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988, 0x09b64c2b, 0x7eb17cbd, 0xe7b82d07, 0x90bf1d91,
+    0x1db71064, 0x6ab020f2, 0xf3b97148, 0x84be41de, 0x1adad47d, 0x6ddde4eb, 0xf4d4b551, 0x83d385c7,
+    0x136c9856, 0x646ba8c0, 0xfd62f97a, 0x8a65c9ec, 0x14015c4f, 0x63066cd9, 0xfa0f3d63, 0x8d080df5,
+    0x3b6e20c8, 0x4c69105e, 0xd56041e4, 0xa2677172, 0x3c03e4d1, 0x4b04d447, 0xd20d85fd, 0xa50ab56b,
+    0x35b5a8fa, 0x42b2986c, 0xdbbbc9d6, 0xacbcf940, 0x32d86ce3, 0x45df5c75, 0xdcd60dcf, 0xabd13d59,
+    0x26d930ac, 0x51de003a, 0xc8d75180, 0xbfd06116, 0x21b4f4b5, 0x56b3c423, 0xcfba9599, 0xb8bda50f,
+    0x2802b89e, 0x5f058808, 0xc60cd9b2, 0xb10be924, 0x2f6f7c87, 0x58684c11, 0xc1611dab, 0xb6662d3d,
+    0x76dc4190, 0x01db7106, 0x98d220bc, 0xefd5102a, 0x71b18589, 0x06b6b51f, 0x9fbfe4a5, 0xe8b8d433,
+    0x7807c9a2, 0x0f00f934, 0x9609a88e, 0xe10e9818, 0x7f6a0dbb, 0x086d3d2d, 0x91646c97, 0xe6635c01,
+    0x6b6b51f4, 0x1c6c6162, 0x856530d8, 0xf262004e, 0x6c0695ed, 0x1b01a57b, 0x8208f4c1, 0xf50fc457,
+    0x65b0d9c6, 0x12b7e950, 0x8bbeb8ea, 0xfcb9887c, 0x62dd1ddf, 0x15da2d49, 0x8cd37cf3, 0xfbd44c65,
+    0x4db26158, 0x3ab551ce, 0xa3bc0074, 0xd4bb30e2, 0x4adfa541, 0x3dd895d7, 0xa4d1c46d, 0xd3d6f4fb,
+    0x4369e96a, 0x346ed9fc, 0xad678846, 0xda60b8d0, 0x44042d73, 0x33031de5, 0xaa0a4c5f, 0xdd0d7cc9,
+    0x5005713c, 0x270241aa, 0xbe0b1010, 0xc90c2086, 0x5768b525, 0x206f85b3, 0xb966d409, 0xce61e49f,
+    0x5edef90e, 0x29d9c998, 0xb0d09822, 0xc7d7a8b4, 0x59b33d17, 0x2eb40d81, 0xb7bd5c3b, 0xc0ba6cad,
+    0xedb88320, 0x9abfb3b6, 0x03b6e20c, 0x74b1d29a, 0xead54739, 0x9dd277af, 0x04db2615, 0x73dc1683,
+    0xe3630b12, 0x94643b84, 0x0d6d6a3e, 0x7a6a5aa8, 0xe40ecf0b, 0x9309ff9d, 0x0a00ae27, 0x7d079eb1,
+    0xf00f9344, 0x8708a3d2, 0x1e01f268, 0x6906c2fe, 0xf762575d, 0x806567cb, 0x196c3671, 0x6e6b06e7,
+    0xfed41b76, 0x89d32be0, 0x10da7a5a, 0x67dd4acc, 0xf9b9df6f, 0x8ebeeff9, 0x17b7be43, 0x60b08ed5,
+    0xd6d6a3e8, 0xa1d1937e, 0x38d8c2c4, 0x4fdff252, 0xd1bb67f1, 0xa6bc5767, 0x3fb506dd, 0x48b2364b,
+    0xd80d2bda, 0xaf0a1b4c, 0x36034af6, 0x41047a60, 0xdf60efc3, 0xa867df55, 0x316e8eef, 0x4669be79,
+    0xcb61b38c, 0xbc66831a, 0x256fd2a0, 0x5268e236, 0xcc0c7795, 0xbb0b4703, 0x220216b9, 0x5505262f,
+    0xc5ba3bbe, 0xb2bd0b28, 0x2bb45a92, 0x5cb36a04, 0xc2d7ffa7, 0xb5d0cf31, 0x2cd99e8b, 0x5bdeae1d,
+    0x9b64c2b0, 0xec63f226, 0x756aa39c, 0x026d930a, 0x9c0906a9, 0xeb0e363f, 0x72076785, 0x05005713,
+    0x95bf4a82, 0xe2b87a14, 0x7bb12bae, 0x0cb61b38, 0x92d28e9b, 0xe5d5be0d, 0x7cdcefb7, 0x0bdbdf21,
+    0x86d3d2d4, 0xf1d4e242, 0x68ddb3f8, 0x1fda836e, 0x81be16cd, 0xf6b9265b, 0x6fb077e1, 0x18b74777,
+    0x88085ae6, 0xff0f6a70, 0x66063bca, 0x11010b5c, 0x8f659eff, 0xf862ae69, 0x616bffd3, 0x166ccf45,
+    0xa00ae278, 0xd70dd2ee, 0x4e048354, 0x3903b3c2, 0xa7672661, 0xd06016f7, 0x4969474d, 0x3e6e77db,
+    0xaed16a4a, 0xd9d65adc, 0x40df0b66, 0x37d83bf0, 0xa9bcae53, 0xdebb9ec5, 0x47b2cf7f, 0x30b5ffe9,
+    0xbdbdf21c, 0xcabac28a, 0x53b39330, 0x24b4a3a6, 0xbad03605, 0xcdd70693, 0x54de5729, 0x23d967bf,
+    0xb3667a2e, 0xc4614ab8, 0x5d681b02, 0x2a6f2b94, 0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d
+]
+
+const DEFLATE_LEN_BASES List[Int] = [
+    3, 4, 5, 6, 7, 8, 9, 10,
+    11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115,
+    131, 163, 195, 227, 258
+]
+
+const DEFLATE_LEN_EXTRAS List[Int] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4,
+    5, 5, 5, 5, 0
+]
+
+const DEFLATE_DIST_BASES List[Int] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25,
+    33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+    1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+]
+
+const DEFLATE_DIST_EXTRAS List[Int] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3,
+    4, 4, 5, 5, 6, 6, 7, 7, 8, 8,
+    9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+]
+
+/// IEEE 802.3 CRC-32 checksum over `data[start .. start + length]` using an immortal 256-entry `.rodata` table.
+pub pure fn crc32_range(data Bytes, start Int, length Int) Int {
+    let n = data.len()
+    let s = if start < 0 { 0 } else if start > n { n } else { start }
+    let end = if length <= 0 { s } else if s + length > n { n } else { s + length }
+    var crc = 0xFFFFFFFF
+    var i = s
+    while i < end {
+        let b = data[i] as Int
+        crc = CRC32_TABLE[(crc ^ b) & 0xFF] ^ ((crc >> 8) & 0x00FFFFFF)
         i += 1
     }
-    (crc ^ 4294967295) & 4294967295
+    (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
+}
+
+/// IEEE 802.3 CRC-32 checksum (used by GZIP, PNG & ZIP).
+pub pure fn crc32(data Bytes) Int {
+    crc32_range(data, 0, data.len())
 }
 
 /// Adler-32 checksum (RFC 1950 Zlib).
 pub pure fn adler32(data Bytes) Int {
-    let n = bytes_len(data)
+    let n = data.len()
     var s1 = 1
     var s2 = 0
     var i = 0
@@ -106,46 +165,24 @@ pure fn encode_length_sym(length Int) (Int, Int, Int) {
     if length == 258 {
         return (285, 0, 0)
     }
-    let bases List[Int] = [
-        3, 4, 5, 6, 7, 8, 9, 10,
-        11, 13, 15, 17, 19, 23, 27, 31,
-        35, 43, 51, 59, 67, 83, 99, 115,
-        131, 163, 195, 227
-    ]
-    let extras List[Int] = [
-        0, 0, 0, 0, 0, 0, 0, 0,
-        1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4,
-        5, 5, 5, 5
-    ]
     var k = 27
-    while k > 0 && length < bases[k] {
+    while k > 0 && length < DEFLATE_LEN_BASES[k] {
         k -= 1
     }
-    (257 + k, extras[k], length - bases[k])
+    (257 + k, DEFLATE_LEN_EXTRAS[k], length - DEFLATE_LEN_BASES[k])
 }
 
 pure fn encode_dist_sym(dist Int) (Int, Int, Int) {
-    let bases List[Int] = [
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25,
-        33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
-        1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
-    ]
-    let extras List[Int] = [
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3,
-        4, 4, 5, 5, 6, 6, 7, 7, 8, 8,
-        9, 9, 10, 10, 11, 11, 12, 12, 13, 13
-    ]
     var k = 29
-    while k > 0 && dist < bases[k] {
+    while k > 0 && dist < DEFLATE_DIST_BASES[k] {
         k -= 1
     }
-    (k, extras[k], dist - bases[k])
+    (k, DEFLATE_DIST_EXTRAS[k], dist - DEFLATE_DIST_BASES[k])
 }
 
 /// Raw RFC 1951 Deflate compression using LZ77 + Fixed Huffman coding.
 pub pure fn deflate_compress(data Bytes) Bytes {
-    let n = bytes_len(data)
+    let n = data.len()
     var bw = BitWriter.new()
     // BFINAL = 1, BTYPE = 01 (fixed Huffman)
     bw.write_bits(1, 1)
@@ -206,12 +243,12 @@ record BitReader {
 
 impl BitReader {
     pure fn new(data Bytes, start_pos Int) BitReader {
-        BitReader { data = data, byte_pos = start_pos, acc = 0, nbits = 0 }
+        BitReader { data, byte_pos = start_pos, acc = 0, nbits = 0 }
     }
 
     pure fn read_bits(inout self, count Int) Result[Int, Text] {
         if count == 0 { return Ok(0) }
-        let dlen = bytes_len(self.data)
+        let dlen = self.data.len()
         while self.nbits < count {
             if self.byte_pos >= dlen {
                 return Err("unexpected EOF in deflate stream")
@@ -281,7 +318,7 @@ pure fn build_huff_table(lengths List[Int]) Result[HuffTable, Text] {
         }
         i += 1
     }
-    Ok(HuffTable { counts = counts, symbols = symbols, max_len = max_len })
+    Ok(HuffTable { counts, symbols, max_len })
 }
 
 pure fn decode_huff(inout br BitReader, tbl HuffTable) Result[Int, Text] {
@@ -318,22 +355,10 @@ pure fn fixed_dist_table() Result[HuffTable, Text] {
 }
 
 pure fn decode_huff_block(inout br BitReader, lit_tbl HuffTable, dist_tbl HuffTable, inout out Bytes) Result[Int, Text] {
-    let len_bases List[Int] = [
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
-    ]
-    let len_extras List[Int] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
-    ]
-    let dist_bases List[Int] = [
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
-    ]
-    let dist_extras List[Int] = [
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
-    ]
+    let len_bases = DEFLATE_LEN_BASES
+    let len_extras = DEFLATE_LEN_EXTRAS
+    let dist_bases = DEFLATE_DIST_BASES
+    let dist_extras = DEFLATE_DIST_EXTRAS
     while true {
         let sym = decode_huff(br, lit_tbl)?
         if sym < 256 {
@@ -350,13 +375,13 @@ pure fn decode_huff_block(inout br BitReader, lit_tbl HuffTable, dist_tbl HuffTa
             }
             let dextra = br.read_bits(dist_extras[dsym])?
             let dist = dist_bases[dsym] + dextra
-            let cur_len = bytes_len(out)
+            let cur_len = out.len()
             if dist <= 0 || dist > cur_len {
                 return Err("deflate back-reference out of range")
             }
             var k = 0
             while k < mlen {
-                let b = bytes_get(out, bytes_len(out) - dist)
+                let b = bytes_get(out, out.len() - dist)
                 out = bytes_push(out, b)
                 k += 1
             }
@@ -377,7 +402,7 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
         let btype = br.read_bits(2)?
         if btype == 0 {
             br.align_byte()
-            let dlen = bytes_len(data)
+            let dlen = data.len()
             if br.byte_pos + 4 > dlen {
                 return Err("truncated stored deflate block")
             }
@@ -475,36 +500,21 @@ pub pure fn deflate_decompress(data Bytes) Result[Bytes, Text] {
 pub pure fn gzip_compress(data Bytes) Bytes {
     let payload = deflate_compress(data)
     let checksum = crc32(data)
-    let isize = bytes_len(data) & 4294967295
-    var out = bytes_new(18 + bytes_len(payload))
+    let isize = data.len() & 0xFFFFFFFF
+    var out = bytes_new(18 + payload.len())
     // Magic 0x1f 0x8b, CM=8 (deflate), FLG=0, MTIME=0, XFL=0, OS=255
-    out = bytes_push(out, 31 as UInt8)
-    out = bytes_push(out, 139 as UInt8)
-    out = bytes_push(out, 8 as UInt8)
-    out = bytes_push(out, 0 as UInt8)
-    out = bytes_push(out, 0 as UInt8)
-    out = bytes_push(out, 0 as UInt8)
-    out = bytes_push(out, 0 as UInt8)
-    out = bytes_push(out, 0 as UInt8)
-    out = bytes_push(out, 0 as UInt8)
-    out = bytes_push(out, 255 as UInt8)
+    out = bytes_push_u32_be(out, 0x1F8B0800)
+    out = bytes_push_u32_be(out, 0)
+    out = bytes_push_u16_be(out, 0x00FF)
     out = bytes_append(out, payload)
-    // Little-endian CRC32
-    out = bytes_push(out, (checksum & 255) as UInt8)
-    out = bytes_push(out, ((checksum >> 8) & 255) as UInt8)
-    out = bytes_push(out, ((checksum >> 16) & 255) as UInt8)
-    out = bytes_push(out, ((checksum >> 24) & 255) as UInt8)
-    // Little-endian ISIZE
-    out = bytes_push(out, (isize & 255) as UInt8)
-    out = bytes_push(out, ((isize >> 8) & 255) as UInt8)
-    out = bytes_push(out, ((isize >> 16) & 255) as UInt8)
-    out = bytes_push(out, ((isize >> 24) & 255) as UInt8)
+    out = bytes_push_u32_le(out, checksum)
+    out = bytes_push_u32_le(out, isize)
     out
 }
 
 /// RFC 1952 GZIP decompression (parses optional FEXTRA/FNAME/FCOMMENT/FHCRC + verifies CRC32 & ISIZE).
 pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text] {
-    let n = bytes_len(data)
+    let n = data.len()
     if n < 18 {
         return Err("gzip stream too short")
     }
@@ -515,7 +525,7 @@ pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text] {
     var pos = 10
     if (flg & 4) != 0 {
         if pos + 2 > n { return Err("truncated gzip FEXTRA") }
-        let xlen = (bytes_get(data, pos) as Int) | ((bytes_get(data, pos + 1) as Int) << 8)
+        let xlen = bytes_read_u16_le(data, pos) as Int
         pos += 2 + xlen
     }
     if (flg & 8) != 0 {
@@ -536,35 +546,58 @@ pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text] {
     if end_pos + 8 > n {
         return Err("truncated gzip trailer")
     }
-    let exp_crc = (bytes_get(data, end_pos) as Int) | ((bytes_get(data, end_pos + 1) as Int) << 8) | ((bytes_get(data, end_pos + 2) as Int) << 16) | ((bytes_get(data, end_pos + 3) as Int) << 24)
-    let exp_size = (bytes_get(data, end_pos + 4) as Int) | ((bytes_get(data, end_pos + 5) as Int) << 8) | ((bytes_get(data, end_pos + 6) as Int) << 16) | ((bytes_get(data, end_pos + 7) as Int) << 24)
+    let exp_crc = bytes_read_u32_le(data, end_pos) as Int
+    let exp_size = bytes_read_u32_le(data, end_pos + 4) as Int
     if crc32(out) != exp_crc {
         return Err("gzip CRC32 mismatch")
     }
-    if (bytes_len(out) & 4294967295) != exp_size {
+    if (out.len() & 4294967295) != exp_size {
         return Err("gzip ISIZE mismatch")
     }
     Ok(out)
+}
+
+/// RFC 1950 Zlib uncompressed stored-blocks framing (`0x78 0x01` + 64 KiB stored blocks + Adler32).
+/// Fast O(N) bulk copy suitable for PNG IDAT streams and uncompressed archives.
+pub pure fn zlib_store(data Bytes) Bytes {
+    let n = data.len()
+    var out = bytes_new(n + (n / 65535 + 2) * 5 + 8)
+    out = bytes_push_u16_be(out, 0x7801)
+    if n == 0 {
+        out = bytes_push(out, 1 as UInt8)
+        out = bytes_push_u16_le(out, 0)
+        out = bytes_push_u16_le(out, 0xFFFF)
+    } else {
+        var pos = 0
+        while pos < n {
+            let rem = n - pos
+            let blk = if rem > 65535 { 65535 } else { rem }
+            let is_final = if pos + blk >= n { 1 } else { 0 }
+            out = bytes_push(out, is_final as UInt8)
+            out = bytes_push_u16_le(out, blk)
+            out = bytes_push_u16_le(out, blk ^ 0xFFFF)
+            out = bytes_append_range(out, data, pos, blk)
+            pos += blk
+        }
+    }
+    out = bytes_push_u32_be(out, adler32(data))
+    out
 }
 
 /// RFC 1950 Zlib compression (`0x78 0x9c` header + deflate + big-endian Adler32).
 pub pure fn zlib_compress(data Bytes) Bytes {
     let payload = deflate_compress(data)
     let adl = adler32(data)
-    var out = bytes_new(6 + bytes_len(payload))
-    out = bytes_push(out, 120 as UInt8)
-    out = bytes_push(out, 156 as UInt8)
+    var out = bytes_new(6 + payload.len())
+    out = bytes_push_u16_be(out, 0x789C)
     out = bytes_append(out, payload)
-    out = bytes_push(out, ((adl >> 24) & 255) as UInt8)
-    out = bytes_push(out, ((adl >> 16) & 255) as UInt8)
-    out = bytes_push(out, ((adl >> 8) & 255) as UInt8)
-    out = bytes_push(out, (adl & 255) as UInt8)
+    out = bytes_push_u32_be(out, adl)
     out
 }
 
 /// RFC 1950 Zlib decompression (validates CMF/FLG header & Adler32 trailer).
 pub pure fn zlib_decompress(data Bytes) Result[Bytes, Text] {
-    let n = bytes_len(data)
+    let n = data.len()
     if n < 6 { return Err("zlib stream too short") }
     let cmf = bytes_get(data, 0) as Int
     let flg = bytes_get(data, 1) as Int
@@ -576,7 +609,7 @@ pub pure fn zlib_decompress(data Bytes) Result[Bytes, Text] {
     }
     let (out, end_pos) = deflate_decompress_from(data, 2)?
     if end_pos + 4 > n { return Err("truncated zlib trailer") }
-    let exp_adl = ((bytes_get(data, end_pos) as Int) << 24) | ((bytes_get(data, end_pos + 1) as Int) << 16) | ((bytes_get(data, end_pos + 2) as Int) << 8) | (bytes_get(data, end_pos + 3) as Int)
+    let exp_adl = bytes_read_u32_be(data, end_pos) as Int
     if adler32(out) != exp_adl {
         return Err("zlib Adler32 mismatch")
     }

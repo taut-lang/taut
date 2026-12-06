@@ -117,10 +117,10 @@ impl[T] Deque[T] {
             i += 1
         }
         Deque {
-            buf = buf,
+            buf,
             head = 0,
             count = n,
-            cap = cap,
+            cap,
             mask = cap - 1,
             init_cap = raw_cap
         }

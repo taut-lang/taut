@@ -90,7 +90,7 @@ pub pure fn resp_decode_at(src Text, pos types.NonNegative) Result[RespParsed, T
     if crlf < 0 {
         return Err("resp: missing CRLF")
     }
-    let line = str_slice(src, pos + 1, crlf)
+    let line = src[pos + 1..crlf]
     let after = types.clamp_non_neg(crlf + 2)
     // '+' simple string
     if tag == 43 {
@@ -118,7 +118,7 @@ pub pure fn resp_decode_at(src Text, pos types.NonNegative) Result[RespParsed, T
         if after + blen + 2 > n {
             return Err("resp: truncated bulk string")
         }
-        let body = str_slice(src, after, after + blen)
+        let body = src[after..after + blen]
         return Ok(RespParsed { value = RespBulk(body), next = types.clamp_non_neg(after + blen + 2) })
     }
     // '*' array

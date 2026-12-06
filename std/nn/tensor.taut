@@ -150,7 +150,7 @@ pub pure fn adamw_state_new(n Int) AdamWParamState {
         v = push(v, 0.0)
         i += 1
     }
-    AdamWParamState { m = m, v = v, step = 0 }
+    AdamWParamState { m, v, step = 0 }
 }
 
 pure fn nn_pow_f(base Float, exp_i Int) Float {

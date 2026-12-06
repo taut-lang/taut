@@ -52,11 +52,11 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
             continue
         }
         if tok.starts_with("--") && len(tok) > 2 {
-            let body = str_slice(tok, 2, len(tok))
+            let body = tok[2..]
             match body.find("=") {
                 Some(eq) => {
-                    let k = str_slice(body, 0, eq)
-                    let v = str_slice(body, eq + 1, len(body))
+                    let k = body[..eq]
+                    let v = body[eq + 1..]
                     options.set(k, v)
                     flags.insert(k)
                 }
@@ -73,11 +73,11 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
             continue
         }
         if tok.starts_with("-") && len(tok) > 1 {
-            let body = str_slice(tok, 1, len(tok))
+            let body = tok[1..]
             match body.find("=") {
                 Some(eq) => {
-                    let k = str_slice(body, 0, eq)
-                    let v = str_slice(body, eq + 1, len(body))
+                    let k = body[..eq]
+                    let v = body[eq + 1..]
                     options.set(k, v)
                     flags.insert(k)
                 }
@@ -93,7 +93,7 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
                         // Combined short flags like `-abc`
                         var ci = 0
                         while ci < len(body) {
-                            let ch = str_slice(body, ci, ci + 1)
+                            let ch = body[ci..ci + 1]
                             flags.insert(ch)
                             ci += 1
                         }
@@ -107,9 +107,9 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
         i += 1
     }
     CliArgs {
-        flags = flags,
-        options = options,
-        positionals = positionals
+        flags,
+        options,
+        positionals
     }
 }
 

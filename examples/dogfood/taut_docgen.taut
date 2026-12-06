@@ -18,7 +18,7 @@ pub pure fn extract_doc_entries(src Text) List[DocEntry] {
     while i <= n {
         let is_nl = i == n || byte_at(src, i) == 10
         if is_nl {
-            let raw = str_slice(src, line_start, i)
+            let raw = src[line_start..i]
             let line = raw.trim()
             if line == "@verify.lemma" {
                 pending_lemma = true

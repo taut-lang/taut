@@ -93,7 +93,7 @@ pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limit
         "\"GET /api/orders/:id\":{\"operationId\":\"get_order_handler\",\"x-return-type\":\"HttpResponse\"}," ++
         "\"DELETE /api/orders/:id\":{\"operationId\":\"delete_order_handler\",\"x-return-type\":\"HttpResponse\"}}}"
     let full_spec = if len(base_spec) > 2 {
-        str_slice(base_spec, 0, len(base_spec) - 2) ++ extra_paths
+        base_spec[..len(base_spec) - 2] ++ extra_paths
     } else {
         base_spec
     }

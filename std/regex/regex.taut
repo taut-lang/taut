@@ -48,7 +48,7 @@ record Compiler {
 
 pure fn add_state(inout c Compiler, op Int, arg Int, out1 Int, out2 Int) Int {
     let id = len(c.states)
-    c.states = push(c.states, NfaState { op = op, arg = arg, out1 = out1, out2 = out2 })
+    c.states = push(c.states, NfaState { op, arg, out1, out2 })
     id
 }
 
@@ -60,9 +60,9 @@ pure fn patch_outs(inout c Compiler, outs List[Int], target Int) {
         let which = code % 2
         let st = c.states[sid]
         if which == 0 {
-            c.states[sid] = NfaState { op = st.op, arg = st.arg, out1 = target, out2 = st.out2 }
+            c.states[sid] = NfaState { ..st, out1 = target }
         } else {
-            c.states[sid] = NfaState { op = st.op, arg = st.arg, out1 = st.out1, out2 = target }
+            c.states[sid] = NfaState { ..st, out2 = target }
         }
         i += 1
     }
@@ -257,14 +257,14 @@ pub pure fn regex_compile(pattern Text) Result[Regex, Text] {
     var anchor_end = false
     if len(p) > 0 && byte_at(p, 0) == 94 { // '^'
         anchor_start = true
-        p = str_slice(p, 1, len(p))
+        p = p[1..]
     }
     if len(p) > 0 && byte_at(p, len(p) - 1) == 36 { // '$'
         // Only treat trailing '$' as anchor if not escaped
         let escaped = len(p) >= 2 && byte_at(p, len(p) - 2) == 92
         if !escaped {
             anchor_end = true
-            p = str_slice(p, 0, len(p) - 1)
+            p = p[..len(p) - 1]
         }
     }
     var comp = Compiler { pat = p, pos = 0, states = [], classes = [], err = "" }
@@ -278,11 +278,11 @@ pub pure fn regex_compile(pattern Text) Result[Regex, Text] {
     let mstate = add_state(comp, OP_MATCH, 0, -1, -1)
     patch_outs(comp, body.outs, mstate)
     Ok(Regex {
-            states = comp.states
-            classes = comp.classes
-            start = body.start
-            anchor_start = anchor_start
-            anchor_end = anchor_end
+        states = comp.states,
+        classes = comp.classes,
+        start = body.start,
+        anchor_start,
+        anchor_end,
     })
 }
 

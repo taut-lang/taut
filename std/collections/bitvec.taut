@@ -46,7 +46,7 @@ impl BitVec {
         } else {
             list_filled(wc, 0)
         }
-        BitVec { words = ws, nbits = nbits }
+        BitVec { words = ws, nbits }
     }
 
     pub pure fn filled(nbits types.NonNegative, value Bool) BitVec {
@@ -56,7 +56,7 @@ impl BitVec {
             return BitVec { words = ew, nbits = 0 }
         }
         if !value {
-            return BitVec { words = list_filled(wc, 0), nbits = nbits }
+            return BitVec { words = list_filled(wc, 0), nbits }
         }
         var ws = list_filled(wc, -1)
         ws[wc - 1] = bitvec_tail_mask(nbits)

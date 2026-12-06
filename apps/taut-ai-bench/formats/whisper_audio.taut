@@ -186,9 +186,9 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
         i += 1
     }
     Ok(WavAudio {
-        sample_rate = sample_rate,
-        num_samples = num_samples,
-        samples = samples,
+        sample_rate,
+        num_samples,
+        samples,
     })
 }
 
@@ -665,15 +665,7 @@ pub pure fn st_rescale_f32_to_f16(st pure_safetensors.SafetensorsIndex) pure_saf
     while i < n {
         let t = st.tensors[i]
         let rel = t.byte_off - st.header_end
-        out = push(out, pure_safetensors.StTensor {
-            name = t.name,
-            byte_off = rel / 2,
-            byte_len = t.byte_len / 2,
-            d0 = t.d0,
-            d1 = t.d1,
-            d2 = t.d2,
-            d3 = t.d3,
-        })
+        out = push(out, pure_safetensors.StTensor { ..t, byte_off = rel / 2, byte_len = t.byte_len / 2 })
         i += 1
     }
     pure_safetensors.SafetensorsIndex {

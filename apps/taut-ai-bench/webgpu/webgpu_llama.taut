@@ -12,6 +12,8 @@
 import std.core.types
 import std.text.text
 import std.text.builder
+import std.encoding.serde
+import std.encoding.json
 import formats.pure_gguf
 
 extern "C" {
@@ -35,6 +37,27 @@ pure fn wgpu_ceil_div(a Int, b Int) Int {
 
 fn wgpu_pipe(name Text) Int {
     unsafe { tn_wgpu_pipe_get(text_cstr_ptr(name), len(name)) }
+}
+
+fn wgpu_buf_alloc(byte_len Int) Int {
+    unsafe { tn_wgpu_buf_alloc(byte_len) }
+}
+
+fn wgpu_cmd_begin() Int {
+    unsafe { tn_wgpu_cmd_begin() }
+}
+
+fn wgpu_dispatch(
+    pipe Int,
+    b0 Int = 0, b1 Int = 0, b2 Int = 0, b3 Int = 0, b4 Int = 0, b5 Int = 0,
+    n_bufs Int = 0,
+    p0 Int = 0, p1 Int = 0, p2 Int = 0, p3 Int = 0, p4 Int = 0,
+    f0 Float = 0.0,
+    gx Int = 1, gy Int = 1, gz Int = 1,
+) Int {
+    unsafe {
+        tn_wgpu_dispatch(pipe, b0, b1, b2, b3, b4, b5, n_bufs, p0, p1, p2, p3, p4, f0, gx, gy, gz)
+    }
 }
 
 fn wgpu_reg_tensor(meta pure_gguf.GgufModelMeta, name Text) (Int, Int) {
@@ -162,7 +185,7 @@ pub fn wgpu_llama_init(hdr_bytes Bytes, max_ctx Int) WgpuLlamaModel {
     let (out_norm, _) = wgpu_reg_tensor(meta, "output_norm.weight")
     let (raw_freqs, _) = wgpu_reg_tensor(meta, "rope_freqs.weight")
     let has_freqs = if raw_freqs > 0 { 1 } else { 0 }
-    let rope_freqs = if raw_freqs > 0 { raw_freqs } else { unsafe { tn_wgpu_buf_alloc(256) } }
+    let rope_freqs = if raw_freqs > 0 { raw_freqs } else { wgpu_buf_alloc(256) }
     if embd == 0 || out_norm == 0 {
         return empty_wgpu_model()
     }
@@ -177,7 +200,7 @@ pub fn wgpu_llama_init(hdr_bytes Bytes, max_ctx Int) WgpuLlamaModel {
     var layers List[WgpuLayer] = []
     var l = 0
     while l < meta.n_layers {
-        let pfx = "blk." ++ text.int_to_text(l) ++ "."
+        let pfx = f"blk.{l}."
         let (attn_norm, _) = wgpu_reg_tensor(meta, pfx ++ "attn_norm.weight")
         let (wq, wq_ty) = wgpu_reg_tensor(meta, pfx ++ "attn_q.weight")
         let (wk, wk_ty) = wgpu_reg_tensor(meta, pfx ++ "attn_k.weight")
@@ -187,59 +210,45 @@ pub fn wgpu_llama_init(hdr_bytes Bytes, max_ctx Int) WgpuLlamaModel {
         let (wgate, wgate_ty) = wgpu_reg_tensor(meta, pfx ++ "ffn_gate.weight")
         let (wup, wup_ty) = wgpu_reg_tensor(meta, pfx ++ "ffn_up.weight")
         let (wdown, wdown_ty) = wgpu_reg_tensor(meta, pfx ++ "ffn_down.weight")
-        let kcache = unsafe { tn_wgpu_buf_alloc(kv_bytes) }
-        let vcache = unsafe { tn_wgpu_buf_alloc(kv_bytes) }
-        layers = push(layers, WgpuLayer {
-            attn_norm = attn_norm,
-            wq = wq, wq_ty = wq_ty,
-            wk = wk, wk_ty = wk_ty,
-            wv = wv, wv_ty = wv_ty,
-            wo = wo, wo_ty = wo_ty,
-            ffn_norm = ffn_norm,
-            wgate = wgate, wgate_ty = wgate_ty,
-            wup = wup, wup_ty = wup_ty,
-            wdown = wdown, wdown_ty = wdown_ty,
-            kcache = kcache, vcache = vcache,
+        let kcache = wgpu_buf_alloc(kv_bytes)
+        let vcache = wgpu_buf_alloc(kv_bytes)
+        layers.push(WgpuLayer {
+            attn_norm, wq, wq_ty, wk, wk_ty, wv, wv_ty, wo, wo_ty,
+            ffn_norm, wgate, wgate_ty, wup, wup_ty, wdown, wdown_ty,
+            kcache, vcache,
         })
         l += 1
     }
 
     WgpuLlamaModel {
         valid = true,
-        meta = meta,
-        pipes = pipes,
-        embd = embd, embd_ty = embd_ty,
-        lm = lm, lm_ty = lm_ty,
-        out_norm = out_norm,
-        rope_freqs = rope_freqs,
-        has_freqs = has_freqs,
-        layers = layers,
-        b_x      = unsafe { tn_wgpu_buf_alloc(d * 4) },
-        b_xn     = unsafe { tn_wgpu_buf_alloc(d * 4) },
-        b_q      = unsafe { tn_wgpu_buf_alloc(d * 4) },
-        b_k      = unsafe { tn_wgpu_buf_alloc(kv_dim * 4) },
-        b_v      = unsafe { tn_wgpu_buf_alloc(kv_dim * 4) },
-        b_attn   = unsafe { tn_wgpu_buf_alloc(d * 4) },
-        b_gate   = unsafe { tn_wgpu_buf_alloc(meta.d_ff * 4) },
-        b_up     = unsafe { tn_wgpu_buf_alloc(meta.d_ff * 4) },
-        b_swi    = unsafe { tn_wgpu_buf_alloc(meta.d_ff * 4) },
-        b_logits = unsafe { tn_wgpu_buf_alloc(meta.vocab_size * 4) },
-        b_pv     = unsafe { tn_wgpu_buf_alloc(256 * 4) },
-        b_pi     = unsafe { tn_wgpu_buf_alloc(256 * 4) },
-        b_tok    = unsafe { tn_wgpu_buf_alloc(16) },
-        max_ctx  = max_ctx,
+        meta, pipes, embd, embd_ty, lm, lm_ty, out_norm, rope_freqs, has_freqs, layers,
+        b_x      = wgpu_buf_alloc(d * 4),
+        b_xn     = wgpu_buf_alloc(d * 4),
+        b_q      = wgpu_buf_alloc(d * 4),
+        b_k      = wgpu_buf_alloc(kv_dim * 4),
+        b_v      = wgpu_buf_alloc(kv_dim * 4),
+        b_attn   = wgpu_buf_alloc(d * 4),
+        b_gate   = wgpu_buf_alloc(meta.d_ff * 4),
+        b_up     = wgpu_buf_alloc(meta.d_ff * 4),
+        b_swi    = wgpu_buf_alloc(meta.d_ff * 4),
+        b_logits = wgpu_buf_alloc(meta.vocab_size * 4),
+        b_pv     = wgpu_buf_alloc(256 * 4),
+        b_pi     = wgpu_buf_alloc(256 * 4),
+        b_tok    = wgpu_buf_alloc(16),
+        max_ctx,
     }
 }
 
 fn wgpu_dispatch_gemv(p WgpuPipelines, w_h Int, w_ty Int, x_h Int, out_h Int, n_rows Int, k_dim Int, add_out Int) {
     if w_ty == 2 {
-        unsafe { tn_wgpu_dispatch(p.q4_0_gemv, w_h, x_h, out_h, 0, 0, 0, 3, n_rows, k_dim, add_out, 0, 0, 0.0, wgpu_ceil_div(n_rows, 8), 1, 1) }
+        wgpu_dispatch(p.q4_0_gemv, b0 = w_h, b1 = x_h, b2 = out_h, n_bufs = 3, p0 = n_rows, p1 = k_dim, p2 = add_out, gx = wgpu_ceil_div(n_rows, 8))
     } else if w_ty == 3 {
-        unsafe { tn_wgpu_dispatch(p.q4_1_gemv, w_h, x_h, out_h, 0, 0, 0, 3, n_rows, k_dim, add_out, 0, 0, 0.0, wgpu_ceil_div(n_rows, 8), 1, 1) }
+        wgpu_dispatch(p.q4_1_gemv, b0 = w_h, b1 = x_h, b2 = out_h, n_bufs = 3, p0 = n_rows, p1 = k_dim, p2 = add_out, gx = wgpu_ceil_div(n_rows, 8))
     } else if w_ty == 14 {
-        unsafe { tn_wgpu_dispatch(p.q6_k_gemv, w_h, x_h, out_h, 0, 0, 0, 3, n_rows, k_dim, add_out, 0, 0, 0.0, wgpu_ceil_div(n_rows, 4), 1, 1) }
+        wgpu_dispatch(p.q6_k_gemv, b0 = w_h, b1 = x_h, b2 = out_h, n_bufs = 3, p0 = n_rows, p1 = k_dim, p2 = add_out, gx = wgpu_ceil_div(n_rows, 4))
     } else {
-        unsafe { tn_wgpu_dispatch(p.q8_0_gemv, w_h, x_h, out_h, 0, 0, 0, 3, n_rows, k_dim, add_out, 0, 0, 0.0, wgpu_ceil_div(n_rows, 4), 1, 1) }
+        wgpu_dispatch(p.q8_0_gemv, b0 = w_h, b1 = x_h, b2 = out_h, n_bufs = 3, p0 = n_rows, p1 = k_dim, p2 = add_out, gx = wgpu_ceil_div(n_rows, 4))
     }
 }
 
@@ -257,41 +266,37 @@ pub fn wgpu_llama_encode_step(m WgpuLlamaModel, tok_id Int, pos Int, compute_log
     let theta = m.meta.rope_theta
     let attn_scale = if hd == 128 { 0.0883883476 } else { 0.125 }
 
-    unsafe { tn_wgpu_cmd_begin() }
+    wgpu_cmd_begin()
 
     // 1. Token Embedding Lookup (Q8_0 / Q4_0 / Q6_K)
     let emb_pipe = if m.embd_ty == 2 { p.embed_q4_0 } else if m.embd_ty == 14 { p.embed_q6_k } else { p.embed_q8_0 }
-    unsafe { tn_wgpu_dispatch(emb_pipe, m.embd, m.b_x, 0, 0, 0, 0, 2, tok_id, d, 0, 0, 0, 0.0, wgpu_ceil_div(d, 256), 1, 1) }
+    wgpu_dispatch(emb_pipe, b0 = m.embd, b1 = m.b_x, n_bufs = 2, p0 = tok_id, p1 = d, gx = wgpu_ceil_div(d, 256))
 
     // 2. All Transformer Layers
     var l = 0
-    while l < len(m.layers) {
+    while l < m.layers.len() {
         let lo = m.layers[l]
-        unsafe { tn_wgpu_dispatch(p.rmsnorm, m.b_x, lo.attn_norm, m.b_xn, 0, 0, 0, 3, d, 0, 0, 0, 0, eps, 1, 1, 1) }
+        wgpu_dispatch(p.rmsnorm, b0 = m.b_x, b1 = lo.attn_norm, b2 = m.b_xn, n_bufs = 3, p0 = d, f0 = eps)
         wgpu_dispatch_gemv(p, lo.wq, lo.wq_ty, m.b_xn, m.b_q, d, d, 0)
         wgpu_dispatch_gemv(p, lo.wk, lo.wk_ty, m.b_xn, m.b_k, kv_dim, d, 0)
         wgpu_dispatch_gemv(p, lo.wv, lo.wv_ty, m.b_xn, m.b_v, kv_dim, d, 0)
-        unsafe {
-            tn_wgpu_dispatch(p.rope_kv, m.b_q, m.b_k, m.b_v, lo.kcache, lo.vcache, m.rope_freqs, 6, pos, nh, nkv, hd, m.has_freqs, theta, 1, nh, 1)
-            tn_wgpu_dispatch(p.gqa_attn, m.b_q, lo.kcache, lo.vcache, m.b_attn, 0, 0, 4, pos + 1, nh, nkv, hd, 0, attn_scale, wgpu_ceil_div(nh, 4), 1, 1)
-        }
+        wgpu_dispatch(p.rope_kv, b0 = m.b_q, b1 = m.b_k, b2 = m.b_v, b3 = lo.kcache, b4 = lo.vcache, b5 = m.rope_freqs, n_bufs = 6, p0 = pos, p1 = nh, p2 = nkv, p3 = hd, p4 = m.has_freqs, f0 = theta, gy = nh)
+        wgpu_dispatch(p.gqa_attn, b0 = m.b_q, b1 = lo.kcache, b2 = lo.vcache, b3 = m.b_attn, n_bufs = 4, p0 = pos + 1, p1 = nh, p2 = nkv, p3 = hd, f0 = attn_scale, gx = wgpu_ceil_div(nh, 4))
         wgpu_dispatch_gemv(p, lo.wo, lo.wo_ty, m.b_attn, m.b_x, d, d, 1)
-        unsafe { tn_wgpu_dispatch(p.rmsnorm, m.b_x, lo.ffn_norm, m.b_xn, 0, 0, 0, 3, d, 0, 0, 0, 0, eps, 1, 1, 1) }
+        wgpu_dispatch(p.rmsnorm, b0 = m.b_x, b1 = lo.ffn_norm, b2 = m.b_xn, n_bufs = 3, p0 = d, f0 = eps)
         wgpu_dispatch_gemv(p, lo.wgate, lo.wgate_ty, m.b_xn, m.b_gate, dff, d, 0)
         wgpu_dispatch_gemv(p, lo.wup, lo.wup_ty, m.b_xn, m.b_up, dff, d, 0)
-        unsafe { tn_wgpu_dispatch(p.swiglu_mul, m.b_gate, m.b_up, m.b_swi, 0, 0, 0, 3, dff, 0, 0, 0, 0, 0.0, wgpu_ceil_div(dff, 256), 1, 1) }
+        wgpu_dispatch(p.swiglu_mul, b0 = m.b_gate, b1 = m.b_up, b2 = m.b_swi, n_bufs = 3, p0 = dff, gx = wgpu_ceil_div(dff, 256))
         wgpu_dispatch_gemv(p, lo.wdown, lo.wdown_ty, m.b_swi, m.b_x, d, dff, 1)
         l += 1
     }
 
     // 3. Final RMSNorm + LM Head + 2-Stage GPU Argmax
     if compute_logits != 0 {
-        unsafe { tn_wgpu_dispatch(p.rmsnorm, m.b_x, m.out_norm, m.b_xn, 0, 0, 0, 3, d, 0, 0, 0, 0, eps, 1, 1, 1) }
+        wgpu_dispatch(p.rmsnorm, b0 = m.b_x, b1 = m.out_norm, b2 = m.b_xn, n_bufs = 3, p0 = d, f0 = eps)
         wgpu_dispatch_gemv(p, m.lm, m.lm_ty, m.b_xn, m.b_logits, m.meta.vocab_size, d, 0)
-        unsafe {
-            tn_wgpu_dispatch(p.argmax_s1, m.b_logits, m.b_pv, m.b_pi, 0, 0, 0, 3, m.meta.vocab_size, 0, 0, 0, 0, 0.0, 256, 1, 1)
-            tn_wgpu_dispatch(p.argmax_s2, m.b_pv, m.b_pi, m.b_tok, 0, 0, 0, 3, 256, 0, 0, 0, 0, 0.0, 1, 1, 1)
-        }
+        wgpu_dispatch(p.argmax_s1, b0 = m.b_logits, b1 = m.b_pv, b2 = m.b_pi, n_bufs = 3, p0 = m.meta.vocab_size, gx = 256)
+        wgpu_dispatch(p.argmax_s2, b0 = m.b_pv, b1 = m.b_pi, b2 = m.b_tok, n_bufs = 3, p0 = 256)
     }
     m.b_tok
 }
@@ -328,14 +333,28 @@ pub pure fn wgpu_llama_decode_token(m WgpuLlamaModel, tok_id Int) Text {
     pure_gguf.gguf_decode_token(m.meta, tok_id)
 }
 
+@derive(Serialize)
+record WgpuMetaJson {
+    valid     Bool
+    arch      Text
+    nLayers   Int
+    d         Int
+    vocabSize Int
+    bos       Int
+    eos       Int
+    embdTy    Int
+}
+
 /// Returns compact JSON model metadata extracted by Pure-Taut GGUF parser!
 pub pure fn wgpu_llama_meta_json(m WgpuLlamaModel) Text {
-    "{\"valid\":" ++ (if m.valid { "true" } else { "false" }) ++
-        ",\"arch\":\"" ++ m.meta.arch ++
-        "\",\"nLayers\":" ++ text.int_to_text(m.meta.n_layers) ++
-        ",\"d\":" ++ text.int_to_text(m.meta.d_model) ++
-        ",\"vocabSize\":" ++ text.int_to_text(m.meta.vocab_size) ++
-        ",\"bos\":" ++ text.int_to_text(m.meta.bos_id) ++
-        ",\"eos\":" ++ text.int_to_text(m.meta.eos_id) ++
-        ",\"embdTy\":" ++ text.int_to_text(m.embd_ty) ++ "}"
+    json.to_json_string(WgpuMetaJson {
+        valid = m.valid,
+        arch = m.meta.arch,
+        nLayers = m.meta.n_layers,
+        d = m.meta.d_model,
+        vocabSize = m.meta.vocab_size,
+        bos = m.meta.bos_id,
+        eos = m.meta.eos_id,
+        embdTy = m.embd_ty,
+    })
 }

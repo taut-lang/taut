@@ -77,7 +77,7 @@ pure fn split_path_segments(path Text) List[Text] {
         while j < n && byte_at(path, j) != 47 {
             j += 1
         }
-        segs = push(segs, str_slice(path, i, j))
+        segs = push(segs, path[i..j])
         i = j
     }
     segs
@@ -120,39 +120,25 @@ impl RadixRouter {
             let node = nodes[cur]
             if len(s) > 0 && byte_at(s, 0) == 42 {
                 // Wildcard `*name`
-                let wname = str_slice(s, 1, len(s))
+                let wname = s[1..]
                 if node.wild_child >= 0 {
                     cur = node.wild_child
                 } else {
                     let nid = len(nodes)
                     nodes = push(nodes, empty_radix_node())
-                    nodes[cur] = RadixNode {
-                        edges = node.edges
-                        param_child = node.param_child
-                        param_name = node.param_name
-                        wild_child = nid
-                        wild_name = wname
-                        handlers = node.handlers
-                    }
+                    nodes[cur] = RadixNode { ..node, wild_child = nid, wild_name = wname }
                     cur = nid
                 }
                 break
             } else if len(s) > 0 && byte_at(s, 0) == 58 {
                 // Param `:name`
-                let pname = str_slice(s, 1, len(s))
+                let pname = s[1..]
                 if node.param_child >= 0 {
                     cur = node.param_child
                 } else {
                     let nid = len(nodes)
                     nodes = push(nodes, empty_radix_node())
-                    nodes[cur] = RadixNode {
-                        edges = node.edges
-                        param_child = nid
-                        param_name = pname
-                        wild_child = node.wild_child
-                        wild_name = node.wild_name
-                        handlers = node.handlers
-                    }
+                    nodes[cur] = RadixNode { ..node, param_child = nid, param_name = pname }
                     cur = nid
                 }
             } else {
@@ -164,14 +150,7 @@ impl RadixRouter {
                     nodes = push(nodes, empty_radix_node())
                     var new_edges = node.edges
                     new_edges = push(new_edges, RadixEdge { segment = s, child = nid })
-                    nodes[cur] = RadixNode {
-                        edges = new_edges
-                        param_child = node.param_child
-                        param_name = node.param_name
-                        wild_child = node.wild_child
-                        wild_name = node.wild_name
-                        handlers = node.handlers
-                    }
+                    nodes[cur] = RadixNode { ..node, edges = new_edges }
                     cur = nid
                 }
             }
@@ -179,16 +158,9 @@ impl RadixRouter {
         }
         let leaf = nodes[cur]
         var hs = leaf.handlers
-        hs = push(hs, RadixMethodSlot { method = method, route_idx = route_idx })
-        nodes[cur] = RadixNode {
-            edges = leaf.edges
-            param_child = leaf.param_child
-            param_name = leaf.param_name
-            wild_child = leaf.wild_child
-            wild_name = leaf.wild_name
-            handlers = hs
-        }
-        RadixRouter { nodes = nodes }
+        hs = push(hs, RadixMethodSlot { method, route_idx })
+        nodes[cur] = RadixNode { ..leaf, handlers = hs }
+        RadixRouter { nodes }
     }
 
     /// O(path depth) lookup: static edges take priority over `:param`, which takes priority over `*wildcard`.
@@ -222,7 +194,7 @@ impl RadixRouter {
         while hi < len(leaf.handlers) {
             let slot = leaf.handlers[hi]
             if slot.method == method {
-                return RadixLookup { route_idx = slot.route_idx, matched_other_m = false, params = params }
+                return RadixLookup { route_idx = slot.route_idx, matched_other_m = false, params }
             }
             matched_other = true
             hi += 1
@@ -239,17 +211,17 @@ pub pure fn match_route_pattern(pattern Text, path Text) RouteMatch {
     while i < len(psegs) {
         let ps = psegs[i]
         if len(ps) > 0 && byte_at(ps, 0) == 42 {
-            let pname = str_slice(ps, 1, len(ps))
+            let pname = ps[1..]
             let rest = join_from(tsegs, i)
             params = push(params, RouteParam { name = pname, value = rest })
-            return RouteMatch { matched = true, params = params }
+            return RouteMatch { matched = true, params }
         }
         if i >= len(tsegs) {
             return RouteMatch { matched = false, params = [] }
         }
         let ts = tsegs[i]
         if len(ps) > 0 && byte_at(ps, 0) == 58 {
-            let pname = str_slice(ps, 1, len(ps))
+            let pname = ps[1..]
             params = push(params, RouteParam { name = pname, value = ts })
         } else if ps != ts {
             return RouteMatch { matched = false, params = [] }
@@ -259,7 +231,7 @@ pub pure fn match_route_pattern(pattern Text, path Text) RouteMatch {
     if len(tsegs) != len(psegs) {
         return RouteMatch { matched = false, params = [] }
     }
-    RouteMatch { matched = true, params = params }
+    RouteMatch { matched = true, params }
 }
 
 pub record Context {

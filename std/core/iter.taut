@@ -31,11 +31,11 @@ pub record RangeIter {
 }
 
 pub pure fn range_iter(start Int, end Int) RangeIter {
-    RangeIter { cur = start, end = end, step = 1 }
+    RangeIter { cur = start, end, step = 1 }
 }
 
 pub pure fn range_step_iter(start Int, end Int, step types.NonZero) RangeIter {
-    RangeIter { cur = start, end = end, step = step }
+    RangeIter { cur = start, end, step }
 }
 
 impl Iterator for RangeIter {
@@ -97,7 +97,7 @@ pub record BytesIter {
 }
 
 pub pure fn bytes_iter(data Bytes) BytesIter {
-    BytesIter { data = data, idx = 0 }
+    BytesIter { data, idx = 0 }
 }
 
 impl Iterator for BytesIter {
@@ -127,7 +127,7 @@ pub record TakeIter[I Iterator] {
 }
 
 pub pure fn take_iter[I Iterator](inner I, n types.NonNegative) TakeIter[I] {
-    TakeIter { inner = inner, remaining = n }
+    TakeIter { inner, remaining = n }
 }
 
 impl[I Iterator] Iterator for TakeIter[I] {
@@ -162,7 +162,7 @@ pub record SkipIter[I Iterator] {
 }
 
 pub pure fn skip_iter[I Iterator](inner I, n types.NonNegative) SkipIter[I] {
-    SkipIter { inner = inner, to_skip = n }
+    SkipIter { inner, to_skip = n }
 }
 
 impl[I Iterator] Iterator for SkipIter[I] {
@@ -196,7 +196,7 @@ pub record MapIter[I Iterator, U] {
 }
 
 pub pure fn map_iter[I Iterator, U](inner I, f fn(I.Item) U) MapIter[I, U] {
-    MapIter { inner = inner, f = f }
+    MapIter { inner, f }
 }
 
 impl[I Iterator, U] Iterator for MapIter[I, U] {
@@ -220,7 +220,7 @@ pub record FilterIter[I Iterator] {
 }
 
 pub pure fn filter_iter[I Iterator](inner I, pred fn(I.Item) Bool) FilterIter[I] {
-    FilterIter { inner = inner, pred = pred }
+    FilterIter { inner, pred }
 }
 
 impl[I Iterator] Iterator for FilterIter[I] {
@@ -251,7 +251,7 @@ pub record ZipIter[A Iterator, B Iterator] {
 }
 
 pub pure fn zip_iter[A Iterator, B Iterator](left A, right B) ZipIter[A, B] {
-    ZipIter { left = left, right = right }
+    ZipIter { left, right }
 }
 
 impl[A Iterator, B Iterator] Iterator for ZipIter[A, B] {
@@ -277,7 +277,7 @@ pub record EnumerateIter[I Iterator] {
 }
 
 pub pure fn enumerate_iter[I Iterator](inner I) EnumerateIter[I] {
-    EnumerateIter { inner = inner, idx = 0 }
+    EnumerateIter { inner, idx = 0 }
 }
 
 impl[I Iterator] Iterator for EnumerateIter[I] {

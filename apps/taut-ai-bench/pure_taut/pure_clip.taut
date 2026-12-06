@@ -237,7 +237,7 @@ pure fn clip_bpe_word(tok ClipTokenizer, word Text) List[Int] {
     var syms List[Text] = []
     var i = 0
     while i < n {
-        let ch = str_slice(word, i, i + 1)
+        let ch = word[i..i + 1]
         if i == n - 1 {
             syms = push(syms, ch ++ "</w>")
         } else {
@@ -322,7 +322,7 @@ pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[Int32] {
                 end += 1
             }
         }
-        let piece = str_slice(low, pos, end)
+        let piece = low[pos..end]
         let pids = clip_bpe_word(tok, piece)
         var k = 0
         while k < len(pids) && len(ids) < 76 {
@@ -450,13 +450,13 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
     }
 
     Ok(PureClipModel {
-        mmap_buf = mmap_buf,
-        tok = tok,
-        tok_emb = tok_emb,
-        pos_emb = pos_emb,
-        final_ln_w = final_ln_w,
-        final_ln_b = final_ln_b,
-        layers = layers,
+        mmap_buf,
+        tok,
+        tok_emb,
+        pos_emb,
+        final_ln_w,
+        final_ln_b,
+        layers,
         b_ids  = gpu_rt.gpu_buf_alloc(77 * 4),
         // Allocate 96 rows (zero-padded above 77) so direct-L1 32x32 MMA reads 100% in-bounds!
         b_x    = gpu_rt.gpu_buf_alloc(96 * 1024 * 2),

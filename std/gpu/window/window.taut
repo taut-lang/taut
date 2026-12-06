@@ -89,5 +89,5 @@ pub fn win_poll_event(timeout_ms Int) WinEvent {
     let k = unsafe { tn_win_poll_event(timeout_ms) }
     let a = unsafe { tn_win_event_a() }
     let b = unsafe { tn_win_event_b() }
-    WinEvent { kind = k, a = a, b = b }
+    WinEvent { kind = k, a, b }
 }

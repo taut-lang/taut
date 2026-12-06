@@ -62,7 +62,7 @@ comptime fn _evolve_strip_version(ty Text) Text {
     var i = 0
     while i < len(ty) {
         if byte_at(ty, i) == 64 {
-            return str_slice(ty, 0, i)
+            return ty[..i]
         }
         i = i + 1
     }

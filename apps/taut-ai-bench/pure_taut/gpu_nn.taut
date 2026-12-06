@@ -108,7 +108,7 @@ impl GpuContext {
             i += 1
         }
         GpuContext {
-            pipes = pipes,
+            pipes,
             arena = tensor_nn.ArenaAlloc.new_slabs(slabs, cap),
             b_split = gpu_rt.gpu_buf_alloc(split_bytes),
             exec_mode = EXEC_DECODE_B1,
@@ -194,7 +194,7 @@ pub record Residual {
 
 impl Residual {
     pub pure fn wrap(inner dyn GpuModule) Residual {
-        Residual { inner = inner }
+        Residual { inner }
     }
 }
 
@@ -234,7 +234,7 @@ pub record RMSNorm {
 impl RMSNorm {
     pub pure fn load(vb tensor_nn.VarBuilder, name Text, d_model Int, eps Float) Result[RMSNorm, Text] {
         match vb.tensor_1d(name, tensor_nn.DTYPE_F32, d_model) {
-            Ok(w) => Ok(RMSNorm { weight = w, d_model = d_model, eps = eps })
+            Ok(w) => Ok(RMSNorm { weight = w, d_model, eps })
             Err(e) => Err(e)
         }
     }
@@ -284,7 +284,7 @@ pub record RMSNormF16 {
 impl RMSNormF16 {
     pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[RMSNormF16, Text] {
         match vb.tensor_1d("weight", tensor_nn.DTYPE_F16, d_model) {
-            Ok(w) => Ok(RMSNormF16 { weight = w, d_model = d_model, eps = eps })
+            Ok(w) => Ok(RMSNormF16 { weight = w, d_model, eps })
             Err(e) => Err(e)
         }
     }
@@ -318,7 +318,7 @@ impl LayerNorm {
     pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNorm, Text] {
         let w = vb.tensor_1d("weight", tensor_nn.DTYPE_F16, d_model)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F16, d_model)?
-        Ok(LayerNorm { weight = w, bias = b, d_model = d_model, eps = eps })
+        Ok(LayerNorm { weight = w, bias = b, d_model, eps })
     }
 
     pub fn forward_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor) tensor_nn.GpuTensor {
@@ -404,9 +404,9 @@ impl Conv1d {
         Ok(Conv1d {
             weight = w,
             bias = b,
-            in_channels = in_channels,
-            out_channels = out_channels,
-            stride = stride,
+            in_channels,
+            out_channels,
+            stride,
         })
     }
 }
@@ -448,9 +448,9 @@ impl Q8Linear {
         match vb.tensor_2d(name, tensor_nn.DTYPE_Q8_0, out_features, in_features) {
             Ok(w) => Ok(Q8Linear {
                 weight = w,
-                in_features = in_features,
-                out_features = out_features,
-                k_splits = k_splits,
+                in_features,
+                out_features,
+                k_splits,
             })
             Err(e) => Err(e)
         }
@@ -531,11 +531,11 @@ impl Linear {
         } else {
             None
         }
-        Ok(Linear { weight = w, bias = b, in_features = in_features, out_features = out_features })
+        Ok(Linear { weight = w, bias = b, in_features, out_features })
     }
 
     pub pure fn from_weight(weight tensor_nn.GpuTensor, bias Option[tensor_nn.GpuTensor], in_features Int, out_features Int) Linear {
-        Linear { weight = weight, bias = bias, in_features = in_features, out_features = out_features }
+        Linear { weight, bias, in_features, out_features }
     }
 
     fn dispatch_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor, add_out Int) {
@@ -659,7 +659,7 @@ pub record EmbeddingQ8 {
 impl EmbeddingQ8 {
     pub pure fn load(vb tensor_nn.VarBuilder, name Text, vocab_size Int, d_model Int) Result[EmbeddingQ8, Text] {
         match vb.tensor_2d(name, tensor_nn.DTYPE_Q8_0, vocab_size, d_model) {
-            Ok(w) => Ok(EmbeddingQ8 { weight = w, d_model = d_model })
+            Ok(w) => Ok(EmbeddingQ8 { weight = w, d_model })
             Err(e) => Err(e)
         }
     }
@@ -768,8 +768,8 @@ impl PagedGQAAttn {
         let wv = Q8Linear.load(vb, "attn_v.weight", d_model, kv_dim, 8)?
         let wo = Q8Linear.load(vb, "attn_output.weight", d_model, d_model, 4)?
         Ok(PagedGQAAttn {
-            wq = wq, wk = wk, wv = wv, wo = wo,
-            layer_idx = layer_idx, n_heads = n_heads, n_kv = n_kv, head_dim = head_dim,
+            wq, wk, wv, wo,
+            layer_idx, n_heads, n_kv, head_dim,
         })
     }
 
@@ -941,11 +941,11 @@ impl LinearF32 {
         } else {
             None
         }
-        Ok(LinearF32 { weight = w, bias = b, in_features = in_features, out_features = out_features })
+        Ok(LinearF32 { weight = w, bias = b, in_features, out_features })
     }
 
     pub pure fn from_weight(weight tensor_nn.GpuTensor, bias Option[tensor_nn.GpuTensor], in_features Int, out_features Int) LinearF32 {
-        LinearF32 { weight = weight, bias = bias, in_features = in_features, out_features = out_features }
+        LinearF32 { weight, bias, in_features, out_features }
     }
 
     fn dispatch_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor, add_out Int) {
@@ -1001,13 +1001,13 @@ impl LayerNormF32 {
     pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNormF32, Text] {
         let w = vb.tensor_1d("weight", tensor_nn.DTYPE_F32, d_model)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F32, d_model)?
-        Ok(LayerNormF32 { weight = w, bias = b, d_model = d_model, eps = eps })
+        Ok(LayerNormF32 { weight = w, bias = b, d_model, eps })
     }
 
     pub pure fn load_gamma_beta(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNormF32, Text] {
         let w = vb.tensor_1d("gamma", tensor_nn.DTYPE_F32, d_model)?
         let b = vb.tensor_1d("beta", tensor_nn.DTYPE_F32, d_model)?
-        Ok(LayerNormF32 { weight = w, bias = b, d_model = d_model, eps = eps })
+        Ok(LayerNormF32 { weight = w, bias = b, d_model, eps })
     }
 
     pub fn forward_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor) tensor_nn.GpuTensor {
@@ -1085,12 +1085,12 @@ impl Conv1dF32 {
         Ok(Conv1dF32 {
             weight = w,
             bias = b,
-            in_channels = in_channels,
-            out_channels = out_channels,
-            kernel_size = kernel_size,
-            stride = stride,
-            padding = padding,
-            dilation = dilation,
+            in_channels,
+            out_channels,
+            kernel_size,
+            stride,
+            padding,
+            dilation,
         })
     }
 

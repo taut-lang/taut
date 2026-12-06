@@ -93,11 +93,11 @@ comptime {
         ("Float32", "0.0f32", "self as Float", "other as Float"),
         ("Float64", "0.0f64", "self", "other"),
     ]
-    var out = ""
+    let out = buf_new()
     for pair in int_tys {
         let ty = pair.0
         let z = pair.1
-        out = out ++ f"""
+        buf_push_str(out, f"""
 impl Zero for {ty} {{
     pub pure fn zero() {ty} {{ {z} }}
 }}
@@ -111,14 +111,14 @@ impl PartialOrd for {ty} {{
         Some(0)
     }}
 }}
-"""
+""")
     }
     for triple in float_tys {
         let ty = triple.0
         let z = triple.1
         let a = triple.2
         let b = triple.3
-        out = out ++ f"""
+        buf_push_str(out, f"""
 impl Zero for {ty} {{
     pub pure fn zero() {ty} {{ {z} }}
 }}
@@ -135,9 +135,9 @@ impl PartialOrd for {ty} {{
         Some(0)
     }}
 }}
-"""
+""")
     }
-    out
+    buf_finish(out)
 }
 
 impl Default for Bool {

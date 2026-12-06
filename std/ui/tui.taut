@@ -40,7 +40,7 @@ pub pure fn tui_set_cell(inout buf TuiBuffer, x Int, y Int, ch Int, fg Int, bg I
     }
     let idx = y * buf.width + x
     if idx >= 0 && idx < len(buf.cells) {
-        buf.cells[idx] = TuiCell { ch = ch, fg = fg, bg = bg, bold = bold }
+        buf.cells[idx] = TuiCell { ch, fg, bg, bold }
     }
 }
 
@@ -190,7 +190,7 @@ pure fn split_csv_simple(s Text) List[Text] {
     var i = 0
     while i <= n {
         if i == n || (byte_at(s, i) & 255) == 44 {
-            out = push(out, str_slice(s, start, i))
+            out = push(out, s[start..i])
             start = i + 1
         }
         i += 1

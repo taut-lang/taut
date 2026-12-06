@@ -116,16 +116,16 @@ impl SiglipEncoderBlock {
         let fc1 = gpu_nn.Linear.load(mlp.pp("fc1"), VLM_VIS_D_MODEL, VLM_VIS_D_FF, true)?
         let fc2 = gpu_nn.Linear.load(mlp.pp("fc2"), VLM_VIS_D_FF, VLM_VIS_D_MODEL, true)?
         Ok(SiglipEncoderBlock {
-            ln1 = ln1,
+            ln1,
             q_proj = q,
             k_proj = k,
             v_proj = v,
             out_proj = o,
-            ln2 = ln2,
-            fc1 = fc1,
+            ln2,
+            fc1,
             gelu = gpu_nn.GELU {},
-            fc2 = fc2,
-            use_mha = use_mha,
+            fc2,
+            use_mha,
         })
     }
 }
@@ -223,8 +223,8 @@ impl SmolLm2Block {
             gate_proj = g,
             up_proj = u,
             down_proj = d,
-            k_cache = k_cache,
-            v_cache = v_cache,
+            k_cache,
+            v_cache,
         })
     }
 }
@@ -459,23 +459,23 @@ pub fn pure_vlm_load(model_dir Text, use_mha Bool) Result[PureVlmModel, Text] {
 
     Ok(PureVlmModel {
         weights_buf = mmap_buf,
-        ctx = ctx,
-        tok = tok,
-        vis_embed = vis_embed,
-        vis_blocks = vis_blocks,
-        vis_post_ln = vis_post_ln,
-        conn_seq = conn_seq,
-        txt_emb = txt_emb,
-        dec_seq = dec_seq,
-        txt_norm = txt_norm,
-        lm_head = lm_head,
+        ctx,
+        tok,
+        vis_embed,
+        vis_blocks,
+        vis_post_ln,
+        conn_seq,
+        txt_emb,
+        dec_seq,
+        txt_norm,
+        lm_head,
         b_rgb = gpu_rt.gpu_buf_alloc(vlm_io.VLM_IMG_SIZE * vlm_io.VLM_IMG_SIZE * 3 + 4096),
         b_chw_f32 = gpu_rt.gpu_buf_alloc(3 * vlm_io.VLM_IMG_SIZE * vlm_io.VLM_IMG_SIZE * 4 + 4096),
         b_patches = gpu_rt.gpu_buf_alloc(VLM_VIS_N_PATCHES * VLM_VIS_D_MODEL * 2 + 4096),
         b_vis_out = gpu_rt.gpu_buf_alloc(VLM_VIS_N_PATCHES * VLM_VIS_D_MODEL * 2 + 4096),
         b_img_emb = gpu_rt.gpu_buf_alloc(vlm_io.VLM_IMAGE_SEQ_LEN * VLM_TXT_D_MODEL * 2 + 4096),
-        b_kcache = b_kcache,
-        b_vcache = b_vcache,
+        b_kcache,
+        b_vcache,
         b_tok_ids = gpu_rt.gpu_buf_alloc(VLM_MAX_CTX * 4),
         b_dec_x = gpu_rt.gpu_buf_alloc((VLM_MAX_CTX + 64) * VLM_TXT_D_MODEL * 2),
         b_logits = gpu_rt.gpu_buf_alloc(vlm_io.VLM_VOCAB_SIZE * 4),
@@ -724,15 +724,15 @@ pub fn pure_vlm_generate(
     let text = vlm_io.vlm_decode_tokens(m.tok, gen_tokens, true)
 
     Ok(VlmResult {
-        text = text,
-        prompt_tokens = prompt_tokens,
-        gen_tokens = gen_tokens,
-        img_ms = img_ms,
-        vision_ms = vision_ms,
-        prefill_ms = prefill_ms,
-        ttft_ms = ttft_ms,
-        decode_ms = decode_ms,
-        decode_tps = decode_tps,
+        text,
+        prompt_tokens,
+        gen_tokens,
+        img_ms,
+        vision_ms,
+        prefill_ms,
+        ttft_ms,
+        decode_ms,
+        decode_tps,
         total_ms = t_end - t0,
         prof_v_embed_ms = prof_v_embed,
         prof_v_blks_ms = prof_v_blks,

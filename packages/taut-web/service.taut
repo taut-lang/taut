@@ -39,34 +39,44 @@ pub pure fn endpoint_create_order() ApiEnvelope {
 /// Pure-Taut compile-time OpenAPI 3.1 catalog built from generic `fns_with_attr(attr_id(api_endpoint))`!
 pub comptime fn build_openapi_31_catalog() Text {
     let eps = fns_with_attr(attr_id(api_endpoint))
-    var paths = ""
+    let b = buf_new()
+    buf_push_str(b, "pub pure fn service_openapi_31_json() Text {\n    \"{\\\"openapi\\\":\\\"3.1.0\\\",\\\"info\\\":{\\\"title\\\":\\\"taut-web\\\",\\\"version\\\":\\\"0.1.0\\\"},\\\"paths\\\":{")
     var i = 0
     while i < len(eps) {
         let ep = eps[i]
         if i > 0 {
-            paths = paths ++ ","
+            buf_push_str(b, ",")
         }
-        paths = paths ++ "\\\"" ++ ep.arg ++ "\\\":{\\\"operationId\\\":\\\"" ++ ep.name ++ "\\\",\\\"response\\\":\\\"" ++ ep.ret_ty ++ "\\\"}"
+        buf_push_str(b, "\\\"")
+        buf_push_str(b, ep.arg)
+        buf_push_str(b, "\\\":{\\\"operationId\\\":\\\"")
+        buf_push_str(b, ep.name)
+        buf_push_str(b, "\\\",\\\"response\\\":\\\"")
+        buf_push_str(b, ep.ret_ty)
+        buf_push_str(b, "\\\"}")
         i += 1
     }
-    let spec = "{\\\"openapi\\\":\\\"3.1.0\\\",\\\"info\\\":{\\\"title\\\":\\\"taut-web\\\",\\\"version\\\":\\\"0.1.0\\\"},\\\"paths\\\":{" ++ paths ++ "}}"
-    "pub pure fn service_openapi_31_json() Text {\n    \"" ++ spec ++ "\"\n}\n"
+    buf_push_str(b, "}}\"\n}\n")
+    buf_finish(b)
 }
 
 /// Pure-Taut compile-time zero-overhead static route dispatcher generated from `@api_endpoint`.
 pub comptime fn build_static_endpoint_dispatcher() Text {
     let eps = fns_with_attr(attr_id(api_endpoint))
-    var body = ""
+    let b = buf_new()
+    buf_push_str(b, "pub pure fn dispatch_api_endpoint(method_path Text) Option[ApiEnvelope] {\n")
     var i = 0
     while i < len(eps) {
         let ep = eps[i]
-        body = body ++ "    if method_path == \"" ++ ep.arg ++ "\" { return Some(" ++ ep.name ++ "()) }\n"
+        buf_push_str(b, "    if method_path == \"")
+        buf_push_str(b, ep.arg)
+        buf_push_str(b, "\" { return Some(")
+        buf_push_str(b, ep.name)
+        buf_push_str(b, "()) }\n")
         i += 1
     }
-    "pub pure fn dispatch_api_endpoint(method_path Text) Option[ApiEnvelope] {\n" ++
-    body ++
-    "    None\n" ++
-    "}\n"
+    buf_push_str(b, "    None\n}\n")
+    buf_finish(b)
 }
 
 build_openapi_31_catalog!()
@@ -89,7 +99,7 @@ pub record RateLimiter {
 
 impl RateLimiter {
     pub pure fn new(capacity types.Positive, refill_per types.Positive) RateLimiter {
-        RateLimiter { capacity = capacity, tokens = capacity, refill_per = refill_per }
+        RateLimiter { capacity, tokens = capacity, refill_per }
     }
 
     pub pure fn refill(self, ticks types.NonNegative) RateLimiter {
@@ -102,7 +112,7 @@ impl RateLimiter {
     pub pure fn try_acquire(self, cost types.Positive) (RateLimiter, Bool) {
         if self.tokens >= cost {
             let rem = self.tokens - cost
-            (RateLimiter { capacity = self.capacity, tokens = rem, refill_per = self.refill_per }, true)
+            (RateLimiter { ..self, tokens = rem }, true)
         } else {
             (self, false)
         }

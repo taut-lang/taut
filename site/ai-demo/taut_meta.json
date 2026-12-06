@@ -8,9 +8,9 @@
   "kernel_loc": 499,
   "wgsl_loc": 571,
   "kernel_count": 12,
-  "engine_proofs": 416,
+  "engine_proofs": 366,
   "kernel_proofs": 36,
-  "total_proofs": 452,
+  "total_proofs": 402,
   "source_urls": {
     "kernels_taut": "./sources/taut_llm_kernels.taut",
     "kernels_wgsl": "./taut_ai_kernels.wgsl",

@@ -242,13 +242,13 @@ pub fn safetensors_parse(raw Bytes) Result[SafeTensorsFile, Text] {
             var q1 = q2 - 1
             while q1 >= pos && byte_at(hdr, q1) != 34 { q1 -= 1 }
             if q1 >= pos && q2 > q1 + 1 {
-                tname = str_slice(hdr, q1 + 1, q2)
+                tname = hdr[q1 + 1..q2]
             }
             let dt_start = dtype_tag + 9
             var dt_end = dt_start
             while dt_end < off_tag && byte_at(hdr, dt_end) != 34 { dt_end += 1 }
             if dt_end > dt_start {
-                dt = str_slice(hdr, dt_start, dt_end)
+                dt = hdr[dt_start..dt_end]
             }
         }
         let shape_tag = find_substr_from(hdr, "\"shape\":[", pos)
@@ -286,7 +286,7 @@ pub fn safetensors_parse(raw Bytes) Result[SafeTensorsFile, Text] {
         })
         pos = p2
     }
-    Ok(SafeTensorsFile { data_base = base, entries = entries, raw = raw })
+    Ok(SafeTensorsFile { data_base = base, entries, raw })
 }
 
 /// Extracts a 2-byte IEEE-754 `List[Float16]` tensor directly from a parsed `.safetensors` file by name.
@@ -542,10 +542,10 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
                 name = tname,
                 byte_off = data_base + off_start,
                 byte_len = off_end - off_start,
-                d0 = d0,
-                d1 = d1,
-                d2 = d2,
-                d3 = d3,
+                d0,
+                d1,
+                d2,
+                d3,
         })
         var slot = st_fnv1a(tname) & ST_HASH_MASK
         for _ in 0..128 {
@@ -559,8 +559,8 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
 
     Ok(SafetensorsIndex {
             header_end = data_base,
-            tensors = tensors,
-            buckets = buckets,
+            tensors,
+            buckets,
     })
 }
 

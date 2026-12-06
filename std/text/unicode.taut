@@ -233,7 +233,7 @@ pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative, end_cp types.No
     if start_byte >= end_byte {
         return ""
     }
-    str_slice(s, start_byte, end_byte)
+    s[start_byte..end_byte]
 }
 
 // =========================================================================
@@ -565,7 +565,7 @@ pub pure fn utf8_next_grapheme(s Text, byte_idx Int) Option[(Text, Int)] {
         }
         prev_cls = cls
     }
-    Some((str_slice(s, byte_idx, end_idx), end_idx))
+    Some((s[byte_idx..end_idx], end_idx))
 }
 
 /// Splits valid UTF-8 `s` into UAX #29 extended grapheme clusters (combining marks, CRLF,

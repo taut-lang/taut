@@ -378,7 +378,7 @@ impl[T ops.Ord] MinHeap[T] {
                 start -= 1
             }
         }
-        MinHeap { data = data }
+        MinHeap { data }
     }
 
     @inline
@@ -484,7 +484,7 @@ impl[T ops.Ord] MaxHeap[T] {
                 start -= 1
             }
         }
-        MaxHeap { data = data }
+        MaxHeap { data }
     }
 
     @inline

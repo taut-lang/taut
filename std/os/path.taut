@@ -60,13 +60,13 @@ impl Path {
     /// Returns the directory parent of `p` (`"/a/b.txt" -> "/a"`, `"/" -> "/"`, `"file" -> ""`).
     pub pure fn parent(p Text) Text {
         var end = len(p)
-        while end > 1 && byte_at(p, end - 1) == 47 {
+        while end > 1 && byte_at(p, end - 1) == b'/' {
             end -= 1
         }
         if end == 0 {
             return ""
         }
-        let trimmed = str_slice(p, 0, end)
+        let trimmed = p[..end]
         if trimmed == "/" {
             return "/"
         }
@@ -76,7 +76,7 @@ impl Path {
                 if pos == 0 {
                     "/"
                 } else {
-                    str_slice(trimmed, 0, pos)
+                    trimmed[..pos]
                 }
             }
         }
@@ -85,19 +85,19 @@ impl Path {
     /// Returns the final path component (`"/a/b.txt" -> "b.txt"`, `"/" -> ""`).
     pub pure fn file_name(p Text) Text {
         var end = len(p)
-        while end > 1 && byte_at(p, end - 1) == 47 {
+        while end > 1 && byte_at(p, end - 1) == b'/' {
             end -= 1
         }
         if end == 0 {
             return ""
         }
-        let trimmed = str_slice(p, 0, end)
+        let trimmed = p[..end]
         if trimmed == "/" {
             return ""
         }
         match trimmed.rfind("/") {
             None => trimmed
-            Some(pos) => str_slice(trimmed, pos + 1, end)
+            Some(pos) => trimmed[pos + 1..end]
         }
     }
 
@@ -111,7 +111,7 @@ impl Path {
                 if dot == 0 || dot + 1 >= n {
                     None
                 } else {
-                    Some(str_slice(name, dot + 1, n))
+                    Some(name[dot + 1..n])
                 }
             }
         }
@@ -126,7 +126,7 @@ impl Path {
                 if dot == 0 {
                     name
                 } else {
-                    str_slice(name, 0, dot)
+                    name[..dot]
                 }
             }
         }
@@ -164,12 +164,12 @@ impl Path {
             } else if seg == ".." {
                 let sl = len(stk)
                 if sl > 0 && stk[sl - 1] != ".." {
-                    stk = list_pop_shrink(stk)
+                    discard stk.pop()
                 } else if !abs {
-                    stk = push(stk, "..")
+                    stk.push("..")
                 }
             } else {
-                stk = push(stk, seg)
+                stk.push(seg)
             }
             i += 1
         }

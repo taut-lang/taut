@@ -129,7 +129,7 @@ pub fn main() Int {
 
     // Progressive streaming parse check (mid-stream Pending slots -> final complete doc)
     let mid_len = len(openui_src) / 2
-    let mid_doc = openui.openui_parse_stream(str_slice(openui_src, 0, mid_len), false)
+    let mid_doc = openui.openui_parse_stream(openui_src[..mid_len], false)
     let final_doc = openui.openui_parse_stream(openui_src, true)
     io.println("Streaming Parse  : mid-stream statements=" ++ text.int_to_text(len(mid_doc.statements)) ++ " -> complete=" ++ text.int_to_text(len(final_doc.statements)))
 

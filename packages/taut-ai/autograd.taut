@@ -52,7 +52,7 @@ pub pure fn device_tensor_from(rows types.Positive, cols types.Positive, backend
 requires len(data) == rows * cols
 ensures result.rows == rows && result.cols == cols && len(result.data) == rows * cols
 {
-    DeviceTensor { rows = rows, cols = cols, backend = backend, data = data }
+    DeviceTensor { rows, cols, backend, data }
 }
 
 pub pure fn device_tensor_to_backend(t DeviceTensor, dst DeviceBackend) DeviceTensor
@@ -178,7 +178,7 @@ ensures len(result.dx) == m * k && len(result.dw) == k * n && len(result.db) == 
         }
         i += 1
     }
-    LinearGrads { dx = dx, dw = dw, db = db }
+    LinearGrads { dx, dw, db }
 }
 
 /// Verified analytical backward for tanh-approx GELU (`d/dx [0.5 * x * (1 + tanh(u))]`).

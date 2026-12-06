@@ -98,7 +98,7 @@ impl SelfAttention {
     ensures result.d_model == d_model
     {
         SelfAttention {
-            d_model = d_model,
+            d_model,
             wq = Linear.new(d_model, d_model, seed=seed + 11),
             wk = Linear.new(d_model, d_model, seed=seed + 23),
             wv = Linear.new(d_model, d_model, seed=seed + 37),
@@ -158,8 +158,8 @@ impl TransformerEncoderLayer {
     ensures result.d_model == d_model && result.dim_feedforward == dim_feedforward
     {
         TransformerEncoderLayer {
-            d_model = d_model,
-            dim_feedforward = dim_feedforward,
+            d_model,
+            dim_feedforward,
             attn = SelfAttention.new(d_model, seed=seed + 101),
             ff1 = Linear.new(d_model, dim_feedforward, seed=seed + 211),
             ff2 = Linear.new(dim_feedforward, d_model, seed=seed + 307),
@@ -218,8 +218,8 @@ impl MixedPrecisionLinear {
             j += 1
         }
         MixedPrecisionLinear {
-            in_features = in_features,
-            out_features = out_features,
+            in_features,
+            out_features,
             weight = autograd.Parameter.new(in_features, out_features, w),
             bias = autograd.Parameter.new(1, out_features, b),
             weight_f16 = mutex_new(wf16),
@@ -320,11 +320,11 @@ impl AdamW {
         AdamW {
             params = params.items,
             states = sts,
-            lr = lr,
-            weight_decay = weight_decay,
-            beta1 = beta1,
-            beta2 = beta2,
-            eps = eps,
+            lr,
+            weight_decay,
+            beta1,
+            beta2,
+            eps,
         }
     }
 
@@ -379,8 +379,8 @@ impl SGD {
     ) SGD {
         SGD {
             params = params.items,
-            lr = lr,
-            weight_decay = weight_decay,
+            lr,
+            weight_decay,
         }
     }
 
@@ -453,9 +453,9 @@ impl GradScaler {
     ) GradScaler {
         GradScaler {
             current_scale = init_scale,
-            growth_factor = growth_factor,
-            backoff_factor = backoff_factor,
-            growth_steps = growth_steps,
+            growth_factor,
+            backoff_factor,
+            growth_steps,
             steps_since = 0,
         }
     }

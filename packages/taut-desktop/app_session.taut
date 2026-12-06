@@ -19,7 +19,7 @@ pub pure fn desktop_app_session_new(title Text) DesktopAppSession {
     let js = "window.__tautInvoke = (id, cmd, payload) => window.webkit.messageHandlers.taut.postMessage(JSON.stringify({id, cmd, payload}));"
     DesktopAppSession {
         config = WebViewConfig {
-            title = title,
+            title,
             width = 1280,
             height = 800,
             resizable = true,
@@ -44,11 +44,10 @@ pub pure fn desktop_session_handle_ipc(
     let (next_state, resp_json) = dispatch_webview_ipc(sess.state, raw_req_json)
     let js_push = "window.__tautOnReply(" ++ resp_json ++ ");"
     let next_sess = DesktopAppSession {
-        config = sess.config,
+        ..sess,
         state = next_state,
-        assets = sess.assets,
         js_eval_log = push(sess.js_eval_log, js_push),
-        ipc_handled = sess.ipc_handled + 1,
+        ipc_handled = sess.ipc_handled + 1
     }
     (next_sess, resp_json)
 }

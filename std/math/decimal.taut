@@ -21,7 +21,7 @@ pub pure fn dec_from_int(n Int) Decimal64 {
 }
 
 pub pure fn dec_from_scaled(raw Int) Decimal64 {
-    Decimal64 { raw = raw }
+    Decimal64 { raw }
 }
 
 pub pure fn dec_from_cents(cents Int) Decimal64 {

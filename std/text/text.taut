@@ -7,7 +7,7 @@ import std.core.ops
 pub pure fn str_slice_checked(s Text, start types.NonNegative, end types.NonNegative) Text
 requires start <= end
 {
-    str_slice(s, start, end)
+    s[start..end]
 }
 
 pure fn buf_push_u8_digits(b Int, val Int, pad_eight Bool) {
@@ -341,8 +341,8 @@ impl Text {
         match self.find(target) {
             None => self
             Some(pos) => {
-                let left = str_slice(self, 0, pos)
-                let right = str_slice(self, pos + tlen, len(self))
+                let left = self[..pos]
+                let right = self[pos + tlen..]
                 left ++ replacement ++ right
             }
         }
@@ -360,11 +360,11 @@ impl Text {
             let p_ok = types.clamp_non_neg(pos)
             match self.find_from(target, p_ok) {
                 None => {
-                    buf_push_str(b, str_slice(self, p_ok, slen))
+                    buf_push_str(b, self[p_ok..slen])
                     break
                 }
                 Some(idx) => {
-                    buf_push_str(b, str_slice(self, p_ok, idx))
+                    buf_push_str(b, self[p_ok..idx])
                     buf_push_str(b, replacement)
                     pos = idx + tlen
                 }
@@ -388,7 +388,7 @@ impl Text {
         }
         var i = 0
         var neg = false
-        if byte_at(trimmed, 0) == 45 {
+        if byte_at(trimmed, 0) == b'-' {
             neg = true
             i = 1
         }
@@ -495,11 +495,11 @@ impl Text {
             let p_ok = types.clamp_non_neg(pos)
             match self.find_from(sep, p_ok) {
                 None => {
-                    out = push(out, str_slice(self, p_ok, slen))
+                    out = push(out, self[p_ok..slen])
                     break
                 }
                 Some(idx) => {
-                    out = push(out, str_slice(self, p_ok, idx))
+                    out = push(out, self[p_ok..idx])
                     pos = idx + dlen
                 }
             }
@@ -517,15 +517,15 @@ impl Text {
         var start = 0
         var i = 0
         while i < n {
-            if byte_at(self, i) == 10 {
-                let end = if i > start && byte_at(self, i - 1) == 13 { i - 1 } else { i }
-                out = push(out, str_slice(self, start, end))
+            if byte_at(self, i) == b'\n' {
+                let end = if i > start && byte_at(self, i - 1) == b'\r' { i - 1 } else { i }
+                out = push(out, self[start..end])
                 start = i + 1
             }
             i += 1
         }
         if start < n {
-            out = push(out, str_slice(self, start, n))
+            out = push(out, self[start..n])
         }
         out
     }
@@ -536,7 +536,7 @@ impl Text {
         var i = 0
         while i < n {
             let ch = byte_at(self, i)
-            let mapped = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+            let mapped = if ch >= b'A' && ch <= b'Z' { ch + 32 } else { ch }
             buf_push_byte(b, mapped)
             i += 1
         }
@@ -549,7 +549,7 @@ impl Text {
         var i = 0
         while i < n {
             let ch = byte_at(self, i)
-            let mapped = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+            let mapped = if ch >= b'a' && ch <= b'z' { ch - 32 } else { ch }
             buf_push_byte(b, mapped)
             i += 1
         }

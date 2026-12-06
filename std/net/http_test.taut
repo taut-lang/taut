@@ -210,7 +210,7 @@ fn http_multiplexed_hardened_resists_slowloris_and_header_flood_without_blocking
     }
     let _ = net_write_text(flood, big_hdr)
     let flood_reply = net_read_text(flood, 1024)
-    assert len(flood_reply) >= 12 && str_slice(flood_reply, 0, 12) == "HTTP/1.1 431"
+    assert len(flood_reply) >= 12 && flood_reply[..12] == "HTTP/1.1 431"
     net_close(flood)
 
     // 3. Healthy Keep-Alive client must be served immediately despite the 3 stalled Slowloris sockets

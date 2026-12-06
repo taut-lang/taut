@@ -191,19 +191,19 @@ impl StateMachine for DastFencedTurnDAG {
     pub pure fn step(self, ev TurnDagEvent) Result[DastFencedTurnDAG, TurnDagReject] {
         match ev {
             Worker2Takeover => if self.auth_epoch < 3 {
-                Ok(DastFencedTurnDAG { auth_epoch = self.auth_epoch + 1, active_branch = self.active_branch, w1_epoch = self.w1_epoch, w1_branch = self.w1_branch, stale_proxy_hit = self.stale_proxy_hit, branch_polluted = self.branch_polluted })
+                Ok(DastFencedTurnDAG { ..self, auth_epoch = self.auth_epoch + 1 })
             } else { Err(Disabled) }
             UserInterrupt => if self.active_branch < 2 && self.auth_epoch < 3 {
-                Ok(DastFencedTurnDAG { auth_epoch = self.auth_epoch + 1, active_branch = self.active_branch + 1, w1_epoch = self.w1_epoch, w1_branch = self.w1_branch, stale_proxy_hit = self.stale_proxy_hit, branch_polluted = self.branch_polluted })
+                Ok(DastFencedTurnDAG { ..self, auth_epoch = self.auth_epoch + 1, active_branch = self.active_branch + 1 })
             } else { Err(Disabled) }
             ValidWorker1Proxy => if self.w1_epoch == self.auth_epoch && self.w1_branch == self.active_branch {
-                Ok(DastFencedTurnDAG { auth_epoch = self.auth_epoch, active_branch = self.active_branch, w1_epoch = self.w1_epoch, w1_branch = self.w1_branch, stale_proxy_hit = false, branch_polluted = self.branch_polluted })
+                Ok(DastFencedTurnDAG { ..self, stale_proxy_hit = false })
             } else { Err(Disabled) }
             DropProxyFence => if self.w1_epoch < self.auth_epoch {
-                Ok(DastFencedTurnDAG { auth_epoch = self.auth_epoch, active_branch = self.active_branch, w1_epoch = self.w1_epoch, w1_branch = self.w1_branch, stale_proxy_hit = true, branch_polluted = self.branch_polluted })
+                Ok(DastFencedTurnDAG { ..self, stale_proxy_hit = true })
             } else { Err(Disabled) }
             CrossBranchWrite => if self.w1_branch != self.active_branch {
-                Ok(DastFencedTurnDAG { auth_epoch = self.auth_epoch, active_branch = self.active_branch, w1_epoch = self.w1_epoch, w1_branch = self.w1_branch, stale_proxy_hit = self.stale_proxy_hit, branch_polluted = true })
+                Ok(DastFencedTurnDAG { ..self, branch_polluted = true })
             } else { Err(Disabled) }
         }
     }
@@ -288,25 +288,25 @@ impl StateMachine for DastAttemptDualFence {
     pub pure fn step(self, ev DualFenceEvent) Result[DastAttemptDualFence, DualFenceReject] {
         match ev {
             AdmitAttempt => if !self.cancelled && !self.hold_active && self.outcome == 0 {
-                Ok(DastAttemptDualFence { cancelled = self.cancelled, hold_active = true, outcome = 1, external_calls = self.external_calls + 1, revived_cancel = self.revived_cancel })
+                Ok(DastAttemptDualFence { ..self, hold_active = true, outcome = 1, external_calls = self.external_calls + 1 })
             } else { Err(Blocked) }
             UserCancel => if !self.cancelled {
-                Ok(DastAttemptDualFence { cancelled = true, hold_active = self.hold_active, outcome = self.outcome, external_calls = self.external_calls, revived_cancel = self.revived_cancel })
+                Ok(DastAttemptDualFence { ..self, cancelled = true })
             } else { Err(Blocked) }
             CrashToUnknown => if self.outcome == 1 {
-                Ok(DastAttemptDualFence { cancelled = self.cancelled, hold_active = self.hold_active, outcome = 2, external_calls = self.external_calls, revived_cancel = self.revived_cancel })
+                Ok(DastAttemptDualFence { ..self, outcome = 2 })
             } else { Err(Blocked) }
             SettleLateReceipt => if (self.outcome == 1 || self.outcome == 2) && self.cancelled {
-                Ok(DastAttemptDualFence { cancelled = self.cancelled, hold_active = self.hold_active, outcome = 3, external_calls = self.external_calls, revived_cancel = self.revived_cancel })
+                Ok(DastAttemptDualFence { ..self, outcome = 3 })
             } else { Err(Blocked) }
             SettleNormal => if (self.outcome == 1 || self.outcome == 2) && !self.cancelled {
-                Ok(DastAttemptDualFence { cancelled = self.cancelled, hold_active = false, outcome = 3, external_calls = self.external_calls, revived_cancel = self.revived_cancel })
+                Ok(DastAttemptDualFence { ..self, hold_active = false, outcome = 3 })
             } else { Err(Blocked) }
             BlindRetryUnknown => if self.outcome == 2 && self.external_calls < 2 {
-                Ok(DastAttemptDualFence { cancelled = self.cancelled, hold_active = self.hold_active, outcome = self.outcome, external_calls = self.external_calls + 1, revived_cancel = self.revived_cancel })
+                Ok(DastAttemptDualFence { ..self, external_calls = self.external_calls + 1 })
             } else { Err(Blocked) }
             ReviveOnLateReceipt => if self.outcome == 3 && self.cancelled {
-                Ok(DastAttemptDualFence { cancelled = false, hold_active = self.hold_active, outcome = self.outcome, external_calls = self.external_calls, revived_cancel = true })
+                Ok(DastAttemptDualFence { ..self, cancelled = false, revived_cancel = true })
             } else { Err(Blocked) }
         }
     }

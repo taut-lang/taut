@@ -18,7 +18,7 @@ pub fn tcp_listen(addr Text) Result[TcpListener, Int] {
     if fd < 0 {
         return Err(fd)
     }
-    Ok(TcpListener { fd = fd, open_state = atomic_new(1) })
+    Ok(TcpListener { fd, open_state = atomic_new(1) })
 }
 
 pub fn tcp_connect(addr Text) Result[TcpStream, Int] {
@@ -26,7 +26,7 @@ pub fn tcp_connect(addr Text) Result[TcpStream, Int] {
     if fd < 0 {
         return Err(fd)
     }
-    Ok(TcpStream { fd = fd, open_state = atomic_new(1) })
+    Ok(TcpStream { fd, open_state = atomic_new(1) })
 }
 
 impl TcpListener {
@@ -128,7 +128,7 @@ pub fn udp_bind(addr Text) Result[UdpSocket, Int] {
     if fd < 0 {
         return Err(fd)
     }
-    Ok(UdpSocket { fd = fd, open_state = atomic_new(1) })
+    Ok(UdpSocket { fd, open_state = atomic_new(1) })
 }
 
 impl UdpSocket {
@@ -190,7 +190,7 @@ pub fn unix_listen(path Text) Result[UnixListener, Int] {
     if fd < 0 {
         return Err(fd)
     }
-    Ok(UnixListener { fd = fd, open_state = atomic_new(1) })
+    Ok(UnixListener { fd, open_state = atomic_new(1) })
 }
 
 pub fn unix_connect(path Text) Result[UnixStream, Int] {
@@ -198,7 +198,7 @@ pub fn unix_connect(path Text) Result[UnixStream, Int] {
     if fd < 0 {
         return Err(fd)
     }
-    Ok(UnixStream { fd = fd, open_state = atomic_new(1) })
+    Ok(UnixStream { fd, open_state = atomic_new(1) })
 }
 
 impl UnixListener {
