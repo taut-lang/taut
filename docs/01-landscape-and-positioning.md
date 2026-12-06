@@ -33,7 +33,7 @@
 
 ### 1.2 `lang-research`：我们做过哪些一手实验，得出了什么硬结论？
 
-[`lang-research`](../../lang-research) 以“一手固定源码 + 可复现探针 + C/Rust/Go/Zig 基准对照”为纪律，围绕 **正确性、内存安全与效率、系统编程、并发、元编程、编译速度（对标 Go/Zig）与执行速度（对标 Rust/C）** 产出了关键认知：
+`lang-research` 以“一手固定源码 + 可复现探针 + C/Rust/Go/Zig 基准对照”为纪律，围绕 **正确性、内存安全与效率、系统编程、并发、元编程、编译速度（对标 Go/Zig）与执行速度（对标 Rust/C）** 产出了关键认知：
 
 1. **纯整数原生执行追平 C/Rust 并不难，难的是编译速度 + 内存模型的综合取舍**：
    - 在 M4 Max 5,000 万步 xorshift32 基准中，Gojo（76.2ms）、Goose（76.3ms）、Bend 2（110.7ms，含启动）执行均可接近 C/Rust（75–78ms / 110ms）；但完整构建耗时差异巨大：Go/Zig ~103–145ms，Gojo 172ms，Goose 211ms，Bend 2 903ms，Mojo 1023ms。

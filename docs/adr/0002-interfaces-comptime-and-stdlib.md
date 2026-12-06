@@ -1,7 +1,7 @@
 # ADR-0002：接口与实现（静态/动态双轨）、`comptime` 派生序列化、轻量 `@evolve.schema` 与标准库分层架构
 
 - **状态**：已批准（Accepted — 2026-11-24）
-- **关联文档**：[ADR-0001](0001-architecture-decisions.md)（延续 D02 极简核心、D03 MVS + Perceus、D05 Fail-Closed 精化契约、D12 `loom/Go` 简洁语法）
+- **关联文档**：[ADR-0001](0001-architecture-decisions.md)（延续 D02 极简核心、D03 MVS + Perceus、D05 Fail-Closed 精化契约、D12 Go 风格极简语法）
 
 ---
 
@@ -100,7 +100,7 @@ pure fn downgrade(cur OrderV2, mark Archive) OrderV1 {
 - **对归档格式与存储适配器的约束**：v2 新增的保留字段（`retained_v2_fields`）与 v1 窄化残差归档（`downgrade_archive`）在物理上正交存储（独立列/旁表），v1 写操作仅更新 v1 拥有字段、不擦除已保留的 v2 列。
 - **跨字段耦合与验证器义务**：若新增字段与旧字段存在耦合不变量，须在 `reup(current_v1, retained_v2..., prev_arch)` 中显式修复或声明 `allow_loss(field)`。验证器静态证明 `reup` 产出合法 `V2`、保留所有未声明丢失的 `retain` 字段、保留已满足 `V2` 的 v1 写入，且再次回滚仍满足 `down(reup(current)) == current`。[现有版本对示例](../../examples/evolution/order_v2.taut)
 
-**验证器修复与验收。** 迁移验证器已重写为读取实际 AST 返回值的符号求值与 Z3 证明引擎（[evolve.rs](../../crates/taut-verify/src/evolve.rs)），统一覆盖 `evolution` 块与普通 `pure fn` 入口（`verify_pure_migration_fns`）：
+**验证器修复与验收。** 迁移验证器已重写为读取实际 AST 返回值的符号求值与 Z3 证明引擎（[taut-evolve/src/lib.rs](../../crates/taut-evolve/src/lib.rs)），统一覆盖 `evolution` 块与普通 `pure fn` 入口（`verify_pure_migration_fns`）：
 - 按真实返回的归档载荷与 `down()` 的实际 `match` 模式/守卫/形参名求值，不再硬编码 `amount` 或把升级条件冒充归档存在性；
 - 省略恢复旧金额 `0` 的归档时，返回 `roundtrip_proved=false`、`safe_to_release=false` 并输出 Z3 反例 `amount = 0`；
 - 全字段检查 `Totality`（Law 1）、`Round-Trip`（Law 2）、新增字段 `retain`/`allow_loss` 覆盖（Law 3a）与 `reup` 合并保留（Law 3b），对不可编码谓词/表达式严格 fail-closed，且不允许 `WideningBackwardSafe` 绕过失败的显式透镜。允许字段丢失时，降级结果仍须满足完整 V1 约束。整数转换按目标位宽和符号求值；可建模的纯函数按调用路径检查前置条件和函数体。

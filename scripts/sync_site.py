@@ -1211,6 +1211,20 @@ def sync_all(check_only: bool = False) -> int:
         print("Run `python3 scripts/sync_site.py` to regenerate them.", file=sys.stderr)
         return 1
 
+    # 9. Drift guard for std/README.md (every std/<ns> namespace documented, zero stale bare attrs)
+    std_readme_path = ROOT / "std/README.md"
+    if std_readme_path.exists():
+        std_readme_txt = std_readme_path.read_text(encoding="utf-8")
+        missing_ns = [x["ns"] for x in std_ns if f"std/{x['ns']}/" not in std_readme_txt]
+        stale_attrs = [tok for tok in ("@no_heap_alloc", "@repr(C)") if tok in std_readme_txt]
+        if missing_ns or stale_attrs:
+            print("\nERROR: std/README.md has drifted from live std/ namespaces or domain attributes!", file=sys.stderr)
+            if missing_ns:
+                print(f"  - Undocumented std/ namespaces: {', '.join(missing_ns)}", file=sys.stderr)
+            if stale_attrs:
+                print(f"  - Stale bare attributes (use @mem.no_heap / @ffi.repr(C)): {', '.join(stale_attrs)}", file=sys.stderr)
+            return 1
+
     total_mods = sum(len(x["modules"]) for x in std_ns)
     total_attrs = sum(len(g["attrs"]) for g in attr_groups)
     total_errs = sum(len(v) for v in error_groups.values())

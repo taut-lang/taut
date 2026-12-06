@@ -543,7 +543,7 @@ pub fn main() Int {
     title: "Modern Ergonomics & Bytes",
     pillar: "Systems & Comptime",
     defaultAction: "run",
-    description: "Zero-import standalone `@derive(Eq, Default, Display)`, interpolated `f\"...\"`, strided `for ... step`, `Bytes`/`Buf`, IEEE-754 `f32_from_bits`, and `parse_float` running live in-browser.",
+    description: "Zero-import `@derive(Eq, Default, Display)`, `if let` / `while let`, structural tuple `==`, `f\"...\"`, strided `for ... step`, bulk `Bytes` COW, IEEE-754 `f32_from_bits`, and `parse_float` running live in-browser.",
     source: `// Modern Taut Ergonomics & Portable Systems Builtins (Zero Imports!)
 // Runs identically in Playground Shared-MIR, Cranelift JIT, LLVM AOT, and Wasm32!
 
@@ -557,13 +557,23 @@ pub fn main() Int {
     let p1 = Packet.default()
     let p2 = Packet { tag = 7, label = "ok" }
     assert p1 == p2
+    assert (p1.tag, p1.label, Some([1, 2])) == (7, "ok", Some([1, 2]))
 
-    // Strided range loop + linear byte buffer (Buf)
-    let h = buf_new()
-    for i in 0..8 step 2 {
-        let _ = buf_push_str(h, f"{i}")
+    // Concise \`if let\` + \`while let\` with O(1) \`list_pop_shrink\`
+    var opt Option[Text] = Some(p1.label)
+    let picked = if let Some(lbl) = opt { opt = None; lbl } else { "none" }
+    var stack = [10, 20, 30]
+    var pop_sum = 0
+    while let Some(v) = (if len(stack) > 0 { let top = stack[len(stack) - 1]; stack = list_pop_shrink(stack); Some(top) } else { None }) {
+        pop_sum += v
     }
-    let seq = buf_finish(h)
+
+    // Strided range loop + bulk zero-copy \`bytes_push_text\` / \`bytes_append\`
+    var seq_bytes = bytes_new(8)
+    for i in 0..8 step 2 {
+        seq_bytes = bytes_push_text(seq_bytes, f"{i}")
+    }
+    let seq = bytes_to_text(seq_bytes)
 
     // Compact Bytes endian I/O + IEEE-754 f32 bit-casting + parse_float
     var raw = bytes_filled(4, 0)
@@ -573,7 +583,7 @@ pub fn main() Int {
     let parsed = parse_float("2.5")
     let total = (f + parsed) as Int
 
-    print(f"{p1.display()} seq={seq} sum={total}")
+    print(f"{p1.display()} picked={picked} pop={pop_sum} seq={seq} sum={total}")
     total
 }
 `
