@@ -42,6 +42,15 @@ extern "C" {
         gx Int, gy Int, gz Int,
         tx Int, ty Int, tz Int,
     ) Int
+    fn tn_gpu_dispatch_typed(
+        pipe_h Int,
+        b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,
+        b3 Int, o3 Int, b4 Int, o4 Int, b5 Int, o5 Int,
+        n_bufs Int,
+        params_ptr Ptr[UInt8], params_len Int,
+        gx Int, gy Int, gz Int,
+        tx Int, ty Int, tz Int,
+    ) Int
     fn tn_gpu_cmd_commit_wait() Int
     fn tn_gpu_now_ms() Float
     fn tn_gpu_rss_mb() Int
@@ -99,6 +108,26 @@ pub fn ai_buf_write_bytes(h Int, byte_off Int, data Bytes) {
 
 pub fn ai_write_file_bytes(path Text, data Bytes) Bool {
     unsafe { tn_gpu_file_write(text_cstr_ptr(path), bytes_ptr(data), bytes_len(data)) != 0 }
+}
+
+pub fn ai_dispatch_typed(
+    pipe_h Int,
+    b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,
+    b3 Int, o3 Int, b4 Int, o4 Int, b5 Int, o5 Int,
+    n_bufs Int,
+    params Bytes,
+    gx Int, gy Int, gz Int,
+    tx Int, ty Int, tz Int,
+) Bool {
+    unsafe {
+        tn_gpu_dispatch_typed(
+            pipe_h,
+            b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5,
+            n_bufs,
+            bytes_ptr(params), bytes_len(params),
+            gx, gy, gz, tx, ty, tz,
+        ) != 0
+    }
 }
 
 pub pure fn ai_ceil_div(a Int, b Int) Int {

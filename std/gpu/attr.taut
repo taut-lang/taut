@@ -14,3 +14,6 @@ pub attr graph(...args Any)
 
 @builtin_attr("gpu.struct")
 pub attr struct(...args Any)
+
+@builtin_attr("gpu.specialize")
+pub attr specialize(...args Any)

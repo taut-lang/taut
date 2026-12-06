@@ -50,13 +50,13 @@
         <div class="guide-intro">
           <p class="eyebrow">100% Written &amp; Compiled in Taut &middot; Zero ONNX / Transformers.js</p>
           <h1>Run a Taut-compiled LLM engine directly in your browser</h1>
-<!-- BEGIN AUTO-GENERATED:AI_DEMO_SUMMARY -->          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with <code>@derive(ToJson)</code>, flat-pool 151k-vocab GPT-2 byte-level BPE (<code>std.ai.bpe</code>), Top-K/Top-P sampling, 12 quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> (358 proofs), and compiled by <code>taut build</code> into <strong>80 KB of Wasm32 SIMD + 25 KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p><!-- END AUTO-GENERATED:AI_DEMO_SUMMARY -->
+<!-- BEGIN AUTO-GENERATED:AI_DEMO_SUMMARY -->          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with <code>@derive(ToJson)</code>, flat-pool 151k-vocab GPT-2 byte-level BPE (<code>std.ai.bpe</code>), Top-K/Top-P sampling, 12 quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> (359 proofs), and compiled by <code>taut build</code> into <strong>80 KB of Wasm32 SIMD + 25 KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p><!-- END AUTO-GENERATED:AI_DEMO_SUMMARY -->
         </div>
 
 <!-- BEGIN AUTO-GENERATED:AI_DEMO_PROOF_STRIP -->
         <div class="ai-proof-strip" aria-label="Taut compiled engine footprint and verification summary">
           <div class="ai-proof-card">
-            <strong id="proof-wasm">79.5 KB .wasm</strong>
+            <strong id="proof-wasm">80.0 KB .wasm</strong>
             <span>Standalone Wasm32 SIMD (<code>-msimd128</code>, zero libc) vs ~25 MB ONNX Runtime</span>
           </div>
           <div class="ai-proof-card">
@@ -64,7 +64,7 @@
             <span>Portable zero-extension WebGPU WGSL, <code>naga</code>-validated from single-source <code>@gpu.kernel</code></span>
           </div>
           <div class="ai-proof-card">
-            <strong id="proof-proofs">358 proofs</strong>
+            <strong id="proof-proofs">359 proofs</strong>
             <span>L0/L1 verified by <code>taut check</code> (barrier uniformity, race-freedom &amp; bounds)</span>
           </div>
           <div class="ai-proof-card">

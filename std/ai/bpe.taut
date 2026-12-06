@@ -44,7 +44,7 @@ pure fn fnv1a_bytes_concat(buf Bytes, a_off Int, a_len Int, b_off Int, b_len Int
     h
 }
 
-pure fn fnv1a_text(s Text) Int {
+pub pure fn fnv1a_text(s Text) Int {
     var h = 2166136261
     let n = len(s)
     for i in 0..n {
@@ -156,16 +156,68 @@ pure fn merge_lookup(
     (-1, -1)
 }
 
-pure fn gpt2_byte_to_cp(b Int) Int {
-    if (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255) {
-        return b
+/// Maps a raw byte `0..=255` to its canonical GPT-2 byte-level BPE Unicode codepoint (`33..=323`).
+pub pure fn gpt2_byte_to_cp(b Int) Int {
+    if b < 33 { 256 + b }
+    else if b <= 126 { b }
+    else if b <= 160 { 162 + b }
+    else if b == 173 { 323 }
+    else { b }
+}
+
+/// Inverse of `gpt2_byte_to_cp`: maps a GPT-2 BPE codepoint back to its raw byte `0..=255` (or `-1`).
+pub pure fn gpt2_cp_to_byte(cp Int) Int {
+    if (cp >= 33 && cp <= 126) || (cp >= 161 && cp <= 172) || (cp >= 174 && cp <= 255) { cp }
+    else if cp >= 256 && cp <= 288 { cp - 256 }
+    else if cp >= 289 && cp <= 322 { cp - 162 }
+    else if cp == 323 { 173 }
+    else { -1 }
+}
+
+/// Encodes raw UTF-8 text into GPT-2 byte-level BPE Unicode form (`' ' -> 'Ġ'`, `'\n' -> 'Ċ'`, etc.).
+pub pure fn gpt2_encode_bytes(s Text) Text {
+    let h = buf_new()
+    let n = len(s)
+    for i in 0..n {
+        let cp = gpt2_byte_to_cp(byte_at(s, i) & 255)
+        if cp < 128 {
+            let _ = buf_push_byte(h, cp)
+        } else {
+            let _ = buf_push_byte(h, 192 | ((cp >> 6) & 31))
+            let _ = buf_push_byte(h, 128 | (cp & 63))
+        }
     }
-    var n = 0
-    for cur in 0..b {
-        let is_direct = (cur >= 33 && cur <= 126) || (cur >= 161 && cur <= 172) || (cur >= 174 && cur <= 255)
-        if !is_direct { n += 1 }
+    buf_finish(h)
+}
+
+/// Decodes a GPT-2 byte-level BPE vocabulary piece back into raw UTF-8 text.
+pub pure fn gpt2_decode_piece(piece Text) Text {
+    let h = buf_new()
+    let n = len(piece)
+    var i = 0
+    while i < n {
+        let b0 = byte_at(piece, i)
+        if b0 < 128 {
+            let mapped = gpt2_cp_to_byte(b0)
+            let _ = buf_push_byte(h, if mapped >= 0 { mapped } else { b0 })
+            i += 1
+        } else if (b0 & 224) == 192 && i + 1 < n {
+            let b1 = byte_at(piece, i + 1)
+            let cp = ((b0 & 31) << 6) | (b1 & 63)
+            let mapped = gpt2_cp_to_byte(cp)
+            if mapped >= 0 {
+                let _ = buf_push_byte(h, mapped)
+            } else {
+                let _ = buf_push_byte(h, b0)
+                let _ = buf_push_byte(h, b1)
+            }
+            i += 2
+        } else {
+            let _ = buf_push_byte(h, b0)
+            i += 1
+        }
     }
-    256 + n
+    buf_finish(h)
 }
 
 pure fn cp_to_utf8_text(cp Int) Text {
@@ -216,12 +268,7 @@ impl BpeTokenizer {
 
     /// Decodes one BPE token ID to a UTF-8 `Text` string.
     pub pure fn decode_text(self, tok_id Int) Text {
-        let raw = decode_token_bytes(self, tok_id)
-        let hb = buf_new()
-        for i in 0..bytes_len(raw) {
-            let _ = buf_push_byte(hb, bytes_get(raw, i) as Int)
-        }
-        buf_finish(hb)
+        bytes_to_text(decode_token_bytes(self, tok_id))
     }
 }
 

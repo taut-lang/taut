@@ -775,7 +775,9 @@ impl ProjectLoader {
         for pf in &parsed_files {
             for item in &pf.items {
                 if let Item::Fn(f) = item {
-                    if (!is_root || !f.is_pub) && f.name != "main" && !f.is_test {
+                    if !is_root && f.name == "main" {
+                        colliding_fn_names.insert(f.name.clone());
+                    } else if (!is_root || !f.is_pub) && f.name != "main" && !f.is_test {
                         let sig = overload_sig_key(&f.params, &f.type_params, &pkg_type_aliases);
                         let collides_const = self.global_const_names.contains(&f.name);
                         let collides_fn = self
@@ -811,6 +813,19 @@ impl ProjectLoader {
                         if f.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(f.name.clone(), actual);
                             exports.pub_symbol_pkgs.entry(f.name.clone()).or_default().insert(pkg_id);
+                        }
+                        for attr in &f.attrs {
+                            if attr.name == "gpu.specialize" || attr.name.ends_with(".specialize") {
+                                for arg in &attr.args {
+                                    if let Some(spec_name) = &arg.key {
+                                        exports.all_symbols.insert(spec_name.clone());
+                                        if f.is_pub && !pf.is_test {
+                                            exports.pub_symbols.insert(spec_name.clone(), spec_name.clone());
+                                            exports.pub_symbol_pkgs.entry(spec_name.clone()).or_default().insert(pkg_id);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     Item::Const(c) => {
