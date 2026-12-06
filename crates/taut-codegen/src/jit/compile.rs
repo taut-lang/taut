@@ -68,6 +68,8 @@ impl JitProgram {
         jit_builder.symbol("taut_list_push", taut_list_push as *const u8);
         jit_builder.symbol("taut_list_filled", taut_list_filled as *const u8);
         jit_builder.symbol("taut_list_pop_shrink", taut_list_pop_shrink as *const u8);
+        jit_builder.symbol("taut_list_clear", taut_list_clear as *const u8);
+        jit_builder.symbol("taut_list_extend", taut_list_extend as *const u8);
         jit_builder.symbol("taut_async_frame_alloc", taut_async_frame_alloc as *const u8);
         jit_builder.symbol(
             "taut_async_frame_alloc_overflow",
@@ -92,7 +94,9 @@ impl JitProgram {
         jit_builder.symbol("taut_int_to_float", syscalls::taut_int_to_float as *const u8);
         jit_builder.symbol("taut_float_to_int", syscalls::taut_float_to_int as *const u8);
         jit_builder.symbol("taut_int_to_text", syscalls::taut_int_to_text as *const u8);
+        jit_builder.symbol("taut_int_fmt_radix", syscalls::taut_int_fmt_radix as *const u8);
         jit_builder.symbol("taut_float_to_text", syscalls::taut_float_to_text as *const u8);
+        jit_builder.symbol("taut_float_fmt_fixed", syscalls::taut_float_fmt_fixed as *const u8);
         jit_builder.symbol("taut_parse_float", syscalls::taut_parse_float as *const u8);
         jit_builder.symbol("taut_float_is_nan", syscalls::taut_float_is_nan as *const u8);
         jit_builder.symbol("taut_float_is_finite", syscalls::taut_float_is_finite as *const u8);
@@ -2613,8 +2617,15 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     if f == "list_filled" && args.len() == 2 {
                         return generic_ty("List", vec![self.infer_expr_type_with(&args[1].value, extra_vars)]);
                     }
-                    if f == "list_pop_shrink" && args.len() == 1 {
+                    if (f == "list_pop_shrink" || f == "list_clear") && args.len() == 1 {
                         return self.infer_expr_type_with(&args[0].value, extra_vars);
+                    }
+                    if f == "list_extend" && args.len() == 2 {
+                        let lt = self.infer_expr_type_with(&args[0].value, extra_vars);
+                        if self.list_elem_ty(&lt).is_some_and(|e| e.display_name() != "Any") {
+                            return lt;
+                        }
+                        return self.infer_expr_type_with(&args[1].value, extra_vars);
                     }
                     if f == "block_on" && args.len() == 1 {
                         return self.infer_expr_type_with(&args[0].value, extra_vars);
@@ -2908,7 +2919,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                     matches!(
                         f.as_str(),
-                        "Ok" | "Err" | "Some" | "push" | "list_filled" | "list_pop_shrink" | "yield_val" | "async_task" | "__box_dyn" | "__make_closure"
+                        "Ok" | "Err" | "Some" | "push" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend" | "yield_val" | "async_task" | "__box_dyn" | "__make_closure"
                     )
                         || (self.enum_tags.contains_key(f) && !self.func_ids.contains_key(f))
                         || self.fn_metas.get(f).is_some_and(|m| m.returns_rc)
@@ -3245,6 +3256,10 @@ mod registry_parity_tests {
                         | "int_to_float"
                         | "float_to_int"
                         | "float_to_text"
+                        | "float_fmt_fixed"
+                        | "int_fmt_radix"
+                        | "list_clear"
+                        | "list_extend"
                         | "parse_float"
                         | "float_is_nan"
                         | "float_bits"

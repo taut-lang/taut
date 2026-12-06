@@ -489,6 +489,12 @@ pub(super) fn collect_direct_calls_in_expr(expr: &Expr, out: &mut BTreeSet<Strin
                 collect_direct_calls_in_expr(v, out);
             }
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_direct_calls_in_expr(base, out);
+            for (_, v) in fields {
+                collect_direct_calls_in_expr(v, out);
+            }
+        }
         ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
             for e in es {
                 collect_direct_calls_in_expr(e, out);
@@ -913,6 +919,9 @@ pub(super) fn expr_has_loop_spec(expr: &Expr) -> bool {
         ExprKind::Index { target, index } => expr_has_loop_spec(target) || expr_has_loop_spec(index),
         ExprKind::Range { start, end } => expr_has_loop_spec(start) || expr_has_loop_spec(end),
         ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, e)| expr_has_loop_spec(e)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_has_loop_spec(base) || fields.iter().any(|(_, e)| expr_has_loop_spec(e))
+        }
         ExprKind::Tuple(elems) | ExprKind::List(elems) | ExprKind::MacroCall { args: elems, .. } => {
             elems.iter().any(expr_has_loop_spec)
         }

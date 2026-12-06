@@ -618,8 +618,15 @@ impl LowerCtx {
                     if fname == "list_filled" && args.len() == 2 {
                         return generic_ty("List", vec![self.infer_expr_ty(&args[1].value, var_types)]);
                     }
-                    if fname == "list_pop_shrink" && args.len() == 1 {
+                    if (fname == "list_pop_shrink" || fname == "list_clear") && args.len() == 1 {
                         return self.infer_expr_ty(&args[0].value, var_types);
+                    }
+                    if fname == "list_extend" && args.len() == 2 {
+                        let lt = self.infer_expr_ty(&args[0].value, var_types);
+                        if matches!(&lt, TypeExpr::Named { name, args: la, .. } if name == "List" && la.first().is_some_and(|x| x.display_name() != "Any")) {
+                            return lt;
+                        }
+                        return self.infer_expr_ty(&args[1].value, var_types);
                     }
                     if matches!(
                         fname.as_str(),
@@ -1055,6 +1062,35 @@ impl LowerCtx {
                         )
                     {
                         return named_ty("Text");
+                    }
+                    if let TypeExpr::Named { name: rname, args: rargs, .. } =
+                        self.resolve_alias(&self.infer_expr_ty(target, var_types))
+                    {
+                        match (rname.as_str(), field.as_str(), args.len()) {
+                            ("List", "len", 0) => return named_ty("Int"),
+                            ("List", "is_empty", 0) => return named_ty("Bool"),
+                            ("List", "pop", 0) => {
+                                let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                return generic_ty("Option", vec![elem]);
+                            }
+                            ("Option", "is_some" | "is_none", 0) => return named_ty("Bool"),
+                            ("Option", "unwrap_or", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                if inner.display_name() != "Any" {
+                                    return inner;
+                                }
+                                return self.infer_expr_ty(&args[0].value, var_types);
+                            }
+                            ("Result", "is_ok" | "is_err", 0) => return named_ty("Bool"),
+                            ("Result", "unwrap_or", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                if inner.display_name() != "Any" {
+                                    return inner;
+                                }
+                                return self.infer_expr_ty(&args[0].value, var_types);
+                            }
+                            _ => {}
+                        }
                     }
                     let raw_fty = self.infer_expr_ty(callee, var_types);
                     if let TypeExpr::Fn { ret, .. } = self.resolve_alias(&raw_fty) {

@@ -10764,4 +10764,300 @@ pub fn main() Int {
     );
 }
 
+#[test]
+fn round4_fstring_specs_record_spread_let_else_coalesce_builtin_ops_and_list_rt() {
+    // 1. Negative parse checks: invalid format spec, trailing tokens in f-string, non-diverging let-else.
+    assert!(
+        taut_syntax::parse(r#"pub fn main() Int { let s = f"{3.14:.2z}"; 0 }"#).is_err(),
+        "invalid f-string format spec must fail parse"
+    );
+    assert!(
+        taut_syntax::parse(r#"pub fn main() Int { let s = f"{1 + 2 3}"; 0 }"#).is_err(),
+        "trailing token in f-string interpolation must fail parse"
+    );
+    assert!(
+        taut_syntax::parse(r#"pub fn main() Int { let s = f"{1:}"; 0 }"#).is_err(),
+        "empty f-string format spec must fail parse"
+    );
+    assert!(
+        taut_syntax::parse(r#"pub fn main() Int { let Some(x) = Some(1) else { 42 }; x }"#).is_err(),
+        "non-diverging let-else block must fail parse"
+    );
+
+    // 2. Negative verify checks: wrong base type on record spread, refined record violation, immutable list push.
+    {
+        let bad_spread = taut_syntax::parse(
+            r#"
+record P { x Int, y Int }
+pub fn main() Int {
+    let p = P { ..42, x = 1, y = 2 }
+    p.x
+}
+"#,
+        )
+        .expect("parse bad_spread");
+        let rep = taut_verify::check_program(&bad_spread);
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0205"),
+            "wrong base type in record spread must fail with E0205: {:?}",
+            rep.diagnostics
+        );
+    }
+    {
+        let bad_inv = taut_syntax::parse(
+            r#"
+record Pos { x Int, y Int where x >= 0 && y >= 0 }
+pub fn main() Int {
+    let p = Pos { x = 3, y = 4 }
+    let q = Pos { ..p, x = -1 }
+    q.x
+}
+"#,
+        )
+        .expect("parse bad_inv");
+        let rep = taut_verify::check_program(&bad_inv);
+        assert!(
+            !rep.ok,
+            "record spread violating `where` invariant must fail closed"
+        );
+    }
+    {
+        let bad_mut = taut_syntax::parse(
+            r#"
+pub fn main() Int {
+    let xs List[Int] = [1, 2]
+    xs.push(3)
+    xs.len()
+}
+"#,
+        )
+        .expect("parse bad_mut");
+        let rep = taut_verify::check_program(&bad_mut);
+        assert!(
+            !rep.ok,
+            "calling built-in `.push()` on immutable `let` List must fail verification"
+        );
+    }
+
+    // 3. Full positive runtime test across Cranelift JIT & LLVM AOT (ZERO imports!)
+    let src = r#"
+record Point {
+    x Int
+    y Int
+    z Int
+}
+
+record User {
+    name Text
+    tags List[Text]
+    age Int
+}
+
+impl User {
+    pub fn birthday(inout self) {
+        self = User { ..self, age = self.age + 1 }
+    }
+}
+
+record Pair[A, B] {
+    first A
+    second B
+}
+
+enum Entry {
+    Val(Int, Text)
+    Empty
+}
+
+fn next_point(inout calls Int) Point {
+    calls += 1
+    Point { x = 10, y = 20, z = 30 }
+}
+
+fn lazy_fallback(inout hits Int) Int {
+    hits += 1
+    777
+}
+
+fn extract_or_default(opt Option[Int]) Int {
+    let Some(v) = opt else { return -1 }
+    v * 2
+}
+
+fn extract_entry(e Entry) Text {
+    let Val(id, label) = e else { return "empty" }
+    f"{label}#{id:03d}"
+}
+
+fn sum_until_none(opts List[Option[Int]]) Int {
+    var total = 0
+    for o in opts {
+        let Some(v) = o else { continue }
+        total += v
+    }
+    total
+}
+
+fn mut_let_else(opt Option[Int]) Int {
+    var Some(x) = opt else { return 0 }
+    x += 5
+    x
+}
+
+comptime {
+    let _ct_f = f"{3.14159:.2f}"
+    let _ct_h = f"{255:04x}"
+}
+
+pub fn main() Int {
+    // A1: f-string format specs
+    if f"{3.14159:.2f}" != "3.14" { return 1 }
+    if f"{3.146:.2}" != "3.15" { return 2 }
+    if f"{9.999:.2f}" != "10.00" { return 3 }
+    if f"{-0.001:.2f}" != "0.00" { return 4 }
+    if f"{-1.25:.1f}" != "-1.3" { return 5 }
+    if f"{42:.1f}" != "42.0" { return 6 }
+    let f32v Float32 = 1.5f32
+    if f"{f32v:.2f}" != "1.50" { return 7 }
+    if f"{255:04x}" != "00ff" { return 8 }
+    if f"{255:X}" != "FF" { return 9 }
+    if f"{5:04b}" != "0101" { return 10 }
+    if f"{8:o}" != "10" { return 11 }
+    if f"{7:04d}" != "0007" { return 12 }
+    if f"{-5:04d}" != "-005" { return 13 }
+
+    // A2: Record update spread (start & end, RC fields, inout self, single eval, generic)
+    let p0 = Point { x = 1, y = 2, z = 3 }
+    let p1 = Point { ..p0, y = 20 }
+    let p2 = Point { z = 99, ..p1 }
+    if p1.x != 1 || p1.y != 20 || p1.z != 3 { return 14 }
+    if p2.x != 1 || p2.y != 20 || p2.z != 99 { return 15 }
+
+    var calls = 0
+    let p3 = Point { ..next_point(calls), y = 7 }
+    if calls != 1 || p3.x != 10 || p3.y != 7 || p3.z != 30 { return 16 }
+
+    var u1 = User { name = "ada", tags = ["math", "code"], age = 30 }
+    let u2 = User { ..u1, age = 35 }
+    u1.birthday()
+    if u1.age != 31 || u2.age != 35 || u1.name != "ada" || u2.name != "ada" { return 17 }
+    if len(u2.tags) != 2 || u2.tags[1] != "code" { return 18 }
+
+    let gp1 = Pair { first = 7, second = "old" }
+    let gp2 = Pair { ..gp1, second = "new" }
+    if gp2.first != 7 || gp2.second != "new" { return 19 }
+
+    // A3: `??` null-coalescing (right-assoc, lazy short-circuit, RC payload) & `let ... else`
+    var hits = 0
+    let c1 = Some(42) ?? lazy_fallback(hits)
+    let c2 = None ?? Some(11) ?? lazy_fallback(hits)
+    let c3 = None ?? None ?? lazy_fallback(hits)
+    if c1 != 42 || c2 != 11 || c3 != 777 || hits != 1 { return 20 }
+
+    let sopt Option[Text] = Some("hi")
+    let nopt Option[Text] = None
+    if (sopt ?? "def") != "hi" { return 21 }
+    if (nopt ?? "def") != "def" { return 22 }
+
+    if extract_or_default(Some(21)) != 42 { return 23 }
+    if extract_or_default(None) != -1 { return 24 }
+    if extract_entry(Val(7, "tok")) != "tok#007" { return 25 }
+    if extract_entry(Empty) != "empty" { return 26 }
+    if sum_until_none([Some(3), None, Some(4), None, Some(5)]) != 12 { return 27 }
+    if mut_let_else(Some(10)) != 15 || mut_let_else(None) != 0 { return 28 }
+
+    // A4: Built-in core container methods WITHOUT `import std.core.ops`!
+    var nums List[Int] = []
+    if !nums.is_empty() || nums.len() != 0 { return 29 }
+    nums.push(10)
+    nums.push(20)
+    nums.extend([30, 40])
+    if nums.len() != 4 || nums.is_empty() { return 30 }
+    if nums.pop() != Some(40) || nums.len() != 3 { return 31 }
+    nums.clear()
+    if !nums.is_empty() || nums.len() != 0 { return 32 }
+
+    // RC list push/extend/pop/clear + capacity reuse
+    var words List[Text] = ["a"]
+    words.push("b")
+    let wsnap = words
+    words.extend(["c", "d"])
+    if words.len() != 4 || wsnap.len() != 2 { return 33 }
+    if words.pop() != Some("d") { return 34 }
+    words = list_extend(words, words)
+    if words.len() != 6 || words[0] != "a" || words[5] != "c" { return 35 }
+    words.clear()
+    if !words.is_empty() { return 36 }
+    // Capacity reuse after clear
+    var reuse_buf List[Int] = []
+    for i in 0..32 {
+        reuse_buf.push(i)
+    }
+    reuse_buf.clear()
+    for i in 0..32 {
+        reuse_buf.push(i * 2)
+    }
+    if reuse_buf.len() != 32 || reuse_buf[31] != 62 { return 37 }
+
+    // Flat List[Float32] extend + clear
+    var fs List[Float32] = [1.0f32, 2.0f32]
+    fs.extend([3.0f32, 4.0f32])
+    if fs.len() != 4 || fs[3] != 4.0f32 { return 38 }
+    fs.clear()
+    fs.push(9.5f32)
+    if fs.len() != 1 || fs[0] != 9.5f32 { return 39 }
+
+    // Built-in Option & Result methods without std.core.ops
+    let o1 Option[Int] = Some(9)
+    let o2 Option[Int] = None
+    if !o1.is_some() || o1.is_none() || o1.unwrap_or(0) != 9 { return 40 }
+    if o2.is_some() || !o2.is_none() || o2.unwrap_or(5) != 5 { return 41 }
+    let r1 Result[Text, Text] = Ok("ok")
+    let r2 Result[Text, Text] = Err("no")
+    if !r1.is_ok() || r1.is_err() || r1.unwrap_or("x") != "ok" { return 42 }
+    if r2.is_ok() || !r2.is_err() || r2.unwrap_or("x") != "x" { return 43 }
+
+    100
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse positive");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // 1. Cranelift JIT + Perceus zero-leak verification
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile");
+        let ret = jit.call_0("main").expect("JIT main");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 100, "JIT returned wrong code {}", ret);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 2. LLVM AOT + Perceus zero-leak verification
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let aot_bin = std::env::temp_dir().join(format!(
+        "taut_r4a_completeness_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT compile+run");
+    let _ = fs::remove_file(&aot_bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 100") && out.contains("live_objects=0"),
+        "AOT round4 test failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 

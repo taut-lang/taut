@@ -346,6 +346,25 @@ impl<'a> Evaluator<'a> {
                     fields: m,
                 })
             }
+            ExprKind::RecordUpdate { name, base, fields, .. } => {
+                let bval = self.eval_expr_env(base, env)?;
+                let mut m = match bval {
+                    CtVal::Record { fields: bf, .. } => bf,
+                    other => {
+                        return Err(Flow::Err(format!(
+                            "record update base for `{}` must evaluate to a record, got {:?}",
+                            name, other
+                        )));
+                    }
+                };
+                for (k, v) in fields {
+                    m.insert(k.clone(), self.eval_expr_env(v, env)?);
+                }
+                Ok(CtVal::Record {
+                    name: name.clone(),
+                    fields: m,
+                })
+            }
             ExprKind::Field { target, field } => {
                 if let ExprKind::Ident(ename) = &target.kind {
                     if let Some(ed) = self.ctx.enums.get(ename) {
@@ -891,6 +910,16 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(())
             }
+            ExprKind::RecordUpdate { name, base, fields, .. } => {
+                if let Some(CtVal::Type(TypeExpr::Named { name: rn, .. })) = env.get(name) {
+                    *name = rn.clone();
+                }
+                self.splice_quoted_expr(base, env)?;
+                for (_, v) in fields {
+                    self.splice_quoted_expr(v, env)?;
+                }
+                Ok(())
+            }
             ExprKind::Lambda { params, ret_ty, body } => {
                 for p in params {
                     if let Some(t) = &mut p.ty {
@@ -1328,6 +1357,18 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => return Err(Flow::Err("list_pop_shrink expects List".into())),
             },
+            "list_clear" if vals.len() == 1 => match &vals[0] {
+                CtVal::List(_) => return Ok(Some(CtVal::List(Vec::new()))),
+                _ => return Err(Flow::Err("list_clear expects List".into())),
+            },
+            "list_extend" if vals.len() == 2 => match (&vals[0], &vals[1]) {
+                (CtVal::List(xs), CtVal::List(ys)) => {
+                    let mut out = xs.clone();
+                    out.extend(ys.iter().cloned());
+                    return Ok(Some(CtVal::List(out)));
+                }
+                _ => return Err(Flow::Err("list_extend expects (List, List)".into())),
+            },
             "text_to_bytes" if vals.len() == 1 => {
                 let s = expect_text(&vals[0])?;
                 return Ok(Some(CtVal::Bytes(Box::new(s.as_bytes().to_vec()))));
@@ -1670,8 +1711,58 @@ impl<'a> Evaluator<'a> {
             "int_to_text" if vals.len() == 1 => {
                 return Ok(Some(CtVal::Text(expect_int(&vals[0])?.to_string())));
             }
+            "int_fmt_radix" if vals.len() == 4 => {
+                let n = expect_int(&vals[0])?;
+                let radix = expect_int(&vals[1])?;
+                let upper = expect_int(&vals[2])? != 0;
+                let min_width = expect_int(&vals[3])?.clamp(0, 64) as usize;
+                let base: u64 = match radix {
+                    2 | 8 | 10 | 16 => radix as u64,
+                    _ => 10,
+                };
+                let neg = n < 0;
+                let mut v = n.unsigned_abs();
+                let digits = if upper { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
+                let mut buf = Vec::new();
+                loop {
+                    buf.push(digits[(v % base) as usize] as char);
+                    v /= base;
+                    if v == 0 {
+                        break;
+                    }
+                }
+                buf.reverse();
+                let mut out = String::new();
+                if neg {
+                    out.push('-');
+                }
+                let cur = buf.len() + usize::from(neg);
+                for _ in cur..min_width {
+                    out.push('0');
+                }
+                for ch in buf {
+                    out.push(ch);
+                }
+                return Ok(Some(CtVal::Text(out)));
+            }
             "float_to_text" if vals.len() == 1 => {
                 return Ok(Some(CtVal::Text(expect_float(&vals[0])?.to_string())));
+            }
+            "float_fmt_fixed" if vals.len() == 2 => {
+                let x = expect_float(&vals[0])?;
+                let p = expect_int(&vals[1])?.clamp(0, 12) as usize;
+                let s = if x.is_nan() {
+                    "nan".to_string()
+                } else if x.is_infinite() {
+                    if x.is_sign_negative() { "-inf".to_string() } else { "inf".to_string() }
+                } else {
+                    let mut s = format!("{:.*}", p, x);
+                    if s.starts_with('-') && s[1..].bytes().all(|b| b == b'0' || b == b'.') {
+                        s.remove(0);
+                    }
+                    s
+                };
+                return Ok(Some(CtVal::Text(s)));
             }
             "bool_to_text" if vals.len() == 1 => {
                 return Ok(Some(CtVal::Text(if matches!(vals[0], CtVal::Bool(true)) {

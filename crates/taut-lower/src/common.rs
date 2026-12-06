@@ -29,6 +29,8 @@ pub fn is_consuming_cow_builtin(name: &str) -> bool {
             | "bytes_copy_range"
             | "bytes_append"
             | "bytes_push_text"
+            | "list_clear"
+            | "list_extend"
             | "simd_u8x16_set_lane"
     )
 }
@@ -130,6 +132,10 @@ fn expr_has_unsafe_or_control_exit(expr: &Expr) -> bool {
         }
         ExprKind::RecordLit { fields, .. } => {
             fields.iter().any(|(_, e)| expr_has_unsafe_or_control_exit(e))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_has_unsafe_or_control_exit(base)
+                || fields.iter().any(|(_, e)| expr_has_unsafe_or_control_exit(e))
         }
         ExprKind::If {
             cond,
@@ -250,6 +256,9 @@ fn expr_mentions_ident(expr: &Expr, var: &str) -> bool {
         ExprKind::RecordLit { fields, .. } => {
             fields.iter().any(|(_, e)| expr_mentions_ident(e, var))
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_mentions_ident(base, var) || fields.iter().any(|(_, e)| expr_mentions_ident(e, var))
+        }
         ExprKind::Tuple(es) | ExprKind::List(es) => {
             es.iter().any(|e| expr_mentions_ident(e, var))
         }
@@ -340,6 +349,9 @@ fn expr_is_pure_read_only(expr: &Expr) -> bool {
         ExprKind::RecordLit { fields, .. } => {
             fields.iter().all(|(_, e)| expr_is_pure_read_only(e))
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_is_pure_read_only(base) && fields.iter().all(|(_, e)| expr_is_pure_read_only(e))
+        }
         ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().all(expr_is_pure_read_only),
         ExprKind::If {
             cond,
@@ -383,7 +395,10 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "str_slice", c_symbol: "taut_str_slice", arity: 3, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
     CoreSyscallSpec { taut_name: "byte_to_text", c_symbol: "taut_byte_to_text", arity: 1, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
     CoreSyscallSpec { taut_name: "int_to_text", c_symbol: "taut_int_to_text", arity: 1, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
+    CoreSyscallSpec { taut_name: "int_fmt_radix", c_symbol: "taut_int_fmt_radix", arity: 4, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
     CoreSyscallSpec { taut_name: "str_concat", c_symbol: "taut_str_concat", arity: 2, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
+    CoreSyscallSpec { taut_name: "list_clear", c_symbol: "taut_list_clear", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "List[Any]" },
+    CoreSyscallSpec { taut_name: "list_extend", c_symbol: "taut_list_extend", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "List[Any]" },
     // 1b. O(n) Byte buffer primitives (4)
     CoreSyscallSpec { taut_name: "buf_new", c_symbol: "taut_buf_new", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "buf_push_str", c_symbol: "taut_buf_push_str", arity: 2, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
@@ -395,6 +410,7 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "int_to_float", c_symbol: "taut_int_to_float", arity: 1, returns_rc: false, returns_text: false, returns_float: true, ret_ty: "Float" },
     CoreSyscallSpec { taut_name: "float_to_int", c_symbol: "taut_float_to_int", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "float_to_text", c_symbol: "taut_float_to_text", arity: 1, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
+    CoreSyscallSpec { taut_name: "float_fmt_fixed", c_symbol: "taut_float_fmt_fixed", arity: 2, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
     CoreSyscallSpec { taut_name: "parse_float", c_symbol: "taut_parse_float", arity: 1, returns_rc: false, returns_text: false, returns_float: true, ret_ty: "Float" },
     CoreSyscallSpec { taut_name: "float_is_nan", c_symbol: "taut_float_is_nan", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
     CoreSyscallSpec { taut_name: "is_finite", c_symbol: "taut_float_is_finite", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },

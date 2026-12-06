@@ -845,12 +845,64 @@ fn try_eval_builtin_call(
             other => Err(format!("`float_to_int` expects Float, got {:?}", other)),
         },
         "int_to_text" if args.len() == 1 => Ok(Some(MirValue::Text(args[0].as_i64()?.to_string()))),
+        "int_fmt_radix" if args.len() == 4 => {
+            let n = args[0].as_i64()?;
+            let radix = args[1].as_i64()?;
+            let upper = args[2].as_i64()? != 0;
+            let min_width = args[3].as_i64()?.clamp(0, 64) as usize;
+            let base: u64 = match radix {
+                2 | 8 | 10 | 16 => radix as u64,
+                _ => 10,
+            };
+            let neg = n < 0;
+            let mut v = n.unsigned_abs();
+            let digits = if upper { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
+            let mut buf = Vec::new();
+            loop {
+                buf.push(digits[(v % base) as usize] as char);
+                v /= base;
+                if v == 0 {
+                    break;
+                }
+            }
+            buf.reverse();
+            let mut out = String::new();
+            if neg {
+                out.push('-');
+            }
+            let cur = buf.len() + usize::from(neg);
+            for _ in cur..min_width {
+                out.push('0');
+            }
+            for ch in buf {
+                out.push(ch);
+            }
+            Ok(Some(MirValue::Text(out)))
+        }
         "float_to_text" if args.len() == 1 => match &args[0] {
             MirValue::Float(x) => {
                 let clean = if *x == 0.0 { 0.0 } else { *x };
                 Ok(Some(MirValue::Text(format!("{}", clean))))
             }
             other => Err(format!("`float_to_text` expects Float, got {:?}", other)),
+        },
+        "float_fmt_fixed" if args.len() == 2 => match &args[0] {
+            MirValue::Float(x) => {
+                let p = args[1].as_i64()?.clamp(0, 12) as usize;
+                let s = if x.is_nan() {
+                    "nan".to_string()
+                } else if x.is_infinite() {
+                    if x.is_sign_negative() { "-inf".to_string() } else { "inf".to_string() }
+                } else {
+                    let mut s = format!("{:.*}", p, x);
+                    if s.starts_with('-') && s[1..].bytes().all(|b| b == b'0' || b == b'.') {
+                        s.remove(0);
+                    }
+                    s
+                };
+                Ok(Some(MirValue::Text(s)))
+            }
+            other => Err(format!("`float_fmt_fixed` expects Float, got {:?}", other)),
         },
         "f32_to_text" if args.len() == 1 => match &args[0] {
             MirValue::Float(x) => {
@@ -1303,6 +1355,18 @@ fn try_eval_builtin_call(
             }
             other => Err(format!("`list_pop_shrink` expects List, got {:?}", other)),
         },
+        "list_clear" if args.len() == 1 => match &args[0] {
+            MirValue::List(_) => Ok(Some(MirValue::List(Vec::new()))),
+            other => Err(format!("`list_clear` expects List, got {:?}", other)),
+        },
+        "list_extend" if args.len() == 2 => match (&args[0], &args[1]) {
+            (MirValue::List(xs), MirValue::List(ys)) => {
+                let mut out = xs.clone();
+                out.extend(ys.iter().cloned());
+                Ok(Some(MirValue::List(out)))
+            }
+            _ => Err("`list_extend` expects (List, List)".into()),
+        },
         "text_to_bytes" if args.len() == 1 => match &args[0] {
             MirValue::Text(s) => Ok(Some(MirValue::Bytes(s.as_bytes().to_vec()))),
             other => Err(format!("`text_to_bytes` expects Text, got {:?}", other)),
@@ -1629,6 +1693,24 @@ fn eval_method_call(
                 xs.push(args[0].clone());
                 Ok((MirValue::Unit, Some(MirValue::List(xs))))
             }
+            "pop" => match xs.pop() {
+                Some(v) => Ok((opt_some(v), Some(MirValue::List(xs)))),
+                None => Ok((opt_none(), Some(MirValue::List(xs)))),
+            },
+            "clear" => {
+                xs.clear();
+                Ok((MirValue::Unit, Some(MirValue::List(xs))))
+            }
+            "extend" => {
+                if args.len() != 1 {
+                    return Err("List.extend expects 1 arg".into());
+                }
+                let MirValue::List(ys) = &args[0] else {
+                    return Err("List.extend expects List arg".into());
+                };
+                xs.extend(ys.iter().cloned());
+                Ok((MirValue::Unit, Some(MirValue::List(xs))))
+            }
             "contains" => {
                 if args.len() != 1 {
                     return Err("List.contains expects 1 arg".into());
@@ -1645,7 +1727,40 @@ fn eval_method_call(
             let rv = eval_mir_fn_bounded(prog, &qname, &full_args, steps_left, output, bufs)?;
             Ok((rv, None))
         }
-        MirValue::Enum { ref enum_name, .. } => {
+        MirValue::Enum { ref enum_name, ref variant, ref fields } => {
+            if enum_name == "Option" {
+                match (method, args.len()) {
+                    ("is_some", 0) => return Ok((MirValue::Bool(variant == "Some"), None)),
+                    ("is_none", 0) => return Ok((MirValue::Bool(variant == "None"), None)),
+                    ("unwrap_or", 1) => {
+                        return Ok((
+                            if variant == "Some" {
+                                fields.first().cloned().unwrap_or(MirValue::Unit)
+                            } else {
+                                args[0].clone()
+                            },
+                            None,
+                        ));
+                    }
+                    _ => {}
+                }
+            } else if enum_name == "Result" {
+                match (method, args.len()) {
+                    ("is_ok", 0) => return Ok((MirValue::Bool(variant == "Ok"), None)),
+                    ("is_err", 0) => return Ok((MirValue::Bool(variant == "Err"), None)),
+                    ("unwrap_or", 1) => {
+                        return Ok((
+                            if variant == "Ok" {
+                                fields.first().cloned().unwrap_or(MirValue::Unit)
+                            } else {
+                                args[0].clone()
+                            },
+                            None,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
             let qname = format!("{}.{}", enum_name, method);
             let mut full_args = Vec::with_capacity(args.len() + 1);
             full_args.push(recv);

@@ -412,8 +412,7 @@ impl[T] List[T] {
     }
 
     pub pure fn clear(inout self) {
-        let empty List[T] = []
-        self = empty
+        self = list_clear(self)
     }
 
     pub pure fn map[U](self, f fn(T) U) List[U] {
@@ -552,9 +551,7 @@ impl[T] List[T] {
     }
 
     pub pure fn extend(inout self, other List[T]) {
-        for x in other {
-            self = push(self, x)
-        }
+        self = list_extend(self, other)
     }
 
     pub pure fn concat(self, other List[T]) List[T] {

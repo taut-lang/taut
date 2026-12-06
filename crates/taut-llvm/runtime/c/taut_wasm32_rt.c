@@ -314,6 +314,11 @@ int64_t taut_wasm_alloc_f32_list(int32_t len) {
     return taut_flat_list_filled((int64_t)(len < 0 ? 0 : len), 4, 0);
 }
 
+__attribute__((export_name("taut_wasm_alloc_i32_list")))
+int64_t taut_wasm_alloc_i32_list(int32_t len) {
+    return taut_flat_list_filled((int64_t)(len < 0 ? 0 : len), 4, 0);
+}
+
 __attribute__((export_name("taut_wasm_heap_bytes")))
 int32_t taut_wasm_heap_bytes(void) {
     wasm_heap_init();

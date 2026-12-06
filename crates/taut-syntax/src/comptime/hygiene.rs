@@ -288,6 +288,12 @@ pub(super) fn hygienize_expr(
                 hygienize_expr(v, param_set, renames, hyg_id);
             }
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            hygienize_expr(base, param_set, renames, hyg_id);
+            for (_, v) in fields {
+                hygienize_expr(v, param_set, renames, hyg_id);
+            }
+        }
         ExprKind::Lambda { params, body, .. } => {
             let mut inner = renames.clone();
             for p in params {
@@ -408,6 +414,12 @@ pub(super) fn subst_expr_params(expr: &mut Expr, subst: &BTreeMap<String, Expr>)
             }
         }
         ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                subst_expr_params(v, subst);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            subst_expr_params(base, subst);
             for (_, v) in fields {
                 subst_expr_params(v, subst);
             }

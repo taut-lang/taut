@@ -1538,6 +1538,7 @@ static int64_t taut_rc_cow_clone_slow(TautObj* obj) {
     if (obj->tag == 21) {
         int64_t words = obj->cap < 4 ? 4 : obj->cap;
         TautObj* fresh = taut_rc_alloc_raw(21, obj->len, words);
+        fresh->fields[0] = obj->fields[0];
         TAUT_MEMCPY(fresh->fields + 3, obj->fields + 3, (size_t)words * sizeof(int64_t));
         taut_rc_dec((int64_t)(uintptr_t)obj);
         return (int64_t)(uintptr_t)fresh;
@@ -1947,6 +1948,7 @@ int64_t taut_flat_pod_list_filled(int64_t len, int64_t elem_bytes, const void* i
     if (min_words < 4) min_words = 4;
     if (words < min_words) words = min_words;
     TautObj* fresh = taut_rc_alloc_raw(21, n, words);
+    fresh->fields[0] = stride;
     uint8_t* dst = (uint8_t*)(fresh->fields + 3);
     if (init_ptr == NULL) {
         if (total_bytes > 0) TAUT_MEMSET(dst, 0, (size_t)total_bytes);
@@ -2014,6 +2016,7 @@ int64_t taut_flat_pod_list_push(int64_t ptr, int64_t elem_bytes, const void* val
     }
 #endif
     TautObj* fresh = taut_rc_alloc_raw(21, old_len + 1, new_words);
+    fresh->fields[0] = stride;
     if (old_len > 0) {
         TAUT_MEMCPY(fresh->fields + 3, obj->fields + 3, (size_t)(old_len * stride));
     }
@@ -2065,6 +2068,249 @@ int64_t taut_list_pop_shrink(int64_t ptr) {
         }
     }
     return uniq;
+}
+
+/* O(1) capacity-preserving Perceus list clear (unique: resets len=0 keeping cap; shared: allocates tiny empty list). */
+int64_t taut_list_clear(int64_t ptr) {
+    if (ptr == 0) return 0;
+    TautObj* obj = (TautObj*)(uintptr_t)ptr;
+#if defined(TAUT_JIT_RUNTIME) || defined(TAUT_THREAD_SAFE)
+    int is_uniq = taut_rc_is_unique_mt(obj);
+#else
+    int is_uniq = (obj->rc == 1);
+#endif
+    int is_flat = (obj->tag == 17 || obj->tag == 18 || obj->tag == 19 || obj->tag == 20 || obj->tag == 21);
+    if (!is_uniq) {
+        TautObj* fresh = taut_rc_alloc_raw(obj->tag, 0, is_flat ? 4 : 1);
+        fresh->rc_mask = obj->rc_mask;
+        if (obj->tag == 21) fresh->fields[0] = obj->fields[0];
+#ifdef TAUT_THREAD_SAFE
+        TAUT_ATOMIC_ADD64(&g_cow, 1);
+#else
+        g_cow++;
+#endif
+        taut_rc_dec(ptr);
+        return (int64_t)(uintptr_t)fresh;
+    }
+    if (!is_flat && obj->rc_mask == UINT64_MAX) {
+        int64_t n = obj->len;
+        for (int64_t i = 0; i < n; i++) {
+            int64_t old = obj->fields[i];
+            obj->fields[i] = 0;
+            if (old != 0) taut_rc_dec(old);
+        }
+    }
+    obj->len = 0;
+#ifdef TAUT_THREAD_SAFE
+    TAUT_ATOMIC_ADD64(&g_reuse, 1);
+#else
+    g_reuse++;
+#endif
+    return ptr;
+}
+
+static int64_t taut_flat_elem_stride(const TautObj* obj) {
+    if (obj->tag == 20) return 2;
+    if (obj->tag == 19) return 4;
+    if (obj->tag == 17) return 16;
+    if (obj->tag == 18) return 32;
+    if (obj->tag == 21) return obj->fields[0] > 0 ? obj->fields[0] : 8;
+    return 8;
+}
+
+/* Single-grow bulk list concatenation (`dst = list_extend(dst, src)`).
+ * Consumes `dst` (in-place when unique), borrows `src`, safe for self-extend (`dst == src`),
+ * and always returns a unique (`rc == 1`) list handle. */
+int64_t taut_list_extend(int64_t dst, int64_t src) {
+    if (src == 0) return dst;
+    TautObj* so = (TautObj*)(uintptr_t)src;
+    int64_t slen = so->len;
+    if (slen <= 0) return dst;
+
+    int src_flat = (so->tag == 17 || so->tag == 18 || so->tag == 19 || so->tag == 20 || so->tag == 21);
+
+    /* Fast clone when `dst` is null or empty with a different storage tag (e.g. empty `[]` extended with flat list). */
+    if (dst == 0 || (((TautObj*)(uintptr_t)dst)->len == 0 && ((TautObj*)(uintptr_t)dst)->tag != so->tag)) {
+        if (src_flat) {
+            int64_t stride = taut_flat_elem_stride(so);
+            int64_t pad = taut_flat_pad_words(so->tag);
+            int64_t total_bytes = slen * stride;
+            int64_t words = (total_bytes + 7) / 8;
+            if (words < 4) words = 4;
+            TautObj* fresh = taut_rc_alloc_raw(so->tag, slen, words);
+            if (so->tag == 21) fresh->fields[0] = stride;
+            TAUT_MEMCPY(fresh->fields + pad, so->fields + pad, (size_t)total_bytes);
+            if (dst != 0) taut_rc_dec(dst);
+            return (int64_t)(uintptr_t)fresh;
+        }
+        int64_t cap = slen < 4 ? 4 : slen;
+        TautObj* fresh = taut_rc_alloc_raw(4, slen, cap);
+        fresh->rc_mask = so->rc_mask;
+        TAUT_MEMCPY(fresh->fields, so->fields, (size_t)slen * sizeof(int64_t));
+        if (so->rc_mask == UINT64_MAX) {
+            for (int64_t i = 0; i < slen; i++) {
+                if (so->fields[i] != 0) taut_rc_inc(so->fields[i]);
+            }
+        }
+        if (dst != 0) taut_rc_dec(dst);
+        return (int64_t)(uintptr_t)fresh;
+    }
+
+    TautObj* obj = (TautObj*)(uintptr_t)dst;
+    int64_t old_len = obj->len;
+    int64_t new_len = old_len + slen;
+#ifndef TAUT_NO_LIBC
+    int self_extend = (dst == src);
+#endif
+#ifdef TAUT_JIT_RUNTIME
+    int is_uniq = taut_rc_is_unique_mt(obj);
+    int shared = !is_uniq;
+    int can_realloc = (is_uniq && !TAUT_WEAK_HAS_ANY());
+#elif defined(TAUT_THREAD_SAFE)
+    int is_uniq = taut_rc_is_unique_mt(obj);
+    int shared = !is_uniq;
+    int can_realloc = (obj->rc > 0 && is_uniq);
+#elif defined(TAUT_NO_LIBC)
+    int shared = obj->rc > 1;
+#else
+    int shared = obj->rc > 1;
+    int can_realloc = (obj->rc == 1);
+#endif
+
+    if (src_flat) {
+        int64_t stride = taut_flat_elem_stride(so);
+        int64_t pad = taut_flat_pad_words(obj->tag);
+        int64_t cap_elems = (obj->cap * 8) / stride;
+        if (!shared && new_len <= cap_elems) {
+            uint8_t* dptr = (uint8_t*)(obj->fields + pad);
+            const uint8_t* sptr = (const uint8_t*)(so->fields + pad);
+            TAUT_MEMCPY(dptr + (size_t)(old_len * stride), sptr, (size_t)(slen * stride));
+            obj->len = new_len;
+#ifdef TAUT_THREAD_SAFE
+            TAUT_ATOMIC_ADD64(&g_reuse, 1);
+#else
+            g_reuse++;
+#endif
+            return dst;
+        }
+        int64_t new_elems = cap_elems * 2;
+        if (new_elems < new_len) new_elems = new_len;
+        if (new_elems < 4) new_elems = 4;
+        int64_t new_words = (new_elems * stride + 7) / 8;
+        if (new_words < 4) new_words = 4;
+#ifndef TAUT_NO_LIBC
+        if (can_realloc && obj->tag != 17 && obj->tag != 18) {
+            TautObj* grown = (TautObj*)realloc(obj, sizeof(TautObj) + (size_t)(new_words + pad) * sizeof(int64_t));
+            if (!grown) abort();
+            grown->cap = new_words;
+            const TautObj* src_obj = self_extend ? grown : so;
+            uint8_t* dptr = (uint8_t*)(grown->fields + pad);
+            const uint8_t* sptr = (const uint8_t*)(src_obj->fields + pad);
+            TAUT_MEMCPY(dptr + (size_t)(old_len * stride), sptr, (size_t)(slen * stride));
+            grown->len = new_len;
+#  ifdef TAUT_THREAD_SAFE
+            TAUT_ATOMIC_ADD64(&g_reuse, 1);
+#  else
+            g_reuse++;
+#  endif
+            return (int64_t)(uintptr_t)grown;
+        }
+#endif
+        TautObj* fresh = taut_rc_alloc_raw(obj->tag, new_len, new_words);
+        if (obj->tag == 21) fresh->fields[0] = stride;
+        uint8_t* dptr = (uint8_t*)(fresh->fields + pad);
+        if (old_len > 0) {
+            TAUT_MEMCPY(dptr, obj->fields + pad, (size_t)(old_len * stride));
+        }
+        TAUT_MEMCPY(dptr + (size_t)(old_len * stride), so->fields + pad, (size_t)(slen * stride));
+        if (shared) {
+#ifdef TAUT_THREAD_SAFE
+            TAUT_ATOMIC_ADD64(&g_cow, 1);
+#else
+            g_cow++;
+#endif
+        } else {
+#ifdef TAUT_THREAD_SAFE
+            TAUT_ATOMIC_ADD64(&g_reuse, 1);
+#else
+            g_reuse++;
+#endif
+        }
+        taut_rc_dec(dst);
+        return (int64_t)(uintptr_t)fresh;
+    }
+
+    /* Boxed List (`tag == 4`) */
+    uint64_t mask = (obj->rc_mask == UINT64_MAX || so->rc_mask == UINT64_MAX) ? UINT64_MAX : 0ULL;
+    if (!shared && new_len <= obj->cap) {
+        obj->rc_mask = mask;
+        for (int64_t i = 0; i < slen; i++) {
+            int64_t v = so->fields[i];
+            if (mask == UINT64_MAX && v != 0) taut_rc_inc(v);
+            obj->fields[old_len + i] = v;
+        }
+        obj->len = new_len;
+#ifdef TAUT_THREAD_SAFE
+        TAUT_ATOMIC_ADD64(&g_reuse, 1);
+#else
+        g_reuse++;
+#endif
+        return dst;
+    }
+    int64_t new_cap = obj->cap * 2;
+    if (new_cap < new_len) new_cap = new_len;
+    if (new_cap < 8) new_cap = 8;
+#ifndef TAUT_NO_LIBC
+    if (can_realloc) {
+        TautObj* grown = (TautObj*)realloc(obj, sizeof(TautObj) + (size_t)new_cap * sizeof(int64_t));
+        if (!grown) abort();
+        grown->cap = new_cap;
+        grown->rc_mask = mask;
+        const TautObj* src_obj = self_extend ? grown : so;
+        for (int64_t i = 0; i < slen; i++) {
+            int64_t v = src_obj->fields[i];
+            if (mask == UINT64_MAX && v != 0) taut_rc_inc(v);
+            grown->fields[old_len + i] = v;
+        }
+        grown->len = new_len;
+#  ifdef TAUT_THREAD_SAFE
+        TAUT_ATOMIC_ADD64(&g_reuse, 1);
+#  else
+        g_reuse++;
+#  endif
+        return (int64_t)(uintptr_t)grown;
+    }
+#endif
+    int64_t fp = taut_rc_alloc(4, new_cap);
+    TautObj* fresh = (TautObj*)(uintptr_t)fp;
+    fresh->len = new_len;
+    fresh->rc_mask = mask;
+    for (int64_t i = 0; i < old_len; i++) {
+        int64_t v = obj->fields[i];
+        fresh->fields[i] = v;
+        if (shared && mask == UINT64_MAX && v != 0) taut_rc_inc(v);
+    }
+    for (int64_t i = 0; i < slen; i++) {
+        int64_t v = so->fields[i];
+        fresh->fields[old_len + i] = v;
+        if (mask == UINT64_MAX && v != 0) taut_rc_inc(v);
+    }
+    if (shared) {
+#ifdef TAUT_THREAD_SAFE
+        TAUT_ATOMIC_ADD64(&g_cow, 1);
+#else
+        g_cow++;
+#endif
+    } else {
+#ifdef TAUT_THREAD_SAFE
+        TAUT_ATOMIC_ADD64(&g_reuse, 1);
+#else
+        g_reuse++;
+#endif
+        obj->rc_mask = 0;
+    }
+    taut_rc_dec(dst);
+    return fp;
 }
 
 /* ===== Cell & Stackless AsyncFrame Runtime (Shared JIT + AOT) ===== */

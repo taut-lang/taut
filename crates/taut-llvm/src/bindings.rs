@@ -201,6 +201,14 @@ pub fn emit_typescript_bindings(program: &Program) -> String {
     out.push_str("  readonly exports: TautWasmExports;\n");
     out.push_str("  writeText(s: string): bigint;\n");
     out.push_str("  readText(handle: bigint): string;\n");
+    out.push_str("  writeBytes(u8: Uint8Array): bigint;\n");
+    out.push_str("  readBytes(handle: bigint): Uint8Array;\n");
+    out.push_str("  writeF32List(arr: Float32Array | number[]): bigint;\n");
+    out.push_str("  readF32List(handle: bigint): Float32Array;\n");
+    out.push_str("  writeI32List(arr: Int32Array | number[]): bigint;\n");
+    out.push_str("  readI32List(handle: bigint): Int32Array;\n");
+    out.push_str("  writeU32List(arr: Uint32Array | number[]): bigint;\n");
+    out.push_str("  readU32List(handle: bigint): Uint32Array;\n");
     out.push_str("  freeHandle(handle: bigint): void;\n");
     out.push_str("  liveObjects(): number;\n");
     for item in &program.items {
@@ -226,9 +234,19 @@ pub fn emit_typescript_bindings(program: &Program) -> String {
 }
 
 fn ts_high_level_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> String {
+    if is_f32_list_ty(ty, aliases) {
+        return "Float32Array".into();
+    }
+    if is_i32_list_ty(ty, aliases) {
+        return "Int32Array".into();
+    }
+    if is_u32_list_ty(ty, aliases) {
+        return "Uint32Array".into();
+    }
     match resolve_base(ty, aliases) {
         TypeExpr::Named { name, .. } => match name.as_str() {
             "Text" => "string".into(),
+            "Bytes" => "Uint8Array".into(),
             "Bool" => "boolean".into(),
             "Float" | "Float64" | "Float32" => "number".into(),
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32"
@@ -260,6 +278,22 @@ fn is_f32_list_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
         resolve_base(ty, aliases),
         TypeExpr::Named { name, args, .. }
             if name == "List" && args.len() == 1 && matches!(resolve_base(&args[0], aliases), TypeExpr::Named { name: en, .. } if en == "Float32")
+    )
+}
+
+fn is_i32_list_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
+    matches!(
+        resolve_base(ty, aliases),
+        TypeExpr::Named { name, args, .. }
+            if name == "List" && args.len() == 1 && matches!(resolve_base(&args[0], aliases), TypeExpr::Named { name: en, .. } if en == "Int32")
+    )
+}
+
+fn is_u32_list_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
+    matches!(
+        resolve_base(ty, aliases),
+        TypeExpr::Named { name, args, .. }
+            if name == "List" && args.len() == 1 && matches!(resolve_base(&args[0], aliases), TypeExpr::Named { name: en, .. } if en == "UInt32")
     )
 }
 
@@ -343,6 +377,32 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
     const len = ex.taut_wasm_text_len(handle);\n\
     return new Float32Array(ex.memory.buffer, ptr, len).slice();\n\
   }\n\
+  function writeI32List(arr) {\n\
+    const src = arr instanceof Int32Array ? arr : new Int32Array(arr);\n\
+    const alloc = ex.taut_wasm_alloc_i32_list || ex.taut_wasm_alloc_f32_list;\n\
+    const h = alloc(src.length);\n\
+    const ptr = ex.taut_wasm_text_ptr(h);\n\
+    new Int32Array(ex.memory.buffer, ptr, src.length).set(src);\n\
+    return h;\n\
+  }\n\
+  function readI32List(handle) {\n\
+    const ptr = ex.taut_wasm_text_ptr(handle);\n\
+    const len = ex.taut_wasm_text_len(handle);\n\
+    return new Int32Array(ex.memory.buffer, ptr, len).slice();\n\
+  }\n\
+  function writeU32List(arr) {\n\
+    const src = arr instanceof Uint32Array ? arr : new Uint32Array(arr);\n\
+    const alloc = ex.taut_wasm_alloc_i32_list || ex.taut_wasm_alloc_f32_list;\n\
+    const h = alloc(src.length);\n\
+    const ptr = ex.taut_wasm_text_ptr(h);\n\
+    new Uint32Array(ex.memory.buffer, ptr, src.length).set(src);\n\
+    return h;\n\
+  }\n\
+  function readU32List(handle) {\n\
+    const ptr = ex.taut_wasm_text_ptr(handle);\n\
+    const len = ex.taut_wasm_text_len(handle);\n\
+    return new Uint32Array(ex.memory.buffer, ptr, len).slice();\n\
+  }\n\
   function freeHandle(handle) {\n\
     if (handle && ex.taut_wasm_rc_dec) ex.taut_wasm_rc_dec(handle);\n\
   }\n\
@@ -373,6 +433,10 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
     readBytes,\n\
     writeF32List,\n\
     readF32List,\n\
+    writeI32List,\n\
+    readI32List,\n\
+    writeU32List,\n\
+    readU32List,\n\
     freeHandle,\n\
     boxHandle,\n\
     liveObjects,\n\
@@ -429,6 +493,24 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
                         out.push_str(&format!("      const __own_{} = (typeof {} !== 'bigint');\n", p.name, p.name));
                         cleanup_vars.push(format!("__own_{} ? {} : 0n", p.name, hv));
                         call_args.push(hv);
+                    } else if is_i32_list_ty(&p.ty, &aliases) {
+                        let hv = format!("__h_{}", p.name);
+                        out.push_str(&format!(
+                            "      const {} = (typeof {} === 'bigint') ? {} : writeI32List({});\n",
+                            hv, p.name, p.name, p.name
+                        ));
+                        out.push_str(&format!("      const __own_{} = (typeof {} !== 'bigint');\n", p.name, p.name));
+                        cleanup_vars.push(format!("__own_{} ? {} : 0n", p.name, hv));
+                        call_args.push(hv);
+                    } else if is_u32_list_ty(&p.ty, &aliases) {
+                        let hv = format!("__h_{}", p.name);
+                        out.push_str(&format!(
+                            "      const {} = (typeof {} === 'bigint') ? {} : writeU32List({});\n",
+                            hv, p.name, p.name, p.name
+                        ));
+                        out.push_str(&format!("      const __own_{} = (typeof {} !== 'bigint');\n", p.name, p.name));
+                        cleanup_vars.push(format!("__own_{} ? {} : 0n", p.name, hv));
+                        call_args.push(hv);
                     } else if is_float64_ty(&p.ty, &aliases) {
                         call_args.push(format!("_f64ToBits({})", p.name));
                     } else if is_float32_ty(&p.ty, &aliases) {
@@ -455,6 +537,14 @@ export async function loadTautWasm(bytes, imports = {}) {\n\
                     Some(rt) if is_f32_list_ty(rt, &aliases) => {
                         out.push_str(&format!("        const __ret = {};\n", call_expr));
                         out.push_str("        try { return readF32List(__ret); } finally { freeHandle(__ret); }\n");
+                    }
+                    Some(rt) if is_i32_list_ty(rt, &aliases) => {
+                        out.push_str(&format!("        const __ret = {};\n", call_expr));
+                        out.push_str("        try { return readI32List(__ret); } finally { freeHandle(__ret); }\n");
+                    }
+                    Some(rt) if is_u32_list_ty(rt, &aliases) => {
+                        out.push_str(&format!("        const __ret = {};\n", call_expr));
+                        out.push_str("        try { return readU32List(__ret); } finally { freeHandle(__ret); }\n");
                     }
                     Some(rt) if is_float64_ty(rt, &aliases) => {
                         out.push_str(&format!("        return _bitsToF64({});\n", call_expr));

@@ -1915,6 +1915,19 @@ impl LowerCtx {
                                             args: full_args,
                                         }
                                     }
+                                } else if let Some(bi_expr) = self.lower_builtin_container_method(
+                                    &name,
+                                    &rargs,
+                                    field,
+                                    target,
+                                    lowered_target.clone(),
+                                    args,
+                                    var_types,
+                                    ret_ty,
+                                    callee.span,
+                                    sp,
+                                ) {
+                                    return bi_expr;
                                 } else if field == "display" && args.is_empty() {
                                     if let Some(disp) = self.build_structural_display(
                                         lowered_target.clone(),
@@ -2988,6 +3001,635 @@ impl LowerCtx {
     }
 
     #[inline(never)]
+    fn ensure_builtin_list_method(&mut self, method: &str, elem_ty: &TypeExpr, sp: Span) -> String {
+        let fn_name = format!("__tn_bi_List_{}__{}", method, mangle_ty(elem_ty));
+        if self.mono_emitted.insert(fn_name.clone()) {
+            let self_ty = generic_ty("List", vec![elem_ty.clone()]);
+            let mk_param = |name: &str, ty: TypeExpr, is_inout: bool| ParamDecl {
+                is_inout,
+                is_comptime: false,
+                is_variadic: false,
+                name: name.into(),
+                ty,
+                predicate: None,
+                default: None,
+                span: sp,
+            };
+            let self_ident = Expr {
+                kind: ExprKind::Ident("self".into()),
+                span: sp,
+            };
+            let (params, ret_ty, body) = match method {
+                "push" => (
+                    vec![
+                        mk_param("self", self_ty.clone(), true),
+                        mk_param("item", elem_ty.clone(), false),
+                    ],
+                    None,
+                    Block {
+                        stmts: vec![Stmt::Assign {
+                            target: self_ident.clone(),
+                            op: AssignOp::Set,
+                            value: Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("push".into()),
+                                        span: sp,
+                                    }),
+                                    args: vec![
+                                        CallArg { name: None, value: self_ident },
+                                        CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident("item".into()),
+                                                span: sp,
+                                            },
+                                        },
+                                    ],
+                                },
+                                span: sp,
+                            },
+                            span: sp,
+                        }],
+                        tail: None,
+                        span: sp,
+                    },
+                ),
+                "pop" => (
+                    vec![mk_param("self", self_ty.clone(), true)],
+                    Some(generic_ty("Option", vec![elem_ty.clone()])),
+                    Block {
+                        stmts: vec![
+                            Stmt::Let {
+                                name: "__n".into(),
+                                ty: Some(named_ty("Int")),
+                                value: Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("len".into()),
+                                            span: sp,
+                                        }),
+                                        args: vec![CallArg { name: None, value: self_ident.clone() }],
+                                    },
+                                    span: sp,
+                                },
+                                is_mut: false,
+                                span: sp,
+                            },
+                            Stmt::Expr {
+                                expr: Expr {
+                                    kind: ExprKind::If {
+                                        cond: Box::new(Expr {
+                                            kind: ExprKind::Binary {
+                                                op: BinOp::Eq,
+                                                left: Box::new(Expr {
+                                                    kind: ExprKind::Ident("__n".into()),
+                                                    span: sp,
+                                                }),
+                                                right: Box::new(Expr {
+                                                    kind: ExprKind::Int(0),
+                                                    span: sp,
+                                                }),
+                                            },
+                                            span: sp,
+                                        }),
+                                        then_block: Block {
+                                            stmts: vec![Stmt::Return {
+                                                value: Some(Expr {
+                                                    kind: ExprKind::Ident("None".into()),
+                                                    span: sp,
+                                                }),
+                                                span: sp,
+                                            }],
+                                            tail: None,
+                                            span: sp,
+                                        },
+                                        else_branch: None,
+                                    },
+                                    span: sp,
+                                },
+                                is_discard: false,
+                                span: sp,
+                            },
+                            Stmt::Let {
+                                name: "__item".into(),
+                                ty: Some(elem_ty.clone()),
+                                value: Expr {
+                                    kind: ExprKind::Index {
+                                        target: Box::new(self_ident.clone()),
+                                        index: Box::new(Expr {
+                                            kind: ExprKind::Binary {
+                                                op: BinOp::Sub,
+                                                left: Box::new(Expr {
+                                                    kind: ExprKind::Ident("__n".into()),
+                                                    span: sp,
+                                                }),
+                                                right: Box::new(Expr {
+                                                    kind: ExprKind::Int(1),
+                                                    span: sp,
+                                                }),
+                                            },
+                                            span: sp,
+                                        }),
+                                    },
+                                    span: sp,
+                                },
+                                is_mut: false,
+                                span: sp,
+                            },
+                            Stmt::Assign {
+                                target: self_ident.clone(),
+                                op: AssignOp::Set,
+                                value: Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("list_pop_shrink".into()),
+                                            span: sp,
+                                        }),
+                                        args: vec![CallArg { name: None, value: self_ident }],
+                                    },
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                        ],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("Some".into()),
+                                    span: sp,
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Ident("__item".into()),
+                                        span: sp,
+                                    },
+                                }],
+                            },
+                            span: sp,
+                        })),
+                        span: sp,
+                    },
+                ),
+                "clear" => (
+                    vec![mk_param("self", self_ty.clone(), true)],
+                    None,
+                    Block {
+                        stmts: vec![Stmt::Assign {
+                            target: self_ident.clone(),
+                            op: AssignOp::Set,
+                            value: Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("list_clear".into()),
+                                        span: sp,
+                                    }),
+                                    args: vec![CallArg { name: None, value: self_ident }],
+                                },
+                                span: sp,
+                            },
+                            span: sp,
+                        }],
+                        tail: None,
+                        span: sp,
+                    },
+                ),
+                "extend" => (
+                    vec![
+                        mk_param("self", self_ty.clone(), true),
+                        mk_param("other", self_ty.clone(), false),
+                    ],
+                    None,
+                    Block {
+                        stmts: vec![Stmt::Assign {
+                            target: self_ident.clone(),
+                            op: AssignOp::Set,
+                            value: Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("list_extend".into()),
+                                        span: sp,
+                                    }),
+                                    args: vec![
+                                        CallArg { name: None, value: self_ident },
+                                        CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident("other".into()),
+                                                span: sp,
+                                            },
+                                        },
+                                    ],
+                                },
+                                span: sp,
+                            },
+                            span: sp,
+                        }],
+                        tail: None,
+                        span: sp,
+                    },
+                ),
+                _ => unreachable!(),
+            };
+            let fdecl = FnDecl {
+                attrs: Vec::new(),
+                is_pub: false,
+                is_pure: true,
+                is_async: false,
+                is_test: false,
+                is_unsafe: false,
+                is_comptime: false,
+                is_ghost: false,
+                name: fn_name.clone(),
+                type_params: Vec::new(),
+                type_param_bounds: BTreeMap::new(),
+                params,
+                ret_ty,
+                requires: Vec::new(),
+                ensures: Vec::new(),
+                body,
+                span: sp,
+            };
+            self.fn_sigs.insert(fn_name.clone(), fdecl.clone());
+            self.mono_queue.push_back(fdecl);
+        }
+        fn_name
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_builtin_container_method(
+        &mut self,
+        tname: &str,
+        rargs: &[TypeExpr],
+        field: &str,
+        raw_target: &Expr,
+        lowered_target: Expr,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        callee_span: Span,
+        sp: Span,
+    ) -> Option<Expr> {
+        match (tname, field, args.len()) {
+            ("List", "len", 0) => Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("len".into()),
+                        span: callee_span,
+                    }),
+                    args: vec![CallArg { name: None, value: lowered_target }],
+                },
+                span: sp,
+            }),
+            ("List", "is_empty", 0) => Some(Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("len".into()),
+                                span: callee_span,
+                            }),
+                            args: vec![CallArg { name: None, value: lowered_target }],
+                        },
+                        span: sp,
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span: sp,
+                    }),
+                },
+                span: sp,
+            }),
+            ("List", "push", 1) | ("List", "pop", 0) | ("List", "clear", 0) | ("List", "extend", 1) => {
+                let mut elem_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                if elem_ty.display_name() == "Any" && field == "push" {
+                    elem_ty = self.infer_expr_ty(&args[0].value, var_types);
+                } else if elem_ty.display_name() == "Any" && field == "extend" {
+                    if let TypeExpr::Named { name: on, args: oa, .. } =
+                        self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))
+                    {
+                        if on == "List" {
+                            if let Some(et) = oa.first() {
+                                elem_ty = et.clone();
+                            }
+                        }
+                    }
+                }
+                let final_fn = self.ensure_builtin_list_method(field, &elem_ty, sp);
+                let lowered_args: Vec<CallArg> = match field {
+                    "push" => vec![CallArg {
+                        name: None,
+                        value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&elem_ty)),
+                    }],
+                    "extend" => {
+                        let list_ty = generic_ty("List", vec![elem_ty.clone()]);
+                        vec![CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&list_ty)),
+                        }]
+                    }
+                    _ => Vec::new(),
+                };
+                if let ExprKind::Ident(cell_var) = &raw_target.kind {
+                    if let Some(inner_ty) = self.boxed_cells.get(cell_var).cloned() {
+                        let cid = self.fresh_id();
+                        let ctmp = format!("__ctmp_{}", cid);
+                        let mut call_args = Vec::with_capacity(lowered_args.len() + 1);
+                        call_args.push(CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Ident(ctmp.clone()),
+                                span: sp,
+                            },
+                        });
+                        call_args.extend(lowered_args);
+                        let mcall = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(final_fn.clone()),
+                                    span: callee_span,
+                                }),
+                                args: call_args,
+                            },
+                            span: sp,
+                        };
+                        let m_ret = self.fn_sigs.get(&final_fn).and_then(|s| s.ret_ty.clone());
+                        let set_stmt = Stmt::Expr {
+                            expr: Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("__cell_set".into()),
+                                        span: sp,
+                                    }),
+                                    args: vec![
+                                        CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident(cell_var.clone()),
+                                                span: sp,
+                                            },
+                                        },
+                                        CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident(ctmp.clone()),
+                                                span: sp,
+                                            },
+                                        },
+                                    ],
+                                },
+                                span: sp,
+                            },
+                            is_discard: false,
+                            span: sp,
+                        };
+                        let mut bstmts = vec![Stmt::Let {
+                            name: ctmp,
+                            ty: Some(inner_ty),
+                            value: lowered_target,
+                            is_mut: true,
+                            span: sp,
+                        }];
+                        let btail = if let Some(rt) = m_ret {
+                            let cres = format!("__cres_{}", cid);
+                            bstmts.push(Stmt::Let {
+                                name: cres.clone(),
+                                ty: Some(rt),
+                                value: mcall,
+                                is_mut: false,
+                                span: sp,
+                            });
+                            bstmts.push(set_stmt);
+                            Some(Box::new(Expr {
+                                kind: ExprKind::Ident(cres),
+                                span: sp,
+                            }))
+                        } else {
+                            bstmts.push(Stmt::Expr {
+                                expr: mcall,
+                                is_discard: false,
+                                span: sp,
+                            });
+                            bstmts.push(set_stmt);
+                            None
+                        };
+                        return Some(Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: bstmts,
+                                tail: btail,
+                                span: sp,
+                            }),
+                            span: sp,
+                        });
+                    }
+                }
+                let mut full_args = Vec::with_capacity(lowered_args.len() + 1);
+                full_args.push(CallArg {
+                    name: None,
+                    value: lowered_target,
+                });
+                full_args.extend(lowered_args);
+                Some(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident(final_fn),
+                            span: callee_span,
+                        }),
+                        args: full_args,
+                    },
+                    span: sp,
+                })
+            }
+            ("Option", "is_some", 0) | ("Option", "is_none", 0) => {
+                let some_val = field == "is_some";
+                Some(Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(lowered_target),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "Some".into(),
+                                    binding: Some("_".into()),
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Bool(some_val),
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "None".into(),
+                                    binding: None,
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Bool(!some_val),
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                })
+            }
+            ("Option", "unwrap_or", 1) => {
+                let inner_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let exp_fb = (inner_ty.display_name() != "Any").then_some(&inner_ty);
+                let fb = self.lower_expr(&args[0].value, var_types, ret_ty, exp_fb);
+                let id = self.fresh_id();
+                let fb_var = format!("__fb_{}", id);
+                let u_var = format!("__u_{}", id);
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![Stmt::Let {
+                            name: fb_var.clone(),
+                            ty: exp_fb.cloned(),
+                            value: fb,
+                            is_mut: false,
+                            span: sp,
+                        }],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Match {
+                                scrutinee: Box::new(lowered_target),
+                                arms: vec![
+                                    MatchArm {
+                                        patterns: vec![Pattern::Variant {
+                                            name: "Some".into(),
+                                            binding: Some(u_var.clone()),
+                                            span: sp,
+                                        }],
+                                        guard: None,
+                                        body: Expr {
+                                            kind: ExprKind::Ident(u_var),
+                                            span: sp,
+                                        },
+                                        span: sp,
+                                    },
+                                    MatchArm {
+                                        patterns: vec![Pattern::Variant {
+                                            name: "None".into(),
+                                            binding: None,
+                                            span: sp,
+                                        }],
+                                        guard: None,
+                                        body: Expr {
+                                            kind: ExprKind::Ident(fb_var),
+                                            span: sp,
+                                        },
+                                        span: sp,
+                                    },
+                                ],
+                            },
+                            span: sp,
+                        })),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
+            ("Result", "is_ok", 0) | ("Result", "is_err", 0) => {
+                let ok_val = field == "is_ok";
+                Some(Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(lowered_target),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "Ok".into(),
+                                    binding: Some("_".into()),
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Bool(ok_val),
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "Err".into(),
+                                    binding: Some("_".into()),
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Bool(!ok_val),
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                })
+            }
+            ("Result", "unwrap_or", 1) => {
+                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let exp_fb = (ok_ty.display_name() != "Any").then_some(&ok_ty);
+                let fb = self.lower_expr(&args[0].value, var_types, ret_ty, exp_fb);
+                let id = self.fresh_id();
+                let fb_var = format!("__fb_{}", id);
+                let u_var = format!("__u_{}", id);
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![Stmt::Let {
+                            name: fb_var.clone(),
+                            ty: exp_fb.cloned(),
+                            value: fb,
+                            is_mut: false,
+                            span: sp,
+                        }],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Match {
+                                scrutinee: Box::new(lowered_target),
+                                arms: vec![
+                                    MatchArm {
+                                        patterns: vec![Pattern::Variant {
+                                            name: "Ok".into(),
+                                            binding: Some(u_var.clone()),
+                                            span: sp,
+                                        }],
+                                        guard: None,
+                                        body: Expr {
+                                            kind: ExprKind::Ident(u_var),
+                                            span: sp,
+                                        },
+                                        span: sp,
+                                    },
+                                    MatchArm {
+                                        patterns: vec![Pattern::Variant {
+                                            name: "Err".into(),
+                                            binding: Some("_".into()),
+                                            span: sp,
+                                        }],
+                                        guard: None,
+                                        body: Expr {
+                                            kind: ExprKind::Ident(fb_var),
+                                            span: sp,
+                                        },
+                                        span: sp,
+                                    },
+                                ],
+                            },
+                            span: sp,
+                        })),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn build_structural_eq(
         &mut self,
         lhs: Expr,

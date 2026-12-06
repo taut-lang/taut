@@ -148,6 +148,12 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
         ExprKind::RecordLit { fields, .. } => fields
             .iter_mut()
             .all(|(_, e)| rename_ident_in_expr_checked(e, old_name, new_name)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            rename_ident_in_expr_checked(base, old_name, new_name)
+                && fields
+                    .iter_mut()
+                    .all(|(_, e)| rename_ident_in_expr_checked(e, old_name, new_name))
+        }
         // Do NOT rename inside `old(...)` — `old(x)` stays pinned to `old__x`!
         ExprKind::Old(_) => true,
         ExprKind::Call { callee, args } => {

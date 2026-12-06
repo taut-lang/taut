@@ -2083,37 +2083,63 @@ impl Parser {
             TokenKind::Let | TokenKind::Var => {
                 let start = self.peek().span;
                 let is_mut = self.bump().kind == TokenKind::Var;
+                let after_kw = self.pos;
+                let is_refutable_start = match &self.peek().kind {
+                    TokenKind::Int(_)
+                    | TokenKind::Str(_)
+                    | TokenKind::True
+                    | TokenKind::False
+                    | TokenKind::Minus => true,
+                    TokenKind::Ident(s) => {
+                        let is_upper = s.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+                        let next_kind = &self.peek_ahead_non_nl(1).kind;
+                        *next_kind == TokenKind::Dot || (is_upper && *next_kind == TokenKind::LParen)
+                    }
+                    _ => false,
+                };
+                if is_refutable_start {
+                    return self.parse_let_else(start, is_mut);
+                }
                 if self.peek().kind == TokenKind::LParen {
-                    self.bump();
-                    let mut names = Vec::new();
-                    loop {
-                        self.skip_newlines();
-                        if self.peek().kind == TokenKind::RParen {
-                            self.bump();
-                            break;
+                    let tuple_try: Result<Stmt, ParseError> = (|| {
+                        self.bump();
+                        let mut names = Vec::new();
+                        loop {
+                            self.skip_newlines();
+                            if self.peek().kind == TokenKind::RParen {
+                                self.bump();
+                                break;
+                            }
+                            let (n, _) = self.expect_ident()?;
+                            names.push(n);
+                            if !self.eat(&TokenKind::Comma) {
+                                self.expect(TokenKind::RParen)?;
+                                break;
+                            }
                         }
-                        let (n, _) = self.expect_ident()?;
-                        names.push(n);
-                        if !self.eat(&TokenKind::Comma) {
-                            self.expect(TokenKind::RParen)?;
-                            break;
+                        let ty = if self.peek().kind != TokenKind::Eq {
+                            Some(self.parse_type_expr()?)
+                        } else {
+                            None
+                        };
+                        self.expect(TokenKind::Eq)?;
+                        let value = self.parse_expr()?;
+                        let span = start.merge(value.span);
+                        Ok(Stmt::LetTuple {
+                            names,
+                            ty,
+                            value,
+                            is_mut,
+                            span,
+                        })
+                    })();
+                    if let Ok(stmt) = tuple_try {
+                        if self.peek().kind != TokenKind::Else {
+                            return Ok(stmt);
                         }
                     }
-                    let ty = if self.peek().kind != TokenKind::Eq {
-                        Some(self.parse_type_expr()?)
-                    } else {
-                        None
-                    };
-                    self.expect(TokenKind::Eq)?;
-                    let value = self.parse_expr()?;
-                    let span = start.merge(value.span);
-                    return Ok(Stmt::LetTuple {
-                        names,
-                        ty,
-                        value,
-                        is_mut,
-                        span,
-                    });
+                    self.pos = after_kw;
+                    return self.parse_let_else(start, is_mut);
                 }
                 let (name, _) = self.expect_ident()?;
                 let ty = if self.peek().kind != TokenKind::Eq {
@@ -2123,6 +2149,10 @@ impl Parser {
                 };
                 self.expect(TokenKind::Eq)?;
                 let value = self.parse_expr()?;
+                if ty.is_none() && self.peek().kind == TokenKind::Else {
+                    self.pos = after_kw;
+                    return self.parse_let_else(start, is_mut);
+                }
                 let span = start.merge(value.span);
                 Ok(Stmt::Let {
                     name,
@@ -2366,10 +2396,10 @@ impl Parser {
     }
 
     fn parse_range(&mut self) -> Result<Expr, ParseError> {
-        let left = self.parse_or()?;
+        let left = self.parse_coalesce()?;
         if self.peek().kind == TokenKind::DotDot {
             self.bump();
-            let right = self.parse_or()?;
+            let right = self.parse_coalesce()?;
             let span = left.span.merge(right.span);
             return Ok(Expr {
                 kind: ExprKind::Range {
@@ -2381,7 +2411,7 @@ impl Parser {
         }
         if self.peek().kind == TokenKind::DotDotEq {
             self.bump();
-            let right = self.parse_or()?;
+            let right = self.parse_coalesce()?;
             let rspan = right.span;
             let span = left.span.merge(rspan);
             let excl_end = Expr {
@@ -2399,6 +2429,49 @@ impl Parser {
                 kind: ExprKind::Range {
                     start: Box::new(left),
                     end: Box::new(excl_end),
+                },
+                span,
+            });
+        }
+        Ok(left)
+    }
+
+    fn parse_coalesce(&mut self) -> Result<Expr, ParseError> {
+        let left = self.parse_or()?;
+        if self.peek().kind == TokenKind::QuestionQuestion {
+            self.bump();
+            self.skip_newlines();
+            let right = self.parse_coalesce()?;
+            let span = left.span.merge(right.span);
+            let bind_name = format!("__coal_{}", span.start);
+            return Ok(Expr {
+                kind: ExprKind::Match {
+                    scrutinee: Box::new(left),
+                    arms: vec![
+                        MatchArm {
+                            patterns: vec![Pattern::Variant {
+                                name: "Some".into(),
+                                binding: Some(bind_name.clone()),
+                                span,
+                            }],
+                            guard: None,
+                            body: Expr {
+                                kind: ExprKind::Ident(bind_name),
+                                span,
+                            },
+                            span,
+                        },
+                        MatchArm {
+                            patterns: vec![Pattern::Variant {
+                                name: "None".into(),
+                                binding: None,
+                                span,
+                            }],
+                            guard: None,
+                            body: right,
+                            span,
+                        },
+                    ],
                 },
                 span,
             });
@@ -2831,10 +2904,23 @@ impl Parser {
                             let full_name = format!("{}.{}", prefix, field);
                             self.bump(); // `{`
                             let mut fields = Vec::new();
+                            let mut spread: Option<Box<Expr>> = None;
                             let end = loop {
                                 self.skip_newlines();
                                 if self.peek().kind == TokenKind::RBrace {
                                     break self.bump().span;
+                                }
+                                if self.peek().kind == TokenKind::DotDot {
+                                    let dd_span = self.bump().span;
+                                    if spread.is_some() {
+                                        return Err(ParseError {
+                                            message: "duplicate `..` base in record update expression".into(),
+                                            span: dd_span,
+                                        });
+                                    }
+                                    spread = Some(Box::new(self.parse_expr()?));
+                                    self.eat_sep();
+                                    continue;
                                 }
                                 let (fname, _) = self.expect_ident()?;
                                 self.expect(TokenKind::Eq)?;
@@ -2843,10 +2929,19 @@ impl Parser {
                                 self.eat_sep();
                             };
                             expr = Expr {
-                                kind: ExprKind::RecordLit {
-                                    name: full_name,
-                                    version: None,
-                                    fields,
+                                kind: if let Some(base) = spread {
+                                    ExprKind::RecordUpdate {
+                                        name: full_name,
+                                        version: None,
+                                        base,
+                                        fields,
+                                    }
+                                } else {
+                                    ExprKind::RecordLit {
+                                        name: full_name,
+                                        version: None,
+                                        fields,
+                                    }
                                 },
                                 span: expr.span.merge(end),
                             };
@@ -3272,7 +3367,7 @@ impl Parser {
                         patterns.push(self.parse_pattern()?);
                     }
                     let guard = if self.eat(&TokenKind::If) {
-                        Some(self.parse_or()?)
+                        Some(self.parse_coalesce()?)
                     } else {
                         None
                     };
@@ -3562,18 +3657,40 @@ impl Parser {
                 if !self.no_struct_lit && is_upper && self.peek().kind == TokenKind::LBrace {
                     self.bump();
                     let mut fields = Vec::new();
+                    let mut spread: Option<Box<Expr>> = None;
                     loop {
                         self.skip_newlines();
                         if self.peek().kind == TokenKind::RBrace {
                             let end = self.bump().span;
                             return Ok(Expr {
-                                kind: ExprKind::RecordLit {
-                                    name: s,
-                                    version,
-                                    fields,
+                                kind: if let Some(base) = spread {
+                                    ExprKind::RecordUpdate {
+                                        name: s,
+                                        version,
+                                        base,
+                                        fields,
+                                    }
+                                } else {
+                                    ExprKind::RecordLit {
+                                        name: s,
+                                        version,
+                                        fields,
+                                    }
                                 },
                                 span: tok.span.merge(end),
                             });
+                        }
+                        if self.peek().kind == TokenKind::DotDot {
+                            let dd_span = self.bump().span;
+                            if spread.is_some() {
+                                return Err(ParseError {
+                                    message: "duplicate `..` base in record update expression".into(),
+                                    span: dd_span,
+                                });
+                            }
+                            spread = Some(Box::new(self.parse_expr()?));
+                            self.eat_sep();
+                            continue;
                         }
                         let (fname, _) = self.expect_ident()?;
                         self.expect(TokenKind::Eq)?;
@@ -3714,6 +3831,343 @@ impl Parser {
         }
     }
 
+    fn parse_let_else(&mut self, start: Span, is_mut: bool) -> Result<Stmt, ParseError> {
+        let pat = self.parse_pattern()?;
+        self.expect(TokenKind::Eq)?;
+        let scrutinee = self.parse_expr()?;
+        self.expect(TokenKind::Else)?;
+        let else_blk = self.parse_block()?;
+        if !Self::block_diverges(&else_blk) {
+            return Err(ParseError {
+                message: "the `else` block of `let ... else` must diverge (`return`, `break`, `continue`, or `panic`)".into(),
+                span: else_blk.span,
+            });
+        }
+        let span = start.merge(else_blk.span);
+        let else_span = else_blk.span;
+        let mut names = Vec::new();
+        Self::collect_pat_bindings_ordered(&pat, &mut names);
+        let else_arm = MatchArm {
+            patterns: vec![Pattern::Wildcard(else_span)],
+            guard: None,
+            body: Expr {
+                kind: ExprKind::Block(else_blk),
+                span: else_span,
+            },
+            span: else_span,
+        };
+        if names.is_empty() {
+            let match_expr = Expr {
+                kind: ExprKind::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms: vec![
+                        MatchArm {
+                            patterns: vec![pat],
+                            guard: None,
+                            body: Expr {
+                                kind: ExprKind::Tuple(Vec::new()),
+                                span,
+                            },
+                            span,
+                        },
+                        else_arm,
+                    ],
+                },
+                span,
+            };
+            Ok(Stmt::Expr {
+                expr: match_expr,
+                is_discard: false,
+                span,
+            })
+        } else if names.len() == 1 {
+            let bind_name = names.remove(0);
+            let match_expr = Expr {
+                kind: ExprKind::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms: vec![
+                        MatchArm {
+                            patterns: vec![pat],
+                            guard: None,
+                            body: Expr {
+                                kind: ExprKind::Ident(bind_name.clone()),
+                                span,
+                            },
+                            span,
+                        },
+                        else_arm,
+                    ],
+                },
+                span,
+            };
+            Ok(Stmt::Let {
+                name: bind_name,
+                ty: None,
+                value: match_expr,
+                is_mut,
+                span,
+            })
+        } else {
+            let tup_elems = names
+                .iter()
+                .map(|n| Expr {
+                    kind: ExprKind::Ident(n.clone()),
+                    span,
+                })
+                .collect();
+            let match_expr = Expr {
+                kind: ExprKind::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms: vec![
+                        MatchArm {
+                            patterns: vec![pat],
+                            guard: None,
+                            body: Expr {
+                                kind: ExprKind::Tuple(tup_elems),
+                                span,
+                            },
+                            span,
+                        },
+                        else_arm,
+                    ],
+                },
+                span,
+            };
+            Ok(Stmt::LetTuple {
+                names,
+                ty: None,
+                value: match_expr,
+                is_mut,
+                span,
+            })
+        }
+    }
+
+    fn collect_pat_bindings_ordered(pat: &Pattern, out: &mut Vec<String>) {
+        match pat {
+            Pattern::Wildcard(_) | Pattern::Int(_, _) | Pattern::Bool(_, _) | Pattern::Str(_, _) => {}
+            Pattern::Ident(s, _) => {
+                if s != "_" && !out.contains(s) {
+                    out.push(s.clone());
+                }
+            }
+            Pattern::Variant { binding, .. } => {
+                if let Some(b) = binding {
+                    if b != "_" && !out.contains(b) {
+                        out.push(b.clone());
+                    }
+                }
+            }
+            Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
+                for p in patterns {
+                    Self::collect_pat_bindings_ordered(p, out);
+                }
+            }
+        }
+    }
+
+    fn block_diverges(blk: &Block) -> bool {
+        for stmt in &blk.stmts {
+            match stmt {
+                Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => return true,
+                Stmt::Expr { expr, .. } if Self::expr_diverges(expr) => return true,
+                _ => {}
+            }
+        }
+        blk.tail.as_ref().is_some_and(|e| Self::expr_diverges(e))
+    }
+
+    fn expr_diverges(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Call { callee, .. } => {
+                matches!(&callee.kind, ExprKind::Ident(f) if f == "panic" || f == "unreachable")
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => Self::block_diverges(b),
+            ExprKind::If {
+                then_block,
+                else_branch: Some(eb),
+                ..
+            } => Self::block_diverges(then_block) && Self::expr_diverges(eb),
+            ExprKind::Match { arms, .. } => {
+                !arms.is_empty() && arms.iter().all(|a| Self::expr_diverges(&a.body))
+            }
+            _ => false,
+        }
+    }
+
+    fn split_fstring_spec(inner: &str) -> (&str, Option<&str>) {
+        let b = inner.as_bytes();
+        let mut depth_paren = 0usize;
+        let mut depth_brack = 0usize;
+        let mut depth_brace = 0usize;
+        let mut in_str = false;
+        let mut i = 0usize;
+        while i < b.len() {
+            if in_str {
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    i += 2;
+                    continue;
+                }
+                if b[i] == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            match b[i] {
+                b'"' => in_str = true,
+                b'(' => depth_paren += 1,
+                b')' => depth_paren = depth_paren.saturating_sub(1),
+                b'[' => depth_brack += 1,
+                b']' => depth_brack = depth_brack.saturating_sub(1),
+                b'{' => depth_brace += 1,
+                b'}' => depth_brace = depth_brace.saturating_sub(1),
+                b':' if depth_paren == 0 && depth_brack == 0 && depth_brace == 0 => {
+                    return (&inner[..i], Some(&inner[i + 1..]));
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        (inner, None)
+    }
+
+    fn desugar_fstring_spec(inner_expr: Expr, raw_spec: &str, span: Span) -> Result<Expr, ParseError> {
+        let spec = raw_spec.trim();
+        if spec.is_empty() {
+            return Err(ParseError {
+                message: "empty format specifier after `:` in f-string".into(),
+                span,
+            });
+        }
+        // Float fixed precision: `.Nf` or `.N` (e.g. `:.2f`, `:.1f`, `:.3`)
+        if let Some(rest) = spec.strip_prefix('.') {
+            let digs = rest
+                .strip_suffix('f')
+                .or_else(|| rest.strip_suffix('F'))
+                .unwrap_or(rest);
+            if digs.is_empty() || !digs.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(ParseError {
+                    message: format!(
+                        "unsupported format specifier `:{}` in f-string (supported: .Nf, .N, [0W]d, [0W]x, [0W]X, [0W]b, [0W]o)",
+                        spec
+                    ),
+                    span,
+                });
+            }
+            let prec: i64 = digs.parse().map_err(|_| ParseError {
+                message: format!("invalid precision in f-string format specifier `:{}`", spec),
+                span,
+            })?;
+            if !(0..=12).contains(&prec) {
+                return Err(ParseError {
+                    message: format!("f-string float precision `{}` must be between 0 and 12", prec),
+                    span,
+                });
+            }
+            let as_float = Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(inner_expr),
+                    ty: TypeExpr::Named {
+                        name: "Float".into(),
+                        args: Vec::new(),
+                        version: None,
+                        span,
+                    },
+                },
+                span,
+            };
+            return Ok(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("float_fmt_fixed".into()),
+                        span,
+                    }),
+                    args: vec![
+                        CallArg { name: None, value: as_float },
+                        CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Int(prec),
+                                span,
+                            },
+                        },
+                    ],
+                },
+                span,
+            });
+        }
+        // Integer radix / zero-padded formatting: `[0W]x`, `[0W]X`, `[0W]b`, `[0W]o`, `[0W]d`, `0W`
+        let last = spec.as_bytes()[spec.len() - 1];
+        let (radix, upper, width_str) = match last {
+            b'x' => (16i64, 0i64, &spec[..spec.len() - 1]),
+            b'X' => (16i64, 1i64, &spec[..spec.len() - 1]),
+            b'b' => (2i64, 0i64, &spec[..spec.len() - 1]),
+            b'o' => (8i64, 0i64, &spec[..spec.len() - 1]),
+            b'd' => (10i64, 0i64, &spec[..spec.len() - 1]),
+            c if c.is_ascii_digit() && spec.starts_with('0') => (10i64, 0i64, spec),
+            _ => {
+                return Err(ParseError {
+                    message: format!(
+                        "unsupported format specifier `:{}` in f-string (supported: .Nf, .N, [0W]d, [0W]x, [0W]X, [0W]b, [0W]o)",
+                        spec
+                    ),
+                    span,
+                });
+            }
+        };
+        let min_width: i64 = if width_str.is_empty() {
+            0
+        } else if width_str.starts_with('0') && width_str.bytes().all(|c| c.is_ascii_digit()) {
+            let w: i64 = width_str.parse().map_err(|_| ParseError {
+                message: format!("invalid width in f-string format specifier `:{}`", spec),
+                span,
+            })?;
+            if !(0..=64).contains(&w) {
+                return Err(ParseError {
+                    message: format!("f-string zero-pad width `{}` must be between 0 and 64", w),
+                    span,
+                });
+            }
+            w
+        } else {
+            return Err(ParseError {
+                message: format!(
+                    "unsupported format specifier `:{}` in f-string (use zero-pad width like `:04x` or `:04d`)",
+                    spec
+                ),
+                span,
+            });
+        };
+        let as_int = Expr {
+            kind: ExprKind::Cast {
+                expr: Box::new(inner_expr),
+                ty: TypeExpr::Named {
+                    name: "Int".into(),
+                    args: Vec::new(),
+                    version: None,
+                    span,
+                },
+            },
+            span,
+        };
+        Ok(Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident("int_fmt_radix".into()),
+                    span,
+                }),
+                args: vec![
+                    CallArg { name: None, value: as_int },
+                    CallArg { name: None, value: Expr { kind: ExprKind::Int(radix), span } },
+                    CallArg { name: None, value: Expr { kind: ExprKind::Int(upper), span } },
+                    CallArg { name: None, value: Expr { kind: ExprKind::Int(min_width), span } },
+                ],
+            },
+            span,
+        })
+    }
+
     fn desugar_fstring(&self, tpl: &str, span: Span) -> Result<Expr, ParseError> {
         let mut parts: Vec<Expr> = Vec::new();
         let bytes = tpl.as_bytes();
@@ -3768,7 +4222,8 @@ impl Parser {
                 }
                 let inner_src = &tpl[expr_start..i];
                 i += 1; // skip '}'
-                let mut inner_toks = crate::lexer::lex(inner_src).map_err(|e| ParseError {
+                let (expr_src, spec_opt) = Self::split_fstring_spec(inner_src);
+                let mut inner_toks = crate::lexer::lex(expr_src).map_err(|e| ParseError {
                     message: format!("invalid expression in f-string: {}", e.message),
                     span,
                 })?;
@@ -3791,20 +4246,34 @@ impl Parser {
                     message: format!("invalid expression in f-string: {}", e.message),
                     span,
                 })?;
-                let disp = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(Expr {
-                            kind: ExprKind::Field {
-                                target: Box::new(inner_expr),
-                                field: "display".into(),
-                            },
-                            span,
-                        }),
-                        args: Vec::new(),
-                    },
-                    span,
+                sub_parser.skip_newlines();
+                if sub_parser.peek().kind != TokenKind::Eof {
+                    return Err(ParseError {
+                        message: format!(
+                            "unexpected trailing token `{:?}` in f-string interpolation",
+                            sub_parser.peek().kind
+                        ),
+                        span,
+                    });
+                }
+                let formatted = if let Some(raw_spec) = spec_opt {
+                    Self::desugar_fstring_spec(inner_expr, raw_spec, span)?
+                } else {
+                    Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(inner_expr),
+                                    field: "display".into(),
+                                },
+                                span,
+                            }),
+                            args: Vec::new(),
+                        },
+                        span,
+                    }
                 };
-                parts.push(disp);
+                parts.push(formatted);
             } else if bytes[i] == b'}' && i + 1 < bytes.len() && bytes[i + 1] == b'}' {
                 lit.push('}');
                 i += 2;

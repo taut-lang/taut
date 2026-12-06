@@ -63,6 +63,7 @@ pub enum TokenKind {
     DotDotDot,
     Tilde,
     Question,
+    QuestionQuestion,
     At,
     Eq,
     EqEq,
@@ -683,6 +684,8 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                     (TokenKind::Shl, 2)
                 } else if rem.starts_with(">>") {
                     (TokenKind::Shr, 2)
+                } else if rem.starts_with("??") {
+                    (TokenKind::QuestionQuestion, 2)
                 } else if rem.starts_with("==") {
                     (TokenKind::EqEq, 2)
                 } else if rem.starts_with("!=") {

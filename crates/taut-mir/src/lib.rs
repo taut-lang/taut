@@ -1497,6 +1497,27 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some(d)
             }
+            ExprKind::RecordUpdate { name, base, fields, .. } => {
+                let _bv = self.lower_expr(base, None)?;
+                let mut fvs = Vec::with_capacity(fields.len());
+                for (fnm, fex) in fields {
+                    let mut fv = self.lower_expr(fex, None)?;
+                    if let Some(&spec) = self.record_field_int_specs.get(&(name.clone(), fnm.clone())) {
+                        fv = self.maybe_normalize_int(fv, spec);
+                    }
+                    fvs.push((fnm.clone(), fv));
+                }
+                let d = self.fresh_val(MirType::Any);
+                self.val_records.insert(d, name.clone());
+                self.emit(MirInst::AllocRecord {
+                    dst: d,
+                    record: name.clone(),
+                    fields: fvs,
+                    stack_promoted: false,
+                    reuse_from: None,
+                });
+                Some(d)
+            }
             ExprKind::List(elems) => {
                 let mut avs = Vec::with_capacity(elems.len());
                 for e in elems {
@@ -2917,6 +2938,12 @@ fn collect_bound_slots_in_expr(
                 collect_bound_slots_in_expr(var_map, v, out);
             }
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_bound_slots_in_expr(var_map, base, out);
+            for (_, v) in fields {
+                collect_bound_slots_in_expr(var_map, v, out);
+            }
+        }
         ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
             for e in es {
                 collect_bound_slots_in_expr(var_map, e, out);
@@ -3026,7 +3053,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
     }
 
     let mut inout_self_methods: BTreeSet<String> = BTreeSet::new();
-    for m in ["set", "insert", "remove", "clear", "extend", "retain", "reserve", "rehash", "push"] {
+    for m in ["set", "insert", "remove", "clear", "extend", "retain", "reserve", "rehash", "push", "pop"] {
         inout_self_methods.insert(m.into());
     }
 

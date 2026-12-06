@@ -172,6 +172,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
         }
     }
     program.items = kept;
+    expand_record_updates(program);
     Ok(())
 }
 
@@ -633,6 +634,12 @@ pub(super) fn expand_expr(
                 expand_expr(ctx, v, type_params, var_types, depth)?;
             }
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expand_expr(ctx, base, type_params, var_types, depth)?;
+            for (_, v) in fields {
+                expand_expr(ctx, v, type_params, var_types, depth)?;
+            }
+        }
         ExprKind::Tuple(es) | ExprKind::List(es) => {
             for e in es {
                 expand_expr(ctx, e, type_params, var_types, depth)?;
@@ -957,6 +964,12 @@ fn subst_type_in_expr(expr: &mut Expr, subst: &BTreeMap<String, TypeExpr>) {
                 subst_type_in_expr(v, subst);
             }
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            subst_type_in_expr(base, subst);
+            for (_, v) in fields {
+                subst_type_in_expr(v, subst);
+            }
+        }
         ExprKind::Lambda { params, ret_ty, body } => {
             for p in params {
                 if let Some(t) = &mut p.ty {
@@ -1077,5 +1090,286 @@ fn expand_gpu_specializations(program: &mut Program) -> Result<(), String> {
     }
     program.items = new_items;
     Ok(())
+}
+
+/// Desugars record update expressions (`Record { ..base, f = v }`) into
+/// `{ let __rec_upd_N [Record] = base; Record { f = v, g = __rec_upd_N.g, ... } }`
+/// once all record and bitfield definitions (including comptime-generated and imported ones)
+/// are present. Preserves single evaluation of `base`, full `where` invariant verification,
+/// LLVM stack promotion / SROA, Perceus RC balance, and GPU shader compatibility.
+fn expand_record_updates(program: &mut Program) {
+    struct RecFieldInfo {
+        is_generic: bool,
+        field_names: Vec<String>,
+    }
+    let mut rec_by_name: BTreeMap<String, RecFieldInfo> = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            Item::Record(r) => {
+                let info = RecFieldInfo {
+                    is_generic: !r.type_params.is_empty(),
+                    field_names: r.fields.iter().map(|f| f.name.clone()).collect(),
+                };
+                rec_by_name.entry(r.name.clone()).or_insert(info);
+            }
+            Item::Bitfield(b) => {
+                let info = RecFieldInfo {
+                    is_generic: false,
+                    field_names: b.fields.iter().map(|f| f.name.clone()).collect(),
+                };
+                rec_by_name.entry(b.name.clone()).or_insert(info);
+            }
+            _ => {}
+        }
+    }
+
+    fn desugar_expr(
+        expr: &mut Expr,
+        rec_by_name: &BTreeMap<String, RecFieldInfo>,
+        counter: &mut usize,
+    ) {
+        let sp = expr.span;
+        match &mut expr.kind {
+            ExprKind::RecordUpdate { .. } => {
+                let old = std::mem::replace(&mut expr.kind, ExprKind::Tuple(Vec::new()));
+                let ExprKind::RecordUpdate {
+                    name,
+                    version,
+                    mut base,
+                    mut fields,
+                } = old
+                else {
+                    unreachable!()
+                };
+                desugar_expr(&mut base, rec_by_name, counter);
+                for (_, v) in &mut fields {
+                    desugar_expr(v, rec_by_name, counter);
+                }
+                let tmp = format!("__rec_upd_{}", *counter);
+                *counter += 1;
+                let base_span = base.span;
+                let info_opt = rec_by_name.get(&name);
+                let mut all_fields = fields;
+                let tmp_ty = if let Some(info) = info_opt {
+                    let provided: BTreeSet<String> =
+                        all_fields.iter().map(|(k, _)| k.clone()).collect();
+                    for fname in &info.field_names {
+                        if !provided.contains(fname) {
+                            all_fields.push((
+                                fname.clone(),
+                                Expr {
+                                    kind: ExprKind::Field {
+                                        target: Box::new(Expr {
+                                            kind: ExprKind::Ident(tmp.clone()),
+                                            span: sp,
+                                        }),
+                                        field: fname.clone(),
+                                    },
+                                    span: sp,
+                                },
+                            ));
+                        }
+                    }
+                    if info.is_generic {
+                        None
+                    } else {
+                        Some(TypeExpr::Named {
+                            name: name.clone(),
+                            args: Vec::new(),
+                            version: version.clone(),
+                            span: base_span,
+                        })
+                    }
+                } else {
+                    None
+                };
+                expr.kind = ExprKind::Block(Block {
+                    stmts: vec![Stmt::Let {
+                        name: tmp,
+                        ty: tmp_ty,
+                        value: *base,
+                        is_mut: false,
+                        span: base_span,
+                    }],
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::RecordLit {
+                            name,
+                            version,
+                            fields: all_fields,
+                        },
+                        span: sp,
+                    })),
+                    span: sp,
+                });
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Range { start: left, end: right } => {
+                desugar_expr(left, rec_by_name, counter);
+                desugar_expr(right, rec_by_name, counter);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Old(inner)
+            | ExprKind::Await(inner)
+            | ExprKind::Try(inner)
+            | ExprKind::ArrayRepeat { value: inner, .. }
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::GenericInst { expr: inner, .. } => {
+                desugar_expr(inner, rec_by_name, counter);
+            }
+            ExprKind::Index { target, index } => {
+                desugar_expr(target, rec_by_name, counter);
+                desugar_expr(index, rec_by_name, counter);
+            }
+            ExprKind::Call { callee, args } => {
+                desugar_expr(callee, rec_by_name, counter);
+                for a in args {
+                    desugar_expr(&mut a.value, rec_by_name, counter);
+                }
+            }
+            ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::List(args) => {
+                for a in args {
+                    desugar_expr(a, rec_by_name, counter);
+                }
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, v) in fields {
+                    desugar_expr(v, rec_by_name, counter);
+                }
+            }
+            ExprKind::Lambda { body, .. } => {
+                desugar_expr(body, rec_by_name, counter);
+            }
+            ExprKind::If { cond, then_block, else_branch }
+            | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
+                desugar_expr(cond, rec_by_name, counter);
+                desugar_block(then_block, rec_by_name, counter);
+                if let Some(eb) = else_branch {
+                    desugar_expr(eb, rec_by_name, counter);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                desugar_expr(scrutinee, rec_by_name, counter);
+                for arm in arms {
+                    if let Some(g) = &mut arm.guard {
+                        desugar_expr(g, rec_by_name, counter);
+                    }
+                    desugar_expr(&mut arm.body, rec_by_name, counter);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+                desugar_block(b, rec_by_name, counter);
+            }
+            ExprKind::ComptimeFor { iter, body, .. } => {
+                desugar_expr(iter, rec_by_name, counter);
+                desugar_block(body, rec_by_name, counter);
+            }
+            ExprKind::Quantifier { body, .. } => {
+                desugar_expr(body, rec_by_name, counter);
+            }
+            _ => {}
+        }
+    }
+
+    fn desugar_block(
+        blk: &mut Block,
+        rec_by_name: &BTreeMap<String, RecFieldInfo>,
+        counter: &mut usize,
+    ) {
+        for stmt in &mut blk.stmts {
+            match stmt {
+                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                    desugar_expr(value, rec_by_name, counter);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    desugar_expr(target, rec_by_name, counter);
+                    desugar_expr(value, rec_by_name, counter);
+                }
+                Stmt::Return { value: Some(v), .. } => {
+                    desugar_expr(v, rec_by_name, counter);
+                }
+                Stmt::Assert { cond, .. } => {
+                    desugar_expr(cond, rec_by_name, counter);
+                }
+                Stmt::Expr { expr, .. } => {
+                    desugar_expr(expr, rec_by_name, counter);
+                }
+                Stmt::Mutate { body, .. }
+                | Stmt::Defer { body, .. }
+                | Stmt::Phase { body, .. }
+                | Stmt::Ghost { body, .. } => {
+                    desugar_block(body, rec_by_name, counter);
+                }
+                Stmt::While { cond, invariants, decreases, body, .. } => {
+                    desugar_expr(cond, rec_by_name, counter);
+                    for inv in invariants {
+                        desugar_expr(inv, rec_by_name, counter);
+                    }
+                    if let Some(d) = decreases {
+                        desugar_expr(d, rec_by_name, counter);
+                    }
+                    desugar_block(body, rec_by_name, counter);
+                }
+                Stmt::For { iter, step, body, .. } => {
+                    desugar_expr(iter, rec_by_name, counter);
+                    if let Some(st) = step {
+                        desugar_expr(st, rec_by_name, counter);
+                    }
+                    desugar_block(body, rec_by_name, counter);
+                }
+                Stmt::Return { value: None, .. }
+                | Stmt::Break { .. }
+                | Stmt::Continue { .. } => {}
+            }
+        }
+        if let Some(tail) = &mut blk.tail {
+            desugar_expr(tail, rec_by_name, counter);
+        }
+    }
+
+    fn desugar_fn(
+        f: &mut FnDecl,
+        rec_by_name: &BTreeMap<String, RecFieldInfo>,
+        counter: &mut usize,
+    ) {
+        for p in &mut f.params {
+            if let Some(d) = &mut p.default {
+                desugar_expr(d, rec_by_name, counter);
+            }
+            if let Some(pr) = &mut p.predicate {
+                desugar_expr(pr, rec_by_name, counter);
+            }
+        }
+        for r in &mut f.requires {
+            desugar_expr(r, rec_by_name, counter);
+        }
+        for e in &mut f.ensures {
+            desugar_expr(e, rec_by_name, counter);
+        }
+        desugar_block(&mut f.body, rec_by_name, counter);
+    }
+
+    let mut counter = 0usize;
+    for item in &mut program.items {
+        match item {
+            Item::Fn(f) => desugar_fn(f, &rec_by_name, &mut counter),
+            Item::Impl(imp) => {
+                for m in &mut imp.methods {
+                    desugar_fn(m, &rec_by_name, &mut counter);
+                }
+            }
+            Item::Const(c) => desugar_expr(&mut c.value, &rec_by_name, &mut counter),
+            Item::Record(r) => {
+                for f in &mut r.fields {
+                    if let Some(d) = &mut f.default {
+                        desugar_expr(d, &rec_by_name, &mut counter);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
