@@ -2313,6 +2313,47 @@ int64_t taut_list_extend(int64_t dst, int64_t src) {
     return fp;
 }
 
+/* Clamped O(n) list sub-range copy (`xs[start..end]` / `list_slice(xs, start, end)`).
+ * Borrows `ptr` and returns a fresh unique (`rc == 1`) list with matching storage tag (boxed, RC, or flat). */
+int64_t taut_list_slice(int64_t ptr, int64_t start, int64_t end) {
+    if (ptr == 0) return taut_rc_alloc(4, 0);
+    TautObj* so = (TautObj*)(uintptr_t)ptr;
+    int64_t len = so->len;
+    int64_t st = start < 0 ? 0 : (start > len ? len : start);
+    int64_t en = end < 0 ? 0 : (end > len ? len : end);
+    int64_t slen = en > st ? (en - st) : 0;
+    int src_flat = (so->tag == 17 || so->tag == 18 || so->tag == 19 || so->tag == 20 || so->tag == 21);
+    if (src_flat) {
+        int64_t stride = taut_flat_elem_stride(so);
+        int64_t pad = taut_flat_pad_words(so->tag);
+        int64_t total_bytes = slen * stride;
+        int64_t words = (total_bytes + 7) / 8;
+        if (words < 4) words = 4;
+        TautObj* fresh = taut_rc_alloc_raw(so->tag, slen, words);
+        if (so->tag == 21) fresh->fields[0] = stride;
+        if (total_bytes > 0) {
+            TAUT_MEMCPY(
+                (uint8_t*)(fresh->fields + pad),
+                (const uint8_t*)(so->fields + pad) + (size_t)(st * stride),
+                (size_t)total_bytes
+            );
+        }
+        return (int64_t)(uintptr_t)fresh;
+    }
+    int64_t cap = slen < 4 ? 4 : slen;
+    TautObj* fresh = taut_rc_alloc_raw(4, slen, cap);
+    fresh->rc_mask = so->rc_mask;
+    if (slen > 0) {
+        TAUT_MEMCPY(fresh->fields, so->fields + st, (size_t)slen * sizeof(int64_t));
+        if (so->rc_mask == UINT64_MAX) {
+            for (int64_t i = 0; i < slen; i++) {
+                if (fresh->fields[i] != 0) taut_rc_inc(fresh->fields[i]);
+            }
+        }
+    }
+    return (int64_t)(uintptr_t)fresh;
+}
+
 /* ===== Cell & Stackless AsyncFrame Runtime (Shared JIT + AOT) ===== */
 
 int64_t taut_async_frame_alloc(int64_t total_slots, int64_t poll_fn_ptr) {

@@ -408,6 +408,18 @@ fn eval_mir_fn_bounded(
                             }
                             vals.insert(*dst, xs[i as usize].clone());
                         }
+                        (MirValue::Bytes(bs), MirValue::Int(i)) => {
+                            let v = if i >= 0 && (i as usize) < bs.len() { bs[i as usize] as i64 } else { 0 };
+                            vals.insert(*dst, MirValue::Int(v));
+                        }
+                        (MirValue::BytesSlice { data, start, len }, MirValue::Int(i)) => {
+                            let v = if i >= 0 && (i as usize) < len && start + (i as usize) < data.len() {
+                                data[start + (i as usize)] as i64
+                            } else {
+                                0
+                            };
+                            vals.insert(*dst, MirValue::Int(v));
+                        }
                         (MirValue::Map(m), key) => {
                             let v = m
                                 .get(&key)
@@ -440,6 +452,12 @@ fn eval_mir_fn_bounded(
                             }
                             xs[i as usize] = nv;
                             locals.insert(target.clone(), MirValue::List(xs));
+                        }
+                        (MirValue::Bytes(mut bs), MirValue::Int(i)) => {
+                            if i >= 0 && (i as usize) < bs.len() {
+                                bs[i as usize] = (nv.as_i64()? & 0xFF) as u8;
+                            }
+                            locals.insert(target.clone(), MirValue::Bytes(bs));
                         }
                         (MirValue::Map(mut m), key) => {
                             m.insert(key, nv);
@@ -1347,6 +1365,71 @@ fn try_eval_builtin_call(
             }
             _ => Err("`bytes_push_text` expects (Bytes, Text)".into()),
         },
+        "bytes_append_range" if args.len() == 4 => match (&args[0], &args[1]) {
+            (MirValue::Bytes(dst), MirValue::Bytes(src)) => {
+                let mut start = args[2].as_i64()?;
+                let mut count = args[3].as_i64()?;
+                let mut out = dst.clone();
+                if start < 0 {
+                    count += start;
+                    start = 0;
+                }
+                if count > 0 && (start as usize) < src.len() {
+                    let s = start as usize;
+                    let n = (count as usize).min(src.len() - s);
+                    out.extend_from_slice(&src[s..s + n]);
+                }
+                Ok(Some(MirValue::Bytes(out)))
+            }
+            _ => Err("`bytes_append_range` expects (Bytes, Bytes, Int, Int)".into()),
+        },
+        "bytes_clear" if args.len() == 1 => match &args[0] {
+            MirValue::Bytes(_) => Ok(Some(MirValue::Bytes(Vec::new()))),
+            other => Err(format!("`bytes_clear` expects Bytes, got {:?}", other)),
+        },
+        "list_slice" if args.len() == 3 => match &args[0] {
+            MirValue::List(xs) => {
+                let len = xs.len() as i64;
+                let st = args[1].as_i64()?.clamp(0, len) as usize;
+                let en = args[2].as_i64()?.clamp(0, len) as usize;
+                let out = if st < en { xs[st..en].to_vec() } else { Vec::new() };
+                Ok(Some(MirValue::List(out)))
+            }
+            other => Err(format!("`list_slice` expects List, got {:?}", other)),
+        },
+        "__mir_slice" if args.len() == 3 => {
+            let start = args[1].as_i64()?;
+            let end = args[2].as_i64()?;
+            match &args[0] {
+                MirValue::Text(s) => {
+                    let b = s.as_bytes();
+                    let len = b.len() as i64;
+                    let st = start.clamp(0, len) as usize;
+                    let en = end.clamp(0, len) as usize;
+                    let sub = if st < en {
+                        String::from_utf8_lossy(&b[st..en]).into_owned()
+                    } else {
+                        String::new()
+                    };
+                    Ok(Some(MirValue::Text(sub)))
+                }
+                MirValue::Bytes(bs) => {
+                    let len = bs.len() as i64;
+                    let st = start.clamp(0, len) as usize;
+                    let en = end.clamp(0, len) as usize;
+                    let sub = if st < en { bs[st..en].to_vec() } else { Vec::new() };
+                    Ok(Some(MirValue::Bytes(sub)))
+                }
+                MirValue::List(xs) => {
+                    let len = xs.len() as i64;
+                    let st = start.clamp(0, len) as usize;
+                    let en = end.clamp(0, len) as usize;
+                    let sub = if st < en { xs[st..en].to_vec() } else { Vec::new() };
+                    Ok(Some(MirValue::List(sub)))
+                }
+                other => Err(format!("unsupported range slice on {:?}", other)),
+            }
+        }
         "list_pop_shrink" if args.len() == 1 => match &args[0] {
             MirValue::List(xs) => {
                 let mut out = xs.clone();
@@ -1784,9 +1867,57 @@ fn eval_method_call(
         MirValue::Text(s) if method == "len" && args.is_empty() => {
             Ok((MirValue::Int(s.len() as i64), None))
         }
-        MirValue::Bytes(bs) if method == "len" && args.is_empty() => {
-            Ok((MirValue::Int(bs.len() as i64), None))
+        MirValue::Text(s) if method == "is_empty" && args.is_empty() => {
+            Ok((MirValue::Bool(s.is_empty()), None))
         }
+        MirValue::Bytes(mut bs) => match method {
+            "len" if args.is_empty() => Ok((MirValue::Int(bs.len() as i64), None)),
+            "is_empty" if args.is_empty() => Ok((MirValue::Bool(bs.is_empty()), None)),
+            "to_text" if args.is_empty() => Ok((
+                MirValue::Text(String::from_utf8_lossy(&bs).into_owned()),
+                None,
+            )),
+            "push" if args.len() == 1 => {
+                bs.push((args[0].as_i64()? & 0xFF) as u8);
+                Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+            }
+            "append" if args.len() == 1 => match &args[0] {
+                MirValue::Bytes(other) => {
+                    bs.extend_from_slice(other);
+                    Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+                }
+                _ => Err("Bytes.append expects Bytes".into()),
+            },
+            "append_range" if args.len() == 3 => match &args[0] {
+                MirValue::Bytes(src) => {
+                    let mut start = args[1].as_i64()?;
+                    let mut count = args[2].as_i64()?;
+                    if start < 0 {
+                        count += start;
+                        start = 0;
+                    }
+                    if count > 0 && (start as usize) < src.len() {
+                        let s = start as usize;
+                        let n = (count as usize).min(src.len() - s);
+                        bs.extend_from_slice(&src[s..s + n]);
+                    }
+                    Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+                }
+                _ => Err("Bytes.append_range expects (Bytes, Int, Int)".into()),
+            },
+            "push_text" | "append_text" if args.len() == 1 => match &args[0] {
+                MirValue::Text(s) => {
+                    bs.extend_from_slice(s.as_bytes());
+                    Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+                }
+                _ => Err("Bytes.push_text expects Text".into()),
+            },
+            "clear" if args.is_empty() => {
+                bs.clear();
+                Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+            }
+            _ => Err(format!("unsupported method call `.{}` on Bytes", method)),
+        },
         MirValue::BytesSlice { len, .. } if method == "len" && args.is_empty() => {
             Ok((MirValue::Int(len as i64), None))
         }

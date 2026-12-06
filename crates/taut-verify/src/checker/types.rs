@@ -443,13 +443,24 @@ impl CheckerCtx {
                 }
                 named_ty("Any")
             }
-            ExprKind::Index { target, .. } => {
+            ExprKind::Index { target, index } => {
                 let raw_t = self.infer_expr_type(target, var_types);
                 let t = self.resolve_base_type(&raw_t);
+                if matches!(&index.kind, ExprKind::Range { .. }) {
+                    match &t {
+                        TypeExpr::Named { name, .. } if name == "Text" => return named_ty("Text"),
+                        TypeExpr::Named { name, .. } if name == "Bytes" => return named_ty("Bytes"),
+                        TypeExpr::Named { name, .. } if name == "List" => return t,
+                        _ => {}
+                    }
+                }
                 match t {
                     TypeExpr::Array { elem, .. } => *elem,
                     TypeExpr::Named { name, args, .. } if name == "List" && !args.is_empty() => {
                         args[0].clone()
+                    }
+                    TypeExpr::Named { name, .. } if name == "Bytes" || name == "BytesSlice" => {
+                        named_ty("UInt8")
                     }
                     _ => self
                         .resolve_op_method(&raw_t, "index")
@@ -765,6 +776,9 @@ impl CheckerCtx {
                         );
                     }
                     if (fname == "list_pop_shrink" || fname == "list_clear") && args.len() == 1 {
+                        return self.infer_expr_type(&args[0].value, var_types);
+                    }
+                    if fname == "list_slice" && args.len() == 3 {
                         return self.infer_expr_type(&args[0].value, var_types);
                     }
                     if fname == "list_extend" && args.len() == 2 {

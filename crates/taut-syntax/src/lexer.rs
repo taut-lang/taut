@@ -283,6 +283,90 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                     span: mk_span(start, i, sline, scol),
                 });
             }
+            'b' if i + 1 < bytes.len() && bytes[i + 1] == b'\'' => {
+                let start = i;
+                let sline = line;
+                let scol = col;
+                i += 2;
+                col += 2;
+                if i >= bytes.len() {
+                    return Err(ParseError {
+                        message: "unterminated byte literal".into(),
+                        span: mk_span(start, i, sline, scol),
+                    });
+                }
+                let val: u8 = if bytes[i] == b'\\' {
+                    i += 1;
+                    col += 1;
+                    if i >= bytes.len() {
+                        return Err(ParseError {
+                            message: "unterminated escape in byte literal".into(),
+                            span: mk_span(start, i, sline, scol),
+                        });
+                    }
+                    let esc = bytes[i];
+                    i += 1;
+                    col += 1;
+                    match esc {
+                        b'n' => b'\n',
+                        b'r' => b'\r',
+                        b't' => b'\t',
+                        b'0' => 0,
+                        b'\\' => b'\\',
+                        b'\'' => b'\'',
+                        b'"' => b'"',
+                        b'x' => {
+                            if i + 2 > bytes.len() {
+                                return Err(ParseError {
+                                    message: "expected two hex digits after `\\x` in byte literal".into(),
+                                    span: mk_span(start, i, sline, scol),
+                                });
+                            }
+                            let hex = std::str::from_utf8(&bytes[i..i + 2]).unwrap_or("");
+                            let v = u8::from_str_radix(hex, 16).map_err(|_| ParseError {
+                                message: format!("invalid hex escape `\\x{}` in byte literal", hex),
+                                span: mk_span(start, i + 2, sline, scol),
+                            })?;
+                            i += 2;
+                            col += 2;
+                            v
+                        }
+                        other => {
+                            return Err(ParseError {
+                                message: format!("unknown escape `\\{}` in byte literal", other as char),
+                                span: mk_span(start, i, sline, scol),
+                            });
+                        }
+                    }
+                } else if bytes[i] == b'\'' {
+                    return Err(ParseError {
+                        message: "empty byte literal `b''`".into(),
+                        span: mk_span(start, i + 1, sline, scol),
+                    });
+                } else if bytes[i] >= 0x20 && bytes[i] <= 0x7E {
+                    let v = bytes[i];
+                    i += 1;
+                    col += 1;
+                    v
+                } else {
+                    return Err(ParseError {
+                        message: "byte literal must be a single ASCII character or escape (`\\n`, `\\r`, `\\t`, `\\0`, `\\\\`, `\\'`, `\\\"`, `\\xNN`)".into(),
+                        span: mk_span(start, i + 1, sline, scol),
+                    });
+                };
+                if i >= bytes.len() || bytes[i] != b'\'' {
+                    return Err(ParseError {
+                        message: "unterminated byte literal (expected closing `'`)".into(),
+                        span: mk_span(start, (i + 1).min(bytes.len()), sline, scol),
+                    });
+                }
+                i += 1;
+                col += 1;
+                tokens.push(Token {
+                    kind: TokenKind::Int(val as i64),
+                    span: mk_span(start, i, sline, scol),
+                });
+            }
             'f' if i + 1 < bytes.len() && bytes[i + 1] == b'"' => {
                 let start = i;
                 let sline = line;
@@ -415,6 +499,43 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                             }
                             if b == b'\n' { line += 1; col = 1; } else { col += 1; }
                             i += 1;
+                            continue;
+                        }
+                        if b == b'b' && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                            // Copy byte literal verbatim inside `{ ... }` so `b'"'` / `b'{'` / `b'}'` do not affect brace or string state
+                            raw.push(b);
+                            raw.push(b'\'');
+                            i += 2;
+                            col += 2;
+                            if i < bytes.len() && bytes[i] == b'\\' {
+                                raw.push(bytes[i]);
+                                i += 1;
+                                col += 1;
+                                if i < bytes.len() {
+                                    let esc = bytes[i];
+                                    raw.push(esc);
+                                    i += 1;
+                                    col += 1;
+                                    if esc == b'x' {
+                                        for _ in 0..2 {
+                                            if i < bytes.len() {
+                                                raw.push(bytes[i]);
+                                                i += 1;
+                                                col += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if i < bytes.len() && bytes[i] != b'\'' {
+                                raw.push(bytes[i]);
+                                i += 1;
+                                col += 1;
+                            }
+                            if i < bytes.len() && bytes[i] == b'\'' {
+                                raw.push(b'\'');
+                                i += 1;
+                                col += 1;
+                            }
                             continue;
                         }
                         if b == b'"' {

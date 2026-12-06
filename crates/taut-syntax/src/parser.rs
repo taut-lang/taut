@@ -2922,9 +2922,25 @@ impl Parser {
                                     self.eat_sep();
                                     continue;
                                 }
-                                let (fname, _) = self.expect_ident()?;
-                                self.expect(TokenKind::Eq)?;
-                                let fval = self.parse_expr()?;
+                                let (fname, fspan) = self.expect_ident()?;
+                                let fval = if self.peek().kind == TokenKind::Eq {
+                                    self.bump();
+                                    self.parse_expr()?
+                                } else if matches!(
+                                    self.peek().kind,
+                                    TokenKind::Comma
+                                        | TokenKind::RBrace
+                                        | TokenKind::Semi
+                                        | TokenKind::Newline
+                                ) {
+                                    Expr {
+                                        kind: ExprKind::Ident(fname.clone()),
+                                        span: fspan,
+                                    }
+                                } else {
+                                    self.expect(TokenKind::Eq)?;
+                                    unreachable!()
+                                };
                                 fields.push((fname, fval));
                                 self.eat_sep();
                             };
@@ -3692,9 +3708,25 @@ impl Parser {
                             self.eat_sep();
                             continue;
                         }
-                        let (fname, _) = self.expect_ident()?;
-                        self.expect(TokenKind::Eq)?;
-                        let fval = self.parse_expr()?;
+                        let (fname, fspan) = self.expect_ident()?;
+                        let fval = if self.peek().kind == TokenKind::Eq {
+                            self.bump();
+                            self.parse_expr()?
+                        } else if matches!(
+                            self.peek().kind,
+                            TokenKind::Comma
+                                | TokenKind::RBrace
+                                | TokenKind::Semi
+                                | TokenKind::Newline
+                        ) {
+                            Expr {
+                                kind: ExprKind::Ident(fname.clone()),
+                                span: fspan,
+                            }
+                        } else {
+                            self.expect(TokenKind::Eq)?;
+                            unreachable!()
+                        };
                         fields.push((fname, fval));
                         self.eat_sep();
                     }
@@ -3995,6 +4027,27 @@ impl Parser {
         }
     }
 
+    fn skip_byte_lit_bytes(b: &[u8], idx: usize) -> Option<usize> {
+        if idx + 2 >= b.len() || b[idx] != b'b' || b[idx + 1] != b'\'' {
+            return None;
+        }
+        let mut j = idx + 2;
+        if j < b.len() && b[j] == b'\\' {
+            j += 1;
+            if j >= b.len() {
+                return None;
+            }
+            j += if b[j] == b'x' { 3 } else { 1 };
+        } else {
+            j += 1;
+        }
+        if j < b.len() && b[j] == b'\'' {
+            Some(j + 1)
+        } else {
+            None
+        }
+    }
+
     fn split_fstring_spec(inner: &str) -> (&str, Option<&str>) {
         let b = inner.as_bytes();
         let mut depth_paren = 0usize;
@@ -4012,6 +4065,10 @@ impl Parser {
                     in_str = false;
                 }
                 i += 1;
+                continue;
+            }
+            if let Some(next_i) = Self::skip_byte_lit_bytes(b, i) {
+                i = next_i;
                 continue;
             }
             match b[i] {
@@ -4196,10 +4253,18 @@ impl Parser {
                             i += 2;
                             continue;
                         }
-                        if bytes[i] == b'"' {
+                        if let Some(next_i) = Self::skip_byte_lit_bytes(bytes, i) {
+                        i = next_i;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
                             in_str = false;
                         }
                         i += 1;
+                        continue;
+                    }
+                    if let Some(next_i) = Self::skip_byte_lit_bytes(bytes, i) {
+                        i = next_i;
                         continue;
                     }
                     if bytes[i] == b'"' {

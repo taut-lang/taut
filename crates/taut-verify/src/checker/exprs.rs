@@ -819,7 +819,9 @@ impl CheckerCtx {
                 let raw_tty = self.infer_expr_type(target, var_types);
                 self.record_semantic_expr_end_type(target.span, &raw_tty);
                 let tty = self.resolve_base_type(&raw_tty);
-                if let TypeExpr::Array { len, .. } = tty {
+                if matches!(&index.kind, ExprKind::Range { .. }) {
+                    // Range slicing (`s[a..b]`, `b[a..b]`, `xs[a..b]`) clamps safely at runtime.
+                } else if let TypeExpr::Array { len, .. } = tty {
                     let idx_abs = env.eval_abs_int(index, None);
                     if idx_abs.interval.max < 0 || idx_abs.interval.min >= len as i128 {
                         self.diagnostics.push(Diagnostic {

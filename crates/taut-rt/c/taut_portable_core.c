@@ -679,6 +679,36 @@ int64_t taut_bytes_push_text(int64_t b, int64_t s) {
     return taut_bytes_append_raw(b, (const uint8_t*)hs->fields, hs->len);
 }
 
+int64_t taut_bytes_append_range(int64_t dst, int64_t src, int64_t start, int64_t count) {
+    if (src == 0 || count <= 0) return dst == 0 ? taut_bytes_new(0) : dst;
+    if (start < 0) {
+        count += start;
+        start = 0;
+        if (count <= 0) return dst == 0 ? taut_bytes_new(0) : dst;
+    }
+    TautObj* hs = (TautObj*)(uintptr_t)src;
+    if (start >= hs->len) return dst == 0 ? taut_bytes_new(0) : dst;
+    if (count > hs->len - start) count = hs->len - start;
+    return taut_bytes_append_raw(dst, (const uint8_t*)hs->fields + start, count);
+}
+
+int64_t taut_bytes_clear(int64_t b) {
+    if (b == 0) return taut_bytes_new(0);
+    TautObj* hdr = (TautObj*)(uintptr_t)b;
+#ifdef TAUT_THREAD_SAFE
+    int is_uniq = taut_rc_is_unique_mt(hdr);
+#else
+    int is_uniq = hdr->rc == 1;
+#endif
+    if (is_uniq) {
+        hdr->len = 0;
+        return b;
+    }
+    int64_t cap_bytes = hdr->cap * 8;
+    taut_rc_dec(b);
+    return taut_bytes_new(cap_bytes);
+}
+
 int64_t taut_bytes_read_u16_le(int64_t b, int64_t off) {
     if (b == 0 || off < 0) return 0;
     TautObj* hdr = (TautObj*)(uintptr_t)b;

@@ -29,6 +29,8 @@ pub fn is_consuming_cow_builtin(name: &str) -> bool {
             | "bytes_copy_range"
             | "bytes_append"
             | "bytes_push_text"
+            | "bytes_append_range"
+            | "bytes_clear"
             | "list_clear"
             | "list_extend"
             | "simd_u8x16_set_lane"
@@ -399,6 +401,7 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "str_concat", c_symbol: "taut_str_concat", arity: 2, returns_rc: true, returns_text: true, returns_float: false, ret_ty: "Text" },
     CoreSyscallSpec { taut_name: "list_clear", c_symbol: "taut_list_clear", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "List[Any]" },
     CoreSyscallSpec { taut_name: "list_extend", c_symbol: "taut_list_extend", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "List[Any]" },
+    CoreSyscallSpec { taut_name: "list_slice", c_symbol: "taut_list_slice", arity: 3, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "List[Any]" },
     // 1b. O(n) Byte buffer primitives (4)
     CoreSyscallSpec { taut_name: "buf_new", c_symbol: "taut_buf_new", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "buf_push_str", c_symbol: "taut_buf_push_str", arity: 2, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
@@ -499,6 +502,8 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "bytes_copy_range", c_symbol: "taut_bytes_copy_range", arity: 5, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "bytes_append", c_symbol: "taut_bytes_append", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "bytes_push_text", c_symbol: "taut_bytes_push_text", arity: 2, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
+    CoreSyscallSpec { taut_name: "bytes_append_range", c_symbol: "taut_bytes_append_range", arity: 4, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
+    CoreSyscallSpec { taut_name: "bytes_clear", c_symbol: "taut_bytes_clear", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "text_to_bytes", c_symbol: "taut_text_to_bytes", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "bytes_ptr", c_symbol: "taut_bytes_ptr", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Ptr[UInt8]" },
     CoreSyscallSpec { taut_name: "list_data_ptr", c_symbol: "taut_list_data_ptr", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Ptr[UInt8]" },

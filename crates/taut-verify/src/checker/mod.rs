@@ -3086,6 +3086,49 @@ impl CheckerCtx {
                     _ => None,
                 }
             }
+            "Bytes" => {
+                let self_ty = named_ty("Bytes");
+                match method_name {
+                    "len" => Some(mk_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_empty" => Some(mk_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "push" => Some(mk_fn(
+                        "push",
+                        vec![mk_param("self", self_ty, true), mk_param("val", named_ty("AnyInt"), false)],
+                        None,
+                    )),
+                    "append" => Some(mk_fn(
+                        "append",
+                        vec![mk_param("self", self_ty.clone(), true), mk_param("other", self_ty, false)],
+                        None,
+                    )),
+                    "append_range" => Some(mk_fn(
+                        "append_range",
+                        vec![
+                            mk_param("self", self_ty.clone(), true),
+                            mk_param("src", self_ty, false),
+                            mk_param("start", named_ty("AnyInt"), false),
+                            mk_param("count", named_ty("AnyInt"), false),
+                        ],
+                        None,
+                    )),
+                    "push_text" | "append_text" => Some(mk_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, true), mk_param("s", named_ty("Text"), false)],
+                        None,
+                    )),
+                    "clear" => Some(mk_fn("clear", vec![mk_param("self", self_ty, true)], None)),
+                    "to_text" => Some(mk_fn("to_text", vec![mk_param("self", self_ty, false)], Some(named_ty("Text")))),
+                    _ => None,
+                }
+            }
+            "Text" => {
+                let self_ty = named_ty("Text");
+                match method_name {
+                    "len" => Some(mk_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_empty" => Some(mk_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }

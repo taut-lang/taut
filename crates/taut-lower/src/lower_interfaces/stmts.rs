@@ -366,6 +366,24 @@ impl LowerCtx {
                             }
                         }
                     }
+                    // Intercept `b[i] = v` (and compound `b[i] ^= v` etc.) on `Bytes` BEFORE `lower_expr(target)`
+                    // turns `b[i]` into `bytes_get(b, i)`! Extracted `#[inline(never)]` to keep debug stack frames small.
+                    if let ExprKind::Index { target: bytes_target, index } = &target.kind {
+                        let bty = self.resolve_alias(&self.infer_expr_ty(bytes_target, var_types));
+                        if matches!(&bty, TypeExpr::Named { name, .. } if name == "Bytes") {
+                            self.lower_bytes_index_assign(
+                                bytes_target,
+                                index,
+                                *op,
+                                value,
+                                *span,
+                                var_types,
+                                ret_ty,
+                                &mut stmts,
+                            );
+                            continue;
+                        }
+                    }
                     let lt = self.lower_expr(target, var_types, ret_ty, None);
                     let target_exp = self.infer_expr_ty(&lt, var_types);
                     let exp_opt = if target_exp.display_name() != "Any" {
@@ -1943,6 +1961,123 @@ impl LowerCtx {
             }
         }
         out.into_iter().map(|x| x.unwrap()).collect()
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_bytes_index_assign(
+        &mut self,
+        bytes_target: &Expr,
+        index: &Expr,
+        op: AssignOp,
+        value: &Expr,
+        span: Span,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+    ) {
+        let lb = self.lower_expr(bytes_target, var_types, ret_ty, None);
+        let li = self.lower_expr(index, var_types, ret_ty, Some(&named_ty("Int")));
+        let lv = self.lower_expr(value, var_types, ret_ty, Some(&named_ty("Int")));
+        let cop = match op {
+            AssignOp::Set => None,
+            AssignOp::AddSet => Some(BinOp::Add),
+            AssignOp::SubSet => Some(BinOp::Sub),
+            AssignOp::MulSet => Some(BinOp::Mul),
+            AssignOp::DivSet => Some(BinOp::Div),
+            AssignOp::BitAndSet => Some(BinOp::BitAnd),
+            AssignOp::BitOrSet => Some(BinOp::BitOr),
+            AssignOp::BitXorSet => Some(BinOp::BitXor),
+            AssignOp::ShlSet => Some(BinOp::Shl),
+            AssignOp::ShrSet => Some(BinOp::Shr),
+        };
+        let (idx_expr, val_expr) = if let Some(bop) = cop {
+            let bid = self.fresh_id();
+            let bi_name = format!("__bi_{}", bid);
+            stmts.push(Stmt::Let {
+                name: bi_name.clone(),
+                ty: Some(named_ty("Int")),
+                value: li,
+                is_mut: false,
+                span,
+            });
+            let bi_ident = Expr { kind: ExprKind::Ident(bi_name), span };
+            let cur_byte = Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr { kind: ExprKind::Ident("bytes_get".into()), span }),
+                            args: vec![
+                                CallArg { name: None, value: lb.clone() },
+                                CallArg { name: None, value: bi_ident.clone() },
+                            ],
+                        },
+                        span,
+                    }),
+                    ty: named_ty("Int"),
+                },
+                span,
+            };
+            let rhs_int = Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(lv),
+                    ty: named_ty("Int"),
+                },
+                span,
+            };
+            (
+                bi_ident,
+                Expr {
+                    kind: ExprKind::Binary {
+                        op: bop,
+                        left: Box::new(cur_byte),
+                        right: Box::new(rhs_int),
+                    },
+                    span,
+                },
+            )
+        } else {
+            (li, lv)
+        };
+        let set_call = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr { kind: ExprKind::Ident("bytes_set".into()), span }),
+                args: vec![
+                    CallArg { name: None, value: lb.clone() },
+                    CallArg { name: None, value: idx_expr },
+                    CallArg { name: None, value: val_expr },
+                ],
+            },
+            span,
+        };
+        if let ExprKind::Ident(cell_var) = &bytes_target.kind {
+            if self.boxed_cells.contains_key(cell_var) {
+                stmts.push(Stmt::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr { kind: ExprKind::Ident("__cell_set".into()), span }),
+                            args: vec![
+                                CallArg {
+                                    name: None,
+                                    value: Expr { kind: ExprKind::Ident(cell_var.clone()), span },
+                                },
+                                CallArg { name: None, value: set_call },
+                            ],
+                        },
+                        span,
+                    },
+                    is_discard: false,
+                    span,
+                });
+                return;
+            }
+        }
+        stmts.push(Stmt::Assign {
+            target: lb,
+            op: AssignOp::Set,
+            value: set_call,
+            span,
+        });
     }
 
 }

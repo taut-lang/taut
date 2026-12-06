@@ -441,15 +441,7 @@ impl LowerCtx {
                 }
             }
             ExprKind::Index { target, index } => {
-                let lt = self.lower_expr(target, var_types, ret_ty, None);
-                let li = self.lower_expr(index, var_types, ret_ty, None);
-                if let Some(call_expr) = self.lower_user_op("index", lt.clone(), Some(li.clone()), var_types, sp) {
-                    return call_expr;
-                }
-                ExprKind::Index {
-                    target: Box::new(lt),
-                    index: Box::new(li),
-                }
+                return self.lower_index_or_slice_expr(target, index, var_types, ret_ty, sp);
             }
             ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
                 target: Box::new(self.lower_expr(target, var_types, ret_ty, None)),
@@ -3257,6 +3249,7 @@ impl LowerCtx {
         fn_name
     }
 
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn lower_builtin_container_method(
         &mut self,
@@ -3626,8 +3619,575 @@ impl LowerCtx {
                     span: sp,
                 })
             }
+            ("Bytes" | "Text", _, _) => self.lower_builtin_bytes_text_method(
+                tname,
+                field,
+                raw_target,
+                lowered_target,
+                args,
+                var_types,
+                ret_ty,
+                callee_span,
+                sp,
+            ),
             _ => None,
         }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_index_or_slice_expr(
+        &mut self,
+        target: &Expr,
+        index: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Expr {
+        let lt = self.lower_expr(target, var_types, ret_ty, None);
+        let raw_tty = self.infer_expr_ty(&lt, var_types);
+        let tty = self.resolve_alias(&raw_tty);
+        if let ExprKind::Range { start, end } = &index.kind {
+            let ls = self.lower_expr(start, var_types, ret_ty, Some(&named_ty("Int")));
+            let le = self.lower_expr(end, var_types, ret_ty, Some(&named_ty("Int")));
+            match &tty {
+                TypeExpr::Named { name, .. } if name == "Text" => {
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("str_slice".into()),
+                                span: sp,
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: lt },
+                                CallArg { name: None, value: ls },
+                                CallArg { name: None, value: le },
+                            ],
+                        },
+                        span: sp,
+                    };
+                }
+                TypeExpr::Named { name, .. } if name == "Bytes" => {
+                    let helper = self.ensure_builtin_bytes_slice_copy(sp);
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident(helper),
+                                span: sp,
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: lt },
+                                CallArg { name: None, value: ls },
+                                CallArg { name: None, value: le },
+                            ],
+                        },
+                        span: sp,
+                    };
+                }
+                TypeExpr::Named { name, .. } if name == "List" => {
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("list_slice".into()),
+                                span: sp,
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: lt },
+                                CallArg { name: None, value: ls },
+                                CallArg { name: None, value: le },
+                            ],
+                        },
+                        span: sp,
+                    };
+                }
+                _ => {}
+            }
+        }
+        let li = self.lower_expr(index, var_types, ret_ty, None);
+        if matches!(&tty, TypeExpr::Named { name, .. } if name == "Bytes") {
+            return Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("bytes_get".into()),
+                        span: sp,
+                    }),
+                    args: vec![
+                        CallArg { name: None, value: lt },
+                        CallArg { name: None, value: li },
+                    ],
+                },
+                span: sp,
+            };
+        }
+        if matches!(&tty, TypeExpr::Named { name, .. } if name == "BytesSlice") {
+            return Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("slice_get".into()),
+                        span: sp,
+                    }),
+                    args: vec![
+                        CallArg { name: None, value: lt },
+                        CallArg { name: None, value: li },
+                    ],
+                },
+                span: sp,
+            };
+        }
+        if let Some(call_expr) = self.lower_user_op("index", lt.clone(), Some(li.clone()), var_types, sp) {
+            return call_expr;
+        }
+        Expr {
+            kind: ExprKind::Index {
+                target: Box::new(lt),
+                index: Box::new(li),
+            },
+            span: sp,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_builtin_bytes_text_method(
+        &mut self,
+        type_name: &str,
+        field: &str,
+        raw_target: &Expr,
+        lowered_target: Expr,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        callee_span: Span,
+        sp: Span,
+    ) -> Option<Expr> {
+        match (type_name, field, args.len()) {
+            ("Bytes", "len", 0) => Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("bytes_len".into()),
+                        span: callee_span,
+                    }),
+                    args: vec![CallArg {
+                        name: None,
+                        value: lowered_target,
+                    }],
+                },
+                span: sp,
+            }),
+            ("Bytes", "is_empty", 0) => Some(Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("bytes_len".into()),
+                                span: callee_span,
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: lowered_target,
+                            }],
+                        },
+                        span: sp,
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span: sp,
+                    }),
+                },
+                span: sp,
+            }),
+            ("Bytes", "to_text", 0) => Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("bytes_to_text".into()),
+                        span: callee_span,
+                    }),
+                    args: vec![CallArg {
+                        name: None,
+                        value: lowered_target,
+                    }],
+                },
+                span: sp,
+            }),
+            ("Bytes", "push", 1)
+            | ("Bytes", "append", 1)
+            | ("Bytes", "append_range", 3)
+            | ("Bytes", "push_text", 1)
+            | ("Bytes", "append_text", 1)
+            | ("Bytes", "clear", 0) => {
+                let final_fn = self.ensure_builtin_bytes_method(field, sp);
+                let lowered_args: Vec<CallArg> = match field {
+                    "push" => vec![CallArg {
+                        name: None,
+                        value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int"))),
+                    }],
+                    "append" => vec![CallArg {
+                        name: None,
+                        value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Bytes"))),
+                    }],
+                    "append_range" => vec![
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Bytes"))),
+                        },
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Int"))),
+                        },
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[2].value, var_types, ret_ty, Some(&named_ty("Int"))),
+                        },
+                    ],
+                    "push_text" | "append_text" => vec![CallArg {
+                        name: None,
+                        value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Text"))),
+                    }],
+                    _ => Vec::new(),
+                };
+                if let ExprKind::Ident(cell_var) = &raw_target.kind {
+                    if let Some(inner_ty) = self.boxed_cells.get(cell_var).cloned() {
+                        let cid = self.fresh_id();
+                        let ctmp = format!("__ctmp_{}", cid);
+                        let mut call_args = Vec::with_capacity(lowered_args.len() + 1);
+                        call_args.push(CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Ident(ctmp.clone()),
+                                span: sp,
+                            },
+                        });
+                        call_args.extend(lowered_args);
+                        let mcall = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(final_fn),
+                                    span: callee_span,
+                                }),
+                                args: call_args,
+                            },
+                            span: sp,
+                        };
+                        let set_stmt = Stmt::Expr {
+                            expr: Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("__cell_set".into()),
+                                        span: sp,
+                                    }),
+                                    args: vec![
+                                        CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident(cell_var.clone()),
+                                                span: sp,
+                                            },
+                                        },
+                                        CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident(ctmp.clone()),
+                                                span: sp,
+                                            },
+                                        },
+                                    ],
+                                },
+                                span: sp,
+                            },
+                            is_discard: false,
+                            span: sp,
+                        };
+                        return Some(Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: vec![
+                                    Stmt::Let {
+                                        name: ctmp,
+                                        ty: Some(inner_ty),
+                                        value: lowered_target,
+                                        is_mut: true,
+                                        span: sp,
+                                    },
+                                    Stmt::Expr {
+                                        expr: mcall,
+                                        is_discard: false,
+                                        span: sp,
+                                    },
+                                    set_stmt,
+                                ],
+                                tail: None,
+                                span: sp,
+                            }),
+                            span: sp,
+                        });
+                    }
+                }
+                let mut full_args = Vec::with_capacity(lowered_args.len() + 1);
+                full_args.push(CallArg {
+                    name: None,
+                    value: lowered_target,
+                });
+                full_args.extend(lowered_args);
+                Some(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident(final_fn),
+                            span: callee_span,
+                        }),
+                        args: full_args,
+                    },
+                    span: sp,
+                })
+            }
+            ("Text", "len", 0) => Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("len".into()),
+                        span: callee_span,
+                    }),
+                    args: vec![CallArg {
+                        name: None,
+                        value: lowered_target,
+                    }],
+                },
+                span: sp,
+            }),
+            ("Text", "is_empty", 0) => Some(Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("len".into()),
+                                span: callee_span,
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: lowered_target,
+                            }],
+                        },
+                        span: sp,
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span: sp,
+                    }),
+                },
+                span: sp,
+            }),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn ensure_builtin_bytes_slice_copy(&mut self, sp: Span) -> String {
+        let fn_name = "__tn_bi_Bytes_slice_copy".to_string();
+        if self.mono_emitted.insert(fn_name.clone()) {
+            let mk_param = |name: &str, ty: TypeExpr| ParamDecl {
+                is_inout: false,
+                is_comptime: false,
+                is_variadic: false,
+                name: name.into(),
+                ty,
+                predicate: None,
+                default: None,
+                span: sp,
+            };
+            let id = |n: &str| Expr { kind: ExprKind::Ident(n.into()), span: sp };
+            let params = vec![
+                mk_param("src", named_ty("Bytes")),
+                mk_param("start", named_ty("Int")),
+                mk_param("end", named_ty("Int")),
+            ];
+            let s_val = Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Lt,
+                            left: Box::new(id("start")),
+                            right: Box::new(Expr { kind: ExprKind::Int(0), span: sp }),
+                        },
+                        span: sp,
+                    }),
+                    then_block: Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(Expr { kind: ExprKind::Int(0), span: sp })),
+                        span: sp,
+                    },
+                    else_branch: Some(Box::new(id("start"))),
+                },
+                span: sp,
+            };
+            let n_val = Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Gt,
+                            left: Box::new(id("end")),
+                            right: Box::new(id("__s")),
+                        },
+                        span: sp,
+                    }),
+                    then_block: Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Sub,
+                                left: Box::new(id("end")),
+                                right: Box::new(id("__s")),
+                            },
+                            span: sp,
+                        })),
+                        span: sp,
+                    },
+                    else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: sp })),
+                },
+                span: sp,
+            };
+            let body = Block {
+                stmts: vec![
+                    Stmt::Let { name: "__s".into(), ty: Some(named_ty("Int")), value: s_val, is_mut: false, span: sp },
+                    Stmt::Let { name: "__n".into(), ty: Some(named_ty("Int")), value: n_val, is_mut: false, span: sp },
+                ],
+                tail: Some(Box::new(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(id("bytes_append_range")),
+                        args: vec![
+                            CallArg {
+                                name: None,
+                                value: Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(id("bytes_new")),
+                                        args: vec![CallArg { name: None, value: id("__n") }],
+                                    },
+                                    span: sp,
+                                },
+                            },
+                            CallArg { name: None, value: id("src") },
+                            CallArg { name: None, value: id("__s") },
+                            CallArg { name: None, value: id("__n") },
+                        ],
+                    },
+                    span: sp,
+                })),
+                span: sp,
+            };
+            let fdecl = FnDecl {
+                attrs: Vec::new(),
+                is_pub: false,
+                is_pure: true,
+                is_async: false,
+                is_test: false,
+                is_unsafe: false,
+                is_comptime: false,
+                is_ghost: false,
+                name: fn_name.clone(),
+                type_params: Vec::new(),
+                type_param_bounds: BTreeMap::new(),
+                params,
+                ret_ty: Some(named_ty("Bytes")),
+                requires: Vec::new(),
+                ensures: Vec::new(),
+                body,
+                span: sp,
+            };
+            self.fn_sigs.insert(fn_name.clone(), fdecl.clone());
+            self.mono_queue.push_back(fdecl);
+        }
+        fn_name
+    }
+
+    #[inline(never)]
+    fn ensure_builtin_bytes_method(&mut self, method: &str, sp: Span) -> String {
+        let canon = if method == "append_text" { "push_text" } else { method };
+        let fn_name = format!("__tn_bi_Bytes_{}", canon);
+        if self.mono_emitted.insert(fn_name.clone()) {
+            let mk_param = |name: &str, ty: TypeExpr, is_inout: bool| ParamDecl {
+                is_inout,
+                is_comptime: false,
+                is_variadic: false,
+                name: name.into(),
+                ty,
+                predicate: None,
+                default: None,
+                span: sp,
+            };
+            let id = |n: &str| Expr { kind: ExprKind::Ident(n.into()), span: sp };
+            let (params, call_name, extra_arg_names): (Vec<ParamDecl>, &str, Vec<&str>) = match canon {
+                "push" => (
+                    vec![mk_param("self", named_ty("Bytes"), true), mk_param("val", named_ty("Int"), false)],
+                    "bytes_push",
+                    vec!["val"],
+                ),
+                "append" => (
+                    vec![mk_param("self", named_ty("Bytes"), true), mk_param("other", named_ty("Bytes"), false)],
+                    "bytes_append",
+                    vec!["other"],
+                ),
+                "append_range" => (
+                    vec![
+                        mk_param("self", named_ty("Bytes"), true),
+                        mk_param("src", named_ty("Bytes"), false),
+                        mk_param("start", named_ty("Int"), false),
+                        mk_param("count", named_ty("Int"), false),
+                    ],
+                    "bytes_append_range",
+                    vec!["src", "start", "count"],
+                ),
+                "push_text" => (
+                    vec![mk_param("self", named_ty("Bytes"), true), mk_param("s", named_ty("Text"), false)],
+                    "bytes_push_text",
+                    vec!["s"],
+                ),
+                _ => (
+                    vec![mk_param("self", named_ty("Bytes"), true)],
+                    "bytes_clear",
+                    vec![],
+                ),
+            };
+            let mut call_args = vec![CallArg { name: None, value: id("self") }];
+            for an in extra_arg_names {
+                call_args.push(CallArg { name: None, value: id(an) });
+            }
+            let body = Block {
+                stmts: vec![Stmt::Assign {
+                    target: id("self"),
+                    op: AssignOp::Set,
+                    value: Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(id(call_name)),
+                            args: call_args,
+                        },
+                        span: sp,
+                    },
+                    span: sp,
+                }],
+                tail: None,
+                span: sp,
+            };
+            let fdecl = FnDecl {
+                attrs: Vec::new(),
+                is_pub: false,
+                is_pure: true,
+                is_async: false,
+                is_test: false,
+                is_unsafe: false,
+                is_comptime: false,
+                is_ghost: false,
+                name: fn_name.clone(),
+                type_params: Vec::new(),
+                type_param_bounds: BTreeMap::new(),
+                params,
+                ret_ty: None,
+                requires: Vec::new(),
+                ensures: Vec::new(),
+                body,
+                span: sp,
+            };
+            self.fn_sigs.insert(fn_name.clone(), fdecl.clone());
+            self.mono_queue.push_back(fdecl);
+        }
+        fn_name
     }
 
     fn build_structural_eq(

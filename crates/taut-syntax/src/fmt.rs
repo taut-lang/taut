@@ -77,6 +77,33 @@ fn normalize_header_line(trimmed: &str) -> String {
     out
 }
 
+/// If `bytes[idx..]` starts a Taut byte literal (`b'a'`, `b'\''`, `b'"'`, `b'{'`, `b'\xFF'`),
+/// returns the index immediately after its closing `'`.
+fn skip_byte_lit(bytes: &[u8], idx: usize) -> Option<usize> {
+    if idx + 2 >= bytes.len() || bytes[idx] != b'b' || bytes[idx + 1] != b'\'' {
+        return None;
+    }
+    let mut j = idx + 2;
+    if j < bytes.len() && bytes[j] == b'\\' {
+        j += 1;
+        if j >= bytes.len() {
+            return None;
+        }
+        if bytes[j] == b'x' {
+            j += 3;
+        } else {
+            j += 1;
+        }
+    } else {
+        j += 1;
+    }
+    if j < bytes.len() && bytes[j] == b'\'' {
+        Some(j + 1)
+    } else {
+        None
+    }
+}
+
 fn split_line_comment(line: &str) -> (&str, Option<&str>) {
     let bytes = line.as_bytes();
     let mut idx = 0usize;
@@ -91,6 +118,9 @@ fn split_line_comment(line: &str) -> (&str, Option<&str>) {
             if b == b'"' {
                 in_str = false;
             }
+        } else if let Some(next_idx) = skip_byte_lit(bytes, idx) {
+            idx = next_idx;
+            continue;
         } else if b == b'"' {
             in_str = true;
         } else if b == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'/' {
@@ -277,6 +307,10 @@ pub fn format_taut_source(src: &str) -> String {
                     idx += 3;
                     continue;
                 }
+                if let Some(next_idx) = skip_byte_lit(bytes, idx) {
+                    idx = next_idx;
+                    continue;
+                }
                 if b == b'"' {
                     in_str = true;
                 } else if matches!(b, b'{' | b'(' | b'[') {
@@ -338,5 +372,22 @@ y
         assert!(once.contains("@verify.model_check(\n    init = init_s,\n    events = all_evs,\n    invariants = [\n        inv_a,\n        inv_b,\n    ],\n)\n"));
         assert!(once.contains("  keep raw\n    indentation { intact }\n"));
         assert!(once.contains("    unsafe {\n        let y = x + 1\n        y\n    }\n"));
+    }
+
+    #[test]
+    fn formats_byte_literals_with_delimiters_and_record_shorthand_idempotently() {
+        let src = "\
+pub pure fn scan(b Bytes) Bool {
+    if b[0] == b'{' || b[0] == b'}' || b[0] == b'\"' || b[0] == b'\\'' || b[0] == b'/' {
+        return true
+    }
+    false
+}
+";
+        let once = format_taut_source(src);
+        let twice = format_taut_source(&once);
+        assert_eq!(once, twice, "byte literals with delimiters must format idempotently");
+        assert!(once.contains("    if b[0] == b'{'"));
+        assert!(once.contains("        return true\n    }\n    false\n"));
     }
 }

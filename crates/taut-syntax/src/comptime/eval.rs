@@ -124,10 +124,19 @@ impl<'a> Evaluator<'a> {
                         ExprKind::Index { target: arr, index } => {
                             if let ExprKind::Ident(aname) = &arr.kind {
                                 let idx = expect_int(&self.eval_expr_env(index, env)?)? as usize;
-                                if let Some(CtVal::List(xs)) = env.get_mut(aname) {
-                                    if idx < xs.len() {
-                                        xs[idx] = rhs;
+                                match env.get_mut(aname) {
+                                    Some(CtVal::List(xs)) => {
+                                        if idx < xs.len() {
+                                            xs[idx] = rhs;
+                                        }
                                     }
+                                    Some(CtVal::Bytes(bs)) => {
+                                        if idx < bs.len() {
+                                            let nv = (expect_int(&rhs)? & 0xFF) as u8;
+                                            bs[idx] = nv;
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -401,12 +410,42 @@ impl<'a> Evaluator<'a> {
             }
             ExprKind::Index { target, index } => {
                 let tv = self.eval_expr_env(target, env)?;
+                if let ExprKind::Range { start, end } = &index.kind {
+                    let s = expect_int(&self.eval_expr_env(start, env)?)?;
+                    let e = expect_int(&self.eval_expr_env(end, env)?)?;
+                    return match tv {
+                        CtVal::Text(t) => {
+                            let b = t.as_bytes();
+                            let len = b.len() as i64;
+                            let st = s.clamp(0, len) as usize;
+                            let en = e.clamp(0, len) as usize;
+                            let out = if st < en { String::from_utf8_lossy(&b[st..en]).into_owned() } else { String::new() };
+                            Ok(CtVal::Text(out))
+                        }
+                        CtVal::Bytes(bs) => {
+                            let len = bs.len() as i64;
+                            let st = s.clamp(0, len) as usize;
+                            let en = e.clamp(0, len) as usize;
+                            let out = if st < en { bs[st..en].to_vec() } else { Vec::new() };
+                            Ok(CtVal::Bytes(Box::new(out)))
+                        }
+                        CtVal::List(xs) => {
+                            let len = xs.len() as i64;
+                            let st = s.clamp(0, len) as usize;
+                            let en = e.clamp(0, len) as usize;
+                            let out = if st < en { xs[st..en].to_vec() } else { Vec::new() };
+                            Ok(CtVal::List(out))
+                        }
+                        other => Err(Flow::Err(format!("cannot slice {:?} in comptime", other))),
+                    };
+                }
                 let iv = expect_int(&self.eval_expr_env(index, env)?)? as usize;
                 match tv {
                     CtVal::List(xs) => xs
                         .get(iv)
                         .cloned()
                         .ok_or_else(|| Flow::Err(format!("comptime index {} out of bounds (len={})", iv, xs.len()))),
+                    CtVal::Bytes(bs) => Ok(CtVal::Int(bs.get(iv).copied().unwrap_or(0) as i64)),
                     other => Err(Flow::Err(format!("cannot index {:?} in comptime", other))),
                 }
             }
@@ -1340,6 +1379,38 @@ impl<'a> Evaluator<'a> {
                     return Ok(Some(CtVal::Bytes(Box::new(out))));
                 }
                 _ => return Err(Flow::Err("bytes_push_text expects (Bytes, Text)".into())),
+            },
+            "bytes_append_range" if vals.len() == 4 => match (&vals[0], &vals[1]) {
+                (CtVal::Bytes(dst), CtVal::Bytes(src)) => {
+                    let mut start = expect_int(&vals[2])?;
+                    let mut count = expect_int(&vals[3])?;
+                    let mut out = dst.as_ref().clone();
+                    if start < 0 {
+                        count += start;
+                        start = 0;
+                    }
+                    if count > 0 && (start as usize) < src.len() {
+                        let s = start as usize;
+                        let n = (count as usize).min(src.len() - s);
+                        out.extend_from_slice(&src[s..s + n]);
+                    }
+                    return Ok(Some(CtVal::Bytes(Box::new(out))));
+                }
+                _ => return Err(Flow::Err("bytes_append_range expects (Bytes, Bytes, Int, Int)".into())),
+            },
+            "bytes_clear" if vals.len() == 1 => match &vals[0] {
+                CtVal::Bytes(_) => return Ok(Some(CtVal::Bytes(Box::new(Vec::new())))),
+                _ => return Err(Flow::Err("bytes_clear expects Bytes".into())),
+            },
+            "list_slice" if vals.len() == 3 => match &vals[0] {
+                CtVal::List(xs) => {
+                    let len = xs.len() as i64;
+                    let st = expect_int(&vals[1])?.clamp(0, len) as usize;
+                    let en = expect_int(&vals[2])?.clamp(0, len) as usize;
+                    let out = if st < en { xs[st..en].to_vec() } else { Vec::new() };
+                    return Ok(Some(CtVal::List(out)));
+                }
+                _ => return Err(Flow::Err("list_slice expects (List, Int, Int)".into())),
             },
             "list_filled" if vals.len() == 2 => {
                 let n = expect_int(&vals[0])?;
