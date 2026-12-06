@@ -5,6 +5,7 @@ import std.core.types
 import std.core.ops
 import std.text.text
 import std.text.builder
+import std.ai.bpe
 pub import std.nn.gguf
 
 pub record GgufTensorInfo {
@@ -41,17 +42,6 @@ pub record GgufModelMeta {
 }
 
 const TOK_HASH_MASK Int = 262143
-
-pure fn fnv1a_text(s Text) Int {
-    var h = 2166136261
-    let n = len(s)
-    var i = 0
-    while i < n {
-        h = ((h ^ byte_at(s, i)) * 16777619) & 2147483647
-        i += 1
-    }
-    h
-}
 
 pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
     let blen = bytes_len(hdr_buf)
@@ -144,7 +134,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
                 let (tok_s, next_p) = gguf.gguf_read_str(hdr_buf, tpos)
                 vocab = push(vocab, tok_s)
                 // Insert into O(1) open-addressed hash table
-                var slot = fnv1a_text(tok_s) & TOK_HASH_MASK
+                var slot = bpe.fnv1a_text(tok_s) & TOK_HASH_MASK
                 var probes = 0
                 while probes < 64 {
                     if tok_buckets[slot] == 0 {
@@ -289,9 +279,8 @@ pub pure fn gguf_tensor_byte_len(info GgufTensorInfo) Int {
 // =========================================================================
 
 pure fn lookup_tok_id(meta GgufModelMeta, piece Text) Int {
-    var slot = fnv1a_text(piece) & TOK_HASH_MASK
-    var probes = 0
-    while probes < 64 {
+    var slot = bpe.fnv1a_text(piece) & TOK_HASH_MASK
+    for _ in 0..64 {
         let entry = meta.tok_buckets[slot]
         if entry == 0 { return -1 }
         let idx = entry - 1
@@ -299,38 +288,13 @@ pure fn lookup_tok_id(meta GgufModelMeta, piece Text) Int {
             return idx
         }
         slot = (slot + 1) & TOK_HASH_MASK
-        probes += 1
     }
     -1
 }
 
-/// Converts ASCII space/newline/tab into GPT-2 byte-level Unicode (`Ġ`, `Ċ`, `ĉ`) for Llama-3 vocab matching.
-pure fn to_gpt2_bpe_bytes(s Text) Text {
-    let h = buf_new()
-    let n = len(s)
-    var i = 0
-    while i < n {
-        let b = byte_at(s, i)
-        if b == 32 { // ' ' -> U+0120 (0xC4 0xA0)
-            buf_push_byte(h, 196)
-            buf_push_byte(h, 160)
-        } else if b == 10 { // '\n' -> U+010A (0xC4 0x8A)
-            buf_push_byte(h, 196)
-            buf_push_byte(h, 138)
-        } else if b == 9 { // '\t' -> U+0109 (0xC4 0x89)
-            buf_push_byte(h, 196)
-            buf_push_byte(h, 137)
-        } else {
-            buf_push_byte(h, b)
-        }
-        i += 1
-    }
-    buf_finish(h)
-}
-
 /// Pure-Taut O(N) Greedy Longest-Match Tokenizer using the GGUF's 128,256-token hash index.
 pub pure fn gguf_encode_segment(meta GgufModelMeta, raw Text) List[Int] {
-    let s = to_gpt2_bpe_bytes(raw)
+    let s = bpe.gpt2_encode_bytes(raw)
     let n = len(s)
     var out List[Int] = []
     var pos = 0
@@ -359,6 +323,12 @@ pub pure fn gguf_encode_segment(meta GgufModelMeta, raw Text) List[Int] {
     out
 }
 
+pure fn append_tok_ids(inout dst List[Int], src List[Int]) {
+    for i in 0..len(src) {
+        dst = push(dst, src[i])
+    }
+}
+
 /// Encodes a Llama-3.2 Instruct chat turn (`system` + `user`) with exact special token IDs.
 pub pure fn gguf_encode_llama3_chat(meta GgufModelMeta, sys_msg Text, user_msg Text) List[Int] {
     var ids List[Int] = []
@@ -368,54 +338,24 @@ pub pure fn gguf_encode_llama3_chat(meta GgufModelMeta, sys_msg Text, user_msg T
     let tok_eot = 128009 // <|eot_id|>
     ids = push(ids, tok_bos)
     ids = push(ids, tok_sh)
-    let s_sys_hdr = gguf_encode_segment(meta, "system")
-    var i = 0
-    while i < len(s_sys_hdr) { ids = push(ids, s_sys_hdr[i]); i += 1 }
+    append_tok_ids(ids, gguf_encode_segment(meta, "system"))
     ids = push(ids, tok_eh)
-    let s_sys = gguf_encode_segment(meta, "\n\n" ++ sys_msg)
-    i = 0
-    while i < len(s_sys) { ids = push(ids, s_sys[i]); i += 1 }
+    append_tok_ids(ids, gguf_encode_segment(meta, "\n\n" ++ sys_msg))
     ids = push(ids, tok_eot)
     ids = push(ids, tok_sh)
-    let s_usr_hdr = gguf_encode_segment(meta, "user")
-    i = 0
-    while i < len(s_usr_hdr) { ids = push(ids, s_usr_hdr[i]); i += 1 }
+    append_tok_ids(ids, gguf_encode_segment(meta, "user"))
     ids = push(ids, tok_eh)
-    let s_usr = gguf_encode_segment(meta, "\n\n" ++ user_msg)
-    i = 0
-    while i < len(s_usr) { ids = push(ids, s_usr[i]); i += 1 }
+    append_tok_ids(ids, gguf_encode_segment(meta, "\n\n" ++ user_msg))
     ids = push(ids, tok_eot)
     ids = push(ids, tok_sh)
-    let s_ast_hdr = gguf_encode_segment(meta, "assistant")
-    i = 0
-    while i < len(s_ast_hdr) { ids = push(ids, s_ast_hdr[i]); i += 1 }
+    append_tok_ids(ids, gguf_encode_segment(meta, "assistant"))
     ids = push(ids, tok_eh)
-    let s_nl = gguf_encode_segment(meta, "\n\n")
-    i = 0
-    while i < len(s_nl) { ids = push(ids, s_nl[i]); i += 1 }
+    append_tok_ids(ids, gguf_encode_segment(meta, "\n\n"))
     ids
 }
 
 /// Decodes a GPT-2 byte-level BPE token piece back to clean UTF-8 text.
 pub pure fn gguf_decode_token(meta GgufModelMeta, tok_id Int) Text {
     if tok_id < 0 || tok_id >= len(meta.vocab) { return "" }
-    let raw = meta.vocab[tok_id]
-    let h = buf_new()
-    let n = len(raw)
-    var i = 0
-    while i < n {
-        let b0 = byte_at(raw, i)
-        if b0 == 196 && i + 1 < n {
-            let b1 = byte_at(raw, i + 1)
-            if b1 == 160 { buf_push_byte(h, 32); i += 2 }
-            else if b1 == 138 { buf_push_byte(h, 10); i += 2 }
-            else if b1 == 137 { buf_push_byte(h, 9); i += 2 }
-            else if b1 == 141 { buf_push_byte(h, 13); i += 2 }
-            else { buf_push_byte(h, b0); i += 1 }
-        } else {
-            buf_push_byte(h, b0)
-            i += 1
-        }
-    }
-    buf_finish(h)
+    bpe.gpt2_decode_piece(meta.vocab[tok_id])
 }

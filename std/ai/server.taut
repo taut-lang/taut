@@ -1,8 +1,8 @@
-// examples/showcase/taut_llm_server.taut
+// std/ai/server.taut
 // Cross-Platform 100% Pure-Taut OpenAI-Compatible HTTP + SSE Streaming LLM Server!
 //
 // Runs identically on Apple Silicon Metal (`metal_hal.m`) and NVIDIA CUDA (`cuda_hal.c`)
-// from ONE single Pure-Taut source file — zero 45k C/ObjC LLM shims, zero Python/Rust runtime!
+// from ONE single Pure-Taut source file — zero C/ObjC LLM shims, zero Python/Rust runtime!
 //
 // Endpoints:
 //   GET  /health               Live GPU & model telemetry JSON
@@ -11,7 +11,7 @@
 //   POST /v1/chat/completions  OpenAI Chat Completions (stream: true SSE & stream: false JSON)
 //
 // Build & Run:
-//   taut build --opt O2 examples/showcase/taut_llm_server.taut -o /tmp/taut_llm_server
+//   taut build --opt O2 std/ai/server.taut -o /tmp/taut_llm_server
 //   TAUT_MODEL=/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf TAUT_ADDR=127.0.0.1:8080 /tmp/taut_llm_server
 
 import std.core.types
@@ -145,7 +145,7 @@ pure fn extract_prompt_and_opts(body Text) (Text, Int, Bool) {
     (prompt, max_toks, stream)
 }
 
-pub fn main() Int {
+pub fn serve_main() Int {
     let model_env = sys_env("TAUT_MODEL")
     let model_path = if len(model_env) > 0 {
         model_env
@@ -256,4 +256,8 @@ pub fn main() Int {
     }
     model.free()
     0
+}
+
+pub fn main() Int {
+    serve_main()
 }

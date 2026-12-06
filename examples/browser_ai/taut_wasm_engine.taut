@@ -1,7 +1,7 @@
 // examples/browser_ai/taut_wasm_engine.taut
 // 100% Pure-Taut Browser LLM Runtime compiled to Standalone Wasm32 SIMD (`-msimd128`)!
 //
-// Compiles directly via `taut build --target wasm32 --opt O3 --emit-mjs` into a tiny ~55 KB
+// Compiles directly via `taut build --target wasm32 --opt O3 --emit-mjs` into a compact
 // zero-GC Perceus linear-memory `.wasm` module with deterministic `live_objects == 0`:
 //   1. Zero-copy GGUF v3 binary header & tensor table parser (`parse_gguf_header_json`, reusing `std.nn.gguf`)
 //   2. Flat-pool zero-copy GPT-2 byte-level BPE tokenizer & UTF-8 streaming detokenizer
@@ -49,14 +49,6 @@ pub record GgufHeaderJson {
     rms_eps_u32    Int
     tensors        List[GgufTensorJson]
     data_start     Int
-}
-
-pure fn bytes_range_to_text(buf Bytes, start Int, slen Int) Text {
-    let h = buf_new()
-    for i in 0..slen {
-        let _ = buf_push_byte(h, bytes_get(buf, start + i) as Int)
-    }
-    buf_finish(h)
 }
 
 // =========================================================================
@@ -190,7 +182,7 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
         let tbytes = if total_el > 0 { gguf.ggml_tensor_bytes(total_el, ggml_ty) } else { 0 }
 
         tensors = push(tensors, GgufTensorJson {
-            name = bytes_range_to_text(hdr, ts, tl),
+            name = bytes_slice_to_text(hdr, ts, ts + tl),
             ty = ggml_ty,
             d0 = d0,
             d1 = d1,
@@ -204,7 +196,7 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
     let rem = off % safe_align
     let data_start = if rem == 0 { off } else { off + (safe_align - rem) }
     let arch_name = if arch_start >= 0 && arch_len > 0 {
-        bytes_range_to_text(hdr, arch_start, arch_len)
+        bytes_slice_to_text(hdr, arch_start, arch_start + arch_len)
     } else {
         "llama"
     }
@@ -270,7 +262,7 @@ pub pure fn sample_next_token(
     }
 
     let k = if top_k < 1 { 1 } else if top_k > 64 { 64 } else if top_k > n { n } else { top_k }
-    var top_vals = list_filled(k, -1000000000.0 as Float32)
+    var top_vals = list_filled(k, -1000000000.0f32)
     var top_ids = list_filled(k, 0)
 
     var i = 0
@@ -289,10 +281,10 @@ pub pure fn sample_next_token(
         i += 1
     }
 
-    let inv_temp = (1000.0 as Float32) / (temp_milli as Float32)
+    let inv_temp = 1000.0f32 / (temp_milli as Float32)
     let max_v = top_vals[0]
-    var probs = list_filled(k, 0.0 as Float32)
-    var psum Float32 = 0.0 as Float32
+    var probs = list_filled(k, 0.0f32)
+    var psum Float32 = 0.0f32
     var j = 0
     while j < k {
         let p = gpu_exp((top_vals[j] - max_v) * inv_temp)
@@ -302,12 +294,12 @@ pub pure fn sample_next_token(
     }
 
     // Apply Top-P nucleus cutoff
-    let top_p = (top_p_milli as Float32) / (1000.0 as Float32)
+    let top_p = (top_p_milli as Float32) / 1000.0f32
     var cutoff = k
-    var cum Float32 = 0.0 as Float32
+    var cum Float32 = 0.0f32
     var c = 0
     while c < k {
-        let norm_p = if psum > (0.0 as Float32) { probs[c] / psum } else { 0.0 as Float32 }
+        let norm_p = if psum > 0.0f32 { probs[c] / psum } else { 0.0f32 }
         cum = cum + norm_p
         if cum >= top_p {
             cutoff = c + 1
@@ -321,13 +313,13 @@ pub pure fn sample_next_token(
     st = st ^ (st << 13)
     st = st ^ ((st >> 7) & 9223372036854775807)
     st = st ^ (st << 17)
-    let u = ((st & 16777215) as Float32) / (16777216.0 as Float32)
+    let u = ((st & 16777215) as Float32) / 16777216.0f32
     var r = u * cum
     var m = 0
     while m < cutoff {
-        let norm_p = if psum > (0.0 as Float32) { probs[m] / psum } else { 0.0 as Float32 }
+        let norm_p = if psum > 0.0f32 { probs[m] / psum } else { 0.0f32 }
         r = r - norm_p
-        if r <= (0.0 as Float32) { return top_ids[m] }
+        if r <= 0.0f32 { return top_ids[m] }
         m += 1
     }
     top_ids[0]

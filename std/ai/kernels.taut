@@ -80,7 +80,7 @@ pub fn k_embed_q8_0_batch(
 
 // Reusable 256-thread (8-simdgroup) reduction helper inlined & barrier-verified at compile time.
 @gpu.device
-fn wg_simd_sum_256(inout sh List[Float32], ss Float32) Float32 {
+pub fn wg_simd_sum_256(inout sh List[Float32], ss Float32) Float32 {
     let lane = gpu_lane_id()
     let sg = gpu_simdgroup_id()
     let sg_sum = gpu_simd_sum(ss)
@@ -90,16 +90,18 @@ fn wg_simd_sum_256(inout sh List[Float32], ss Float32) Float32 {
     gpu_simd_sum(partial)
 }
 
-// 2. Single-Barrier Single-Pass Register-Cached RMSNorm (Decode M=1 -> Float32): 1 TG of 256 threads/row!
+// 2. Single-Barrier Generic RMSNorm (Decode M=1 -> Float32 w/ 2048-dim register fast path, Prefill -> Float16 MMA!)
 @gpu.kernel(workgroup_size = (256, 1, 1))
-pub fn k_rmsnorm(x List[Float32], w List[Float32], inout out List[Float32], p GpuParams) {
+@gpu.specialize(k_rmsnorm = Float32, k_rmsnorm_f16 = Float16)
+pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[OutT], p GpuParams) {
     var sh = gpu_shared_f32(8)
     let row = gpu_group_id_x()
     let tid = gpu_local_id_x()
     let d = p.p0 as Int
     let rbase = row * d
 
-    if d == 2048 {
+    let is_f32 = comptime if type_name[OutT]() == "Float32" { true } else { false }
+    if is_f32 && d == 2048 {
         let b0 = rbase + tid
         let v0 = x[b0]
         let v1 = x[b0 + 256]
@@ -111,56 +113,26 @@ pub fn k_rmsnorm(x List[Float32], w List[Float32], inout out List[Float32], p Gp
         let v7 = x[b0 + 1792]
         let ss = gpu_fma(v0, v0, gpu_fma(v1, v1, gpu_fma(v2, v2, gpu_fma(v3, v3, gpu_fma(v4, v4, gpu_fma(v5, v5, gpu_fma(v6, v6, v7 * v7)))))))
         let inv = gpu_rsqrt(wg_simd_sum_256(sh, ss) * 0.00048828125f32 + p.f0)
-        out[b0] = v0 * inv * w[tid]
-        out[b0 + 256] = v1 * inv * w[tid + 256]
-        out[b0 + 512] = v2 * inv * w[tid + 512]
-        out[b0 + 768] = v3 * inv * w[tid + 768]
-        out[b0 + 1024] = v4 * inv * w[tid + 1024]
-        out[b0 + 1280] = v5 * inv * w[tid + 1280]
-        out[b0 + 1536] = v6 * inv * w[tid + 1536]
-        out[b0 + 1792] = v7 * inv * w[tid + 1792]
+        out[b0] = (v0 * inv * w[tid]) as OutT
+        out[b0 + 256] = (v1 * inv * w[tid + 256]) as OutT
+        out[b0 + 512] = (v2 * inv * w[tid + 512]) as OutT
+        out[b0 + 768] = (v3 * inv * w[tid + 768]) as OutT
+        out[b0 + 1024] = (v4 * inv * w[tid + 1024]) as OutT
+        out[b0 + 1280] = (v5 * inv * w[tid + 1280]) as OutT
+        out[b0 + 1536] = (v6 * inv * w[tid + 1536]) as OutT
+        out[b0 + 1792] = (v7 * inv * w[tid + 1792]) as OutT
     } else {
-        var ss Float32 = 0.0
-        var i = tid
-        while i < d {
+        var ss Float32 = 0.0f32
+        for i in tid..d step 256 {
             let v = x[rbase + i]
             ss = gpu_fma(v, v, ss)
-            i += 256
         }
         let total = wg_simd_sum_256(sh, ss)
-        let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0 }
+        let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0f32 }
 
-        var k = tid
-        while k < d {
-            out[rbase + k] = x[rbase + k] * inv * w[k]
-            k += 256
+        for k in tid..d step 256 {
+            out[rbase + k] = (x[rbase + k] * inv * w[k]) as OutT
         }
-    }
-}
-
-// 2b. Single-Barrier RMSNorm (Batched Prefill -> Float16 directly for hardware MMA / Small-B GEMM!)
-@gpu.kernel
-pub fn k_rmsnorm_f16(x List[Float32], w List[Float32], inout out List[Float16], p GpuParams) {
-    var sh = gpu_shared_f32(8)
-    let row = gpu_group_id_x()
-    let tid = gpu_local_id_x()
-    let d = p.p0 as Int
-    let rbase = row * d
-
-    var ss Float32 = 0.0
-    var i = tid
-    while i < d {
-        let v = x[rbase + i]
-        ss = gpu_fma(v, v, ss)
-        i += 256
-    }
-    let total = wg_simd_sum_256(sh, ss)
-    let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0 }
-
-    var k = tid
-    while k < d {
-        out[rbase + k] = (x[rbase + k] * inv * w[k]) as Float16
-        k += 256
     }
 }
 
@@ -984,26 +956,16 @@ pub fn k_paged_gqa_prefill(
     }
 }
 
-// 6. SwiGLU Fused Activation (Decode -> Float32, Prefill -> Float16 directly for `down_proj` MMA!)
+// 6. Generic SwiGLU Fused Activation (Decode -> Float32, Prefill -> Float16 directly for `down_proj` MMA!)
 @gpu.kernel(workgroup_size = (256, 1, 1))
-pub fn k_swiglu_mul(gate List[Float32], up List[Float32], inout out List[Float32], p GpuParams) {
+@gpu.specialize(k_swiglu_mul = Float32, k_swiglu_mul_f16 = Float16)
+pub fn k_swiglu_mul_impl[OutT](gate List[Float32], up List[Float32], inout out List[OutT], p GpuParams) {
     let i = gpu_global_id_x()
     if i < (p.p0 as Int) {
         let g = gate[i]
-        let neg = if -g > (40.0 as Float32) { 40.0 as Float32 } else if -g < (-40.0 as Float32) { -40.0 as Float32 } else { -g }
-        let sig = (1.0 as Float32) / ((1.0 as Float32) + gpu_exp(neg))
-        out[i] = g * sig * up[i]
-    }
-}
-
-@gpu.kernel
-pub fn k_swiglu_mul_f16(gate List[Float32], up List[Float32], inout out List[Float16], p GpuParams) {
-    let i = gpu_global_id_x()
-    if i < (p.p0 as Int) {
-        let g = gate[i]
-        let neg = if -g > (40.0 as Float32) { 40.0 as Float32 } else if -g < (-40.0 as Float32) { -40.0 as Float32 } else { -g }
-        let sig = (1.0 as Float32) / ((1.0 as Float32) + gpu_exp(neg))
-        out[i] = (g * sig * up[i]) as Float16
+        let neg = if -g > 40.0f32 { 40.0f32 } else if -g < -40.0f32 { -40.0f32 } else { -g }
+        let sig = 1.0f32 / (1.0f32 + gpu_exp(neg))
+        out[i] = (g * sig * up[i]) as OutT
     }
 }
 

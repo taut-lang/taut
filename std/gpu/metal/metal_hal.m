@@ -269,6 +269,35 @@ int64_t tn_gpu_dispatch(
     return 1;
 }
 
+/* Typed `@gpu.struct("std430")` / `@ffi.repr(C)` parameter dispatch (zero positional GpuParams!). */
+int64_t tn_gpu_dispatch_typed(
+    int64_t pipe_h,
+    int64_t b0, int64_t o0, int64_t b1, int64_t o1, int64_t b2, int64_t o2,
+    int64_t b3, int64_t o3, int64_t b4, int64_t o4, int64_t b5, int64_t o5,
+    int64_t n_bufs,
+    const void* params_ptr, int64_t params_len,
+    int64_t gx, int64_t gy, int64_t gz,
+    int64_t tx, int64_t ty, int64_t tz
+) {
+    if (!g_enc || pipe_h <= 0 || pipe_h >= MAX_PIPES || g_pipes[pipe_h] == nil) return 0;
+    [g_enc setComputePipelineState:g_pipes[pipe_h]];
+    int64_t bs[6] = { b0, b1, b2, b3, b4, b5 };
+    int64_t os[6] = { o0, o1, o2, o3, o4, o5 };
+    for (int i = 0; i < n_bufs && i < 6; i++) {
+        int64_t bh = bs[i];
+        if (os[i] < 0) return 0;
+        if (bh > 0 && bh < MAX_BUFS && g_bufs[bh].used) {
+            [g_enc setBuffer:g_bufs[bh].buf offset:(NSUInteger)os[i] atIndex:(NSUInteger)i];
+        }
+    }
+    if (params_ptr != NULL && params_len > 0) {
+        [g_enc setBytes:params_ptr length:(NSUInteger)params_len atIndex:(NSUInteger)n_bufs];
+    }
+    [g_enc dispatchThreadgroups:MTLSizeMake((NSUInteger)gx, (NSUInteger)gy, (NSUInteger)gz)
+          threadsPerThreadgroup:MTLSizeMake((NSUInteger)tx, (NSUInteger)ty, (NSUInteger)tz)];
+    return 1;
+}
+
 int64_t tn_gpu_cmd_commit_wait(void) {
     @autoreleasepool {
         if (!g_cb || !g_enc) return 0;

@@ -113,6 +113,11 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
         }
     }
 
+    // Pass 1c: expand generic `@gpu.specialize(spec_name = Type | [Type1, ...], ...)` kernels
+    // into concrete monomorphized `@gpu.kernel` / `@gpu.device` items BEFORE Pass 2 evaluates
+    // `comptime if` inside function bodies (so `comptime if type_name[T]() == "Float16"` folds!).
+    expand_gpu_specializations(program)?;
+
     // Pass 2: expand expressions/statements/predicates inside all items
     let ctx = ComptimeContext::from_program(program);
     for item in &mut program.items {
@@ -782,5 +787,287 @@ pub(super) fn expand_expr_macro(
         });
     }
     Err(format!("unknown macro `{}!` at {}", name, span))
+}
+
+fn expr_to_spec_type(expr: &Expr) -> Result<TypeExpr, String> {
+    match &expr.kind {
+        ExprKind::Ident(name) => Ok(TypeExpr::Named {
+            name: name.clone(),
+            version: None,
+            args: Vec::new(),
+            span: expr.span,
+        }),
+        ExprKind::Str(s) => parse_type_str(s, expr.span.file_id)
+            .map_err(|e| format!("invalid type `{}` in @gpu.specialize: {}", s, e)),
+        ExprKind::GenericInst { expr: inner, type_args } => {
+            if let ExprKind::Ident(name) = &inner.kind {
+                Ok(TypeExpr::Named {
+                    name: name.clone(),
+                    version: None,
+                    args: type_args.clone(),
+                    span: expr.span,
+                })
+            } else {
+                Err(format!("unsupported generic type in @gpu.specialize at {}", expr.span))
+            }
+        }
+        _ => Err(format!(
+            "@gpu.specialize expects type names (e.g. `k_f16 = Float16` or `k_f16 = [Float16, Float32]`) at {}",
+            expr.span
+        )),
+    }
+}
+
+fn subst_type_in_type_expr(ty: &mut TypeExpr, subst: &BTreeMap<String, TypeExpr>) {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            if args.is_empty() {
+                if let Some(repl) = subst.get(name) {
+                    *ty = repl.clone();
+                    return;
+                }
+            }
+            for a in args {
+                subst_type_in_type_expr(a, subst);
+            }
+        }
+        TypeExpr::Dyn { args, .. } => {
+            for a in args {
+                subst_type_in_type_expr(a, subst);
+            }
+        }
+        TypeExpr::Tuple(es, _) => {
+            for e in es {
+                subst_type_in_type_expr(e, subst);
+            }
+        }
+        TypeExpr::Fn { params, ret, .. } => {
+            for p in params {
+                subst_type_in_type_expr(p, subst);
+            }
+            if let Some(r) = ret {
+                subst_type_in_type_expr(r, subst);
+            }
+        }
+        TypeExpr::Array { elem, .. } => {
+            subst_type_in_type_expr(elem, subst);
+        }
+    }
+}
+
+fn subst_type_in_block(blk: &mut Block, subst: &BTreeMap<String, TypeExpr>) {
+    for st in &mut blk.stmts {
+        subst_type_in_stmt(st, subst);
+    }
+    if let Some(t) = &mut blk.tail {
+        subst_type_in_expr(t, subst);
+    }
+}
+
+fn subst_type_in_stmt(stmt: &mut Stmt, subst: &BTreeMap<String, TypeExpr>) {
+    match stmt {
+        Stmt::Let { ty, value, .. } => {
+            if let Some(t) = ty {
+                subst_type_in_type_expr(t, subst);
+            }
+            subst_type_in_expr(value, subst);
+        }
+        Stmt::LetTuple { value, .. } => subst_type_in_expr(value, subst),
+        Stmt::Assign { target, value, .. } => {
+            subst_type_in_expr(target, subst);
+            subst_type_in_expr(value, subst);
+        }
+        Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => subst_type_in_expr(expr, subst),
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                subst_type_in_expr(v, subst);
+            }
+        }
+        Stmt::While { cond, invariants, decreases, body, .. } => {
+            subst_type_in_expr(cond, subst);
+            for inv in invariants {
+                subst_type_in_expr(inv, subst);
+            }
+            if let Some(d) = decreases {
+                subst_type_in_expr(d, subst);
+            }
+            subst_type_in_block(body, subst);
+        }
+        Stmt::For { iter, step, body, .. } => {
+            subst_type_in_expr(iter, subst);
+            if let Some(s) = step {
+                subst_type_in_expr(s, subst);
+            }
+            subst_type_in_block(body, subst);
+        }
+        Stmt::Defer { body, .. }
+        | Stmt::Ghost { body, .. }
+        | Stmt::Mutate { body, .. }
+        | Stmt::Phase { body, .. } => subst_type_in_block(body, subst),
+        Stmt::Break { .. } | Stmt::Continue { .. } => {}
+    }
+}
+
+fn subst_type_in_expr(expr: &mut Expr, subst: &BTreeMap<String, TypeExpr>) {
+    match &mut expr.kind {
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range { start: left, end: right }
+        | ExprKind::Index { target: left, index: right } => {
+            subst_type_in_expr(left, subst);
+            subst_type_in_expr(right, subst);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. } => subst_type_in_expr(inner, subst),
+        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+            subst_type_in_expr(inner, subst);
+            subst_type_in_type_expr(ty, subst);
+        }
+        ExprKind::GenericInst { expr: inner, type_args } => {
+            subst_type_in_expr(inner, subst);
+            for t in type_args {
+                subst_type_in_type_expr(t, subst);
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            subst_type_in_expr(callee, subst);
+            for a in args {
+                subst_type_in_expr(&mut a.value, subst);
+            }
+        }
+        ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::List(args) => {
+            for a in args {
+                subst_type_in_expr(a, subst);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                subst_type_in_expr(v, subst);
+            }
+        }
+        ExprKind::Lambda { params, ret_ty, body } => {
+            for p in params {
+                if let Some(t) = &mut p.ty {
+                    subst_type_in_type_expr(t, subst);
+                }
+            }
+            if let Some(r) = ret_ty {
+                subst_type_in_type_expr(r, subst);
+            }
+            subst_type_in_expr(body, subst);
+        }
+        ExprKind::If { cond, then_block, else_branch }
+        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
+            subst_type_in_expr(cond, subst);
+            subst_type_in_block(then_block, subst);
+            if let Some(eb) = else_branch {
+                subst_type_in_expr(eb, subst);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            subst_type_in_expr(scrutinee, subst);
+            for arm in arms {
+                if let Some(g) = &mut arm.guard {
+                    subst_type_in_expr(g, subst);
+                }
+                subst_type_in_expr(&mut arm.body, subst);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            subst_type_in_block(b, subst);
+        }
+        ExprKind::ComptimeFor { iter, body, .. } => {
+            subst_type_in_expr(iter, subst);
+            subst_type_in_block(body, subst);
+        }
+        ExprKind::Quantifier { body, .. } => subst_type_in_expr(body, subst),
+        _ => {}
+    }
+}
+
+fn expand_gpu_specializations(program: &mut Program) -> Result<(), String> {
+    let has_spec = program.items.iter().any(|it| {
+        matches!(it, Item::Fn(f) if f.attrs.iter().any(|a| a.name == "gpu.specialize"))
+    });
+    if !has_spec {
+        return Ok(());
+    }
+    let old_items = std::mem::take(&mut program.items);
+    let mut new_items = Vec::with_capacity(old_items.len() + 8);
+    for item in old_items {
+        let Item::Fn(f) = item else {
+            new_items.push(item);
+            continue;
+        };
+        let spec_attrs: Vec<Attr> = f
+            .attrs
+            .iter()
+            .filter(|a| a.name == "gpu.specialize")
+            .cloned()
+            .collect();
+        if spec_attrs.is_empty() {
+            new_items.push(Item::Fn(f));
+            continue;
+        }
+        for attr in &spec_attrs {
+            for arg in &attr.args {
+                let Some(spec_name) = &arg.key else {
+                    return Err(format!(
+                        "@gpu.specialize on `{}` requires named entries `spec_name = Type` at {}",
+                        f.name, arg.value.span
+                    ));
+                };
+                let concrete_tys: Vec<TypeExpr> = match &arg.value.kind {
+                    ExprKind::List(es) => {
+                        let mut v = Vec::with_capacity(es.len());
+                        for e in es {
+                            v.push(expr_to_spec_type(e)?);
+                        }
+                        v
+                    }
+                    _ => vec![expr_to_spec_type(&arg.value)?],
+                };
+                if concrete_tys.len() != f.type_params.len() {
+                    return Err(format!(
+                        "@gpu.specialize `{}` on `{}` supplies {} type arg(s), expected {} ({:?}) at {}",
+                        spec_name,
+                        f.name,
+                        concrete_tys.len(),
+                        f.type_params.len(),
+                        f.type_params,
+                        arg.value.span
+                    ));
+                }
+                let mut subst = BTreeMap::new();
+                for (tp, ct) in f.type_params.iter().zip(concrete_tys.into_iter()) {
+                    subst.insert(tp.clone(), ct);
+                }
+                let mut spec = f.clone();
+                spec.name = spec_name.clone();
+                spec.type_params.clear();
+                spec.attrs.retain(|a| a.name != "gpu.specialize");
+                for p in &mut spec.params {
+                    subst_type_in_type_expr(&mut p.ty, &subst);
+                }
+                if let Some(rt) = &mut spec.ret_ty {
+                    subst_type_in_type_expr(rt, &subst);
+                }
+                for req in &mut spec.requires {
+                    subst_type_in_expr(req, &subst);
+                }
+                for ens in &mut spec.ensures {
+                    subst_type_in_expr(ens, &subst);
+                }
+                subst_type_in_block(&mut spec.body, &subst);
+                new_items.push(Item::Fn(spec));
+            }
+        }
+    }
+    program.items = new_items;
+    Ok(())
 }
 

@@ -22,7 +22,7 @@
 import std.core.types
 import std.nn.gpu
 pub import std.ai.kernels
-import std.ai.kernels.{GpuParams}
+import std.ai.kernels.{GpuParams, wg_simd_sum_256}
 
 // =========================================================================
 // PART A: Pure-Taut Llama-3.2-1B-Instruct (Q8_0 GGUF) Compute Kernels
@@ -678,63 +678,38 @@ pub fn k_clip_embed(
     }
 }
 
-// 14. LayerNorm with FP16 IO & FP32 accumulation (`1 TG of 256 threads per row`)
+// 14. Generic LayerNorm (`Float16` & `Float32` IO, FP32 accumulation, 1 TG of 256 threads/row)
 @gpu.kernel
-pub fn k_layernorm_f16(
-    x List[Float16],
-    w List[Float16],
-    b List[Float16],
-    inout out List[Float16],
+@gpu.specialize(k_layernorm_f16 = Float16, k_layernorm_f32 = Float32)
+pub fn k_layernorm_impl[T](
+    x List[T],
+    w List[T],
+    b List[T],
+    inout out List[T],
     p GpuParams,
 ) {
-    var sh = gpu_shared_f32(16)
+    var sh = gpu_shared_f32(8)
     let row = gpu_group_id_x()
     let tid = gpu_local_id_x()
-    let lane = gpu_lane_id()
-    let sg = gpu_simdgroup_id()
     let dim = p.p1 as Int
     if row < (p.p0 as Int) && dim > 0 {
         let base = row * dim
-        var s1 Float32 = 0.0 as Float32
-        var i = tid
-        while i < dim {
+        var s1 Float32 = 0.0f32
+        for i in tid..dim step 256 {
             s1 += x[base + i] as Float32
-            i += 256
         }
-        let sg1 = gpu_simd_sum(s1)
-        if lane == 0 { sh[sg] = sg1 }
-        gpu_barrier()
-        if sg == 0 {
-            let v = if lane < 8 { sh[lane] } else { 0.0 as Float32 }
-            let tot = gpu_simd_sum(v)
-            if lane == 0 { sh[8] = tot / (dim as Float32) }
-        }
-        gpu_barrier()
-        let mean = sh[8]
+        let mean = wg_simd_sum_256(sh, s1) / (dim as Float32)
 
-        var s2 Float32 = 0.0 as Float32
-        var j = tid
-        while j < dim {
+        var s2 Float32 = 0.0f32
+        for j in tid..dim step 256 {
             let diff = (x[base + j] as Float32) - mean
             s2 = gpu_fma(diff, diff, s2)
-            j += 256
         }
-        let sg2 = gpu_simd_sum(s2)
-        if lane == 0 { sh[sg] = sg2 }
-        gpu_barrier()
-        if sg == 0 {
-            let v = if lane < 8 { sh[lane] } else { 0.0 as Float32 }
-            let tot = gpu_simd_sum(v)
-            if lane == 0 { sh[9] = gpu_rsqrt(tot / (dim as Float32) + p.f0) }
-        }
-        gpu_barrier()
-        let inv = sh[9]
+        let inv = gpu_rsqrt(wg_simd_sum_256(sh, s2) / (dim as Float32) + p.f0)
 
-        var k = tid
-        while k < dim {
+        for k in tid..dim step 256 {
             let norm = ((x[base + k] as Float32) - mean) * inv
-            out[base + k] = gpu_fma(norm, w[k] as Float32, b[k] as Float32) as Float16
-            k += 256
+            out[base + k] = gpu_fma(norm, w[k] as Float32, b[k] as Float32) as T
         }
     }
 }
@@ -1126,13 +1101,14 @@ pub fn k_flash_attn_d64_mma(
     }
 }
 
-// 17. Zero-Barrier Simdgroup FlashAttention `D=64` (FP16 IO, for CLIP causal 77-tok & UNet Cross-Attn!)
+// 17. Zero-Barrier Generic Simdgroup FlashAttention `D=64` (`Float16` & `Float32` IO)
 @gpu.kernel
-pub fn k_mha_d64(
-    q List[Float16],
-    k List[Float16],
-    v List[Float16],
-    inout out List[Float16],
+@gpu.specialize(k_mha_d64 = Float16, k_mha_d64_f32 = Float32)
+pub fn k_mha_d64_impl[T](
+    q List[T],
+    k List[T],
+    v List[T],
+    inout out List[T],
     p GpuParams,
 ) {
     let qi = gpu_group_id_x() * 4 + gpu_simdgroup_id()
@@ -1148,14 +1124,14 @@ pub fn k_mha_d64(
         let qbase = qi * stride + h_off
         let q0 = q[qbase + lane] as Float32
         let q1 = q[qbase + lane + 32] as Float32
-        let lim = if causal { qi + 1 } else { kv_len }
+        let lim_raw = if causal { qi + 1 } else { kv_len }
+        let lim = if lim_raw < kv_len { lim_raw } else { kv_len }
 
-        var m_val Float32 = -1000000000.0 as Float32
-        var l_val Float32 = 0.0 as Float32
-        var acc0 Float32 = 0.0 as Float32
-        var acc1 Float32 = 0.0 as Float32
-        var t = 0
-        while t < lim {
+        var m_val Float32 = -1000000000.0f32
+        var l_val Float32 = 0.0f32
+        var acc0 Float32 = 0.0f32
+        var acc1 Float32 = 0.0f32
+        for t in 0..lim {
             let kbase = t * stride + h_off
             let prod = gpu_fma(q0, k[kbase + lane] as Float32, q1 * (k[kbase + lane + 32] as Float32))
             let score = gpu_simd_sum(prod) * p.f0
@@ -1166,11 +1142,10 @@ pub fn k_mha_d64(
             acc0 = gpu_fma(prob, v[kbase + lane] as Float32, acc0 * alpha)
             acc1 = gpu_fma(prob, v[kbase + lane + 32] as Float32, acc1 * alpha)
             m_val = m_new
-            t += 1
         }
-        let inv_l = (1.0 as Float32) / l_val
-        out[qbase + lane] = (acc0 * inv_l) as Float16
-        out[qbase + lane + 32] = (acc1 * inv_l) as Float16
+        let inv_l = 1.0f32 / l_val
+        out[qbase + lane] = (acc0 * inv_l) as T
+        out[qbase + lane + 32] = (acc1 * inv_l) as T
     }
 }
 
@@ -1231,9 +1206,10 @@ pub fn k_softmax_rows_f16(inout x List[Float16], p GpuParams) {
     }
 }
 
-// 19. 2D Matrix Transpose `[rows, cols] -> [cols, rows]` (`Float16`, for VAE `V^T`!)
+// 19. Generic 2D Matrix Transpose `[rows, cols] -> [cols, rows]` (`Float16` & `Float32`)
 @gpu.kernel
-pub fn k_transpose_2d_f16(src List[Float16], inout dst List[Float16], p GpuParams) {
+@gpu.specialize(k_transpose_2d_f16 = Float16, k_transpose_2d_f32 = Float32)
+pub fn k_transpose_2d_impl[T](src List[T], inout dst List[T], p GpuParams) {
     let idx = gpu_global_id_x()
     let rows = p.p0 as Int
     let cols = p.p1 as Int
@@ -1761,66 +1737,7 @@ pub fn k_embed_f32(
 }
 
 // 31. Exact 2-Pass LayerNorm FP32 (`1 TG of 256 threads per row`)
-//     `p0 = rows, p1 = dim, f0 = eps (1e-12 for ALBERT, 1e-5 for TextEncoder)`
-@gpu.kernel
-pub fn k_layernorm_f32(
-    x List[Float32],
-    w List[Float32],
-    b List[Float32],
-    inout out List[Float32],
-    p GpuParams,
-) {
-    var sh = gpu_shared_f32(16)
-    let row = gpu_group_id_x()
-    let tid = gpu_local_id_x()
-    let lane = gpu_lane_id()
-    let sg = gpu_simdgroup_id()
-    let dim = p.p1 as Int
-    if row < (p.p0 as Int) && dim > 0 {
-        let base = row * dim
-        var s1 Float32 = 0.0 as Float32
-        var i = tid
-        while i < dim {
-            s1 += x[base + i]
-            i += 256
-        }
-        let sg1 = gpu_simd_sum(s1)
-        if lane == 0 { sh[sg] = sg1 }
-        gpu_barrier()
-        if sg == 0 {
-            let v = if lane < 8 { sh[lane] } else { 0.0 as Float32 }
-            let tot = gpu_simd_sum(v)
-            if lane == 0 { sh[8] = tot / (dim as Float32) }
-        }
-        gpu_barrier()
-        let mean = sh[8]
-
-        var s2 Float32 = 0.0 as Float32
-        var j = tid
-        while j < dim {
-            let diff = x[base + j] - mean
-            s2 = gpu_fma(diff, diff, s2)
-            j += 256
-        }
-        let sg2 = gpu_simd_sum(s2)
-        if lane == 0 { sh[sg] = sg2 }
-        gpu_barrier()
-        if sg == 0 {
-            let v = if lane < 8 { sh[lane] } else { 0.0 as Float32 }
-            let tot = gpu_simd_sum(v)
-            if lane == 0 { sh[9] = gpu_rsqrt(tot / (dim as Float32) + p.f0) }
-        }
-        gpu_barrier()
-        let inv = sh[9]
-
-        var k = tid
-        while k < dim {
-            let norm = (x[base + k] - mean) * inv
-            out[base + k] = gpu_fma(norm, w[k], b[k])
-            k += 256
-        }
-    }
-}
+// (`k_layernorm_f32` is now specialized via `@gpu.specialize` on `k_layernorm_impl[T]` above.)
 
 // 32. AdaLayerNorm FP32 (DurationEncoder): `LayerNorm(x, eps) * (1 + gamma) + beta`
 //     `gb[0..dim-1] = gamma, gb[dim..2*dim-1] = beta`, `p0 = rows, p1 = dim, f0 = eps (1e-5)`
@@ -2124,69 +2041,7 @@ pub fn k_gemm_f32(
 // 43. Zero-Barrier Simdgroup Online-Softmax Bidirectional MHA FP32 (`head_dim = 64`, 4 rows/TG)
 //     Handles ANY `seq_len` (no 32-alignment restriction!) — ALBERT 12 heads x 64 dim!
 //     Dispatch: grid=(ceil(Q_len/4), n_heads, 1), tg=(128, 1, 1)
-//     `p0 = Q_len, p1 = KV_len, p2 = n_heads, p3 = causal (0/1), f0 = scale (0.125)`
-@gpu.kernel
-pub fn k_mha_d64_f32(
-    q List[Float32],
-    k List[Float32],
-    v List[Float32],
-    inout out List[Float32],
-    p GpuParams,
-) {
-    let qi = gpu_group_id_x() * 4 + gpu_simdgroup_id()
-    let h = gpu_group_id_y()
-    let lane = gpu_lane_id()
-    let q_len = p.p0 as Int
-    let kv_len = p.p1 as Int
-    let n_heads = p.p2 as Int
-    let causal = (p.p3 as Int) != 0
-
-    if qi < q_len && h < n_heads {
-        let stride = n_heads * 64
-        let qbase = qi * stride + h * 64
-        let q0 = q[qbase + lane]
-        let q1 = q[qbase + lane + 32]
-        let lim_raw = if causal { qi + 1 } else { kv_len }
-        let lim = if lim_raw < kv_len { lim_raw } else { kv_len }
-
-        var m_val Float32 = -1000000000.0 as Float32
-        var l_val Float32 = 0.0 as Float32
-        var acc0 Float32 = 0.0 as Float32
-        var acc1 Float32 = 0.0 as Float32
-
-        var t = 0
-        while t < lim {
-            let kbase = t * stride + h * 64
-            let prod = gpu_fma(q0, k[kbase + lane], q1 * k[kbase + lane + 32])
-            let score = gpu_simd_sum(prod) * p.f0
-            let m_new = if score > m_val { score } else { m_val }
-            let alpha = gpu_exp(m_val - m_new)
-            let prob = gpu_exp(score - m_new)
-            l_val = l_val * alpha + prob
-            acc0 = gpu_fma(prob, v[kbase + lane], acc0 * alpha)
-            acc1 = gpu_fma(prob, v[kbase + lane + 32], acc1 * alpha)
-            m_val = m_new
-            t += 1
-        }
-        let inv_l = (1.0 as Float32) / l_val
-        out[qbase + lane] = acc0 * inv_l
-        out[qbase + lane + 32] = acc1 * inv_l
-    }
-}
-
-// 44. 2D Matrix Transpose FP32 (`[rows, cols] -> [cols, rows]`) — used once at load for BiLSTM `W_hh^T`!
-//     `p0 = rows, p1 = cols`
-@gpu.kernel
-pub fn k_transpose_2d_f32(src List[Float32], inout dst List[Float32], p GpuParams) {
-    let idx = gpu_global_id_x()
-    let rows = p.p0 as Int
-    let cols = p.p1 as Int
-    if cols > 0 && idx < rows * cols {
-        let r = idx / cols
-        let c = idx - r * cols
-        dst[c * rows + r] = src[idx]
-    }
-}
+// (`k_mha_d64_f32` & `k_transpose_2d_f32` are now specialized via `@gpu.specialize` above.)
 
 // 45. Single-Dispatch 2-TG Bidirectional LSTM Recurrence (hidden = 256, bidir -> 512, FP32)!
 //     `x_proj`: `[2, T, 1024]` (`dir=0` fwd, `dir=1` bwd, precomputed `X @ W_ih^T + b_ih + b_hh`)

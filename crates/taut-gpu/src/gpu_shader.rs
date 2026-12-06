@@ -4617,4 +4617,83 @@ pub fn main() Int { 0 }
         assert!(mjs.contains("\"RopeParams\"") && mjs.contains("\"rope_theta\":{\"offset\":8,\"size\":4,\"kind\":\"f32\"}"), "missing RopeParams layout:\n{}", mjs);
         assert!(mjs.contains("setStruct(") && mjs.contains("setField("), "missing typed uniform helpers");
     }
+
+    #[test]
+    fn gpu_specialize_generic_dtype_kernels_with_comptime_if_in_msl_and_naga_wgsl() {
+        let src = r#"
+import std.nn.gpu
+
+@gpu.struct("std430")
+pub record ScaleParams {
+    count Int32
+    alpha Float32
+}
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+@gpu.specialize(k_scale_f32 = Float32, k_scale_f16 = Float16)
+pub fn k_scale_impl[T](x List[T], inout out List[T], p ScaleParams) {
+    let i = gpu_global_id_x()
+    if i < (p.count as Int) {
+        let xv = x[i] as Float32
+        let boost = comptime if type_name[T]() == "Float16" { 1.0f32 } else { 2.0f32 }
+        out[i] = (xv * p.alpha + boost) as T
+    }
+}
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+@gpu.specialize(k_vec_f32 = Float32, k_vec_i32 = Int32)
+pub fn k_copy_impl[T](x List[T], inout out List[T], p ScaleParams) {
+    let i = gpu_global_id_x()
+    if i < (p.count as Int) {
+        out[i] = x[i]
+    }
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let msl = emit_msl(&prog, &rep.mir);
+        assert!(msl.contains("kernel void k_scale_f32(") && msl.contains("device const float* x"), "missing MSL k_scale_f32:\n{}", msl);
+        assert!(msl.contains("kernel void k_scale_f16(") && msl.contains("device const half* x") && msl.contains("device half* out"), "missing MSL k_scale_f16:\n{}", msl);
+        assert!(msl.contains("kernel void k_vec_f32(") && msl.contains("kernel void k_vec_i32("), "missing MSL k_vec specializations:\n{}", msl);
+        assert!(!msl.contains("k_scale_impl"), "generic template should be replaced by specializations:\n{}", msl);
+
+        // Naga-validate portable WGSL (only f32/i32 specializations without f16 extension)
+        let wgsl_src = r#"
+import std.nn.gpu
+
+@gpu.struct("std430")
+pub record ScaleParams {
+    count Int32
+    alpha Float32
+}
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+@gpu.specialize(k_vec_f32 = Float32, k_vec_i32 = Int32)
+pub fn k_copy_impl[T](x List[T], inout out List[T], p ScaleParams) {
+    let i = gpu_global_id_x()
+    if i < (p.count as Int) {
+        out[i] = x[i]
+    }
+}
+
+pub fn main() Int { 0 }
+"#;
+        let wprog = taut_syntax::parse(wgsl_src).unwrap();
+        let wrep = taut_verify::check_program(&wprog);
+        assert!(wrep.ok, "wgsl verify failed: {:?}", wrep.diagnostics);
+        let wgsl = emit_wgsl(&wprog, &wrep.mir).expect("emit wgsl");
+        assert!(wgsl.contains("fn k_vec_f32(") && wgsl.contains("fn k_vec_i32("), "missing WGSL specializations:\n{}", wgsl);
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+    }
 }
