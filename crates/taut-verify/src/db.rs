@@ -780,6 +780,13 @@ fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_refs_expr(v, out);
             }
         }
+        ExprKind::RecordUpdate { name, base, fields, .. } => {
+            insert_sym_and_short(name, out);
+            collect_refs_expr(base, out);
+            for (_, v) in fields {
+                collect_refs_expr(v, out);
+            }
+        }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
             for e in es {
                 collect_refs_expr(e, out);

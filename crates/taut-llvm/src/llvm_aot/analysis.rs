@@ -602,11 +602,18 @@ fn stmt_keeps_unique_with_callees(
                         expr_keeps_unique_with_callees(&args[1].value, name, non_escaping_params)
                     }
                     ExprKind::Call { callee, args }
-                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_pop_shrink")
+                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_pop_shrink" || f == "list_clear")
                             && args.len() == 1
                             && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == name) =>
                     {
                         true
+                    }
+                    ExprKind::Call { callee, args }
+                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_extend")
+                            && args.len() == 2
+                            && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == name) =>
+                    {
+                        expr_keeps_unique_with_callees(&args[1].value, name, non_escaping_params)
                     }
                     _ => false,
                 }
@@ -806,11 +813,25 @@ fn field_keeps_unique_interproc_stmt(
                         );
                     }
                     ExprKind::Call { callee, args }
-                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_pop_shrink")
+                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_pop_shrink" || f == "list_clear")
                             && args.len() == 1
                             && is_owner_field_expr(&args[0].value, owner, field) =>
                     {
                         return true;
+                    }
+                    ExprKind::Call { callee, args }
+                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_extend")
+                            && args.len() == 2
+                            && is_owner_field_expr(&args[0].value, owner, field) =>
+                    {
+                        return field_keeps_unique_interproc_expr(
+                            &args[1].value,
+                            owner,
+                            field,
+                            fresh_locals,
+                            interproc,
+                            records,
+                        );
                     }
                     ExprKind::Ident(v) if fresh_locals.contains(v) => return true,
                     _ if is_fresh_alloc_expr(value, &interproc.fresh_unique_fns, records) => {
@@ -1113,11 +1134,18 @@ pub(super) fn stmt_keeps_unique(stmt: &Stmt, name: &str) -> bool {
                         expr_keeps_unique(&args[1].value, name)
                     }
                     ExprKind::Call { callee, args }
-                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_pop_shrink")
+                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_pop_shrink" || f == "list_clear")
                             && args.len() == 1
                             && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == name) =>
                     {
                         true
+                    }
+                    ExprKind::Call { callee, args }
+                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "list_extend")
+                            && args.len() == 2
+                            && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == name) =>
+                    {
+                        expr_keeps_unique(&args[1].value, name)
                     }
                     _ => false,
                 }

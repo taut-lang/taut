@@ -736,6 +736,12 @@ pub enum ExprKind {
         version: Option<String>,
         fields: Vec<(String, Expr)>,
     },
+    RecordUpdate {
+        name: String,
+        version: Option<String>,
+        base: Box<Expr>,
+        fields: Vec<(String, Expr)>,
+    },
     Tuple(Vec<Expr>),
     List(Vec<Expr>),
     ArrayRepeat {

@@ -96,6 +96,9 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
             expr_contains_await(callee) || args.iter().any(|a| expr_contains_await(&a.value))
         }
         ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_contains_await(v)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_contains_await(base) || fields.iter().any(|(_, v)| expr_contains_await(v))
+        }
         ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_await),
         ExprKind::If {
             cond,

@@ -2982,9 +2982,111 @@ impl CheckerCtx {
                         }
                     }
                 }
+                // 4. Built-in core container methods (available without `import std.core.ops`)
+                if let Some(m) = self.builtin_core_container_method(name, args, method_name) {
+                    return vec![m];
+                }
                 Vec::new()
             }
             _ => Vec::new(),
+        }
+    }
+
+    fn builtin_core_container_method(
+        &self,
+        type_name: &str,
+        type_args: &[TypeExpr],
+        method_name: &str,
+    ) -> Option<FnDecl> {
+        let mk_param = |name: &str, ty: TypeExpr, is_inout: bool| ParamDecl {
+            is_inout,
+            is_comptime: false,
+            is_variadic: false,
+            name: name.into(),
+            ty,
+            predicate: None,
+            default: None,
+            span: Span::default(),
+        };
+        let mk_fn = |name: &str, params: Vec<ParamDecl>, ret_ty: Option<TypeExpr>| FnDecl {
+            attrs: Vec::new(),
+            is_pub: true,
+            is_pure: true,
+            is_async: false,
+            is_test: false,
+            is_unsafe: false,
+            is_comptime: false,
+            is_ghost: false,
+            name: name.into(),
+            type_params: Vec::new(),
+            type_param_bounds: BTreeMap::new(),
+            params,
+            ret_ty,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            body: Block {
+                stmts: Vec::new(),
+                tail: None,
+                span: Span::default(),
+            },
+            span: Span::default(),
+        };
+        match type_name {
+            "List" => {
+                let elem = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let self_ty = generic_ty("List", vec![elem.clone()]);
+                match method_name {
+                    "len" => Some(mk_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_empty" => Some(mk_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "push" => Some(mk_fn(
+                        "push",
+                        vec![mk_param("self", self_ty, true), mk_param("item", elem, false)],
+                        None,
+                    )),
+                    "pop" => Some(mk_fn(
+                        "pop",
+                        vec![mk_param("self", self_ty, true)],
+                        Some(generic_ty("Option", vec![elem])),
+                    )),
+                    "clear" => Some(mk_fn("clear", vec![mk_param("self", self_ty, true)], None)),
+                    "extend" => Some(mk_fn(
+                        "extend",
+                        vec![mk_param("self", self_ty.clone(), true), mk_param("other", self_ty, false)],
+                        None,
+                    )),
+                    _ => None,
+                }
+            }
+            "Option" => {
+                let inner = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let self_ty = generic_ty("Option", vec![inner.clone()]);
+                match method_name {
+                    "is_some" => Some(mk_fn("is_some", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "is_none" => Some(mk_fn("is_none", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "unwrap_or" => Some(mk_fn(
+                        "unwrap_or",
+                        vec![mk_param("self", self_ty, false), mk_param("fallback", inner.clone(), false)],
+                        Some(inner),
+                    )),
+                    _ => None,
+                }
+            }
+            "Result" => {
+                let ok_ty = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let err_ty = type_args.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+                let self_ty = generic_ty("Result", vec![ok_ty.clone(), err_ty]);
+                match method_name {
+                    "is_ok" => Some(mk_fn("is_ok", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "is_err" => Some(mk_fn("is_err", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "unwrap_or" => Some(mk_fn(
+                        "unwrap_or",
+                        vec![mk_param("self", self_ty, false), mk_param("fallback", ok_ty.clone(), false)],
+                        Some(ok_ty),
+                    )),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 

@@ -347,6 +347,99 @@ int64_t taut_int_to_text(int64_t n) {
     return taut_text_new((int64_t)(uintptr_t)out, (int64_t)pos);
 }
 
+/* Zero-libc fixed-point float formatter (`f"{v:.2f}"` / `f"{v:.2}"`). */
+int64_t taut_float_fmt_fixed(int64_t bits, int64_t prec) {
+    union { double d; uint64_t u; } u;
+    u.u = (uint64_t)bits;
+    uint64_t exp_bits = (u.u >> 52) & 0x7FFULL;
+    uint64_t frac_bits = u.u & 0x000FFFFFFFFFFFFFULL;
+    if (exp_bits == 0x7FFULL) {
+        if (frac_bits != 0) return taut_text_new((int64_t)(uintptr_t)"nan", 3);
+        if (u.u >> 63) return taut_text_new((int64_t)(uintptr_t)"-inf", 4);
+        return taut_text_new((int64_t)(uintptr_t)"inf", 3);
+    }
+    int p = (int)(prec < 0 ? 0 : (prec > 12 ? 12 : prec));
+    double d = u.d;
+    int neg = 0;
+    if (d < 0.0) {
+        neg = 1;
+        d = -d;
+    }
+    if (d >= 1e18) {
+#ifdef TAUT_NO_LIBC
+        return tn_format_double_prec(bits, 15);
+#else
+        char buf[64];
+        int n = snprintf(buf, sizeof(buf), "%.*f", p, u.d);
+        if (n < 0) n = 0;
+        if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+        return taut_text_new((int64_t)(uintptr_t)buf, (int64_t)n);
+#endif
+    }
+    uint64_t int_part = (uint64_t)d;
+    double frac = d - (double)int_part;
+    uint64_t scale = 1ULL;
+    for (int i = 0; i < p; i++) scale *= 10ULL;
+    uint64_t frac_scaled = (uint64_t)(frac * (double)scale + 0.5);
+    if (frac_scaled >= scale) {
+        int_part += 1ULL;
+        frac_scaled -= scale;
+    }
+    if (int_part == 0 && frac_scaled == 0) neg = 0;
+
+    char out[64];
+    int pos = 0;
+    if (neg) out[pos++] = '-';
+    char idigs[24];
+    int ipos = 0;
+    uint64_t iv = int_part;
+    do {
+        idigs[ipos++] = (char)('0' + (iv % 10ULL));
+        iv /= 10ULL;
+    } while (iv > 0);
+    for (int i = ipos - 1; i >= 0; i--) out[pos++] = idigs[i];
+    if (p > 0) {
+        out[pos++] = '.';
+        char fdigs[16];
+        uint64_t fv = frac_scaled;
+        for (int i = p - 1; i >= 0; i--) {
+            fdigs[i] = (char)('0' + (fv % 10ULL));
+            fv /= 10ULL;
+        }
+        for (int i = 0; i < p; i++) out[pos++] = fdigs[i];
+    }
+    return taut_text_new((int64_t)(uintptr_t)out, (int64_t)pos);
+}
+
+/* Zero-libc radix integer formatter (`f"{n:04x}"`, `f"{n:X}"`, `f"{n:b}"`, `f"{n:o}"`, `f"{n:04d}"`). */
+int64_t taut_int_fmt_radix(int64_t n, int64_t radix, int64_t uppercase, int64_t min_width) {
+    uint64_t base = (radix == 2 || radix == 8 || radix == 10 || radix == 16) ? (uint64_t)radix : 10ULL;
+    int mw = (int)(min_width < 0 ? 0 : (min_width > 64 ? 64 : min_width));
+    const char* alphabet = uppercase ? "0123456789ABCDEF" : "0123456789abcdef";
+    int neg = 0;
+    uint64_t v;
+    if (n < 0) {
+        neg = 1;
+        v = (uint64_t)(-(n + 1)) + 1ULL;
+    } else {
+        v = (uint64_t)n;
+    }
+    char digs[68];
+    int dpos = 0;
+    do {
+        digs[dpos++] = alphabet[v % base];
+        v /= base;
+    } while (v > 0);
+
+    char out[80];
+    int pos = 0;
+    if (neg) out[pos++] = '-';
+    int pad_zeros = mw - (dpos + (neg ? 1 : 0));
+    while (pad_zeros-- > 0 && pos < 76) out[pos++] = '0';
+    for (int i = dpos - 1; i >= 0 && pos < 79; i--) out[pos++] = digs[i];
+    return taut_text_new((int64_t)(uintptr_t)out, (int64_t)pos);
+}
+
 #endif /* TAUT_PORTABLE_TEXT */
 
 /* =========================================================================

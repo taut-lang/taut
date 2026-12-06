@@ -142,6 +142,8 @@ unsafe extern "C" {
     pub safe fn taut_float_to_int(bits: i64) -> i64;
     pub safe fn taut_int_to_text(v: i64) -> i64;
     pub safe fn taut_float_to_text(bits: i64) -> i64;
+    pub safe fn taut_float_fmt_fixed(bits: i64, prec: i64) -> i64;
+    pub safe fn taut_int_fmt_radix(v: i64, radix: i64, uppercase: i64, min_width: i64) -> i64;
     pub safe fn taut_parse_float(s: i64) -> i64;
     pub safe fn taut_float_is_nan(bits: i64) -> i64;
     pub safe fn taut_float_is_finite(bits: i64) -> i64;

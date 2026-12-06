@@ -3693,8 +3693,15 @@ impl<'a> LlvmFnGen<'a> {
                     if f == "list_filled" && args.len() == 2 {
                         return generic_ty("List", vec![self.infer_expr_type_with(&args[1].value, extra_vars)]);
                     }
-                    if f == "list_pop_shrink" && args.len() == 1 {
+                    if (f == "list_pop_shrink" || f == "list_clear") && args.len() == 1 {
                         return self.infer_expr_type_with(&args[0].value, extra_vars);
+                    }
+                    if f == "list_extend" && args.len() == 2 {
+                        let lt = self.infer_expr_type_with(&args[0].value, extra_vars);
+                        if self.list_elem_ty(&lt).is_some_and(|e| e.display_name() != "Any") {
+                            return lt;
+                        }
+                        return self.infer_expr_type_with(&args[1].value, extra_vars);
                     }
                     if f == "block_on" && args.len() == 1 {
                         return self.infer_expr_type_with(&args[0].value, extra_vars);
@@ -4007,7 +4014,7 @@ impl<'a> LlvmFnGen<'a> {
                     }
                     matches!(
                         f.as_str(),
-                        "Ok" | "Err" | "Some" | "push" | "list_filled" | "list_pop_shrink" | "yield_val" | "async_task" | "__box_dyn" | "__make_closure"
+                        "Ok" | "Err" | "Some" | "push" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend" | "yield_val" | "async_task" | "__box_dyn" | "__make_closure"
                     )
                         || (self.enum_tags.contains_key(f) && !self.fn_metas.contains_key(f))
                         || self.fn_metas.get(f).is_some_and(|m| m.returns_rc)

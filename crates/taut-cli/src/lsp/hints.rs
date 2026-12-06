@@ -656,7 +656,8 @@ fn infer_let_inlay_type(
                 | "thread_join" | "task_spawn" | "task_join" => return Some("Int".into()),
                 "int_to_float" | "parse_float" => return Some("Float".into()),
                 "is_finite" | "float_is_nan" => return Some("Bool".into()),
-                "str_slice" | "str_concat" | "float_to_text" | "int_to_text" => {
+                "str_slice" | "str_concat" | "float_to_text" | "int_to_text"
+                | "float_fmt_fixed" | "int_fmt_radix" => {
                     return Some("Text".into())
                 }
                 "atomic_new" => return Some("AtomicInt".into()),

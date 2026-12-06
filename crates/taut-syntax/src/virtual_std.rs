@@ -206,6 +206,12 @@ fn rewrite_attr_ids_in_expr(
                 rewrite_attr_ids_in_expr(v, ns_attrs, direct_attrs);
             }
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            rewrite_attr_ids_in_expr(base, ns_attrs, direct_attrs);
+            for (_, v) in fields {
+                rewrite_attr_ids_in_expr(v, ns_attrs, direct_attrs);
+            }
+        }
         ExprKind::Tuple(xs) | ExprKind::List(xs) | ExprKind::MacroCall { args: xs, .. } => {
             for x in xs {
                 rewrite_attr_ids_in_expr(x, ns_attrs, direct_attrs);

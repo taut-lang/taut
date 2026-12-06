@@ -588,6 +588,16 @@ pub(super) fn rewrite_expr_bindings(
                 rewrite_expr_bindings(v, bindings, vis, locals);
             }
         }
+        ExprKind::RecordUpdate { name, base, fields, .. } => {
+            if let Some((resolved, pkgs)) = resolve_qualified_symbol(name, bindings) {
+                *name = resolved;
+                record_qualified_span(vis, expr.span, pkgs);
+            }
+            rewrite_expr_bindings(base, bindings, vis, locals);
+            for (_, v) in fields {
+                rewrite_expr_bindings(v, bindings, vis, locals);
+            }
+        }
         ExprKind::Tuple(es) | ExprKind::List(es) => {
             for e in es {
                 rewrite_expr_bindings(e, bindings, vis, locals);

@@ -764,8 +764,15 @@ impl CheckerCtx {
                             )],
                         );
                     }
-                    if fname == "list_pop_shrink" && args.len() == 1 {
+                    if (fname == "list_pop_shrink" || fname == "list_clear") && args.len() == 1 {
                         return self.infer_expr_type(&args[0].value, var_types);
+                    }
+                    if fname == "list_extend" && args.len() == 2 {
+                        let lt = self.infer_expr_type(&args[0].value, var_types);
+                        if matches!(&lt, TypeExpr::Named { name, args: la, .. } if name == "List" && la.first().is_some_and(|x| x.display_name() != "Any")) {
+                            return lt;
+                        }
+                        return self.infer_expr_type(&args[1].value, var_types);
                     }
                     if fname == "block_on" && args.len() == 1 {
                         return self.infer_expr_type(&args[0].value, var_types);
@@ -1374,6 +1381,25 @@ impl CheckerCtx {
             } => ExprKind::RecordLit {
                 name: name.clone(),
                 version: version.clone(),
+                fields: fields
+                    .iter()
+                    .map(|(fnm, fexpr)| {
+                        (
+                            fnm.clone(),
+                            self.alpha_rename_expr(fexpr, env_map, old_map, used_names),
+                        )
+                    })
+                    .collect(),
+            },
+            ExprKind::RecordUpdate {
+                name,
+                version,
+                base,
+                fields,
+            } => ExprKind::RecordUpdate {
+                name: name.clone(),
+                version: version.clone(),
+                base: Box::new(self.alpha_rename_expr(base, env_map, old_map, used_names)),
                 fields: fields
                     .iter()
                     .map(|(fnm, fexpr)| {

@@ -816,4 +816,103 @@ console.log(JSON.stringify({{ txt, r, out, live }}));
         }
         let _ = fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn wasm32_i32_and_u32_list_esm_auto_bridge_in_v8() {
+        if !has_llvm_wasm32_toolchain() {
+            return;
+        }
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let tmp_dir = repo_root.join(format!("target/tmp_r4a_i32_v8_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let out_wasm = tmp_dir.join("i32_bridge.wasm");
+        let out_mjs = tmp_dir.join("i32_bridge.mjs");
+
+        let src = r#"
+pub pure fn double_i32s(xs List[Int32]) List[Int32] {
+    var out List[Int32] = []
+    for x in xs {
+        out.push(x * (2 as Int32))
+    }
+    out
+}
+
+pub pure fn bump_u32s(xs List[UInt32]) List[UInt32] {
+    var out List[UInt32] = []
+    for x in xs {
+        out.push(x + (1 as UInt32))
+    }
+    out
+}
+
+pub pure fn fmt_check(v Float, n Int) Text {
+    f"{v:.2f}|0x{n:04x}"
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions::default();
+        opts.opt_level = "O2".into();
+        opts.apply_verified_mir(&rep.mir);
+        let art = compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).expect("compile wasm32");
+        assert!(art.binary_bytes > 100);
+        let mjs = crate::bindings::emit_wasm_mjs_loader(&prog);
+        fs::write(&out_mjs, &mjs).unwrap();
+
+        if Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let js = format!(
+                r#"
+import fs from 'node:fs';
+import {{ pathToFileURL }} from 'node:url';
+const {{ loadTautWasm }} = await import(pathToFileURL({:?}).href);
+const bytes = fs.readFileSync({:?});
+const eng = await loadTautWasm(bytes);
+const d = eng.double_i32s(new Int32Array([-3, 0, 7, 1024]));
+const u = eng.bump_u32s(new Uint32Array([0, 41, 65535]));
+const s = eng.fmt_check(3.14159, 255);
+const live = eng.liveObjects();
+console.log(JSON.stringify({{
+  isI32: d instanceof Int32Array,
+  d: Array.from(d),
+  isU32: u instanceof Uint32Array,
+  u: Array.from(u),
+  s,
+  live
+}}));
+"#,
+                out_mjs.to_string_lossy(),
+                out_wasm.to_string_lossy()
+            );
+            let run = Command::new("node")
+                .args(["--input-type=module", "-e", &js])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success()
+                    && stdout.contains("\"isI32\":true")
+                    && stdout.contains("\"d\":[-6,0,14,2048]")
+                    && stdout.contains("\"isU32\":true")
+                    && stdout.contains("\"u\":[1,42,65536]")
+                    && stdout.contains("\"s\":\"3.14|0x00ff\"")
+                    && stdout.contains("\"live\":0"),
+                "Wasm32 List[Int32]/List[UInt32] auto-bridge V8 test failed: stdout={} stderr={}",
+                stdout,
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }
