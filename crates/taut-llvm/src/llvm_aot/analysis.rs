@@ -18,19 +18,7 @@ fn is_const_scalar_elem(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
         ExprKind::Unary { op: UnOp::Neg, expr } => matches!(&expr.kind, ExprKind::Int(_) | ExprKind::Float(_)),
-        ExprKind::Cast { expr, ty } => {
-            let is_scalar_target = matches!(
-                ty,
-                TypeExpr::Named { name, .. }
-                    if matches!(
-                        name.as_str(),
-                        "Int" | "Int8" | "Int16" | "Int32" | "Int64"
-                            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
-                            | "Float" | "Float32" | "Float64"
-                    )
-            );
-            is_scalar_target && is_const_scalar_elem(expr)
-        }
+        ExprKind::Cast { expr, .. } => is_const_scalar_elem(expr),
         _ => false,
     }
 }
