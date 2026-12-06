@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Permanent CI static hygiene gate for the Taut repository.
+
+Enforces orthogonal cleanliness invariants across stdlib, packages, apps,
+examples, and documentation so regressions cannot silently re-enter the tree:
+
+  1. Zero large constant lookup-table literals inside function bodies in `std/`
+     (hoist to top-level `const` for zero-alloc immortal `.rodata`).
+  2. Zero duplicate CRC32 / Adler-32 / SHA-256 / Base64 implementations outside
+     their canonical `std/` modules (`std/encoding/compress.taut`,
+     `std/crypto/crypto.taut`, `std/encoding/base64.taut`).
+  3. Zero raw `tn_gpu_dispatch` calls outside `std/gpu/common/hal.taut`
+     (use safe named-default `gpu_dispatch`).
+  4. Zero O(N^2) `s = s ++ ...` string-concatenation loops in `std/` & `packages/`
+     (use `buf_new`/`buf_push_str`/`buf_finish` or `TextBuilder`).
+  5. Zero stale documentation caveats or drifted keyword-count claims in `site/`
+     and top-level docs.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def iter_taut_files(*subdirs: str, exclude_prefixes: tuple[str, ...] = ()) -> list[Path]:
+    out: list[Path] = []
+    for sub in subdirs:
+        base = ROOT / sub
+        if not base.is_dir():
+            continue
+        for dp, _, fns in os.walk(base):
+            for fn in sorted(fns):
+                if not fn.endswith(".taut"):
+                    continue
+                p = Path(dp) / fn
+                rel = p.relative_to(ROOT).as_posix()
+                if any(rel.startswith(pref) for pref in exclude_prefixes):
+                    continue
+                out.append(p)
+    return out
+
+
+def strip_line_comments(text: str) -> str:
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def check_duplicate_crypto_codec_tables(errors: list[str]) -> None:
+    rules = [
+        (
+            "CRC32 polynomial",
+            re.compile(r"\b(?:0x[Ee][Dd][Bb]88320|3988292384)\b"),
+            {"std/encoding/compress.taut", "std/core/freestanding.taut"},
+        ),
+        (
+            "Adler-32 modulus (65521)",
+            re.compile(r"\b65521\b"),
+            {"std/encoding/compress.taut"},
+        ),
+        (
+            "SHA-256 constant (0x6a09e667 / 0x428a2f98)",
+            re.compile(r"\b(?:0x6[Aa]09[Ee]667|1779033703|0x428[Aa]2[Ff]98|1116352408)\b"),
+            {"std/crypto/crypto.taut"},
+        ),
+        (
+            "Base64 standard alphabet",
+            re.compile(r"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\+/"),
+            {"std/encoding/base64.taut"},
+        ),
+    ]
+    for p in iter_taut_files("std", "packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
+        rel = p.relative_to(ROOT).as_posix()
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        for label, rx, allowed in rules:
+            if rel in allowed:
+                continue
+            if rx.search(txt):
+                errors.append(f"[H1:duplicate-codec] {rel}: duplicated {label} outside canonical {sorted(allowed)}")
+
+
+def check_raw_gpu_dispatch(errors: list[str]) -> None:
+    allowed = {"std/gpu/common/hal.taut"}
+    rx = re.compile(r"\btn_gpu_dispatch\s*\(")
+    for p in iter_taut_files("std", "packages", "apps", "examples"):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel in allowed:
+            continue
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        if rx.search(txt):
+            errors.append(f"[H2:raw-gpu-dispatch] {rel}: raw `tn_gpu_dispatch(...)` outside std/gpu/common/hal.taut")
+
+
+def check_hot_function_const_tables(errors: list[str]) -> None:
+    """Reject large (>= 16-element) all-integer list literals inside `fn` bodies in `std/`."""
+    # Match indented `[int, int, ...]` with >= 16 numeric items on lines starting with >= 4 spaces
+    num_item = r"(?:-?(?:0x[0-9a-fA-F_]+|[0-9][0-9_]*)(?:[iu](?:8|16|32|64))?)"
+    big_list_rx = re.compile(
+        r"^( {4,})[^\n]*=\s*\[\s*" + num_item + r"(?:\s*,\s*" + num_item + r"){15,}\s*,?\s*\]",
+        re.M,
+    )
+    for p in iter_taut_files("std"):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.endswith("_test.taut"):
+            continue
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        for m in big_list_rx.finditer(txt):
+            lineno = txt.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"[H3:hot-const-table] {rel}:{lineno}: large constant numeric list literal inside function; hoist to top-level `const` for .rodata"
+            )
+
+
+def check_quadratic_string_concat_loops(errors: list[str]) -> None:
+    """Reject `var = var ++ ...` inside `while`/`for` loops in `std/` and `packages/`."""
+    loop_hdr = re.compile(r"^(\s*)(?:while|for)\b")
+    concat_re = re.compile(r"^(\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*\2\s*\+\+")
+    # Allow tiny fixed-arity formatting loops explicitly opted out or single non-loop concatenations
+    allowlist_files = {
+        "std/db/ddl.taut",       # 3-piece column def builder (not in unbounded loop)
+    }
+    for p in iter_taut_files("std", "packages"):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.endswith("_test.taut") or rel in allowlist_files:
+            continue
+        lines = p.read_text(encoding="utf-8").splitlines()
+        loop_indents: list[int] = []
+        for idx, raw in enumerate(lines, 1):
+            code = raw.split("//", 1)[0]
+            stripped = code.strip()
+            if not stripped:
+                continue
+            indent = len(code) - len(code.lstrip(" "))
+            while loop_indents and indent <= loop_indents[-1]:
+                loop_indents.pop()
+            if loop_hdr.match(code):
+                loop_indents.append(indent)
+                continue
+            if loop_indents:
+                m = concat_re.match(code)
+                if m:
+                    errors.append(
+                        f"[H4:quadratic-concat] {rel}:{idx}: O(N^2) string concat `{m.group(2)} = {m.group(2)} ++ ...` inside loop; use `buf_new`/`buf_push_str`/`buf_finish` or `TextBuilder`"
+                    )
+
+
+def check_stale_docs(errors: list[str]) -> None:
+    stale_site_patterns = [
+        ("stale associated-type caveat", re.compile(r"missing unused associated type can pass checking", re.I)),
+        ("stale alias-bound caveat", re.compile(r"discards interface bounds written on an alias parameter", re.I)),
+        ("legacy tenon-lang GitHub URL", re.compile(r"github\.com/[^/]+/tenon-lang", re.I)),
+        ("stale keyword count (40/41 keywords)", re.compile(r"\b(?:40|41)[- ]keywords?\b", re.I)),
+    ]
+    site_dir = ROOT / "site"
+    for p in sorted(site_dir.rglob("*.html")):
+        rel = p.relative_to(ROOT).as_posix()
+        txt = p.read_text(encoding="utf-8")
+        for label, rx in stale_site_patterns:
+            if rx.search(txt):
+                errors.append(f"[H5:stale-docs] {rel}: found {label}")
+
+    for top_doc in (ROOT / "README.md", ROOT / "std/README.md"):
+        if top_doc.is_file():
+            txt = top_doc.read_text(encoding="utf-8")
+            rel = top_doc.relative_to(ROOT).as_posix()
+            if re.search(r"\b(?:40|41)[- ]keywords?\b", txt, re.I):
+                errors.append(f"[H5:stale-docs] {rel}: stale keyword count (expected 36 keywords)")
+
+
+def main() -> int:
+    errors: list[str] = []
+    check_duplicate_crypto_codec_tables(errors)
+    check_raw_gpu_dispatch(errors)
+    check_hot_function_const_tables(errors)
+    check_quadratic_string_concat_loops(errors)
+    check_stale_docs(errors)
+    if errors:
+        print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
+        for e in errors:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
+    print("  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, 0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

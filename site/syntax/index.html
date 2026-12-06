@@ -146,7 +146,7 @@ fn bump(inout x Int) { x += 1 }</code></pre>
           <h3><a href="#interfaces">Interfaces, implementations and dynamic dispatch</a></h3>
           <pre><code>interface OrdKey { pure fn key(self) Int }
 impl OrdKey for Int { pure fn key(self) Int { self } }</code></pre>
-          <p>Interfaces may declare associated types, generic methods, contracts and default method bodies. Implementations can supply associated types and methods or add inherent methods to a type. An interface writes <code>type Item</code> and an implementation writes <code>type Item = Int</code>. Receiver forms include self and inout self. Generic bounds select implementations statically. A dyn interface type permits dynamic calls. At this revision a duplicate implementation can pass checking and fail during code generation, and a missing unused associated type can pass checking.</p>
+          <p>Interfaces may declare associated types, generic methods, contracts and default method bodies. Implementations can supply associated types and methods or add inherent methods to a type. An interface writes <code>type Item</code> and an implementation writes <code>type Item = Int</code>; missing required associated types are rejected during type-checking. Receiver forms include <code>self</code> and <code>inout self</code>. Generic bounds select implementations statically. A <code>dyn</code> interface type permits dynamic calls. At this revision a duplicate implementation can pass checking and fail during code generation.</p>
         </div>
         <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Item &amp; Type grammar</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/modules_demo/app/main.taut">Package example</a></p>
       </section>
@@ -155,11 +155,12 @@ impl OrdKey for Int { pure fn key(self) Int { self } }</code></pre>
         <div class="syntax-entry" id="bindings">
           <h3><a href="#bindings">Bindings, assignment and mutation</a></h3>
           <pre><code>let (x, y) = pair
+let Point { x, y = py, .. } = origin
 let Some(user) = find_user(id) else { return Err("missing") }
 var n Int = 0
 xs[i] = n
 mutate order { order.qty = order.qty - filled }</code></pre>
-          <p><code>let</code> and <code>var</code> bind names, tuples, or refutable <code>let &lt;pat&gt; = &lt;expr&gt; else { &lt;diverge&gt; }</code> guards (requiring the <code>else</code> block to diverge via <code>return</code>/<code>break</code>/<code>continue</code>). Assignment targets include names, fields and indices. Compound forms are <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>&amp;=</code>, <code>|=</code>, <code>^=</code>, <code>&lt;&lt;=</code> and <code>&gt;&gt;=</code>. A <code>mutate</code> block groups changes to a named value for invariant checking.</p>
+          <p><code>let</code> and <code>var</code> bind names, tuples, record field destructuring (<code>let [mod.]Record[T] { field, other = alias, .. } = expr</code>), or refutable <code>let &lt;pat&gt; = &lt;expr&gt; else { &lt;diverge&gt; }</code> guards (requiring the <code>else</code> block to diverge via <code>return</code>/<code>break</code>/<code>continue</code>). Assignment targets include names, fields and indices. Compound forms are <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>&amp;=</code>, <code>|=</code>, <code>^=</code>, <code>&lt;&lt;=</code> and <code>&gt;&gt;=</code>. A <code>mutate</code> block groups changes to a named value for invariant checking.</p>
         </div>
         <div class="syntax-entry" id="operators">
           <h3><a href="#operators">Operators</a></h3>
@@ -174,16 +175,16 @@ p &amp;&amp; q  p || q  opt ?? fallback  p =&gt; q</code></pre>
           <h3><a href="#value-forms">Construction, projection, indexing and slicing</a></h3>
           <pre><code>()    (x,)    (x, y)    pair.0
 []    [a, b]    [0; 16]    xs[i]    b[i]    b[i] = b'A'
-s[0..5]    b[a..b]    xs[1..=3]    Point { x, y }.x</code></pre>
-          <p>Use parentheses for grouping or tuples. A bracketed sequence builds a list, and a semicolon with a literal count repeats an element for a fixed array. Indexing works on <code>List</code>, fixed arrays, and <code>Bytes</code> (including <code>b[i] = v</code> and compound <code>b[i] ^= v</code>), and range indexing (<code>a..b</code> / <code>a..=b</code>) slices <code>Text</code>, <code>Bytes</code>, and <code>List</code>. Qualified and versioned record constructors use the same brace form.</p>
+s[..5]    s[7..]    b[a..b]    xs[1..=3]    xs[..]    Point { x, y }.x</code></pre>
+          <p>Use parentheses for grouping or tuples. A bracketed sequence builds a list (non-empty constant scalar lists and fixed arrays, including top-level <code>const</code> lookup tables, compile directly into zero-allocation immortal <code>.rodata</code> objects with copy-on-write safety on mutation), and a semicolon with a literal count repeats an element for a fixed array. Indexing works on <code>List</code>, fixed arrays, and <code>Bytes</code> (including <code>b[i] = v</code> and compound <code>b[i] ^= v</code>), and both closed and open-ended range indexing (<code>a..b</code>, <code>a..=b</code>, <code>..b</code>, <code>..=b</code>, <code>a..</code>, <code>..</code>) slices <code>Text</code>, <code>Bytes</code>, and <code>List</code>. Qualified and versioned record constructors use the same brace form.</p>
         </div>
         <div class="syntax-entry" id="calls">
           <h3><a href="#calls">Calls, closures and propagation</a></h3>
           <pre><code>f(x, y)    f(key = v)    f[Int](x)
-xs.push(v)    xs.pop()    xs.extend(ys)    xs.clear()    opt.unwrap_or(0)
-buf.push(b'A')    buf.append_range(src, 0, n)    buf.clear()    txt.len()
+xs.push(v)    xs.pop()    xs.extend(ys)    xs.clear()    opt.ok_or("missing")
+buf.push_u32_be(n)    buf.read_u32_be(0)    buf.append_range(src, 0, n)    txt.byte_at(0)
 |x Int| x + 1    || 42    parse(input)?</code></pre>
-          <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Core container methods (<code>List.{len, is_empty, push, pop, clear, extend}</code>, <code>Bytes.{len, is_empty, push, append, append_range, push_text, clear, to_text}</code>, <code>Text.{len, is_empty}</code>, <code>Option.{is_some, is_none, unwrap_or}</code>, <code>Result.{is_ok, is_err, unwrap_or}</code>) are built in with zero imports and Perceus O(1) <code>clear</code>/<code>pop</code> and single-grow bulk <code>extend</code>/<code>append_range</code>. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
+          <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Core container and protocol methods (<code>List.{len, is_empty, push, pop, clear, extend}</code>, <code>Bytes.{len, is_empty, push, append, append_range, push_text, clear, to_text, push_u{16,32,64}_{le,be}, read_u{16,32,64}_{le,be}, write_u{16,32,64}_{le,be}}</code>, <code>Text.{len, is_empty, byte_at, to_bytes}</code>, <code>Option.{is_some, is_none, unwrap_or, ok_or}</code>, <code>Result.{is_ok, is_err, unwrap_or, ok, err}</code>) are built in with zero imports and Perceus O(1) <code>clear</code>/<code>pop</code> and single-grow bulk <code>extend</code>/<code>append_range</code>. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
         </div>
         <div class="syntax-entry" id="casts">
           <h3><a href="#casts">Conversions</a></h3>
@@ -217,9 +218,9 @@ phase(store) { … }</code></pre>
         <h2 id="verification">Contracts and verification</h2>
         <div class="syntax-entry" id="nonnegative">
           <h3><a href="#nonnegative">Refinement aliases and numeric constraints</a></h3>
-          <pre><code>type NonNegative[T] = T where self &gt;= 0
-pub fn value() NonNegative[Int] { 3 }</code></pre>
-          <p>This spelling already works for Int and Float64 examples. The verifier rejects a returned −1 for Int. The alias alone does not restrict T to numeric types. A Bool instantiation passed checking in a probe. The parser also discards interface bounds written on an alias parameter. Function bounds such as [T Marked] are checked at calls. A sound numeric bound for this example needs a decision about ordering, zero and which types can supply both.</p>
+          <pre><code>type NonNegativeOf[T Zero + PartialOrd] = T where self &gt;= 0
+pub fn value() NonNegativeOf[Int] { 3 }</code></pre>
+          <p>Generic refinement type aliases retain and check interface bounds on their type parameters (for example <code>std.core.ops.NonNegativeOf[T Zero + PartialOrd]</code>, which rejects non-ordered types like <code>Bool</code> while accepting <code>Int</code> and <code>Float64</code> and rejecting negative values such as <code>-1</code>). Unconstrained aliases like <code>type NonNegative[T] = T where self &gt;= 0</code> remain legal when the caller does not require an interface bound, and function bounds such as <code>[T Marked]</code> are checked at every call site.</p>
         </div>
         <div class="syntax-entry" id="contracts">
           <h3><a href="#contracts">Predicates, preconditions and postconditions</a></h3>
