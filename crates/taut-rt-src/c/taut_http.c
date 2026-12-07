@@ -1,4 +1,32 @@
+/* Single-source C11 HTTP/SSE streaming transport (`taut-rt-src/c/taut_http.c`)
+ * Shared bit-for-bit between Cranelift JIT (`taut-rt`) and Native LLVM AOT (`taut-llvm`).
+ * Pure transport ONLY — zero JSON, zero vendor/LLM protocol logic. */
 
+static char* taut_http_cstr_copy(int64_t s) {
+    if (s == 0) {
+        char* empty = (char*)malloc(1);
+        if (empty) empty[0] = '\0';
+        return empty;
+    }
+    TautObj* hdr = (TautObj*)(uintptr_t)s;
+    size_t n = hdr->len > 0 ? (size_t)hdr->len : 0;
+    char* out = (char*)malloc(n + 1);
+    if (!out) return NULL;
+    if (n > 0) memcpy(out, (const void*)hdr->fields, n);
+    out[n] = '\0';
+    return out;
+}
+
+static char* taut_http_dup_cstr(const char* src) {
+    size_t n = src ? strlen(src) : 0;
+    char* out = (char*)malloc(n + 1);
+    if (!out) return NULL;
+    if (n > 0) memcpy(out, src, n);
+    out[n] = '\0';
+    return out;
+}
+
+#if !defined(_WIN32)
 #include <curl/curl.h>
 #include <pthread.h>
 
@@ -32,7 +60,12 @@ typedef struct {
 
 static void http_push_line(TautHttpStream* st, const char* data, size_t len) {
     HttpLineNode* node = (HttpLineNode*)malloc(sizeof(HttpLineNode));
+    if (!node) return;
     node->data = (char*)malloc(len + 1);
+    if (!node->data) {
+        free(node);
+        return;
+    }
     if (len > 0) memcpy(node->data, data, len);
     node->data[len] = '\0';
     node->len = len;
@@ -94,7 +127,7 @@ static void* taut_http_thread(void* arg) {
     CURL* curl = curl_easy_init();
     if (!curl) {
         pthread_mutex_lock(&st->mu);
-        st->err = strdup("curl_easy_init failed");
+        st->err = taut_http_dup_cstr("curl_easy_init failed");
         st->done = 1;
         pthread_cond_signal(&st->cv);
         pthread_mutex_unlock(&st->mu);
@@ -117,7 +150,7 @@ static void* taut_http_thread(void* arg) {
         p = nl + 1;
     }
     curl_easy_setopt(curl, CURLOPT_URL, st->url);
-    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, st->method[0] ? st->method : "POST");
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, (st->method && st->method[0]) ? st->method : "POST");
     if (slist) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
     if (st->body_len > 0) {
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, st->body);
@@ -159,25 +192,26 @@ static void* taut_http_thread(void* arg) {
 
 int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t body) {
     TautHttpStream* st = (TautHttpStream*)calloc(1, sizeof(TautHttpStream));
+    if (!st) return 0;
     pthread_mutex_init(&st->mu, NULL);
     pthread_cond_init(&st->cv, NULL);
-    st->method = taut_cstr_copy(method);
-    st->url = taut_cstr_copy(url);
-    st->headers = taut_cstr_copy(headers);
+    st->method = taut_http_cstr_copy(method);
+    st->url = taut_http_cstr_copy(url);
+    st->headers = taut_http_cstr_copy(headers);
     if (body != 0) {
         TautObj* hdr = (TautObj*)(uintptr_t)body;
-        st->body_len = (size_t)hdr->len;
+        st->body_len = hdr->len > 0 ? (size_t)hdr->len : 0;
         st->body = (char*)malloc(st->body_len + 1);
-        if (st->body_len > 0) memcpy(st->body, (const void*)hdr->fields, st->body_len);
-        st->body[st->body_len] = '\0';
+        if (st->body && st->body_len > 0) memcpy(st->body, (const void*)hdr->fields, st->body_len);
+        if (st->body) st->body[st->body_len] = '\0';
     }
     pthread_create(&st->th, NULL, taut_http_thread, st);
     return (int64_t)(uintptr_t)st;
 }
 
 int64_t taut_sys_http_sse_open(int64_t url, int64_t bearer, int64_t body) {
-    char* b = taut_cstr_copy(bearer);
-    size_t bl = strlen(b);
+    char* b = taut_http_cstr_copy(bearer);
+    size_t bl = b ? strlen(b) : 0;
     size_t hl = bl + 128;
     char* h = (char*)malloc(hl);
     if (bl > 0) snprintf(h, hl, "Content-Type: application/json\nAccept: text/event-stream\nAuthorization: Bearer %s\n", b);
@@ -256,3 +290,128 @@ int64_t taut_sys_http_sse_close(int64_t handle) {
     free(st);
     return 0;
 }
+#else
+/* Windows native fallback via built-in `curl.exe` line streaming (zero external libcurl.lib dependency). */
+typedef struct {
+    FILE* pipe;
+    int eof;
+    char* err;
+    char* body_file;
+} TautWinHttpStream;
+
+int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t body) {
+    TautWinHttpStream* st = (TautWinHttpStream*)calloc(1, sizeof(TautWinHttpStream));
+    if (!st) return 0;
+    char* m = taut_http_cstr_copy(method);
+    char* u = taut_http_cstr_copy(url);
+    char* h = taut_http_cstr_copy(headers);
+    size_t cmd_cap = strlen(u) + (h ? strlen(h) : 0) + 512;
+    char* cmd = (char*)malloc(cmd_cap);
+    if (!cmd) {
+        free(m); free(u); free(h);
+        st->err = taut_http_dup_cstr("out of memory");
+        st->eof = 1;
+        return (int64_t)(uintptr_t)st;
+    }
+    size_t pos = (size_t)snprintf(cmd, cmd_cap, "curl.exe -sS -N -L --max-time 300 -X \"%s\"", (m && m[0]) ? m : "POST");
+    char* p = h;
+    while (p && *p) {
+        char* nl = strchr(p, '\n');
+        size_t l = nl ? (size_t)(nl - p) : strlen(p);
+        while (l > 0 && (p[l - 1] == '\r' || p[l - 1] == ' ')) l--;
+        if (l > 0 && memchr(p, ':', l) && pos + l + 16 < cmd_cap) {
+            pos += (size_t)snprintf(cmd + pos, cmd_cap - pos, " -H \"%.*s\"", (int)l, p);
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (body != 0) {
+        TautObj* hdr = (TautObj*)(uintptr_t)body;
+        size_t blen = hdr->len > 0 ? (size_t)hdr->len : 0;
+        if (blen > 0) {
+            char tmp_path[MAX_PATH];
+            char tmp_dir[MAX_PATH];
+            if (GetTempPathA(MAX_PATH, tmp_dir) > 0 && GetTempFileNameA(tmp_dir, "tht", 0, tmp_path) > 0) {
+                FILE* bf = fopen(tmp_path, "wb");
+                if (bf) {
+                    fwrite((const void*)hdr->fields, 1, blen, bf);
+                    fclose(bf);
+                    st->body_file = taut_http_dup_cstr(tmp_path);
+                    pos += (size_t)snprintf(cmd + pos, cmd_cap - pos, " --data-binary \"@%s\"", tmp_path);
+                }
+            }
+        }
+    }
+    snprintf(cmd + pos, cmd_cap - pos, " \"%s\"", u ? u : "");
+    st->pipe = _popen(cmd, "rb");
+    if (!st->pipe) {
+        st->err = taut_http_dup_cstr("failed to invoke curl.exe");
+        st->eof = 1;
+    }
+    free(cmd); free(m); free(u); free(h);
+    return (int64_t)(uintptr_t)st;
+}
+
+int64_t taut_sys_http_sse_open(int64_t url, int64_t bearer, int64_t body) {
+    char* b = taut_http_cstr_copy(bearer);
+    size_t bl = b ? strlen(b) : 0;
+    size_t hl = bl + 128;
+    char* h = (char*)malloc(hl);
+    if (bl > 0) snprintf(h, hl, "Content-Type: application/json\nAccept: text/event-stream\nAuthorization: Bearer %s\n", b);
+    else snprintf(h, hl, "Content-Type: application/json\nAccept: text/event-stream\n");
+    free(b);
+    int64_t m = taut_text_new((int64_t)(uintptr_t)"POST", 4);
+    int64_t hs = taut_text_new((int64_t)(uintptr_t)h, (int64_t)strlen(h));
+    free(h);
+    int64_t res = taut_sys_http_open(m, url, hs, body);
+    taut_rc_dec(m);
+    taut_rc_dec(hs);
+    return res;
+}
+
+int64_t taut_sys_http_sse_next_line(int64_t handle) {
+    if (handle == 0) return taut_text_new(0, 0);
+    TautWinHttpStream* st = (TautWinHttpStream*)(uintptr_t)handle;
+    if (!st->pipe || st->eof) return taut_text_new(0, 0);
+    size_t cap = 1024, len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) { st->eof = 1; return taut_text_new(0, 0); }
+    int ch;
+    while ((ch = fgetc(st->pipe)) != EOF) {
+        if (ch == '\n') break;
+        if (len + 1 >= cap) { cap *= 2; buf = (char*)realloc(buf, cap); }
+        buf[len++] = (char)ch;
+    }
+    if (ch == EOF && len == 0) {
+        st->eof = 1;
+        free(buf);
+        return taut_text_new(0, 0);
+    }
+    if (len > 0 && buf[len - 1] == '\r') len--;
+    int64_t res = taut_text_new((int64_t)(uintptr_t)buf, (int64_t)len);
+    free(buf);
+    return res;
+}
+
+int64_t taut_sys_http_sse_eof(int64_t handle) {
+    if (handle == 0) return 1;
+    TautWinHttpStream* st = (TautWinHttpStream*)(uintptr_t)handle;
+    return st->eof ? 1 : 0;
+}
+
+int64_t taut_sys_http_sse_error(int64_t handle) {
+    if (handle == 0) return taut_text_new(0, 0);
+    TautWinHttpStream* st = (TautWinHttpStream*)(uintptr_t)handle;
+    return st->err ? taut_text_new((int64_t)(uintptr_t)st->err, (int64_t)strlen(st->err)) : taut_text_new(0, 0);
+}
+
+int64_t taut_sys_http_sse_close(int64_t handle) {
+    if (handle == 0) return 0;
+    TautWinHttpStream* st = (TautWinHttpStream*)(uintptr_t)handle;
+    if (st->pipe) _pclose(st->pipe);
+    if (st->body_file) { remove(st->body_file); free(st->body_file); }
+    free(st->err);
+    free(st);
+    return 0;
+}
+#endif

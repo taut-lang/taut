@@ -252,7 +252,7 @@ int main(int argc, char** argv) {{
 
 pub(crate) const TAUT_AOT_OS_C: &str = taut_rt_src::OS_C_SRC;
 
-pub(crate) const TAUT_AOT_HTTP_C: &str = include_str!("../runtime/c/taut_aot_http.c");
+pub(crate) const TAUT_AOT_HTTP_C: &str = taut_rt_src::HTTP_C_SRC;
 
 
 pub(crate) const TAUT_NONATOMIC_RC_IR_HELPERS: &str = include_str!("../runtime/ir/nonatomic_rc_helpers.ll");

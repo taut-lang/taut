@@ -58,3 +58,6 @@ pub const SYNC_C_SRC: &str = include_str!("../c/taut_sync.c");
 
 /// Authoritative C11 SIMD, IEEE-754 Float16/BFloat16 & volatile memory runtime source for Cranelift JIT.
 pub const SIMD_RT_C_SRC: &str = include_str!("../c/taut_simd_rt.c");
+
+/// Authoritative cross-OS HTTP/SSE line-stream transport C source shared between Cranelift JIT and Native LLVM AOT.
+pub const HTTP_C_SRC: &str = include_str!("../c/taut_http.c");

@@ -2528,3 +2528,7 @@ int64_t taut_async_wait_hint(int64_t frame) {
 #ifdef TAUT_INCLUDE_SIMD
 #  include "taut_simd_rt.c"
 #endif
+
+#ifdef TAUT_INCLUDE_HTTP
+#  include "taut_http.c"
+#endif
