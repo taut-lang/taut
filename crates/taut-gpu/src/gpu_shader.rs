@@ -4789,4 +4789,45 @@ pub fn main() Int { 0 }
         assert!(cuda.contains("__shared__ int sh_i[64];"), "missing CUDA int shared:\n{}", cuda);
         assert!(cuda.contains("__shared__ unsigned int sh_u[64];"), "missing CUDA uint shared:\n{}", cuda);
     }
+
+    #[test]
+    fn round7_p1_bidirectional_f32_literals_in_msl_wgsl_cuda() {
+        let src = r#"
+import std.nn.gpu
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_f32_lit_ops(inp List[Float32], inout out List[Float32], n UInt32) {
+    let i = gpu_global_id_x()
+    if i < (n as Int) {
+        var acc Float32 = 0.0
+        let x = inp[i]
+        let inv = 1.0 / (x + 1.0)
+        let clipped = if x >= 0.0 { inv } else { -1.0 }
+        acc = clipped * 0.5
+        out[i] = acc
+    }
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+
+        let msl = emit_msl(&prog, &rep.mir);
+        assert!(msl.contains("0.0f") && msl.contains("1.0f"), "expected MSL f32 literals:\n{}", msl);
+
+        let cuda = emit_cuda(&prog, &rep.mir);
+        assert!(cuda.contains("0.0f") && cuda.contains("1.0f"), "expected CUDA f32 literals:\n{}", cuda);
+    }
 }

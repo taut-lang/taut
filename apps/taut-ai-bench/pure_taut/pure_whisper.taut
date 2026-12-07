@@ -300,7 +300,7 @@ fn whisper_read_file(path Text) Result[Bytes, Text] {
 }
 
 pure fn build_gpu_mel_trig_table() List[Float32] {
-    var tbl List[Float32] = list_filled(1200, 0.0 as Float32)
+    var tbl List[Float32] = list_filled(1200, 0.0)
     let win = whisper_audio.build_whisper_hann_window()
     var i = 0
     while i < 400 {

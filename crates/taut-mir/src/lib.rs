@@ -1560,13 +1560,15 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some(d)
             }
-            ExprKind::ArrayRepeat { value, .. } => {
+            ExprKind::ArrayRepeat { value, len } => {
                 let v = self.lower_expr(value, None)?;
+                let n = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: n, val: *len as i64 });
                 let d = self.fresh_val(MirType::Any);
                 self.emit(MirInst::Call {
                     dst: d,
-                    callee: "__arr_repeat".into(),
-                    args: vec![v],
+                    callee: "list_filled".into(),
+                    args: vec![n, v],
                     ty: MirType::Any,
                 });
                 Some(d)

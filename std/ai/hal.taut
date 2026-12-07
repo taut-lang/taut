@@ -57,14 +57,22 @@ pub fn ai_dispatch(
 }
 pub fn ai_dispatch_typed(
     pipe_h Int,
-    b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,
-    b3 Int, o3 Int, b4 Int, o4 Int, b5 Int, o5 Int,
-    n_bufs Int,
     params Bytes,
-    gx Int, gy Int, gz Int,
-    tx Int, ty Int, tz Int,
+    b0 Int = 0, o0 Int = 0,
+    b1 Int = 0, o1 Int = 0,
+    b2 Int = 0, o2 Int = 0,
+    b3 Int = 0, o3 Int = 0,
+    b4 Int = 0, o4 Int = 0,
+    b5 Int = 0, o5 Int = 0,
+    n_bufs Int = 0,
+    gx Int = 1, gy Int = 1, gz Int = 1,
+    tx Int = 1, ty Int = 1, tz Int = 1,
 ) Bool {
-    hal.gpu_dispatch_typed(pipe_h, b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5, n_bufs, params, gx, gy, gz, tx, ty, tz)
+    hal.gpu_dispatch_typed(
+        pipe_h, params,
+        b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5,
+        n_bufs, gx, gy, gz, tx, ty, tz,
+    )
 }
 pub pure fn ai_ceil_div(a Int, b Int) Int { hal.ceil_div(a, b) }
 

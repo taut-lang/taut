@@ -246,7 +246,7 @@ pub pure fn resize_rgb_bilinear(img RgbImage, dst_w Int, dst_h Int) RgbImage {
 /// Converts an `RgbImage` into SigLIP CHW FP32 `[3, H, W]` with `(x/255.0 - 0.5) / 0.5`.
 pub pure fn normalize_siglip_chw(img RgbImage) List[Float32] {
     let hw = img.width * img.height
-    var out List[Float32] = list_filled(3 * hw, 0.0 as Float32)
+    var out List[Float32] = list_filled(3 * hw, 0.0)
     let rescale = 1.0 / 255.0
     var i = 0
     while i < hw {

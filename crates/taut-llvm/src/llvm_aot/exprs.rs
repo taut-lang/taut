@@ -807,6 +807,26 @@ impl<'a> LlvmFnGen<'a> {
         want_owned: bool,
         expected_ty: Option<&TypeExpr>,
     ) -> Result<String, String> {
+        let inferred_nf = if expected_ty.is_none() {
+            let check_e = |e: &Expr| -> Option<TypeExpr> {
+                let ty = self.infer_expr_type(e);
+                match scalar_kind_of_ty(&ty, self.alias_bases) {
+                    Some(ScalarKind::F32) => Some(named_ty("Float32")),
+                    Some(ScalarKind::F16) => Some(named_ty("Float16")),
+                    Some(ScalarKind::BF16) => Some(named_ty("BFloat16")),
+                    _ => None,
+                }
+            };
+            let t_nf = then_block.tail.as_deref().and_then(check_e);
+            let e_nf = else_branch.and_then(|eb| match &eb.kind {
+                ExprKind::Block(b) => b.tail.as_deref().and_then(check_e),
+                _ => check_e(eb),
+            });
+            t_nf.or(e_nf)
+        } else {
+            None
+        };
+        let eff_expected = expected_ty.or(inferred_nf.as_ref());
         let mut ctemps = Vec::new();
         let c = self.lower_expr_borrowed(cond, &mut ctemps)?;
         if self.terminated {
@@ -828,7 +848,7 @@ impl<'a> LlvmFnGen<'a> {
             "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n",
             cmp, c, cmp, tl, el, tl
         ));
-        let tv = self.lower_block(then_block, want_owned, expected_ty)?;
+        let tv = self.lower_block(then_block, want_owned, eff_expected)?;
         let then_term = self.terminated;
         if !then_term {
             self.code.push_str(&format!(
@@ -841,10 +861,10 @@ impl<'a> LlvmFnGen<'a> {
         let ev = match else_branch {
             Some(eb) => {
                 if want_owned {
-                    self.lower_expr_owned(eb, expected_ty)?
+                    self.lower_expr_owned(eb, eff_expected)?
                 } else {
                     let mut etemps = Vec::new();
-                    let v = self.lower_expr_borrowed_expected(eb, expected_ty, &mut etemps)?;
+                    let v = self.lower_expr_borrowed_expected(eb, eff_expected, &mut etemps)?;
                     if !self.terminated {
                         self.flush_temps(&etemps);
                     }
@@ -1057,6 +1077,24 @@ impl<'a> LlvmFnGen<'a> {
         expected_ty: Option<&TypeExpr>,
     ) -> Result<String, String> {
         let scrutinee_ty = self.infer_expr_type(scrutinee);
+        let inferred_match_nf = if expected_ty.is_none() {
+            arms.iter().find_map(|arm| {
+                let mut av = BTreeMap::new();
+                for p in &arm.patterns {
+                    self.bind_pattern_types_for_infer(&scrutinee_ty, p, &mut av);
+                }
+                let ty = self.infer_expr_type_with(&arm.body, &av);
+                match scalar_kind_of_ty(&ty, self.alias_bases) {
+                    Some(ScalarKind::F32) => Some(named_ty("Float32")),
+                    Some(ScalarKind::F16) => Some(named_ty("Float16")),
+                    Some(ScalarKind::BF16) => Some(named_ty("BFloat16")),
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
+        let expected_ty = expected_ty.or(inferred_match_nf.as_ref());
 
         // Unboxed `Option[Scalar]` fast path: `match f(args...) { Some(x) => ..., None => ... }`
         // calls `@f__opt_unboxed -> { i1, i64 }` directly with ZERO heap allocation!
@@ -1175,7 +1213,7 @@ impl<'a> LlvmFnGen<'a> {
                             self.lower_expr_owned(&arm.body, expected_ty)?
                         } else {
                             let mut atemps = Vec::new();
-                            let v = self.lower_expr_borrowed(&arm.body, &mut atemps)?;
+                            let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
                             if !self.terminated {
                                 self.flush_temps(&atemps);
                             }
@@ -1361,7 +1399,7 @@ impl<'a> LlvmFnGen<'a> {
                 }
             } else {
                 let mut atemps = Vec::new();
-                let v = self.lower_expr_borrowed(&arm.body, &mut atemps)?;
+                let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
                 if !self.terminated {
                     self.flush_temps(&atemps);
                 }
@@ -1427,7 +1465,7 @@ impl<'a> LlvmFnGen<'a> {
                     for (fname, fexpr) in fields {
                         if let Some(cfl) = c_lay.fields.iter().find(|f| f.name == *fname) {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(fexpr, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(fexpr, Some(&cfl.ty), &mut temps)?;
                             if self.terminated {
                                 self.temp_rc_scopes.pop();
                                 return Ok("0".into());
@@ -1478,7 +1516,7 @@ impl<'a> LlvmFnGen<'a> {
                             self.lower_expr_owned(fexpr, Some(&fl.ty))?
                         } else {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(fexpr, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(fexpr, Some(&fl.ty), &mut temps)?;
                             if !self.terminated {
                                 self.flush_temps(&temps);
                             }
@@ -1509,7 +1547,7 @@ impl<'a> LlvmFnGen<'a> {
                 let (elem_ty, alen, stride, elem_is_rc) = self.array_layout(&arr_ty).unwrap();
                 if !elem_is_rc {
                     let mut temps = Vec::new();
-                    let val = self.lower_expr_borrowed(value, &mut temps)?;
+                    let val = self.lower_expr_borrowed_expected(value, Some(&elem_ty), &mut temps)?;
                     if self.terminated {
                         return Ok("0".into());
                     }
@@ -1608,7 +1646,7 @@ impl<'a> LlvmFnGen<'a> {
                         self.temp_rc_scopes.push(vec![obj.clone()]);
                         for (idx, e) in elems.iter().enumerate() {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(e, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(e, Some(&elem_ty), &mut temps)?;
                             if self.terminated {
                                 self.temp_rc_scopes.pop();
                                 return Ok("0".into());
@@ -1685,7 +1723,7 @@ impl<'a> LlvmFnGen<'a> {
                     self.temp_rc_scopes.push(vec![obj.clone()]);
                     for (idx, e) in elems.iter().enumerate() {
                         let mut temps = Vec::new();
-                        let vv = self.lower_expr_borrowed(e, &mut temps)?;
+                        let vv = self.lower_expr_borrowed_expected(e, exp_et.as_ref(), &mut temps)?;
                         if self.terminated {
                             self.temp_rc_scopes.pop();
                             return Ok("0".into());
@@ -1731,7 +1769,7 @@ impl<'a> LlvmFnGen<'a> {
                     self.temp_rc_scopes.push(vec![obj.clone()]);
                     for (idx, e) in elems.iter().enumerate() {
                         let mut temps = Vec::new();
-                        let vv = self.lower_expr_borrowed(e, &mut temps)?;
+                        let vv = self.lower_expr_borrowed_expected(e, exp_et.as_ref(), &mut temps)?;
                         if self.terminated {
                             self.temp_rc_scopes.pop();
                             return Ok("0".into());

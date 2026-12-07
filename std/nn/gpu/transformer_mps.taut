@@ -72,7 +72,7 @@ pub fn tf_rmsnorm_f16(
     let d_model = params[1] as Int
     if row < seq_len && d_model > 0 {
         let base = row * d_model
-        var ss Float32 = 0.0 as Float32
+        var ss Float32 = 0.0
         var i = 0
         while i < d_model {
             let v Float32 = x[base + i] as Float32
@@ -80,7 +80,7 @@ pub fn tf_rmsnorm_f16(
             i += 1
         }
         let mean_sq Float32 = ss / (d_model as Float32)
-        let inv Float32 = gpu_rsqrt(mean_sq + (0.00001 as Float32))
+        let inv Float32 = gpu_rsqrt(mean_sq + 0.00001)
         var j = 0
         while j < d_model {
             let xv Float32 = x[base + j] as Float32
@@ -111,7 +111,7 @@ pub fn tf_rope_f16(
         let t = rem / n_h
         let abs_pos = start_pos + t
         let exp_arg Float32 = ((2 * pair) as Float32) / (d_head as Float32)
-        let inv_freq Float32 = (1.0 as Float32) / gpu_pow(10000.0 as Float32, exp_arg)
+        let inv_freq Float32 = 1.0 / gpu_pow(10000.0f32, exp_arg)
         let angle Float32 = (abs_pos as Float32) * inv_freq
         let c Float32 = gpu_cos(angle)
         let s Float32 = gpu_sin(angle)
@@ -227,7 +227,7 @@ pub fn tf_swiglu_f16(
     if tid < total {
         let g Float32 = gate[tid] as Float32
         let u Float32 = up[tid] as Float32
-        let silu Float32 = g / ((1.0 as Float32) + gpu_exp(-g))
+        let silu Float32 = g / (1.0 + gpu_exp(-g))
         out[tid] = (silu * u) as Float16
     }
 }
@@ -856,15 +856,15 @@ pub pure fn argmax_f16(logits List[Float16]) Int {
 // =========================================================================
 
 pure fn cpu_rmsnorm_row(x List[Float32], x_off Int, w List[Float16], w_off Int, d Int) List[Float32] {
-    var ss Float32 = 0.0 as Float32
+    var ss Float32 = 0.0
     var i = 0
     while i < d {
         let v = x[x_off + i]
         ss = ss + v * v
         i += 1
     }
-    let inv = gpu_rsqrt(ss / (d as Float32) + (0.00001 as Float32))
-    var out List[Float32] = list_filled(d, 0.0 as Float32)
+    let inv = gpu_rsqrt(ss / (d as Float32) + 0.00001)
+    var out List[Float32] = list_filled(d, 0.0)
     var j = 0
     while j < d {
         out[j] = x[x_off + j] * inv * (w[w_off + j] as Float32)
@@ -874,10 +874,10 @@ pure fn cpu_rmsnorm_row(x List[Float32], x_off Int, w List[Float16], w_off Int, 
 }
 
 pure fn cpu_matvec_t_f16(x List[Float32], w List[Float16], w_off Int, out_d Int, in_d Int) List[Float32] {
-    var out List[Float32] = list_filled(out_d, 0.0 as Float32)
+    var out List[Float32] = list_filled(out_d, 0.0)
     var o = 0
     while o < out_d {
-        var acc Float32 = 0.0 as Float32
+        var acc Float32 = 0.0
         let row_off = w_off + o * in_d
         var k = 0
         while k < in_d {
@@ -901,9 +901,9 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
     let kv_dim = n_kv * d_head
     let d_ff = c.d_ff
     let group_size = n_heads / n_kv
-    let inv_sqrt_dh = (1.0 as Float32) / gpu_sqrt(d_head as Float32)
+    let inv_sqrt_dh = 1.0 / gpu_sqrt(d_head as Float32)
 
-    var x List[Float32] = list_filled(seq_len * d_model, 0.0 as Float32)
+    var x List[Float32] = list_filled(seq_len * d_model, 0.0)
     var t = 0
     while t < seq_len {
         let tok = tokens[t]
@@ -915,12 +915,12 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
         t += 1
     }
 
-    var q_all List[Float32] = list_filled(seq_len * d_model, 0.0 as Float32)
-    var k_all List[Float32] = list_filled(seq_len * kv_dim, 0.0 as Float32)
-    var v_all List[Float32] = list_filled(seq_len * kv_dim, 0.0 as Float32)
-    var ctx List[Float32] = list_filled(d_model, 0.0 as Float32)
-    var sc List[Float32] = list_filled(seq_len, 0.0 as Float32)
-    var act List[Float32] = list_filled(d_ff, 0.0 as Float32)
+    var q_all List[Float32] = list_filled(seq_len * d_model, 0.0)
+    var k_all List[Float32] = list_filled(seq_len * kv_dim, 0.0)
+    var v_all List[Float32] = list_filled(seq_len * kv_dim, 0.0)
+    var ctx List[Float32] = list_filled(d_model, 0.0)
+    var sc List[Float32] = list_filled(seq_len, 0.0)
+    var act List[Float32] = list_filled(d_ff, 0.0)
 
     var layer = 0
     while layer < c.n_layers {
@@ -943,7 +943,7 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
             while h < n_heads {
                 var p = 0
                 while p < d_head / 2 {
-                    let freq = (1.0 as Float32) / gpu_pow(10000.0 as Float32, ((2 * p) as Float32) / (d_head as Float32))
+                    let freq = 1.0f32 / gpu_pow(10000.0f32, ((2 * p) as Float32) / (d_head as Float32))
                     let ang = (ti as Float32) * freq
                     let cv = gpu_cos(ang)
                     let sv = gpu_sin(ang)
@@ -960,7 +960,7 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
             while kh < n_kv {
                 var p = 0
                 while p < d_head / 2 {
-                    let freq = (1.0 as Float32) / gpu_pow(10000.0 as Float32, ((2 * p) as Float32) / (d_head as Float32))
+                    let freq = 1.0f32 / gpu_pow(10000.0f32, ((2 * p) as Float32) / (d_head as Float32))
                     let ang = (ti as Float32) * freq
                     let cv = gpu_cos(ang)
                     let sv = gpu_sin(ang)
@@ -995,7 +995,7 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
                 var mx Float32 = (-1000000.0) as Float32
                 var s = 0
                 while s < attn_len {
-                    var dot Float32 = 0.0 as Float32
+                    var dot Float32 = 0.0
                     var d = 0
                     while d < d_head {
                         dot = dot + q_all[t2 * d_model + h * d_head + d] * k_all[s * kv_dim + kv_h * d_head + d]
@@ -1006,7 +1006,7 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
                     if val > mx { mx = val }
                     s += 1
                 }
-                var sum_e Float32 = 0.0 as Float32
+                var sum_e Float32 = 0.0
                 var s2 = 0
                 while s2 < attn_len {
                     let e = gpu_exp(sc[s2] - mx)
@@ -1016,7 +1016,7 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
                 }
                 var d2 = 0
                 while d2 < d_head {
-                    var acc Float32 = 0.0 as Float32
+                    var acc Float32 = 0.0
                     var s3 = 0
                     while s3 < attn_len {
                         acc = acc + (sc[s3] / sum_e) * v_all[s3 * kv_dim + kv_h * d_head + d2]
@@ -1041,7 +1041,7 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
             var fi = 0
             while fi < d_ff {
                 let g = gate[fi]
-                act[fi] = (g / ((1.0 as Float32) + gpu_exp(-g))) * up[fi]
+                act[fi] = (g / (1.0f32 + gpu_exp(-g))) * up[fi]
                 fi += 1
             }
             let down = cpu_matvec_t_f16(act, w.w_down, wff_out_off, d_model, d_ff)

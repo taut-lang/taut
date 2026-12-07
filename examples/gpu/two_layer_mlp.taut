@@ -16,11 +16,11 @@ pub fn model(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Tensor2D, w2 tens
 }
 
 pub fn main() Int {
-    let a = tensor.tensor2d_from_data(2,3,[1.0 as Float32,-2.0 as Float32,0.5 as Float32,4.0 as Float32,1.0 as Float32,-1.0 as Float32])
-    let w = tensor.tensor2d_from_data(3,2,[2.0 as Float32,-1.0 as Float32,3.0 as Float32,0.5 as Float32,4.0 as Float32,2.0 as Float32])
-    let bias = tensor.tensor2d_from_data(1,2,[1.0 as Float32,2.0 as Float32])
-    let w2 = tensor.tensor2d_from_data(2,3,[1.0 as Float32,0.5 as Float32,-2.0 as Float32,3.0 as Float32,-1.0 as Float32,1.0 as Float32])
-    let bias2 = tensor.tensor2d_from_data(1,3,[1.0 as Float32,-2.0 as Float32,2.0 as Float32])
+    let a = tensor.tensor2d_from_data(2,3,[1.0f32,-2.0f32,0.5f32,4.0f32,1.0f32,-1.0f32])
+    let w = tensor.tensor2d_from_data(3,2,[2.0f32,-1.0f32,3.0f32,0.5f32,4.0f32,2.0f32])
+    let bias = tensor.tensor2d_from_data(1,2,[1.0f32,2.0f32])
+    let w2 = tensor.tensor2d_from_data(2,3,[1.0f32,0.5f32,-2.0f32,3.0f32,-1.0f32,1.0f32])
+    let bias2 = tensor.tensor2d_from_data(1,3,[1.0f32,-2.0f32,2.0f32])
     let output = model(a,w,bias,w2,bias2)
     let backend = match runtime.gpu_last_linear_relu_trace() {
         None => -1
@@ -31,7 +31,7 @@ pub fn main() Int {
         }
     }
     print(backend)
-    let expected List[Float32] = [4.0 as Float32,0.0 as Float32,3.0 as Float32,9.0 as Float32,2.0 as Float32,0.0 as Float32]
+    let expected List[Float32] = [4.0f32,0.0f32,3.0f32,9.0f32,2.0f32,0.0f32]
     let cpu_ok = match runtime.gpu_run_mlp(a,w,bias,w2,bias2,CpuOnly) {
         Ok(cpu) => {
             var ok = true

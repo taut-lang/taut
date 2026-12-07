@@ -152,7 +152,7 @@ fn test_safetensors_f32_to_f16_rescaler_with_varbuilder() {
 
 @test
 fn test_whisper_pad_reflect_and_hann_window() {
-    let samples List[Float32] = [0.1 as Float32, 0.2 as Float32, 0.3 as Float32, 0.4 as Float32]
+    let samples List[Float32] = [0.1f32, 0.2f32, 0.3f32, 0.4f32]
     let ref_sig = whisper_audio.whisper_pad_and_reflect(samples)
     assert(len(ref_sig) == whisper_audio.WHISPER_N_SAMPLES + 400)
     // Center starts at index 200; left reflect mirrors samples[1]=0.2 at 199, samples[2]=0.3 at 198

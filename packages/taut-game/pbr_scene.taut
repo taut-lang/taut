@@ -43,9 +43,9 @@ pub fn pbr_tonemap_kernel(hdr List[Float32], inout ldr List[Float32], n UInt32) 
     let i = gpu_global_id_x()
     if i < (n as Int) {
         let v = hdr[i]
-        let pos = if v < (0.0 as Float32) { 0.0 as Float32 } else { v }
-        let num = pos * ((2.51 as Float32) * pos + (0.03 as Float32))
-        let den = pos * ((2.43 as Float32) * pos + (0.59 as Float32)) + (0.14 as Float32)
+        let pos = if v < 0.0f32 { 0.0f32 } else { v }
+        let num = pos * (2.51f32 * pos + 0.03f32)
+        let den = pos * (2.43f32 * pos + 0.59f32) + 0.14f32
         ldr[i] = num / den
     }
 }

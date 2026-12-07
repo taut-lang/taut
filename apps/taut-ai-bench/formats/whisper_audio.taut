@@ -176,7 +176,7 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
     }
 
     let num_samples = data_sz / 2
-    var samples List[Float32] = list_filled(num_samples, 0.0 as Float32)
+    var samples List[Float32] = list_filled(num_samples, 0.0)
     let inv32768 = 1.0 / 32768.0
     var i = 0
     while i < num_samples {
@@ -233,7 +233,7 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
         i += 1
     }
 
-    var filters List[Float32] = list_filled(WHISPER_N_MELS * WHISPER_N_FREQS, 0.0 as Float32)
+    var filters List[Float32] = list_filled(WHISPER_N_MELS * WHISPER_N_FREQS, 0.0)
     var m = 0
     while m < WHISPER_N_MELS {
         let f_lo = f_pts[m]
@@ -262,7 +262,7 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
 pub pure fn whisper_pad_and_reflect(samples List[Float32]) List[Float32] {
     let pad = 200
     let total = WHISPER_N_SAMPLES + 2 * pad
-    var out List[Float32] = list_filled(total, 0.0 as Float32)
+    var out List[Float32] = list_filled(total, 0.0)
     let n_in = len(samples)
     let n_copy = if n_in < WHISPER_N_SAMPLES { n_in } else { WHISPER_N_SAMPLES }
     var i = 0
@@ -282,7 +282,7 @@ pub pure fn whisper_pad_and_reflect(samples List[Float32]) List[Float32] {
 
 /// Periodic Hann window of length `400`: `0.5 * (1 - cos(2*pi*n / 400))`.
 pub pure fn build_whisper_hann_window() List[Float32] {
-    var win List[Float32] = list_filled(WHISPER_N_FFT, 0.0 as Float32)
+    var win List[Float32] = list_filled(WHISPER_N_FFT, 0.0)
     var i = 0
     while i < WHISPER_N_FFT {
         let v = 0.5 * (1.0 - fft.cos_f64(math.TAU * (i as Float) / 400.0))
@@ -350,7 +350,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     var b_im List[Float] = list_filled(16, 0.0)
     var mag List[Float] = list_filled(WHISPER_N_FREQS, 0.0)
 
-    var out List[Float32] = list_filled(WHISPER_N_FRAMES * WHISPER_N_MELS, 0.0 as Float32)
+    var out List[Float32] = list_filled(WHISPER_N_FRAMES * WHISPER_N_MELS, 0.0)
     var max_log = -1000.0
 
     var frame = 0
@@ -469,7 +469,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     while idx < total_mel {
         let v = out[idx]
         let c = if v > floor_v { v } else { floor_v }
-        out[idx] = (c + (4.0 as Float32)) * (0.25 as Float32)
+        out[idx] = (c + 4.0f32) * 0.25f32
         idx += 1
     }
     out

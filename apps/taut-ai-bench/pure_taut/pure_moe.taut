@@ -321,9 +321,9 @@ pub fn run_pure_moe_bench() Int {
     let b_y = gpu_rt.gpu_buf_alloc(d * 4)
 
     // Input x = all 1.0 (length 64)
-    let x_vec List[Float32] = list_filled(d, 1.0 as Float32)
+    let x_vec List[Float32] = list_filled(d, 1.0)
     gpu_rt.gpu_buf_write_f32(b_x, 0, x_vec)
-    let rb_vec List[Float32] = list_filled(n_exp, 0.0 as Float32)
+    let rb_vec List[Float32] = list_filled(n_exp, 0.0)
     gpu_rt.gpu_buf_write_f32(b_rb, 0, rb_vec)
 
     var cache = moe_lru_new(4, exp_stride) // Hard cap = 4 slots < 8 experts!
@@ -350,7 +350,7 @@ pub fn run_pure_moe_bench() Int {
     // Run 4 routing steps selecting pairs (6,7), (2,3), (0,1) [triggers LRU eviction!], then (6,7) [cache hit/miss!]
     let targets_a List[Int] = [6, 2, 0, 2]
     let targets_b List[Int] = [7, 3, 1, 3]
-    var rw List[Float32] = list_filled(n_exp * d, -0.0625 as Float32)
+    var rw List[Float32] = list_filled(n_exp * d, -0.0625)
     var max_err = 0.0
     var step = 0
     while step < 4 {
@@ -359,15 +359,15 @@ pub fn run_pure_moe_bench() Int {
         // Router weights: row ta = +2.0/64 (0.03125), row tb = +1.0/64 (0.015625), others = -4.0/64 (-0.0625)
         var j = 0
         while j < d {
-            rw[ta * d + j] = 0.03125 as Float32
-            rw[tb * d + j] = 0.015625 as Float32
+            rw[ta * d + j] = 0.03125
+            rw[tb * d + j] = 0.015625
             j += 1
         }
         gpu_rt.gpu_buf_write_f32(b_rw, 0, rw)
         j = 0
         while j < d {
-            rw[ta * d + j] = -0.0625 as Float32
-            rw[tb * d + j] = -0.0625 as Float32
+            rw[ta * d + j] = -0.0625
+            rw[tb * d + j] = -0.0625
             j += 1
         }
         let (ids, wts) = run_pure_moe_layer(

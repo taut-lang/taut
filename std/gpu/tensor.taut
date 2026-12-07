@@ -123,7 +123,7 @@ requires len(a.data) == batch * m * k && len(b.data) == batch * k * n
 ensures len(result.shape) == 3 && len(result.data) == batch * m * n
 {
     let total = batch * m * n
-    let zero Float32 = 0.0 as Float32
+    let zero Float32 = 0.0
     var out List[Float32] = list_filled(total, zero)
     var bi = 0
     while bi < batch invariant len(out) == total {
@@ -162,7 +162,7 @@ requires len(x.data) == leading * dim && len(bias.data) == dim
 ensures len(result.shape) == len(x.shape) && len(result.data) == leading * dim
 {
     let total = leading * dim
-    let zero Float32 = 0.0 as Float32
+    let zero Float32 = 0.0
     var out List[Float32] = list_filled(total, zero)
     var row = 0
     while row < leading invariant len(out) == total {
@@ -184,7 +184,7 @@ pub pure fn tensor2d_zeros(
 ensures result.rows == r && result.cols == c && len(result.data) == r * c
 {
     let n = r * c
-    let zero Float32 = 0.0 as Float32
+    let zero Float32 = 0.0
     let data List[Float32] = list_filled(n, zero)
     Tensor2D { rows = r, cols = c, data = data }
 }
@@ -260,7 +260,7 @@ requires len(a.data) == a.rows * a.cols
 ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.rows * a.cols
 {
     let total = a.rows * a.cols
-    let z Float32 = 0.0 as Float32
+    let z Float32 = 0.0
     var out List[Float32] = list_filled(total, z)
     var i = 0
     while i < total invariant len(out) == total {
@@ -287,7 +287,7 @@ pub pure fn nd_tensor_zeros(
 ) NdTensor
 ensures len(result.shape) == len(shape) && len(result.data) == total
 {
-    let z Float32 = 0.0 as Float32
+    let z Float32 = 0.0
     let data List[Float32] = list_filled(total, z)
     NdTensor { shape = shape, data = data }
 }
@@ -328,7 +328,7 @@ ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.
     let m = a.rows
     let k = a.cols
     let n = b.cols
-    let zero Float32 = 0.0 as Float32
+    let zero Float32 = 0.0
     var out List[Float32] = list_filled(total, zero)
     var i = 0
     while i < m invariant len(out) == total {
@@ -358,7 +358,7 @@ requires len(a.data) == a.rows * a.cols && len(b.data) == b.rows * b.cols
 ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.rows * a.cols
 {
     let total = a.rows * a.cols
-    let zero Float32 = 0.0 as Float32
+    let zero Float32 = 0.0
     var out List[Float32] = list_filled(total, zero)
     var i = 0
     while i < total invariant len(out) == total {
@@ -392,7 +392,7 @@ impl Tensor2D {
     ensures result.rows == self.rows && result.cols == self.cols && len(result.data) == self.rows * self.cols
     {
         let total = self.rows * self.cols
-        let zero Float32 = 0.0 as Float32
+        let zero Float32 = 0.0
         var out List[Float32] = list_filled(total, zero)
         var i = 0
         while i < total invariant len(out) == total {
@@ -411,7 +411,7 @@ impl Tensor2D {
     ensures result.rows == self.rows && result.cols == self.cols && len(result.data) == self.rows * self.cols
     {
         let total = self.rows * self.cols
-        let zero Float32 = 0.0 as Float32
+        let zero Float32 = 0.0
         var out List[Float32] = list_filled(total, zero)
         var i = 0
         while i < total invariant len(out) == total {
@@ -430,7 +430,7 @@ impl Tensor2D {
     ensures result.rows == self.rows && result.cols == self.cols && len(result.data) == self.rows * self.cols
     {
         let total = self.rows * self.cols
-        let zero Float32 = 0.0 as Float32
+        let zero Float32 = 0.0
         var out List[Float32] = list_filled(total, zero)
         var i = 0
         while i < total invariant len(out) == total {
@@ -600,15 +600,15 @@ ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.
                 let mean_square = sum / (x.cols as Float) + 0.00001
                 inv = 1.0 / sqrt.sqrt_nonnegative_float(mean_square)
             } else {
-                var sum Float32 = 0.0 as Float32
+                var sum Float32 = 0.0
                 while c < x.cols {
                     let v = x.data[start + c] as Float32
                     sum += v * v
                     c += 1
                 }
-                let mean_square = sum / (x.cols as Float32) + (0.00001 as Float32)
+                let mean_square = sum / (x.cols as Float32) + 0.00001
                 let root = sqrt.sqrt_nonnegative_float(mean_square as Float) as Float32
-                inv = ((1.0 as Float32) / root) as Float
+                inv = (1.0 / root) as Float
             }
             c = 0
             while c < x.cols invariant len(out) == count {

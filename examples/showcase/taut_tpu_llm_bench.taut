@@ -46,7 +46,7 @@ pure fn abs_f(x Float) Float {
 }
 
 fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
-    var out List[Float32] = list_filled(n, 0.0 as Float32)
+    var out List[Float32] = list_filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
@@ -157,7 +157,7 @@ fn bench_tpu_w8a16_gemv(k Int, n Int, iters Int) Int {
     assert(exec.handle > 0)
     let x = tpu.TpuBuffer.zeros_bf16_2d(1, k)
     let wq = tpu.TpuBuffer.zeros_s8_2d(k, n)
-    let sc_list = list_filled(n, 0.01 as Float32)
+    let sc_list = list_filled(n, 0.01f32)
     let sc = tpu.TpuBuffer.from_bf16_1d(tpu.f32_list_to_bf16(sc_list))
     var wi = 0
     while wi < 5 {
@@ -246,7 +246,7 @@ fn bench_tpu_w4a16_gemv(k Int, n Int, iters Int) Int {
     assert(exec.handle > 0)
     let x = tpu.TpuBuffer.zeros_bf16_2d(1, k)
     let wq = tpu.TpuBuffer.zeros_s4_2d(k, n)
-    let sc_list = list_filled(n, 0.01 as Float32)
+    let sc_list = list_filled(n, 0.01f32)
     let sc = tpu.TpuBuffer.from_bf16_1d(tpu.f32_list_to_bf16(sc_list))
     var wi = 0
     while wi < 5 {
@@ -284,7 +284,7 @@ fn bench_tpu_w4a8_gemv(k Int, n Int, iters Int) Int {
     assert(exec.handle > 0)
     let x = tpu.TpuBuffer.zeros_bf16_2d(1, k)
     let wq = tpu.TpuBuffer.zeros_s4_2d(k, n)
-    let sc_list = list_filled(n, 0.01 as Float32)
+    let sc_list = list_filled(n, 0.01f32)
     let sc = tpu.TpuBuffer.from_bf16_1d(tpu.f32_list_to_bf16(sc_list))
     var wi = 0
     while wi < 5 {
@@ -330,7 +330,7 @@ fn bench_tpu_w4a8_pack_gemv(label Text, k Int, n Int, use_concat Bool, iters Int
     assert(exec.handle > 0)
     let x = tpu.TpuBuffer.zeros_bf16_2d(1, k)
     let wp = tpu.TpuBuffer.zeros_s8_2d(k / 2, n)
-    let sc_list = list_filled(n, 0.01 as Float32)
+    let sc_list = list_filled(n, 0.01f32)
     let sc = tpu.TpuBuffer.from_bf16_1d(tpu.f32_list_to_bf16(sc_list))
     var wi = 0
     while wi < 5 {
@@ -686,7 +686,7 @@ fn main() Int {
     var w4_exec = tpu.TpuExecutable.compile_mlir(transformer_tpu.shlo_w4a16_matmul(vm, vk, vn))
     let w4_a = tpu.TpuBuffer.from_bf16_2d(a_bf, vm, vk)
     let w4_b = tpu.TpuBuffer.from_s4_2d(w4_vals, vk, vn)
-    let w4_sc = tpu.TpuBuffer.from_bf16_1d(tpu.f32_list_to_bf16(list_filled(vn, 0.05 as Float32)))
+    let w4_sc = tpu.TpuBuffer.from_bf16_1d(tpu.f32_list_to_bf16(list_filled(vn, 0.05f32)))
     var w4_c = w4_exec.run_3(w4_a.handle, w4_b.handle, w4_sc.handle, vm * vn, tpu.TPU_BF16)
     var w4_out_bf List[BFloat16] = list_filled(vm * vn, 0.0 as BFloat16)
     w4_c.read_bf16(w4_out_bf)

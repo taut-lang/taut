@@ -30,7 +30,7 @@ pub fn matmul_kernel(
     let row = gpu_global_id_y()
     let col = gpu_global_id_x()
     if row < (dims.m as Int) && col < (dims.n as Int) {
-        var acc Float32 = 0.0 as Float32
+        var acc Float32 = 0.0
         var p = 0
         while p < (dims.k as Int) {
             acc = acc + a[row * (dims.k as Int) + p] * b[p * (dims.n as Int) + col]
@@ -53,7 +53,7 @@ pub fn relu_act(x List[Float32], inout out List[Float32], total UInt32) {
     let i = gpu_global_id_x()
     if i < (total as Int) {
         let v = x[i]
-        out[i] = if v > (0.0 as Float32) { v } else { 0.0 as Float32 }
+        out[i] = if v > 0.0f32 { v } else { 0.0 }
     }
 }
 
@@ -67,9 +67,9 @@ pub fn mlp_layer_graph(
     dims MatMulDims,
     total UInt32,
 ) List[Float32] {
-    var mm List[Float32] = list_filled(16, 0.0 as Float32)
-    var biased List[Float32] = list_filled(16, 0.0 as Float32)
-    var act List[Float32] = list_filled(16, 0.0 as Float32)
+    var mm List[Float32] = list_filled(16, 0.0)
+    var biased List[Float32] = list_filled(16, 0.0)
+    var act List[Float32] = list_filled(16, 0.0)
     matmul_kernel(a, b, mm, dims)
     add_bias(mm, bias, biased, total)
     relu_act(biased, act, total)
@@ -95,7 +95,7 @@ pub fn main() Int {
     io.println("Metal GPU Device : " ++ gpu.gpu_device_name())
 
     // Build 4x4 matrices A, B and bias (with negative values to test fused ReLU)
-    let zero Float32 = 0.0 as Float32
+    let zero Float32 = 0.0
     var a_data List[Float32] = list_filled(16, zero)
     var b_data List[Float32] = list_filled(16, zero)
     var bias_data List[Float32] = list_filled(16, zero)
@@ -139,7 +139,7 @@ pub fn main() Int {
     let ok1 = pipe_mm.dispatch4(buf_a, buf_b, buf_mm, buf_dims, 4, 4, 1)
     let ok2 = pipe_fused.dispatch4(buf_mm, buf_bias, buf_out, buf_total, 16, 1, 1)
 
-    var gpu_out List[Float32] = list_filled(16, 0.0 as Float32)
+    var gpu_out List[Float32] = list_filled(16, 0.0)
     let read_bytes = buf_out.read_into_f32(gpu_out)
 
     // Linear typestate cleanup (statically verified zero VRAM leaks!)

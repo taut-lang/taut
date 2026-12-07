@@ -88,7 +88,7 @@ fn graph_try(a tensor.Tensor2D, w tensor.Tensor2D, b tensor.Tensor2D, w2 tensor.
             list_data_ptr(ww2), list_data_ptr(bb2), list_data_ptr(host), list_data_ptr(geometry))
     }
     if status != 1 && status != 2 { return Err(status) }
-    var data List[Float32] = list_filled(count, 0.0 as Float32)
+    var data List[Float32] = list_filled(count, 0.0)
     var i = 0
     while i < count invariant len(data) == count {
         data[i] = host[i] as Float32

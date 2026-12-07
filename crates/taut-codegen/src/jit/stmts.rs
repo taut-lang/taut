@@ -26,7 +26,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         self.lower_expr_owned(value, ty.as_ref().or(Some(&effective_ty)))?
                     } else {
                         let mut temps = Vec::new();
-                        let val = self.lower_expr_borrowed(value, &mut temps)?;
+                        let val = self.lower_expr_borrowed_expected(
+                            value,
+                            ty.as_ref().or(Some(&effective_ty)),
+                            &mut temps,
+                        )?;
                         if !self.terminated {
                             self.flush_temps(&temps);
                         }
@@ -137,7 +141,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             self.lower_expr_owned(value, target_ty.as_ref())?
                         } else {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(value, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(value, target_ty.as_ref(), &mut temps)?;
                             if !self.terminated {
                                 self.flush_temps(&temps);
                             }
@@ -438,7 +442,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 self.lower_expr_owned(value, leaf_ty.as_ref())?
                             } else {
                                 let mut temps = Vec::new();
-                                let v = self.lower_expr_borrowed(value, &mut temps)?;
+                                let v = self.lower_expr_borrowed_expected(value, leaf_ty.as_ref(), &mut temps)?;
                                 if !self.terminated {
                                     self.flush_temps(&temps);
                                 }
@@ -556,7 +560,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                         self.lower_expr_owned(value, elem_ty.as_ref())?
                                     } else {
                                         let mut temps = Vec::new();
-                                        let v = self.lower_expr_borrowed(value, &mut temps)?;
+                                        let v = self.lower_expr_borrowed_expected(value, elem_ty.as_ref(), &mut temps)?;
                                         if !self.terminated {
                                             self.flush_temps(&temps);
                                         }
@@ -613,7 +617,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                     self.lower_expr_owned(value, elem_ty.as_ref())?
                                 } else {
                                     let mut temps = Vec::new();
-                                    let v = self.lower_expr_borrowed(value, &mut temps)?;
+                                    let v = self.lower_expr_borrowed_expected(value, elem_ty.as_ref(), &mut temps)?;
                                     if !self.terminated {
                                         self.flush_temps(&temps);
                                     }
@@ -696,7 +700,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 }
                             } else {
                                 let mut temps = Vec::new();
-                                let val = self.lower_expr_borrowed(e, &mut temps)?;
+                                let val = self.lower_expr_borrowed_expected(e, ret_ty_opt.as_ref(), &mut temps)?;
                                 if !self.terminated {
                                     self.flush_temps(&temps);
                                 }
@@ -833,6 +837,13 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     } else {
                         last = self.lower_expr_owned(tail, expected_tail_ty)?;
                     }
+                } else if expected_tail_ty.is_some() {
+                    let mut temps = Vec::new();
+                    let v = self.lower_expr_borrowed_expected(tail, expected_tail_ty, &mut temps)?;
+                    if !self.terminated {
+                        self.flush_temps(&temps);
+                    }
+                    last = v;
                 } else {
                     last = self.lower_expr_discarded(tail)?;
                 }
@@ -1052,6 +1063,67 @@ impl<'a, 'b> FnLower<'a, 'b> {
         }
     }
 
+    pub(super) fn emit_float_lit_for_expected(
+        &mut self,
+        x: f64,
+        expected_ty: Option<&TypeExpr>,
+    ) -> Value {
+        match expected_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)) {
+            Some(ScalarKind::F32) => self
+                .builder
+                .ins()
+                .iconst(types::I64, (x as f32).to_bits() as u32 as i64),
+            Some(ScalarKind::F16) => {
+                let b = self.builder.ins().iconst(types::I64, x.to_bits() as i64);
+                self.call_rt_1(self.rt.f64_to_f16, b)
+            }
+            Some(ScalarKind::BF16) => {
+                let b = self.builder.ins().iconst(types::I64, x.to_bits() as i64);
+                self.call_rt_1(self.rt.f64_to_bf16, b)
+            }
+            _ => self.builder.ins().iconst(types::I64, x.to_bits() as i64),
+        }
+    }
+
+    pub(super) fn lower_expr_borrowed_expected(
+        &mut self,
+        expr: &Expr,
+        expected_ty: Option<&TypeExpr>,
+        temps: &mut Vec<Value>,
+    ) -> Result<Value, String> {
+        let narrow_float = matches!(
+            expected_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)),
+            Some(ScalarKind::F32 | ScalarKind::F16 | ScalarKind::BF16)
+        );
+        if narrow_float {
+            match &expr.kind {
+                ExprKind::Float(x) => {
+                    return Ok(self.emit_float_lit_for_expected(*x, expected_ty));
+                }
+                ExprKind::Unary {
+                    op: UnOp::Neg,
+                    expr: inner,
+                } if matches!(inner.kind, ExprKind::Float(_)) => {
+                    if let ExprKind::Float(x) = inner.kind {
+                        return Ok(self.emit_float_lit_for_expected(-x, expected_ty));
+                    }
+                }
+                ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Unsafe(_) => {
+                    let v = self.lower_expr_owned(expr, expected_ty)?;
+                    if self.expr_produces_rc(expr) {
+                        temps.push(v);
+                    }
+                    return Ok(v);
+                }
+                _ => {}
+            }
+        }
+        self.lower_expr_borrowed(expr, temps)
+    }
+
     pub(super) fn lower_expr_borrowed(&mut self, expr: &Expr, temps: &mut Vec<Value>) -> Result<Value, String> {
         match &expr.kind {
             ExprKind::Int(n) => Ok(self.builder.ins().iconst(types::I64, *n)),
@@ -1255,6 +1327,26 @@ impl<'a, 'b> FnLower<'a, 'b> {
         want_owned: bool,
         expected_ty: Option<&TypeExpr>,
     ) -> Result<Value, String> {
+        let inferred_nf = if expected_ty.is_none() {
+            let check_e = |e: &Expr| -> Option<TypeExpr> {
+                let ty = self.infer_expr_type(e);
+                match scalar_kind_of_ty(&ty, self.alias_bases) {
+                    Some(ScalarKind::F32) => Some(named_ty("Float32")),
+                    Some(ScalarKind::F16) => Some(named_ty("Float16")),
+                    Some(ScalarKind::BF16) => Some(named_ty("BFloat16")),
+                    _ => None,
+                }
+            };
+            let t_nf = then_block.tail.as_deref().and_then(check_e);
+            let e_nf = else_branch.and_then(|eb| match &eb.kind {
+                ExprKind::Block(b) => b.tail.as_deref().and_then(check_e),
+                _ => check_e(eb),
+            });
+            t_nf.or(e_nf)
+        } else {
+            None
+        };
+        let eff_expected = expected_ty.or(inferred_nf.as_ref());
         let mut ctemps = Vec::new();
         let c = self.lower_expr_borrowed(cond, &mut ctemps)?;
         if self.terminated {
@@ -1274,7 +1366,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
 
         self.builder.switch_to_block(then_b);
         self.builder.seal_block(then_b);
-        let tv = self.lower_block(then_block, want_owned, expected_ty)?;
+        let tv = self.lower_block(then_block, want_owned, eff_expected)?;
         let then_term = self.terminated;
         if !then_term {
             self.builder.ins().jump(merge_b, &[tv.into()]);
@@ -1286,10 +1378,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
         let ev = match else_branch {
             Some(eb) => {
                 if want_owned {
-                    self.lower_expr_owned(eb, expected_ty)?
+                    self.lower_expr_owned(eb, eff_expected)?
                 } else {
                     let mut etemps = Vec::new();
-                    let v = self.lower_expr_borrowed(eb, &mut etemps)?;
+                    let v = self.lower_expr_borrowed_expected(eb, eff_expected, &mut etemps)?;
                     if !self.terminated {
                         self.flush_temps(&etemps);
                     }
@@ -1480,6 +1572,24 @@ impl<'a, 'b> FnLower<'a, 'b> {
         expected_ty: Option<&TypeExpr>,
     ) -> Result<Value, String> {
         let scrutinee_ty = self.infer_expr_type(scrutinee);
+        let inferred_match_nf = if expected_ty.is_none() {
+            arms.iter().find_map(|arm| {
+                let mut av = BTreeMap::new();
+                for p in &arm.patterns {
+                    self.bind_pattern_types_for_infer(&scrutinee_ty, p, &mut av);
+                }
+                let ty = self.infer_expr_type_with(&arm.body, &av);
+                match scalar_kind_of_ty(&ty, self.alias_bases) {
+                    Some(ScalarKind::F32) => Some(named_ty("Float32")),
+                    Some(ScalarKind::F16) => Some(named_ty("Float16")),
+                    Some(ScalarKind::BF16) => Some(named_ty("BFloat16")),
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
+        let expected_ty = expected_ty.or(inferred_match_nf.as_ref());
 
         let mut match_temps = Vec::new();
         let sv = self.lower_expr_borrowed(scrutinee, &mut match_temps)?;
@@ -1502,7 +1612,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     self.lower_expr_owned(&arm.body, expected_ty)?
                 } else {
                     let mut atemps = Vec::new();
-                    let av = self.lower_expr_borrowed(&arm.body, &mut atemps)?;
+                    let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
                     if !self.terminated {
                         self.flush_temps(&atemps);
                     }
@@ -1619,7 +1729,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 }
             } else {
                 let mut atemps = Vec::new();
-                let av = self.lower_expr_borrowed(&arm.body, &mut atemps)?;
+                let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
                 if !self.terminated {
                     self.flush_temps(&atemps);
                 }

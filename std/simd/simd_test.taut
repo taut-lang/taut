@@ -8,11 +8,11 @@ import std.nn.tensor
 
 @test
 fn simd_first_class_operators_across_all_vector_types() {
-    let a4 = simd_f32x4_new(1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32)
-    let b4 = simd_f32x4_new(5.0 as Float32, 6.0 as Float32, 7.0 as Float32, 8.0 as Float32)
-    let c4 = (a4 + b4) * simd_f32x4_splat(2.0 as Float32) - a4
+    let a4 = simd_f32x4_new(1.0f32, 2.0f32, 3.0f32, 4.0f32)
+    let b4 = simd_f32x4_new(5.0f32, 6.0f32, 7.0f32, 8.0f32)
+    let c4 = (a4 + b4) * simd_f32x4_splat(2.0) - a4
     // lanes: (6*2-1)=11, (8*2-2)=14, (10*2-3)=17, (12*2-4)=20 -> sum = 62
-    assert c4.reduce_sum() == 62.0 as Float32
+    assert c4.reduce_sum() == 62.0
 
     let d4 = simd_f64x4_new(10.0, 20.0, 30.0, 40.0)
     let e4 = simd_f64x4_splat(2.0)
@@ -35,38 +35,38 @@ fn simd_first_class_operators_across_all_vector_types() {
 @test
 fn simd_f32x8_arithmetic_fma_load_dot_select() {
     let xs = [
-        1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32,
-        5.0 as Float32, 6.0 as Float32, 7.0 as Float32, 8.0 as Float32,
-        9.0 as Float32, 10.0 as Float32
+        1.0f32, 2.0f32, 3.0f32, 4.0f32,
+        5.0f32, 6.0f32, 7.0f32, 8.0f32,
+        9.0f32, 10.0f32
     ]
     let v = simd.f32x8_load(xs, 0)
-    assert v.lane(0) == 1.0 as Float32
-    assert v.lane(7) == 8.0 as Float32
-    assert v.reduce_sum() == 36.0 as Float32
+    assert v.lane(0) == 1.0
+    assert v.lane(7) == 8.0
+    assert v.reduce_sum() == 36.0
 
     // Partial tail load zero-pads OOB lanes cleanly
     let tail = simd.f32x8_load(xs, 8)
-    assert tail.lane(0) == 9.0 as Float32
-    assert tail.lane(1) == 10.0 as Float32
-    assert tail.lane(2) == 0.0 as Float32
-    assert tail.reduce_sum() == 19.0 as Float32
+    assert tail.lane(0) == 9.0
+    assert tail.lane(1) == 10.0
+    assert tail.lane(2) == 0.0
+    assert tail.reduce_sum() == 19.0
 
-    let lo = simd_f32x4_new(1.0 as Float32, 1.0 as Float32, 1.0 as Float32, 1.0 as Float32)
-    let hi = simd_f32x4_new(2.0 as Float32, 2.0 as Float32, 2.0 as Float32, 2.0 as Float32)
+    let lo = simd_f32x4_new(1.0f32, 1.0f32, 1.0f32, 1.0f32)
+    let hi = simd_f32x4_new(2.0f32, 2.0f32, 2.0f32, 2.0f32)
     let w = simd.f32x8_from_halves(lo, hi)
     // dot([1..8], [1,1,1,1, 2,2,2,2]) = (1+2+3+4) + 2*(5+6+7+8) = 10 + 52 = 62
-    assert v.dot(w) == 62.0 as Float32
+    assert v.dot(w) == 62.0
 
-    let fma_v = v.fma(w, simd.f32x8_splat(1.0 as Float32))
-    assert fma_v.reduce_sum() == 70.0 as Float32
+    let fma_v = v.fma(w, simd.f32x8_splat(1.0))
+    assert fma_v.reduce_sum() == 70.0
 
     // Lane select: even lanes (0b01010101 = 85) from v, odd lanes from w
     let sel = v.select(85, w)
     // lanes: [1, 1, 3, 1, 5, 2, 7, 2] -> sum = 22
-    assert sel.reduce_sum() == 22.0 as Float32
+    assert sel.reduce_sum() == 22.0
 
     // First-class operators on Float32x8
-    assert ((v + w) - w).reduce_sum() == 36.0 as Float32
+    assert ((v + w) - w).reduce_sum() == 36.0
 }
 
 @test
@@ -196,9 +196,9 @@ fn simd_nn_dot_f32_simd_8wide_and_tail() {
     var i = 0
     while i < 19 {
         a.push((i + 1) as Float32)
-        b.push(2.0 as Float32)
+        b.push(2.0)
         i += 1
     }
     // sum(1..19) * 2 = 190 * 2 = 380.0
-    assert tensor.dot_f32_simd(a, b) == 380.0 as Float32
+    assert tensor.dot_f32_simd(a, b) == 380.0
 }

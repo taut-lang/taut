@@ -55,32 +55,32 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     assert len(qm) == 4 && math.abs(qm[0] - 4.75) < 0.000001 && math.abs(qm[3] - 12.5) < 0.000001
 
     // 9. std/gpu/tensor.taut CPU host references (softmax, layernorm, silu, gelu, transpose, scan)
-    let t1 = tensor.tensor2d_from_data(1, 3, [1.0 as Float32, 2.0 as Float32, 3.0 as Float32])
+    let t1 = tensor.tensor2d_from_data(1, 3, [1.0f32, 2.0f32, 3.0f32])
     let sm = tensor.tg_softmax(t1)
     assert math.abs((sm.data[0] as Float) + (sm.data[1] as Float) + (sm.data[2] as Float) - 1.0) < 0.001
     let si = tensor.tg_silu(t1)
     assert (si.data[0] as Float) > 0.72 && (si.data[0] as Float) < 0.74
     let ge = tensor.tg_gelu(t1)
     assert (ge.data[1] as Float) > 1.9
-    let m23 = tensor.tensor2d_from_data(2, 3, [1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32, 5.0 as Float32, 6.0 as Float32])
+    let m23 = tensor.tensor2d_from_data(2, 3, [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32])
     let tr = tensor.tg_transpose(m23)
     assert tr.rows == 3 && tr.cols == 2 && math.abs((tr.data[1] as Float) - 4.0) < 0.0001
-    let sc_a = tensor.tensor2d_from_data(1, 3, [0.5 as Float32, 0.5 as Float32, 0.5 as Float32])
-    let sc_b = tensor.tensor2d_from_data(1, 3, [2.0 as Float32, 2.0 as Float32, 2.0 as Float32])
+    let sc_a = tensor.tensor2d_from_data(1, 3, [0.5f32, 0.5f32, 0.5f32])
+    let sc_b = tensor.tensor2d_from_data(1, 3, [2.0f32, 2.0f32, 2.0f32])
     let sc = tensor.tg_scan(sc_a, sc_b)
     assert math.abs((sc.data[0] as Float) - 2.0) < 0.001 && math.abs((sc.data[1] as Float) - 3.0) < 0.001 && math.abs((sc.data[2] as Float) - 3.5) < 0.001
 
     // 10. All 8 newly implemented std/gpu/tensor.taut CPU host references:
     //     tg_qmatmul (dense float/int), tg_rope, tg_gqa_attention, tg_paged_attention,
     //     tg_conv2d, tg_conv2d_3x3, tg_ragged_matmul, tg_block_sparse_matmul!
-    let qa = tensor.tensor2d_of(1, 2, [2.0 as Float32, 3.0 as Float32])
+    let qa = tensor.tensor2d_of(1, 2, [2.0f32, 3.0f32])
     let qb = tensor.tensor2d_of(2, 1, [4 as Int8, 5 as Int8])
     let qc = tensor.tg_qmatmul(qa, qb)
     assert qc.rows == 1 && qc.cols == 1 && math.abs((qc.data[0] as Float) - 23.0) < 0.001
 
     let rx = tensor.tensor2d_from_data(2, 4, [
-            1.0 as Float32, 0.0 as Float32, 0.0 as Float32, 1.0 as Float32,
-            1.0 as Float32, 0.0 as Float32, 0.0 as Float32, 1.0 as Float32
+            1.0f32, 0.0f32, 0.0f32, 1.0f32,
+            1.0f32, 0.0f32, 0.0f32, 1.0f32
     ])
     let r_out = tensor.tg_rope(rx)
     // Row 0 has theta=0 -> exact identity; row 1 rotates (1, 0) -> (cos(1), sin(1))
@@ -89,16 +89,16 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     assert math.abs((r_out.data[5] as Float) - 0.841471) < 0.001
 
     let q_att = tensor.tensor2d_from_data(2, 4, [
-            1.0 as Float32, 0.0 as Float32, 0.0 as Float32, 1.0 as Float32,
-            0.0 as Float32, 1.0 as Float32, 1.0 as Float32, 0.0 as Float32
+            1.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 1.0f32, 1.0f32, 0.0f32
     ])
     let k_att = tensor.tensor2d_from_data(2, 2, [
-            1.0 as Float32, 0.0 as Float32,
-            0.0 as Float32, 1.0 as Float32
+            1.0f32, 0.0f32,
+            0.0f32, 1.0f32
     ])
     let v_att = tensor.tensor2d_from_data(2, 2, [
-            10.0 as Float32, 20.0 as Float32,
-            30.0 as Float32, 40.0 as Float32
+            10.0f32, 20.0f32,
+            30.0f32, 40.0f32
     ])
     let gqa_out = tensor.tg_gqa_attention(q_att, k_att, v_att)
     let paged_out = tensor.tg_paged_attention(q_att, k_att, v_att)
@@ -108,8 +108,8 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     assert math.abs((gqa_out.data[1] as Float) - 20.0) < 0.001
     assert math.abs((gqa_out.data[4] as Float) - (paged_out.data[4] as Float)) < 0.0001
 
-    let conv_a = tensor.tensor2d_from_data(2, 2, [1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32])
-    let conv_w = tensor.tensor2d_from_data(2, 1, [2.0 as Float32, 1.0 as Float32])
+    let conv_a = tensor.tensor2d_from_data(2, 2, [1.0f32, 2.0f32, 3.0f32, 4.0f32])
+    let conv_w = tensor.tensor2d_from_data(2, 1, [2.0f32, 1.0f32])
     let conv_out = tensor.tg_conv2d(conv_a, conv_w)
     let rag_out = tensor.tg_ragged_matmul(conv_a, conv_w, 80)
     let bsp_out = tensor.tg_block_sparse_matmul(conv_a, conv_w, 50, 2)
@@ -118,11 +118,11 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     assert math.abs((bsp_out.data[1] as Float) - 10.0) < 0.001
 
     // 3x3 Conv2d on 2x2 image (C_in=1, C_out=1) with center-impulse kernel (slot 4 = 2.0)
-    let img2x2 = tensor.tensor2d_from_data(4, 1, [1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32])
+    let img2x2 = tensor.tensor2d_from_data(4, 1, [1.0f32, 2.0f32, 3.0f32, 4.0f32])
     let k3x3 = tensor.tensor2d_from_data(9, 1, [
-            0.0 as Float32, 0.0 as Float32, 0.0 as Float32,
-            0.0 as Float32, 2.0 as Float32, 0.0 as Float32,
-            0.0 as Float32, 0.0 as Float32, 0.0 as Float32
+            0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 2.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32
     ])
     let c3 = tensor.tg_conv2d_3x3(img2x2, k3x3, 2, 2)
     assert c3.rows == 4 && c3.cols == 1 && math.abs((c3.data[3] as Float) - 8.0) < 0.001

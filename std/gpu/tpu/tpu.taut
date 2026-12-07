@@ -91,7 +91,7 @@ pub fn f32_list_to_bf16(xs List[Float32]) List[BFloat16] {
 }
 
 pub fn bf16_list_to_f32(xs List[BFloat16]) List[Float32] {
-    var out List[Float32] = list_filled(len(xs), 0.0 as Float32)
+    var out List[Float32] = list_filled(len(xs), 0.0)
     unsafe { tn_tpu_bf16_to_f32(list_data_ptr(xs), list_data_ptr(out), len(xs)) }
     out
 }

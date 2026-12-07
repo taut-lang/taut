@@ -2644,6 +2644,13 @@ impl<'a> LlvmFnGen<'a> {
                     } else {
                         last = self.lower_expr_owned(tail, expected_tail_ty)?;
                     }
+                } else if expected_tail_ty.is_some() {
+                    let mut temps = Vec::new();
+                    let v = self.lower_expr_borrowed_expected(tail, expected_tail_ty, &mut temps)?;
+                    if !self.terminated {
+                        self.flush_temps(&temps);
+                    }
+                    last = v;
                 } else {
                     last = self.lower_expr_discarded(tail)?;
                 }

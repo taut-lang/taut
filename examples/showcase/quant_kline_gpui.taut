@@ -68,18 +68,18 @@ pub fn sweep_dual_ma_grid(
         let _unused = scratch[0]
 
         if fast_w >= slow_w {
-            out_ret[tid] = -99.0 as Float32
+            out_ret[tid] = -99.0
         } else {
-            var cash Float32 = 100000.0 as Float32
-            var qty Float32 = 0.0 as Float32
+            var cash Float32 = 100000.0
+            var qty Float32 = 0.0
             var in_pos = 0
-            var prev_mf Float32 = 0.0 as Float32
-            var prev_ms Float32 = 0.0 as Float32
+            var prev_mf Float32 = 0.0
+            var prev_ms Float32 = 0.0
             var i = 0
             while i < n {
                 // Fast SMA
                 let f_start = if i + 1 >= fast_w { i + 1 - fast_w } else { 0 }
-                var f_sum Float32 = 0.0 as Float32
+                var f_sum Float32 = 0.0
                 var f_cnt = 0
                 var j = f_start
                 while j <= i {
@@ -91,7 +91,7 @@ pub fn sweep_dual_ma_grid(
 
                 // Slow SMA
                 let s_start = if i + 1 >= slow_w { i + 1 - slow_w } else { 0 }
-                var s_sum Float32 = 0.0 as Float32
+                var s_sum Float32 = 0.0
                 var s_cnt = 0
                 var k = s_start
                 while k <= i {
@@ -104,16 +104,16 @@ pub fn sweep_dual_ma_grid(
                 let px = closes[i]
                 if i >= 2 {
                     if in_pos == 0 && prev_mf <= prev_ms && mf > ms {
-                        let fee = cash * (0.0005 as Float32)
+                        let fee = cash * 0.0005
                         qty = (cash - fee) / px
-                        cash = 0.0 as Float32
+                        cash = 0.0
                         in_pos = 1
                     }
                     if in_pos == 1 && prev_mf >= prev_ms && mf < ms {
                         let proceeds = qty * px
-                        let fee = proceeds * (0.0005 as Float32)
+                        let fee = proceeds * 0.0005
                         cash = proceeds - fee
-                        qty = 0.0 as Float32
+                        qty = 0.0
                         in_pos = 0
                     }
                 }
@@ -123,7 +123,7 @@ pub fn sweep_dual_ma_grid(
             }
             let last_px = closes[n - 1]
             let final_eq = if in_pos == 1 { qty * last_px } else { cash }
-            out_ret[tid] = ((final_eq - (100000.0 as Float32)) / (100000.0 as Float32)) * (100.0 as Float32)
+            out_ret[tid] = ((final_eq - 100000.0f32) / 100000.0f32) * 100.0f32
         }
     }
 }
@@ -331,7 +331,7 @@ fn run_gpu_grid_sweep(candles List[Candle], gpu_ready Bool) GridSweepResult {
         closes = push(closes, candles[i].close as Float32)
         i += 1
     }
-    var out_f32 List[Float32] = list_filled(100, 0.0 as Float32)
+    var out_f32 List[Float32] = list_filled(100, 0.0)
     var used_gpu = false
     var elapsed_us = 0
     if gpu_ready && len(closes) > 0 {
@@ -339,7 +339,7 @@ fn run_gpu_grid_sweep(candles List[Candle], gpu_ready Bool) GridSweepResult {
         var pipe = gpumod.GpuComputePipeline.compile_msl(msl, "sweep_dual_ma_grid")
         let t0 = time_now_ns()
         var buf_c = gpumod.GpuBuffer.from_f32_list(closes)
-        var scratch List[Float32] = list_filled(4, 0.0 as Float32)
+        var scratch List[Float32] = list_filled(4, 0.0)
         var buf_s = gpumod.GpuBuffer.from_f32_list(scratch)
         var buf_out = gpumod.GpuBuffer.uninit(400)
         var buf_cfg = gpumod.GpuBuffer.from_bytes(pack_u32_le(len(closes), 2, 10, 2))
