@@ -143,15 +143,84 @@ impl LspServer {
         let Some(doc) = self.docs.get(&uri) else {
             return Value::Null;
         };
-        let Some(tok) = word_at_position(&doc.text, line, ch) else {
+        let analyzed = self.analysis.get(&uri);
+        let prog = analyzed.and_then(|a| a.full_program.as_ref().or(a.raw_program.as_ref()));
+        let report = analyzed.and_then(|a| a.report.as_ref());
+        let on_bracket = doc
+            .text
+            .lines()
+            .nth(line)
+            .and_then(|ln| ln.chars().nth(ch))
+            .is_some_and(|c| c == '[' || c == ']');
+        let tok_opt = if on_bracket {
+            None
+        } else {
+            word_at_position(&doc.text, line, ch)
+        };
+        let Some(tok) = tok_opt else {
+            // HIR-driven hover on indexing brackets (`grid[k]` / `grid[k] = v`)!
+            if let (Some(an), Some(rep)) = (analyzed, report) {
+                let cursor_off = line_col_to_offset(&doc.text, line as usize, ch as usize);
+                let fid = an.active_file_id;
+                if let Some(assign_op) = rep.semantic.hir.lookup_index_assign_at(fid, cursor_off)
+                    .or_else(|| rep.semantic.hir.lookup_index_assign_at(0, cursor_off))
+                {
+                    let detail = match &assign_op.kind {
+                        taut_syntax::IndexAssignKind::UserImpl {
+                            receiver_ty,
+                            set_method_name,
+                            key_ty,
+                            value_ty,
+                            ..
+                        } => format!(
+                            "```taut\n{}.{}({}, {})\n```\n\nResolved `IndexMut` assignment (`{:?}`) via Typed HIR.",
+                            receiver_ty.display_name(),
+                            set_method_name,
+                            key_ty.display_name(),
+                            value_ty.display_name(),
+                            assign_op.writeback
+                        ),
+                        _ => format!(
+                            "```taut\n{}[{}] = {}\n```\n\nResolved indexed assignment via Typed HIR.",
+                            assign_op.receiver_ty.display_name(),
+                            assign_op.key_ty.display_name(),
+                            assign_op.value_ty.display_name(),
+                        ),
+                    };
+                    return json!({ "contents": { "kind": "markdown", "value": detail } });
+                }
+                if let Some(idx_op) = rep.semantic.hir.lookup_index_op_at(fid, cursor_off)
+                    .or_else(|| rep.semantic.hir.lookup_index_op_at(0, cursor_off))
+                {
+                    let detail = match &idx_op.kind {
+                        taut_syntax::IndexTargetKind::UserImpl {
+                            receiver_ty,
+                            method_name,
+                            key_ty,
+                            output_ty,
+                            ..
+                        } => format!(
+                            "```taut\n{}.{}({}) -> {}\n```\n\nResolved `Index` read via Typed HIR.",
+                            receiver_ty.display_name(),
+                            method_name,
+                            key_ty.display_name(),
+                            output_ty.display_name(),
+                        ),
+                        _ => format!(
+                            "```taut\n{}[{}] -> {}\n```\n\nResolved indexing operation via Typed HIR.",
+                            idx_op.receiver_ty.display_name(),
+                            idx_op.key_ty.display_name(),
+                            idx_op.output_ty.display_name(),
+                        ),
+                    };
+                    return json!({ "contents": { "kind": "markdown", "value": detail } });
+                }
+            }
             return Value::Null;
         };
         if tok.is_string_lit {
             return Value::Null;
         }
-        let analyzed = self.analysis.get(&uri);
-        let prog = analyzed.and_then(|a| a.full_program.as_ref().or(a.raw_program.as_ref()));
-        let report = analyzed.and_then(|a| a.report.as_ref());
 
         if tok.is_attr {
             let active_fid = analyzed.map(|a| a.active_file_id).unwrap_or(0);
@@ -247,11 +316,22 @@ impl LspServer {
                         .map(|s| s.len())
                         .unwrap_or(0);
                 let cursor_off = line_start + ch as usize;
+                let active_fid = analyzed.map(|a| a.active_file_id).unwrap_or(0);
                 if let Some((_, resolved_ty)) = rep
                     .refine_cast_types
                     .iter()
-                    .filter(|(off, _)| **off >= line_start && **off <= line_end)
-                    .min_by_key(|(off, _)| (**off as isize - cursor_off as isize).abs())
+                    .filter_map(|(nid, ty)| {
+                        let sp = rep.mir.node_spans.get(nid)?;
+                        if (sp.file_id == active_fid || sp.file_id == 0)
+                            && sp.start >= line_start
+                            && sp.start <= line_end
+                        {
+                            Some((sp.start, ty))
+                        } else {
+                            None
+                        }
+                    })
+                    .min_by_key(|(off, _)| (*off as isize - cursor_off as isize).abs())
                 {
                     let md = format!(
                         "```taut\nrefine_cast -> {}\n```\n\nSubtype-dependent refinement cast statically resolved by `taut-verify` (L0 + Z3 SMT).",
@@ -296,18 +376,73 @@ impl LspServer {
         let Some(doc) = self.docs.get(&uri) else {
             return Value::Null;
         };
-        let Some(tok) = word_at_position(&doc.text, line, ch) else {
-            return Value::Null;
-        };
-        if tok.is_string_lit {
-            return Value::Null;
-        }
         let Some(analyzed) = self.analysis.get(&uri) else {
             return Value::Null;
         };
         let Some(prog) = analyzed.full_program.as_ref().or(analyzed.raw_program.as_ref()) else {
             return Value::Null;
         };
+        let on_bracket = doc
+            .text
+            .lines()
+            .nth(line)
+            .and_then(|ln| ln.chars().nth(ch))
+            .is_some_and(|c| c == '[' || c == ']');
+        let tok_opt = if on_bracket {
+            None
+        } else {
+            word_at_position(&doc.text, line, ch)
+        };
+        let Some(tok) = tok_opt else {
+            // HIR-driven go-to-definition on indexing brackets (`grid[k]` -> `Index::index`, `grid[k] = v` -> `IndexMut::index_set`)!
+            if let Some(rep) = analyzed.report.as_ref() {
+                let cursor_off = line_col_to_offset(&doc.text, line as usize, ch as usize);
+                let fid = analyzed.active_file_id;
+                let def_span_and_len = rep
+                    .semantic
+                    .hir
+                    .lookup_index_assign_at(fid, cursor_off)
+                    .or_else(|| rep.semantic.hir.lookup_index_assign_at(0, cursor_off))
+                    .and_then(|a| match &a.kind {
+                        taut_syntax::IndexAssignKind::UserImpl {
+                            set_method_name,
+                            set_method_def_span: Some(sp),
+                            ..
+                        } => Some((*sp, set_method_name.len())),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        rep.semantic
+                            .hir
+                            .lookup_index_op_at(fid, cursor_off)
+                            .or_else(|| rep.semantic.hir.lookup_index_op_at(0, cursor_off))
+                            .and_then(|o| match &o.kind {
+                                taut_syntax::IndexTargetKind::UserImpl {
+                                    method_name,
+                                    method_def_span: Some(sp),
+                                    ..
+                                } => Some((*sp, method_name.len())),
+                                _ => None,
+                            })
+                    });
+                if let Some((span, name_len)) = def_span_and_len {
+                    let target_uri = span_file_uri(prog, span, &uri);
+                    let l0 = span.line.saturating_sub(1);
+                    let c0 = span.col.saturating_sub(1);
+                    return json!({
+                        "uri": target_uri,
+                        "range": {
+                            "start": { "line": l0, "character": c0 },
+                            "end": { "line": l0, "character": c0 + name_len }
+                        }
+                    });
+                }
+            }
+            return Value::Null;
+        };
+        if tok.is_string_lit {
+            return Value::Null;
+        }
 
         // Declared attributes (`pub attr get(path Text)`, `@g.kernel`, `@http.route`) jump straight
         // to their exact defining `pub attr` declaration across files (even when aliased or shadowed)!

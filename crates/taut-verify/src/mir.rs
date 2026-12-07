@@ -32,18 +32,28 @@ pub struct VerifiedMir {
     /// Raw kernels and GPU records using BF16. None indicates unverified target types.
     #[serde(default)]
     pub bf16_shader_items: Option<BTreeSet<String>>,
-    /// Span start offsets of `xs[i]` reads/writes statically proved `0 <= i < len(xs)`.
+    /// Exact `(NodeId, inst)` keys of `xs[i]` reads/writes statically proved `0 <= i < len(xs)`.
     #[serde(default)]
-    pub proved_safe_indices: BTreeSet<usize>,
-    /// Span start offsets of integer `+`/`-`/`*` statically proved within target bit-width bounds.
+    pub proved_safe_indices: ProofSet,
+    /// Exact `(NodeId, inst)` keys of integer `+`/`-`/`*`/`+=`/`-=`/`*=` statically proved overflow-free.
     #[serde(default)]
-    pub proved_no_overflow: BTreeSet<usize>,
-    /// Span start offsets of `as`/`as?`/`refine_cast` statically proved infallible (`S <: T`).
+    pub proved_no_overflow: ProofSet,
+    /// Exact `(NodeId, inst)` keys of integer `/`/`%` statically proved non-zero divisor.
     #[serde(default)]
-    pub infallible_casts: BTreeSet<usize>,
-    /// Resolved static type display name for each `refine_cast[T](x)` call site.
+    pub proved_nonzero_divs: ProofSet,
+    /// Exact `(NodeId, inst)` keys of `as`/`as?`/`refine_cast` statically proved infallible (`S <: T`).
     #[serde(default)]
-    pub refine_cast_types: BTreeMap<usize, String>,
+    pub infallible_casts: ProofSet,
+    /// Resolved static type display name for each `refine_cast[T](x)` call site keyed by `NodeId`.
+    #[serde(default)]
+    pub refine_cast_types: BTreeMap<NodeId, String>,
+    /// `NodeId -> Span` lookup table for file-aware CLI / LSP proof attribution and reporting.
+    #[serde(default)]
+    pub node_spans: BTreeMap<NodeId, Span>,
+    /// Typed HIR semantic resolutions (`Index`/`IndexMut`, ...) produced by `taut-verify`
+    /// and consumed by `taut-lower`, `taut-mir`, `taut-llvm`, Cranelift JIT, and LSP.
+    #[serde(default)]
+    pub hir: VerifiedHir,
     /// Per-function local variables proved not to escape return, closures, channels, or outer structs.
     #[serde(default)]
     pub non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
@@ -1006,10 +1016,10 @@ fn check_arena_escape_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnosti
 /// Emits `E0622` for any operation requiring a runtime safety check.
 pub fn verify_checkfree_function(
     f: &FnDecl,
-    proved_safe_indices: &BTreeSet<usize>,
-    proved_no_overflow: &BTreeSet<usize>,
-    proved_nonzero_divs: &BTreeSet<usize>,
-    infallible_casts: &BTreeSet<usize>,
+    proved_safe_indices: &ProofSet,
+    proved_no_overflow: &ProofSet,
+    proved_nonzero_divs: &ProofSet,
+    infallible_casts: &ProofSet,
     is_float_expr: &dyn Fn(&Expr) -> bool,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
@@ -1030,10 +1040,10 @@ pub fn verify_checkfree_function(
 fn check_checkfree_block(
     blk: &Block,
     fn_name: &str,
-    safe_idx: &BTreeSet<usize>,
-    no_ovf: &BTreeSet<usize>,
-    nz_div: &BTreeSet<usize>,
-    infallible: &BTreeSet<usize>,
+    safe_idx: &ProofSet,
+    no_ovf: &ProofSet,
+    nz_div: &ProofSet,
+    infallible: &ProofSet,
     is_float: &dyn Fn(&Expr) -> bool,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -1042,17 +1052,15 @@ fn check_checkfree_block(
             Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
                 check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
             }
-            Stmt::Assign { target, op, value, .. } => {
+            Stmt::Assign { id, target, op, value, .. } => {
                 check_checkfree_expr(target, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
                 check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
                 if matches!(op, AssignOp::AddSet | AssignOp::SubSet | AssignOp::MulSet)
                     && !is_float(target)
                     && !is_float(value)
-                    && !no_ovf.contains(&target.span.start)
-                    && !no_ovf.contains(&value.span.start)
+                    && !no_ovf.contains_for(*id, Some(fn_name))
                 {
-                    // Compound assignment like `i += 1` records its synthetic Binary at `target.span.start` or `stmt.span.start`;
-                    // allow if either target or value span was proved overflow-free.
+                    // Compound assignment overflow proof is attributed directly to `Stmt::Assign.id`.
                 }
             }
             Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } | Stmt::Assert { cond: e, .. } => {
@@ -1081,16 +1089,16 @@ fn check_checkfree_block(
 fn check_checkfree_expr(
     expr: &Expr,
     fn_name: &str,
-    safe_idx: &BTreeSet<usize>,
-    no_ovf: &BTreeSet<usize>,
-    nz_div: &BTreeSet<usize>,
-    infallible: &BTreeSet<usize>,
+    safe_idx: &ProofSet,
+    no_ovf: &ProofSet,
+    nz_div: &ProofSet,
+    infallible: &ProofSet,
     is_float: &dyn Fn(&Expr) -> bool,
     diags: &mut Vec<Diagnostic>,
 ) {
     match &expr.kind {
         ExprKind::Index { target, index } => {
-            if !safe_idx.contains(&expr.span.start) {
+            if !safe_idx.contains_for(expr.id, Some(fn_name)) {
                 diags.push(Diagnostic {
                     code: "E0622".into(),
                     message: format!(
@@ -1109,7 +1117,7 @@ fn check_checkfree_expr(
         }
         ExprKind::Binary { op, left, right } => {
             let flt = is_float(left) || is_float(right);
-            if !flt && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && !no_ovf.contains(&expr.span.start) {
+            if !flt && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && !no_ovf.contains_for(expr.id, Some(fn_name)) {
                 diags.push(Diagnostic {
                     code: "E0622".into(),
                     message: format!(
@@ -1123,7 +1131,7 @@ fn check_checkfree_expr(
                     counterexample: BTreeMap::new(),
                 });
             }
-            if !flt && matches!(op, BinOp::Div | BinOp::Mod) && !nz_div.contains(&expr.span.start) {
+            if !flt && matches!(op, BinOp::Div | BinOp::Mod) && !nz_div.contains_for(expr.id, Some(fn_name)) {
                 diags.push(Diagnostic {
                     code: "E0622".into(),
                     message: format!(
@@ -1139,7 +1147,7 @@ fn check_checkfree_expr(
             check_checkfree_expr(right, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
         }
         ExprKind::TryCast { expr: inner, .. } => {
-            if !infallible.contains(&expr.span.start) {
+            if !infallible.contains_for(expr.id, Some(fn_name)) {
                 diags.push(Diagnostic {
                     code: "E0622".into(),
                     message: format!(

@@ -18,11 +18,11 @@ impl LowerCtx {
                                 expr: Box::new(Expr {
                                     kind: ExprKind::Int(1),
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 ty: bty.clone(),
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     },
                     else_branch: Some(Box::new(Expr {
@@ -30,14 +30,14 @@ impl LowerCtx {
                             expr: Box::new(Expr {
                                 kind: ExprKind::Int(0),
                                 span: sp,
-                            }),
+                             id: Default::default() }),
                             ty: bty.clone(),
                         },
                         span: sp,
-                    })),
+                     id: Default::default() })),
                 },
                 span: sp,
-            }
+             id: Default::default() }
         } else {
             Expr {
                 kind: ExprKind::Cast {
@@ -45,7 +45,7 @@ impl LowerCtx {
                     ty: bty.clone(),
                 },
                 span: sp,
-            }
+             id: Default::default() }
         }
     }
 
@@ -68,10 +68,10 @@ impl LowerCtx {
                     right: Box::new(Expr {
                         kind: ExprKind::Int(bit_offset as i64),
                         span: sp,
-                    }),
+                     id: Default::default() }),
                 },
                 span: sp,
-            }
+             id: Default::default() }
         };
         let extracted = Expr {
             kind: ExprKind::Binary {
@@ -82,14 +82,14 @@ impl LowerCtx {
                         expr: Box::new(Expr {
                             kind: ExprKind::Int(mask as i64),
                             span: sp,
-                        }),
+                         id: Default::default() }),
                         ty: word_ty.clone(),
                     },
                     span: sp,
-                }),
+                 id: Default::default() }),
             },
             span: sp,
-        };
+         id: Default::default() };
         if is_bool {
             Expr {
                 kind: ExprKind::Binary {
@@ -100,14 +100,14 @@ impl LowerCtx {
                             expr: Box::new(Expr {
                                 kind: ExprKind::Int(0),
                                 span: sp,
-                            }),
+                             id: Default::default() }),
                             ty: word_ty.clone(),
                         },
                         span: sp,
-                    }),
+                     id: Default::default() }),
                 },
                 span: sp,
-            }
+             id: Default::default() }
         } else if let Some(fty) = field_ty {
             if fty.display_name() != word_ty.display_name() {
                 Expr {
@@ -116,7 +116,7 @@ impl LowerCtx {
                         ty: fty.clone(),
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             } else {
                 extracted
             }
@@ -146,11 +146,11 @@ impl LowerCtx {
                     expr: Box::new(Expr {
                         kind: ExprKind::Int(0),
                         span: sp,
-                    }),
+                     id: Default::default() }),
                     ty: bty.clone(),
                 },
                 span: sp,
-            };
+             id: Default::default() };
             for fl in &bl.fields {
                 let bfd = bf_decl
                     .as_ref()
@@ -174,14 +174,14 @@ impl LowerCtx {
                                 expr: Box::new(Expr {
                                     kind: ExprKind::Int(fl.mask as i64),
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 ty: bty.clone(),
                             },
                             span: sp,
-                        }),
+                         id: Default::default() }),
                     },
                     span: sp,
-                };
+                 id: Default::default() };
                 let shifted = if fl.bit_offset == 0 {
                     masked
                 } else {
@@ -192,10 +192,10 @@ impl LowerCtx {
                             right: Box::new(Expr {
                                 kind: ExprKind::Int(fl.bit_offset as i64),
                                 span: sp,
-                            }),
+                             id: Default::default() }),
                         },
                         span: sp,
-                    }
+                     id: Default::default() }
                 };
                 acc = Expr {
                     kind: ExprKind::Binary {
@@ -204,7 +204,7 @@ impl LowerCtx {
                         right: Box::new(shifted),
                     },
                     span: sp,
-                };
+                 id: Default::default() };
             }
             return Some(acc);
         }
@@ -229,11 +229,11 @@ impl LowerCtx {
                                     expr: Box::new(Expr {
                                         kind: ExprKind::Int(0),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     ty: wty.clone(),
                                 },
                                 span: sp,
-                            };
+                             id: Default::default() };
                             for slot in plan
                                 .slots
                                 .iter()
@@ -260,14 +260,14 @@ impl LowerCtx {
                                                 expr: Box::new(Expr {
                                                     kind: ExprKind::Int(slot.mask as i64),
                                                     span: sp,
-                                                }),
+                                                 id: Default::default() }),
                                                 ty: wty.clone(),
                                             },
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                                 let shifted = if slot.bit_offset == 0 {
                                     masked
                                 } else {
@@ -278,10 +278,10 @@ impl LowerCtx {
                                             right: Box::new(Expr {
                                                 kind: ExprKind::Int(slot.bit_offset as i64),
                                                 span: sp,
-                                            }),
+                                             id: Default::default() }),
                                         },
                                         span: sp,
-                                    }
+                                     id: Default::default() }
                                 };
                                 acc = Expr {
                                     kind: ExprKind::Binary {
@@ -290,7 +290,7 @@ impl LowerCtx {
                                         right: Box::new(shifted),
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                             new_fields.push((first_slot.storage_field.clone(), acc));
                         }
@@ -313,7 +313,7 @@ impl LowerCtx {
                     fields: new_fields,
                 },
                 span: sp,
-            });
+             id: Default::default() });
         }
         None
     }
@@ -335,11 +335,11 @@ impl LowerCtx {
                                 expr: Box::new(Expr {
                                     kind: ExprKind::Float(*x),
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 ty: named_ty("Float32"),
                             },
                             span: sp,
-                        };
+                         id: Default::default() };
                     }
                 }
                 ExprKind::Float(*x)
@@ -351,17 +351,17 @@ impl LowerCtx {
                             callee: Box::new(Expr {
                                 kind: ExprKind::Ident("__cell_get".into()),
                                 span: sp,
-                            }),
+                             id: Default::default() }),
                             args: vec![CallArg {
                                 name: None,
                                 value: Expr {
                                     kind: ExprKind::Ident(s.clone()),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                             }],
                         },
                         span: sp,
-                    };
+                     id: Default::default() };
                 }
                 if !var_types.contains_key(s) {
                     if let Some((_, cval)) = self.consts.get(s).cloned() {
@@ -381,7 +381,7 @@ impl LowerCtx {
             ExprKind::TryCast { expr: inner, ty } => {
                 let src_ty = self.infer_expr_ty(inner, var_types);
                 let lv = self.lower_expr(inner, var_types, ret_ty, None);
-                if self.is_refinement_cast_infallible(&src_ty, ty, sp) {
+                if self.is_refinement_cast_infallible(&src_ty, ty, expr.id) {
                     let cast_v = if self.resolve_alias(&src_ty).display_name()
                         != self.resolve_alias(ty).display_name()
                     {
@@ -391,7 +391,7 @@ impl LowerCtx {
                                 ty: ty.clone(),
                             },
                             span: sp,
-                        }
+                         id: Default::default() }
                     } else {
                         lv
                     };
@@ -400,14 +400,14 @@ impl LowerCtx {
                             callee: Box::new(Expr {
                                 kind: ExprKind::Ident("Ok".into()),
                                 span: sp,
-                            }),
+                             id: Default::default() }),
                             args: vec![CallArg {
                                 name: None,
                                 value: cast_v,
                             }],
                         },
                         span: sp,
-                    };
+                     id: Default::default() };
                 }
                 return self.lower_fallible_refinement_check(
                     lv, &src_ty, ty, var_types, ret_ty, sp,
@@ -480,11 +480,11 @@ impl LowerCtx {
                         ty: Some(named_ty("Int")),
                         value: Expr {
                             kind: ExprKind::Call {
-                                callee: Box::new(Expr { kind: ExprKind::Ident("buf_new".into()), span: sp }),
+                                callee: Box::new(Expr { kind: ExprKind::Ident("buf_new".into()), span: sp , id: Default::default() }),
                                 args: Vec::new(),
                             },
                             span: sp,
-                        },
+                         id: Default::default() },
                         is_mut: false,
                         span: sp,
                     });
@@ -498,14 +498,14 @@ impl LowerCtx {
                             ty: None,
                             value: Expr {
                                 kind: ExprKind::Call {
-                                    callee: Box::new(Expr { kind: ExprKind::Ident("buf_push_str".into()), span: p.span }),
+                                    callee: Box::new(Expr { kind: ExprKind::Ident("buf_push_str".into()), span: p.span , id: Default::default() }),
                                     args: vec![
-                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(sb.clone()), span: p.span } },
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(sb.clone()), span: p.span , id: Default::default() } },
                                         CallArg { name: None, value: lp },
                                     ],
                                 },
                                 span: p.span,
-                            },
+                             id: Default::default() },
                             is_mut: false,
                             span: p.span,
                         });
@@ -515,18 +515,18 @@ impl LowerCtx {
                             stmts: bstmts,
                             tail: Some(Box::new(Expr {
                                 kind: ExprKind::Call {
-                                    callee: Box::new(Expr { kind: ExprKind::Ident("buf_finish".into()), span: sp }),
+                                    callee: Box::new(Expr { kind: ExprKind::Ident("buf_finish".into()), span: sp , id: Default::default() }),
                                     args: vec![CallArg {
                                         name: None,
-                                        value: Expr { kind: ExprKind::Ident(sb), span: sp },
+                                        value: Expr { kind: ExprKind::Ident(sb), span: sp , id: Default::default() },
                                     }],
                                 },
                                 span: sp,
-                            })),
+                             id: Default::default() })),
                             span: sp,
                         }),
                         span: sp,
-                    };
+                     id: Default::default() };
                 }
                 let ExprKind::Binary { op, left, right } = &expr.kind else { unreachable!() };
                 let ll = self.lower_expr(left, var_types, ret_ty, None);
@@ -573,18 +573,18 @@ impl LowerCtx {
                                 callee: Box::new(Expr {
                                     kind: ExprKind::Ident(builtin.to_string()),
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 args: vec![
                                     CallArg { name: None, value: ll },
                                     CallArg { name: None, value: lr },
                                     CallArg {
                                         name: None,
-                                        value: Expr { kind: ExprKind::Int(code), span: sp },
+                                        value: Expr { kind: ExprKind::Int(code), span: sp , id: Default::default() },
                                     },
                                 ],
                             },
                             span: sp,
-                        };
+                         id: Default::default() };
                     }
                 }
                 if let Some(op_method) = match op {
@@ -652,11 +652,11 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident(final_fn),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         args: full_args,
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                                 return if *op == BinOp::Ne {
                                     Expr {
                                         kind: ExprKind::Unary {
@@ -664,7 +664,7 @@ impl LowerCtx {
                                             expr: Box::new(call_expr),
                                         },
                                         span: sp,
-                                    }
+                                     id: Default::default() }
                                 } else {
                                     call_expr
                                 };
@@ -681,7 +681,7 @@ impl LowerCtx {
                                     expr: Box::new(eq_expr),
                                 },
                                 span: sp,
-                            }
+                             id: Default::default() }
                         } else {
                             eq_expr
                         };
@@ -742,7 +742,7 @@ impl LowerCtx {
                                     field: slot.storage_field.clone(),
                                 },
                                 span: sp,
-                            };
+                             id: Default::default() };
                             return Self::extract_bitfield_value(
                                 word_expr,
                                 slot.bit_offset,
@@ -761,7 +761,7 @@ impl LowerCtx {
                 }
             }
             ExprKind::Index { target, index } => {
-                return self.lower_index_or_slice_expr(target, index, var_types, ret_ty, sp);
+                return self.lower_index_or_slice_expr(target, index, var_types, ret_ty, sp, expr.id);
             }
             ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
                 target: Box::new(self.lower_expr(target, var_types, ret_ty, None)),
@@ -795,7 +795,7 @@ impl LowerCtx {
                                 body: Expr {
                                     kind: ExprKind::Ident(vname),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                             MatchArm {
@@ -811,14 +811,14 @@ impl LowerCtx {
                                             value: Some(Expr {
                                                 kind: ExprKind::Ident("None".into()),
                                                 span: sp,
-                                            }),
+                                             id: Default::default() }),
                                             span: sp,
                                         }],
                                         tail: None,
                                         span: sp,
                                     }),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                         ],
@@ -845,28 +845,28 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident(from_fn),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![CallArg {
                                             name: None,
                                             value: Expr {
                                                 kind: ExprKind::Ident(ename.clone()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         }],
                                     },
                                     span: sp,
-                                }
+                                 id: Default::default() }
                             } else {
                                 Expr {
                                     kind: ExprKind::Ident(ename.clone()),
                                     span: sp,
-                                }
+                                 id: Default::default() }
                             }
                         }
                         _ => Expr {
                             kind: ExprKind::Ident(ename.clone()),
                             span: sp,
-                        },
+                         id: Default::default() },
                     };
                     ExprKind::Match {
                         scrutinee: Box::new(li),
@@ -881,7 +881,7 @@ impl LowerCtx {
                                 body: Expr {
                                     kind: ExprKind::Ident(vname),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                             MatchArm {
@@ -899,21 +899,21 @@ impl LowerCtx {
                                                     callee: Box::new(Expr {
                                                         kind: ExprKind::Ident("Err".into()),
                                                         span: sp,
-                                                    }),
+                                                     id: Default::default() }),
                                                     args: vec![CallArg {
                                                         name: None,
                                                         value: err_val_expr,
                                                     }],
                                                 },
                                                 span: sp,
-                                            }),
+                                             id: Default::default() }),
                                             span: sp,
                                         }],
                                         tail: None,
                                         span: sp,
                                     }),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                         ],
@@ -1062,11 +1062,11 @@ impl LowerCtx {
                 ExprKind::Await(Box::new(self.lower_expr(inner, var_types, ret_ty, None)))
             }
             ExprKind::Call { callee, args } => {
-                return self.lower_expr_call(callee, args, var_types, ret_ty, expected_ty, sp);
+                return self.lower_expr_call(callee, args, var_types, ret_ty, expected_ty, sp, expr.id);
             }
             other => other.clone(),
         };
-        Expr { kind, span: sp }
+        Expr { kind, span: sp, id: expr.id }
     }
 
     #[inline(never)]
@@ -1079,6 +1079,7 @@ impl LowerCtx {
         ret_ty: Option<&TypeExpr>,
         expected_ty: Option<&TypeExpr>,
         sp: Span,
+        expr_id: NodeId,
     ) -> Expr {
         let kind = match &callee.kind {
                     // 1. Explicit generic call `decode[Order](raw)` or layout/ptr/chan intrinsics
@@ -1088,7 +1089,7 @@ impl LowerCtx {
                                 let dst_ty = &type_args[0];
                                 let src_ty = self.infer_expr_ty(&args[0].value, var_types);
                                 let lv = self.lower_expr(&args[0].value, var_types, ret_ty, None);
-                                if self.is_refinement_cast_infallible(&src_ty, dst_ty, sp) {
+                                if self.is_refinement_cast_infallible(&src_ty, dst_ty, expr_id) {
                                     if self.resolve_alias(&src_ty).display_name()
                                         != self.resolve_alias(dst_ty).display_name()
                                     {
@@ -1098,7 +1099,7 @@ impl LowerCtx {
                                                 ty: dst_ty.clone(),
                                             },
                                             span: sp,
-                                        };
+                                         id: Default::default() };
                                     }
                                     return lv;
                                 }
@@ -1116,11 +1117,11 @@ impl LowerCtx {
                                         expr: Box::new(Expr {
                                             kind: ExprKind::Int(sz),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         ty: named_ty("USize"),
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                             if fname == "align_of" && args.is_empty() {
                                 let al = type_args
@@ -1132,11 +1133,11 @@ impl LowerCtx {
                                         expr: Box::new(Expr {
                                             kind: ExprKind::Int(al),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         ty: named_ty("USize"),
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                             if fname == "null_ptr" && args.is_empty() {
                                 let target_ty = generic_ty(
@@ -1148,11 +1149,11 @@ impl LowerCtx {
                                         expr: Box::new(Expr {
                                             kind: ExprKind::Int(0),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         ty: target_ty,
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                             if fname == "chan_new" && args.is_empty() {
                                 let is_rc = type_args
@@ -1163,17 +1164,17 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident("chan_new".into()),
                                             span: callee.span,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![CallArg {
                                             name: None,
                                             value: Expr {
                                                 kind: ExprKind::Int(if is_rc { 1 } else { 0 }),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         }],
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                             if fname == "chan_bounded" && args.len() == 1 {
                                 let is_rc = type_args
@@ -1185,7 +1186,7 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident("chan_bounded".into()),
                                             span: callee.span,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![
                                             CallArg { name: None, value: lcap },
                                             CallArg {
@@ -1193,12 +1194,12 @@ impl LowerCtx {
                                                 value: Expr {
                                                     kind: ExprKind::Int(if is_rc { 1 } else { 0 }),
                                                     span: sp,
-                                                },
+                                                 id: Default::default() },
                                             },
                                         ],
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                             let resolved_gen_fn = self
                                 .resolve_fn_overload(fname, type_args, args, var_types, inner.span)
@@ -1226,11 +1227,11 @@ impl LowerCtx {
                                             callee: Box::new(Expr {
                                                 kind: ExprKind::Ident(mono),
                                                 span: callee.span,
-                                            }),
+                                             id: Default::default() }),
                                             args: lowered_args,
                                         },
                                         span: sp,
-                                    };
+                                     id: Default::default() };
                                 }
                             } else if !var_types.contains_key(fname) && self.is_known_type(fname) {
                                 if let Some(mname) = self.resolve_concrete_method(
@@ -1273,11 +1274,11 @@ impl LowerCtx {
                                             callee: Box::new(Expr {
                                                 kind: ExprKind::Ident(final_fn),
                                                 span: callee.span,
-                                            }),
+                                             id: Default::default() }),
                                             args: lowered_args,
                                         },
                                         span: sp,
-                                    };
+                                     id: Default::default() };
                                 }
                             }
                         } else if let ExprKind::Field { target, field } = &inner.kind {
@@ -1324,11 +1325,11 @@ impl LowerCtx {
                                                 callee: Box::new(Expr {
                                                     kind: ExprKind::Ident(final_fn),
                                                     span: callee.span,
-                                                }),
+                                                 id: Default::default() }),
                                                 args: lowered_args,
                                             },
                                             span: sp,
-                                        };
+                                         id: Default::default() };
                                     }
                                     if let Some(bi) = self.lower_builtin_assoc_method(
                                         tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
@@ -1442,11 +1443,11 @@ impl LowerCtx {
                                             callee: Box::new(Expr {
                                                 kind: ExprKind::Ident(final_fn),
                                                 span: callee.span,
-                                            }),
+                                             id: Default::default() }),
                                             args: full_args,
                                         },
                                         span: sp,
-                                    };
+                                     id: Default::default() };
                                 }
                             }
                         }
@@ -1474,7 +1475,7 @@ impl LowerCtx {
                                     args: args.clone(),
                                 },
                                 span: sp,
-                            };
+                             id: Default::default() };
                         }
                         if fname == "offset_of" && args.len() == 2 {
                             let off = if let (ExprKind::Ident(tname), ExprKind::Str(field_name)) =
@@ -1489,11 +1490,11 @@ impl LowerCtx {
                                     expr: Box::new(Expr {
                                         kind: ExprKind::Int(off),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     ty: named_ty("USize"),
                                 },
                                 span: sp,
-                            };
+                             id: Default::default() };
                         }
                         if fname == "mutex_new" && args.len() == 1 {
                             let lv = self.lower_expr(&args[0].value, var_types, ret_ty, None);
@@ -1509,12 +1510,12 @@ impl LowerCtx {
                                             value: Expr {
                                                 kind: ExprKind::Int(is_rc),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                     ],
                                 },
                                 span: sp,
-                            };
+                             id: Default::default() };
                         }
                         if fname == "chan_new" && args.is_empty() {
                             let is_rc = match expected_ty.map(|t| self.resolve_alias(t)) {
@@ -1533,11 +1534,11 @@ impl LowerCtx {
                                         value: Expr {
                                             kind: ExprKind::Int(is_rc),
                                             span: sp,
-                                        },
+                                         id: Default::default() },
                                     }],
                                 },
                                 span: sp,
-                            };
+                             id: Default::default() };
                         }
                         if fname == "chan_bounded" && args.len() == 1 {
                             let is_rc = match expected_ty.map(|t| self.resolve_alias(t)) {
@@ -1559,12 +1560,12 @@ impl LowerCtx {
                                             value: Expr {
                                                 kind: ExprKind::Int(is_rc),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                     ],
                                 },
                                 span: sp,
-                            };
+                             id: Default::default() };
                         }
                         if fname == "ptr_add" && args.len() == 2 {
                             let lp = self.lower_expr(&args[0].value, var_types, ret_ty, None);
@@ -1582,7 +1583,7 @@ impl LowerCtx {
                                     callee: Box::new(Expr {
                                         kind: ExprKind::Ident("__ptr_add".into()),
                                         span: callee.span,
-                                    }),
+                                     id: Default::default() }),
                                     args: vec![
                                         CallArg { name: None, value: lp },
                                         CallArg { name: None, value: ln },
@@ -1591,12 +1592,12 @@ impl LowerCtx {
                                             value: Expr {
                                                 kind: ExprKind::Int(elem_sz),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                     ],
                                 },
                                 span: sp,
-                            };
+                             id: Default::default() };
                         }
                         // 2a. Local variable / parameter of type `fn(...)` -> `__call_closure(fname, args...)`
                         //     OR callable object defining `call(self, ...)` -> `Type__call(fname, args...)`
@@ -1622,11 +1623,11 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident("__call_closure".into()),
                                             span: callee.span,
-                                        }),
+                                         id: Default::default() }),
                                         args: call_args,
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                             let lowered_recv = self.lower_expr(callee, var_types, ret_ty, None);
                             if let Some(call_expr) = self.lower_callable_object_call(
@@ -1672,7 +1673,7 @@ impl LowerCtx {
                                                     ty: named_ty("Float"),
                                                 },
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         ),
                                         "Int" | "Int64" | "ISize" => (if is_last { "__print_int" } else { "__print_int_part" }, lowered_arg),
                                         s if ScalarKind::from_name(s).is_some_and(|k| k.is_int()) => (
@@ -1683,7 +1684,7 @@ impl LowerCtx {
                                                     ty: named_ty("Int"),
                                                 },
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         ),
                                         _ => (if is_last { "__print_int" } else { "__print_int_part" }, lowered_arg),
                                     },
@@ -1694,14 +1695,14 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident(helper_name.into()),
                                             span: callee.span,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![CallArg {
                                             name: None,
                                             value: final_arg,
                                         }],
                                     },
                                     span: sp,
-                                });
+                                 id: Default::default() });
                             }
                             if print_calls.len() == 1 {
                                 return print_calls.pop().unwrap();
@@ -1722,7 +1723,7 @@ impl LowerCtx {
                                     span: sp,
                                 }),
                                 span: sp,
-                            };
+                             id: Default::default() };
                         }
                         let resolved_fn_name =
                             self.resolve_fn_overload(fname, &[], args, var_types, callee.span);
@@ -1746,11 +1747,11 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident(mono),
                                             span: callee.span,
-                                        }),
+                                         id: Default::default() }),
                                         args: lowered_args,
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                         }
                         // 2b2. Record constructor call `Type(args...)` -> `Type.new(args...)`
@@ -1796,11 +1797,11 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident(final_fn),
                                             span: callee.span,
-                                        }),
+                                         id: Default::default() }),
                                         args: lowered_args,
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                         }
                         // 2c. Concrete function / extern fn / builtin / enum variant call
@@ -1850,7 +1851,7 @@ impl LowerCtx {
                             Box::new(Expr {
                                 kind: ExprKind::Ident(target_fn_name.to_string()),
                                 span: callee.span,
-                            })
+                             id: Default::default() })
                         } else {
                             callee.clone()
                         };
@@ -1880,7 +1881,7 @@ impl LowerCtx {
                                             args: lowered_args,
                                         },
                                         span: sp,
-                                    };
+                                     id: Default::default() };
                                 }
                             }
                         }
@@ -1927,11 +1928,11 @@ impl LowerCtx {
                                                 callee: Box::new(Expr {
                                                     kind: ExprKind::Ident(final_fn),
                                                     span: callee.span,
-                                                }),
+                                                 id: Default::default() }),
                                                 args: lowered_args,
                                             },
                                             span: sp,
-                                        };
+                                         id: Default::default() };
                                     }
                                     if let Some(bi) = self.lower_builtin_assoc_method(
                                         tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
@@ -1951,7 +1952,7 @@ impl LowerCtx {
                                             ty: named_ty(bl.backing.canonical_name()),
                                         },
                                         span: sp,
-                                    };
+                                     id: Default::default() };
                                 }
                             }
                             if self.enum_variants.contains_key(&format!("{}.{}", ename, field)) {
@@ -1968,7 +1969,7 @@ impl LowerCtx {
                                         args: lowered_args,
                                     },
                                     span: sp,
-                                };
+                                 id: Default::default() };
                             }
                             if !var_types.contains_key(ename) && self.is_known_type(ename) {
                                 if let Some(mname) = self.resolve_concrete_method(
@@ -2006,11 +2007,11 @@ impl LowerCtx {
                                             callee: Box::new(Expr {
                                                 kind: ExprKind::Ident(final_fn),
                                                 span: callee.span,
-                                            }),
+                                             id: Default::default() }),
                                             args: lowered_args,
                                         },
                                         span: sp,
-                                    };
+                                     id: Default::default() };
                                 }
                                 if let Some(bi) = self.lower_builtin_assoc_method(
                                     ename, field, &[], args, var_types, ret_ty, expected_ty, callee.span, sp,
@@ -2053,7 +2054,7 @@ impl LowerCtx {
                                             field: field.clone(),
                                         },
                                         span: callee.span,
-                                    }),
+                                     id: Default::default() }),
                                     args: lowered_args,
                                 }
                             }
@@ -2066,7 +2067,7 @@ impl LowerCtx {
                                                 ty: named_ty(bl.backing.canonical_name()),
                                             },
                                             span: sp,
-                                        };
+                                         id: Default::default() };
                                     }
                                 }
                                 let lookup_name = if let TypeExpr::Named { name: orig, .. } = &recv_ty {
@@ -2165,7 +2166,7 @@ impl LowerCtx {
                                             value: Expr {
                                                 kind: ExprKind::Ident(ctmp.clone()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         });
                                         call_args.extend(lowered_args);
                                         self.box_call_args(&final_fn, &mut call_args, var_types);
@@ -2174,11 +2175,11 @@ impl LowerCtx {
                                                 callee: Box::new(Expr {
                                                     kind: ExprKind::Ident(final_fn.clone()),
                                                     span: callee.span,
-                                                }),
+                                                 id: Default::default() }),
                                                 args: call_args,
                                             },
                                             span: sp,
-                                        };
+                                         id: Default::default() };
                                         let m_ret = self.fn_sigs.get(&final_fn).and_then(|s| s.ret_ty.clone());
                                         let set_stmt = Stmt::Expr {
                                             expr: Expr {
@@ -2186,26 +2187,26 @@ impl LowerCtx {
                                                     callee: Box::new(Expr {
                                                         kind: ExprKind::Ident("__cell_set".into()),
                                                         span: sp,
-                                                    }),
+                                                     id: Default::default() }),
                                                     args: vec![
                                                         CallArg {
                                                             name: None,
                                                             value: Expr {
                                                                 kind: ExprKind::Ident(cell_var),
                                                                 span: sp,
-                                                            },
+                                                             id: Default::default() },
                                                         },
                                                         CallArg {
                                                             name: None,
                                                             value: Expr {
                                                                 kind: ExprKind::Ident(ctmp.clone()),
                                                                 span: sp,
-                                                            },
+                                                             id: Default::default() },
                                                         },
                                                     ],
                                                 },
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                             is_discard: false,
                                             span: sp,
                                         };
@@ -2229,7 +2230,7 @@ impl LowerCtx {
                                             Some(Box::new(Expr {
                                                 kind: ExprKind::Ident(cres),
                                                 span: sp,
-                                            }))
+                                             id: Default::default() }))
                                         } else {
                                             bstmts.push(Stmt::Expr {
                                                 expr: mcall,
@@ -2256,7 +2257,7 @@ impl LowerCtx {
                                             callee: Box::new(Expr {
                                                 kind: ExprKind::Ident(final_fn),
                                                 span: callee.span,
-                                            }),
+                                             id: Default::default() }),
                                             args: full_args,
                                         }
                                     }
@@ -2289,7 +2290,7 @@ impl LowerCtx {
                                             field: field.clone(),
                                         },
                                         span: callee.span,
-                                    };
+                                     id: Default::default() };
                                     ExprKind::Call {
                                         callee: Box::new(field_expr),
                                         args: Vec::new(),
@@ -2309,7 +2310,7 @@ impl LowerCtx {
                                             field: field.clone(),
                                         },
                                         span: callee.span,
-                                    };
+                                     id: Default::default() };
                                     ExprKind::Call {
                                         callee: Box::new(field_expr),
                                         args: Vec::new(),
@@ -2330,14 +2331,14 @@ impl LowerCtx {
                                                 callee: Box::new(Expr {
                                                     kind: ExprKind::Ident(from_fn),
                                                     span: callee.span,
-                                                }),
+                                                 id: Default::default() }),
                                                 args: vec![CallArg {
                                                     name: None,
                                                     value: lowered_target,
                                                 }],
                                             },
                                             span: sp,
-                                        };
+                                         id: Default::default() };
                                     }
                                     return lowered_target;
                                 } else {
@@ -2349,7 +2350,7 @@ impl LowerCtx {
                                             field: field.clone(),
                                         },
                                         span: callee.span,
-                                    };
+                                     id: Default::default() };
                                     let field_ty = self.infer_expr_ty(&field_expr, var_types);
                                     if let TypeExpr::Fn { params: fparams, .. } =
                                         self.resolve_alias(&field_ty)
@@ -2370,7 +2371,7 @@ impl LowerCtx {
                                             callee: Box::new(Expr {
                                                 kind: ExprKind::Ident("__call_closure".into()),
                                                 span: callee.span,
-                                            }),
+                                             id: Default::default() }),
                                             args: call_args,
                                         }
                                     } else if let Some(call_expr) = self.lower_callable_object_call(
@@ -2445,7 +2446,7 @@ impl LowerCtx {
                                             field: field.clone(),
                                         },
                                         span: callee.span,
-                                    }),
+                                     id: Default::default() }),
                                     args: lowered_args,
                                 }
                             }
@@ -2464,7 +2465,7 @@ impl LowerCtx {
                                             field: field.clone(),
                                         },
                                         span: callee.span,
-                                    }),
+                                     id: Default::default() }),
                                     args: lowered_args,
                                 }
                             }
@@ -2491,7 +2492,7 @@ impl LowerCtx {
                                 callee: Box::new(Expr {
                                     kind: ExprKind::Ident("__call_closure".into()),
                                     span: callee.span,
-                                }),
+                                 id: Default::default() }),
                                 args: call_args,
                             }
                         } else if let Some(call_expr) = self.lower_callable_object_call(
@@ -2521,7 +2522,7 @@ impl LowerCtx {
                         }
                     }
                 };
-        Expr { kind, span: sp }
+        Expr { kind, span: sp , id: Default::default() }
     }
 
     pub(super) fn ensure_enum_monomorphized(&mut self, base_name: &str, type_args: &[TypeExpr]) -> String {
@@ -3191,8 +3192,16 @@ impl LowerCtx {
         preds
     }
 
-    pub(super) fn is_refinement_cast_infallible(&self, src_ty: &TypeExpr, dst_ty: &TypeExpr, span: Span) -> bool {
-        if self.infallible_casts.contains(&span.start) {
+    pub(super) fn is_refinement_cast_infallible(
+        &self,
+        src_ty: &TypeExpr,
+        dst_ty: &TypeExpr,
+        expr_id: NodeId,
+    ) -> bool {
+        if self
+            .infallible_casts
+            .contains_for(expr_id, self.cur_fn_name.as_deref())
+        {
             return true;
         }
         matches!(
@@ -3218,7 +3227,7 @@ impl LowerCtx {
                     ty: dst_base.clone(),
                 },
                 span: sp,
-            }
+             id: Default::default() }
         } else {
             lowered_val
         };
@@ -3229,14 +3238,14 @@ impl LowerCtx {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("Ok".into()),
                         span: sp,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg {
                         name: None,
                         value: cast_val,
                     }],
                 },
                 span: sp,
-            };
+             id: Default::default() };
         }
         let tmp_name = format!("__rc_v_{}", self.fresh_id());
         let mut combined: Option<Expr> = None;
@@ -3251,7 +3260,7 @@ impl LowerCtx {
                         right: Box::new(substituted),
                     },
                     span: sp,
-                },
+                 id: Default::default() },
             });
         }
         let mut local_vt = var_types.clone();
@@ -3276,17 +3285,17 @@ impl LowerCtx {
                                     callee: Box::new(Expr {
                                         kind: ExprKind::Ident("Ok".into()),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     args: vec![CallArg {
                                         name: None,
                                         value: Expr {
                                             kind: ExprKind::Ident(tmp_name),
                                             span: sp,
-                                        },
+                                         id: Default::default() },
                                     }],
                                 },
                                 span: sp,
-                            })),
+                             id: Default::default() })),
                             span: sp,
                         },
                         else_branch: Some(Box::new(Expr {
@@ -3297,7 +3306,7 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident("Err".into()),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![CallArg {
                                             name: None,
                                             value: Expr {
@@ -3306,22 +3315,22 @@ impl LowerCtx {
                                                     dst_ty.display_name()
                                                 )),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         }],
                                     },
                                     span: sp,
-                                })),
+                                 id: Default::default() })),
                                 span: sp,
                             }),
                             span: sp,
-                        })),
+                         id: Default::default() })),
                     },
                     span: sp,
-                })),
+                 id: Default::default() })),
                 span: sp,
             }),
             span: sp,
-        }
+         id: Default::default() }
     }
 
     fn resolve_concrete_monomorphized_method(
@@ -3392,11 +3401,11 @@ impl LowerCtx {
                 if let Some(final_fn) = self.resolve_concrete_monomorphized_method(ty, "eq", &full_args, var_types) {
                     return Expr {
                         kind: ExprKind::Call {
-                            callee: Box::new(Expr { kind: ExprKind::Ident(final_fn), span: sp }),
+                            callee: Box::new(Expr { kind: ExprKind::Ident(final_fn), span: sp , id: Default::default() }),
                             args: full_args,
                         },
                         span: sp,
-                    };
+                     id: Default::default() };
                 }
             }
         }
@@ -3410,7 +3419,7 @@ impl LowerCtx {
                 right: Box::new(rhs),
             },
             span: sp,
-        }
+         id: Default::default() }
     }
 
     #[inline(never)]
@@ -3431,7 +3440,7 @@ impl LowerCtx {
             let self_ident = Expr {
                 kind: ExprKind::Ident("self".into()),
                 span: sp,
-            };
+             id: Default::default() };
             let (params, ret_ty, body) = match method {
                 "push" => (
                     vec![
@@ -3448,7 +3457,7 @@ impl LowerCtx {
                                     callee: Box::new(Expr {
                                         kind: ExprKind::Ident("push".into()),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     args: vec![
                                         CallArg { name: None, value: self_ident },
                                         CallArg {
@@ -3456,14 +3465,14 @@ impl LowerCtx {
                                             value: Expr {
                                                 kind: ExprKind::Ident("item".into()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                     ],
                                 },
                                 span: sp,
-                            },
+                             id: Default::default() },
                             span: sp,
-                        }],
+                         id: Default::default() }],
                         tail: None,
                         span: sp,
                     },
@@ -3481,11 +3490,11 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident("len".into()),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![CallArg { name: None, value: self_ident.clone() }],
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 is_mut: false,
                                 span: sp,
                             },
@@ -3498,20 +3507,20 @@ impl LowerCtx {
                                                 left: Box::new(Expr {
                                                     kind: ExprKind::Ident("__n".into()),
                                                     span: sp,
-                                                }),
+                                                 id: Default::default() }),
                                                 right: Box::new(Expr {
                                                     kind: ExprKind::Int(0),
                                                     span: sp,
-                                                }),
+                                                 id: Default::default() }),
                                             },
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         then_block: Block {
                                             stmts: vec![Stmt::Return {
                                                 value: Some(Expr {
                                                     kind: ExprKind::Ident("None".into()),
                                                     span: sp,
-                                                }),
+                                                 id: Default::default() }),
                                                 span: sp,
                                             }],
                                             tail: None,
@@ -3520,7 +3529,7 @@ impl LowerCtx {
                                         else_branch: None,
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 is_discard: false,
                                 span: sp,
                             },
@@ -3536,17 +3545,17 @@ impl LowerCtx {
                                                 left: Box::new(Expr {
                                                     kind: ExprKind::Ident("__n".into()),
                                                     span: sp,
-                                                }),
+                                                 id: Default::default() }),
                                                 right: Box::new(Expr {
                                                     kind: ExprKind::Int(1),
                                                     span: sp,
-                                                }),
+                                                 id: Default::default() }),
                                             },
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 is_mut: false,
                                 span: sp,
                             },
@@ -3558,30 +3567,30 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident("list_pop_shrink".into()),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![CallArg { name: None, value: self_ident }],
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
-                            },
+                             id: Default::default() },
                         ],
                         tail: Some(Box::new(Expr {
                             kind: ExprKind::Call {
                                 callee: Box::new(Expr {
                                     kind: ExprKind::Ident("Some".into()),
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 args: vec![CallArg {
                                     name: None,
                                     value: Expr {
                                         kind: ExprKind::Ident("__item".into()),
                                         span: sp,
-                                    },
+                                     id: Default::default() },
                                 }],
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     },
                 ),
@@ -3597,13 +3606,13 @@ impl LowerCtx {
                                     callee: Box::new(Expr {
                                         kind: ExprKind::Ident("list_clear".into()),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     args: vec![CallArg { name: None, value: self_ident }],
                                 },
                                 span: sp,
-                            },
+                             id: Default::default() },
                             span: sp,
-                        }],
+                         id: Default::default() }],
                         tail: None,
                         span: sp,
                     },
@@ -3623,7 +3632,7 @@ impl LowerCtx {
                                     callee: Box::new(Expr {
                                         kind: ExprKind::Ident("list_extend".into()),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     args: vec![
                                         CallArg { name: None, value: self_ident },
                                         CallArg {
@@ -3631,14 +3640,14 @@ impl LowerCtx {
                                             value: Expr {
                                                 kind: ExprKind::Ident("other".into()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                     ],
                                 },
                                 span: sp,
-                            },
+                             id: Default::default() },
                             span: sp,
-                        }],
+                         id: Default::default() }],
                         tail: None,
                         span: sp,
                     },
@@ -3695,21 +3704,21 @@ impl LowerCtx {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("len".into()),
                         span: callee_span,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg { name: None, value: lowered_target }],
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("List", "as_ptr", 0) => Some(Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("list_data_ptr".into()),
                         span: callee_span,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg { name: None, value: lowered_target }],
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("List", "is_empty", 0) => Some(Expr {
                 kind: ExprKind::Binary {
                     op: BinOp::Eq,
@@ -3718,18 +3727,18 @@ impl LowerCtx {
                             callee: Box::new(Expr {
                                 kind: ExprKind::Ident("len".into()),
                                 span: callee_span,
-                            }),
+                             id: Default::default() }),
                             args: vec![CallArg { name: None, value: lowered_target }],
                         },
                         span: sp,
-                    }),
+                     id: Default::default() }),
                     right: Box::new(Expr {
                         kind: ExprKind::Int(0),
                         span: sp,
-                    }),
+                     id: Default::default() }),
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("List", "push", 1) | ("List", "pop", 0) | ("List", "clear", 0) | ("List", "extend", 1) => {
                 let mut elem_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
                 if elem_ty.display_name() == "Any" && field == "push" {
@@ -3781,7 +3790,7 @@ impl LowerCtx {
                             value: Expr {
                                 kind: ExprKind::Ident(ctmp.clone()),
                                 span: sp,
-                            },
+                             id: Default::default() },
                         });
                         call_args.extend(lowered_args);
                         let mcall = Expr {
@@ -3789,11 +3798,11 @@ impl LowerCtx {
                                 callee: Box::new(Expr {
                                     kind: ExprKind::Ident(final_fn.clone()),
                                     span: callee_span,
-                                }),
+                                 id: Default::default() }),
                                 args: call_args,
                             },
                             span: sp,
-                        };
+                         id: Default::default() };
                         let m_ret = self.fn_sigs.get(&final_fn).and_then(|s| s.ret_ty.clone());
                         let set_stmt = Stmt::Expr {
                             expr: Expr {
@@ -3801,26 +3810,26 @@ impl LowerCtx {
                                     callee: Box::new(Expr {
                                         kind: ExprKind::Ident("__cell_set".into()),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     args: vec![
                                         CallArg {
                                             name: None,
                                             value: Expr {
                                                 kind: ExprKind::Ident(cell_var.clone()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                         CallArg {
                                             name: None,
                                             value: Expr {
                                                 kind: ExprKind::Ident(ctmp.clone()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                     ],
                                 },
                                 span: sp,
-                            },
+                             id: Default::default() },
                             is_discard: false,
                             span: sp,
                         };
@@ -3844,7 +3853,7 @@ impl LowerCtx {
                             Some(Box::new(Expr {
                                 kind: ExprKind::Ident(cres),
                                 span: sp,
-                            }))
+                             id: Default::default() }))
                         } else {
                             bstmts.push(Stmt::Expr {
                                 expr: mcall,
@@ -3861,7 +3870,7 @@ impl LowerCtx {
                                 span: sp,
                             }),
                             span: sp,
-                        });
+                         id: Default::default() });
                     }
                 }
                 let mut full_args = Vec::with_capacity(lowered_args.len() + 1);
@@ -3875,11 +3884,11 @@ impl LowerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident(final_fn),
                             span: callee_span,
-                        }),
+                         id: Default::default() }),
                         args: full_args,
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Option", "is_some", 0) | ("Option", "is_none", 0) => {
                 let some_val = field == "is_some";
@@ -3897,7 +3906,7 @@ impl LowerCtx {
                                 body: Expr {
                                     kind: ExprKind::Bool(some_val),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                             MatchArm {
@@ -3910,13 +3919,13 @@ impl LowerCtx {
                                 body: Expr {
                                     kind: ExprKind::Bool(!some_val),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Option", "unwrap_or", 1) => {
                 let inner_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -3948,7 +3957,7 @@ impl LowerCtx {
                                         body: Expr {
                                             kind: ExprKind::Ident(u_var),
                                             span: sp,
-                                        },
+                                         id: Default::default() },
                                         span: sp,
                                     },
                                     MatchArm {
@@ -3961,17 +3970,17 @@ impl LowerCtx {
                                         body: Expr {
                                             kind: ExprKind::Ident(fb_var),
                                             span: sp,
-                                        },
+                                         id: Default::default() },
                                         span: sp,
                                     },
                                 ],
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Option", "ok_or", 1) => {
                 let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -3998,17 +4007,17 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident("Ok".into()),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![CallArg {
                                             name: None,
                                             value: Expr {
                                                 kind: ExprKind::Ident(u_var),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         }],
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                             MatchArm {
@@ -4023,23 +4032,23 @@ impl LowerCtx {
                                         callee: Box::new(Expr {
                                             kind: ExprKind::Ident("Err".into()),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         args: vec![CallArg {
                                             name: None,
                                             value: Expr {
                                                 kind: ExprKind::Ident(ev_var.clone()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         }],
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                         ],
                     },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![
@@ -4061,11 +4070,11 @@ impl LowerCtx {
                         tail: Some(Box::new(Expr {
                             kind: ExprKind::Ident(out_var),
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Result", "is_ok", 0) | ("Result", "is_err", 0) => {
                 let ok_val = field == "is_ok";
@@ -4083,7 +4092,7 @@ impl LowerCtx {
                                 body: Expr {
                                     kind: ExprKind::Bool(ok_val),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                             MatchArm {
@@ -4096,13 +4105,13 @@ impl LowerCtx {
                                 body: Expr {
                                     kind: ExprKind::Bool(!ok_val),
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Result", "unwrap_or", 1) => {
                 let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -4134,7 +4143,7 @@ impl LowerCtx {
                                         body: Expr {
                                             kind: ExprKind::Ident(u_var),
                                             span: sp,
-                                        },
+                                         id: Default::default() },
                                         span: sp,
                                     },
                                     MatchArm {
@@ -4147,17 +4156,17 @@ impl LowerCtx {
                                         body: Expr {
                                             kind: ExprKind::Ident(fb_var),
                                             span: sp,
-                                        },
+                                         id: Default::default() },
                                         span: sp,
                                     },
                                 ],
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Result", "ok", 0) | ("Result", "err", 0) => {
                 let want_ok = field == "ok";
@@ -4183,22 +4192,22 @@ impl LowerCtx {
                                 callee: Box::new(Expr {
                                     kind: ExprKind::Ident("Some".into()),
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 args: vec![CallArg {
                                     name: None,
                                     value: Expr {
                                         kind: ExprKind::Ident(v_var.clone()),
                                         span: sp,
-                                    },
+                                     id: Default::default() },
                                 }],
                             },
                             span: sp,
-                        }
+                         id: Default::default() }
                     } else {
                         Expr {
                             kind: ExprKind::Ident("None".into()),
                             span: sp,
-                        }
+                         id: Default::default() }
                     },
                     span: sp,
                 };
@@ -4213,24 +4222,24 @@ impl LowerCtx {
                         Expr {
                             kind: ExprKind::Ident("None".into()),
                             span: sp,
-                        }
+                         id: Default::default() }
                     } else {
                         Expr {
                             kind: ExprKind::Call {
                                 callee: Box::new(Expr {
                                     kind: ExprKind::Ident("Some".into()),
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 args: vec![CallArg {
                                     name: None,
                                     value: Expr {
                                         kind: ExprKind::Ident(v_var),
                                         span: sp,
-                                    },
+                                     id: Default::default() },
                                 }],
                             },
                             span: sp,
-                        }
+                         id: Default::default() }
                     },
                     span: sp,
                 };
@@ -4240,7 +4249,7 @@ impl LowerCtx {
                         arms: vec![ok_arm, err_arm],
                     },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![Stmt::Let {
@@ -4253,11 +4262,11 @@ impl LowerCtx {
                         tail: Some(Box::new(Expr {
                             kind: ExprKind::Ident(out_var),
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Bytes" | "Text", _, _) => self.lower_builtin_bytes_text_method(
                 tname,
@@ -4336,7 +4345,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                };
+                 id: Default::default() };
             }
         }
         let mut inner_vars = var_types.clone();
@@ -4365,7 +4374,7 @@ impl LowerCtx {
                     });
                     call_args.push(CallArg {
                         name: None,
-                        value: Expr { kind: ExprKind::Ident(aname), span: sp },
+                        value: Expr { kind: ExprKind::Ident(aname), span: sp , id: Default::default() },
                     });
                 }
             }
@@ -4376,7 +4385,7 @@ impl LowerCtx {
                 args: call_args,
             },
             span: sp,
-        };
+         id: Default::default() };
         let lowered_call = self.lower_expr(&call_ast, &inner_vars, ret_ty, expected_out_ty);
         if bstmts.is_empty() {
             lowered_call
@@ -4388,7 +4397,7 @@ impl LowerCtx {
                     span: sp,
                 }),
                 span: sp,
-            }
+             id: Default::default() }
         }
     }
 
@@ -4406,14 +4415,14 @@ impl LowerCtx {
         expected_ty: Option<&TypeExpr>,
         sp: Span,
     ) -> Option<Expr> {
-        let mk_id = |n: String| Expr { kind: ExprKind::Ident(n), span: sp };
+        let mk_id = |n: String| Expr { kind: ExprKind::Ident(n), span: sp , id: Default::default() };
         let mk_wrap = |ctor: &str, inner: Expr| Expr {
             kind: ExprKind::Call {
-                callee: Box::new(Expr { kind: ExprKind::Ident(ctor.into()), span: sp }),
+                callee: Box::new(Expr { kind: ExprKind::Ident(ctor.into()), span: sp , id: Default::default() }),
                 args: vec![CallArg { name: None, value: inner }],
             },
             span: sp,
-        };
+         id: Default::default() };
         match (tname, field, args.len()) {
             ("Option", "map" | "and_then" | "filter" | "unwrap_or_else" | "or_else", 1) => {
                 let inner_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -4490,10 +4499,10 @@ impl LowerCtx {
                                         span: sp,
                                     }),
                                     span: sp,
-                                })),
+                                 id: Default::default() })),
                             },
                             span: sp,
-                        };
+                         id: Default::default() };
                         (if_expr, mk_id("None".into()), generic_ty("Option", vec![inner_ty.clone()]))
                     }
                     "unwrap_or_else" => {
@@ -4544,7 +4553,7 @@ impl LowerCtx {
                         ],
                     },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![Stmt::Let {
@@ -4558,7 +4567,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Result", "map" | "map_err" | "and_then" | "unwrap_or_else" | "or_else", 1) => {
                 let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -4684,7 +4693,7 @@ impl LowerCtx {
                         ],
                     },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![Stmt::Let {
@@ -4698,7 +4707,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("List", "map" | "filter" | "any" | "all", 1) | ("List", "fold", 2) => {
                 let elem_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -4733,14 +4742,14 @@ impl LowerCtx {
                                 args: vec![CallArg { name: None, value: mk_id(src_var.clone()) }],
                             },
                             span: sp,
-                        },
+                         id: Default::default() },
                         is_mut: false,
                         span: sp,
                     },
                     Stmt::Let {
                         name: idx_var.clone(),
                         ty: Some(named_ty("Int")),
-                        value: Expr { kind: ExprKind::Int(0), span: sp },
+                        value: Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() },
                         is_mut: true,
                         span: sp,
                     },
@@ -4773,7 +4782,7 @@ impl LowerCtx {
                             index: Box::new(mk_id(idx_var.clone())),
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     is_mut: false,
                     span: sp,
                 };
@@ -4784,12 +4793,12 @@ impl LowerCtx {
                         kind: ExprKind::Binary {
                             op: BinOp::Add,
                             left: Box::new(mk_id(idx_var.clone())),
-                            right: Box::new(Expr { kind: ExprKind::Int(1), span: sp }),
+                            right: Box::new(Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() }),
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     span: sp,
-                };
+                 id: Default::default() };
 
                 let mut body_stmts = vec![el_stmt];
                 match field {
@@ -4809,7 +4818,7 @@ impl LowerCtx {
                         pre_stmts.push(Stmt::Let {
                             name: out_var.clone(),
                             ty: Some(out_list_ty),
-                            value: Expr { kind: ExprKind::List(vec![]), span: sp },
+                            value: Expr { kind: ExprKind::List(vec![]), span: sp , id: Default::default() },
                             is_mut: true,
                             span: sp,
                         });
@@ -4834,9 +4843,9 @@ impl LowerCtx {
                                     ],
                                 },
                                 span: sp,
-                            },
+                             id: Default::default() },
                             span: sp,
-                        });
+                         id: Default::default() });
                     }
                     "filter" => {
                         let out_list_ty = generic_ty("List", vec![elem_ty.clone()]);
@@ -4844,7 +4853,7 @@ impl LowerCtx {
                         pre_stmts.push(Stmt::Let {
                             name: out_var.clone(),
                             ty: Some(out_list_ty),
-                            value: Expr { kind: ExprKind::List(vec![]), span: sp },
+                            value: Expr { kind: ExprKind::List(vec![]), span: sp , id: Default::default() },
                             is_mut: true,
                             span: sp,
                         });
@@ -4873,16 +4882,16 @@ impl LowerCtx {
                                                     ],
                                                 },
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                             span: sp,
-                                        }],
+                                         id: Default::default() }],
                                         tail: None,
                                         span: sp,
                                     },
                                     else_branch: None,
                                 },
                                 span: sp,
-                            },
+                             id: Default::default() },
                             is_discard: false,
                             span: sp,
                         });
@@ -4919,7 +4928,7 @@ impl LowerCtx {
                             op: AssignOp::Set,
                             value: next_acc,
                             span: sp,
-                        });
+                         id: Default::default() });
                     }
                     "any" | "all" => {
                         let is_any = field == "any";
@@ -4927,7 +4936,7 @@ impl LowerCtx {
                         pre_stmts.push(Stmt::Let {
                             name: out_var.clone(),
                             ty: Some(named_ty("Bool")),
-                            value: Expr { kind: ExprKind::Bool(!is_any), span: sp },
+                            value: Expr { kind: ExprKind::Bool(!is_any), span: sp , id: Default::default() },
                             is_mut: true,
                             span: sp,
                         });
@@ -4945,7 +4954,7 @@ impl LowerCtx {
                             Expr {
                                 kind: ExprKind::Unary { op: UnOp::Not, expr: Box::new(pred) },
                                 span: sp,
-                            }
+                             id: Default::default() }
                         };
                         body_stmts.push(Stmt::Expr {
                             expr: Expr {
@@ -4956,9 +4965,9 @@ impl LowerCtx {
                                             Stmt::Assign {
                                                 target: mk_id(out_var.clone()),
                                                 op: AssignOp::Set,
-                                                value: Expr { kind: ExprKind::Bool(is_any), span: sp },
+                                                value: Expr { kind: ExprKind::Bool(is_any), span: sp , id: Default::default() },
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                             Stmt::Break { label: None, value: None, span: sp },
                                         ],
                                         tail: None,
@@ -4967,7 +4976,7 @@ impl LowerCtx {
                                     else_branch: None,
                                 },
                                 span: sp,
-                            },
+                             id: Default::default() },
                             is_discard: false,
                             span: sp,
                         });
@@ -4984,7 +4993,7 @@ impl LowerCtx {
                             right: Box::new(mk_id(len_var)),
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     invariants: vec![],
                     decreases: None,
                     body: Block { stmts: body_stmts, tail: None, span: sp },
@@ -4997,7 +5006,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             _ => None,
         }
@@ -5012,73 +5021,168 @@ impl LowerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         ret_ty: Option<&TypeExpr>,
         sp: Span,
+        expr_id: NodeId,
     ) -> Expr {
         let lt = self.lower_expr(target, var_types, ret_ty, None);
-        let raw_tty = self.infer_expr_ty(&lt, var_types);
-        let tty = self.resolve_alias(&raw_tty);
-        if let ExprKind::Range { start, end } = &index.kind {
-            let ls = self.lower_expr(start, var_types, ret_ty, Some(&named_ty("Int")));
-            let le = self.lower_expr(end, var_types, ret_ty, Some(&named_ty("Int")));
-            match &tty {
-                TypeExpr::Named { name, .. } if name == "Text" => {
+        // Authoritative Typed HIR dispatch (`taut-verify` is the single source of truth for
+        // `Index` resolution; duplicate user-op type re-inference in `taut-lower` is eliminated).
+        if let Some(resolved) = self.hir.index_ops.get(&expr_id).cloned() {
+            match resolved.kind {
+                IndexTargetKind::TextSlice => {
+                    if let ExprKind::Range { start, end } = &index.kind {
+                        let ls = self.lower_expr(start, var_types, ret_ty, Some(&named_ty("Int")));
+                        let le = self.lower_expr(end, var_types, ret_ty, Some(&named_ty("Int")));
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("str_slice".into()),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![
+                                    CallArg { name: None, value: lt },
+                                    CallArg { name: None, value: ls },
+                                    CallArg { name: None, value: le },
+                                ],
+                            },
+                            span: sp,
+                            id: expr_id,
+                        };
+                    }
+                }
+                IndexTargetKind::BytesRangeSlice => {
+                    if let ExprKind::Range { start, end } = &index.kind {
+                        let ls = self.lower_expr(start, var_types, ret_ty, Some(&named_ty("Int")));
+                        let le = self.lower_expr(end, var_types, ret_ty, Some(&named_ty("Int")));
+                        let helper = self.ensure_builtin_bytes_slice_copy(sp);
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(helper),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![
+                                    CallArg { name: None, value: lt },
+                                    CallArg { name: None, value: ls },
+                                    CallArg { name: None, value: le },
+                                ],
+                            },
+                            span: sp,
+                            id: expr_id,
+                        };
+                    }
+                }
+                IndexTargetKind::ListRangeSlice { .. } => {
+                    if let ExprKind::Range { start, end } = &index.kind {
+                        let ls = self.lower_expr(start, var_types, ret_ty, Some(&named_ty("Int")));
+                        let le = self.lower_expr(end, var_types, ret_ty, Some(&named_ty("Int")));
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("list_slice".into()),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![
+                                    CallArg { name: None, value: lt },
+                                    CallArg { name: None, value: ls },
+                                    CallArg { name: None, value: le },
+                                ],
+                            },
+                            span: sp,
+                            id: expr_id,
+                        };
+                    }
+                }
+                IndexTargetKind::Bytes => {
+                    let li = self.lower_expr(index, var_types, ret_ty, None);
                     return Expr {
                         kind: ExprKind::Call {
                             callee: Box::new(Expr {
-                                kind: ExprKind::Ident("str_slice".into()),
+                                kind: ExprKind::Ident("bytes_get".into()),
                                 span: sp,
+                                id: NodeId::DUMMY,
                             }),
                             args: vec![
                                 CallArg { name: None, value: lt },
-                                CallArg { name: None, value: ls },
-                                CallArg { name: None, value: le },
+                                CallArg { name: None, value: li },
                             ],
                         },
                         span: sp,
+                        id: expr_id,
                     };
                 }
-                TypeExpr::Named { name, .. } if name == "Bytes" => {
-                    let helper = self.ensure_builtin_bytes_slice_copy(sp);
+                IndexTargetKind::BytesSlice => {
+                    let li = self.lower_expr(index, var_types, ret_ty, None);
                     return Expr {
                         kind: ExprKind::Call {
                             callee: Box::new(Expr {
-                                kind: ExprKind::Ident(helper),
+                                kind: ExprKind::Ident("slice_get".into()),
                                 span: sp,
+                                id: NodeId::DUMMY,
                             }),
                             args: vec![
                                 CallArg { name: None, value: lt },
-                                CallArg { name: None, value: ls },
-                                CallArg { name: None, value: le },
+                                CallArg { name: None, value: li },
                             ],
                         },
                         span: sp,
+                        id: expr_id,
                     };
                 }
-                TypeExpr::Named { name, .. } if name == "List" => {
+                IndexTargetKind::Array { .. } | IndexTargetKind::List { .. } => {
+                    let li = self.lower_expr(index, var_types, ret_ty, None);
                     return Expr {
-                        kind: ExprKind::Call {
-                            callee: Box::new(Expr {
-                                kind: ExprKind::Ident("list_slice".into()),
-                                span: sp,
-                            }),
-                            args: vec![
-                                CallArg { name: None, value: lt },
-                                CallArg { name: None, value: ls },
-                                CallArg { name: None, value: le },
-                            ],
+                        kind: ExprKind::Index {
+                            target: Box::new(lt),
+                            index: Box::new(li),
                         },
                         span: sp,
+                        id: expr_id,
                     };
                 }
-                _ => {}
+                IndexTargetKind::UserImpl {
+                    receiver_ty,
+                    impl_owner,
+                    method_name,
+                    type_args,
+                    ..
+                } => {
+                    let li = self.lower_expr(index, var_types, ret_ty, None);
+                    if let Some(call_expr) = self.lower_hir_user_index_call(
+                        &receiver_ty,
+                        impl_owner.as_deref(),
+                        &method_name,
+                        &type_args,
+                        lt.clone(),
+                        vec![li.clone()],
+                        var_types,
+                        sp,
+                    ) {
+                        return call_expr;
+                    }
+                    return Expr {
+                        kind: ExprKind::Index {
+                            target: Box::new(lt),
+                            index: Box::new(li),
+                        },
+                        span: sp,
+                        id: expr_id,
+                    };
+                }
             }
         }
+        // Synthetic lowering-internal `ExprKind::Index` (`NodeId::DUMMY`, built-in List/Array/Bytes only).
         let li = self.lower_expr(index, var_types, ret_ty, None);
+        let tty = self.resolve_alias(&self.infer_expr_ty(&lt, var_types));
         if matches!(&tty, TypeExpr::Named { name, .. } if name == "Bytes") {
             return Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("bytes_get".into()),
                         span: sp,
+                        id: NodeId::DUMMY,
                     }),
                     args: vec![
                         CallArg { name: None, value: lt },
@@ -5086,6 +5190,7 @@ impl LowerCtx {
                     ],
                 },
                 span: sp,
+                id: expr_id,
             };
         }
         if matches!(&tty, TypeExpr::Named { name, .. } if name == "BytesSlice") {
@@ -5094,6 +5199,7 @@ impl LowerCtx {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("slice_get".into()),
                         span: sp,
+                        id: NodeId::DUMMY,
                     }),
                     args: vec![
                         CallArg { name: None, value: lt },
@@ -5101,10 +5207,8 @@ impl LowerCtx {
                     ],
                 },
                 span: sp,
+                id: expr_id,
             };
-        }
-        if let Some(call_expr) = self.lower_user_op("index", lt.clone(), Some(li.clone()), var_types, sp) {
-            return call_expr;
         }
         Expr {
             kind: ExprKind::Index {
@@ -5112,6 +5216,7 @@ impl LowerCtx {
                 index: Box::new(li),
             },
             span: sp,
+            id: expr_id,
         }
     }
 
@@ -5135,14 +5240,14 @@ impl LowerCtx {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("bytes_len".into()),
                         span: callee_span,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg {
                         name: None,
                         value: lowered_target,
                     }],
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("Bytes", "is_empty", 0) => Some(Expr {
                 kind: ExprKind::Binary {
                     op: BinOp::Eq,
@@ -5151,44 +5256,44 @@ impl LowerCtx {
                             callee: Box::new(Expr {
                                 kind: ExprKind::Ident("bytes_len".into()),
                                 span: callee_span,
-                            }),
+                             id: Default::default() }),
                             args: vec![CallArg {
                                 name: None,
                                 value: lowered_target,
                             }],
                         },
                         span: sp,
-                    }),
+                     id: Default::default() }),
                     right: Box::new(Expr {
                         kind: ExprKind::Int(0),
                         span: sp,
-                    }),
+                     id: Default::default() }),
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("Bytes", "to_text", 0) => Some(Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("bytes_to_text".into()),
                         span: callee_span,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg {
                         name: None,
                         value: lowered_target,
                     }],
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("Bytes", "as_ptr", 0) => Some(Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("bytes_ptr".into()),
                         span: callee_span,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg { name: None, value: lowered_target }],
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("Bytes", "get", 1) => {
                 let idx_arg = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
                 Some(Expr {
@@ -5196,14 +5301,14 @@ impl LowerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("bytes_get".into()),
                             span: callee_span,
-                        }),
+                         id: Default::default() }),
                         args: vec![
                             CallArg { name: None, value: lowered_target },
                             CallArg { name: None, value: idx_arg },
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Bytes", "slice_to_text", 2) => {
                 let a0 = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
@@ -5213,7 +5318,7 @@ impl LowerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("bytes_slice_to_text".into()),
                             span: callee_span,
-                        }),
+                         id: Default::default() }),
                         args: vec![
                             CallArg { name: None, value: lowered_target },
                             CallArg { name: None, value: a0 },
@@ -5221,7 +5326,7 @@ impl LowerCtx {
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Bytes", "eq_range", 4) => {
                 let a0 = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
@@ -5233,7 +5338,7 @@ impl LowerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("bytes_eq_range".into()),
                             span: callee_span,
-                        }),
+                         id: Default::default() }),
                         args: vec![
                             CallArg { name: None, value: lowered_target },
                             CallArg { name: None, value: a0 },
@@ -5243,7 +5348,7 @@ impl LowerCtx {
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Bytes", "eq_text_range", 3) => {
                 let a0 = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
@@ -5254,7 +5359,7 @@ impl LowerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("bytes_eq_text_range".into()),
                             span: callee_span,
-                        }),
+                         id: Default::default() }),
                         args: vec![
                             CallArg { name: None, value: lowered_target },
                             CallArg { name: None, value: a0 },
@@ -5263,7 +5368,7 @@ impl LowerCtx {
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Bytes", "read_u16_le", 1)
             | ("Bytes", "read_u16_be", 1)
@@ -5277,14 +5382,14 @@ impl LowerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident(format!("bytes_{}", field)),
                             span: callee_span,
-                        }),
+                         id: Default::default() }),
                         args: vec![
                             CallArg { name: None, value: lowered_target },
                             CallArg { name: None, value: off_arg },
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Bytes", "push", 1)
             | ("Bytes", "push_u16_le", 1)
@@ -5395,7 +5500,7 @@ impl LowerCtx {
                             value: Expr {
                                 kind: ExprKind::Ident(ctmp.clone()),
                                 span: sp,
-                            },
+                             id: Default::default() },
                         });
                         call_args.extend(lowered_args);
                         let mcall = Expr {
@@ -5403,37 +5508,37 @@ impl LowerCtx {
                                 callee: Box::new(Expr {
                                     kind: ExprKind::Ident(final_fn),
                                     span: callee_span,
-                                }),
+                                 id: Default::default() }),
                                 args: call_args,
                             },
                             span: sp,
-                        };
+                         id: Default::default() };
                         let set_stmt = Stmt::Expr {
                             expr: Expr {
                                 kind: ExprKind::Call {
                                     callee: Box::new(Expr {
                                         kind: ExprKind::Ident("__cell_set".into()),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     args: vec![
                                         CallArg {
                                             name: None,
                                             value: Expr {
                                                 kind: ExprKind::Ident(cell_var.clone()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                         CallArg {
                                             name: None,
                                             value: Expr {
                                                 kind: ExprKind::Ident(ctmp.clone()),
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                         },
                                     ],
                                 },
                                 span: sp,
-                            },
+                             id: Default::default() },
                             is_discard: false,
                             span: sp,
                         };
@@ -5458,7 +5563,7 @@ impl LowerCtx {
                                 span: sp,
                             }),
                             span: sp,
-                        });
+                         id: Default::default() });
                     }
                 }
                 let mut full_args = Vec::with_capacity(lowered_args.len() + 1);
@@ -5472,25 +5577,25 @@ impl LowerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident(final_fn),
                             span: callee_span,
-                        }),
+                         id: Default::default() }),
                         args: full_args,
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Text", "len", 0) => Some(Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("len".into()),
                         span: callee_span,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg {
                         name: None,
                         value: lowered_target,
                     }],
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("Text", "is_empty", 0) => Some(Expr {
                 kind: ExprKind::Binary {
                     op: BinOp::Eq,
@@ -5499,21 +5604,21 @@ impl LowerCtx {
                             callee: Box::new(Expr {
                                 kind: ExprKind::Ident("len".into()),
                                 span: callee_span,
-                            }),
+                             id: Default::default() }),
                             args: vec![CallArg {
                                 name: None,
                                 value: lowered_target,
                             }],
                         },
                         span: sp,
-                    }),
+                     id: Default::default() }),
                     right: Box::new(Expr {
                         kind: ExprKind::Int(0),
                         span: sp,
-                    }),
+                     id: Default::default() }),
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("Text", "byte_at", 1) => {
                 let idx_arg = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
                 Some(Expr {
@@ -5521,38 +5626,38 @@ impl LowerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("byte_at".into()),
                             span: callee_span,
-                        }),
+                         id: Default::default() }),
                         args: vec![
                             CallArg { name: None, value: lowered_target },
                             CallArg { name: None, value: idx_arg },
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Text", "to_bytes", 0) => Some(Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("text_to_bytes".into()),
                         span: callee_span,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg {
                         name: None,
                         value: lowered_target,
                     }],
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             ("Text", "as_cstr_ptr", 0) => Some(Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("text_cstr_ptr".into()),
                         span: callee_span,
-                    }),
+                     id: Default::default() }),
                     args: vec![CallArg { name: None, value: lowered_target }],
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             _ => None,
         }
     }
@@ -5576,14 +5681,14 @@ impl LowerCtx {
                 callee: Box::new(Expr {
                     kind: ExprKind::Ident(fname.into()),
                     span: callee_span,
-                }),
+                 id: Default::default() }),
                 args: call_args
                     .into_iter()
                     .map(|value| CallArg { name: None, value })
                     .collect(),
             },
             span: sp,
-        };
+         id: Default::default() };
         match (tname, field, args.len()) {
             ("List", "filled", 2) => {
                 let ln = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
@@ -5604,7 +5709,7 @@ impl LowerCtx {
                 let lv = self.lower_expr(&args[1].value, var_types, ret_ty, exp_elem.as_ref());
                 Some(mk_call("list_filled", vec![ln, lv]))
             }
-            ("Bytes", "new", 0) => Some(mk_call("bytes_new", vec![Expr { kind: ExprKind::Int(0), span: sp }])),
+            ("Bytes", "new", 0) => Some(mk_call("bytes_new", vec![Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }])),
             ("Bytes", "new", 1) => {
                 let lc = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
                 Some(mk_call("bytes_new", vec![lc]))
@@ -5672,11 +5777,11 @@ impl LowerCtx {
                     .unwrap_or_else(|| named_ty("CVoid"));
                 Some(Expr {
                     kind: ExprKind::Cast {
-                        expr: Box::new(Expr { kind: ExprKind::Int(0), span: sp }),
+                        expr: Box::new(Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }),
                         ty: generic_ty(tname, vec![inner]),
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Ptr", "of", 1) => {
                 let lv = self.lower_expr(&args[0].value, var_types, ret_ty, None);
@@ -5695,7 +5800,7 @@ impl LowerCtx {
                 let lv = self.lower_expr(&args[0].value, var_types, ret_ty, exp_inner);
                 let vty = exp_inner.cloned().unwrap_or_else(|| self.infer_expr_ty(&lv, var_types));
                 let is_rc = if self.type_is_rc(&vty) { 1 } else { 0 };
-                Some(mk_call("mutex_new", vec![lv, Expr { kind: ExprKind::Int(is_rc), span: sp }]))
+                Some(mk_call("mutex_new", vec![lv, Expr { kind: ExprKind::Int(is_rc), span: sp , id: Default::default() }]))
             }
             ("Channel", "new", 0) => {
                 let elem_ty = type_args
@@ -5713,7 +5818,7 @@ impl LowerCtx {
                         })
                     });
                 let is_rc = if elem_ty.as_ref().is_some_and(|t| self.type_is_rc(t)) { 1 } else { 0 };
-                Some(mk_call("chan_new", vec![Expr { kind: ExprKind::Int(is_rc), span: sp }]))
+                Some(mk_call("chan_new", vec![Expr { kind: ExprKind::Int(is_rc), span: sp , id: Default::default() }]))
             }
             ("Channel", "bounded", 1) => {
                 let elem_ty = type_args
@@ -5732,7 +5837,7 @@ impl LowerCtx {
                     });
                 let is_rc = if elem_ty.as_ref().is_some_and(|t| self.type_is_rc(t)) { 1 } else { 0 };
                 let lcap = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
-                Some(mk_call("chan_bounded", vec![lcap, Expr { kind: ExprKind::Int(is_rc), span: sp }]))
+                Some(mk_call("chan_bounded", vec![lcap, Expr { kind: ExprKind::Int(is_rc), span: sp , id: Default::default() }]))
             }
             ("Weak", "new", 1) => {
                 let lv = self.lower_expr(&args[0].value, var_types, ret_ty, None);
@@ -5761,34 +5866,34 @@ impl LowerCtx {
                 callee: Box::new(Expr {
                     kind: ExprKind::Ident(fname.into()),
                     span: callee_span,
-                }),
+                 id: Default::default() }),
                 args: call_args
                     .into_iter()
                     .map(|value| CallArg { name: None, value })
                     .collect(),
             },
             span: sp,
-        };
+         id: Default::default() };
         match (tname, field, args.len()) {
             ("Bool", "to_text", 0) => Some(Expr {
                 kind: ExprKind::If {
                     cond: Box::new(lowered_target),
                     then_block: Block {
                         stmts: vec![],
-                        tail: Some(Box::new(Expr { kind: ExprKind::Str("true".into()), span: sp })),
+                        tail: Some(Box::new(Expr { kind: ExprKind::Str("true".into()), span: sp , id: Default::default() })),
                         span: sp,
                     },
                     else_branch: Some(Box::new(Expr {
                         kind: ExprKind::Block(Block {
                             stmts: vec![],
-                            tail: Some(Box::new(Expr { kind: ExprKind::Str("false".into()), span: sp })),
+                            tail: Some(Box::new(Expr { kind: ExprKind::Str("false".into()), span: sp , id: Default::default() })),
                             span: sp,
                         }),
                         span: sp,
-                    })),
+                     id: Default::default() })),
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             (
                 "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
                 | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
@@ -5834,7 +5939,7 @@ impl LowerCtx {
             ("Float" | "Float64", "is_finite", 0) => Some(mk_call("is_finite", vec![lowered_target])),
             ("Float" | "Float64", "abs", 0) => {
                 let v = format!("__abs_{}", self.fresh_id());
-                let vid = || Expr { kind: ExprKind::Ident(v.clone()), span: sp };
+                let vid = || Expr { kind: ExprKind::Ident(v.clone()), span: sp , id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![Stmt::Let {
@@ -5850,16 +5955,16 @@ impl LowerCtx {
                                     kind: ExprKind::Binary {
                                         op: BinOp::Lt,
                                         left: Box::new(vid()),
-                                        right: Box::new(Expr { kind: ExprKind::Float(0.0), span: sp }),
+                                        right: Box::new(Expr { kind: ExprKind::Float(0.0), span: sp , id: Default::default() }),
                                     },
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 then_block: Block {
                                     stmts: vec![],
                                     tail: Some(Box::new(Expr {
                                         kind: ExprKind::Unary { op: UnOp::Neg, expr: Box::new(vid()) },
                                         span: sp,
-                                    })),
+                                     id: Default::default() })),
                                     span: sp,
                                 },
                                 else_branch: Some(Box::new(Expr {
@@ -5869,14 +5974,14 @@ impl LowerCtx {
                                         span: sp,
                                     }),
                                     span: sp,
-                                })),
+                                 id: Default::default() })),
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Float" | "Float64", "sqrt" | "exp" | "ln" | "sin" | "cos" | "tanh", 0) => {
                 let bi = match field {
@@ -5904,19 +6009,19 @@ impl LowerCtx {
                 let cast = Expr {
                     kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(mk_call("float_is_nan", vec![cast]))
             }
             ("Float32", "is_finite", 0) => {
                 let cast = Expr {
                     kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(mk_call("is_finite", vec![cast]))
             }
             ("Float32", "abs", 0) => {
                 let v = format!("__abs32_{}", self.fresh_id());
-                let vid = || Expr { kind: ExprKind::Ident(v.clone()), span: sp };
+                let vid = || Expr { kind: ExprKind::Ident(v.clone()), span: sp , id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![Stmt::Let {
@@ -5934,20 +6039,20 @@ impl LowerCtx {
                                         left: Box::new(vid()),
                                         right: Box::new(Expr {
                                             kind: ExprKind::Cast {
-                                                expr: Box::new(Expr { kind: ExprKind::Float(0.0), span: sp }),
+                                                expr: Box::new(Expr { kind: ExprKind::Float(0.0), span: sp , id: Default::default() }),
                                                 ty: named_ty("Float32"),
                                             },
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                     },
                                     span: sp,
-                                }),
+                                 id: Default::default() }),
                                 then_block: Block {
                                     stmts: vec![],
                                     tail: Some(Box::new(Expr {
                                         kind: ExprKind::Unary { op: UnOp::Neg, expr: Box::new(vid()) },
                                         span: sp,
-                                    })),
+                                     id: Default::default() })),
                                     span: sp,
                                 },
                                 else_branch: Some(Box::new(Expr {
@@ -5957,14 +6062,14 @@ impl LowerCtx {
                                         span: sp,
                                     }),
                                     span: sp,
-                                })),
+                                 id: Default::default() })),
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Float32", "sqrt" | "rsqrt" | "exp" | "sin" | "cos" | "tanh", 0) => {
                 let bi = match field {
@@ -5981,14 +6086,14 @@ impl LowerCtx {
                 let f64_x = Expr {
                     kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Cast {
                         expr: Box::new(mk_call("math_log", vec![f64_x])),
                         ty: named_ty("Float32"),
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             ("Float32", "pow", 1) => {
                 let ly = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Float32")));
@@ -6008,7 +6113,7 @@ impl LowerCtx {
                     .unwrap_or(1);
                 Some(mk_call(
                     "__ptr_add",
-                    vec![lowered_target, ln, Expr { kind: ExprKind::Int(elem_sz), span: sp }],
+                    vec![lowered_target, ln, Expr { kind: ExprKind::Int(elem_sz), span: sp , id: Default::default() }],
                 ))
             }
             ("Ptr" | "MutPtr", "read", 0) => Some(mk_call("ptr_read", vec![lowered_target])),
@@ -6070,7 +6175,7 @@ impl LowerCtx {
                 default: None,
                 span: sp,
             };
-            let id = |n: &str| Expr { kind: ExprKind::Ident(n.into()), span: sp };
+            let id = |n: &str| Expr { kind: ExprKind::Ident(n.into()), span: sp , id: Default::default() };
             let params = vec![
                 mk_param("src", named_ty("Bytes")),
                 mk_param("start", named_ty("Int")),
@@ -6082,19 +6187,19 @@ impl LowerCtx {
                         kind: ExprKind::Binary {
                             op: BinOp::Lt,
                             left: Box::new(id("start")),
-                            right: Box::new(Expr { kind: ExprKind::Int(0), span: sp }),
+                            right: Box::new(Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }),
                         },
                         span: sp,
-                    }),
+                     id: Default::default() }),
                     then_block: Block {
                         stmts: Vec::new(),
-                        tail: Some(Box::new(Expr { kind: ExprKind::Int(0), span: sp })),
+                        tail: Some(Box::new(Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() })),
                         span: sp,
                     },
                     else_branch: Some(Box::new(id("start"))),
                 },
                 span: sp,
-            };
+             id: Default::default() };
             let n_val = Expr {
                 kind: ExprKind::If {
                     cond: Box::new(Expr {
@@ -6104,7 +6209,7 @@ impl LowerCtx {
                             right: Box::new(id("__s")),
                         },
                         span: sp,
-                    }),
+                     id: Default::default() }),
                     then_block: Block {
                         stmts: Vec::new(),
                         tail: Some(Box::new(Expr {
@@ -6114,13 +6219,13 @@ impl LowerCtx {
                                 right: Box::new(id("__s")),
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     },
-                    else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: sp })),
+                    else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() })),
                 },
                 span: sp,
-            };
+             id: Default::default() };
             let body = Block {
                 stmts: vec![
                     Stmt::Let { name: "__s".into(), ty: Some(named_ty("Int")), value: s_val, is_mut: false, span: sp },
@@ -6138,7 +6243,7 @@ impl LowerCtx {
                                         args: vec![CallArg { name: None, value: id("__n") }],
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                             },
                             CallArg { name: None, value: id("src") },
                             CallArg { name: None, value: id("__s") },
@@ -6146,7 +6251,7 @@ impl LowerCtx {
                         ],
                     },
                     span: sp,
-                })),
+                 id: Default::default() })),
                 span: sp,
             };
             let fdecl = FnDecl {
@@ -6192,7 +6297,7 @@ impl LowerCtx {
                 default: None,
                 span: sp,
             };
-            let id = |n: &str| Expr { kind: ExprKind::Ident(n.into()), span: sp };
+            let id = |n: &str| Expr { kind: ExprKind::Ident(n.into()), span: sp , id: Default::default() };
             let (params, call_name, extra_arg_names): (Vec<ParamDecl>, String, Vec<&str>) = match canon {
                 "push"
                 | "push_u16_le"
@@ -6270,9 +6375,9 @@ impl LowerCtx {
                             args: call_args,
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     span: sp,
-                }],
+                 id: Default::default() }],
                 tail: None,
                 span: sp,
             };
@@ -6313,18 +6418,18 @@ impl LowerCtx {
         sp: Span,
     ) -> Option<Expr> {
         let base = self.resolve_alias(ty);
-        let mk_ident = |n: &str| Expr { kind: ExprKind::Ident(n.to_string()), span: sp };
+        let mk_ident = |n: &str| Expr { kind: ExprKind::Ident(n.to_string()), span: sp , id: Default::default() };
         let mk_call = |f: &str, args: Vec<Expr>| Expr {
             kind: ExprKind::Call {
                 callee: Box::new(mk_ident(f)),
                 args: args.into_iter().map(|v| CallArg { name: None, value: v }).collect(),
             },
             span: sp,
-        };
+         id: Default::default() };
         match &base {
             TypeExpr::Tuple(elems, _) => {
                 if elems.is_empty() {
-                    return Some(Expr { kind: ExprKind::Bool(true), span: sp });
+                    return Some(Expr { kind: ExprKind::Bool(true), span: sp , id: Default::default() });
                 }
                 let id = self.fresh_id();
                 let la = format!("__teqa_{}", id);
@@ -6337,11 +6442,11 @@ impl LowerCtx {
                     let ea = Expr {
                         kind: ExprKind::TupleIndex { target: Box::new(mk_ident(&la)), index: i },
                         span: sp,
-                    };
+                     id: Default::default() };
                     let eb = Expr {
                         kind: ExprKind::TupleIndex { target: Box::new(mk_ident(&lb)), index: i },
                         span: sp,
-                    };
+                     id: Default::default() };
                     let cmp = self.lower_elem_eq(ea, eb, ety, &inner_vt, sp);
                     cond = Some(match cond {
                         None => cmp,
@@ -6352,7 +6457,7 @@ impl LowerCtx {
                                 right: Box::new(cmp),
                             },
                             span: sp,
-                        },
+                         id: Default::default() },
                     });
                 }
                 Some(Expr {
@@ -6365,7 +6470,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, .. } if name == "Bytes" => {
                 let id = self.fresh_id();
@@ -6373,7 +6478,7 @@ impl LowerCtx {
                 let lb = format!("__beqb_{}", id);
                 let len_a = mk_call("bytes_len", vec![mk_ident(&la)]);
                 let len_b = mk_call("bytes_len", vec![mk_ident(&lb)]);
-                let zero = Expr { kind: ExprKind::Int(0), span: sp };
+                let zero = Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() };
                 let tail = Expr {
                     kind: ExprKind::Binary {
                         op: BinOp::And,
@@ -6384,14 +6489,14 @@ impl LowerCtx {
                                 right: Box::new(len_b),
                             },
                             span: sp,
-                        }),
+                         id: Default::default() }),
                         right: Box::new(mk_call(
                             "bytes_eq_range",
                             vec![mk_ident(&la), zero.clone(), mk_ident(&lb), zero, len_a],
                         )),
                     },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![
@@ -6402,7 +6507,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "Option" => {
                 let ety = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -6427,19 +6532,19 @@ impl LowerCtx {
                                 MatchArm {
                                     patterns: vec![Pattern::Variant { name: "None".into(), binding: None, span: sp }],
                                     guard: None,
-                                    body: Expr { kind: ExprKind::Bool(true), span: sp },
+                                    body: Expr { kind: ExprKind::Bool(true), span: sp , id: Default::default() },
                                     span: sp,
                                 },
                                 MatchArm {
                                     patterns: vec![Pattern::Wildcard(sp)],
                                     guard: None,
-                                    body: Expr { kind: ExprKind::Bool(false), span: sp },
+                                    body: Expr { kind: ExprKind::Bool(false), span: sp , id: Default::default() },
                                     span: sp,
                                 },
                             ],
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     span: sp,
                 };
                 let some_arm = MatchArm {
@@ -6458,13 +6563,13 @@ impl LowerCtx {
                                 MatchArm {
                                     patterns: vec![Pattern::Wildcard(sp)],
                                     guard: None,
-                                    body: Expr { kind: ExprKind::Bool(false), span: sp },
+                                    body: Expr { kind: ExprKind::Bool(false), span: sp , id: Default::default() },
                                     span: sp,
                                 },
                             ],
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     span: sp,
                 };
                 Some(Expr {
@@ -6479,11 +6584,11 @@ impl LowerCtx {
                                 arms: vec![none_arm, some_arm],
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "Result" => {
                 let ok_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -6520,13 +6625,13 @@ impl LowerCtx {
                                 MatchArm {
                                     patterns: vec![Pattern::Wildcard(sp)],
                                     guard: None,
-                                    body: Expr { kind: ExprKind::Bool(false), span: sp },
+                                    body: Expr { kind: ExprKind::Bool(false), span: sp , id: Default::default() },
                                     span: sp,
                                 },
                             ],
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     span: sp,
                 };
                 let err_arm = MatchArm {
@@ -6545,13 +6650,13 @@ impl LowerCtx {
                                 MatchArm {
                                     patterns: vec![Pattern::Wildcard(sp)],
                                     guard: None,
-                                    body: Expr { kind: ExprKind::Bool(false), span: sp },
+                                    body: Expr { kind: ExprKind::Bool(false), span: sp , id: Default::default() },
                                     span: sp,
                                 },
                             ],
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     span: sp,
                 };
                 Some(Expr {
@@ -6566,11 +6671,11 @@ impl LowerCtx {
                                 arms: vec![ok_arm, err_arm],
                             },
                             span: sp,
-                        })),
+                         id: Default::default() })),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "List" => {
                 let ety = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -6588,11 +6693,11 @@ impl LowerCtx {
                 let ea = Expr {
                     kind: ExprKind::Index { target: Box::new(mk_ident(&la)), index: Box::new(mk_ident(&iv)) },
                     span: sp,
-                };
+                 id: Default::default() };
                 let eb = Expr {
                     kind: ExprKind::Index { target: Box::new(mk_ident(&lb)), index: Box::new(mk_ident(&iv)) },
                     span: sp,
-                };
+                 id: Default::default() };
                 let elem_cmp = self.lower_elem_eq(ea, eb, &ety, &inner_vt, sp);
                 let while_stmt = Stmt::While {
                     label: None,
@@ -6607,10 +6712,10 @@ impl LowerCtx {
                                     right: Box::new(mk_ident(&nv)),
                                 },
                                 span: sp,
-                            }),
+                             id: Default::default() }),
                         },
                         span: sp,
-                    },
+                     id: Default::default() },
                     invariants: Vec::new(),
                     decreases: None,
                     body: Block {
@@ -6621,30 +6726,30 @@ impl LowerCtx {
                                         cond: Box::new(Expr {
                                             kind: ExprKind::Unary { op: UnOp::Not, expr: Box::new(elem_cmp) },
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         then_block: Block {
                                             stmts: vec![Stmt::Assign {
                                                 target: mk_ident(&okv),
                                                 op: AssignOp::Set,
-                                                value: Expr { kind: ExprKind::Bool(false), span: sp },
+                                                value: Expr { kind: ExprKind::Bool(false), span: sp , id: Default::default() },
                                                 span: sp,
-                                            }],
+                                             id: Default::default() }],
                                             tail: None,
                                             span: sp,
                                         },
                                         else_branch: None,
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 is_discard: false,
                                 span: sp,
                             },
                             Stmt::Assign {
                                 target: mk_ident(&iv),
                                 op: AssignOp::AddSet,
-                                value: Expr { kind: ExprKind::Int(1), span: sp },
+                                value: Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() },
                                 span: sp,
-                            },
+                             id: Default::default() },
                         ],
                         tail: None,
                         span: sp,
@@ -6667,18 +6772,18 @@ impl LowerCtx {
                                         right: Box::new(mk_call("len", vec![mk_ident(&lb)])),
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 is_mut: true,
                                 span: sp,
                             },
-                            Stmt::Let { name: iv, ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp }, is_mut: true, span: sp },
+                            Stmt::Let { name: iv, ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }, is_mut: true, span: sp },
                             while_stmt,
                         ],
                         tail: Some(Box::new(mk_ident(&okv))),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             _ => None,
         }
@@ -6698,15 +6803,15 @@ impl LowerCtx {
             if let Some(final_fn) = self.resolve_concrete_monomorphized_method(ty, "hash", &full_args, var_types) {
                 return Expr {
                     kind: ExprKind::Call {
-                        callee: Box::new(Expr { kind: ExprKind::Ident(final_fn), span: sp }),
+                        callee: Box::new(Expr { kind: ExprKind::Ident(final_fn), span: sp , id: Default::default() }),
                         args: full_args,
                     },
                     span: sp,
-                };
+                 id: Default::default() };
             }
         }
         self.build_structural_hash(val, &base, var_types, sp)
-            .unwrap_or(Expr { kind: ExprKind::Int(0), span: sp })
+            .unwrap_or(Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() })
     }
 
     #[inline(never)]
@@ -6718,36 +6823,36 @@ impl LowerCtx {
         sp: Span,
     ) -> Option<Expr> {
         let base = self.resolve_alias(ty);
-        let mk_ident = |n: &str| Expr { kind: ExprKind::Ident(n.to_string()), span: sp };
+        let mk_ident = |n: &str| Expr { kind: ExprKind::Ident(n.to_string()), span: sp , id: Default::default() };
         let mk_call = |f: &str, args: Vec<Expr>| Expr {
             kind: ExprKind::Call {
                 callee: Box::new(mk_ident(f)),
                 args: args.into_iter().map(|v| CallArg { name: None, value: v }).collect(),
             },
             span: sp,
-        };
+         id: Default::default() };
         let mask_expr = |e: Expr| Expr {
             kind: ExprKind::Binary {
                 op: BinOp::BitAnd,
                 left: Box::new(e),
-                right: Box::new(Expr { kind: ExprKind::Int(9223372036854775807), span: sp }),
+                right: Box::new(Expr { kind: ExprKind::Int(9223372036854775807), span: sp , id: Default::default() }),
             },
             span: sp,
-        };
+         id: Default::default() };
         let fnv_mix = |h: Expr, v: Expr| Expr {
             kind: ExprKind::Binary {
                 op: BinOp::Mul,
                 left: Box::new(Expr {
                     kind: ExprKind::Binary { op: BinOp::BitXor, left: Box::new(h), right: Box::new(v) },
                     span: sp,
-                }),
-                right: Box::new(Expr { kind: ExprKind::Int(16777619), span: sp }),
+                 id: Default::default() }),
+                right: Box::new(Expr { kind: ExprKind::Int(16777619), span: sp , id: Default::default() }),
             },
             span: sp,
-        };
+         id: Default::default() };
         match &base {
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Int" | "Int64" | "ISize") => {
-                Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp }, val)))
+                Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, val)))
             }
             TypeExpr::Named { name, .. }
                 if matches!(
@@ -6755,25 +6860,25 @@ impl LowerCtx {
                     "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
                 ) =>
             {
-                let iv = Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int") }, span: sp };
-                Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp }, iv)))
+                let iv = Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int") }, span: sp , id: Default::default() };
+                Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, iv)))
             }
             TypeExpr::Named { name, .. } if name == "Bool" => Some(Expr {
                 kind: ExprKind::If {
                     cond: Box::new(val),
-                    then_block: Block { stmts: Vec::new(), tail: Some(Box::new(Expr { kind: ExprKind::Int(1), span: sp })), span: sp },
-                    else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: sp })),
+                    then_block: Block { stmts: Vec::new(), tail: Some(Box::new(Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() })), span: sp },
+                    else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() })),
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Float" | "Float64") => {
                 let bits = mk_call("float_bits", vec![val]);
-                Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp }, bits)))
+                Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, bits)))
             }
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Float32" | "Float16" | "BFloat16") => {
-                let f64v = Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Float") }, span: sp };
+                let f64v = Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Float") }, span: sp , id: Default::default() };
                 let bits = mk_call("float_bits", vec![f64v]);
-                Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp }, bits)))
+                Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, bits)))
             }
             TypeExpr::Named { name, .. } if name == "Text" => {
                 let id = self.fresh_id();
@@ -6786,14 +6891,14 @@ impl LowerCtx {
                         stmts: vec![
                             Stmt::Let { name: sv.clone(), ty: Some(named_ty("Text")), value: val, is_mut: false, span: sp },
                             Stmt::Let { name: nv.clone(), ty: Some(named_ty("Int")), value: mk_call("len", vec![mk_ident(&sv)]), is_mut: false, span: sp },
-                            Stmt::Let { name: hv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(2166136261), span: sp }, is_mut: true, span: sp },
-                            Stmt::Let { name: iv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp }, is_mut: true, span: sp },
+                            Stmt::Let { name: hv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, is_mut: true, span: sp },
+                            Stmt::Let { name: iv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }, is_mut: true, span: sp },
                             Stmt::While {
                                 label: None,
                                 cond: Expr {
                                     kind: ExprKind::Binary { op: BinOp::Lt, left: Box::new(mk_ident(&iv)), right: Box::new(mk_ident(&nv)) },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 invariants: Vec::new(),
                                 decreases: None,
                                 body: Block {
@@ -6803,8 +6908,8 @@ impl LowerCtx {
                                             op: AssignOp::Set,
                                             value: fnv_mix(mk_ident(&hv), mk_call("byte_at", vec![mk_ident(&sv), mk_ident(&iv)])),
                                             span: sp,
-                                        },
-                                        Stmt::Assign { target: mk_ident(&iv), op: AssignOp::AddSet, value: Expr { kind: ExprKind::Int(1), span: sp }, span: sp },
+                                         id: Default::default() },
+                                        Stmt::Assign { target: mk_ident(&iv), op: AssignOp::AddSet, value: Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() }, span: sp , id: Default::default() },
                                     ],
                                     tail: None,
                                     span: sp,
@@ -6816,7 +6921,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, .. } if name == "Bytes" => {
                 let id = self.fresh_id();
@@ -6830,26 +6935,26 @@ impl LowerCtx {
                         ty: named_ty("Int"),
                     },
                     span: sp,
-                };
+                 id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![
                             Stmt::Let { name: bv.clone(), ty: Some(named_ty("Bytes")), value: val, is_mut: false, span: sp },
                             Stmt::Let { name: nv.clone(), ty: Some(named_ty("Int")), value: mk_call("bytes_len", vec![mk_ident(&bv)]), is_mut: false, span: sp },
-                            Stmt::Let { name: hv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(2166136261), span: sp }, is_mut: true, span: sp },
-                            Stmt::Let { name: iv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp }, is_mut: true, span: sp },
+                            Stmt::Let { name: hv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, is_mut: true, span: sp },
+                            Stmt::Let { name: iv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }, is_mut: true, span: sp },
                             Stmt::While {
                                 label: None,
                                 cond: Expr {
                                     kind: ExprKind::Binary { op: BinOp::Lt, left: Box::new(mk_ident(&iv)), right: Box::new(mk_ident(&nv)) },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 invariants: Vec::new(),
                                 decreases: None,
                                 body: Block {
                                     stmts: vec![
-                                        Stmt::Assign { target: mk_ident(&hv), op: AssignOp::Set, value: fnv_mix(mk_ident(&hv), bget), span: sp },
-                                        Stmt::Assign { target: mk_ident(&iv), op: AssignOp::AddSet, value: Expr { kind: ExprKind::Int(1), span: sp }, span: sp },
+                                        Stmt::Assign { target: mk_ident(&hv), op: AssignOp::Set, value: fnv_mix(mk_ident(&hv), bget), span: sp , id: Default::default() },
+                                        Stmt::Assign { target: mk_ident(&iv), op: AssignOp::AddSet, value: Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() }, span: sp , id: Default::default() },
                                     ],
                                     tail: None,
                                     span: sp,
@@ -6861,7 +6966,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Tuple(elems, _) => {
                 let id = self.fresh_id();
@@ -6871,22 +6976,22 @@ impl LowerCtx {
                 inner_vt.insert(tv.clone(), base.clone());
                 let mut stmts = vec![
                     Stmt::Let { name: tv.clone(), ty: Some(base.clone()), value: val, is_mut: false, span: sp },
-                    Stmt::Let { name: hv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(2166136261), span: sp }, is_mut: true, span: sp },
+                    Stmt::Let { name: hv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, is_mut: true, span: sp },
                 ];
                 for (i, ety) in elems.iter().enumerate() {
-                    let elem = Expr { kind: ExprKind::TupleIndex { target: Box::new(mk_ident(&tv)), index: i }, span: sp };
+                    let elem = Expr { kind: ExprKind::TupleIndex { target: Box::new(mk_ident(&tv)), index: i }, span: sp , id: Default::default() };
                     let eh = self.lower_elem_hash(elem, ety, &inner_vt, sp);
                     stmts.push(Stmt::Assign {
                         target: mk_ident(&hv),
                         op: AssignOp::Set,
                         value: fnv_mix(mk_ident(&hv), eh),
                         span: sp,
-                    });
+                     id: Default::default() });
                 }
                 Some(Expr {
                     kind: ExprKind::Block(Block { stmts, tail: Some(Box::new(mask_expr(mk_ident(&hv)))), span: sp }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "Option" => {
                 let ety = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -6895,7 +7000,7 @@ impl LowerCtx {
                 let mut inner_vt = var_types.clone();
                 inner_vt.insert(pv.clone(), ety.clone());
                 let eh = self.lower_elem_hash(mk_ident(&pv), &ety, &inner_vt, sp);
-                let some_h = mask_expr(fnv_mix(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp }, Expr { kind: ExprKind::Int(1), span: sp }), eh));
+                let some_h = mask_expr(fnv_mix(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() }), eh));
                 Some(Expr {
                     kind: ExprKind::Match {
                         scrutinee: Box::new(val),
@@ -6903,7 +7008,7 @@ impl LowerCtx {
                             MatchArm {
                                 patterns: vec![Pattern::Variant { name: "None".into(), binding: None, span: sp }],
                                 guard: None,
-                                body: Expr { kind: ExprKind::Int(2166136261), span: sp },
+                                body: Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() },
                                 span: sp,
                             },
                             MatchArm {
@@ -6915,7 +7020,7 @@ impl LowerCtx {
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "Result" => {
                 let ok_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -6935,19 +7040,19 @@ impl LowerCtx {
                             MatchArm {
                                 patterns: vec![Pattern::Variant { name: "Ok".into(), binding: Some(okv), span: sp }],
                                 guard: None,
-                                body: mask_expr(fnv_mix(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp }, Expr { kind: ExprKind::Int(1), span: sp }), okh)),
+                                body: mask_expr(fnv_mix(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() }), okh)),
                                 span: sp,
                             },
                             MatchArm {
                                 patterns: vec![Pattern::Variant { name: "Err".into(), binding: Some(erv), span: sp }],
                                 guard: None,
-                                body: mask_expr(fnv_mix(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp }, Expr { kind: ExprKind::Int(2), span: sp }), erh)),
+                                body: mask_expr(fnv_mix(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, Expr { kind: ExprKind::Int(2), span: sp , id: Default::default() }), erh)),
                                 span: sp,
                             },
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "List" => {
                 let ety = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -6962,27 +7067,27 @@ impl LowerCtx {
                 let elem = Expr {
                     kind: ExprKind::Index { target: Box::new(mk_ident(&lv)), index: Box::new(mk_ident(&iv)) },
                     span: sp,
-                };
+                 id: Default::default() };
                 let eh = self.lower_elem_hash(elem, &ety, &inner_vt, sp);
                 Some(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![
                             Stmt::Let { name: lv.clone(), ty: Some(base.clone()), value: val, is_mut: false, span: sp },
                             Stmt::Let { name: nv.clone(), ty: Some(named_ty("Int")), value: mk_call("len", vec![mk_ident(&lv)]), is_mut: false, span: sp },
-                            Stmt::Let { name: hv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(2166136261), span: sp }, is_mut: true, span: sp },
-                            Stmt::Let { name: iv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp }, is_mut: true, span: sp },
+                            Stmt::Let { name: hv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, is_mut: true, span: sp },
+                            Stmt::Let { name: iv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }, is_mut: true, span: sp },
                             Stmt::While {
                                 label: None,
                                 cond: Expr {
                                     kind: ExprKind::Binary { op: BinOp::Lt, left: Box::new(mk_ident(&iv)), right: Box::new(mk_ident(&nv)) },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 invariants: Vec::new(),
                                 decreases: None,
                                 body: Block {
                                     stmts: vec![
-                                        Stmt::Assign { target: mk_ident(&hv), op: AssignOp::Set, value: fnv_mix(mk_ident(&hv), eh), span: sp },
-                                        Stmt::Assign { target: mk_ident(&iv), op: AssignOp::AddSet, value: Expr { kind: ExprKind::Int(1), span: sp }, span: sp },
+                                        Stmt::Assign { target: mk_ident(&hv), op: AssignOp::Set, value: fnv_mix(mk_ident(&hv), eh), span: sp , id: Default::default() },
+                                        Stmt::Assign { target: mk_ident(&iv), op: AssignOp::AddSet, value: Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() }, span: sp , id: Default::default() },
                                     ],
                                     tail: None,
                                     span: sp,
@@ -6994,7 +7099,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             _ => None,
         }
@@ -7014,15 +7119,15 @@ impl LowerCtx {
             if let Some(final_fn) = self.resolve_concrete_monomorphized_method(ty, "display", &full_args, var_types) {
                 return Expr {
                     kind: ExprKind::Call {
-                        callee: Box::new(Expr { kind: ExprKind::Ident(final_fn), span: sp }),
+                        callee: Box::new(Expr { kind: ExprKind::Ident(final_fn), span: sp , id: Default::default() }),
                         args: full_args,
                     },
                     span: sp,
-                };
+                 id: Default::default() };
             }
         }
         self.build_structural_display(val, &base, var_types, sp)
-            .unwrap_or(Expr { kind: ExprKind::Str("".into()), span: sp })
+            .unwrap_or(Expr { kind: ExprKind::Str("".into()), span: sp , id: Default::default() })
     }
 
     #[inline(never)]
@@ -7034,18 +7139,18 @@ impl LowerCtx {
         sp: Span,
     ) -> Option<Expr> {
         let base = self.resolve_alias(ty);
-        let mk_ident = |n: &str| Expr { kind: ExprKind::Ident(n.to_string()), span: sp };
+        let mk_ident = |n: &str| Expr { kind: ExprKind::Ident(n.to_string()), span: sp , id: Default::default() };
         let mk_call = |f: &str, args: Vec<Expr>| Expr {
             kind: ExprKind::Call {
                 callee: Box::new(mk_ident(f)),
                 args: args.into_iter().map(|v| CallArg { name: None, value: v }).collect(),
             },
             span: sp,
-        };
+         id: Default::default() };
         let mk_concat = |a: Expr, b: Expr| Expr {
             kind: ExprKind::Binary { op: BinOp::Concat, left: Box::new(a), right: Box::new(b) },
             span: sp,
-        };
+         id: Default::default() };
         match &base {
             TypeExpr::Named { name, .. } if name == "Text" => Some(val),
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Int" | "Int64" | "ISize") => {
@@ -7057,28 +7162,28 @@ impl LowerCtx {
                     "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
                 ) =>
             {
-                Some(mk_call("int_to_text", vec![Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int") }, span: sp }]))
+                Some(mk_call("int_to_text", vec![Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int") }, span: sp , id: Default::default() }]))
             }
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Float" | "Float64") => {
                 Some(mk_call("float_to_text", vec![val]))
             }
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Float32" | "Float16" | "BFloat16") => {
-                Some(mk_call("float_to_text", vec![Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Float") }, span: sp }]))
+                Some(mk_call("float_to_text", vec![Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Float") }, span: sp , id: Default::default() }]))
             }
             TypeExpr::Named { name, .. } if name == "Bool" => Some(Expr {
                 kind: ExprKind::If {
                     cond: Box::new(val),
-                    then_block: Block { stmts: Vec::new(), tail: Some(Box::new(Expr { kind: ExprKind::Str("true".into()), span: sp })), span: sp },
-                    else_branch: Some(Box::new(Expr { kind: ExprKind::Str("false".into()), span: sp })),
+                    then_block: Block { stmts: Vec::new(), tail: Some(Box::new(Expr { kind: ExprKind::Str("true".into()), span: sp , id: Default::default() })), span: sp },
+                    else_branch: Some(Box::new(Expr { kind: ExprKind::Str("false".into()), span: sp , id: Default::default() })),
                 },
                 span: sp,
-            }),
+             id: Default::default() }),
             TypeExpr::Named { name, .. } if name == "Bytes" => Some(mk_concat(
                 mk_concat(
-                    Expr { kind: ExprKind::Str("Bytes(".into()), span: sp },
+                    Expr { kind: ExprKind::Str("Bytes(".into()), span: sp , id: Default::default() },
                     mk_call("int_to_text", vec![mk_call("bytes_len", vec![val])]),
                 ),
-                Expr { kind: ExprKind::Str(")".into()), span: sp },
+                Expr { kind: ExprKind::Str(")".into()), span: sp , id: Default::default() },
             )),
             TypeExpr::Tuple(elems, _) => {
                 let id = self.fresh_id();
@@ -7089,17 +7194,17 @@ impl LowerCtx {
                 let mut stmts = vec![
                     Stmt::Let { name: tv.clone(), ty: Some(base.clone()), value: val, is_mut: false, span: sp },
                     Stmt::Let { name: bv.clone(), ty: Some(named_ty("Int")), value: mk_call("buf_new", vec![]), is_mut: false, span: sp },
-                    Stmt::Expr { expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str("(".into()), span: sp }]), is_discard: false, span: sp },
+                    Stmt::Expr { expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str("(".into()), span: sp , id: Default::default() }]), is_discard: false, span: sp },
                 ];
                 for (i, ety) in elems.iter().enumerate() {
                     if i > 0 {
                         stmts.push(Stmt::Expr {
-                            expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str(", ".into()), span: sp }]),
+                            expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str(", ".into()), span: sp , id: Default::default() }]),
                             is_discard: false,
                             span: sp,
                         });
                     }
-                    let elem = Expr { kind: ExprKind::TupleIndex { target: Box::new(mk_ident(&tv)), index: i }, span: sp };
+                    let elem = Expr { kind: ExprKind::TupleIndex { target: Box::new(mk_ident(&tv)), index: i }, span: sp , id: Default::default() };
                     let ed = self.lower_elem_display(elem, ety, &inner_vt, sp);
                     stmts.push(Stmt::Expr {
                         expr: mk_call("buf_push_str", vec![mk_ident(&bv), ed]),
@@ -7108,7 +7213,7 @@ impl LowerCtx {
                     });
                 }
                 stmts.push(Stmt::Expr {
-                    expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str(")".into()), span: sp }]),
+                    expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str(")".into()), span: sp , id: Default::default() }]),
                     is_discard: false,
                     span: sp,
                 });
@@ -7119,7 +7224,7 @@ impl LowerCtx {
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "Option" => {
                 let ety = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -7135,19 +7240,19 @@ impl LowerCtx {
                             MatchArm {
                                 patterns: vec![Pattern::Variant { name: "None".into(), binding: None, span: sp }],
                                 guard: None,
-                                body: Expr { kind: ExprKind::Str("None".into()), span: sp },
+                                body: Expr { kind: ExprKind::Str("None".into()), span: sp , id: Default::default() },
                                 span: sp,
                             },
                             MatchArm {
                                 patterns: vec![Pattern::Variant { name: "Some".into(), binding: Some(pv), span: sp }],
                                 guard: None,
-                                body: mk_concat(mk_concat(Expr { kind: ExprKind::Str("Some(".into()), span: sp }, ed), Expr { kind: ExprKind::Str(")".into()), span: sp }),
+                                body: mk_concat(mk_concat(Expr { kind: ExprKind::Str("Some(".into()), span: sp , id: Default::default() }, ed), Expr { kind: ExprKind::Str(")".into()), span: sp , id: Default::default() }),
                                 span: sp,
                             },
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "Result" => {
                 let ok_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -7167,19 +7272,19 @@ impl LowerCtx {
                             MatchArm {
                                 patterns: vec![Pattern::Variant { name: "Ok".into(), binding: Some(okv), span: sp }],
                                 guard: None,
-                                body: mk_concat(mk_concat(Expr { kind: ExprKind::Str("Ok(".into()), span: sp }, okd), Expr { kind: ExprKind::Str(")".into()), span: sp }),
+                                body: mk_concat(mk_concat(Expr { kind: ExprKind::Str("Ok(".into()), span: sp , id: Default::default() }, okd), Expr { kind: ExprKind::Str(")".into()), span: sp , id: Default::default() }),
                                 span: sp,
                             },
                             MatchArm {
                                 patterns: vec![Pattern::Variant { name: "Err".into(), binding: Some(erv), span: sp }],
                                 guard: None,
-                                body: mk_concat(mk_concat(Expr { kind: ExprKind::Str("Err(".into()), span: sp }, erd), Expr { kind: ExprKind::Str(")".into()), span: sp }),
+                                body: mk_concat(mk_concat(Expr { kind: ExprKind::Str("Err(".into()), span: sp , id: Default::default() }, erd), Expr { kind: ExprKind::Str(")".into()), span: sp , id: Default::default() }),
                                 span: sp,
                             },
                         ],
                     },
                     span: sp,
-                })
+                 id: Default::default() })
             }
             TypeExpr::Named { name, args, .. } if name == "List" => {
                 let ety = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -7194,7 +7299,7 @@ impl LowerCtx {
                 let elem = Expr {
                     kind: ExprKind::Index { target: Box::new(mk_ident(&lv)), index: Box::new(mk_ident(&iv)) },
                     span: sp,
-                };
+                 id: Default::default() };
                 let ed = self.lower_elem_display(elem, &ety, &inner_vt, sp);
                 Some(Expr {
                     kind: ExprKind::Block(Block {
@@ -7202,14 +7307,14 @@ impl LowerCtx {
                             Stmt::Let { name: lv.clone(), ty: Some(base.clone()), value: val, is_mut: false, span: sp },
                             Stmt::Let { name: nv.clone(), ty: Some(named_ty("Int")), value: mk_call("len", vec![mk_ident(&lv)]), is_mut: false, span: sp },
                             Stmt::Let { name: bv.clone(), ty: Some(named_ty("Int")), value: mk_call("buf_new", vec![]), is_mut: false, span: sp },
-                            Stmt::Expr { expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str("[".into()), span: sp }]), is_discard: false, span: sp },
-                            Stmt::Let { name: iv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp }, is_mut: true, span: sp },
+                            Stmt::Expr { expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str("[".into()), span: sp , id: Default::default() }]), is_discard: false, span: sp },
+                            Stmt::Let { name: iv.clone(), ty: Some(named_ty("Int")), value: Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }, is_mut: true, span: sp },
                             Stmt::While {
                                 label: None,
                                 cond: Expr {
                                     kind: ExprKind::Binary { op: BinOp::Lt, left: Box::new(mk_ident(&iv)), right: Box::new(mk_ident(&nv)) },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 invariants: Vec::new(),
                                 decreases: None,
                                 body: Block {
@@ -7218,12 +7323,12 @@ impl LowerCtx {
                                             expr: Expr {
                                                 kind: ExprKind::If {
                                                     cond: Box::new(Expr {
-                                                        kind: ExprKind::Binary { op: BinOp::Gt, left: Box::new(mk_ident(&iv)), right: Box::new(Expr { kind: ExprKind::Int(0), span: sp }) },
+                                                        kind: ExprKind::Binary { op: BinOp::Gt, left: Box::new(mk_ident(&iv)), right: Box::new(Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }) },
                                                         span: sp,
-                                                    }),
+                                                     id: Default::default() }),
                                                     then_block: Block {
                                                         stmts: vec![Stmt::Expr {
-                                                            expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str(", ".into()), span: sp }]),
+                                                            expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str(", ".into()), span: sp , id: Default::default() }]),
                                                             is_discard: false,
                                                             span: sp,
                                                         }],
@@ -7233,25 +7338,25 @@ impl LowerCtx {
                                                     else_branch: None,
                                                 },
                                                 span: sp,
-                                            },
+                                             id: Default::default() },
                                             is_discard: false,
                                             span: sp,
                                         },
                                         Stmt::Expr { expr: mk_call("buf_push_str", vec![mk_ident(&bv), ed]), is_discard: false, span: sp },
-                                        Stmt::Assign { target: mk_ident(&iv), op: AssignOp::AddSet, value: Expr { kind: ExprKind::Int(1), span: sp }, span: sp },
+                                        Stmt::Assign { target: mk_ident(&iv), op: AssignOp::AddSet, value: Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() }, span: sp , id: Default::default() },
                                     ],
                                     tail: None,
                                     span: sp,
                                 },
                                 span: sp,
                             },
-                            Stmt::Expr { expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str("]".into()), span: sp }]), is_discard: false, span: sp },
+                            Stmt::Expr { expr: mk_call("buf_push_str", vec![mk_ident(&bv), Expr { kind: ExprKind::Str("]".into()), span: sp , id: Default::default() }]), is_discard: false, span: sp },
                         ],
                         tail: Some(Box::new(mk_call("buf_finish", vec![mk_ident(&bv)]))),
                         span: sp,
                     }),
                     span: sp,
-                })
+                 id: Default::default() })
             }
             _ => None,
         }
@@ -7297,90 +7402,7 @@ fn subst_self_in_expr(expr: &Expr, var: &str) -> Expr {
     Expr {
         kind,
         span: expr.span,
-    }
-}
-
-fn expr_uses_refinement_casts(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::TryCast { .. } => true,
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind {
-                if matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast") {
-                    return true;
-                }
-            }
-            expr_uses_refinement_casts(callee)
-                || args.iter().any(|a| expr_uses_refinement_casts(&a.value))
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_uses_refinement_casts(left) || expr_uses_refinement_casts(right)
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_refinement_casts(inner),
-        ExprKind::Index { target, index } => {
-            expr_uses_refinement_casts(target) || expr_uses_refinement_casts(index)
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_uses_refinement_casts(v))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_uses_refinement_casts),
-        ExprKind::If { cond, then_block, else_branch } => {
-            expr_uses_refinement_casts(cond)
-                || block_uses_refinement_casts(then_block)
-                || else_branch.as_deref().is_some_and(expr_uses_refinement_casts)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_uses_refinement_casts(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_uses_refinement_casts)
-                        || expr_uses_refinement_casts(&a.body)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_uses_refinement_casts(b),
-        ExprKind::Lambda { body, .. } => expr_uses_refinement_casts(body),
-        _ => false,
-    }
-}
-
-fn block_uses_refinement_casts(b: &Block) -> bool {
-    b.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_uses_refinement_casts(value),
-        Stmt::Assign { target, value, .. } => {
-            expr_uses_refinement_casts(target) || expr_uses_refinement_casts(value)
-        }
-        Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
-            expr_uses_refinement_casts(e)
-        }
-        Stmt::Assert { cond, .. } => expr_uses_refinement_casts(cond),
-        Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. }
-        | Stmt::Ghost { body, .. } => {
-            block_uses_refinement_casts(body)
-        }
-        Stmt::While { cond, body, .. } => {
-            expr_uses_refinement_casts(cond) || block_uses_refinement_casts(body)
-        }
-        Stmt::For { iter, body, .. } => {
-            expr_uses_refinement_casts(iter) || block_uses_refinement_casts(body)
-        }
-        _ => false,
-    }) || b.tail.as_deref().is_some_and(expr_uses_refinement_casts)
-}
-
-pub(super) fn program_uses_refinement_casts(p: &Program) -> bool {
-    p.items.iter().any(|it| match it {
-        Item::Fn(f) => block_uses_refinement_casts(&f.body),
-        Item::Impl(im) => im.methods.iter().any(|m| block_uses_refinement_casts(&m.body)),
-        _ => false,
-    })
+     id: Default::default() }
 }
 
 fn collect_pattern_names(pat: &Pattern, out: &mut BTreeSet<String>) {

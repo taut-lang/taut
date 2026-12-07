@@ -80,32 +80,7 @@ fn type_head_name(ty: &TypeExpr) -> String {
 }
 
 fn mangle_ty(ty: &TypeExpr) -> String {
-    match ty {
-        TypeExpr::Named { name, args, .. } => {
-            if args.is_empty() {
-                name.clone()
-            } else {
-                let parts: Vec<String> = args.iter().map(mangle_ty).collect();
-                format!("{}__{}", name, parts.join("_"))
-            }
-        }
-        TypeExpr::Dyn { interface, .. } => format!("dyn_{}", interface),
-        TypeExpr::Tuple(es, _) => {
-            let parts: Vec<String> = es.iter().map(mangle_ty).collect();
-            format!("tup_{}", parts.join("_"))
-        }
-        TypeExpr::Fn { params, ret, .. } => {
-            let parts: Vec<String> = params.iter().map(mangle_ty).collect();
-            let r = ret
-                .as_ref()
-                .map(|t| mangle_ty(t))
-                .unwrap_or_else(|| "Unit".into());
-            format!("fn_{}__to_{}", parts.join("_"), r)
-        }
-        TypeExpr::Array { elem, len, .. } => {
-            format!("arr_{}_{}", mangle_ty(elem), len)
-        }
-    }
+    taut_syntax::mangle_type_for_mono(ty)
 }
 
 fn subst_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
@@ -220,15 +195,15 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
                                 expr: Box::new(Expr {
                                     kind: ExprKind::Ident(name.clone()),
                                     span: target.span,
-                                }),
+                                 id: Default::default() }),
                                 type_args: args.clone(),
                             },
                             span: target.span,
-                        }),
+                         id: Default::default() }),
                         _ => Box::new(Expr {
                             kind: ExprKind::Ident(type_head_name(rep)),
                             span: target.span,
-                        }),
+                         id: Default::default() }),
                     }
                 } else {
                     Box::new(subst_expr_types(target, subst))
@@ -425,6 +400,7 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
     Expr {
         kind,
         span: expr.span,
+        id: expr.id,
     }
 }
 
@@ -482,11 +458,13 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     span: *span,
                 },
                 Stmt::Assign {
+                    id,
                     target,
                     op,
                     value,
                     span,
                 } => Stmt::Assign {
+                    id: *id,
                     target: subst_expr_types(target, subst),
                     op: *op,
                     value: subst_expr_types(value, subst),
@@ -587,7 +565,11 @@ struct LowerCtx {
     ghost_fields: BTreeMap<String, BTreeSet<String>>,
     ghost_only_field_names: BTreeSet<String>,
     erased_ghost_locals: BTreeSet<String>,
-    infallible_casts: BTreeSet<usize>,
+    infallible_casts: ProofSet,
+    hir: VerifiedHir,
+    cur_fn_name: Option<String>,
+    active_type_subst: BTreeMap<String, TypeExpr>,
+    mono_type_substs: BTreeMap<String, BTreeMap<String, TypeExpr>>,
     orig_program: Program,
     records: BTreeMap<String, RecordDecl>,
     generic_records: BTreeMap<String, RecordDecl>,
@@ -650,7 +632,7 @@ struct LowerCtx {
 mod exprs;
 mod stmts;
 mod types;
-use exprs::{collect_free_vars_expr, find_mutably_captured_vars_in_block, program_uses_refinement_casts};
+use exprs::{collect_free_vars_expr, find_mutably_captured_vars_in_block};
 
 
 pub fn prepare_program_for_codegen(program: &Program) -> Result<PreparedProgram, String> {
@@ -672,6 +654,25 @@ where
 pub fn prepare_program_for_codegen_with_mir<F>(
     program: &Program,
     precomputed_mir: Option<&taut_verify::VerifiedMir>,
+    pre_lower: F,
+) -> Result<PreparedProgram, String>
+where
+    F: FnOnce(&mut Program) -> Result<(), String>,
+{
+    prepare_program_for_codegen_with_hir(
+        program,
+        precomputed_mir.map(|m| &m.infallible_casts),
+        precomputed_mir.map(|m| &m.hir),
+        pre_lower,
+    )
+}
+
+/// Prepares a program for codegen using precomputed `ProofSet` & `VerifiedHir` directly from
+/// `taut-syntax`, allowing backends like Cranelift JIT to stay decoupled from `taut-verify`.
+pub fn prepare_program_for_codegen_with_hir<F>(
+    program: &Program,
+    precomputed_infallible_casts: Option<&ProofSet>,
+    precomputed_hir: Option<&VerifiedHir>,
     pre_lower: F,
 ) -> Result<PreparedProgram, String>
 where
@@ -728,12 +729,18 @@ where
 
     let layout = LayoutEngine::from_program(&expanded);
     let comptime_ctx = ComptimeContext::from_program(&expanded);
-    let infallible_casts = if let Some(mir) = precomputed_mir {
-        mir.infallible_casts.clone()
-    } else if program_uses_refinement_casts(&expanded) {
-        taut_verify::check_program(&expanded).infallible_casts
-    } else {
-        BTreeSet::new()
+    let (infallible_casts, hir) = match (precomputed_infallible_casts, precomputed_hir) {
+        (Some(ic), Some(h)) => (ic.clone(), h.clone()),
+        _ => {
+            // Ensure Typed HIR & proof sets are always available even for callers that don't pass VerifiedMir.
+            let rep = taut_verify::check_program(&expanded);
+            (
+                precomputed_infallible_casts
+                    .cloned()
+                    .unwrap_or(rep.mir.infallible_casts),
+                precomputed_hir.cloned().unwrap_or(rep.mir.hir),
+            )
+        }
     };
     let mut ctx = LowerCtx {
         alias_bases: BTreeMap::new(),
@@ -743,6 +750,10 @@ where
         ghost_only_field_names,
         erased_ghost_locals: BTreeSet::new(),
         infallible_casts,
+        hir,
+        cur_fn_name: None,
+        active_type_subst: BTreeMap::new(),
+        mono_type_substs: BTreeMap::new(),
         orig_program: expanded.clone(),
         records: BTreeMap::new(),
         generic_records: BTreeMap::new(),
@@ -1383,7 +1394,7 @@ where
             comptime_items: expanded.comptime_items,
             comptime_diagnostics: expanded.comptime_diagnostics,
             comptime_artifacts: expanded.comptime_artifacts,
-        },
+         node_provenance: Default::default() },
         vtables,
         dyn_interfaces: ctx.dyn_interfaces,
         drop_impls,

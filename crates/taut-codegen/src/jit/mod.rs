@@ -8,7 +8,9 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use std::collections::{BTreeMap, BTreeSet};
-use taut_lower::lower_interfaces::{DynInterfaceLayout, prepare_program_for_codegen};
+use taut_lower::lower_interfaces::{
+    DynInterfaceLayout, prepare_program_for_codegen_with_hir,
+};
 use taut_lower::*;
 use taut_rt::perceus;
 use taut_rt::perceus::*;

@@ -5,6 +5,8 @@ use super::*;
 /// Generic `comptime if` / `comptime for` depending on unresolved type parameters are safely
 /// preserved for expansion during generic monomorphization (`eval_comptime_in_fn`).
 pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
+    let mut prov_out = std::mem::take(&mut program.node_provenance);
+    let mut next_prov_id: u32 = 1_000_000;
     // Pass 1: expand top-level `comptime { ... }` and top-level `name!(...)` (up to 4 rounds for generated items)
     for _round in 0..4 {
         let ctx = ComptimeContext::from_program(program);
@@ -20,13 +22,28 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
             match item {
                 Item::ComptimeBlock(blk) => {
                     let fid = blk.span.file_id;
+                    let cspan = blk.span;
                     let mut eval = Evaluator::new(&ctx);
                     let val = eval.eval_block(&blk)?;
-                    let generated = splice_items_from_ctval(&val, fid)?;
+                    let mut generated = splice_items_from_ctval(&val, fid)?;
+                    crate::mark_expanded_items_provenance(
+                        &mut generated,
+                        cspan,
+                        None,
+                        &mut prov_out,
+                        &mut next_prov_id,
+                    );
                     new_items.extend(generated);
                 }
                 Item::MacroCall { name, args, span } => {
-                    let generated = expand_top_level_macro(&ctx, &name, &args, span)?;
+                    let mut generated = expand_top_level_macro(&ctx, &name, &args, span)?;
+                    crate::mark_expanded_items_provenance(
+                        &mut generated,
+                        span,
+                        None,
+                        &mut prov_out,
+                        &mut next_prov_id,
+                    );
                     new_items.extend(generated);
                 }
                 other => new_items.push(other),
@@ -98,8 +115,15 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                                     dname, gen_fn.name, tname, span, e
                                 )
                             })?;
-                            let items = splice_items_from_ctval(&val, 0)?;
+                            let mut items = splice_items_from_ctval(&val, 0)?;
                             if !items.is_empty() {
+                                crate::mark_expanded_items_provenance(
+                                    &mut items,
+                                    span,
+                                    None,
+                                    &mut prov_out,
+                                    &mut next_prov_id,
+                                );
                                 existing_explicit_impls.insert((tname.clone(), dname.clone()));
                                 if !has_direct_impl {
                                     existing_explicit_impls.insert((tname.clone(), canonical.to_string()));
@@ -130,6 +154,9 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
     let ctx = ComptimeContext::from_program(program);
     for item in &mut program.items {
         expand_item(&ctx, item)?;
+    }
+    if let Ok(mut guard) = ctx.expansion_prov.lock() {
+        prov_out.extend(std::mem::take(&mut guard.1));
     }
 
     // Pass 3: run user/stdlib `@comptime.check` static verifier hooks and collect
@@ -173,6 +200,8 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
     }
     program.items = kept;
     expand_record_updates(program);
+    program.node_provenance = prov_out;
+    crate::assign_node_ids(program);
     Ok(())
 }
 
@@ -541,7 +570,7 @@ pub(super) fn expand_expr(
                 *expr = Expr {
                     kind: ExprKind::Block(chosen),
                     span: sp,
-                };
+                 id: Default::default() };
             } else if let Some(eb) = else_branch.take() {
                 let mut chosen = *eb;
                 expand_expr(ctx, &mut chosen, type_params, var_types, depth + 1)?;
@@ -554,7 +583,7 @@ pub(super) fn expand_expr(
                         span: sp,
                     }),
                     span: sp,
-                };
+                 id: Default::default() };
             }
             return Ok(());
         }
@@ -576,7 +605,7 @@ pub(super) fn expand_expr(
                     span: sp,
                 }),
                 span: sp,
-            };
+             id: Default::default() };
             return Ok(());
         }
         ExprKind::MacroCall { name, args } => {
@@ -591,8 +620,17 @@ pub(super) fn expand_expr(
             let mname = name.clone();
             let margs = args.clone();
             let sp = expr.span;
+            let parent_id = if expr.id.is_valid() {
+                Some(expr.id)
+            } else {
+                None
+            };
             let mut expanded = expand_expr_macro(ctx, &mname, &margs, var_types, sp)?;
             expand_expr(ctx, &mut expanded, type_params, var_types, depth + 1)?;
+            if let Ok(mut guard) = ctx.expansion_prov.lock() {
+                let (ref mut next_id, ref mut map) = *guard;
+                crate::mark_expanded_expr_provenance(&mut expanded, sp, parent_id, map, next_id);
+            }
             *expr = expanded;
             return Ok(());
         }
@@ -746,7 +784,7 @@ pub(super) fn expand_expr_macro(
             ExprKind::QuoteExpr(blk) => Expr {
                 kind: ExprKind::Block(blk.clone()),
                 span,
-            },
+             id: Default::default() },
             _ => mdecl.body.clone(),
         };
         // Hygienic alpha-renaming (ADR-0004): give every local binding introduced by the macro
@@ -1355,11 +1393,11 @@ fn expand_record_updates(program: &mut Program) {
                                         target: Box::new(Expr {
                                             kind: ExprKind::Ident(tmp.clone()),
                                             span: sp,
-                                        }),
+                                         id: Default::default() }),
                                         field: fname.clone(),
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                             ));
                         }
                     }
@@ -1391,7 +1429,7 @@ fn expand_record_updates(program: &mut Program) {
                             fields: all_fields,
                         },
                         span: sp,
-                    })),
+                     id: Default::default() })),
                     span: sp,
                 });
             }

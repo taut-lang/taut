@@ -44,10 +44,10 @@ pub struct BuildOptions {
     pub link_libs: Vec<String>,
     pub link_dirs: Vec<String>,
     pub extra_c_sources: Vec<PathBuf>,
-    /// Span start offsets of `List`/`Bytes` index reads/writes statically proved in-bounds (`0 <= i < len(xs)`) by `taut-verify`.
-    pub proved_safe_indices: BTreeSet<usize>,
-    /// Span start offsets of integer `+`/`-`/`*` statically proved overflow-free by `taut-verify` (`VerifiedMir`).
-    pub proved_no_overflow: BTreeSet<usize>,
+    /// Exact `(NodeId, inst)` keys of `List`/`Bytes`/`Array` index reads/writes statically proved in-bounds by `taut-verify`.
+    pub proved_safe_indices: ProofSet,
+    /// Exact `(NodeId, inst)` keys of integer `+`/`-`/`*`/`+=`/`-=`/`*=` statically proved overflow-free by `taut-verify`.
+    pub proved_no_overflow: ProofSet,
     /// Per-function local variables proved non-escaping (Tier-2 escape analysis -> eliminates COW uniqueness checks).
     pub non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
     /// Per-function local immutable scalar-only records proved safe for zero-malloc LLVM stack `alloca` promotion.
@@ -90,8 +90,8 @@ impl Default for BuildOptions {
             link_libs: Vec::new(),
             link_dirs: Vec::new(),
             extra_c_sources: Vec::new(),
-            proved_safe_indices: BTreeSet::new(),
-            proved_no_overflow: BTreeSet::new(),
+            proved_safe_indices: ProofSet::new(),
+            proved_no_overflow: ProofSet::new(),
             non_escaping_vars: BTreeMap::new(),
             stack_promotable_vars: BTreeMap::new(),
             last_use_move_spans: BTreeMap::new(),
@@ -492,8 +492,8 @@ struct LlvmFnGen<'a> {
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
     dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
     vtable_ifaces: &'a BTreeMap<String, String>,
-    proved_safe_indices: &'a BTreeSet<usize>,
-    proved_no_overflow: &'a BTreeSet<usize>,
+    proved_safe_indices: &'a ProofSet,
+    proved_no_overflow: &'a ProofSet,
     non_escaping_vars: &'a BTreeMap<String, BTreeSet<String>>,
     stack_promotable_vars: &'a BTreeMap<String, BTreeSet<String>>,
     last_use_move_spans: &'a BTreeMap<String, BTreeSet<usize>>,
@@ -543,6 +543,7 @@ struct LlvmFnGen<'a> {
     opt_unboxed_ret: bool,
     self_var: Option<String>,
     cur_fn_preemptible: bool,
+    cur_fn_name: String,
     source_files: &'a [String],
     drop_tags: &'a BTreeSet<i64>,
     has_drops: bool,

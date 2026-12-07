@@ -74,7 +74,7 @@ impl CheckerCtx {
                                 expr: left.clone(),
                             },
                             span: left.span,
-                        };
+                         id: Default::default() };
                         r_env.assume_expr(&neg_l, None);
                         r_env.assume_float_expr(&neg_l, None);
                         r_premises.push((neg_l, BTreeMap::new()));
@@ -243,7 +243,9 @@ impl CheckerCtx {
                             && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
                             && prove_binop_no_overflow(*op, left, right, l_sk.or(r_sk), env)
                         {
-                            self.proved_no_overflow.insert(expr.span.start);
+                            let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
+                                || self.type_depends_on_active_tparam(&rt);
+                            self.record_proved_no_overflow(expr.id, ty_dep);
                             if let Some(rule) = self.try_audit_overflow_farkas(
                                 *op,
                                 left,
@@ -355,12 +357,14 @@ impl CheckerCtx {
                                 right: Box::new(Expr {
                                     kind: ExprKind::Int(0),
                                     span: right.span,
-                                }),
+                                 id: Default::default() }),
                             },
                             span: right.span,
-                        };
+                         id: Default::default() };
                         if matches!(env.check_predicate(&ne_zero, None), L0Result::Proved) {
-                            self.proved_nonzero_divs.insert(expr.span.start);
+                            let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
+                                || self.type_depends_on_active_tparam(&rt);
+                            self.record_proved_nonzero_div(expr.id, ty_dep);
                             if let Some(rule) = self.try_audit_nonzero_div_farkas(right, env) {
                                 self.record_farkas_audit("division denominator != 0", rule);
                             }
@@ -379,7 +383,9 @@ impl CheckerCtx {
                             });
                         }
                     } else {
-                        self.proved_nonzero_divs.insert(expr.span.start);
+                        let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
+                            || self.type_depends_on_active_tparam(&rt);
+                        self.record_proved_nonzero_div(expr.id, ty_dep);
                         if let Some(rule) = self.try_audit_nonzero_div_farkas(right, env) {
                             self.record_farkas_audit("division denominator != 0 (elided)", rule);
                         }
@@ -707,7 +713,9 @@ impl CheckerCtx {
                     if self.type_aliases.get(dst_name).and_then(|a| a.predicate.as_ref()).is_some() {
                         match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises) {
                             CastVerdict::Infallible => {
-                                self.infallible_casts.insert(expr.span.start);
+                                let ty_dep = self.type_depends_on_active_tparam(&src_ty)
+                                    || self.type_depends_on_active_tparam(ty);
+                                self.record_infallible_cast(expr.id, ty_dep);
                                 self.proofs.push(ProofRecord {
                                     obligation: format!("infallible refinement cast `as {}`", dst_name),
                                     tier: ProofTier::L0Fast,
@@ -756,7 +764,10 @@ impl CheckerCtx {
                 );
                 match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises) {
                     CastVerdict::Infallible => {
-                        self.infallible_casts.insert(expr.span.start);
+                        let inner_ty = self.infer_expr_type(inner, var_types);
+                        let ty_dep = self.type_depends_on_active_tparam(&inner_ty)
+                            || self.type_depends_on_active_tparam(ty);
+                        self.record_infallible_cast(expr.id, ty_dep);
                         self.proofs.push(ProofRecord {
                             obligation: format!("`as? {}` proved infallible (check elided)", ty.display_name()),
                             tier: ProofTier::L0Fast,
@@ -823,6 +834,12 @@ impl CheckerCtx {
                 let raw_tty = self.infer_expr_type(target, var_types);
                 self.record_semantic_expr_end_type(target.span, &raw_tty);
                 let tty = self.resolve_base_type(&raw_tty);
+                // Record authoritative Typed HIR resolution for `Index` read/slice (shared by lower, MIR, LLVM, JIT & LSP).
+                let resolved_idx = self.resolve_index_hir_op(expr, index, &raw_tty, &tty);
+                self.record_semantic_expr_end_type(expr.span, &resolved_idx.output_ty);
+                if expr.id.is_valid() {
+                    self.hir.index_ops.insert(expr.id, resolved_idx);
+                }
                 if matches!(&index.kind, ExprKind::Range { .. }) {
                     // Range slicing (`s[a..b]`, `b[a..b]`, `xs[a..b]`) clamps safely at runtime.
                 } else if let TypeExpr::Array { len, .. } = tty {
@@ -839,7 +856,7 @@ impl CheckerCtx {
                             counterexample: BTreeMap::new(),
                         });
                     } else if idx_abs.interval.min >= 0 && idx_abs.interval.max < len as i128 {
-                        self.proved_safe_indices.insert(expr.span.start);
+                        self.record_proved_safe_index(expr.id);
                         if idx_abs.interval.max <= i64::MAX as i128 && (len as i128) <= i64::MAX as i128 {
                             let lo = idx_abs.interval.min.min(i64::MAX as i128) as i64;
                             let hi = idx_abs.interval.max as i64;
@@ -885,7 +902,7 @@ impl CheckerCtx {
                             smt_int_vars,
                             smt_premises,
                         ) {
-                            self.proved_safe_indices.insert(expr.span.start);
+                            self.record_proved_safe_index(expr.id);
                             if let Some(rule) = self.try_audit_list_bounds_farkas(&lpath, index, env) {
                                 self.record_farkas_audit(
                                     format!(
@@ -1260,7 +1277,7 @@ impl CheckerCtx {
                             expr: cond.clone(),
                         },
                         span: cond.span,
-                    };
+                     id: Default::default() };
                     let mut else_env = env.clone();
                     else_env.assume_expr(&neg_cond, None);
                     else_env.assume_float_expr(&neg_cond, None);
@@ -1441,19 +1458,19 @@ impl CheckerCtx {
                                             let ge = Expr {
                                                 kind: ExprKind::Binary {
                                                     op: BinOp::Ge,
-                                                    left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span }),
-                                                    right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: *span }),
+                                                    left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span , id: Default::default() }),
+                                                    right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: *span , id: Default::default() }),
                                                 },
                                                 span: *span,
-                                            };
+                                             id: Default::default() };
                                             let le = Expr {
                                                 kind: ExprKind::Binary {
                                                     op: BinOp::Le,
-                                                    left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span }),
-                                                    right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: *span }),
+                                                    left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span , id: Default::default() }),
+                                                    right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: *span , id: Default::default() }),
                                                 },
                                                 span: *span,
-                                            };
+                                             id: Default::default() };
                                             arm_premises.push((ge, BTreeMap::new()));
                                             arm_premises.push((le, BTreeMap::new()));
                                         }
@@ -1471,19 +1488,19 @@ impl CheckerCtx {
                                     let ge = Expr {
                                         kind: ExprKind::Binary {
                                             op: BinOp::Ge,
-                                            left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp }),
-                                            right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: sp }),
+                                            left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp , id: Default::default() }),
+                                            right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: sp , id: Default::default() }),
                                         },
                                         span: sp,
-                                    };
+                                     id: Default::default() };
                                     let le = Expr {
                                         kind: ExprKind::Binary {
                                             op: BinOp::Le,
-                                            left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp }),
-                                            right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: sp }),
+                                            left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp , id: Default::default() }),
+                                            right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: sp , id: Default::default() }),
                                         },
                                         span: sp,
-                                    };
+                                     id: Default::default() };
                                     arm_premises.push((ge, BTreeMap::new()));
                                     arm_premises.push((le, BTreeMap::new()));
                                 }
@@ -2134,8 +2151,13 @@ impl CheckerCtx {
                             smt_premises,
                         ) {
                             CastVerdict::Infallible => {
-                                self.infallible_casts.insert(expr.span.start);
-                                self.refine_cast_types.insert(expr.span.start, dst_ty.clone());
+                                let src_ty = self.infer_expr_type(&args[0].value, var_types);
+                                let ty_dep = self.type_depends_on_active_tparam(&src_ty)
+                                    || self.type_depends_on_active_tparam(&dst_ty);
+                                self.record_infallible_cast(expr.id, ty_dep);
+                                if expr.id.is_valid() {
+                                    self.refine_cast_types.insert(expr.id, dst_ty.clone());
+                                }
                                 self.proofs.push(ProofRecord {
                                     obligation: format!(
                                         "refine_cast[{}] proved infallible (direct `{}`)",
@@ -2147,16 +2169,20 @@ impl CheckerCtx {
                                 });
                             }
                             CastVerdict::Fallible => {
-                                self.refine_cast_types.insert(
-                                    expr.span.start,
-                                    generic_ty("Result", vec![dst_ty, named_ty("Text")]),
-                                );
+                                if expr.id.is_valid() {
+                                    self.refine_cast_types.insert(
+                                        expr.id,
+                                        generic_ty("Result", vec![dst_ty, named_ty("Text")]),
+                                    );
+                                }
                             }
                             CastVerdict::Disjoint(reason) => {
-                                self.refine_cast_types.insert(
-                                    expr.span.start,
-                                    generic_ty("Result", vec![dst_ty.clone(), named_ty("Text")]),
-                                );
+                                if expr.id.is_valid() {
+                                    self.refine_cast_types.insert(
+                                        expr.id,
+                                        generic_ty("Result", vec![dst_ty.clone(), named_ty("Text")]),
+                                    );
+                                }
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0416".into(),
                                     message: format!(
@@ -2204,6 +2230,7 @@ impl CheckerCtx {
                                         expr.span,
                                     );
                                 }
+                                self.record_generic_instantiation(&fdecl, &tsubst);
                                 let mut inst_fn = fdecl.clone();
                                 for p in &mut inst_fn.params {
                                     p.ty = subst_type_expr(&p.ty, &tsubst);
@@ -3816,7 +3843,7 @@ impl CheckerCtx {
                 let zero_fallback = Expr {
                     kind: ExprKind::Int(0),
                     span,
-                };
+                 id: Default::default() };
                 let eff = val_expr.unwrap_or(&zero_fallback);
                 let mut local_env = env.clone();
                 local_env.set_int(bfd.name.clone(), local_env.eval_abs_int(eff, None));
@@ -3854,11 +3881,11 @@ impl CheckerCtx {
                                     left: Box::new(Expr {
                                         kind: ExprKind::Ident(bfd.name.clone()),
                                         span: eff.span,
-                                    }),
+                                     id: Default::default() }),
                                     right: Box::new(eff.clone()),
                                 },
                                 span: eff.span,
-                            },
+                             id: Default::default() },
                             BTreeMap::new(),
                         ));
                         let mut q = self.new_smt_query();
@@ -3973,11 +4000,11 @@ impl CheckerCtx {
                     left: Box::new(Expr {
                         kind: ExprKind::Ident(f.name.clone()),
                         span: val_expr.span,
-                    }),
+                     id: Default::default() }),
                     right: Box::new(val_expr.clone()),
                 },
                 span: val_expr.span,
-            };
+             id: Default::default() };
             local_premises.push((eq, BTreeMap::new()));
             // Propagate list/text length equality (`len(field) == len(val_var)`) for record invariants
             if matches!(
@@ -3989,14 +4016,14 @@ impl CheckerCtx {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("len".into()),
                             span: val_expr.span,
-                        }),
+                         id: Default::default() }),
                         args: vec![CallArg {
                             name: None,
                             value: arg,
                         }],
                     },
                     span: val_expr.span,
-                };
+                 id: Default::default() };
                 if let Some(src_var) = expr_simple_path(val_expr) {
                     let src_len = format!("len({})", src_var);
                     let dst_len = format!("len({})", f.name);
@@ -4014,11 +4041,11 @@ impl CheckerCtx {
                                     left: Box::new(mk_len(Expr {
                                         kind: ExprKind::Ident(f.name.clone()),
                                         span: val_expr.span,
-                                    })),
+                                     id: Default::default() })),
                                     right: Box::new(mk_len(val_expr.clone())),
                                 },
                                 span: val_expr.span,
-                            },
+                             id: Default::default() },
                             BTreeMap::new(),
                         ));
                     }
@@ -4033,11 +4060,11 @@ impl CheckerCtx {
                                 left: Box::new(mk_len(Expr {
                                     kind: ExprKind::Ident(f.name.clone()),
                                     span: val_expr.span,
-                                })),
-                                right: Box::new(Expr { kind: ExprKind::Int(n), span: val_expr.span }),
+                                 id: Default::default() })),
+                                right: Box::new(Expr { kind: ExprKind::Int(n), span: val_expr.span , id: Default::default() }),
                             },
                             span: val_expr.span,
-                        },
+                         id: Default::default() },
                         BTreeMap::new(),
                     ));
                 } else if let ExprKind::Call { callee, args } = &val_expr.kind {
@@ -4062,19 +4089,19 @@ impl CheckerCtx {
                                             kind: ExprKind::Binary {
                                                 op: BinOp::Ge,
                                                 left: Box::new(n_expr.clone()),
-                                                right: Box::new(Expr { kind: ExprKind::Int(0), span: val_expr.span }),
+                                                right: Box::new(Expr { kind: ExprKind::Int(0), span: val_expr.span , id: Default::default() }),
                                             },
                                             span: val_expr.span,
-                                        }),
+                                         id: Default::default() }),
                                         then_block: Block {
                                             stmts: vec![],
                                             tail: Some(Box::new(n_expr.clone())),
                                             span: val_expr.span,
                                         },
-                                        else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: val_expr.span })),
+                                        else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: val_expr.span , id: Default::default() })),
                                     },
                                     span: val_expr.span,
-                                }
+                                 id: Default::default() }
                             };
                             local_premises.push((
                                 Expr {
@@ -4083,11 +4110,11 @@ impl CheckerCtx {
                                         left: Box::new(mk_len(Expr {
                                             kind: ExprKind::Ident(f.name.clone()),
                                             span: val_expr.span,
-                                        })),
+                                         id: Default::default() })),
                                         right: Box::new(rhs_len),
                                     },
                                     span: val_expr.span,
-                                },
+                                 id: Default::default() },
                                 BTreeMap::new(),
                             ));
                     }
@@ -4117,14 +4144,14 @@ impl CheckerCtx {
                                             left: Box::new(Expr {
                                                 kind: ExprKind::Ident(dst_k),
                                                 span: val_expr.span,
-                                            }),
+                                             id: Default::default() }),
                                             right: Box::new(Expr {
                                                 kind: ExprKind::Ident(src_k),
                                                 span: val_expr.span,
-                                            }),
+                                             id: Default::default() }),
                                         },
                                         span: val_expr.span,
-                                    },
+                                     id: Default::default() },
                                     BTreeMap::new(),
                                 ));
                             }
@@ -4520,7 +4547,7 @@ impl CheckerCtx {
                     .map(|sym| Expr {
                         kind: ExprKind::Ident(sym.clone()),
                         span: r_expr.span,
-                    })
+                     id: Default::default() })
                     .unwrap_or_else(|| r_expr.clone())
             } else {
                 r_expr.clone()
@@ -4548,7 +4575,7 @@ impl CheckerCtx {
                     .map(|sym| Expr {
                         kind: ExprKind::Ident(sym.clone()),
                         span: a.value.span,
-                    })
+                     id: Default::default() })
                     .unwrap_or_else(|| a.value.clone())
             } else {
                 a.value.clone()
@@ -4861,6 +4888,7 @@ impl CheckerCtx {
                     span,
                 );
             }
+            self.record_generic_instantiation(fdecl, &inferred_tp);
         }
         let mut inout_vars_seen = BTreeSet::new();
         let mut param_arg_map: BTreeMap<String, Expr> = BTreeMap::new();
@@ -4874,7 +4902,7 @@ impl CheckerCtx {
                     .map(|sym| Expr {
                         kind: ExprKind::Ident(sym.clone()),
                         span: a.value.span,
-                    })
+                     id: Default::default() })
                     .unwrap_or_else(|| a.value.clone())
             } else {
                 a.value.clone()
@@ -5539,7 +5567,7 @@ impl CheckerCtx {
                             expr: cond.clone(),
                         },
                         span: cond.span,
-                    };
+                     id: Default::default() };
                     let mut else_env = env.clone();
                     else_env.assume_expr(&neg_cond, None);
                     else_env.assume_float_expr(&neg_cond, None);
@@ -5550,7 +5578,7 @@ impl CheckerCtx {
                     let then_expr = Expr {
                         kind: ExprKind::Block(then_block.clone()),
                         span: then_block.span,
-                    };
+                     id: Default::default() };
                     self.check_expr_satisfies_type(
                         &then_expr,
                         ty,
@@ -5952,7 +5980,7 @@ impl CheckerCtx {
                                 let mut map = BTreeMap::new();
                                 map.insert(
                                     "result".to_string(),
-                                    Expr { kind: ExprKind::Ident(res_sym.clone()), span },
+                                    Expr { kind: ExprKind::Ident(res_sym.clone()), span , id: Default::default() },
                                 );
                                 for (p, ra) in fdecl.params.iter().zip(resolved.iter()) {
                                     map.insert(p.name.clone(), ra.arg.value.clone());

@@ -517,7 +517,7 @@ pub(super) fn rewrite_expr_bindings(
                             target: Box::new(Expr {
                                 kind: ExprKind::Ident(head.to_string()),
                                 span: expr.span,
-                            }),
+                             id: Default::default() }),
                             field: tail.to_string(),
                         };
                     } else {

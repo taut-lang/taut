@@ -628,7 +628,7 @@ impl CheckerCtx {
                             );
                         }
                         if fname == "refine_cast" && args.len() == 1 {
-                            if let Some(cached) = self.refine_cast_types.get(&expr.span.start) {
+                            if let Some(cached) = self.refine_cast_types.get(&expr.id) {
                                 return cached.clone();
                             }
                             let dst_ty = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -1505,11 +1505,13 @@ impl CheckerCtx {
                     }
                 }
                 Stmt::Assign {
+                    id,
                     target,
                     op,
                     value,
                     span,
                 } => Stmt::Assign {
+                    id: *id,
                     target: self.alpha_rename_expr(target, &local_map, old_map, used_names),
                     op: *op,
                     value: self.alpha_rename_expr(value, &local_map, old_map, used_names),
@@ -1920,6 +1922,7 @@ impl CheckerCtx {
         Expr {
             kind,
             span: expr.span,
+            id: expr.id,
         }
     }
 

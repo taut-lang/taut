@@ -880,7 +880,7 @@ impl<'a> Evaluator<'a> {
                     *expr = Expr {
                         kind: ExprKind::Ident(name),
                         span: sp,
-                    };
+                     id: Default::default() };
                     return Ok(());
                 }
                 if fname == "unquote_field" && args.len() == 2 {
@@ -893,7 +893,7 @@ impl<'a> Evaluator<'a> {
                             field,
                         },
                         span: sp,
-                    };
+                     id: Default::default() };
                     return Ok(());
                 }
             }
@@ -916,7 +916,7 @@ impl<'a> Evaluator<'a> {
                     *expr = Expr {
                         kind: ExprKind::Int(0),
                         span: sp,
-                    };
+                     id: Default::default() };
                 }
                 Ok(())
             }
@@ -2600,7 +2600,7 @@ pub(super) fn ctval_to_ast_expr(val: &CtVal, span: Span) -> Result<Expr, String>
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident(variant.clone()),
                         span,
-                    }),
+                     id: Default::default() }),
                     args,
                 }
             }
@@ -2616,7 +2616,7 @@ pub(super) fn ctval_to_ast_expr(val: &CtVal, span: Span) -> Result<Expr, String>
             return Err("cannot splice raw Bytes directly into AST expression position".into());
         }
     };
-    Ok(Expr { kind, span })
+    Ok(Expr { kind, span , id: Default::default() })
 }
 
 pub(super) fn block_to_clean_expr(blk: Block, span: Span) -> Expr {
@@ -2628,7 +2628,7 @@ pub(super) fn block_to_clean_expr(blk: Block, span: Span) -> Expr {
     Expr {
         kind: ExprKind::Block(blk),
         span,
-    }
+     id: Default::default() }
 }
 
 pub(super) fn extract_const_int_bounds(pred: &Expr) -> (Option<i64>, Option<i64>) {
@@ -2708,7 +2708,7 @@ pub(super) fn subst_ident_in_expr(expr: &Expr, repl: &BTreeMap<String, String>) 
                     return Expr {
                         kind: ExprKind::Ident(mapped.clone()),
                         span: expr.span,
-                    };
+                     id: Default::default() };
                 }
             }
             ExprKind::Field {
@@ -2729,6 +2729,6 @@ pub(super) fn subst_ident_in_expr(expr: &Expr, repl: &BTreeMap<String, String>) 
     Expr {
         kind,
         span: expr.span,
-    }
+     id: Default::default() }
 }
 

@@ -188,7 +188,7 @@ impl<'a> LlvmFnGen<'a> {
                     if self.terminated {
                         return Ok("0".into());
                     }
-                    let is_safe = self.proved_safe_indices.contains(&expr.span.start);
+                    let is_safe = self.is_index_proved_safe(expr.id);
                     let res = self.emit_flat_scalar2_load(&t, &i, is_signed, is_safe);
                     self.flush_temps(&itemps);
                     self.flush_temps(&ttemps);
@@ -207,7 +207,7 @@ impl<'a> LlvmFnGen<'a> {
                     if self.terminated {
                         return Ok("0".into());
                     }
-                    let is_safe = self.proved_safe_indices.contains(&expr.span.start);
+                    let is_safe = self.is_index_proved_safe(expr.id);
                     let res = self.emit_flat_scalar4_load(&t, &i, is_signed, is_safe);
                     self.flush_temps(&itemps);
                     self.flush_temps(&ttemps);
@@ -226,7 +226,7 @@ impl<'a> LlvmFnGen<'a> {
                     if self.terminated {
                         return Ok("0".into());
                     }
-                    let is_safe = self.proved_safe_indices.contains(&expr.span.start);
+                    let is_safe = self.is_index_proved_safe(expr.id);
                     let res = self.emit_flat_pod_load_heap(&t, &i, &pod_lay, is_safe);
                     self.flush_temps(&itemps);
                     self.flush_temps(&ttemps);
@@ -633,7 +633,7 @@ impl<'a> LlvmFnGen<'a> {
                             }
                             temps.extend(ttemps);
                             temps.extend(itemps);
-                            let is_safe = self.proved_safe_indices.contains(&target.span.start);
+                            let is_safe = self.is_index_proved_safe(target.id);
                             return Ok(self.emit_flat_pod_field_load(
                                 &t,
                                 &i,
@@ -727,7 +727,7 @@ impl<'a> LlvmFnGen<'a> {
                     }
                     temps.extend(ttemps);
                     temps.extend(itemps);
-                    let is_safe = self.proved_safe_indices.contains(&expr.span.start);
+                    let is_safe = self.is_index_proved_safe(expr.id);
                     return Ok(self.emit_flat_scalar2_load(&t, &i, is_signed, is_safe));
                 }
                 if let Some(is_signed) = self.flat_scalar4_list_info(&target_ty) {
@@ -745,7 +745,7 @@ impl<'a> LlvmFnGen<'a> {
                     }
                     temps.extend(ttemps);
                     temps.extend(itemps);
-                    let is_safe = self.proved_safe_indices.contains(&expr.span.start);
+                    let is_safe = self.is_index_proved_safe(expr.id);
                     return Ok(self.emit_flat_scalar4_load(&t, &i, is_signed, is_safe));
                 }
                 if let Some(pod_lay) = self.flat_pod_record_list_info(&target_ty) {
@@ -763,12 +763,12 @@ impl<'a> LlvmFnGen<'a> {
                     }
                     temps.extend(ttemps);
                     temps.extend(itemps);
-                    let is_safe = self.proved_safe_indices.contains(&expr.span.start);
+                    let is_safe = self.is_index_proved_safe(expr.id);
                     let obj = self.emit_flat_pod_load_heap(&t, &i, &pod_lay, is_safe);
                     temps.push(obj.clone());
                     return Ok(obj);
                 }
-                let is_proved_safe = self.proved_safe_indices.contains(&expr.span.start);
+                let is_proved_safe = self.is_index_proved_safe(expr.id);
                 let is_nonnull = matches!(&target.kind, ExprKind::Ident(n) if self.always_unique_vars.contains(n));
                 let mut ttemps = Vec::new();
                 let t = self.lower_expr_borrowed(target, &mut ttemps)?;
@@ -2471,7 +2471,7 @@ impl<'a> LlvmFnGen<'a> {
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                 );
                 let is_i64_signed = matches!(eff_sk, None | Some(ScalarKind::I64));
-                let is_proved_no_ov = self.proved_no_overflow.contains(&expr.span.start);
+                let is_proved_no_ov = self.is_op_proved_no_overflow(expr.id);
                 let emit_checked_i64 = self.checked_overflow && !is_proved_no_ov && is_i64_signed;
                 let res = self.fresh_tmp();
                 match op {

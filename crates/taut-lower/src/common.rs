@@ -802,7 +802,7 @@ pub fn rewrite_self_fields_to_idents(expr: &Expr, field_names: &BTreeSet<String>
                     return Expr {
                         kind: ExprKind::Ident(field.clone()),
                         span,
-                    };
+                     id: Default::default() };
                 }
             }
             ExprKind::Field {
@@ -891,7 +891,7 @@ pub fn rewrite_self_fields_to_idents(expr: &Expr, field_names: &BTreeSet<String>
         ExprKind::Block(b) => ExprKind::Block(rewrite_self_fields_in_block(b, field_names)),
         other => other.clone(),
     };
-    Expr { kind, span }
+    Expr { kind, span , id: Default::default() }
 }
 
 fn rewrite_self_fields_in_block(blk: &Block, field_names: &BTreeSet<String>) -> Block {

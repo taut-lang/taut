@@ -1751,3 +1751,144 @@ pub fn widen_bad(inout w BoundedWindow, delta Int) {
             lenses
         );
     }
+
+    #[test]
+    fn lsp_hir_index_and_index_mut_hover_definition_and_partial_recovery() {
+        let src = r#"pub interface Index {
+    type Key
+    type Output
+    pure fn index(self, key Self.Key) Self.Output
+}
+
+pub interface IndexMut: Index {
+    fn index_set(inout self, key Self.Key, val Self.Output)
+}
+
+pub record BoxVec[T] {
+    items List[T]
+}
+
+impl[T] Index for BoxVec[T] {
+    type Key = Int
+    type Output = T
+    pub pure fn index(self, key Int) T {
+        self.items[key]
+    }
+}
+
+impl[T] IndexMut for BoxVec[T] {
+    pub fn index_set(inout self, key Int, val T) {
+        self.items[key] = val
+    }
+}
+
+pub fn use_box(inout b BoxVec[Int]) Int {
+    b[0] = 42
+    b[0]
+}
+"#;
+        // Line 17: `    pub pure fn index(self, key Int) T {`
+        // Line 23: `    pub fn index_set(inout self, key Int, val T) {`
+        // Line 29: `    b[0] = 42` -> `[` is at column 5
+        // Line 30: `    b[0]`      -> `[` is at column 5
+        let uri = "file:///tmp/taut_lsp_hir_index.taut";
+        let mut input = Vec::new();
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": uri, "languageId": "taut", "version": 1, "text": src } }
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": 29, "character": 5 } }
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "id": 3, "method": "textDocument/definition",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": 29, "character": 5 } }
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "id": 4, "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": 30, "character": 5 } }
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "id": 5, "method": "textDocument/definition",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": 30, "character": 5 } }
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": null
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "method": "exit", "params": null
+        })));
+
+        let mut out = Vec::new();
+        let mut srv = LspServer::new();
+        assert!(srv.run_loop(&mut input.as_slice(), &mut out));
+        let msgs = read_all_messages(&out);
+
+        let hover_set = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .unwrap()["result"]["contents"]["value"]
+            .as_str()
+            .expect("expected IndexMut hover markdown");
+        assert!(
+            hover_set.contains("IndexMut") && hover_set.contains("index_set"),
+            "expected IndexMut HIR hover on `[`, got:\n{}",
+            hover_set
+        );
+
+        let def_set = &msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(3)))
+            .unwrap()["result"];
+        assert_eq!(
+            def_set["range"]["start"]["line"],
+            json!(23),
+            "expected definition of `b[0] = 42` bracket to jump to `index_set` (line 23), got: {:?}",
+            def_set
+        );
+
+        let hover_get = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(4)))
+            .unwrap()["result"]["contents"]["value"]
+            .as_str()
+            .expect("expected Index hover markdown");
+        assert!(
+            hover_get.contains("Index") && hover_get.contains("index("),
+            "expected Index HIR hover on `[`, got:\n{}",
+            hover_get
+        );
+
+        let def_get = &msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(5)))
+            .unwrap()["result"];
+        assert_eq!(
+            def_get["range"]["start"]["line"],
+            json!(17),
+            "expected definition of `b[0]` bracket to jump to `index` (line 17), got: {:?}",
+            def_get
+        );
+
+        // Partial/errored program check: backend entry `verified_hir()` MUST refuse errored programs,
+        // while LSP `semantic.hir` MUST still serve partial HIR facts for valid functions.
+        let broken_src = format!(
+            "{}\npub fn broken_fn() Int {{\n    \"not_an_int\"\n}}\n",
+            src
+        );
+        let prog = taut_syntax::parse(&broken_src).expect("parse broken_src");
+        let rep = taut_verify::check_program(&prog);
+        assert!(!rep.ok, "broken program should fail verification");
+        assert!(
+            rep.verified_hir().is_none(),
+            "backend entry CheckReport::verified_hir() must return None on errored programs"
+        );
+        assert!(
+            !rep.semantic.hir.index_ops.is_empty() && !rep.semantic.hir.index_assigns.is_empty(),
+            "LSP semantic.hir must preserve resolved Index/IndexMut facts even on partially errored programs"
+        );
+    }

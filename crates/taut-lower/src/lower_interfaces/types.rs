@@ -624,6 +624,11 @@ impl LowerCtx {
                 named_ty("Any")
             }
             ExprKind::Index { target, index } => {
+                // Single-source-of-truth Typed HIR lookup (eliminates duplicate `Index` type re-inference).
+                if let Some(resolved) = self.hir.index_ops.get(&expr.id).cloned() {
+                    return self.instantiate_hir_ty(&resolved.output_ty);
+                }
+                // Synthetic lowered `ExprKind::Index` (e.g. RMW temp on List/Array/Bytes):
                 let raw_t = self.infer_expr_ty(target, var_types);
                 let t = self.resolve_alias(&raw_t);
                 if matches!(&index.kind, ExprKind::Range { .. }) {
@@ -642,9 +647,7 @@ impl LowerCtx {
                     TypeExpr::Named { name, .. } if name == "Bytes" || name == "BytesSlice" => {
                         named_ty("UInt8")
                     }
-                    _ => self
-                        .infer_user_op_ret_ty(&raw_t, "index", Some(index), var_types)
-                        .unwrap_or_else(|| named_ty("Any")),
+                    _ => named_ty("Any"),
                 }
             }
             ExprKind::Call { callee, args } => match &callee.kind {
@@ -978,7 +981,7 @@ impl LowerCtx {
                         if fname == "refine_cast" && type_args.len() == 1 && args.len() == 1 {
                             let dst_ty = &type_args[0];
                             let src_ty = self.infer_expr_ty(&args[0].value, var_types);
-                            if self.is_refinement_cast_infallible(&src_ty, dst_ty, expr.span) {
+                            if self.is_refinement_cast_infallible(&src_ty, dst_ty, expr.id) {
                                 return dst_ty.clone();
                             }
                             return generic_ty("Result", vec![dst_ty.clone(), named_ty("Text")]);
@@ -2396,18 +2399,9 @@ impl LowerCtx {
         subst: &BTreeMap<String, TypeExpr>,
     ) -> Option<String> {
         let tmpl = self.generic_templates.get(tmpl_name)?.clone();
-        let suffix_parts: Vec<String> = tmpl
-            .type_params
-            .iter()
-            .map(|tp| {
-                subst
-                    .get(tp)
-                    .map(mangle_ty)
-                    .unwrap_or_else(|| "Int".into())
-            })
-            .collect();
-        let mono_name = format!("{}__mono__{}", tmpl_name, suffix_parts.join("__"));
+        let mono_name = taut_syntax::mangle_mono_fn_name(tmpl_name, &tmpl.type_params, subst);
         if self.mono_emitted.insert(mono_name.clone()) {
+            self.mono_type_substs.insert(mono_name.clone(), subst.clone());
             let mut spec = subst_fn_types(&tmpl, subst);
             spec.name = mono_name.clone();
             spec.type_params.clear();
@@ -2443,7 +2437,7 @@ impl LowerCtx {
                 callee: Box::new(Expr {
                     kind: ExprKind::Ident("__box_dyn".into()),
                     span: sp,
-                }),
+                 id: Default::default() }),
                 args: vec![
                     CallArg { name: None, value: expr },
                     CallArg {
@@ -2451,24 +2445,29 @@ impl LowerCtx {
                         value: Expr {
                             kind: ExprKind::Str(vsym.clone()),
                             span: sp,
-                        },
+                         id: Default::default() },
                     },
                     CallArg {
                         name: None,
                         value: Expr {
                             kind: ExprKind::Int(is_rc),
                             span: sp,
-                        },
+                         id: Default::default() },
                     },
                 ],
             },
             span: sp,
-        }
+         id: Default::default() }
     }
 
     pub(super) fn lower_fn(&mut self, f: &FnDecl) -> FnDecl {
         let prev_fid = self.cur_file_id;
         let prev_tmp_id = self.next_tmp_id;
+        let prev_fn_name = self.cur_fn_name.replace(f.name.clone());
+        let prev_subst = std::mem::replace(
+            &mut self.active_type_subst,
+            self.mono_type_substs.get(&f.name).cloned().unwrap_or_default(),
+        );
         self.next_tmp_id = 0;
         if f.span.file_id != 0 {
             self.cur_file_id = f.span.file_id;
@@ -2481,7 +2480,128 @@ impl LowerCtx {
         out.body = self.lower_block(&f.body, &mut var_types, f.ret_ty.as_ref());
         self.cur_file_id = prev_fid;
         self.next_tmp_id = prev_tmp_id;
+        self.cur_fn_name = prev_fn_name;
+        self.active_type_subst = prev_subst;
         out
+    }
+
+    /// Instantiates a `VerifiedHir` type through the active monomorphization substitution and
+    /// resolves any associated type projections (e.g. `C.Output` -> `Grid.Output` -> `Int`).
+    pub(super) fn instantiate_hir_ty(&self, ty: &TypeExpr) -> TypeExpr {
+        let substituted = if self.active_type_subst.is_empty() {
+            ty.clone()
+        } else {
+            subst_type(ty, &self.active_type_subst)
+        };
+        if let TypeExpr::Named { name, args, .. } = &substituted {
+            if args.is_empty() {
+                if let Some((head, assoc)) = name.split_once('.') {
+                    if let Some(TypeExpr::Named { name: hname, args: hargs, .. }) =
+                        self.active_type_subst.get(head)
+                    {
+                        if let Some((impl_tps, raw_aty)) =
+                            self.impl_assoc_types.get(&(hname.clone(), assoc.to_string()))
+                        {
+                            let mut sub = BTreeMap::new();
+                            for (tp, ta) in impl_tps.iter().zip(hargs.iter()) {
+                                sub.insert(tp.clone(), ta.clone());
+                            }
+                            return self.resolve_alias(&subst_type(raw_aty, &sub));
+                        }
+                    }
+                }
+            }
+        }
+        self.resolve_alias(&substituted)
+    }
+
+    /// Direct HIR-driven dispatch for a resolved `Index` / `IndexMut` user method (`index` / `index_set`)
+    /// without re-inferring the receiver type or hunting through unrelated operator tables.
+    pub(super) fn lower_hir_user_index_call(
+        &mut self,
+        receiver_ty: &TypeExpr,
+        impl_owner: Option<&str>,
+        method_name: &str,
+        hir_type_args: &[TypeExpr],
+        recv: Expr,
+        extra_args: Vec<Expr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        sp: Span,
+    ) -> Option<Expr> {
+        let concrete_raw = if self.active_type_subst.is_empty() {
+            receiver_ty.clone()
+        } else {
+            subst_type(receiver_ty, &self.active_type_subst)
+        };
+        let concrete_base = self.resolve_alias(&concrete_raw);
+        let (lookup_name, concrete_args): (String, Vec<TypeExpr>) = match (&concrete_raw, &concrete_base) {
+            (TypeExpr::Named { name: orig, args: oargs, .. }, _) if self.has_concrete_method(orig, method_name) => {
+                let ta = if !oargs.is_empty() {
+                    oargs.clone()
+                } else {
+                    hir_type_args.iter().map(|t| self.instantiate_hir_ty(t)).collect()
+                };
+                (orig.clone(), ta)
+            }
+            (_, TypeExpr::Named { name: bname, args: bargs, .. }) if self.has_concrete_method(bname, method_name) => {
+                let ta = if !bargs.is_empty() {
+                    bargs.clone()
+                } else {
+                    hir_type_args.iter().map(|t| self.instantiate_hir_ty(t)).collect()
+                };
+                (bname.clone(), ta)
+            }
+            _ => {
+                let owner = impl_owner.map(str::to_string)?;
+                let ta = hir_type_args.iter().map(|t| self.instantiate_hir_ty(t)).collect();
+                (owner, ta)
+            }
+        };
+        let rhs_call_args: Vec<CallArg> = extra_args
+            .iter()
+            .map(|e| CallArg { name: None, value: e.clone() })
+            .collect();
+        let mname = self.resolve_concrete_method(
+            &lookup_name,
+            method_name,
+            true,
+            &[],
+            &rhs_call_args,
+            var_types,
+        )?;
+        let mut full_args = vec![CallArg { name: None, value: recv }];
+        full_args.extend(rhs_call_args);
+        let final_fn = if let Some(tmpl) = self.generic_templates.get(&mname).cloned() {
+            let mut subst = BTreeMap::new();
+            for (tp, ra) in tmpl.type_params.iter().zip(concrete_args.iter()) {
+                if ra.display_name() != "Any" {
+                    subst.insert(tp.clone(), ra.clone());
+                }
+            }
+            if let Some(self_p) = tmpl.params.first() {
+                self.unify_type_params(&self_p.ty, &concrete_base, &tmpl.type_params, &mut subst);
+            }
+            let inferred = self.infer_generic_subst(&tmpl, &[], &full_args, var_types);
+            for (k, v) in inferred {
+                subst.entry(k).or_insert(v);
+            }
+            self.ensure_monomorphized(&mname, &subst).unwrap_or(mname)
+        } else {
+            mname
+        };
+        self.box_call_args(&final_fn, &mut full_args, var_types);
+        Some(Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident(final_fn),
+                    span: sp,
+                    id: NodeId::DUMMY,
+                }),
+                args: full_args,
+            },
+            span: sp,
+            id: NodeId::DUMMY,
+        })
     }
 
     pub(super) fn infer_user_op_ret_ty(
@@ -2608,11 +2728,11 @@ impl LowerCtx {
                 callee: Box::new(Expr {
                     kind: ExprKind::Ident(final_fn),
                     span: sp,
-                }),
+                 id: Default::default() }),
                 args: full_args,
             },
             span: sp,
-        })
+         id: Default::default() })
     }
 
     pub(super) fn resolve_for_iterator_elem_ty(&self, iter_ty: &TypeExpr) -> Option<TypeExpr> {

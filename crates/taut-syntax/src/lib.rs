@@ -3,10 +3,12 @@ pub mod cache;
 pub mod comptime;
 pub mod derive;
 pub mod fmt;
+pub mod hir;
 pub mod layout;
 pub mod graph_calls;
 pub mod lexer;
 pub mod literate;
+pub mod node_id;
 pub mod parser;
 pub mod project;
 pub mod span;
@@ -16,11 +18,20 @@ pub use ast::*;
 pub use comptime::{ComptimeContext, eval_comptime_in_fn, expand_comptime_and_macros};
 pub use derive::expand_derives;
 pub use fmt::format_taut_source;
+pub use hir::{
+    IndexAssignKind, IndexTargetKind, IndexWritebackStrategy, ResolvedIndexAssignOp,
+    ResolvedIndexOp, VerifiedHir, mangle_mono_fn_name, mangle_type_for_mono,
+};
 pub use layout::*;
 pub use literate::{
     DocBlockMode, DocCodeBlock, extract_html_blocks, extract_literate_taut,
     extract_markdown_blocks, has_literate_directive, has_no_run_directive, is_html_path,
     is_literate_module_path, is_markdown_path,
+};
+pub use node_id::{
+    NodeId, NodeProvenance, ProofKey, ProofSet, assign_node_ids, collect_item_node_ids,
+    collect_program_node_spans, mark_expanded_expr_provenance, mark_expanded_items_provenance,
+    normalize_fn_node_ids,
 };
 pub use parser::{parse, parse_expr_str, parse_with_file_id, parse_with_recovery};
 pub use project::{

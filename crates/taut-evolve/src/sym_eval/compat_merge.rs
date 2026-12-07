@@ -441,7 +441,7 @@ impl<'a> LensEval<'a> {
                 let then_expr = Expr {
                     kind: ExprKind::Block(then_block.clone()),
                     span: expr.span,
-                };
+                 id: Default::default() };
                 let tt = self.infer_expr_static_ty(&then_expr, ty_env, defs)?;
                 let et = match else_branch.as_deref() {
                     Some(eb) => Some(self.infer_expr_static_ty(eb, ty_env, defs)?),

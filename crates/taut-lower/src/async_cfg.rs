@@ -336,14 +336,15 @@ impl<'a> AsyncCfgBuilder<'a> {
                         target: Expr {
                             kind: ExprKind::Ident(slot_name),
                             span: *span,
-                        },
+                         id: Default::default() },
                         op: AssignOp::Set,
                         value: lv,
                         span: *span,
-                    });
+                     id: Default::default() });
                 }
             }
             Stmt::Assign {
+                id,
                 target,
                 op,
                 value,
@@ -352,6 +353,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 let lt = self.lower_expr_to_sync(target, rename);
                 let lv = self.lower_expr_to_sync(value, rename);
                 self.push_stmt(Stmt::Assign {
+                    id: *id,
                     target: lt,
                     op: *op,
                     value: lv,
@@ -501,7 +503,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 Expr {
                     kind: ExprKind::Ident(tmp),
                     span: sp,
-                }
+                 id: Default::default() }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => {
                 match self.lower_block(b, rename) {
@@ -509,7 +511,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     None => Expr {
                         kind: ExprKind::Int(0),
                         span: sp,
-                    },
+                     id: Default::default() },
                 }
             }
             ExprKind::If {
@@ -537,11 +539,11 @@ impl<'a> AsyncCfgBuilder<'a> {
                             target: Expr {
                                 kind: ExprKind::Ident(res_slot.clone()),
                                 span: sp,
-                            },
+                             id: Default::default() },
                             op: AssignOp::Set,
                             value: v,
                             span: sp,
-                        });
+                         id: Default::default() });
                     }
                     self.set_term(AsyncCfgTerm::Goto(join_bb));
                 }
@@ -554,11 +556,11 @@ impl<'a> AsyncCfgBuilder<'a> {
                             target: Expr {
                                 kind: ExprKind::Ident(res_slot.clone()),
                                 span: sp,
-                            },
+                             id: Default::default() },
                             op: AssignOp::Set,
                             value: ev,
                             span: sp,
-                        });
+                         id: Default::default() });
                         self.set_term(AsyncCfgTerm::Goto(join_bb));
                     }
                 } else {
@@ -569,7 +571,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 Expr {
                     kind: ExprKind::Ident(res_slot),
                     span: sp,
-                }
+                 id: Default::default() }
             }
             ExprKind::Match { scrutinee, arms } => {
                 let ls = self.lower_expr_to_sync(scrutinee, rename);
@@ -579,11 +581,11 @@ impl<'a> AsyncCfgBuilder<'a> {
                     target: Expr {
                         kind: ExprKind::Ident(scrut_slot.clone()),
                         span: sp,
-                    },
+                     id: Default::default() },
                     op: AssignOp::Set,
                     value: ls,
                     span: sp,
-                });
+                 id: Default::default() });
                 let res_ty = self.infer_ty(expr);
                 let res_slot = self.fresh_slot("m_res", res_ty);
                 let join_bb = self.new_block();
@@ -631,11 +633,11 @@ impl<'a> AsyncCfgBuilder<'a> {
                             target: Expr {
                                 kind: ExprKind::Ident(res_slot.clone()),
                                 span: arm.span,
-                            },
+                             id: Default::default() },
                             op: AssignOp::Set,
                             value: av,
                             span: arm.span,
-                        });
+                         id: Default::default() });
                         self.set_term(AsyncCfgTerm::Goto(join_bb));
                     }
                     self.switch_to(next_bb);
@@ -647,7 +649,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 Expr {
                     kind: ExprKind::Ident(res_slot),
                     span: sp,
-                }
+                 id: Default::default() }
             }
             ExprKind::Binary { op, left, right } => {
                 // Short-circuit `&&` / `||` if RHS contains await!
@@ -675,14 +677,14 @@ impl<'a> AsyncCfgBuilder<'a> {
                         target: Expr {
                             kind: ExprKind::Ident(res_slot.clone()),
                             span: sp,
-                        },
+                         id: Default::default() },
                         op: AssignOp::Set,
                         value: Expr {
                             kind: ExprKind::Bool(*op == BinOp::Or),
                             span: sp,
-                        },
+                         id: Default::default() },
                         span: sp,
-                    });
+                     id: Default::default() });
                     self.set_term(AsyncCfgTerm::Goto(join_bb));
                     self.switch_to(rhs_bb);
                     let lr = self.lower_expr_to_sync(right, rename);
@@ -691,18 +693,18 @@ impl<'a> AsyncCfgBuilder<'a> {
                             target: Expr {
                                 kind: ExprKind::Ident(res_slot.clone()),
                                 span: sp,
-                            },
+                             id: Default::default() },
                             op: AssignOp::Set,
                             value: lr,
                             span: sp,
-                        });
+                         id: Default::default() });
                         self.set_term(AsyncCfgTerm::Goto(join_bb));
                     }
                     self.switch_to(join_bb);
                     return Expr {
                         kind: ExprKind::Ident(res_slot),
                         span: sp,
-                    };
+                     id: Default::default() };
                 }
                 let ll = self.lower_expr_to_sync(left, rename);
                 // Spill LHS to a frame slot if RHS will suspend!
@@ -713,15 +715,15 @@ impl<'a> AsyncCfgBuilder<'a> {
                         target: Expr {
                             kind: ExprKind::Ident(tmp.clone()),
                             span: sp,
-                        },
+                         id: Default::default() },
                         op: AssignOp::Set,
                         value: ll,
                         span: sp,
-                    });
+                     id: Default::default() });
                     Expr {
                         kind: ExprKind::Ident(tmp),
                         span: sp,
-                    }
+                     id: Default::default() }
                 } else {
                     ll
                 };
@@ -733,7 +735,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                         right: Box::new(lr),
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             ExprKind::Unary { op, expr: inner } => Expr {
                 kind: ExprKind::Unary {
@@ -741,28 +743,28 @@ impl<'a> AsyncCfgBuilder<'a> {
                     expr: Box::new(self.lower_expr_to_sync(inner, rename)),
                 },
                 span: sp,
-            },
+             id: Default::default() },
             ExprKind::Cast { expr: inner, ty } => Expr {
                 kind: ExprKind::Cast {
                     expr: Box::new(self.lower_expr_to_sync(inner, rename)),
                     ty: ty.clone(),
                 },
                 span: sp,
-            },
+             id: Default::default() },
             ExprKind::Field { target, field } => Expr {
                 kind: ExprKind::Field {
                     target: Box::new(self.lower_expr_to_sync(target, rename)),
                     field: field.clone(),
                 },
                 span: sp,
-            },
+             id: Default::default() },
             ExprKind::TupleIndex { target, index } => Expr {
                 kind: ExprKind::TupleIndex {
                     target: Box::new(self.lower_expr_to_sync(target, rename)),
                     index: *index,
                 },
                 span: sp,
-            },
+             id: Default::default() },
             ExprKind::Index { target, index } => {
                 let lt = self.lower_expr_to_sync(target, rename);
                 let lt_safe = if expr_contains_await(index) {
@@ -772,15 +774,15 @@ impl<'a> AsyncCfgBuilder<'a> {
                         target: Expr {
                             kind: ExprKind::Ident(tmp.clone()),
                             span: sp,
-                        },
+                         id: Default::default() },
                         op: AssignOp::Set,
                         value: lt,
                         span: sp,
-                    });
+                     id: Default::default() });
                     Expr {
                         kind: ExprKind::Ident(tmp),
                         span: sp,
-                    }
+                     id: Default::default() }
                 } else {
                     lt
                 };
@@ -791,7 +793,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                         index: Box::new(li),
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             ExprKind::Call { callee, args } => {
                 let lc = self.lower_expr_to_sync(callee, rename);
@@ -806,15 +808,15 @@ impl<'a> AsyncCfgBuilder<'a> {
                             target: Expr {
                                 kind: ExprKind::Ident(tmp.clone()),
                                 span: sp,
-                            },
+                             id: Default::default() },
                             op: AssignOp::Set,
                             value: lv,
                             span: sp,
-                        });
+                         id: Default::default() });
                         Expr {
                             kind: ExprKind::Ident(tmp),
                             span: sp,
-                        }
+                         id: Default::default() }
                     } else {
                         lv
                     };
@@ -829,7 +831,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                         args: largs,
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             ExprKind::List(es) => {
                 let mut les = Vec::with_capacity(es.len());
@@ -840,12 +842,12 @@ impl<'a> AsyncCfgBuilder<'a> {
                         let ty = self.infer_ty(&lv);
                         let tmp = self.fresh_slot("el", ty);
                         self.push_stmt(Stmt::Assign {
-                            target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp },
+                            target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp , id: Default::default() },
                             op: AssignOp::Set,
                             value: lv,
                             span: sp,
-                        });
-                        Expr { kind: ExprKind::Ident(tmp), span: sp }
+                         id: Default::default() });
+                        Expr { kind: ExprKind::Ident(tmp), span: sp , id: Default::default() }
                     } else {
                         lv
                     });
@@ -853,7 +855,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 Expr {
                     kind: ExprKind::List(les),
                     span: sp,
-                }
+                 id: Default::default() }
             }
             ExprKind::Tuple(es) => {
                 let mut les = Vec::with_capacity(es.len());
@@ -864,12 +866,12 @@ impl<'a> AsyncCfgBuilder<'a> {
                         let ty = self.infer_ty(&lv);
                         let tmp = self.fresh_slot("tup", ty);
                         self.push_stmt(Stmt::Assign {
-                            target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp },
+                            target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp , id: Default::default() },
                             op: AssignOp::Set,
                             value: lv,
                             span: sp,
-                        });
-                        Expr { kind: ExprKind::Ident(tmp), span: sp }
+                         id: Default::default() });
+                        Expr { kind: ExprKind::Ident(tmp), span: sp , id: Default::default() }
                     } else {
                         lv
                     });
@@ -877,7 +879,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 Expr {
                     kind: ExprKind::Tuple(les),
                     span: sp,
-                }
+                 id: Default::default() }
             }
             ExprKind::RecordLit {
                 name,
@@ -892,12 +894,12 @@ impl<'a> AsyncCfgBuilder<'a> {
                         let ty = self.infer_ty(&lv);
                         let tmp = self.fresh_slot("fld", ty);
                         self.push_stmt(Stmt::Assign {
-                            target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp },
+                            target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp , id: Default::default() },
                             op: AssignOp::Set,
                             value: lv,
                             span: sp,
-                        });
-                        Expr { kind: ExprKind::Ident(tmp), span: sp }
+                         id: Default::default() });
+                        Expr { kind: ExprKind::Ident(tmp), span: sp , id: Default::default() }
                     } else {
                         lv
                     };
@@ -910,7 +912,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                         fields: lfields,
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             _ => rename_expr(expr, rename),
         }
@@ -930,7 +932,7 @@ impl<'a> AsyncCfgBuilder<'a> {
             let scrut_id = Expr {
                 kind: ExprKind::Ident(scrut_slot.to_string()),
                 span: sp,
-            };
+             id: Default::default() };
             let this_cond = match pat {
                 Pattern::Wildcard(_) => None,
                 Pattern::Ident(v, _) => {
@@ -938,11 +940,11 @@ impl<'a> AsyncCfgBuilder<'a> {
                         let sname = self.fresh_slot(v, scrut_ty.clone());
                         arm_ren.insert(v.clone(), sname.clone());
                         bind_stmts.push(Stmt::Assign {
-                            target: Expr { kind: ExprKind::Ident(sname), span: sp },
+                            target: Expr { kind: ExprKind::Ident(sname), span: sp , id: Default::default() },
                             op: AssignOp::Set,
                             value: scrut_id,
                             span: sp,
-                        });
+                         id: Default::default() });
                     }
                     None
                 }
@@ -950,26 +952,26 @@ impl<'a> AsyncCfgBuilder<'a> {
                     kind: ExprKind::Binary {
                         op: BinOp::Eq,
                         left: Box::new(scrut_id),
-                        right: Box::new(Expr { kind: ExprKind::Int(*n), span: sp }),
+                        right: Box::new(Expr { kind: ExprKind::Int(*n), span: sp , id: Default::default() }),
                     },
                     span: sp,
-                }),
+                 id: Default::default() }),
                 Pattern::Bool(b, _) => Some(Expr {
                     kind: ExprKind::Binary {
                         op: BinOp::Eq,
                         left: Box::new(scrut_id),
-                        right: Box::new(Expr { kind: ExprKind::Bool(*b), span: sp }),
+                        right: Box::new(Expr { kind: ExprKind::Bool(*b), span: sp , id: Default::default() }),
                     },
                     span: sp,
-                }),
+                 id: Default::default() }),
                 Pattern::Str(s, _) => Some(Expr {
                     kind: ExprKind::Binary {
                         op: BinOp::Eq,
                         left: Box::new(scrut_id),
-                        right: Box::new(Expr { kind: ExprKind::Str(s.clone()), span: sp }),
+                        right: Box::new(Expr { kind: ExprKind::Str(s.clone()), span: sp , id: Default::default() }),
                     },
                     span: sp,
-                }),
+                 id: Default::default() }),
                 Pattern::Variant { name, binding, .. } => {
                     let expected_tag = match name.as_str() {
                         "Err" => Some(0i64),
@@ -997,7 +999,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                             let sname = self.fresh_slot(b, payload_ty);
                             arm_ren.insert(b.clone(), sname.clone());
                             bind_stmts.push(Stmt::Assign {
-                                target: Expr { kind: ExprKind::Ident(sname), span: sp },
+                                target: Expr { kind: ExprKind::Ident(sname), span: sp , id: Default::default() },
                                 op: AssignOp::Set,
                                 value: Expr {
                                     kind: ExprKind::TupleIndex {
@@ -1005,9 +1007,9 @@ impl<'a> AsyncCfgBuilder<'a> {
                                         index: 0,
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
-                            });
+                             id: Default::default() });
                         }
                     }
                     expected_tag.map(|tag| Expr {
@@ -1018,15 +1020,15 @@ impl<'a> AsyncCfgBuilder<'a> {
                                     callee: Box::new(Expr {
                                         kind: ExprKind::Ident("__rc_tag".into()),
                                         span: sp,
-                                    }),
+                                     id: Default::default() }),
                                     args: vec![CallArg { name: None, value: scrut_id }],
                                 },
                                 span: sp,
-                            }),
-                            right: Box::new(Expr { kind: ExprKind::Int(tag), span: sp }),
+                             id: Default::default() }),
+                            right: Box::new(Expr { kind: ExprKind::Int(tag), span: sp , id: Default::default() }),
                         },
                         span: sp,
-                    })
+                     id: Default::default() })
                 }
                 _ => None,
             };
@@ -1041,7 +1043,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                             right: Box::new(c),
                         },
                         span: sp,
-                    });
+                     id: Default::default() });
                 }
             }
         }
@@ -1201,11 +1203,13 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             }
         }
         Stmt::Assign {
+            id,
             target,
             op,
             value,
             span,
         } => Stmt::Assign {
+            id: *id,
             target: rename_expr(target, rename),
             op: *op,
             value: rename_expr(value, rename),
@@ -1423,7 +1427,7 @@ fn rename_expr(expr: &Expr, rename: &BTreeMap<String, String>) -> Expr {
         }
         other => other.clone(),
     };
-    Expr { kind, span: sp }
+    Expr { kind, span: sp , id: Default::default() }
 }
 
 fn remove_pat_names(pat: &Pattern, rename: &mut BTreeMap<String, String>) {
