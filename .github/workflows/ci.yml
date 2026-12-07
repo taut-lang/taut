@@ -274,8 +274,13 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust stable (for Rust polyglot export check)
+      - name: Install Rust stable + wasm32 target (for Polyglot & Playground WASM verification)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ecosystem-wasm-ubuntu-latest
       - name: Download release binaries
         uses: actions/download-artifact@v4
         with:
@@ -328,6 +333,8 @@ jobs:
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_py_client" apps/taut-ai-bench/python_interop/taut_py_client.taut
           python3 -m py_compile apps/taut-ai-bench/python_interop/py_llm_worker.py apps/taut-ai-bench/python_interop/py_sd_worker.py
           bash apps/prism-tempo/build_web.sh
+          ./target/release/taut build --target wasm32 --emit-mjs "$RUNNER_TEMP/openui.mjs" -o "$RUNNER_TEMP/openui.wasm" examples/dogfood/openui_wasm_kernel.taut
+          test -s "$RUNNER_TEMP/openui.wasm" && node --check "$RUNNER_TEMP/openui.mjs"
           ./target/release/taut build --target wasm32 --opt O2 -o "$RUNNER_TEMP/webgpu_llama.wasm" apps/taut-ai-bench/webgpu/webgpu_llama.taut
           test -s "$RUNNER_TEMP/webgpu_llama.wasm"
       - name: Verify Polyglot Python N-D DLPack, C++17, Safe Rust, @ffi.repr(C) structs & --emit-abi-json
@@ -593,8 +600,13 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust stable (for Rust polyglot export check)
+      - name: Install Rust stable + wasm32 target (for Polyglot & Playground WASM verification)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ecosystem-wasm-macos-15
       - name: Download release binaries
         uses: actions/download-artifact@v4
         with:

@@ -301,6 +301,24 @@ def check_batch_d_single_source_rt_and_bpe(errors: list[str]) -> None:
             )
 
 
+def check_no_tracked_wasm_binaries(errors: list[str]) -> None:
+    """Reject compiled `.wasm` binary artifacts committed into Git (built fresh by CI/Pages)."""
+    import subprocess
+    res = subprocess.run(
+        ["git", "ls-files", "*.wasm"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0:
+        for line in res.stdout.splitlines():
+            p = line.strip()
+            if p:
+                errors.append(
+                    f"[H12:tracked-wasm] {p}: compiled .wasm binary must not be committed to Git (built fresh in CI/Pages)"
+                )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -314,6 +332,7 @@ def main() -> int:
     check_retired_batch_a_syntax(errors)
     check_batch_b_oop_and_firewall(errors)
     check_batch_d_single_source_rt_and_bpe(errors)
+    check_no_tracked_wasm_binaries(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -324,7 +343,7 @@ def main() -> int:
         "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
         "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
         "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
-        "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/)"
+        "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, 0 tracked .wasm binaries)"
     )
     return 0
 

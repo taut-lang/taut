@@ -43,7 +43,7 @@ debug = 0
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
