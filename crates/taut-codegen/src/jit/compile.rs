@@ -3380,7 +3380,7 @@ mod registry_parity_tests {
 
         let jit_src = include_str!("compile.rs");
         let rt_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-llvm/runtime/c");
-        let rt_c_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-rt/c");
+        let rt_c_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-rt-src/c");
         let perceus_c = std::fs::read_to_string(rt_c_dir.join("taut_perceus_core.c")).unwrap();
         let portable_c = std::fs::read_to_string(rt_c_dir.join("taut_portable_core.c")).unwrap();
         let systems_c = std::fs::read_to_string(rt_c_dir.join("taut_systems_core.c")).unwrap();
@@ -3426,7 +3426,7 @@ mod registry_parity_tests {
                 let sig = format!("int64_t {def}(");
                 assert!(
                     !shell_src.contains(&sig),
-                    "Duplicate portable runtime definition `{def}` found in {shell_name} (already defined in crates/taut-rt/c/taut_portable_core.c)!"
+                    "Duplicate portable runtime definition `{def}` found in {shell_name} (already defined in crates/taut-rt-src/c/taut_portable_core.c)!"
                 );
             }
         }
@@ -3446,7 +3446,7 @@ mod registry_parity_tests {
                 let rust_def = format!("pub extern \"C\" fn {def}(");
                 assert!(
                     !rust_rt_src.contains(&rust_def),
-                    "Duplicate Rust runtime definition `{def}` found in crates/taut-rt/src/{{syscalls,systems}}.rs (already defined in crates/taut-rt/c/{c_name})!"
+                    "Duplicate Rust runtime definition `{def}` found in crates/taut-rt/src/{{syscalls,systems}}.rs (already defined in crates/taut-rt-src/c/{c_name})!"
                 );
             }
         }

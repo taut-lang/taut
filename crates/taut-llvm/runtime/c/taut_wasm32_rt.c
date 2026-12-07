@@ -1,7 +1,7 @@
 /* ===== Taut Standalone Wasm32 Runtime Shell (Zero libc / `-msimd128`) =====
  * Composed on top of TWO shared single-source C11 cores with `-DTAUT_TARGET_WASM32`:
- *   1. `crates/taut-rt/c/taut_perceus_core.c` (TautObj ABI, Perceus RC, COW, Drop, Weak, Text, List, Cell, AsyncFrame)
- *   2. `crates/taut-rt/c/taut_portable_core.c` (Text helpers, IEEE-754 parse/format, bitops, Bytes, BytesSlice, GPU stubs)
+ *   1. `crates/taut-rt-src/c/taut_perceus_core.c` (TautObj ABI, Perceus RC, COW, Drop, Weak, Text, List, Cell, AsyncFrame)
+ *   2. `crates/taut-rt-src/c/taut_portable_core.c` (Text helpers, IEEE-754 parse/format, bitops, Bytes, BytesSlice, GPU stubs)
  *
  * Only Wasm32-specific platform primitives live in this shell:
  *   - Trap & zero-import stdout capture buffer (`readStdout`/`clearStdout`)
@@ -12,11 +12,11 @@
 
 #ifndef TAUT_PERCEUS_CORE_INCLUDED
 #  define TAUT_TARGET_WASM32 1
-#  include "../../../taut-rt/c/taut_perceus_core.c"
+#  include "../../../taut-rt-src/c/taut_perceus_core.c"
 #endif
 
 #ifndef TAUT_PORTABLE_CORE_INCLUDED
-#  include "../../../taut-rt/c/taut_portable_core.c"
+#  include "../../../taut-rt-src/c/taut_portable_core.c"
 #endif
 
 void taut_rt_assert_fail(int64_t line) { (void)line; __builtin_trap(); }
@@ -91,7 +91,7 @@ int64_t taut_rt_print_text_part(int64_t s) {
 }
 int64_t taut_rt_print_text(int64_t s) { taut_rt_print_text_part(s); wasm_stdout_append("\n", 1); return 0; }
 
-/* Wasm32 linear-memory `TautBuf` lives in unified `crates/taut-rt/c/taut_portable_core.c`. */
+/* Wasm32 linear-memory `TautBuf` lives in unified `crates/taut-rt-src/c/taut_portable_core.c`. */
 
 /* Freestanding zero-libc math for standalone wasm32-unknown-unknown (no WASI_SYSROOT required). */
 static inline float tn_f32_arg(int64_t bits) {

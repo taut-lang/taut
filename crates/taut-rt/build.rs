@@ -4,12 +4,13 @@ fn main() {
     }
 
     // 1. Unified C11 Runtime Core (Perceus RC + Portable Core + Systems Core + OS + Net/Reactor)
-    //    Single source of truth shared with LLVM AOT, Wasm32, and Bare-Metal Freestanding.
-    let perceus_core = "c/taut_perceus_core.c";
-    let portable_core = "c/taut_portable_core.c";
-    let systems_core = "c/taut_systems_core.c";
-    let os_core = "c/taut_os.c";
-    let net_core = "c/taut_net.c";
+    //    Single source of truth living in `crates/taut-rt-src/c/`, shared with LLVM AOT, Wasm32,
+    //    and Bare-Metal Freestanding.
+    let perceus_core = "../taut-rt-src/c/taut_perceus_core.c";
+    let portable_core = "../taut-rt-src/c/taut_portable_core.c";
+    let systems_core = "../taut-rt-src/c/taut_systems_core.c";
+    let os_core = "../taut-rt-src/c/taut_os.c";
+    let net_core = "../taut-rt-src/c/taut_net.c";
     for src in [perceus_core, portable_core, systems_core, os_core, net_core] {
         println!("cargo:rerun-if-changed={src}");
     }

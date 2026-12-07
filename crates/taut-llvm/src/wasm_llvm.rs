@@ -17,13 +17,13 @@ static WASM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 const TAUT_WASM32_RUNTIME_EXT_C: &str = include_str!("../runtime/c/taut_wasm32_rt.c");
 
 /// Composes the standalone Wasm32 zero-libc runtime from the single canonical Perceus core
-/// (`taut_rt::PERCEUS_CORE_C_SRC`) + unified portable core (`taut_rt::PORTABLE_CORE_C_SRC`)
+/// (`taut_rt_src::PERCEUS_CORE_C_SRC`) + unified portable core (`taut_rt_src::PORTABLE_CORE_C_SRC`)
 /// + the thin Wasm32 platform shell (`taut_wasm32_rt.c`).
 fn taut_wasm32_runtime_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
-        let core = taut_rt::PERCEUS_CORE_C_SRC;
-        let portable = taut_rt::PORTABLE_CORE_C_SRC;
+        let core = taut_rt_src::PERCEUS_CORE_C_SRC;
+        let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
         let mut s =
             String::with_capacity(core.len() + portable.len() + TAUT_WASM32_RUNTIME_EXT_C.len() + 160);
         s.push_str("#define TAUT_TARGET_WASM32 1\n#define TAUT_PERCEUS_CORE_INCLUDED 1\n#define TAUT_PORTABLE_CORE_INCLUDED 1\n");

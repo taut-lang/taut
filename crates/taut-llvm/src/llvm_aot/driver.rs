@@ -1,5 +1,131 @@
 use super::*;
 
+/// Fast `PATH` scan verifying whether `clang` is available for native AOT compilation.
+pub fn has_clang() -> bool {
+    let exe_name = if cfg!(windows) { "clang.exe" } else { "clang" };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(exe_name);
+            if cand.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Compiles or reuses a cached native executable directly in place from the build cache
+/// (avoiding per-run binary copies and macOS ARM64 AMFI re-validation on warm hits!).
+/// Returns `(executable_path, is_temp_owned, artifact)`.
+pub fn compile_cached_exec_path(
+    program: &Program,
+    opts: &BuildOptions,
+) -> Result<(PathBuf, bool, BuildArtifact), String> {
+    let fast_opt_flag = if opts.optimize_size {
+        "-Oz"
+    } else {
+        match opts.opt_level.as_str() {
+            "O0" | "-O0" => "-O0",
+            "O1" | "-O1" => "-O1",
+            "O2" | "-O2" => "-O2",
+            "Os" | "-Os" => "-Os",
+            "Oz" | "-Oz" => "-Oz",
+            _ => "-O3",
+        }
+    };
+    let prog_primary = program
+        .source_files
+        .first()
+        .map(|s| s.as_str())
+        .unwrap_or("anon");
+    let prog_stem = Path::new(prog_primary)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("app");
+    let prog_bucket = taut_syntax::cache::bucket_slug(prog_stem, prog_primary);
+    let fast_opt_tag = fast_opt_flag.trim_start_matches('-').to_ascii_lowercase();
+    let exec_ext = if cfg!(windows) { "exe" } else { "out" };
+    if let Some(cd) = resolve_build_cache_dir(opts) {
+        let _ = fs::create_dir_all(&cd);
+        let fkey = compute_fast_whole_build_key(program, opts, fast_opt_flag);
+        let stem = format!("fastbin_v1_{}_{}__{}", prog_bucket, fast_opt_tag, &fkey[..24]);
+        let fbin = cd.join(format!("{}.out", stem));
+        let fmeta = cd.join(format!("{}.meta", stem));
+        if fbin.is_file() && fmeta.is_file() {
+            if let Ok(meta_txt) = fs::read_to_string(&fmeta) {
+                let mut parts = meta_txt.split_whitespace();
+                if let (Some(ir_s), Some(units_s)) = (parts.next(), parts.next())
+                    && let (Ok(ir_bytes), Ok(total_units)) =
+                        (ir_s.parse::<usize>(), units_s.parse::<usize>())
+                {
+                    taut_syntax::cache::touch_if_stale(&fbin);
+                    taut_syntax::cache::touch_if_stale(&fmeta);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&fbin, fs::Permissions::from_mode(0o755));
+                        let binary_bytes = fs::metadata(&fbin).map(|m| m.len()).unwrap_or(0);
+                        return Ok((
+                            fbin.clone(),
+                            false,
+                            BuildArtifact {
+                                output_path: fbin.display().to_string(),
+                                llvm_ir_bytes: ir_bytes,
+                                binary_bytes,
+                                opt_level: fast_opt_flag.to_string(),
+                                cached_objects: total_units.max(1),
+                                compiled_objects: 0,
+                            },
+                        ));
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let pid = std::process::id();
+                        let seq = AOT_TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+                        let tmp_out = std::env::temp_dir()
+                            .join(format!("taut_aot_run_{}_{}.{}", pid, seq, exec_ext));
+                        fs::copy(&fbin, &tmp_out).map_err(|e| e.to_string())?;
+                        let binary_bytes = fs::metadata(&tmp_out).map(|m| m.len()).unwrap_or(0);
+                        return Ok((
+                            tmp_out.clone(),
+                            true,
+                            BuildArtifact {
+                                output_path: tmp_out.display().to_string(),
+                                llvm_ir_bytes: ir_bytes,
+                                binary_bytes,
+                                opt_level: fast_opt_flag.to_string(),
+                                cached_objects: total_units.max(1),
+                                compiled_objects: 0,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        // Cache miss: build via compile_with_options (which atomically populates `fbin` + `fmeta`),
+        // then execute the cached `fbin` directly on Unix!
+        let pid = std::process::id();
+        let seq = AOT_TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+        let tmp_out =
+            std::env::temp_dir().join(format!("taut_aot_run_{}_{}.{}", pid, seq, exec_ext));
+        let art = compile_with_options(program, &tmp_out, opts)?;
+        #[cfg(unix)]
+        if fbin.is_file() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&fbin, fs::Permissions::from_mode(0o755));
+            let _ = fs::remove_file(&tmp_out);
+            return Ok((fbin, false, art));
+        }
+        return Ok((tmp_out, true, art));
+    }
+    let pid = std::process::id();
+    let seq = AOT_TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+    let tmp_out =
+        std::env::temp_dir().join(format!("taut_aot_run_{}_{}.{}", pid, seq, exec_ext));
+    let art = compile_with_options(program, &tmp_out, opts)?;
+    Ok((tmp_out, true, art))
+}
+
 pub fn compile_with_options(
     program: &Program,
     output_path: &Path,
@@ -170,7 +296,16 @@ pub fn compile_with_options(
             rt_c.push_str(TAUT_AOT_HTTP_C);
         }
         if opts.output_kind == OutputKind::Executable {
-            if uses_os {
+            if !opts.test_harness_fns.is_empty() {
+                let syms: Vec<String> = opts
+                    .test_harness_fns
+                    .iter()
+                    .map(|name| format!("taut_fn_{}", sanitize(name)))
+                    .collect();
+                rt_c.push_str(&generate_aot_test_harness_c(&syms));
+            } else if opts.force_run_stats_main {
+                rt_c.push_str(TAUT_AOT_MAIN_RUN_C);
+            } else if uses_os {
                 rt_c.push_str(TAUT_AOT_MAIN_CLI_C);
             } else {
                 rt_c.push_str(TAUT_AOT_MAIN_STATS_C);
@@ -1045,6 +1180,11 @@ pub fn compile_with_options(
         let total_units = (cached_objects + compiled_objects).max(1);
         let tmp_fb = fbin.with_extension(format!("{}.{}.tmp", pid, seq));
         if fs::copy(output_path, &tmp_fb).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp_fb, fs::Permissions::from_mode(0o755));
+            }
             let _ = fs::rename(&tmp_fb, fbin);
             let tmp_fm = fmeta.with_extension(format!("{}.{}.tmp", pid, seq));
             if fs::write(&tmp_fm, format!("{} {}", total_ir_bytes, total_units)).is_ok() {

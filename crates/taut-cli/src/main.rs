@@ -99,9 +99,10 @@ USAGE:
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
   taut verify-proofs <dir> [--solver z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2 proof certificates
-  taut run <file.taut>                             Verify and execute `main()` via Cranelift native JIT
-  taut test [file.taut|pkg_dir] [--filter <substr>] [-r|--recursive] [--no-leak-check]
-                                                  Verify and run `test fn` tests with per-test Perceus zero-leak checks
+  taut run <file.taut> [--backend auto|jit|aot|mir]
+                                                  Verify and execute `main()` via JIT, cached AOT, or pure MIR
+  taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--filter <substr>] [-r|--recursive] [--no-leak-check]
+                                                  Verify and run `@test fn` tests with per-test Perceus zero-leak checks
   taut build <file.taut> -o <out> [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj]
         [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--emit-header <h>] [--emit-llvm <ll>]
         [--export python|node|swift|java|kotlin|cpp|rust|zig|go|all] [--export-dir <dir>]

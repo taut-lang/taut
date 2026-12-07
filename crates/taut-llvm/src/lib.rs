@@ -11,7 +11,6 @@ pub use llvm_aot::{compile_and_run_lowered_aot, emit_llvm_ir_from_lowered};
 pub use taut_gpu::gpu_shader;
 pub use taut_lower::{async_cfg, common, linear_graph, lower_interfaces};
 pub use taut_lower::common::*;
-pub use taut_rt::perceus;
 
 #[cfg(all(test, unix))]
 mod rt_asan_tests {

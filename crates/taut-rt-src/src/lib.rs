@@ -1,0 +1,53 @@
+//! Target-side single-source C11 runtime sources & Perceus ABI tag constants (`taut-rt-src`).
+//!
+//! Zero build scripts, zero host C compilation, and zero host FFI linkage: compilers (`taut-llvm`)
+//! read these target C11 sources and ABI constants directly, while the Cranelift JIT host adapter
+//! (`taut-rt`) compiles them for the host process via `cc`.
+
+/// Shared Perceus `TautObj` runtime tag & `rc_mask` ABI constants.
+pub mod abi {
+    pub const TAG_ERR: i64 = 0;
+    pub const TAG_OK: i64 = 1;
+    pub const TAG_NONE: i64 = 2;
+    pub const TAG_SOME: i64 = 3;
+    pub const TAG_LIST: i64 = 4;
+    pub const TAG_TEXT: i64 = 5;
+    pub const TAG_ASYNC_FRAME: i64 = 6;
+    pub const TAG_DYN: i64 = 7;
+    pub const TAG_CLOSURE: i64 = 8;
+    pub const TAG_TUPLE: i64 = 9;
+    pub const TAG_BYTES: i64 = 10;
+    pub const TAG_SLICE: i64 = 11;
+    pub const TAG_CSTRUCT: i64 = 12;
+    pub const TAG_ATOMIC: i64 = 13;
+    pub const TAG_MUTEX: i64 = 14;
+    pub const TAG_CHANNEL: i64 = 15;
+    pub const TAG_SIMD: i64 = 16;
+    pub const TAG_ARRAY: i64 = 17;
+    pub const TAG_CELL: i64 = 24;
+    pub const TAG_WEAK: i64 = 25;
+    pub const TAG_ENUM_BASE: i64 = 100;
+    pub const TAG_RECORD_BASE: i64 = 10_000;
+    /// Sentinel `rc_mask` meaning EVERY element in `0..len` is an RC pointer (used for `List[T]` of RC `T`).
+    pub const RC_MASK_ALL: u64 = u64::MAX;
+    /// Sentinel `rc_mask` meaning `fields[len]` holds a static `*const u64` bitmap pointer for `>64`-field objects.
+    pub const RC_MASK_OVERFLOW: u64 = u64::MAX - 1;
+}
+
+/// Authoritative C11 Perceus RC core source shared between JIT (`taut-rt`) and LLVM AOT (`taut-llvm`).
+pub const PERCEUS_CORE_C_SRC: &str = include_str!("../c/taut_perceus_core.c");
+
+/// Authoritative zero-libc-capable portable core C source (text, float, TautBuf, bitops, Bytes,
+/// BytesSlice, GPU scalar stubs) shared across JIT, Native LLVM AOT, Wasm32, and Freestanding.
+pub const PORTABLE_CORE_C_SRC: &str = include_str!("../c/taut_portable_core.c");
+
+/// Authoritative native host systems core C source (raw heap ops, CStr import, libm math/GPU math)
+/// shared between Cranelift JIT and Native LLVM AOT.
+pub const SYSTEMS_CORE_C_SRC: &str = include_str!("../c/taut_systems_core.c");
+
+/// Authoritative cross-OS I/O, filesystem & process C source shared between Cranelift JIT and Native LLVM AOT.
+pub const OS_C_SRC: &str = include_str!("../c/taut_os.c");
+
+/// Authoritative cross-OS non-blocking TCP/UDP/Unix sockets, kqueue/epoll/WSAPoll reactor & clock C source
+/// shared between Cranelift JIT and Native LLVM AOT.
+pub const NET_C_SRC: &str = include_str!("../c/taut_net.c");

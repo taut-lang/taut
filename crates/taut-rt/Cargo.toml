@@ -8,6 +8,7 @@ license.workspace = true
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
+taut-rt-src.workspace = true
 
 [build-dependencies]
 cc = "1"
