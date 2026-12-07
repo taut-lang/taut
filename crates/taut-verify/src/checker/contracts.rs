@@ -1678,6 +1678,17 @@ impl CheckerCtx {
             self.cur_bool_vars.remove(&ok);
             self.cur_bool_vars.insert(nk);
         }
+        let gv_moves: Vec<(String, String, crate::smt::SmtSort)> = self
+            .cur_ghost_view_sorts
+            .iter()
+            .filter_map(|(k, &gs)| {
+                crate::l0::rename_key_var(k, call_ret, target).map(|nk| (k.clone(), nk, gs))
+            })
+            .collect();
+        for (ok, nk, gs) in gv_moves {
+            self.cur_ghost_view_sorts.remove(&ok);
+            self.cur_ghost_view_sorts.entry(nk).or_insert(gs);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1697,29 +1708,70 @@ impl CheckerCtx {
     ) {
         let mut inout_prev_map: BTreeMap<String, String> = BTreeMap::new();
         for (v, pty) in mutated_inout_targets {
-            // Wipe ALL pre-call L0 facts (`ints`, `bools`, `floats`, `finite_floats`,
-            // `nonzero_floats`, `diffs`, `__len__*`, `proved_calls`, dotted fields `v.*`).
-            env.remove_var_and_fields(v);
-            let is_scalar = self.is_int_ty(pty) || self.is_float_ty(pty) || self.is_bool_ty(pty);
+            // Automatic precise `modifies` frame inference (F5): look up the conservatively
+            // inferred mutated field set for this `inout` parameter so unmodified record fields
+            // preserve BOTH L0 bounds and exact SMT frame equalities (`v.f == old(v.f)`)!
+            let matching_param_name = param_arg_map.iter().find_map(|(pn, arg_e)| {
+                if inout_param_names.contains(pn)
+                    && expr_simple_path(arg_e).as_deref() == Some(v.as_str())
+                {
+                    Some(pn.clone())
+                } else {
+                    None
+                }
+            });
+            let precise_mod_fields: Option<BTreeSet<String>> = matching_param_name.as_ref().and_then(|pn| {
+                let fn_map = self
+                    .fn_modifies
+                    .get(label)
+                    .or_else(|| self.fn_modifies.get(&fdecl.name))?;
+                match fn_map.get(pn) {
+                    Some(ParamModifies::Fields(fs)) => Some(fs.clone()),
+                    _ => None,
+                }
+            });
+
+            let is_scalar = self.is_int_ty(pty)
+                || self.is_float_ty(pty)
+                || self.is_bool_ty(pty)
+                || self.ghost_view_sort_of_ty(pty).is_some();
             if is_scalar {
+                env.remove_var_and_fields(v);
                 let prev = self.fresh_internal_name(&format!("__ssa_{}", v.replace('.', "_")));
                 if let Some(fsort) = self.float_sort_of_ty(pty) {
                     self.cur_float_sorts.insert(prev.clone(), fsort);
                 } else if self.is_bool_ty(pty) {
                     self.cur_bool_vars.insert(prev.clone());
+                } else if let Some(gvs) = self.ghost_view_sort_of_ty(pty) {
+                    self.cur_ghost_view_sorts.insert(prev.clone(), gvs);
+                    self.cur_ghost_view_sorts.insert(v.clone(), gvs);
                 } else {
                     smt_int_vars.insert(prev.clone());
                 }
                 rename_ident_in_premises(smt_premises, v, &prev);
                 inout_prev_map.insert(v.clone(), prev);
             } else {
-                // For records, preserve scalar field pre-states for `old(r.field)` before dropping
-                // any remaining stale premises mentioning `v`, `v.*`, `__len__*`, `__arr__*`.
+                // For records, snapshot scalar & ghost-view field pre-states for `old(r.field)`.
+                // When `precise_mod_fields` proves a field is NOT modified by the callee, keep its
+                // L0 facts intact and emit an exact SMT frame preservation equality `v.fld == prev_fk`!
+                let mut preserved_frame_eqs: Vec<(String, String)> = Vec::new();
+                if let Some(ref mod_fs) = precise_mod_fields {
+                    for mf in mod_fs {
+                        env.remove_var_and_fields(&format!("{}.{}", v, mf));
+                    }
+                } else {
+                    env.remove_var_and_fields(v);
+                }
                 if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(pty) {
                     if let Some(rec) = self.records.get(&rname).cloned() {
                         for fld in &rec.fields {
                             let fk = format!("{}.{}", v, fld.name);
-                            if self.is_int_ty(&fld.ty) || self.is_float_ty(&fld.ty) || self.is_bool_ty(&fld.ty) {
+                            let gv_sort = self.ghost_view_sort_of_ty(&fld.ty);
+                            if self.is_int_ty(&fld.ty)
+                                || self.is_float_ty(&fld.ty)
+                                || self.is_bool_ty(&fld.ty)
+                                || gv_sort.is_some()
+                            {
                                 let prev_fk = self.fresh_internal_name(&format!(
                                     "__ssa_{}_{}",
                                     v.replace('.', "_"),
@@ -1729,18 +1781,43 @@ impl CheckerCtx {
                                     self.cur_float_sorts.insert(prev_fk.clone(), fsort);
                                 } else if self.is_bool_ty(&fld.ty) {
                                     self.cur_bool_vars.insert(prev_fk.clone());
+                                } else if let Some(gvs) = gv_sort {
+                                    self.cur_ghost_view_sorts.insert(prev_fk.clone(), gvs);
+                                    self.cur_ghost_view_sorts.insert(fk.clone(), gvs);
                                 } else {
                                     smt_int_vars.insert(prev_fk.clone());
                                 }
                                 rename_ident_in_premises(smt_premises, &fk, &prev_fk);
+                                let is_unmodified = precise_mod_fields
+                                    .as_ref()
+                                    .is_some_and(|mfs| !mfs.contains(&fld.name));
+                                if is_unmodified {
+                                    preserved_frame_eqs.push((fk.clone(), prev_fk.clone()));
+                                }
                                 inout_prev_map.insert(fk, prev_fk);
                             }
                         }
                     }
                 }
                 smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, v));
+                for (fk, prev_fk) in preserved_frame_eqs {
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            fk,
+                            Expr {
+                                kind: ExprKind::Ident(prev_fk),
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
             }
-            self.assume_type_facts(v, pty, env, smt_int_vars, smt_premises);
+            if precise_mod_fields.is_none() || is_scalar {
+                self.assume_type_facts(v, pty, env, smt_int_vars, smt_premises);
+            }
         }
         // Unified single-point postcondition instantiation for ALL verified calls:
         // - Allocates an isolated fresh per-call return symbol `__call_ret_*`

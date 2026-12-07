@@ -11587,3 +11587,347 @@ pub fn use_zero_annotation_summaries(xs List[Int], k Int, x Int) Int
             rep.proved_safe_indices
         );
     }
+
+    #[test]
+    fn f1_scoped_assert_by_opaque_and_reveal_positive_and_negative() {
+        // Positive: `@verify.opaque` hides body by default, `assert ... by { reveal(...) }`
+        // proves the fact inside the isolated scope and exports ONLY the proved assertion.
+        let ok_src = r#"
+import std.verify
+
+@verify.opaque
+pub pure fn fee_formula(amt Int) Int {
+    amt * 3 + 7
+}
+
+pub fn test_reveal_scoped() Int
+    ensures result == 37
+{
+    assert fee_formula(10) == 37 by {
+        reveal(fee_formula)
+    }
+    fee_formula(10)
+}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F1 positive `assert ... by {{ reveal(...) }}` failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative 1: without `reveal`, `@verify.opaque` body stays hidden -> MUST fail closed!
+        let hidden_src = r#"
+import std.verify
+
+@verify.opaque
+pub pure fn fee_formula(amt Int) Int {
+    amt * 3 + 7
+}
+
+pub ghost fn test_opaque_stays_hidden() {
+    assert fee_formula(10) == 37
+}
+"#;
+        let prog_hidden = parse(hidden_src).unwrap();
+        let rep_hidden = check_program(&prog_hidden);
+        assert!(
+            !rep_hidden.ok && rep_hidden.diagnostics.iter().any(|d| d.code == "E0434"),
+            "F1 negative: unrevealed `@verify.opaque` body MUST NOT leak to Z3: {:?}",
+            rep_hidden.diagnostics
+        );
+
+        // Negative 2: `reveal(fee_formula)` inside `assert ... by { ... }` MUST NOT leak out
+        // into subsequent assertions after the `by` block closes!
+        let scope_leak_src = r#"
+import std.verify
+
+@verify.opaque
+pub pure fn fee_formula(amt Int) Int {
+    amt * 3 + 7
+}
+
+pub ghost fn test_reveal_does_not_leak() {
+    assert fee_formula(10) == 37 by {
+        reveal(fee_formula)
+    }
+    assert fee_formula(20) == 67
+}
+"#;
+        let prog_leak = parse(scope_leak_src).unwrap();
+        let rep_leak = check_program(&prog_leak);
+        assert!(
+            !rep_leak.ok && rep_leak.diagnostics.iter().any(|d| d.code == "E0434"),
+            "F1 negative: `reveal` inside `assert ... by` MUST stay scoped and not leak: {:?}",
+            rep_leak.diagnostics
+        );
+    }
+
+    #[test]
+    fn f2_ghost_mathematical_views_seq_map_set_multiset_smt_and_non_interference() {
+        let ok_src = r#"
+pub record LedgerState {
+    total Int
+    ghost balances GhostMap[Int, Int]
+    ghost history GhostSeq[Int]
+    ghost seen GhostSet[Int]
+    ghost counts GhostMultiset[Int]
+}
+
+pub fn credit(inout st LedgerState, acct Int, amt Int)
+    requires amt > 0
+    ensures st.total == old(st.total) + amt
+    ensures st.balances.get(acct) == old(st.balances).get(acct) + amt
+    ensures st.seen.contains(acct)
+    ensures st.counts.count(acct) == old(st.counts).count(acct) + 1
+    ensures st.history.len() == old(st.history).len() + 1
+{
+    st.total = st.total + amt
+    ghost {
+        let cur = st.balances.get(acct)
+        st.balances = st.balances.insert(acct, cur + amt)
+        st.history = st.history.push(amt)
+        st.seen = st.seen.insert(acct)
+        st.counts = st.counts.insert(acct)
+    }
+}
+
+pub ghost fn verify_ghost_views_algebra() {
+    let m0 = GhostMap[Int, Int].empty()
+    let m1 = m0.insert(101, 50)
+    let m2 = m1.insert(202, 80)
+    assert m2.get(101) == 50
+    assert m2.get(202) == 80
+    assert m2.get(999) == 0
+
+    let s0 = GhostSeq[Int].empty()
+    let s1 = s0.push(10).push(20)
+    assert s1.len() == 2
+    assert s1.get(0) == 10
+    assert s1.get(1) == 20
+
+    let a = GhostSet[Int].empty().insert(7)
+    let b = a.union(GhostSet[Int].empty().insert(9))
+    assert b.contains(7) && b.contains(9)
+    assert a.subset(b)
+
+    let ms = GhostMultiset[Int].empty().insert(5).insert(5).remove(5)
+    assert ms.count(5) == 1
+}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F2 ghost mathematical views SMT verification failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative 1: false GhostMap assertion rejected fail-closed
+        let bad_val = parse(r#"
+pub ghost fn bad_map_assertion() {
+    let m = GhostMap[Int, Int].empty().insert(1, 42)
+    assert m.get(1) == 99
+}
+"#).unwrap();
+        let rep_bad = check_program(&bad_val);
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0434"),
+            "F2 negative: false GhostMap assertion MUST fail: {:?}",
+            rep_bad.diagnostics
+        );
+
+        // Negative 2: leaking GhostMap value into production return triggers E0703 non-interference!
+        let leak_src = parse(r#"
+pub record BoxM {
+    ghost m GhostMap[Int, Int]
+    x Int
+}
+
+pub fn leak_ghost_map(b BoxM) Int {
+    b.m.get(1)
+}
+"#).unwrap();
+        let rep_leak = check_program(&leak_src);
+        assert!(
+            !rep_leak.ok && rep_leak.diagnostics.iter().any(|d| d.code == "E0703"),
+            "F2 negative: leaking GhostMap into production return MUST emit E0703: {:?}",
+            rep_leak.diagnostics
+        );
+    }
+
+    #[test]
+    fn f3_unbounded_typed_quantifiers_and_triggers_positive_and_negative() {
+        let ok_src = r#"
+pub pure fn double_it(x Int) Int {
+    x + x
+}
+
+pub ghost fn test_unbounded_quantifiers_with_triggers(k Int) {
+    assert forall x Int @verify.trigger(double_it(x)) { double_it(x) == 2 * x }
+    assert exists y Int { y > k && y < k + 2 }
+}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F3 unbounded typed quantifiers + @verify.trigger failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative: false unbounded universal quantifier rejected fail-closed
+        let bad_src = parse(r#"
+pub ghost fn bad_unbounded_forall() {
+    assert forall x Int { x + 1 > 2 * x }
+}
+"#).unwrap();
+        let rep_bad = check_program(&bad_src);
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0434"),
+            "F3 negative: false unbounded forall MUST fail: {:?}",
+            rep_bad.diagnostics
+        );
+    }
+
+    #[test]
+    fn f4_ghost_linear_records_single_consumption_and_zero_drop() {
+        let ok_src = r#"
+pub ghost linear record ReservationToken {
+    sku Int
+    qty Int
+}
+
+impl ReservationToken {
+    pub fn consume(self) {}
+}
+
+pub fn valid_linear_flow(sku Int, qty Int) Int {
+    let tok = ReservationToken { sku = sku, qty = qty }
+    tok.consume()
+    qty
+}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F4 valid ghost linear record flow failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative 1: silent drop of `ghost linear` token -> E0821
+        let drop_src = parse(r#"
+pub ghost linear record ReservationToken {
+    sku Int
+    qty Int
+}
+
+pub fn dropped_token(sku Int, qty Int) Int {
+    let tok = ReservationToken { sku = sku, qty = qty }
+    qty
+}
+"#).unwrap();
+        let rep_drop = check_program(&drop_src);
+        assert!(
+            !rep_drop.ok && rep_drop.diagnostics.iter().any(|d| d.code == "E0821"),
+            "F4 negative: dropped ghost linear token MUST emit E0821: {:?}",
+            rep_drop.diagnostics
+        );
+
+        // Negative 2: double consumption of `ghost linear` token -> E0821
+        let double_src = parse(r#"
+pub ghost linear record ReservationToken {
+    sku Int
+    qty Int
+}
+
+impl ReservationToken {
+    pub fn consume(self) {}
+}
+
+pub fn double_consumed_token(sku Int, qty Int) {
+    let tok = ReservationToken { sku = sku, qty = qty }
+    tok.consume()
+    tok.consume()
+}
+"#).unwrap();
+        let rep_double = check_program(&double_src);
+        assert!(
+            !rep_double.ok && rep_double.diagnostics.iter().any(|d| d.code == "E0821"),
+            "F4 negative: double-consumed ghost linear token MUST emit E0821: {:?}",
+            rep_double.diagnostics
+        );
+    }
+
+    #[test]
+    fn f5_automatic_precise_modifies_frame_inference_and_verify_induct() {
+        // Part A: Automatic precise `modifies` frame inference — `debit_stock` ONLY mutates
+        // `w.available` and has NO `ensures w.warehouse_id == old(w.warehouse_id)` or
+        // `ensures w.capacity == old(w.capacity)`. Caller proves both preserved automatically!
+        // Part B: `@verify.induct` automatically proves `2 * sum_to(n) == n * (n + 1)` by
+        // well-founded natural-number induction (base n == 0 + inductive step n > 0)!
+        let ok_src = r#"
+import std.verify
+
+pub record Warehouse {
+    warehouse_id Int
+    capacity Int
+    available Int
+}
+
+pub fn debit_stock(inout w Warehouse, qty Int)
+    requires qty > 0 && w.available >= qty
+    ensures w.available == old(w.available) - qty
+{
+    w.available = w.available - qty
+}
+
+pub fn caller_gets_automatic_frame(inout w Warehouse) Int
+    requires w.warehouse_id == 42 && w.capacity == 1000 && w.available == 100
+    ensures result == 42 && w.capacity == 1000 && w.available == 95
+{
+    debit_stock(w, 5)
+    w.warehouse_id
+}
+
+pub pure fn sum_to(n Int) Int {
+    if n <= 0 { 0 } else { n + sum_to(n - 1) }
+}
+
+@verify.induct
+pub ghost fn lemma_sum_to(n Int)
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * (n + 1)
+{}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F5 automatic modifies frame + @verify.induct failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative: false `@verify.induct` claim MUST fail closed!
+        let bad_induct = parse(r#"
+import std.verify
+
+pub pure fn sum_to(n Int) Int {
+    if n <= 0 { 0 } else { n + sum_to(n - 1) }
+}
+
+@verify.induct
+pub ghost fn bad_lemma_sum(n Int)
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * n
+{}
+"#).unwrap();
+        let rep_bad = check_program(&bad_induct);
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "V1004" || d.code == "V1005"),
+            "F5 negative: false @verify.induct lemma MUST fail closed: {:?}",
+            rep_bad.diagnostics
+        );
+    }

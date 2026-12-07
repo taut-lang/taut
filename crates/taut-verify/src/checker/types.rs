@@ -101,6 +101,25 @@ impl CheckerCtx {
         expected: Option<&TypeExpr>,
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> Option<TypeExpr> {
+        if field == "empty"
+            && args.is_empty()
+            && matches!(
+                ename,
+                "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+            )
+        {
+            if let Some(exp) = expected {
+                let eb = self.resolve_base_type(exp);
+                if matches!(&eb, TypeExpr::Named { name, .. } if name == ename) {
+                    return Some(eb);
+                }
+            }
+            return Some(if ename == "GhostMap" {
+                generic_ty(ename, vec![named_ty("Int"), named_ty("Int")])
+            } else {
+                generic_ty(ename, vec![named_ty("Int")])
+            });
+        }
         if ename == "List" && field == "filled" && args.len() == 2 {
             let exp_elem = match expected.map(|t| self.resolve_base_type(t)) {
                 Some(TypeExpr::Named { name, args: ea, .. }) if name == "List" && ea.len() == 1 => {
@@ -538,6 +557,15 @@ impl CheckerCtx {
                     if let ExprKind::GenericInst { expr: inner, type_args } = &target.kind {
                         if let ExprKind::Ident(tname) = &inner.kind {
                             if !var_types.contains_key(tname) && self.is_known_type_name(tname) {
+                                if field == "empty"
+                                    && args.is_empty()
+                                    && matches!(
+                                        tname.as_str(),
+                                        "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                    )
+                                {
+                                    return generic_ty(tname, type_args.clone());
+                                }
                                 let cands: Vec<FnDecl> = self
                                     .resolve_assoc_method_candidates(tname, field)
                                     .into_iter()
@@ -802,6 +830,9 @@ impl CheckerCtx {
                     }
                     if let Some(ef) = self.extern_fns.get(fname) {
                         return ef.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
+                    }
+                    if fname == "reveal" {
+                        return named_ty("Unit");
                     }
                     if fname == "Ok" && args.len() == 1 && !self.all_fns.contains_key(fname) {
                         return generic_ty(
@@ -1523,8 +1554,11 @@ impl CheckerCtx {
                         .map(|e| self.alpha_rename_expr(e, &local_map, old_map, used_names)),
                     span: *span,
                 },
-                Stmt::Assert { cond, span } => Stmt::Assert {
+                Stmt::Assert { cond, proof, span } => Stmt::Assert {
                     cond: self.alpha_rename_expr(cond, &local_map, old_map, used_names),
+                    proof: proof
+                        .as_ref()
+                        .map(|b| self.alpha_rename_block(b, &local_map, old_map, used_names)),
                     span: *span,
                 },
                 Stmt::Mutate { target, body, span } => {
@@ -1901,6 +1935,8 @@ impl CheckerCtx {
             ExprKind::Quantifier {
                 is_forall,
                 var,
+                var_ty,
+                triggers,
                 lo,
                 hi,
                 body,
@@ -1909,9 +1945,15 @@ impl CheckerCtx {
                 let new_hi = Box::new(self.alpha_rename_expr(hi, env_map, old_map, used_names));
                 let mut q_map = env_map.clone();
                 let new_var = self.alpha_bind_name(var, &mut q_map, used_names);
+                let new_triggers = triggers
+                    .iter()
+                    .map(|t| self.alpha_rename_expr(t, &q_map, old_map, used_names))
+                    .collect();
                 ExprKind::Quantifier {
                     is_forall: *is_forall,
                     var: new_var,
+                    var_ty: var_ty.clone(),
+                    triggers: new_triggers,
                     lo: new_lo,
                     hi: new_hi,
                     body: Box::new(self.alpha_rename_expr(body, &q_map, old_map, used_names)),

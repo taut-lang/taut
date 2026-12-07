@@ -449,6 +449,9 @@ pub struct L0Env {
     pub type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
     /// Higher-order function parameter/local return types (`f -> RetTy`) for L0 refinement summaries.
     pub fn_var_ret_tys: BTreeMap<String, TypeExpr>,
+    /// Functions explicitly revealed via `reveal(fn_name)` in the active proof scope,
+    /// overriding `@verify.opaque` for L0 CTFE as well as SMT.
+    pub revealed_fns: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,6 +572,12 @@ impl L0Env {
     }
 
     fn resolve_pure_fn_ctfe<'a>(&'a self, name: &str, vals: &[CtfeVal]) -> Option<&'a FnDecl> {
+        let is_opaque_hidden = |f: &FnDecl| {
+            f.attrs.iter().any(|a| {
+                let n = a.name.as_str();
+                n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+            }) && !self.revealed_fns.contains(&f.name)
+        };
         if let Some(cands) = self.pure_fn_overloads.get(name) {
             let mut matched: Option<&FnDecl> = None;
             for f in cands {
@@ -587,9 +596,9 @@ impl L0Env {
                     matched = Some(f);
                 }
             }
-            return matched;
+            return matched.filter(|f| !is_opaque_hidden(f));
         }
-        self.pure_fns.get(name)
+        self.pure_fns.get(name).filter(|f| !is_opaque_hidden(f))
     }
 
     pub fn set_int(&mut self, name: impl Into<String>, val: AbsInt) {

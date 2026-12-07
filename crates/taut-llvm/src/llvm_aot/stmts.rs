@@ -2399,7 +2399,10 @@ impl<'a> LlvmFnGen<'a> {
                     self.terminated = true;
                     break;
                 }
-                Stmt::Assert { cond, span } => {
+                Stmt::Assert { cond, proof, span } => {
+                    if proof.is_some() {
+                        continue;
+                    }
                     let mut temps = Vec::new();
                     let c = self.lower_expr_borrowed(cond, &mut temps)?;
                     if self.terminated {

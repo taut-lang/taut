@@ -15,6 +15,15 @@ pub attr checkfree()
 @builtin_attr("verify.strict_match")
 pub attr strict_match()
 
+@builtin_attr("verify.opaque")
+pub attr opaque()
+
+@builtin_attr("verify.induct")
+pub attr induct()
+
+@builtin_attr("verify.trigger")
+pub attr trigger(...args Any)
+
 comptime fn _verify_has_key(keys List[Text], target Text) Bool {
     for k in keys {
         if k == target { return true }

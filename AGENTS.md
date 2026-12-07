@@ -24,8 +24,9 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 
 ### Hard Dependency Rules
 1. **Never re-introduce reverse edges**: do not add `taut-verify` to `taut-gpu`, `taut-lower`, or `taut-codegen`; do not add `taut-rt` to `taut-llvm`; do not add filesystem/package logic or `serde_json`/`sha2` to `taut-syntax` (put FS/package logic in `taut-pkg`).
-2. **Single-source C11 runtime (`H11`)**: target C11 runtime files live exclusively in `crates/taut-rt-src/c/`. Never copy C11 runtime sources into `crates/taut-llvm/runtime/c/` or `crates/taut-rt/`.
-3. **No `.wasm` binaries in Git (`H12`)**: never commit compiled `.wasm` artifacts. Playground and AI Demo Wasm binaries are built fresh from source by CI/Pages (`scripts/build_wasm_playground.sh`, `scripts/build_site_ai_demo.sh`).
+2. **Single-source C11 runtime (`H11`)**: target C11 runtime files live exclusively in `crates/taut-rt-src/c/` (including `taut_sync.c` for atomics/mutex/channel/thread/reactor and `taut_simd_rt.c` for NEON/AVX2/portable SIMD). `taut-rt` compiles these C11 sources directly via `build.rs` and exposes thin FFI wrappers for Cranelift JIT; LLVM AOT links the exact same C11 sources (with cold-start tiny scalar runtime selection and dead-function pruning). Never duplicate C11 runtime implementations in Rust inside `taut-rt/` or copy C11 sources into `crates/taut-llvm/runtime/c/`.
+3. **Cross-platform parity (macOS / Linux / Windows MSVC / Wasm32)**: native AOT codegen and cache paths MUST handle Windows MSVC conventions (`.exe` suffix, `/LIBPATH:`, `*.lib`, `/OPT:REF`, `ws2_32.lib`/`bcrypt.lib`) without GCC-only flags, and Wasm32 builds MUST preserve exported entry points across dead-fn pruning.
+4. **No `.wasm` binaries in Git (`H12`)**: never commit compiled `.wasm` artifacts. Playground and AI Demo Wasm binaries are built fresh from source by CI/Pages (`scripts/build_wasm_playground.sh`, `scripts/build_site_ai_demo.sh`).
 
 ---
 
@@ -38,13 +39,19 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
    - Generic instantiation-dependent proofs MUST be isolated by canonical `mangle_mono_fn_name(...)` (`crates/taut-syntax/src/hir.rs`).
    - Any change to serialized `VerifiedHir` or proof cache format MUST bump `VERIFY_CACHE_VERSION` / `FN_VERIFY_CACHE_VERSION` in `crates/taut-verify/src/db.rs`.
 2. **Typed HIR (`VerifiedHir`) is the single source of semantic truth**:
-   - Semantic resolution (impl/method dispatch, index ops, generic arguments, ghost erasure plans) is owned by `taut-verify` and stored in `taut_syntax::VerifiedHir`.
-   - **Never add new duplicate type inference or impl resolution** in `taut-lower`, `taut-llvm`, `taut-codegen`, or `taut-mir`. When touching a language feature, migrate its resolution into `VerifiedHir` (following the `Index`/`IndexMut` vertical slice) and delete duplicate inference code from `taut-lower`.
+   - Semantic resolution (impl/method dispatch `method_calls`, generic calls `generic_calls`, index ops `index_ops`, ghost erasure plans `ghost_plan`) is owned by `taut-verify` and stored in `taut_syntax::VerifiedHir`.
+   - **Never add new duplicate type inference or impl resolution** in `taut-lower`, `taut-llvm`, `taut-codegen`, or `taut-mir`. When touching a language feature, migrate its resolution into `VerifiedHir` (following `index_ops` / `method_calls` / `generic_calls`) and delete duplicate inference code from `taut-lower`; LSP navigation consumes `CheckReport::semantic.hir` directly.
    - Keep the two front-end entry points strictly separated: backends consume verified programs via `CheckReport::verified_hir()` (`ok == true`), while LSP partial-program recovery reads `CheckReport::semantic.hir`.
-3. **Declarative builtins only in `taut-syntax`**:
+3. **Formal Verification, Proof Kernel & 0-Byte Ghost Erasure Rules**:
+   - **Fail-Closed & Zero-Dep Proof Kernel**: `taut-prove::proof_kernel` (`FarkasUnsat`, `EufUnsat` congruence closure, `BvBoundsUnsat` exact `i128` BV bounds) MUST stay zero-external-dependency and deterministically re-checkable without Z3.
+   - **Interprocedural Summaries & Cache Soundness**: Phase-1 bottom-up pure fn summary inference MUST skip `@verify.opaque` functions; automatic precise `modifies` frame summaries (including mutations inside `mutate` and `ghost` blocks) MUST be hashed into `db.rs` `compute_fn_env_index` so callee body mutations invalidate caller caches.
+   - **Scoped Proofs & `@verify.opaque`**: `reveal(fn_name)` inside `assert P by { ... }` MUST stay strictly scoped to the `by` block in BOTH L0 CTFE (`L0Env.revealed_fns`) and L1 Z3 (`SmtQuery.revealed_fns`). Unrevealed `@verify.opaque` bodies must never leak to L0 or Z3.
+   - **Layer-2 Ghost Primitives (Strict 0-Byte Runtime Erasure)**: `GhostSeq[T]`, `GhostMap[K, V]`, `GhostSet[T]`, `GhostMultiset[T]`, `ghost linear record` types (single-consumption `E0821`), ghost-record methods, `assert P by { ... }`, `reveal(...)`, and unbounded typed quantifiers (`forall`/`exists` with `@verify.trigger`) MUST satisfy ghost non-interference (`E0703`) and be completely erased in Pass 5 of `taut-lower` (zero bytes and zero symbols in Cranelift JIT, LLVM AOT, and Wasm, while preserving side-effecting `inout` calls).
+   - **Well-Founded `@verify.induct` & Model Checking**: `@verify.induct` may assert one-step defining unfolding equations ONLY for structurally well-founded decreasing recursive `pure fn`s (never non-terminating definitions). `@verify.model_check` supports `deadlock_free = true` and `max_depth = N` (hitting `max_depth` or `max_states` MUST fail closed with `Unknown`, never `ExhaustiveInModel`).
+4. **Declarative builtins only in `taut-syntax`**:
    - `crates/taut-syntax/src/builtins.rs` (`BUILTIN_DECLS`, `BuiltinId`, `TargetSupport`) is the single declarative registry for builtin signatures, effects, and target coverage. Never put C symbol names, GPU templates, or interpreter dispatch code inside `taut-syntax`.
    - Every declared target in `TargetSupport` must stay covered by `builtin_registry_cross_backend_parity`.
-4. **Execution backend discipline**:
+5. **Execution backend discipline**:
    - `taut run` and `taut test` support `--backend auto|jit|aot|mir`.
    - Pure MIR execution (`--backend=mir`) MUST validate eligibility upfront (`taut_mir::check_mir_exec_eligibility*`) before executing any statement (zero half-run side effects).
    - Do not delete Cranelift JIT (`default = ["jit"]`) or `wasm_general` unless their replacement matches dev-loop edit-1-line latency, CLI contracts, and tool-less fallback parity.
@@ -91,9 +98,10 @@ python3 scripts/sync_site.py --check   # or run without --check to update
 cargo check --workspace --tests
 cargo check --release -p taut-cli --no-default-features
 
-# 4. Run targeted unit, parity, and stdlib/package tests covering touched areas
-cargo test -p taut-syntax -p taut-mir -p taut-lower
-cargo test -p taut-codegen --test proof_identity_and_hir_index --test three_way_parity
+# 4. Run targeted unit, parity, formal, and stdlib/package tests covering touched areas
+cargo test -p taut-syntax -p taut-mir -p taut-prove -p taut-lower
+cargo test -p taut-verify --lib --test verifier_suite
+cargo test -p taut-codegen --test proof_identity_and_hir_index --test three_way_parity --test layer2_business_domain_e2e
 cargo test -p taut-cli --bins --test execution_backends_parity
 ```
 

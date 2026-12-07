@@ -201,10 +201,15 @@ impl LowerCtx {
                         });
                     }
                 }
-                Stmt::Assert { cond, span } => stmts.push(Stmt::Assert {
-                    cond: self.lower_expr(cond, var_types, ret_ty, None),
-                    span: *span,
-                }),
+                Stmt::Assert { cond, proof, span } => {
+                    if proof.is_none() {
+                        stmts.push(Stmt::Assert {
+                            cond: self.lower_expr(cond, var_types, ret_ty, None),
+                            proof: None,
+                            span: *span,
+                        });
+                    }
+                }
                 Stmt::Mutate { target, body, span } => {
                     let lb = self.lower_block(body, var_types, ret_ty);
                     if !lb.stmts.is_empty() || lb.tail.is_some() {

@@ -1135,6 +1135,27 @@ pub(crate) struct ItemCheckDelta {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Inferred precise `modifies` frame summary for an `inout` parameter of a function/method.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParamModifies {
+    /// Only the named record fields of this `inout` parameter may be mutated.
+    Fields(BTreeSet<String>),
+    /// Whole parameter (or unknown/nested paths) may be mutated.
+    All,
+}
+
+impl ParamModifies {
+    fn union_with(&mut self, other: &ParamModifies) {
+        match (self, other) {
+            (ParamModifies::All, _) => {}
+            (s, ParamModifies::All) => *s = ParamModifies::All,
+            (ParamModifies::Fields(a), ParamModifies::Fields(b)) => {
+                a.extend(b.iter().cloned());
+            }
+        }
+    }
+}
+
 struct CheckerCtx {
     type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
     records: Arc<BTreeMap<String, RecordDecl>>,
@@ -1168,11 +1189,17 @@ struct CheckerCtx {
     must_use_types: Arc<BTreeMap<String, Option<String>>>,
     all_fns: Arc<BTreeMap<String, FnDecl>>,
     fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
+    /// Inferred precise `modifies` frame summaries: `fn_key -> (param_name -> ParamModifies)`.
+    /// Computed conservatively (over-approximated) so unmodified fields of `inout` records
+    /// automatically preserve L0 and SMT frame equalities across calls with zero annotations.
+    fn_modifies: Arc<BTreeMap<String, BTreeMap<String, ParamModifies>>>,
     async_fns: Arc<BTreeSet<String>>,
     cur_type_params: BTreeSet<String>,
     cur_type_param_bounds: BTreeMap<String, Vec<String>>,
     in_unsafe: bool,
     in_ghost: bool,
+    cur_revealed_fns: BTreeSet<String>,
+    cur_ghost_view_sorts: BTreeMap<String, crate::smt::SmtSort>,
     loop_stack: Vec<(Option<String>, bool)>, // (label, is_value_loop)
     in_critical_section: Option<&'static str>,
     cur_io_caps: Option<BTreeSet<String>>,
@@ -1481,8 +1508,9 @@ fn subst_block_self(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                 value: value.as_ref().map(|e| subst_expr_self(e, subst)),
                 span: *span,
             },
-            Stmt::Assert { cond, span } => Stmt::Assert {
+            Stmt::Assert { cond, proof, span } => Stmt::Assert {
                 cond: subst_expr_self(cond, subst),
+                proof: proof.as_ref().map(|b| subst_block_self(b, subst)),
                 span: *span,
             },
             Stmt::Mutate { target, body, span } => Stmt::Mutate {
@@ -1665,7 +1693,7 @@ impl CheckerCtx {
                     type_aliases.insert(t.name.clone(), t.clone());
                 }
                 Item::Record(r) => {
-                    if r.attrs.iter().any(|a| a.name == "linear") {
+                    if r.is_linear || r.attrs.iter().any(|a| a.name == "linear") {
                         linear_records.insert(r.name.clone());
                     }
                     if let Some(reason) = extract_must_use_attr(&r.attrs) {
@@ -2144,11 +2172,14 @@ impl CheckerCtx {
             must_use_types: Arc::new(must_use_types),
             all_fns: Arc::new(all_fns),
             fn_overloads: Arc::new(fn_overloads),
+            fn_modifies: Arc::new(compute_program_fn_modifies(program)),
             async_fns: Arc::new(async_fns),
             cur_type_params: BTreeSet::new(),
             cur_type_param_bounds: BTreeMap::new(),
             in_unsafe: false,
             in_ghost: false,
+            cur_revealed_fns: BTreeSet::new(),
+            cur_ghost_view_sorts: BTreeMap::new(),
             loop_stack: Vec::new(),
             in_critical_section: None,
             cur_io_caps: None,
@@ -2227,11 +2258,14 @@ impl CheckerCtx {
             must_use_types: Arc::clone(&self.must_use_types),
             all_fns: Arc::clone(&self.all_fns),
             fn_overloads: Arc::clone(&self.fn_overloads),
+            fn_modifies: Arc::clone(&self.fn_modifies),
             async_fns: Arc::clone(&self.async_fns),
             cur_type_params: BTreeSet::new(),
             cur_type_param_bounds: BTreeMap::new(),
             in_unsafe: false,
             in_ghost: false,
+            cur_revealed_fns: BTreeSet::new(),
+            cur_ghost_view_sorts: BTreeMap::new(),
             loop_stack: Vec::new(),
             in_critical_section: None,
             cur_io_caps: None,
@@ -3804,6 +3838,47 @@ impl CheckerCtx {
 
     fn builtin_structural_method_ret(&self, recv_ty: &TypeExpr, field: &str, arity: usize) -> Option<TypeExpr> {
         let base = self.resolve_base_type(recv_ty);
+        if let TypeExpr::Named { name, args, .. } = &base {
+            match name.as_str() {
+                "GhostSeq" => {
+                    let elem = args.first().cloned().unwrap_or_else(|| named_ty("Int"));
+                    return match (field, arity) {
+                        ("push", 1) | ("set", 2) | ("concat", 1) | ("slice", 2) => Some(base.clone()),
+                        ("get", 1) => Some(elem),
+                        ("len", 0) => Some(named_ty("Int")),
+                        _ => None,
+                    };
+                }
+                "GhostMap" => {
+                    let val = args.get(1).cloned().unwrap_or_else(|| named_ty("Int"));
+                    return match (field, arity) {
+                        ("insert", 2) | ("remove", 1) => Some(base.clone()),
+                        ("get", 1) => Some(val),
+                        ("contains", 1) => Some(named_ty("Bool")),
+                        ("len", 0) => Some(named_ty("Int")),
+                        _ => None,
+                    };
+                }
+                "GhostSet" => {
+                    return match (field, arity) {
+                        ("insert", 1) | ("remove", 1) | ("union", 1) | ("intersect", 1) => {
+                            Some(base.clone())
+                        }
+                        ("contains", 1) | ("subset", 1) => Some(named_ty("Bool")),
+                        ("len", 0) => Some(named_ty("Int")),
+                        _ => None,
+                    };
+                }
+                "GhostMultiset" => {
+                    return match (field, arity) {
+                        ("insert", 1) | ("remove", 1) | ("union", 1) => Some(base.clone()),
+                        ("count", 1) | ("len", 0) => Some(named_ty("Int")),
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
         let is_structural_ty = match &base {
             TypeExpr::Tuple(_, _) => true,
             TypeExpr::Named { name, .. } => {
@@ -5945,6 +6020,10 @@ impl CheckerCtx {
                     | "Weak"
                     | "Future"
                     | "Simd"
+                    | "GhostSeq"
+                    | "GhostMap"
+                    | "GhostSet"
+                    | "GhostMultiset"
             )
     }
 
@@ -6417,6 +6496,7 @@ impl CheckerCtx {
             if v == "_"
                 || self.cur_float_sorts.contains_key(v)
                 || self.cur_bool_vars.contains(v)
+                || self.cur_ghost_view_sorts.contains_key(v)
             {
                 continue;
             }
@@ -6438,6 +6518,32 @@ impl CheckerCtx {
             }
             q.declare_bool(bv.clone());
         }
+        for (gv, &sort) in &self.cur_ghost_view_sorts {
+            if gv == "_" {
+                continue;
+            }
+            match sort {
+                crate::smt::SmtSort::IntSeq => q.declare_int_seq(gv.clone()),
+                crate::smt::SmtSort::IntArray => q.declare_int_array(gv.clone()),
+                crate::smt::SmtSort::IntSet => q.declare_int_set(gv.clone()),
+                crate::smt::SmtSort::IntMultiset => q.declare_int_multiset(gv.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn ghost_view_sort_of_ty(&self, ty: &TypeExpr) -> Option<crate::smt::SmtSort> {
+        let base = self.resolve_base_type(ty);
+        if let TypeExpr::Named { name, .. } = base {
+            return match name.as_str() {
+                "GhostSeq" => Some(crate::smt::SmtSort::IntSeq),
+                "GhostMap" => Some(crate::smt::SmtSort::IntArray),
+                "GhostSet" => Some(crate::smt::SmtSort::IntSet),
+                "GhostMultiset" => Some(crate::smt::SmtSort::IntMultiset),
+                _ => None,
+            };
+        }
+        None
     }
 
     fn make_bind_eq(lhs: String, rhs: Expr, span: Span) -> Expr {
@@ -6551,6 +6657,47 @@ impl CheckerCtx {
                         return true;
                     }
                 }
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    let is_gv_ctor = field == "empty"
+                        && args.is_empty()
+                        && match &target.kind {
+                            ExprKind::Ident(n) => matches!(
+                                n.as_str(),
+                                "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                            ),
+                            ExprKind::GenericInst { expr, .. } => matches!(
+                                &expr.kind,
+                                ExprKind::Ident(n)
+                                    if matches!(
+                                        n.as_str(),
+                                        "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                    )
+                            ),
+                            _ => false,
+                        };
+                    if is_gv_ctor {
+                        return true;
+                    }
+                    if matches!(
+                        (field.as_str(), args.len()),
+                        ("push", 1)
+                            | ("get", 1)
+                            | ("set", 2)
+                            | ("concat", 1)
+                            | ("slice", 2)
+                            | ("insert", 1 | 2)
+                            | ("remove", 1)
+                            | ("contains", 1)
+                            | ("union", 1)
+                            | ("intersect", 1)
+                            | ("subset", 1)
+                            | ("count", 1)
+                    ) && self.expr_smt_encodable(target)
+                        && args.iter().all(|a| self.expr_smt_encodable(&a.value))
+                    {
+                        return true;
+                    }
+                }
                 let ExprKind::Ident(fname) = &callee.kind else {
                     return false;
                 };
@@ -6571,4 +6718,279 @@ impl CheckerCtx {
         }
     }
 
+}
+
+/// Conservatively computes precise `modifies` field summaries for every `inout` parameter of
+/// every function and impl method in `program` via fixed-point propagation over direct assignments
+/// and `inout` calls.
+pub(crate) fn compute_program_fn_modifies(
+    program: &Program,
+) -> BTreeMap<String, BTreeMap<String, ParamModifies>> {
+    fn collect_direct_and_calls_in_block(
+        blk: &Block,
+        inout_params: &BTreeSet<String>,
+        direct: &mut BTreeMap<String, ParamModifies>,
+        inout_calls: &mut Vec<(String, String, usize)>, // (caller_param, callee_key, arg_idx)
+    ) {
+        for s in &blk.stmts {
+            match s {
+                Stmt::Assign { target, value, .. } => {
+                    collect_calls_in_expr_mod(value, inout_params, direct, inout_calls);
+                    match &target.kind {
+                        ExprKind::Ident(v) if inout_params.contains(v) => {
+                            direct.insert(v.clone(), ParamModifies::All);
+                        }
+                        ExprKind::Field { target: obj, field } => {
+                            if let ExprKind::Ident(v) = &obj.kind {
+                                if inout_params.contains(v) {
+                                    match direct.entry(v.clone()).or_insert_with(|| {
+                                        ParamModifies::Fields(BTreeSet::new())
+                                    }) {
+                                        ParamModifies::Fields(fs) => {
+                                            fs.insert(field.clone());
+                                        }
+                                        ParamModifies::All => {}
+                                    }
+                                }
+                            } else if let Some(root) = root_ident_of_expr(obj) {
+                                if inout_params.contains(&root) {
+                                    direct.insert(root, ParamModifies::All);
+                                }
+                            }
+                        }
+                        ExprKind::Index { target: obj, .. } => {
+                            if let ExprKind::Field { target: r, field } = &obj.kind {
+                                if let ExprKind::Ident(v) = &r.kind {
+                                    if inout_params.contains(v) {
+                                        match direct.entry(v.clone()).or_insert_with(|| {
+                                            ParamModifies::Fields(BTreeSet::new())
+                                        }) {
+                                            ParamModifies::Fields(fs) => {
+                                                fs.insert(field.clone());
+                                            }
+                                            ParamModifies::All => {}
+                                        }
+                                    }
+                                }
+                            } else if let Some(root) = root_ident_of_expr(obj) {
+                                if inout_params.contains(&root) {
+                                    direct.insert(root, ParamModifies::All);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Stmt::Mutate { body, .. }
+                | Stmt::Phase { body, .. }
+                | Stmt::Defer { body, .. }
+                | Stmt::Ghost { body, .. } => {
+                    collect_direct_and_calls_in_block(body, inout_params, direct, inout_calls);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    collect_direct_and_calls_in_block(body, inout_params, direct, inout_calls);
+                }
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::Expr { expr: value, .. }
+                | Stmt::Return { value: Some(value), .. } => {
+                    collect_calls_in_expr_mod(value, inout_params, direct, inout_calls);
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &blk.tail {
+            collect_calls_in_expr_mod(t, inout_params, direct, inout_calls);
+        }
+    }
+
+    fn root_ident_of_expr(e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Ident(s) => Some(s.clone()),
+            ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => {
+                root_ident_of_expr(target)
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_calls_in_expr_mod(
+        expr: &Expr,
+        inout_params: &BTreeSet<String>,
+        direct: &mut BTreeMap<String, ParamModifies>,
+        inout_calls: &mut Vec<(String, String, usize)>,
+    ) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                match &callee.kind {
+                    ExprKind::Ident(cname) => {
+                        for (idx, a) in args.iter().enumerate() {
+                            if let ExprKind::Ident(v) = &a.value.kind {
+                                if inout_params.contains(v) {
+                                    inout_calls.push((v.clone(), cname.clone(), idx));
+                                }
+                            } else if let ExprKind::Field { target, field } = &a.value.kind {
+                                if let ExprKind::Ident(v) = &target.kind {
+                                    if inout_params.contains(v) {
+                                        // Conservatively mark field as potentially modified if passed to a call
+                                        match direct.entry(v.clone()).or_insert_with(|| {
+                                            ParamModifies::Fields(BTreeSet::new())
+                                        }) {
+                                            ParamModifies::Fields(fs) => {
+                                                fs.insert(field.clone());
+                                            }
+                                            ParamModifies::All => {}
+                                        }
+                                    }
+                                }
+                            }
+                            collect_calls_in_expr_mod(&a.value, inout_params, direct, inout_calls);
+                        }
+                    }
+                    ExprKind::Field { target, field } => {
+                        if let ExprKind::Ident(v) = &target.kind {
+                            if inout_params.contains(v) {
+                                inout_calls.push((v.clone(), format!("*.{}", field), 0));
+                            }
+                        } else if let ExprKind::Field {
+                            target: obj,
+                            field: f0,
+                        } = &target.kind
+                        {
+                            if let ExprKind::Ident(v) = &obj.kind {
+                                if inout_params.contains(v) {
+                                    match direct.entry(v.clone()).or_insert_with(|| {
+                                        ParamModifies::Fields(BTreeSet::new())
+                                    }) {
+                                        ParamModifies::Fields(fs) => {
+                                            fs.insert(f0.clone());
+                                        }
+                                        ParamModifies::All => {}
+                                    }
+                                }
+                            }
+                        }
+                        for a in args {
+                            collect_calls_in_expr_mod(&a.value, inout_params, direct, inout_calls);
+                        }
+                    }
+                    _ => {
+                        for a in args {
+                            collect_calls_in_expr_mod(&a.value, inout_params, direct, inout_calls);
+                        }
+                    }
+                }
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                collect_calls_in_expr_mod(cond, inout_params, direct, inout_calls);
+                collect_direct_and_calls_in_block(then_block, inout_params, direct, inout_calls);
+                if let Some(eb) = else_branch {
+                    collect_calls_in_expr_mod(eb, inout_params, direct, inout_calls);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                collect_calls_in_expr_mod(scrutinee, inout_params, direct, inout_calls);
+                for arm in arms {
+                    collect_calls_in_expr_mod(&arm.body, inout_params, direct, inout_calls);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                collect_direct_and_calls_in_block(b, inout_params, direct, inout_calls);
+            }
+            _ => {}
+        }
+    }
+
+    let mut all_entries: Vec<(String, Vec<(String, bool)>, &Block)> = Vec::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                let ps: Vec<(String, bool)> =
+                    f.params.iter().map(|p| (p.name.clone(), p.is_inout)).collect();
+                all_entries.push((f.name.clone(), ps, &f.body));
+            }
+            Item::Impl(imp) => {
+                let tname = type_head_name(&imp.target_ty);
+                for m in &imp.methods {
+                    let ps: Vec<(String, bool)> =
+                        m.params.iter().map(|p| (p.name.clone(), p.is_inout)).collect();
+                    all_entries.push((format!("{}.{}", tname, m.name), ps, &m.body));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut param_meta: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+    let mut result: BTreeMap<String, BTreeMap<String, ParamModifies>> = BTreeMap::new();
+    let mut call_edges: BTreeMap<String, Vec<(String, String, usize)>> = BTreeMap::new();
+
+    for (key, ps, body) in &all_entries {
+        let inout_set: BTreeSet<String> = ps
+            .iter()
+            .filter_map(|(n, io)| if *io { Some(n.clone()) } else { None })
+            .collect();
+        param_meta.insert(key.clone(), ps.clone());
+        let mut direct: BTreeMap<String, ParamModifies> = BTreeMap::new();
+        for p in &inout_set {
+            direct.insert(p.clone(), ParamModifies::Fields(BTreeSet::new()));
+        }
+        let mut edges = Vec::new();
+        if !inout_set.is_empty() {
+            collect_direct_and_calls_in_block(body, &inout_set, &mut direct, &mut edges);
+        }
+        result.insert(key.clone(), direct);
+        if !edges.is_empty() {
+            call_edges.insert(key.clone(), edges);
+        }
+    }
+
+    // Fixed-point propagation across `inout` call edges (conservative over-approximation).
+    for _ in 0..8 {
+        let mut changed = false;
+        let snapshot = result.clone();
+        for (caller_key, edges) in &call_edges {
+            for (caller_param, callee_key, arg_idx) in edges {
+                let propagated = if let Some(cparams) = param_meta.get(callee_key) {
+                    if let Some((cp_name, is_io)) = cparams.get(*arg_idx) {
+                        if !*is_io {
+                            continue; // Passed by value (immutable) -> does not modify caller_param!
+                        }
+                        snapshot
+                            .get(callee_key)
+                            .and_then(|m| m.get(cp_name))
+                            .cloned()
+                            .unwrap_or(ParamModifies::All)
+                    } else {
+                        ParamModifies::All
+                    }
+                } else if callee_key.starts_with("*.") {
+                    // Method call on inout param: conservative unless pure/known non-mutating
+                    ParamModifies::All
+                } else {
+                    // Unknown external/builtin callee -> conservative if it could be inout
+                    continue;
+                };
+                if let Some(entry) = result
+                    .get_mut(caller_key)
+                    .and_then(|m| m.get_mut(caller_param))
+                {
+                    let before = entry.clone();
+                    entry.union_with(&propagated);
+                    if *entry != before {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    result
 }

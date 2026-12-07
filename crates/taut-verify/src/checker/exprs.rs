@@ -495,20 +495,37 @@ impl CheckerCtx {
             }
             ExprKind::Quantifier {
                 var,
+                var_ty,
+                triggers,
                 lo,
                 hi,
                 body,
                 ..
             } => {
-                self.check_expr(lo, cur_fn, env, smt_int_vars, smt_premises, var_types, mutable_vars, active_mutate, saw_return);
-                self.check_expr(hi, cur_fn, env, smt_int_vars, smt_premises, var_types, mutable_vars, active_mutate, saw_return);
+                if var_ty.is_none() {
+                    self.check_expr(lo, cur_fn, env, smt_int_vars, smt_premises, var_types, mutable_vars, active_mutate, saw_return);
+                    self.check_expr(hi, cur_fn, env, smt_int_vars, smt_premises, var_types, mutable_vars, active_mutate, saw_return);
+                }
+                let q_ty = var_ty
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| named_ty("Int"));
                 let mut q_vars = var_types.clone();
-                q_vars.insert(var.clone(), named_ty("Int"));
+                q_vars.insert(var.clone(), q_ty.clone());
                 let mut q_env = env.clone();
                 let mut q_smt_vars = smt_int_vars.clone();
-                q_smt_vars.insert(var.clone());
+                let prev_gv = self.cur_ghost_view_sorts.clone();
+                if let Some(gvs) = self.ghost_view_sort_of_ty(&q_ty) {
+                    self.cur_ghost_view_sorts.insert(var.clone(), gvs);
+                } else {
+                    q_smt_vars.insert(var.clone());
+                }
                 let mut q_premises = smt_premises.clone();
+                for t in triggers {
+                    self.check_expr(t, cur_fn, &mut q_env, &mut q_smt_vars, &mut q_premises, &q_vars, mutable_vars, active_mutate, saw_return);
+                }
                 self.check_expr(body, cur_fn, &mut q_env, &mut q_smt_vars, &mut q_premises, &q_vars, mutable_vars, active_mutate, saw_return);
+                self.cur_ghost_view_sorts = prev_gv;
             }
             ExprKind::Unary { op, expr: inner } => {
                 self.check_expr(
@@ -1790,6 +1807,50 @@ impl CheckerCtx {
     }
 
     #[inline(never)]
+    fn check_reveal_call(&mut self, args: &[CallArg], env: &mut L0Env, span: Span) {
+        if args.len() != 1 {
+            self.diagnostics.push(Diagnostic {
+                code: "E0202".into(),
+                message: format!("`reveal` expects 1 function identifier, found {}", args.len()),
+                span,
+                notes: vec!["usage: `reveal(my_opaque_fn)` inside a proof block".into()],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        match &args[0].value.kind {
+            ExprKind::Ident(target_fn) => {
+                if self.all_fns.contains_key(target_fn) || self.pure_fns.contains_key(target_fn) {
+                    self.cur_revealed_fns.insert(target_fn.clone());
+                    env.revealed_fns.insert(target_fn.clone());
+                    self.proofs.push(ProofRecord {
+                        obligation: format!("reveal `{}` definition in proof scope", target_fn),
+                        tier: ProofTier::L0Fast,
+                        span,
+                    });
+                } else {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0201".into(),
+                        message: format!("`reveal` target `{}` is not a known function", target_fn),
+                        span: args[0].value.span,
+                        notes: vec![],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+            _ => {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: "`reveal` expects a function identifier (e.g. `reveal(fee)`)".into(),
+                    span: args[0].value.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+    }
+
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_expr_call(
         &mut self,
@@ -1805,6 +1866,14 @@ impl CheckerCtx {
         active_mutate: &Option<String>,
         saw_return: &mut bool,
     ) {
+        // Handle verification-only `reveal(fn_name)` before generic argument checking so the
+        // target function identifier is validated against known functions and revealed in SMT scope.
+        if let ExprKind::Ident(fname) = &callee.kind {
+            if fname == "reveal" {
+                self.check_reveal_call(args, env, expr.span);
+                return;
+            }
+        }
         // Check non-lambda arguments upfront; lambda arguments are checked with bidirectional expected fn types!
         for a in args {
             if !matches!(a.value.kind, ExprKind::Lambda { .. }) {
@@ -1941,6 +2010,14 @@ impl CheckerCtx {
                                         lambdas_checked = true;
                                     }
                                 }
+                            } else if field == "empty"
+                                && args.is_empty()
+                                && matches!(
+                                    tname.as_str(),
+                                    "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                )
+                            {
+                                lambdas_checked = true;
                             } else {
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0207".into(),
@@ -1960,8 +2037,18 @@ impl CheckerCtx {
                         if let Some(def_fid) = self.lookup_type_def_file_id(tname) {
                             self.check_symbol_visible(tname, def_fid, target.span);
                         }
+                        // Built-in Ghost Mathematical Views: `GhostSeq.empty()`, `GhostMap.empty()`,
+                        // `GhostSet.empty()`, `GhostMultiset.empty()`
+                        if field == "empty"
+                            && args.is_empty()
+                            && matches!(
+                                tname.as_str(),
+                                "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                            )
+                        {
+                            lambdas_checked = true;
                         // Bitfield `from_raw(val)` constructor
-                        if field == "from_raw" && self.bitfields.contains_key(tname) {
+                        } else if field == "from_raw" && self.bitfields.contains_key(tname) {
                             if args.len() != 1 {
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0202".into(),

@@ -531,6 +531,13 @@ pub struct SmtQuery {
     pub type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
     pub precomputed_float_fns: Option<Arc<BTreeMap<String, SmtSort>>>,
     pub precomputed_fn_param_sorts: Option<Arc<BTreeMap<String, Vec<SmtSort>>>>,
+    /// Function names explicitly revealed via `reveal(fn_name)` in the active proof scope,
+    /// overriding `@verify.opaque` so Z3 sees their full `(define-fun ...)` definition.
+    pub revealed_fns: BTreeSet<String>,
+    /// Recursive pure function names emitted as exact uninterpreted symbols `(declare-fun ...)`
+    /// (instead of bounded fuel-suffixed unrollings) during well-founded `@verify.induct` proofs
+    /// so the inductive hypothesis and one-step defining unfolding share the exact same symbol.
+    pub uninterpreted_rec_fns: BTreeSet<String>,
     pub vars: BTreeMap<String, SmtSort>,
     pub premises: Vec<String>,
     pub goal: String,
@@ -551,6 +558,8 @@ pub enum SmtSort {
     Float32,
     IntArray,
     IntSet,
+    IntSeq,
+    IntMultiset,
     OptionInt,
     ResultInt,
 }
@@ -565,6 +574,8 @@ impl SmtSort {
             SmtSort::Float32 => "Float32",
             SmtSort::IntArray => "(Array Int Int)",
             SmtSort::IntSet => "(Array Int Bool)",
+            SmtSort::IntSeq => "(Seq Int)",
+            SmtSort::IntMultiset => "(Array Int Int)",
             SmtSort::OptionInt => "TautOptionInt",
             SmtSort::ResultInt => "TautResultInt",
         }
@@ -576,6 +587,13 @@ impl SmtSort {
 
     pub fn is_float_like(self) -> bool {
         matches!(self, SmtSort::Real | SmtSort::Float64 | SmtSort::Float32)
+    }
+
+    pub fn is_ghost_view(self) -> bool {
+        matches!(
+            self,
+            SmtSort::IntArray | SmtSort::IntSet | SmtSort::IntSeq | SmtSort::IntMultiset
+        )
     }
 }
 

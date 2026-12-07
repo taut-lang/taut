@@ -295,6 +295,10 @@ pub struct RecordDecl {
     pub is_pub: bool,
     #[serde(default)]
     pub is_pub_pkg: bool,
+    #[serde(default)]
+    pub is_ghost: bool,
+    #[serde(default)]
+    pub is_linear: bool,
     pub name: String,
     pub type_params: Vec<String>,
     #[serde(default)]
@@ -708,6 +712,10 @@ pub enum Stmt {
     },
     Assert {
         cond: Expr,
+        /// Optional scoped proof block (`assert P by { ... }`) verified in isolation
+        /// and 0-byte erased from runtime codegen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<Block>,
         span: Span,
     },
     Mutate {
@@ -921,6 +929,13 @@ pub enum ExprKind {
     Quantifier {
         is_forall: bool,
         var: String,
+        /// When `Some`, this is an unbounded typed quantifier (`forall x T { ... }`).
+        /// When `None`, `lo..hi` gives a bounded integer range (`forall i in lo..hi: ...`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        var_ty: Option<Box<TypeExpr>>,
+        /// Optional SMT E-matching trigger expressions (`@verify.trigger(f(x))`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        triggers: Vec<Expr>,
         lo: Box<Expr>,
         hi: Box<Expr>,
         body: Box<Expr>,
@@ -1818,6 +1833,8 @@ fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr
         ExprKind::Quantifier {
             is_forall,
             var,
+            var_ty,
+            triggers,
             lo,
             hi,
             body,
@@ -1827,6 +1844,11 @@ fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr
             ExprKind::Quantifier {
                 is_forall: *is_forall,
                 var: var.clone(),
+                var_ty: var_ty.clone(),
+                triggers: triggers
+                    .iter()
+                    .map(|t| subst_const_idents_in_expr(t, &inner))
+                    .collect(),
                 lo: Box::new(subst_const_idents_in_expr(lo, map)),
                 hi: Box::new(subst_const_idents_in_expr(hi, map)),
                 body: Box::new(subst_const_idents_in_expr(body, &inner)),

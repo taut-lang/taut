@@ -828,7 +828,10 @@ fn check_stack_uses_block(blk: &Block, candidates: &BTreeSet<String>, disqualifi
                 check_stack_uses_expr(iter, candidates, disqualified, false);
                 check_stack_uses_block(body, candidates, disqualified);
             }
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            Stmt::Mutate { body, .. }
+            | Stmt::Phase { body, .. }
+            | Stmt::Defer { body, .. }
+            | Stmt::Ghost { body, .. } => {
                 check_stack_uses_block(body, candidates, disqualified);
             }
             _ => {}
@@ -972,7 +975,10 @@ fn check_arena_escape_block(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnost
                 check_arena_escape_expr(iter, fn_name, diags);
                 check_arena_escape_block(body, fn_name, diags);
             }
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            Stmt::Mutate { body, .. }
+            | Stmt::Phase { body, .. }
+            | Stmt::Defer { body, .. }
+            | Stmt::Ghost { body, .. } => {
                 check_arena_escape_block(body, fn_name, diags);
             }
             _ => {}
@@ -1078,9 +1084,10 @@ fn check_checkfree_block(
                     // Compound assignment overflow proof is attributed directly to `Stmt::Assign.id`.
                 }
             }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } | Stmt::Assert { cond: e, .. } => {
+            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } | Stmt::Assert { cond: e, proof: None, .. } => {
                 check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
             }
+            Stmt::Assert { proof: Some(_), .. } => {}
             Stmt::While { cond, body, .. } => {
                 check_checkfree_expr(cond, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
                 check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
@@ -1512,8 +1519,10 @@ fn check_linear_block(
                     }
                 }
             }
-            Stmt::Assert { cond, .. } => {
-                consume_linear_expr(cond, fn_name, linear_records, infer_ty_name, is_param_borrowing, var_ty_names, live, consumed, false, diags);
+            Stmt::Assert { cond, proof, .. } => {
+                if proof.is_none() {
+                    consume_linear_expr(cond, fn_name, linear_records, infer_ty_name, is_param_borrowing, var_ty_names, live, consumed, false, diags);
+                }
             }
             Stmt::While { cond, body, .. } => {
                 consume_linear_expr(cond, fn_name, linear_records, infer_ty_name, is_param_borrowing, var_ty_names, live, consumed, false, diags);
@@ -1525,7 +1534,10 @@ fn check_linear_block(
                 let mut r_sub = false;
                 check_linear_block(body, fn_name, linear_records, infer_ty_name, is_param_borrowing, var_ty_names, live, consumed, &mut r_sub, diags);
             }
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            Stmt::Mutate { body, .. }
+            | Stmt::Phase { body, .. }
+            | Stmt::Defer { body, .. }
+            | Stmt::Ghost { body, .. } => {
                 let mut r_sub = false;
                 check_linear_block(body, fn_name, linear_records, infer_ty_name, is_param_borrowing, var_ty_names, live, consumed, &mut r_sub, diags);
             }

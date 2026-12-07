@@ -474,8 +474,9 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     value: value.as_ref().map(|e| subst_expr_types(e, subst)),
                     span: *span,
                 },
-                Stmt::Assert { cond, span } => Stmt::Assert {
+                Stmt::Assert { cond, proof, span } => Stmt::Assert {
                     cond: subst_expr_types(cond, subst),
+                    proof: proof.as_ref().map(|b| subst_block_types(b, subst)),
                     span: *span,
                 },
                 Stmt::Mutate { target, body, span } => Stmt::Mutate {
@@ -563,6 +564,7 @@ struct LowerCtx {
     type_aliases: BTreeMap<String, TypeAliasDecl>,
     ghost_fns: BTreeSet<String>,
     ghost_fields: BTreeMap<String, BTreeSet<String>>,
+    ghost_records: BTreeSet<String>,
     ghost_only_field_names: BTreeSet<String>,
     erased_ghost_locals: BTreeSet<String>,
     infallible_casts: ProofSet,
@@ -689,25 +691,41 @@ where
     }
     crate::linear_graph::lower(&mut expanded);
     pre_lower(&mut expanded)?;
-    let has_ghost_fields = expanded
-        .items
-        .iter()
-        .any(|it| matches!(it, Item::Record(r) if r.fields.iter().any(|f| f.is_ghost)));
+    let has_ghost_fields = expanded.items.iter().any(|it| {
+        matches!(
+            it,
+            Item::Record(r) if r.is_ghost || r.fields.iter().any(|f| f.is_ghost)
+        )
+    });
     let ghost_plan = if let Some(plan) = precomputed_hir.and_then(|h| h.ghost_plan.clone()) {
         plan
     } else if has_ghost_fields {
         return Err(
-            "FAIL-CLOSED: program declares `ghost` fields and requires a verified `VerifiedHir` ghost erasure plan from `taut_verify::check_program` before codegen".into(),
+            "FAIL-CLOSED: program declares `ghost` fields/records and requires a verified `VerifiedHir` ghost erasure plan from `taut_verify::check_program` before codegen".into(),
         );
     } else {
         GhostErasurePlan::default()
     };
+    let mut ghost_records = ghost_plan.ghost_records;
+    for builtin_gv in ["GhostSeq", "GhostMap", "GhostSet", "GhostMultiset"] {
+        ghost_records.insert(builtin_gv.to_string());
+    }
+    for item in &expanded.items {
+        if let Item::Record(r) = item {
+            if r.is_ghost {
+                ghost_records.insert(r.name.clone());
+            }
+        }
+    }
     let mut non_ghost_field_names: BTreeSet<String> = BTreeSet::new();
     let mut all_ghost_field_names: BTreeSet<String> = BTreeSet::new();
     for item in &expanded.items {
         if let Item::Record(r) = item {
             for f in &r.fields {
-                if f.is_ghost {
+                let f_is_ghost = r.is_ghost
+                    || f.is_ghost
+                    || matches!(&f.ty, TypeExpr::Named { name, .. } if ghost_records.contains(name));
+                if f_is_ghost {
                     all_ghost_field_names.insert(f.name.clone());
                 } else {
                     non_ghost_field_names.insert(f.name.clone());
@@ -729,6 +747,7 @@ where
         type_aliases: BTreeMap::new(),
         ghost_fns: ghost_plan.erased_spec_fns,
         ghost_fields: ghost_plan.ghost_fields,
+        ghost_records,
         ghost_only_field_names,
         erased_ghost_locals: BTreeSet::new(),
         infallible_casts,
@@ -1330,14 +1349,101 @@ where
         final_items = out_items;
     }
 
-    // Pass 5: Erase all `ghost` fields (and any ghost-referencing `where` clauses) from runtime
-    // record layouts so Cranelift JIT, LLVM AOT, and Wasm emit zero bytes and zero instructions
-    // for ghost state.
-    if !ctx.ghost_fields.is_empty() {
+    // Pass 5: Erase all `ghost` fields, whole `ghost record` / `ghost linear record` types,
+    // ghost-typed parameters/returns/call arguments, and ghost-referencing `where` clauses from
+    // runtime layouts & functions so Cranelift JIT, LLVM AOT, and Wasm emit zero bytes and zero
+    // allocations for ghost proof state.
+    let is_ghost_ty_in_pass5 = |ty: &TypeExpr| -> bool {
+        let resolved = ctx.resolve_alias(ty);
+        matches!(&resolved, TypeExpr::Named { name, .. } if ctx.ghost_records.contains(name))
+    };
+    let mut fn_ghost_param_idxs: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut fn_ghost_ret_names: BTreeSet<String> = BTreeSet::new();
+    let mut fn_is_pure_no_inout: BTreeSet<String> = BTreeSet::new();
+    let mut erased_ghost_fns: BTreeSet<String> = BTreeSet::new();
+    for item in &final_items {
+        if let Item::Fn(f) = item {
+            let mut gidxs = BTreeSet::new();
+            for (idx, p) in f.params.iter().enumerate() {
+                if is_ghost_ty_in_pass5(&p.ty) {
+                    gidxs.insert(idx);
+                }
+            }
+            if !gidxs.is_empty() {
+                fn_ghost_param_idxs.insert(f.name.clone(), gidxs);
+            }
+            if f.ret_ty.as_ref().is_some_and(&is_ghost_ty_in_pass5) {
+                fn_ghost_ret_names.insert(f.name.clone());
+            }
+            if f.is_pure && !f.params.iter().any(|p| p.is_inout) {
+                fn_is_pure_no_inout.insert(f.name.clone());
+            }
+            let is_ghost_rec_method = ctx.ghost_records.iter().any(|gr| {
+                f.name.starts_with(&format!("__m__{}__", gr))
+                    || f.name.starts_with(&format!("__i__{}__", gr))
+                    || f.name.starts_with(&format!("{}__", gr))
+            })
+                && f.params
+                    .iter()
+                    .all(|p| !p.is_inout || is_ghost_ty_in_pass5(&p.ty))
+                && f.ret_ty.as_ref().is_none_or(|rt| {
+                    matches!(rt, TypeExpr::Named { name, .. } if name == "Unit")
+                        || is_ghost_ty_in_pass5(rt)
+                });
+            if f.is_ghost || is_ghost_rec_method {
+                erased_ghost_fns.insert(f.name.clone());
+            }
+        }
+    }
+    if !fn_ghost_param_idxs.is_empty()
+        || !fn_ghost_ret_names.is_empty()
+        || !ctx.ghost_records.is_empty()
+        || !erased_ghost_fns.is_empty()
+    {
+        for item in &mut final_items {
+            if let Item::Fn(f) = item {
+                if erased_ghost_fns.contains(&f.name) {
+                    continue;
+                }
+                let mut erased_locals: BTreeSet<String> = BTreeSet::new();
+                for p in &f.params {
+                    if is_ghost_ty_in_pass5(&p.ty) {
+                        erased_locals.insert(p.name.clone());
+                    }
+                }
+                f.params.retain(|p| !is_ghost_ty_in_pass5(&p.ty));
+                let returns_ghost = fn_ghost_ret_names.contains(&f.name);
+                if returns_ghost {
+                    f.ret_ty = None;
+                }
+                erase_ghost_records_in_block(
+                    &mut f.body,
+                    &ctx.ghost_records,
+                    &fn_ghost_param_idxs,
+                    &fn_ghost_ret_names,
+                    &fn_is_pure_no_inout,
+                    &erased_ghost_fns,
+                    &mut erased_locals,
+                    returns_ghost,
+                    &is_ghost_ty_in_pass5,
+                );
+            }
+        }
+    }
+    final_items.retain(|item| match item {
+        Item::Record(r) => !r.is_ghost && !ctx.ghost_records.contains(&r.name),
+        Item::Fn(f) => !f.is_ghost && !erased_ghost_fns.contains(&f.name),
+        _ => true,
+    });
+    if !ctx.ghost_fields.is_empty() || !ctx.ghost_records.is_empty() {
         for item in &mut final_items {
             if let Item::Record(r) = item {
-                if r.fields.iter().any(|f| f.is_ghost) {
-                    r.fields.retain(|f| !f.is_ghost);
+                if r.fields
+                    .iter()
+                    .any(|f| f.is_ghost || is_ghost_ty_in_pass5(&f.ty))
+                {
+                    r.fields
+                        .retain(|f| !f.is_ghost && !is_ghost_ty_in_pass5(&f.ty));
                     r.where_clauses.retain(|w| {
                         !taut_syntax::expr_references_ghost_field(
                             w,
@@ -1381,4 +1487,631 @@ where
         drop_impls,
         c_callbacks: ctx.c_callbacks,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn erase_ghost_records_in_block(
+    blk: &mut Block,
+    ghost_records: &BTreeSet<String>,
+    fn_ghost_param_idxs: &BTreeMap<String, BTreeSet<usize>>,
+    fn_ghost_ret_names: &BTreeSet<String>,
+    fn_is_pure_no_inout: &BTreeSet<String>,
+    erased_ghost_fns: &BTreeSet<String>,
+    erased_locals: &mut BTreeSet<String>,
+    drop_tail: bool,
+    is_ghost_ty: &dyn Fn(&TypeExpr) -> bool,
+) {
+    let saved = erased_locals.clone();
+    let mut new_stmts = Vec::with_capacity(blk.stmts.len());
+    for mut s in std::mem::take(&mut blk.stmts) {
+        match &mut s {
+            Stmt::Assert { proof: Some(_), .. } | Stmt::Ghost { .. } => {
+                continue;
+            }
+            Stmt::Let {
+                name,
+                ty,
+                value,
+                span,
+                ..
+            } => {
+                let val_is_ghost_lit = matches!(
+                    &value.kind,
+                    ExprKind::RecordLit { name: rn, .. } if ghost_records.contains(rn)
+                ) || matches!(&value.kind, ExprKind::Ident(id) if erased_locals.contains(id));
+                let val_is_ghost_call = match &value.kind {
+                    ExprKind::Call { callee, .. } => match &callee.kind {
+                        ExprKind::Ident(cn) => fn_ghost_ret_names.contains(cn),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if ty.as_ref().is_some_and(is_ghost_ty) || val_is_ghost_lit || val_is_ghost_call {
+                    erased_locals.insert(name.clone());
+                    // If the RHS is an impure / `inout` call returning a ghost linear token
+                    // (e.g. `let tok = reserve(inv, 5)`), keep the side-effecting call as a
+                    // void statement while erasing the token binding to 0 bytes!
+                    if let ExprKind::Call { callee, .. } = &value.kind {
+                        if let ExprKind::Ident(cn) = &callee.kind {
+                            if !fn_is_pure_no_inout.contains(cn)
+                                && cn != "reveal"
+                                && !erased_ghost_fns.contains(cn)
+                            {
+                                erase_ghost_records_in_expr(
+                                    value,
+                                    ghost_records,
+                                    fn_ghost_param_idxs,
+                                    fn_ghost_ret_names,
+                                    fn_is_pure_no_inout,
+                                    erased_ghost_fns,
+                                    erased_locals,
+                                    is_ghost_ty,
+                                );
+                                new_stmts.push(Stmt::Expr {
+                                    expr: value.clone(),
+                                    is_discard: false,
+                                    span: *span,
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+                erased_locals.remove(name);
+                erase_ghost_records_in_expr(
+                    value,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
+            Stmt::LetTuple { value, .. } => {
+                erase_ghost_records_in_expr(
+                    value,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let ExprKind::Ident(v) = &target.kind {
+                    if erased_locals.contains(v) {
+                        continue;
+                    }
+                }
+                erase_ghost_records_in_expr(
+                    target,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                erase_ghost_records_in_expr(
+                    value,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
+            Stmt::Return { value, .. } => {
+                if drop_tail {
+                    if let Some(v) = value {
+                        let keep_call = match &v.kind {
+                            ExprKind::Call { callee, .. } => match &callee.kind {
+                                ExprKind::Ident(cn) => {
+                                    !fn_is_pure_no_inout.contains(cn)
+                                        && cn != "reveal"
+                                        && !erased_ghost_fns.contains(cn)
+                                }
+                                _ => false,
+                            },
+                            _ => false,
+                        };
+                        if keep_call {
+                            erase_ghost_records_in_expr(
+                                v,
+                                ghost_records,
+                                fn_ghost_param_idxs,
+                                fn_ghost_ret_names,
+                                fn_is_pure_no_inout,
+                                erased_ghost_fns,
+                                erased_locals,
+                                is_ghost_ty,
+                            );
+                            let sp = v.span;
+                            new_stmts.push(Stmt::Expr {
+                                expr: v.clone(),
+                                is_discard: false,
+                                span: sp,
+                            });
+                        }
+                    }
+                    *value = None;
+                } else if let Some(v) = value {
+                    erase_ghost_records_in_expr(
+                        v,
+                        ghost_records,
+                        fn_ghost_param_idxs,
+                        fn_ghost_ret_names,
+                        fn_is_pure_no_inout,
+                        erased_ghost_fns,
+                        erased_locals,
+                        is_ghost_ty,
+                    );
+                }
+                new_stmts.push(s);
+            }
+            Stmt::Assert { cond, .. } => {
+                erase_ghost_records_in_expr(
+                    cond,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
+            Stmt::Expr { expr, .. } => {
+                if matches!(
+                    &expr.kind,
+                    ExprKind::Call { callee, .. }
+                        if matches!(&callee.kind, ExprKind::Ident(cn) if cn == "reveal" || erased_ghost_fns.contains(cn))
+                ) {
+                    continue;
+                }
+                if matches!(
+                    &expr.kind,
+                    ExprKind::RecordLit { name: rn, .. } if ghost_records.contains(rn)
+                ) || matches!(&expr.kind, ExprKind::Ident(id) if erased_locals.contains(id))
+                {
+                    continue;
+                }
+                erase_ghost_records_in_expr(
+                    expr,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
+            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                erase_ghost_records_in_block(
+                    body,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    false,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
+            Stmt::While { cond, body, .. } => {
+                erase_ghost_records_in_expr(
+                    cond,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                erase_ghost_records_in_block(
+                    body,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    false,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
+            Stmt::For { iter, body, .. } => {
+                erase_ghost_records_in_expr(
+                    iter,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                erase_ghost_records_in_block(
+                    body,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    false,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
+            Stmt::Break { value, .. } => {
+                if let Some(v) = value {
+                    erase_ghost_records_in_expr(
+                        v,
+                        ghost_records,
+                        fn_ghost_param_idxs,
+                        fn_ghost_ret_names,
+                        fn_is_pure_no_inout,
+                        erased_ghost_fns,
+                        erased_locals,
+                        is_ghost_ty,
+                    );
+                }
+                new_stmts.push(s);
+            }
+            Stmt::Continue { .. } => new_stmts.push(s),
+        }
+    }
+    blk.stmts = new_stmts;
+    if let Some(mut tail) = blk.tail.take() {
+        let is_erased_call = matches!(
+            &tail.kind,
+            ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Ident(cn) if cn == "reveal" || erased_ghost_fns.contains(cn))
+        );
+        if is_erased_call {
+            // Erase tail call to a 0-byte ghost fn or ghost-record method completely!
+        } else if drop_tail {
+            let keep_call = match &tail.kind {
+                ExprKind::Call { callee, .. } => match &callee.kind {
+                    ExprKind::Ident(cn) => {
+                        !fn_is_pure_no_inout.contains(cn)
+                            && cn != "reveal"
+                            && !erased_ghost_fns.contains(cn)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            if keep_call {
+                erase_ghost_records_in_expr(
+                    &mut tail,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                let sp = tail.span;
+                blk.stmts.push(Stmt::Expr {
+                    expr: *tail,
+                    is_discard: false,
+                    span: sp,
+                });
+            }
+        } else {
+            erase_ghost_records_in_expr(
+                &mut tail,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+            blk.tail = Some(tail);
+        }
+    }
+    *erased_locals = saved;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn erase_ghost_records_in_expr(
+    expr: &mut Expr,
+    ghost_records: &BTreeSet<String>,
+    fn_ghost_param_idxs: &BTreeMap<String, BTreeSet<usize>>,
+    fn_ghost_ret_names: &BTreeSet<String>,
+    fn_is_pure_no_inout: &BTreeSet<String>,
+    erased_ghost_fns: &BTreeSet<String>,
+    erased_locals: &mut BTreeSet<String>,
+    is_ghost_ty: &dyn Fn(&TypeExpr) -> bool,
+) {
+    match &mut expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(cname) = &callee.kind {
+                if let Some(gidxs) = fn_ghost_param_idxs.get(cname) {
+                    let mut kept = Vec::with_capacity(args.len());
+                    for (idx, a) in std::mem::take(args).into_iter().enumerate() {
+                        if !gidxs.contains(&idx) {
+                            kept.push(a);
+                        }
+                    }
+                    *args = kept;
+                }
+            }
+            erase_ghost_records_in_expr(
+                callee,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+            for a in args {
+                erase_ghost_records_in_expr(
+                    &mut a.value,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+            }
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            erase_ghost_records_in_expr(
+                left,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+            erase_ghost_records_in_expr(
+                right,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Await(e)
+        | ExprKind::Old(e)
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. } => {
+            erase_ghost_records_in_expr(
+                e,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+        }
+        ExprKind::Index { target, index } => {
+            erase_ghost_records_in_expr(
+                target,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+            erase_ghost_records_in_expr(
+                index,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                erase_ghost_records_in_expr(
+                    v,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            erase_ghost_records_in_expr(
+                base,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+            for (_, v) in fields {
+                erase_ghost_records_in_expr(
+                    v,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+            }
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            for e in es {
+                erase_ghost_records_in_expr(
+                    e,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            erase_ghost_records_in_expr(
+                cond,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+            erase_ghost_records_in_block(
+                then_block,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                false,
+                is_ghost_ty,
+            );
+            if let Some(eb) = else_branch {
+                erase_ghost_records_in_expr(
+                    eb,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            erase_ghost_records_in_expr(
+                scrutinee,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+            for arm in arms {
+                if let Some(g) = &mut arm.guard {
+                    erase_ghost_records_in_expr(
+                        g,
+                        ghost_records,
+                        fn_ghost_param_idxs,
+                        fn_ghost_ret_names,
+                        fn_is_pure_no_inout,
+                        erased_ghost_fns,
+                        erased_locals,
+                        is_ghost_ty,
+                    );
+                }
+                erase_ghost_records_in_expr(
+                    &mut arm.body,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            erase_ghost_records_in_block(
+                b,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                false,
+                is_ghost_ty,
+            );
+        }
+        ExprKind::Loop { body, .. } => {
+            erase_ghost_records_in_block(
+                body,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                false,
+                is_ghost_ty,
+            );
+        }
+        ExprKind::Lambda { body, .. } => {
+            erase_ghost_records_in_expr(
+                body,
+                ghost_records,
+                fn_ghost_param_idxs,
+                fn_ghost_ret_names,
+                fn_is_pure_no_inout,
+                erased_ghost_fns,
+                erased_locals,
+                is_ghost_ty,
+            );
+        }
+        _ => {}
+    }
 }

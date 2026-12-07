@@ -428,7 +428,12 @@ impl NodeIdAssigner {
                     self.visit_expr(v);
                 }
             }
-            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Assert { cond, proof, .. } => {
+                self.visit_expr(cond);
+                if let Some(p) = proof {
+                    self.visit_block(p);
+                }
+            }
             Stmt::Mutate { body, .. }
             | Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
@@ -584,7 +589,16 @@ impl NodeIdAssigner {
                 }
                 self.visit_block(body);
             }
-            ExprKind::Quantifier { lo, hi, body, .. } => {
+            ExprKind::Quantifier {
+                triggers,
+                lo,
+                hi,
+                body,
+                ..
+            } => {
+                for t in triggers {
+                    self.visit_expr(t);
+                }
                 self.visit_expr(lo);
                 self.visit_expr(hi);
                 self.visit_expr(body);
@@ -844,7 +858,12 @@ impl NodeIdCollector {
                     self.visit_expr(v);
                 }
             }
-            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Assert { cond, proof, .. } => {
+                self.visit_expr(cond);
+                if let Some(p) = proof {
+                    self.visit_block(p);
+                }
+            }
             Stmt::Mutate { body, .. }
             | Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
@@ -1000,7 +1019,16 @@ impl NodeIdCollector {
                 }
                 self.visit_block(body);
             }
-            ExprKind::Quantifier { lo, hi, body, .. } => {
+            ExprKind::Quantifier {
+                triggers,
+                lo,
+                hi,
+                body,
+                ..
+            } => {
+                for t in triggers {
+                    self.visit_expr(t);
+                }
                 self.visit_expr(lo);
                 self.visit_expr(hi);
                 self.visit_expr(body);

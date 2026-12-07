@@ -13,6 +13,8 @@ impl CheckerCtx {
         let prev_bounds = self.cur_type_param_bounds.clone();
         let prev_unsafe = self.in_unsafe;
         let prev_ghost = self.in_ghost;
+        let prev_revealed = std::mem::take(&mut self.cur_revealed_fns);
+        let prev_gv_sorts = std::mem::take(&mut self.cur_ghost_view_sorts);
         let prev_floats = std::mem::take(&mut self.cur_float_sorts);
         let prev_bools = std::mem::take(&mut self.cur_bool_vars);
         let prev_shadowed_consts = std::mem::take(&mut self.cur_shadowed_consts);
@@ -369,6 +371,17 @@ impl CheckerCtx {
                         ),
                         BTreeMap::new(),
                     ));
+                } else if let Some(gvs) = self.ghost_view_sort_of_ty(&p.ty) {
+                    self.cur_ghost_view_sorts.insert(old_k.clone(), gvs);
+                    self.cur_ghost_view_sorts.insert(p.name.clone(), gvs);
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            old_k,
+                            Expr { kind: ExprKind::Ident(p.name.clone()), span: p.span, id: Default::default() },
+                            p.span,
+                        ),
+                        BTreeMap::new(),
+                    ));
                 } else if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&p.ty) {
                     if let Some(rec) = self.records.get(&rname).cloned() {
                         for fld in &rec.fields {
@@ -388,6 +401,17 @@ impl CheckerCtx {
                                         },
                                         span: p.span,
                                      id: Default::default() },
+                                    BTreeMap::new(),
+                                ));
+                            } else if let Some(gvs) = self.ghost_view_sort_of_ty(&fld.ty) {
+                                self.cur_ghost_view_sorts.insert(ok.clone(), gvs);
+                                self.cur_ghost_view_sorts.insert(fk.clone(), gvs);
+                                smt_premises.push((
+                                    Self::make_bind_eq(
+                                        ok,
+                                        Expr { kind: ExprKind::Ident(fk), span: p.span, id: Default::default() },
+                                        p.span,
+                                    ),
                                     BTreeMap::new(),
                                 ));
                             }
@@ -595,7 +619,16 @@ impl CheckerCtx {
                     ret_expr.span,
                 );
             }
+            let has_induct_attr = f.attrs.iter().any(|a| {
+                let n = a.name.as_str();
+                n == "verify.induct" || n == "induct" || n.ends_with(".induct")
+            });
             for ens in &f_canon.ensures {
+                if has_induct_attr
+                    && self.try_prove_ensures_by_induction(&f_canon, ens, Some(ret_expr), &smt_int_vars, &smt_premises)
+                {
+                    continue;
+                }
                 self.check_ensures(&f_canon, ens, Some(ret_expr), &env, &smt_int_vars, &smt_premises, &var_types);
             }
             // I4 + E1: Interprocedural Pure Return Summary Inference — automatically infer
@@ -706,7 +739,16 @@ impl CheckerCtx {
                 }
             }
         } else if !saw_return {
+            let has_induct_attr = f.attrs.iter().any(|a| {
+                let n = a.name.as_str();
+                n == "verify.induct" || n == "induct" || n.ends_with(".induct")
+            });
             for ens in &f_canon.ensures {
+                if has_induct_attr
+                    && self.try_prove_ensures_by_induction(&f_canon, ens, None, &smt_int_vars, &smt_premises)
+                {
+                    continue;
+                }
                 self.check_ensures(&f_canon, ens, None, &env, &smt_int_vars, &smt_premises, &var_types);
             }
         }
@@ -739,7 +781,8 @@ impl CheckerCtx {
                     self.diagnostics.extend(cf_diags);
                 }
             }
-            if !self.linear_records.is_empty() {
+        }
+        if !self.linear_records.is_empty() {
                 let infer_linear_ty = |e: &Expr, lmap: &BTreeMap<String, String>| -> Option<String> {
                     match &e.kind {
                         ExprKind::RecordLit { name, .. } => Some(name.clone()),
@@ -872,6 +915,7 @@ impl CheckerCtx {
                 );
                 self.diagnostics.extend(lin_diags);
             }
+        if !f.is_ghost {
             if crate::gpu_graph::has_kernel_attr(&f.attrs) {
                 for p in &f.params { self.check_kernel_precision(f, &p.ty, p.span); }
                 if let Some(ret) = &f.ret_ty { self.check_kernel_precision(f, ret, f.span); }
@@ -909,6 +953,8 @@ impl CheckerCtx {
         self.cur_type_param_bounds = prev_bounds;
         self.in_unsafe = prev_unsafe;
         self.in_ghost = prev_ghost;
+        self.cur_revealed_fns = prev_revealed;
+        self.cur_ghost_view_sorts = prev_gv_sorts;
         self.cur_float_sorts = prev_floats;
         self.cur_bool_vars = prev_bools;
         self.cur_shadowed_consts = prev_shadowed_consts;
@@ -1477,6 +1523,8 @@ impl CheckerCtx {
             kind: ExprKind::Quantifier {
                 is_forall: true,
                 var: "__q_elem_i".into(),
+                var_ty: None,
+                triggers: Vec::new(),
                 lo: Box::new(Expr { kind: ExprKind::Int(0), span , id: Default::default() }),
                 hi: Box::new(Expr {
                     kind: ExprKind::Call {
@@ -1506,6 +1554,228 @@ impl CheckerCtx {
                 Arc::clone(&self.smt_float_fns),
                 Arc::clone(&self.smt_fn_param_sorts),
             )
+            .with_revealed_fns(self.cur_revealed_fns.clone())
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_assert_by_proof(
+        &mut self,
+        cond: &Expr,
+        pblk: &Block,
+        span: Span,
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutable_vars: &BTreeSet<String>,
+        active_mutate: &mut Option<String>,
+    ) {
+        let prev_ghost = self.in_ghost;
+        let prev_revealed = self.cur_revealed_fns.clone();
+        let prev_gv = self.cur_ghost_view_sorts.clone();
+        self.in_ghost = true;
+        let mut p_env = env.clone();
+        let mut p_int_vars = smt_int_vars.clone();
+        let mut p_premises = smt_premises.clone();
+        let mut p_types = var_types.clone();
+        let mut p_mut = BTreeSet::new();
+        let mut p_sr = false;
+        let _ = self.check_block(
+            pblk,
+            cur_fn,
+            &mut p_env,
+            &mut p_int_vars,
+            &mut p_premises,
+            &mut p_types,
+            &mut p_mut,
+            active_mutate,
+            &mut p_sr,
+        );
+        self.check_expr(
+            cond,
+            cur_fn,
+            &mut p_env,
+            &mut p_int_vars,
+            &mut p_premises,
+            &p_types,
+            mutable_vars,
+            active_mutate,
+            &mut p_sr,
+        );
+        self.check_predicate_obligation(
+            cond,
+            None,
+            &p_env,
+            &p_int_vars,
+            &p_premises,
+            &format!("scoped `assert ... by` proof in `{}`", cur_fn.name),
+            "E0434",
+            "E0434",
+            span,
+        );
+        self.in_ghost = prev_ghost;
+        self.cur_revealed_fns = prev_revealed;
+        self.cur_ghost_view_sorts = prev_gv;
+        env.assume_expr(cond, None);
+        env.assume_float_expr(cond, None);
+        smt_premises.push((cond.clone(), BTreeMap::new()));
+    }
+
+    /// Automatic mathematical induction prover for `@verify.induct` lemmas/functions:
+    /// Proves `ens` over the first integer induction parameter `n` (`n >= 0`) by checking:
+    ///   1. Base case: `requires[n := 0] => ens[n := 0]`
+    ///   2. Inductive step: `requires && n > 0 && ens[n := n - 1] => ens`
+    /// Strictly Fail-Closed: returns `true` ONLY when BOTH base case and inductive step return `SmtOutcome::Proved`.
+    fn try_prove_ensures_by_induction(
+        &mut self,
+        f: &FnDecl,
+        ens: &Expr,
+        tail_expr: Option<&Expr>,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) -> bool {
+        let Some(ind_param) = f
+            .params
+            .iter()
+            .find(|p| self.is_int_type_name(&self.resolve_base_type(&p.ty).display_name()))
+        else {
+            return false;
+        };
+        let n_name = &ind_param.name;
+        // Require `n >= 0` (either in `f.requires` or verified by SMT premises) so natural-number
+        // induction is strictly well-founded!
+        let n_ge_0 = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Ge,
+                left: Box::new(Expr {
+                    kind: ExprKind::Ident(n_name.clone()),
+                    span: f.span,
+                    id: Default::default(),
+                }),
+                right: Box::new(Expr {
+                    kind: ExprKind::Int(0),
+                    span: f.span,
+                    id: Default::default(),
+                }),
+            },
+            span: f.span,
+            id: Default::default(),
+        };
+        let mut q_wf = self.new_smt_query();
+        self.declare_query_vars(&mut q_wf, smt_int_vars);
+        for (p, s) in smt_premises {
+            let _ = q_wf.add_premise_expr(p, s);
+        }
+        if q_wf.set_goal_expr(&n_ge_0, &BTreeMap::new()).is_err()
+            || !matches!(q_wf.solve(), SmtOutcome::Proved)
+        {
+            return false;
+        }
+
+        // Collect well-founded recursive pure functions referenced in `ens` / `tail_expr`
+        // so base & inductive step queries share ONE exact uninterpreted symbol per recursive fn
+        // paired with its sound one-step defining unfolding equation (avoiding k=4 fuel mismatch).
+        let mut rec_calls: Vec<(String, Vec<Expr>)> = Vec::new();
+        collect_expr_fn_calls_for_induct(ens, &mut rec_calls);
+        if let Some(te) = tail_expr {
+            collect_expr_fn_calls_for_induct(te, &mut rec_calls);
+        }
+        let mut wf_rec_fns: BTreeSet<String> = BTreeSet::new();
+        let mut wf_unfoldings: Vec<(String, Vec<Expr>)> = Vec::new();
+        for (fname, args) in rec_calls {
+            let Some(rf) = self.smt_pure_fns.get(&fname) else {
+                continue;
+            };
+            let is_opaque = rf.attrs.iter().any(|a| {
+                let n = a.name.as_str();
+                n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+            }) && !self.cur_revealed_fns.contains(&rf.name);
+            if is_opaque {
+                continue;
+            }
+            if is_well_founded_nat_rec_fn(rf) {
+                wf_rec_fns.insert(fname.clone());
+                wf_unfoldings.push((fname, args));
+            }
+        }
+
+        // 1. Base case (`n == 0`)
+        let mut q_base = self.new_smt_query().with_uninterpreted_rec_fns(wf_rec_fns.clone());
+        self.declare_query_vars(&mut q_base, smt_int_vars);
+        if f.ret_ty.is_some() {
+            q_base.declare_int("result".to_string());
+        }
+        for (p, s) in smt_premises {
+            let _ = q_base.add_premise_expr(p, s);
+        }
+        q_base.premises.push(format!("(= {} 0)", crate::smt::smt_ident(n_name)));
+        for (fname, args) in &wf_unfoldings {
+            let _ = q_base.add_rec_fn_unfolding_premise(fname, args);
+        }
+        if let Some(te) = tail_expr {
+            let _ = q_base.add_binding_eq("result", te, &BTreeMap::new());
+        }
+        if q_base.set_goal_expr(ens, &BTreeMap::new()).is_err()
+            || !matches!(q_base.solve(), SmtOutcome::Proved)
+        {
+            return false;
+        }
+
+        // 2. Inductive step (`n > 0` and IH `ens[n := n - 1]` -> `ens`)
+        let mut ih_map = BTreeMap::new();
+        ih_map.insert(
+            n_name.clone(),
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Sub,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Ident(n_name.clone()),
+                        span: ens.span,
+                        id: Default::default(),
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(1),
+                        span: ens.span,
+                        id: Default::default(),
+                    }),
+                },
+                span: ens.span,
+                id: Default::default(),
+            },
+        );
+        let ih_expr = substitute_expr_idents(ens, &ih_map);
+        let mut q_step = self.new_smt_query().with_uninterpreted_rec_fns(wf_rec_fns);
+        self.declare_query_vars(&mut q_step, smt_int_vars);
+        if f.ret_ty.is_some() {
+            q_step.declare_int("result".to_string());
+        }
+        for (p, s) in smt_premises {
+            let _ = q_step.add_premise_expr(p, s);
+        }
+        q_step.premises.push(format!("(> {} 0)", crate::smt::smt_ident(n_name)));
+        if q_step.add_premise_expr(&ih_expr, &BTreeMap::new()).is_err() {
+            return false;
+        }
+        for (fname, args) in &wf_unfoldings {
+            let _ = q_step.add_rec_fn_unfolding_premise(fname, args);
+        }
+        if let Some(te) = tail_expr {
+            let _ = q_step.add_binding_eq("result", te, &BTreeMap::new());
+        }
+        if q_step.set_goal_expr(ens, &BTreeMap::new()).is_err()
+            || !matches!(q_step.solve(), SmtOutcome::Proved)
+        {
+            return false;
+        }
+
+        self.proofs.push(ProofRecord {
+            obligation: format!("@verify.induct base+step induction for ensures on `{}`", f.name),
+            tier: ProofTier::L1Smt,
+            span: ens.span,
+        });
+        true
     }
 
     pub(super) fn float_scalar_of_ty(&self, ty: &TypeExpr) -> Option<ScalarKind> {
@@ -1560,6 +1830,12 @@ impl CheckerCtx {
             if name == "Bool" && args.is_empty() {
                 if var_name != "_" {
                     self.cur_bool_vars.insert(var_name.to_string());
+                }
+                return;
+            }
+            if let Some(gvs) = self.ghost_view_sort_of_ty(ty) {
+                if var_name != "_" {
+                    self.cur_ghost_view_sorts.insert(var_name.to_string(), gvs);
                 }
                 return;
             }
@@ -1990,9 +2266,15 @@ impl CheckerCtx {
                                 ));
                             }
                             if allow_smt_bind_eq
-                                && (self.is_int_ty(&fty) || self.is_float_ty(&fty) || self.is_bool_ty(&fty))
+                                && (self.is_int_ty(&fty)
+                                    || self.is_float_ty(&fty)
+                                    || self.is_bool_ty(&fty)
+                                    || self.ghost_view_sort_of_ty(&fty).is_some())
                                 && self.expr_smt_encodable(&fexpr)
                             {
+                                if let Some(gvs) = self.ghost_view_sort_of_ty(&fty) {
+                                    self.cur_ghost_view_sorts.insert(fkey.clone(), gvs);
+                                }
                                 smt_premises.push((
                                     Self::make_bind_eq(fkey, fexpr.clone(), fexpr.span),
                                     BTreeMap::new(),
@@ -2184,36 +2466,59 @@ impl CheckerCtx {
                             env,
                             smt_premises,
                         );
+                    } else if let Some(gvs) = self.ghost_view_sort_of_ty(&effective_ty) {
+                        self.cur_ghost_view_sorts.insert(name.clone(), gvs);
+                        if allow_smt_bind_eq && self.expr_smt_encodable(&rhs_for_smt) {
+                            smt_premises.push((
+                                Self::make_bind_eq(name.clone(), rhs_for_smt.clone(), *span),
+                                BTreeMap::new(),
+                            ));
+                        }
                     }
                 }
-                Stmt::Assert { cond, span } => {
-                    self.check_expr(
-                        cond,
-                        cur_fn,
-                        env,
-                        smt_int_vars,
-                        smt_premises,
-                        var_types,
-                        mutable_vars,
-                        active_mutate,
-                        saw_return,
-                    );
-                    if self.in_ghost || cur_fn.is_ghost {
-                        self.check_predicate_obligation(
+                Stmt::Assert { cond, proof, span } => {
+                    if let Some(pblk) = proof {
+                        self.check_assert_by_proof(
                             cond,
-                            None,
+                            pblk,
+                            *span,
+                            cur_fn,
                             env,
                             smt_int_vars,
                             smt_premises,
-                            &format!("ghost assertion in `{}`", cur_fn.name),
-                            "E0434",
-                            "E0434",
-                            *span,
+                            var_types,
+                            mutable_vars,
+                            active_mutate,
                         );
+                    } else {
+                        self.check_expr(
+                            cond,
+                            cur_fn,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            var_types,
+                            mutable_vars,
+                            active_mutate,
+                            saw_return,
+                        );
+                        if self.in_ghost || cur_fn.is_ghost {
+                            self.check_predicate_obligation(
+                                cond,
+                                None,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                &format!("ghost assertion in `{}`", cur_fn.name),
+                                "E0434",
+                                "E0434",
+                                *span,
+                            );
+                        }
+                        env.assume_expr(cond, None);
+                        env.assume_float_expr(cond, None);
+                        smt_premises.push((cond.clone(), BTreeMap::new()));
                     }
-                    env.assume_expr(cond, None);
-                    env.assume_float_expr(cond, None);
-                    smt_premises.push((cond.clone(), BTreeMap::new()));
                 }
                 Stmt::Assign {
                     id: stmt_id,
@@ -2537,7 +2842,12 @@ impl CheckerCtx {
                                 }
                             } else if expected_ty_opt
                                 .as_ref()
-                                .is_some_and(|t| self.is_int_type_name(&t.display_name()) || self.is_float_ty(t) || self.is_bool_ty(t))
+                                .is_some_and(|t| {
+                                    self.is_int_type_name(&t.display_name())
+                                        || self.is_float_ty(t)
+                                        || self.is_bool_ty(t)
+                                        || self.ghost_view_sort_of_ty(t).is_some()
+                                })
                                 && self.expr_smt_encodable(&new_expr)
                             {
                                 // Sound SSA renaming in `smt_premises`: preserves `old(x)` & loop inductive relations!
@@ -2547,6 +2857,9 @@ impl CheckerCtx {
                                 } else if expected_ty_opt.as_ref().is_some_and(|t| self.is_bool_ty(t)) {
                                     self.cur_bool_vars.insert(prev_name.clone());
                                     self.cur_bool_vars.insert(vname.clone());
+                                } else if let Some(gvs) = expected_ty_opt.as_ref().and_then(|t| self.ghost_view_sort_of_ty(t)) {
+                                    self.cur_ghost_view_sorts.insert(prev_name.clone(), gvs);
+                                    self.cur_ghost_view_sorts.insert(vname.clone(), gvs);
                                 } else {
                                     smt_int_vars.insert(prev_name.clone());
                                     smt_int_vars.insert(vname.clone());
@@ -2696,6 +3009,21 @@ impl CheckerCtx {
                                              id: Default::default() },
                                         };
                                         let field_decl = rec.fields.iter().find(|f| f.name == *field);
+                                        if self.in_ghost
+                                            && !cur_fn.is_ghost
+                                            && !field_decl.is_some_and(|f| f.is_ghost)
+                                        {
+                                            self.diagnostics.push(Diagnostic {
+                                                code: "E0702".into(),
+                                                message: format!(
+                                                    "ghost block cannot mutate non-ghost field `{}.{}`",
+                                                    var, field
+                                                ),
+                                                span: *span,
+                                                notes: vec!["only `ghost` fields may be updated inside a `ghost { ... }` block".into()],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
                                         if let Some(fdecl) = field_decl {
                                             if let Some(bw) = fdecl.bit_width {
                                                 if !self.is_bool_ty(&fdecl.ty) {
@@ -2831,7 +3159,10 @@ impl CheckerCtx {
                                             env.set_float(fkey.clone(), lo, hi);
                                         }
                                         let is_scalar_field = field_decl.is_some_and(|f| {
-                                            self.is_int_ty(&f.ty) || self.is_float_ty(&f.ty) || self.is_bool_ty(&f.ty)
+                                            self.is_int_ty(&f.ty)
+                                                || self.is_float_ty(&f.ty)
+                                                || self.is_bool_ty(&f.ty)
+                                                || self.ghost_view_sort_of_ty(&f.ty).is_some()
                                         });
                                         if is_scalar_field && self.expr_smt_encodable(&new_val_expr) {
                                             let prev_fkey = self.fresh_internal_name(&format!("__ssa_{}_{}", var, field));
@@ -2841,6 +3172,9 @@ impl CheckerCtx {
                                             } else if field_decl.is_some_and(|f| self.is_bool_ty(&f.ty)) {
                                                 self.cur_bool_vars.insert(prev_fkey.clone());
                                                 self.cur_bool_vars.insert(fkey.clone());
+                                            } else if let Some(gvs) = field_decl.and_then(|f| self.ghost_view_sort_of_ty(&f.ty)) {
+                                                self.cur_ghost_view_sorts.insert(prev_fkey.clone(), gvs);
+                                                self.cur_ghost_view_sorts.insert(fkey.clone(), gvs);
                                             } else {
                                                 smt_int_vars.insert(prev_fkey.clone());
                                                 smt_int_vars.insert(fkey.clone());
@@ -4433,7 +4767,7 @@ impl CheckerCtx {
                     let prev_ghost = self.in_ghost;
                     self.in_ghost = true;
                     let mut g_types = var_types.clone();
-                    let mut g_mut = BTreeSet::new();
+                    let mut g_mut = mutable_vars.clone();
                     let mut g_sr = false;
                     let _ = self.check_block(
                         body,
@@ -6101,4 +6435,214 @@ impl CheckerCtx {
         }
         out
     }
+}
+
+fn collect_expr_fn_calls_for_induct(e: &Expr, out: &mut Vec<(String, Vec<Expr>)>) {
+    match &e.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(fname) = &callee.kind {
+                let arg_exprs: Vec<Expr> = args.iter().map(|a| a.value.clone()).collect();
+                out.push((fname.clone(), arg_exprs));
+            }
+            for a in args {
+                collect_expr_fn_calls_for_induct(&a.value, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_expr_fn_calls_for_induct(left, out);
+            collect_expr_fn_calls_for_induct(right, out);
+        }
+        ExprKind::Unary { expr, .. } => collect_expr_fn_calls_for_induct(expr, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_expr_fn_calls_for_induct(cond, out);
+            if let Some(t) = &then_block.tail {
+                collect_expr_fn_calls_for_induct(t, out);
+            }
+            if let Some(eb) = else_branch {
+                collect_expr_fn_calls_for_induct(eb, out);
+            }
+        }
+        ExprKind::Block(b) => {
+            if let Some(t) = &b.tail {
+                collect_expr_fn_calls_for_induct(t, out);
+            }
+        }
+        ExprKind::Quantifier { body, .. } => collect_expr_fn_calls_for_induct(body, out),
+        _ => {}
+    }
+}
+
+fn expr_contains_call_to(e: &Expr, target: &str) -> bool {
+    match &e.kind {
+        ExprKind::Call { callee, args } => {
+            if matches!(&callee.kind, ExprKind::Ident(n) if n == target) {
+                return true;
+            }
+            args.iter().any(|a| expr_contains_call_to(&a.value, target))
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_contains_call_to(left, target) || expr_contains_call_to(right, target)
+        }
+        ExprKind::Unary { expr, .. } => expr_contains_call_to(expr, target),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_contains_call_to(cond, target)
+                || block_contains_call_to(then_block, target)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|eb| expr_contains_call_to(eb, target))
+        }
+        ExprKind::Block(b) => block_contains_call_to(b, target),
+        _ => false,
+    }
+}
+
+fn block_contains_call_to(b: &Block, target: &str) -> bool {
+    b.stmts.iter().any(|s| match s {
+        Stmt::Let { value, .. } => expr_contains_call_to(value, target),
+        Stmt::Return { value: Some(v), .. } => expr_contains_call_to(v, target),
+        Stmt::Expr { expr, .. } => expr_contains_call_to(expr, target),
+        _ => false,
+    }) || b.tail.as_deref().is_some_and(|t| expr_contains_call_to(t, target))
+}
+
+fn all_self_calls_strictly_decrease_param(
+    e: &Expr,
+    target: &str,
+    param_idx: usize,
+    param_name: &str,
+) -> bool {
+    match &e.kind {
+        ExprKind::Call { callee, args } => {
+            if matches!(&callee.kind, ExprKind::Ident(n) if n == target) {
+                let Some(arg) = args.get(param_idx) else {
+                    return false;
+                };
+                let strictly_smaller = matches!(
+                    &arg.value.kind,
+                    ExprKind::Binary { op: BinOp::Sub, left, right }
+                        if matches!(&left.kind, ExprKind::Ident(v) if v == param_name)
+                        && matches!(&right.kind, ExprKind::Int(k) if *k >= 1)
+                );
+                if !strictly_smaller {
+                    return false;
+                }
+            }
+            args.iter()
+                .all(|a| all_self_calls_strictly_decrease_param(&a.value, target, param_idx, param_name))
+        }
+        ExprKind::Binary { left, right, .. } => {
+            all_self_calls_strictly_decrease_param(left, target, param_idx, param_name)
+                && all_self_calls_strictly_decrease_param(right, target, param_idx, param_name)
+        }
+        ExprKind::Unary { expr, .. } => {
+            all_self_calls_strictly_decrease_param(expr, target, param_idx, param_name)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            !expr_contains_call_to(cond, target)
+                && then_block.stmts.is_empty()
+                && then_block.tail.as_deref().is_none_or(|t| {
+                    all_self_calls_strictly_decrease_param(t, target, param_idx, param_name)
+                })
+                && else_branch.as_deref().is_none_or(|eb| {
+                    all_self_calls_strictly_decrease_param(eb, target, param_idx, param_name)
+                })
+        }
+        ExprKind::Block(b) => {
+            b.stmts.is_empty()
+                && b.tail.as_deref().is_none_or(|t| {
+                    all_self_calls_strictly_decrease_param(t, target, param_idx, param_name)
+                })
+        }
+        _ => true,
+    }
+}
+
+/// Sound structural well-foundedness check for natural-number recursive `pure fn`s:
+/// verifies that the function is genuinely self-recursive with a terminating base guard
+/// (`p <= c`, `p < c`, or `p == 0` with `c >= 0`) and that EVERY recursive self-call
+/// strictly decreases `p` by a positive integer literal `k >= 1` (`p - k`).
+/// Non-terminating definitions like `fn bogus(n Int) Int { 1 + bogus(n) }` are strictly rejected.
+fn is_well_founded_nat_rec_fn(f: &FnDecl) -> bool {
+    if !f.is_pure || f.params.is_empty() {
+        return false;
+    }
+    if !block_contains_call_to(&f.body, &f.name) {
+        return false;
+    }
+    if !f.body.stmts.is_empty() {
+        return false;
+    }
+    let Some(tail) = f.body.tail.as_deref() else {
+        return false;
+    };
+    let ExprKind::If {
+        cond,
+        then_block,
+        else_branch: Some(else_expr),
+    } = &tail.kind
+    else {
+        return false;
+    };
+    if expr_contains_call_to(cond, &f.name) {
+        return false;
+    }
+    for (pidx, p) in f.params.iter().enumerate() {
+        let pname = &p.name;
+        let is_base_then = match &cond.kind {
+            ExprKind::Binary { op: BinOp::Le, left, right } => {
+                matches!(&left.kind, ExprKind::Ident(v) if v == pname)
+                    && matches!(&right.kind, ExprKind::Int(c) if *c >= 0)
+            }
+            ExprKind::Binary { op: BinOp::Lt, left, right } => {
+                matches!(&left.kind, ExprKind::Ident(v) if v == pname)
+                    && matches!(&right.kind, ExprKind::Int(c) if *c >= 1)
+            }
+            ExprKind::Binary { op: BinOp::Eq, left, right } => {
+                matches!(&left.kind, ExprKind::Ident(v) if v == pname)
+                    && matches!(&right.kind, ExprKind::Int(0))
+            }
+            _ => false,
+        };
+        if is_base_then
+            && !block_contains_call_to(then_block, &f.name)
+            && expr_contains_call_to(else_expr, &f.name)
+            && all_self_calls_strictly_decrease_param(else_expr, &f.name, pidx, pname)
+        {
+            return true;
+        }
+        let is_rec_then = match &cond.kind {
+            ExprKind::Binary { op: BinOp::Gt, left, right } => {
+                matches!(&left.kind, ExprKind::Ident(v) if v == pname)
+                    && matches!(&right.kind, ExprKind::Int(c) if *c >= 0)
+            }
+            ExprKind::Binary { op: BinOp::Ge, left, right } => {
+                matches!(&left.kind, ExprKind::Ident(v) if v == pname)
+                    && matches!(&right.kind, ExprKind::Int(c) if *c >= 1)
+            }
+            _ => false,
+        };
+        if is_rec_then
+            && !expr_contains_call_to(else_expr, &f.name)
+            && block_contains_call_to(then_block, &f.name)
+            && then_block.stmts.is_empty()
+            && then_block.tail.as_deref().is_some_and(|t| {
+                all_self_calls_strictly_decrease_param(t, &f.name, pidx, pname)
+            })
+        {
+            return true;
+        }
+    }
+    false
 }

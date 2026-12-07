@@ -648,6 +648,8 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
         ExprKind::Quantifier {
             is_forall,
             var,
+            var_ty,
+            triggers,
             lo,
             hi,
             body,
@@ -657,6 +659,11 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             ExprKind::Quantifier {
                 is_forall: *is_forall,
                 var: var.clone(),
+                var_ty: var_ty.clone(),
+                triggers: triggers
+                    .iter()
+                    .map(|t| substitute_expr_idents(t, &inner_map))
+                    .collect(),
                 lo: Box::new(substitute_expr_idents(lo, map)),
                 hi: Box::new(substitute_expr_idents(hi, map)),
                 body: Box::new(substitute_expr_idents(body, &inner_map)),
@@ -741,6 +748,8 @@ pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix:
             ExprKind::Quantifier {
                 is_forall,
                 var,
+                var_ty,
+                triggers,
                 lo,
                 hi,
                 body,
@@ -750,6 +759,11 @@ pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix:
                 ExprKind::Quantifier {
                     is_forall: *is_forall,
                     var: var.clone(),
+                    var_ty: var_ty.clone(),
+                    triggers: triggers
+                        .iter()
+                        .map(|t| rewrite(t, &inner_fields, prefix))
+                        .collect(),
                     lo: Box::new(rewrite(lo, fields, prefix)),
                     hi: Box::new(rewrite(hi, fields, prefix)),
                     body: Box::new(rewrite(body, &inner_fields, prefix)),

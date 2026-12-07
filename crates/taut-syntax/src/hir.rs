@@ -161,6 +161,9 @@ pub struct GhostErasurePlan {
     /// Record name -> set of `ghost` field names to erase from runtime layout and writes.
     #[serde(default)]
     pub ghost_fields: BTreeMap<String, BTreeSet<String>>,
+    /// Whole `ghost record` / `ghost linear record` type names erased completely from runtime layout & codegen.
+    #[serde(default)]
+    pub ghost_records: BTreeSet<String>,
     /// Top-level `ghost fn`s and specification-only `pure fn`s that observe ghost fields
     /// (erased completely from runtime codegen).
     #[serde(default)]
@@ -169,7 +172,9 @@ pub struct GhostErasurePlan {
 
 impl GhostErasurePlan {
     pub fn is_empty(&self) -> bool {
-        self.ghost_fields.is_empty() && self.erased_spec_fns.is_empty()
+        self.ghost_fields.is_empty()
+            && self.ghost_records.is_empty()
+            && self.erased_spec_fns.is_empty()
     }
 
     pub fn is_ghost_field(&self, record_name: &str, field_name: &str) -> bool {
@@ -210,8 +215,11 @@ pub fn expr_references_ghost_field(
             Stmt::Return { value, .. } => value
                 .as_ref()
                 .is_some_and(|v| expr_references_ghost_field(v, ghost_fields, self_record)),
-            Stmt::Assert { cond, .. } => {
+            Stmt::Assert { cond, proof, .. } => {
                 expr_references_ghost_field(cond, ghost_fields, self_record)
+                    || proof
+                        .as_ref()
+                        .is_some_and(|p| walk_block(p, ghost_fields, self_record))
             }
             Stmt::Mutate { body, .. }
             | Stmt::Phase { body, .. }
@@ -315,8 +323,17 @@ pub fn expr_references_ghost_field(
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             walk_block(b, ghost_fields, self_record)
         }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_references_ghost_field(lo, ghost_fields, self_record)
+        ExprKind::Quantifier {
+            triggers,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            triggers
+                .iter()
+                .any(|t| expr_references_ghost_field(t, ghost_fields, self_record))
+                || expr_references_ghost_field(lo, ghost_fields, self_record)
                 || expr_references_ghost_field(hi, ghost_fields, self_record)
                 || expr_references_ghost_field(body, ghost_fields, self_record)
         }
