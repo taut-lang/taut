@@ -466,23 +466,42 @@ pub(super) fn discover_packages_rec(dir: &Path, is_root: bool, out: &mut Vec<Pat
 pub(super) struct PackageExports {
     #[allow(dead_code)]
     pub(super) package_id: u32,
+    /// Package root ID (shared across all subpackages under the same `taut.toml` or `std/` root).
+    pub(super) pkg_root_id: u32,
     /// All package IDs whose files belong to this logical package (includes preloaded sibling files).
     pub(super) included_pkgs: BTreeSet<u32>,
     pub(super) stem: String,
     /// Publicly exported symbol name -> actual lowered/resolved symbol name in merged `Program`.
     pub(super) pub_symbols: BTreeMap<String, String>,
+    /// Package-private (`pub(pkg)`) symbol name -> actual lowered/resolved symbol name.
+    pub(super) pkg_symbols: BTreeMap<String, String>,
     /// Publicly exported symbol name -> defining package ID(s) for strict visibility checking.
     pub(super) pub_symbol_pkgs: BTreeMap<String, BTreeSet<u32>>,
-    /// All top-level symbol names defined in this package (pub + private) for clearer diagnostics.
+    /// All top-level symbol names defined in this package (pub + pub(pkg) + private) for clearer diagnostics.
     pub(super) all_symbols: BTreeSet<String>,
     /// Publicly exported attribute short name -> canonical resolved attribute ID
     /// (e.g. `"get" -> "std.web.app.get"` or `"kernel" -> "gpu.kernel"`).
     pub(super) pub_attrs: BTreeMap<String, String>,
-    /// All attribute short names declared in this package (pub + private) for `E0105` privacy checks.
+    /// Package-private (`pub(pkg)`) attribute short name -> canonical resolved attribute ID.
+    pub(super) pkg_attrs: BTreeMap<String, String>,
+    /// All attribute short names declared in this package (pub + pub(pkg) + private) for `E0105` privacy checks.
     pub(super) all_attrs: BTreeSet<String>,
 }
 
 impl PackageExports {
+    pub(super) fn effective_for_caller(&self, caller_root_id: u32) -> Self {
+        let mut out = self.clone();
+        if caller_root_id != 0 && self.pkg_root_id == caller_root_id {
+            for (k, v) in &self.pkg_symbols {
+                out.pub_symbols.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            for (k, v) in &self.pkg_attrs {
+                out.pub_attrs.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        out
+    }
+
     pub(super) fn included_pkgs_vec(&self) -> Vec<u32> {
         let mut out: Vec<u32> = self.included_pkgs.iter().copied().collect();
         if out.is_empty() && self.package_id != 0 {
@@ -531,6 +550,8 @@ pub(super) struct ProjectLoader {
     pub(super) loaded_files: BTreeSet<PathBuf>,
     pub(super) source_files: Vec<String>,
     pub(super) file_packages: Vec<u32>,
+    pub(super) file_pkg_roots: Vec<u32>,
+    pub(super) pkg_root_ids: BTreeMap<PathBuf, u32>,
     pub(super) test_file_ids: Vec<u32>,
     pub(super) file_visibility: Vec<FileVisibility>,
     pub(super) next_package_id: u32,
@@ -617,6 +638,8 @@ pub fn load_package_with_overlays(
         loaded_files: BTreeSet::new(),
         source_files: vec!["<inline>".to_string()],
         file_packages: vec![0],
+        file_pkg_roots: vec![0],
+        pkg_root_ids: BTreeMap::new(),
         test_file_ids: Vec::new(),
         file_visibility: vec![FileVisibility::default()],
         next_package_id: 1,
@@ -657,6 +680,7 @@ pub fn load_package_with_overlays(
         items: loader.out_items,
         source_files: loader.source_files,
         file_packages: loader.file_packages,
+        file_pkg_roots: loader.file_pkg_roots,
         test_file_ids: loader.test_file_ids,
         file_visibility: loader.file_visibility,
         build_config: loader.build_config,

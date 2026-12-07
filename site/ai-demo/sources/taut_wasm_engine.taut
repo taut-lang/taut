@@ -62,14 +62,14 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
     if blen < 24 {
         return json.to_json_string(GgufErrorJson { ok = false, error = "header too short" })
     }
-    let magic = bytes_read_u32_le(hdr, 0) as Int
+    let magic = hdr.read_u32_le(0) as Int
     if magic != gguf.GGUF_MAGIC_LE {
         return json.to_json_string(GgufErrorJson { ok = false, error = "invalid GGUF magic" })
     }
 
-    let ver = bytes_read_u32_le(hdr, 4) as Int
-    let n_tensors = bytes_read_u64_le(hdr, 8) as Int
-    let n_kv = bytes_read_u64_le(hdr, 16) as Int
+    let ver = hdr.read_u32_le(4) as Int
+    let n_tensors = hdr.read_u64_le(8) as Int
+    let n_kv = hdr.read_u64_le(16) as Int
 
     var arch_start = -1
     var arch_len = 0
@@ -92,15 +92,15 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
         let (ks, kl, o1) = gguf.gguf_read_str_range(hdr, off)
         off = o1
         if off + 4 > blen { break }
-        let vt = bytes_read_u32_le(hdr, off) as Int
+        let vt = hdr.read_u32_le(off) as Int
         off += 4
 
-        if bytes_eq_text_range(hdr, ks, kl, "general.architecture") && vt == gguf.GGUF_TYPE_STRING {
+        if hdr.eq_text_range(ks, kl, "general.architecture") && vt == gguf.GGUF_TYPE_STRING {
             let (as0, al0, o2) = gguf.gguf_read_str_range(hdr, off)
             arch_start = as0
             arch_len = al0
             off = o2
-        } else if bytes_eq_text_range(hdr, ks, kl, "general.alignment") {
+        } else if hdr.eq_text_range(ks, kl, "general.alignment") {
             let (al, o2) = gguf.gguf_read_int(hdr, off, vt)
             if al > 0 { alignment = al }
             off = o2
@@ -129,22 +129,22 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
             if v > 0 { head_dim = v }
             off = o2
         } else if gguf.gguf_range_ends_with(hdr, ks, kl, ".rope.freq_base") && vt == gguf.GGUF_TYPE_FLOAT32 {
-            rope_theta_u32 = bytes_read_u32_le(hdr, off) as Int
+            rope_theta_u32 = hdr.read_u32_le(off) as Int
             off += 4
         } else if gguf.gguf_range_ends_with(hdr, ks, kl, ".attention.layer_norm_rms_epsilon") && vt == gguf.GGUF_TYPE_FLOAT32 {
-            rms_eps_u32 = bytes_read_u32_le(hdr, off) as Int
+            rms_eps_u32 = hdr.read_u32_le(off) as Int
             off += 4
-        } else if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.bos_token_id") {
+        } else if hdr.eq_text_range(ks, kl, "tokenizer.ggml.bos_token_id") {
             let (v, o2) = gguf.gguf_read_int(hdr, off, vt)
             bos_id = v
             off = o2
-        } else if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.eos_token_id") {
+        } else if hdr.eq_text_range(ks, kl, "tokenizer.ggml.eos_token_id") {
             let (v, o2) = gguf.gguf_read_int(hdr, off, vt)
             eos_id = v
             off = o2
-        } else if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.tokens") && vt == gguf.GGUF_TYPE_ARRAY {
+        } else if hdr.eq_text_range(ks, kl, "tokenizer.ggml.tokens") && vt == gguf.GGUF_TYPE_ARRAY {
             if off + 12 <= blen {
-                vocab_size = bytes_read_u64_le(hdr, off + 4) as Int
+                vocab_size = hdr.read_u64_le(off + 4) as Int
             }
             off = gguf.gguf_skip_val(hdr, off, vt)
         } else {
@@ -162,14 +162,14 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
         let (ts, tl, o1) = gguf.gguf_read_str_range(hdr, off)
         off = o1
         if off + 4 > blen { break }
-        let ndims = bytes_read_u32_le(hdr, off) as Int
+        let ndims = hdr.read_u32_le(off) as Int
         off += 4
         var d0 = 1
         var d1 = 1
         var total_el = 1
         var di = 0
         while di < ndims && off + 8 <= blen {
-            let dim_v = bytes_read_u64_le(hdr, off) as Int
+            let dim_v = hdr.read_u64_le(off) as Int
             if di == 0 { d0 = dim_v }
             if di == 1 { d1 = dim_v }
             total_el = total_el * dim_v
@@ -177,13 +177,13 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
             di += 1
         }
         if off + 12 > blen { break }
-        let ggml_ty = bytes_read_u32_le(hdr, off) as Int
-        let rel_off = bytes_read_u64_le(hdr, off + 4) as Int
+        let ggml_ty = hdr.read_u32_le(off) as Int
+        let rel_off = hdr.read_u64_le(off + 4) as Int
         off += 12
         let tbytes = if total_el > 0 { gguf.ggml_tensor_bytes(total_el, ggml_ty) } else { 0 }
 
         tensors = push(tensors, GgufTensorJson {
-            name = bytes_slice_to_text(hdr, ts, ts + tl),
+            name = hdr.slice_to_text(ts, ts + tl),
             ty = ggml_ty,
             d0,
             d1,
@@ -197,7 +197,7 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
     let rem = off % safe_align
     let data_start = if rem == 0 { off } else { off + (safe_align - rem) }
     let arch_name = if arch_start >= 0 && arch_len > 0 {
-        bytes_slice_to_text(hdr, arch_start, arch_start + arch_len)
+        hdr.slice_to_text(arch_start, arch_start + arch_len)
     } else {
         "llama"
     }
@@ -263,8 +263,8 @@ pub pure fn sample_next_token(
     }
 
     let k = if top_k < 1 { 1 } else if top_k > 64 { 64 } else if top_k > n { n } else { top_k }
-    var top_vals = list_filled(k, -1000000000.0f32)
-    var top_ids = list_filled(k, 0)
+    var top_vals = List.filled(k, -1000000000.0f32)
+    var top_ids = List.filled(k, 0)
 
     var i = 0
     while i < n {
@@ -284,7 +284,7 @@ pub pure fn sample_next_token(
 
     let inv_temp = 1000.0f32 / (temp_milli as Float32)
     let max_v = top_vals[0]
-    var probs = list_filled(k, 0.0f32)
+    var probs = List.filled(k, 0.0f32)
     var psum Float32 = 0.0f32
     var j = 0
     while j < k {
@@ -336,10 +336,10 @@ pure fn cpu_embed_q4_0_into(w Bytes, tok_id Int, d_model Int, inout out List[Flo
     let row_off = tok_id * n_blks * 18
     for blk in 0..n_blks {
         let bo = row_off + blk * 18
-        let scale = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
+        let scale = gpu_u16_bits_to_f32(w.read_u16_le(bo) as Int)
         let base = blk * 32
         for j in 0..16 {
-            let b = bytes_get(w, bo + 2 + j) as Int
+            let b = w[bo + 2 + j] as Int
             out[base + j] = (((b & 15) - 8) as Float32) * scale
             out[base + j + 16] = ((((b >> 4) & 15) - 8) as Float32) * scale
         }
@@ -351,10 +351,10 @@ pure fn cpu_embed_q8_0_into(w Bytes, tok_id Int, d_model Int, inout out List[Flo
     let row_off = tok_id * n_blks * 34
     for blk in 0..n_blks {
         let bo = row_off + blk * 34
-        let scale = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
+        let scale = gpu_u16_bits_to_f32(w.read_u16_le(bo) as Int)
         let base = blk * 32
         for j in 0..32 {
-            out[base + j] = gpu_u8_to_i8_f32(bytes_get(w, bo + 2 + j) as Int) * scale
+            out[base + j] = gpu_u8_to_i8_f32(w[bo + 2 + j] as Int) * scale
         }
     }
 }
@@ -367,13 +367,13 @@ pure fn cpu_rmsnorm_into(x List[Float32], w_f32 Bytes, d Int, eps Float, inout o
     }
     let inv = if d > 0 { gpu_rsqrt(ss / (d as Float32) + (eps as Float32)) } else { 1.0f32 }
     for k in 0..d {
-        let wk = f32_from_bits(bytes_read_u32_le(w_f32, k * 4) as Int)
+        let wk = Float32.from_bits(w_f32.read_u32_le(k * 4) as Int)
         out[k] = x[k] * inv * wk
     }
 }
 
 pub pure fn cpu_rmsnorm(x List[Float32], w_f32 Bytes, d Int, eps Float) List[Float32] {
-    var out = list_filled(d, 0.0f32)
+    var out = List.filled(d, 0.0f32)
     cpu_rmsnorm_into(x, w_f32, d, eps, out)
     out
 }
@@ -386,11 +386,11 @@ pure fn cpu_q4_0_gemv_into(w Bytes, x List[Float32], n_rows Int, k_dim Int, inou
         var acc Float32 = 0.0
         for blk in 0..n_blks {
             let bo = rbase + blk * 18
-            let scale = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
+            let scale = gpu_u16_bits_to_f32(w.read_u16_le(bo) as Int)
             let xb = blk * 32
             var bsum Float32 = 0.0
             for j in 0..16 {
-                let b = bytes_get(w, bo + 2 + j) as Int
+                let b = w[bo + 2 + j] as Int
                 bsum = bsum + (((b & 15) - 8) as Float32) * x[xb + j]
                 bsum = bsum + ((((b >> 4) & 15) - 8) as Float32) * x[xb + j + 16]
             }
@@ -401,7 +401,7 @@ pure fn cpu_q4_0_gemv_into(w Bytes, x List[Float32], n_rows Int, k_dim Int, inou
 }
 
 pub pure fn cpu_q4_0_gemv(w Bytes, x List[Float32], n_rows Int, k_dim Int) List[Float32] {
-    var out = list_filled(n_rows, 0.0f32)
+    var out = List.filled(n_rows, 0.0f32)
     cpu_q4_0_gemv_into(w, x, n_rows, k_dim, out)
     out
 }
@@ -414,13 +414,13 @@ pure fn cpu_q4_1_gemv_into(w Bytes, x List[Float32], n_rows Int, k_dim Int, inou
         var acc Float32 = 0.0
         for blk in 0..n_blks {
             let bo = rbase + blk * 20
-            let d = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
-            let m = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo + 2) as Int)
+            let d = gpu_u16_bits_to_f32(w.read_u16_le(bo) as Int)
+            let m = gpu_u16_bits_to_f32(w.read_u16_le(bo + 2) as Int)
             let xb = blk * 32
             var bsum Float32 = 0.0
             var xsum Float32 = 0.0
             for j in 0..16 {
-                let b = bytes_get(w, bo + 4 + j) as Int
+                let b = w[bo + 4 + j] as Int
                 let x0 = x[xb + j]
                 let x1 = x[xb + j + 16]
                 bsum = bsum + ((b & 15) as Float32) * x0 + (((b >> 4) & 15) as Float32) * x1
@@ -440,11 +440,11 @@ pure fn cpu_q8_0_gemv_into(w Bytes, x List[Float32], n_rows Int, k_dim Int, inou
         var acc Float32 = 0.0
         for blk in 0..n_blks {
             let bo = rbase + blk * 34
-            let scale = gpu_u16_bits_to_f32(bytes_read_u16_le(w, bo) as Int)
+            let scale = gpu_u16_bits_to_f32(w.read_u16_le(bo) as Int)
             let xb = blk * 32
             var bsum Float32 = 0.0
             for j in 0..32 {
-                bsum = bsum + gpu_u8_to_i8_f32(bytes_get(w, bo + 2 + j) as Int) * x[xb + j]
+                bsum = bsum + gpu_u8_to_i8_f32(w[bo + 2 + j] as Int) * x[xb + j]
             }
             acc = acc + bsum * scale
         }
@@ -454,7 +454,7 @@ pure fn cpu_q8_0_gemv_into(w Bytes, x List[Float32], n_rows Int, k_dim Int, inou
 
 pure fn cpu_add_f32_bytes_inplace(inout a List[Float32], bias_f32 Bytes, n Int) {
     for i in 0..n {
-        a[i] = a[i] + f32_from_bits(bytes_read_u32_le(bias_f32, i * 4) as Int)
+        a[i] = a[i] + Float32.from_bits(bias_f32.read_u32_le(i * 4) as Int)
     }
 }
 
@@ -544,7 +544,7 @@ pure fn cpu_swiglu_inplace(inout gate List[Float32], up List[Float32], n Int) {
 }
 
 pub pure fn cpu_swiglu(gate List[Float32], up List[Float32], n Int) List[Float32] {
-    var out = list_filled(n, 0.0f32)
+    var out = List.filled(n, 0.0f32)
     for i in 0..n {
         let g = gate[i]
         out[i] = (g / (1.0f32 + gpu_exp(-g))) * up[i]
@@ -649,8 +649,8 @@ pub pure fn cpu_model_create(
     m.vocab = vocab
     m.max_ctx = max_ctx
     m.is_neox = is_neox
-    m.rms_eps = f32_from_bits(rms_eps_u32) as Float
-    m.rope_theta = f32_from_bits(rope_theta_u32) as Float
+    m.rms_eps = Float32.from_bits(rms_eps_u32) as Float
+    m.rope_theta = Float32.from_bits(rope_theta_u32) as Float
     var layers List[CpuLayer] = []
     for _ in 0..n_layers {
         layers = push(layers, CpuLayer.default())
@@ -659,19 +659,19 @@ pub pure fn cpu_model_create(
     let kv_total = n_layers * n_kv * max_ctx * head_dim
     let q_dim = n_heads * head_dim
     let kv_dim = n_kv * head_dim
-    m.k_cache = list_filled(if kv_total > 0 { kv_total } else { 1 }, 0.0f32)
-    m.v_cache = list_filled(if kv_total > 0 { kv_total } else { 1 }, 0.0f32)
-    m.buf_x = list_filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
-    m.buf_xn = list_filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
-    m.buf_q = list_filled(if q_dim > 0 { q_dim } else { 1 }, 0.0f32)
-    m.buf_k = list_filled(if kv_dim > 0 { kv_dim } else { 1 }, 0.0f32)
-    m.buf_v = list_filled(if kv_dim > 0 { kv_dim } else { 1 }, 0.0f32)
-    m.buf_attn = list_filled(if q_dim > 0 { q_dim } else { 1 }, 0.0f32)
-    m.buf_o = list_filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
-    m.buf_gate = list_filled(if d_ff > 0 { d_ff } else { 1 }, 0.0f32)
-    m.buf_up = list_filled(if d_ff > 0 { d_ff } else { 1 }, 0.0f32)
-    m.buf_scores = list_filled(if max_ctx > 0 { max_ctx } else { 1 }, 0.0f32)
-    m.buf_logits = list_filled(if vocab > 0 { vocab } else { 1 }, 0.0f32)
+    m.k_cache = List.filled(if kv_total > 0 { kv_total } else { 1 }, 0.0f32)
+    m.v_cache = List.filled(if kv_total > 0 { kv_total } else { 1 }, 0.0f32)
+    m.buf_x = List.filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
+    m.buf_xn = List.filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
+    m.buf_q = List.filled(if q_dim > 0 { q_dim } else { 1 }, 0.0f32)
+    m.buf_k = List.filled(if kv_dim > 0 { kv_dim } else { 1 }, 0.0f32)
+    m.buf_v = List.filled(if kv_dim > 0 { kv_dim } else { 1 }, 0.0f32)
+    m.buf_attn = List.filled(if q_dim > 0 { q_dim } else { 1 }, 0.0f32)
+    m.buf_o = List.filled(if d_model > 0 { d_model } else { 1 }, 0.0f32)
+    m.buf_gate = List.filled(if d_ff > 0 { d_ff } else { 1 }, 0.0f32)
+    m.buf_up = List.filled(if d_ff > 0 { d_ff } else { 1 }, 0.0f32)
+    m.buf_scores = List.filled(if max_ctx > 0 { max_ctx } else { 1 }, 0.0f32)
+    m.buf_logits = List.filled(if vocab > 0 { vocab } else { 1 }, 0.0f32)
     m
 }
 

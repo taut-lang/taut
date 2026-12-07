@@ -26,9 +26,10 @@ import pure_sd_turbo
 import pure_whisper
 import pure_kokoro
 import pure_vlm
+import std.os.env
 
 pub fn main() Int {
-    let mode = sys_env("PURE_BENCH_MODE")
+    let mode = env.Env.get("PURE_BENCH_MODE").unwrap_or("")
     if mode == "llama" {
         return pure_llama.run_pure_llama_bench()
     }

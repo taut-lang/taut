@@ -18,6 +18,7 @@ import std.text.text
 import std.text.builder
 import gpu_rt
 import formats.pure_gguf
+import std.os.env
 
 pub record LlamaLayerOffs {
     attn_norm Int
@@ -104,7 +105,7 @@ pub fn pure_llama_load(model_path Text, max_ctx Int) Result[PureLlamaModel, Text
     var layers List[LlamaLayerOffs] = []
     var l = 0
     while l < meta.n_layers {
-        let pfx = "blk." ++ text.int_to_text(l) ++ "."
+        let pfx = "blk." ++ text.from_int(l) ++ "."
         let wq_ty = pure_gguf.gguf_find_tensor_type(meta, pfx ++ "attn_q.weight")
         let wk_ty = pure_gguf.gguf_find_tensor_type(meta, pfx ++ "attn_k.weight")
         let wv_ty = pure_gguf.gguf_find_tensor_type(meta, pfx ++ "attn_v.weight")
@@ -135,7 +136,7 @@ pub fn pure_llama_load(model_path Text, max_ctx Int) Result[PureLlamaModel, Text
         }
         if lo.wq < 0 || lo.wdown < 0 {
             gpu_rt.gpu_buf_free(mmap_buf)
-            return Err("Missing layer weight in GGUF at blk." ++ text.int_to_text(l))
+            return Err("Missing layer weight in GGUF at blk." ++ text.from_int(l))
         }
         layers = push(layers, lo)
         l += 1
@@ -454,7 +455,7 @@ pub fn pure_llama_generate(
     let n_prompt = len(ptoks)
 
     // Batched Hardware-MMA Prompt Prefill in ONE single Metal CommandBuffer!
-    var pids_i32 List[Int32] = list_filled(n_prompt, 0 as Int32)
+    var pids_i32 List[Int32] = List.filled(n_prompt, 0 as Int32)
     var pi = 0
     while pi < n_prompt {
         pids_i32[pi] = ptoks[pi] as Int32
@@ -510,9 +511,9 @@ pub fn pure_llama_generate(
 }
 
 pub fn run_pure_llama_bench() Int {
-    let model_env = sys_env("PURE_LLAMA_MODEL")
+    let model_env = env.Env.get("PURE_LLAMA_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v14/Llama-3.2-1B-Instruct-Q8_0.gguf" }
-    let prompt_env = sys_env("PURE_LLAMA_PROMPT")
+    let prompt_env = env.Env.get("PURE_LLAMA_PROMPT").unwrap_or("")
     let prompt = if len(prompt_env) > 0 {
         prompt_env
     } else {
@@ -537,8 +538,8 @@ pub fn run_pure_llama_bench() Int {
 
     let qlabel = if m.all_q8_0 { "Q8_0" } else { "Q4_0" }
     io.println("=== 100% PURE-TAUT LLAMA-3.2-1B-INSTRUCT (" ++ qlabel ++ " GGUF + TAUT @gpu.kernel MSL) ===")
-    io.println("GPU: " ++ gpu_rt.gpu_device_name() ++ " | Layers: " ++ text.int_to_text(m.meta.n_layers) ++
-        " | Dim: " ++ text.int_to_text(m.meta.d_model) ++ " | Vocab: " ++ text.int_to_text(m.meta.vocab_size))
+    io.println("GPU: " ++ gpu_rt.gpu_device_name() ++ " | Layers: " ++ text.from_int(m.meta.n_layers) ++
+        " | Dim: " ++ text.from_int(m.meta.d_model) ++ " | Vocab: " ++ text.from_int(m.meta.vocab_size))
     io.println(f"Load (mmap + GGUF parse + MSL compile): {load_ms:.1f} ms | RSS: {rss} MiB")
     io.println(f"Run 1 (cold): prompt={np1} tok, gen={ng1} tok, TTFT={ttft1:.1f} ms, Decode={tps1:.1f} tok/s")
     io.println(f"Run 2 (warm): prompt={np2} tok, gen={ng2} tok, TTFT={ttft2:.1f} ms, Decode={tps2:.1f} tok/s")

@@ -57,7 +57,7 @@ pub fn main() Int {
     let nonfinite = tensor.tensor2d_of(2, 2, [nan, 1.0, 1.0 / 0.0, 1.0])
     let ones = tensor.tensor2d_of(1, 2, [1.0, 1.0])
     let special = tensor.tg_rmsnorm(nonfinite, ones)
-    if !float_is_nan(special.data[0]) || !float_is_nan(special.data[1]) { return 9 }
-    if !float_is_nan(special.data[2]) || special.data[3] != 0.0 { return 10 }
+    if !special.data[0].is_nan() || !special.data[1].is_nan() { return 9 }
+    if !special.data[2].is_nan() || special.data[3] != 0.0 { return 10 }
     0
 }

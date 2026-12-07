@@ -13,6 +13,7 @@ import std.net.ws
 import std.web.router
 import std.web.middleware
 import std.web.app as webapp
+import std.os.net
 
 const TEST_SECRET Text = "test-forge-hs256-secret"
 
@@ -125,15 +126,15 @@ fn test_forge_rate_limiter_jwt_rbac_sqlite_and_protocols() {
         .use_mw(metrics_middleware(metrics))
         .use_mw(rate_limit_middleware(srv_lim))
 
-    let port_box = atomic_new(0)
-    let stop_flag = atomic_new(0)
+    let port_box = AtomicInt.new(0)
+    let stop_flag = AtomicInt.new(0)
     let srv = sync.thread_start(|| app.serve("127.0.0.1:0", 2, port_box, stop_flag))
     var port = 0
     while port == 0 {
         port = port_box.load(sync.ORDER_SEQ_CST)
         if port == 0 { sync.sleep_ms(2) }
     }
-    let host = "127.0.0.1:" ++ text.int_to_text(port)
+    let host = "127.0.0.1:" ++ text.from_int(port)
     var conn = match http.http_connect(host) {
         Ok(c) => c
         Err(_) => {
@@ -192,7 +193,7 @@ fn test_forge_rate_limiter_jwt_rbac_sqlite_and_protocols() {
         Err(_) => { assert false }
     }
 
-    net_close(conn.fd)
+    net.raw_close(conn.fd)
     stop_flag.store(1, sync.ORDER_SEQ_CST)
     srv.join()
 }

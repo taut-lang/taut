@@ -40,6 +40,10 @@ pub struct Program {
     /// Files within the same directory package share the same `package_id`.
     #[serde(default)]
     pub file_packages: Vec<u32>,
+    /// Maps `file_id` -> package root ID (shared across all subpackages under the same `taut.toml` or `std/` root)
+    /// for enforcing `pub(pkg)` visibility.
+    #[serde(default)]
+    pub file_pkg_roots: Vec<u32>,
     /// File IDs that came from `*_test.taut` files (production files may never depend on them).
     #[serde(default)]
     pub test_file_ids: Vec<u32>,
@@ -88,6 +92,8 @@ pub enum ImportKind {
 pub struct MacroDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     pub params: Vec<String>,
     pub body: Expr,
@@ -98,6 +104,8 @@ pub struct MacroDecl {
 pub struct AttrDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     /// Canonical module-qualified (or `@builtin_attr(...)`) attribute ID assigned during loading.
     #[serde(default)]
@@ -166,10 +174,48 @@ pub enum Item {
     Const(ConstDecl),
 }
 
+impl Item {
+    pub fn set_pub_pkg(&mut self, v: bool) {
+        match self {
+            Item::Fn(d) => d.is_pub_pkg = v,
+            Item::Const(d) => d.is_pub_pkg = v,
+            Item::ExternFn(d) => d.is_pub_pkg = v,
+            Item::Record(d) => d.is_pub_pkg = v,
+            Item::Enum(d) => d.is_pub_pkg = v,
+            Item::Bitfield(d) => d.is_pub_pkg = v,
+            Item::Union(d) => d.is_pub_pkg = v,
+            Item::TypeAlias(d) => d.is_pub_pkg = v,
+            Item::Interface(d) => d.is_pub_pkg = v,
+            Item::Macro(d) => d.is_pub_pkg = v,
+            Item::AttrDecl(d) => d.is_pub_pkg = v,
+            _ => {}
+        }
+    }
+
+    pub fn is_pub_pkg(&self) -> bool {
+        match self {
+            Item::Fn(d) => d.is_pub_pkg,
+            Item::Const(d) => d.is_pub_pkg,
+            Item::ExternFn(d) => d.is_pub_pkg,
+            Item::Record(d) => d.is_pub_pkg,
+            Item::Enum(d) => d.is_pub_pkg,
+            Item::Bitfield(d) => d.is_pub_pkg,
+            Item::Union(d) => d.is_pub_pkg,
+            Item::TypeAlias(d) => d.is_pub_pkg,
+            Item::Interface(d) => d.is_pub_pkg,
+            Item::Macro(d) => d.is_pub_pkg,
+            Item::AttrDecl(d) => d.is_pub_pkg,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InterfaceDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     pub type_params: Vec<String>,
     #[serde(default)]
@@ -220,6 +266,8 @@ pub struct ImplDecl {
 pub struct TypeAliasDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     pub type_params: Vec<String>,
     #[serde(default)]
@@ -239,6 +287,8 @@ pub struct TypeAliasDecl {
 pub struct RecordDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     pub type_params: Vec<String>,
     #[serde(default)]
@@ -270,6 +320,8 @@ pub struct FieldDecl {
 pub struct EnumDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     pub type_params: Vec<String>,
     #[serde(default)]
@@ -294,6 +346,8 @@ pub struct VariantDecl {
 pub struct FnDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub is_pure: bool,
     pub is_async: bool,
     pub is_test: bool,
@@ -390,6 +444,8 @@ impl FnDecl {
 pub struct ExternFnDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub abi: String,
     pub name: String,
     pub params: Vec<ParamDecl>,
@@ -417,6 +473,8 @@ pub struct BitfieldFieldDecl {
 pub struct BitfieldDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     pub backing_ty: TypeExpr,
     pub fields: Vec<BitfieldFieldDecl>,
@@ -427,6 +485,8 @@ pub struct BitfieldDecl {
 pub struct UnionDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
@@ -436,6 +496,8 @@ pub struct UnionDecl {
 pub struct ConstDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    #[serde(default)]
+    pub is_pub_pkg: bool,
     pub name: String,
     pub ty: TypeExpr,
     pub value: Expr,

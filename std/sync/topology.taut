@@ -87,7 +87,7 @@ comptime fn _sync_parse_ms(raw Text, fallback Int) Int {
 }
 
 comptime fn _sync_opt_int_json(v Int) Text {
-    if v < 0 { "null" } else { int_to_text(v) }
+    if v < 0 { "null" } else { Text.from_int(v) }
 }
 
 comptime fn _sync_opt_str_json(s Text) Text {
@@ -130,7 +130,7 @@ pub comptime fn verify_sync_topology() {
                 compile_error_at(
                     r.span,
                     "P2010",
-                    "volatile stream `" ++ r.name ++ "` forbids per-delta DB writes (found db_writes = " ++ int_to_text(db_writes) ++ ")",
+                    "volatile stream `" ++ r.name ++ "` forbids per-delta DB writes (found db_writes = " ++ Text.from_int(db_writes) ++ ")",
                     ["set `db_writes = 0` to keep hot token streams off AuthorityTxn"]
                 )
                 err_count = err_count + 1

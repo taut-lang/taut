@@ -8,6 +8,7 @@
 //      and asserts BIT-EXACT match against CPU `tensor2d_matmul` + `tensor2d_add_relu`!
 
 import std.os.io
+import std.os.fs
 import std.text.text
 import std.gpu.tensor
 import std.gpu.metal.gpu
@@ -67,9 +68,9 @@ pub fn mlp_layer_graph(
     dims MatMulDims,
     total UInt32,
 ) List[Float32] {
-    var mm List[Float32] = list_filled(16, 0.0)
-    var biased List[Float32] = list_filled(16, 0.0)
-    var act List[Float32] = list_filled(16, 0.0)
+    var mm List[Float32] = List.filled(16, 0.0)
+    var biased List[Float32] = List.filled(16, 0.0)
+    var act List[Float32] = List.filled(16, 0.0)
     matmul_kernel(a, b, mm, dims)
     add_bias(mm, bias, biased, total)
     relu_act(biased, act, total)
@@ -77,11 +78,11 @@ pub fn mlp_layer_graph(
 }
 
 pure fn pack_u32_le_bytes(v0 Int, v1 Int, v2 Int, v3 Int) Bytes {
-    var bs = bytes_filled(16, 0)
-    bs = bytes_write_u32_le(bs, 0, v0)
-    bs = bytes_write_u32_le(bs, 4, v1)
-    bs = bytes_write_u32_le(bs, 8, v2)
-    bs = bytes_write_u32_le(bs, 12, v3)
+    var bs = Bytes.filled(16, 0)
+    bs.write_u32_le(0, v0)
+    bs.write_u32_le(4, v1)
+    bs.write_u32_le(8, v2)
+    bs.write_u32_le(12, v3)
     bs
 }
 
@@ -96,9 +97,9 @@ pub fn main() Int {
 
     // Build 4x4 matrices A, B and bias (with negative values to test fused ReLU)
     let zero Float32 = 0.0
-    var a_data List[Float32] = list_filled(16, zero)
-    var b_data List[Float32] = list_filled(16, zero)
-    var bias_data List[Float32] = list_filled(16, zero)
+    var a_data List[Float32] = List.filled(16, zero)
+    var b_data List[Float32] = List.filled(16, zero)
+    var bias_data List[Float32] = List.filled(16, zero)
     var idx = 0
     while idx < 16 {
         a_data[idx] = ((idx + 1) as Float) as Float32
@@ -118,11 +119,9 @@ pub fn main() Int {
     // 2. Real Apple Silicon Metal GPU Execution!
     // Loads the compiler-emitted `.metal` shader (`--emit-msl`) if present at `/tmp/taut_mlp.metal`,
     // otherwise uses the identical single-source MSL fallback so standalone invocation always works!
-    let emitted = sys_read_file("/tmp/taut_mlp.metal")
-    let msl_src = if sys_file_ok() && len(emitted) > 64 {
-        emitted
-    } else {
-        "#include <metal_stdlib>\nusing namespace metal;\nstruct MatMulDims { uint m; uint n; uint k; uint _pad; };\nkernel void matmul_kernel(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]], device float* c [[buffer(2)]], constant MatMulDims& dims [[buffer(3)]], uint3 gid [[thread_position_in_grid]]) {\n    int row = (int)gid.y; int col = (int)gid.x;\n    if (row < (int)dims.m && col < (int)dims.n) {\n        float acc = 0.0f;\n        for (int p = 0; p < (int)dims.k; p++) acc += a[row * (int)dims.k + p] * b[p * (int)dims.n + col];\n        c[row * (int)dims.n + col] = acc;\n    }\n}\nkernel void add_bias__fused__relu_act(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]], device float* out [[buffer(2)]], constant uint& total [[buffer(3)]], uint3 gid [[thread_position_in_grid]]) {\n    uint i = gid.x;\n    if (i < total) { float tmp = a[i] + b[i]; out[i] = (tmp > 0.0f) ? tmp : 0.0f; }\n}\n"
+    let msl_src = match fs.read("/tmp/taut_mlp.metal") {
+        Ok(emitted) if len(emitted) > 64 => emitted
+        _ => "#include <metal_stdlib>\nusing namespace metal;\nstruct MatMulDims { uint m; uint n; uint k; uint _pad; };\nkernel void matmul_kernel(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]], device float* c [[buffer(2)]], constant MatMulDims& dims [[buffer(3)]], uint3 gid [[thread_position_in_grid]]) {\n    int row = (int)gid.y; int col = (int)gid.x;\n    if (row < (int)dims.m && col < (int)dims.n) {\n        float acc = 0.0f;\n        for (int p = 0; p < (int)dims.k; p++) acc += a[row * (int)dims.k + p] * b[p * (int)dims.n + col];\n        c[row * (int)dims.n + col] = acc;\n    }\n}\nkernel void add_bias__fused__relu_act(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]], device float* out [[buffer(2)]], constant uint& total [[buffer(3)]], uint3 gid [[thread_position_in_grid]]) {\n    uint i = gid.x;\n    if (i < total) { float tmp = a[i] + b[i]; out[i] = (tmp > 0.0f) ? tmp : 0.0f; }\n}\n"
     }
 
     var pipe_mm = gpu.GpuComputePipeline.compile_msl(msl_src, "matmul_kernel")
@@ -139,7 +138,7 @@ pub fn main() Int {
     let ok1 = pipe_mm.dispatch4(buf_a, buf_b, buf_mm, buf_dims, 4, 4, 1)
     let ok2 = pipe_fused.dispatch4(buf_mm, buf_bias, buf_out, buf_total, 16, 1, 1)
 
-    var gpu_out List[Float32] = list_filled(16, 0.0)
+    var gpu_out List[Float32] = List.filled(16, 0.0)
     let read_bytes = buf_out.read_into_f32(gpu_out)
 
     // Linear typestate cleanup (statically verified zero VRAM leaks!)
@@ -165,13 +164,13 @@ pub fn main() Int {
         let cv = ((cpu_out.data[i] as Float) as Int)
         let gv = ((gpu_out[i] as Float) as Int)
         if cv != gv {
-            io.println("MISMATCH at " ++ text.int_to_text(i) ++ ": cpu=" ++ text.int_to_text(cv) ++ " gpu=" ++ text.int_to_text(gv))
+            io.println("MISMATCH at " ++ text.from_int(i) ++ ": cpu=" ++ text.from_int(cv) ++ " gpu=" ++ text.from_int(gv))
             return 3
         }
         matches += 1
         i += 1
     }
     io.println("Dispatched       : matmul_kernel (4x4) + fused add_bias__fused__relu_act (16 threads)")
-    io.println("CPU == Metal GPU : " ++ text.int_to_text(matches) ++ "/16 elements bit-exact! [0]=" ++ text.int_to_text(((gpu_out[0] as Float) as Int)) ++ ", [1]=" ++ text.int_to_text(((gpu_out[1] as Float) as Int)) ++ ", [15]=" ++ text.int_to_text(((gpu_out[15] as Float) as Int)))
+    io.println("CPU == Metal GPU : " ++ text.from_int(matches) ++ "/16 elements bit-exact! [0]=" ++ text.from_int(((gpu_out[0] as Float) as Int)) ++ ", [1]=" ++ text.from_int(((gpu_out[1] as Float) as Int)) ++ ", [15]=" ++ text.from_int(((gpu_out[15] as Float) as Int)))
     0
 }

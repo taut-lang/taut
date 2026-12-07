@@ -361,7 +361,7 @@ pub fn main() Int {
     let math_mod = python.py_import("math")
     let arg = python.py_float(144.0)
     let res = math_mod.method1("sqrt", arg)
-    io.println("math.sqrt(144.0) = " ++ float_to_text(res.to_float()))
+    io.println("math.sqrt(144.0) = " ++ Text.from_float(res.to_float()))
     res.drop()
     arg.drop()
     math_mod.drop()
@@ -372,7 +372,7 @@ pub fn main() Int {
     python.py_set_global("taut_mv", mv)
     // Python (or np.frombuffer(taut_mv, dtype=np.float32)) mutates Taut memory in-place!
     python.py_exec("import struct; struct.pack_into('f', taut_mv, 8, 99.25)")
-    io.println("Taut sees in-place edit: buf[2] = " ++ float_to_text(buf[2] as Float))
+    io.println("Taut sees in-place edit: buf[2] = " ++ Text.from_float(buf[2] as Float))
     mv.drop()
     0
 }

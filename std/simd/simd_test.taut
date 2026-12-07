@@ -8,26 +8,26 @@ import std.nn.tensor
 
 @test
 fn simd_first_class_operators_across_all_vector_types() {
-    let a4 = simd_f32x4_new(1.0f32, 2.0f32, 3.0f32, 4.0f32)
-    let b4 = simd_f32x4_new(5.0f32, 6.0f32, 7.0f32, 8.0f32)
-    let c4 = (a4 + b4) * simd_f32x4_splat(2.0) - a4
+    let a4 = Float32x4.new(1.0f32, 2.0f32, 3.0f32, 4.0f32)
+    let b4 = Float32x4.new(5.0f32, 6.0f32, 7.0f32, 8.0f32)
+    let c4 = (a4 + b4) * Float32x4.splat(2.0f32) - a4
     // lanes: (6*2-1)=11, (8*2-2)=14, (10*2-3)=17, (12*2-4)=20 -> sum = 62
     assert c4.reduce_sum() == 62.0
 
-    let d4 = simd_f64x4_new(10.0, 20.0, 30.0, 40.0)
-    let e4 = simd_f64x4_splat(2.0)
+    let d4 = Float64x4.new(10.0, 20.0, 30.0, 40.0)
+    let e4 = Float64x4.splat(2.0)
     assert (d4 / e4).reduce_sum() == 50.0
 
-    let i4 = simd_i32x4_new(1 as Int32, 2 as Int32, 3 as Int32, 4 as Int32)
-    let j4 = simd_i32x4_splat(3 as Int32)
+    let i4 = Int32x4.new(1 as Int32, 2 as Int32, 3 as Int32, 4 as Int32)
+    let j4 = Int32x4.splat(3 as Int32)
     assert (i4 * j4 + j4).reduce_sum() == 42 as Int32
 
-    let l4 = simd_i64x4_new(10, 20, 30, 40)
-    let m4 = simd_i64x4_splat(5)
+    let l4 = Int64x4.new(10, 20, 30, 40)
+    let m4 = Int64x4.splat(5)
     assert ((l4 - m4) * m4).reduce_sum() == 400
 
-    let u1 = simd_u8x16_splat(0xAA as UInt8)
-    let u2 = simd_u8x16_splat(0x55 as UInt8)
+    let u1 = UInt8x16.splat(0xAA as UInt8)
+    let u2 = UInt8x16.splat(0x55 as UInt8)
     let ux = u1 ^ u2
     assert ux.reduce_sum() == 16 * 255
 }
@@ -39,25 +39,25 @@ fn simd_f32x8_arithmetic_fma_load_dot_select() {
         5.0f32, 6.0f32, 7.0f32, 8.0f32,
         9.0f32, 10.0f32
     ]
-    let v = simd.f32x8_load(xs, 0)
+    let v = Float32x8.load(xs, 0)
     assert v.lane(0) == 1.0
     assert v.lane(7) == 8.0
     assert v.reduce_sum() == 36.0
 
     // Partial tail load zero-pads OOB lanes cleanly
-    let tail = simd.f32x8_load(xs, 8)
+    let tail = Float32x8.load(xs, 8)
     assert tail.lane(0) == 9.0
     assert tail.lane(1) == 10.0
     assert tail.lane(2) == 0.0
     assert tail.reduce_sum() == 19.0
 
-    let lo = simd_f32x4_new(1.0f32, 1.0f32, 1.0f32, 1.0f32)
-    let hi = simd_f32x4_new(2.0f32, 2.0f32, 2.0f32, 2.0f32)
-    let w = simd.f32x8_from_halves(lo, hi)
+    let lo = Float32x4.new(1.0f32, 1.0f32, 1.0f32, 1.0f32)
+    let hi = Float32x4.new(2.0f32, 2.0f32, 2.0f32, 2.0f32)
+    let w = Float32x8.from_halves(lo, hi)
     // dot([1..8], [1,1,1,1, 2,2,2,2]) = (1+2+3+4) + 2*(5+6+7+8) = 10 + 52 = 62
     assert v.dot(w) == 62.0
 
-    let fma_v = v.fma(w, simd.f32x8_splat(1.0))
+    let fma_v = v.fma(w, Float32x8.splat(1.0f32))
     assert fma_v.reduce_sum() == 70.0
 
     // Lane select: even lanes (0b01010101 = 85) from v, odd lanes from w
@@ -72,37 +72,37 @@ fn simd_f32x8_arithmetic_fma_load_dot_select() {
 @test
 fn simd_bytes_masks_and_u8x16_shuffle() {
     let s = "012345\"789\\bcdef"
-    let m_quote = simd.text_cmpeq_mask16(s, 0, 34)
+    let m_quote = s.cmpeq_mask16(0, 34)
     assert m_quote == (1 << 6)
-    assert ctz(m_quote) == 6
+    assert m_quote.ctz() == 6
 
-    let m_bs = simd.text_cmpeq_mask16(s, 0, 92)
+    let m_bs = s.cmpeq_mask16(0, 92)
     assert m_bs == (1 << 10)
 
-    let v = simd.u8x16_load_text(s, 0)
+    let v = UInt8x16.load_text(s, 0)
     assert v.cmpeq_mask(34) == (1 << 6)
-    assert v.cmpeq_vec_mask(simd_u8x16_splat(92 as UInt8)) == (1 << 10)
+    assert v.cmpeq_vec_mask(UInt8x16.splat(92 as UInt8)) == (1 << 10)
 
     // Control byte check (< 32)
-    var ctrl = bytes_filled(16, 128)
-    ctrl = bytes_set(ctrl, 3, 10)
-    ctrl = bytes_set(ctrl, 11, 254)
-    assert simd.bytes_cmpeq_mask16(ctrl, 0, 128) == (65535 ^ (1 << 3) ^ (1 << 11))
-    assert simd.bytes_cmplt_mask16(ctrl, 0, 32) == (1 << 3)
-    assert simd.bytes_cmpgt_mask16(ctrl, 0, 200) == (1 << 11)
-    assert simd.u8x16_load_bytes(ctrl, 0).cmplt_mask(32) == (1 << 3)
+    var ctrl = Bytes.filled(16, 128)
+    ctrl[3] = 10
+    ctrl[11] = 254
+    assert ctrl.cmpeq_mask16(0, 128) == (65535 ^ (1 << 3) ^ (1 << 11))
+    assert ctrl.cmplt_mask16(0, 32) == (1 << 3)
+    assert ctrl.cmpgt_mask16(0, 200) == (1 << 11)
+    assert UInt8x16.load_bytes(ctrl, 0).cmplt_mask(32) == (1 << 3)
 
     // OOB returns 0 safely
-    assert simd.bytes_cmpeq_mask16(ctrl, 1, 128) == 0
-    assert simd.bytes_cmpeq_mask16(ctrl, -1, 128) == 0
+    assert ctrl.cmpeq_mask16(1, 128) == 0
+    assert ctrl.cmpeq_mask16(-1, 128) == 0
 
     // 16-byte lookup table shuffle
-    let tbl = simd.u8x16_load_text("ABCDEFGHIJKLMNOP", 0)
-    var idx_b = bytes_filled(16, 255)
-    idx_b = bytes_set(idx_b, 0, 15)
-    idx_b = bytes_set(idx_b, 1, 0)
-    idx_b = bytes_set(idx_b, 2, 7)
-    let idxs = simd.u8x16_load_bytes(idx_b, 0)
+    let tbl = UInt8x16.load_text("ABCDEFGHIJKLMNOP", 0)
+    var idx_b = Bytes.filled(16, 255)
+    idx_b[0] = 15
+    idx_b[1] = 0
+    idx_b[2] = 7
+    let idxs = UInt8x16.load_bytes(idx_b, 0)
     let shuf = tbl.shuffle(idxs)
     assert shuf.lane(0) == 80 as UInt8
     assert shuf.lane(1) == 65 as UInt8
@@ -113,13 +113,13 @@ fn simd_bytes_masks_and_u8x16_shuffle() {
 @test
 fn simd_f32x4_and_f64x4_load_and_select() {
     let fs = [1.5, 2.5, 3.5, 4.5, 5.5]
-    let vf = simd.f64x4_load(fs, 0)
+    let vf = Float64x4.load(fs, 0)
     assert vf.reduce_sum() == 12.0
-    let vft = simd.f64x4_load(fs, 3)
+    let vft = Float64x4.load(fs, 3)
     assert vft.lane(0) == 4.5
     assert vft.lane(1) == 5.5
     assert vft.lane(2) == 0.0
-    let sel = vf.select(5, simd_f64x4_splat(10.0))
+    let sel = vf.select(5, Float64x4.splat(10.0))
     // mask 0b0101 -> [1.5, 10.0, 3.5, 10.0] = 25.0
     assert sel.reduce_sum() == 25.0
 }

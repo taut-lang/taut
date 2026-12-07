@@ -29,7 +29,7 @@ requires len(rank_bufs) == world_size * count
 ensures len(result) == world_size * count
 {
     let total = world_size * count
-    var out = list_filled(total, 0.0)
+    var out = List.filled(total, 0.0)
     var i = 0
     while i < count invariant len(out) == total {
         var acc = 0.0
@@ -67,7 +67,7 @@ ensures len(result) == world_size * count
     let summed = ring_allreduce_sum_flat(rank_bufs, world_size, count)
     let total = world_size * count
     let inv_ws = 1.0 / (world_size as Float)
-    var out = list_filled(total, 0.0)
+    var out = List.filled(total, 0.0)
     var i = 0
     while i < total invariant len(out) == total {
         out[i] = summed[i] * inv_ws
@@ -87,7 +87,7 @@ requires len(rank_bufs) == world_size * count && root_rank < world_size
 ensures len(result) == world_size * count
 {
     let total = world_size * count
-    var out = list_filled(total, 0.0)
+    var out = List.filled(total, 0.0)
     var r = 0
     while r < world_size invariant len(out) == total {
         var i = 0
@@ -114,7 +114,7 @@ requires len(rank_bufs) == world_size * count
 ensures len(result) == world_size * count
 {
     let total = world_size * count
-    var out = list_filled(total, 0.0)
+    var out = List.filled(total, 0.0)
     var i = 0
     while i < total invariant len(out) == total {
         out[i] = rank_bufs[i]
@@ -163,9 +163,9 @@ lr > 0.0
     let dw_count = d_in * d_out
     let all_dw_total = world_size * dw_count
     let all_db_total = world_size * d_out
-    var all_dw = list_filled(all_dw_total, 0.0)
-    var all_db = list_filled(all_db_total, 0.0)
-    var xr = list_filled(d_in, 0.0)
+    var all_dw = List.filled(all_dw_total, 0.0)
+    var all_db = List.filled(all_db_total, 0.0)
+    var xr = List.filled(d_in, 0.0)
     var loss_sum = 0.0
 
     var r = 0
@@ -222,13 +222,13 @@ lr > 0.0
         chk += 1
     }
 
-    var mean_dw = list_filled(dw_count, 0.0)
+    var mean_dw = List.filled(dw_count, 0.0)
     var i = 0
     while i < dw_count invariant len(mean_dw) == dw_count {
         mean_dw[i] = synced_dw[i]
         i += 1
     }
-    var mean_db = list_filled(d_out, 0.0)
+    var mean_db = List.filled(d_out, 0.0)
     var j = 0
     while j < d_out invariant len(mean_db) == d_out {
         mean_db[j] = synced_db[j]

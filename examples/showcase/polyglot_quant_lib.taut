@@ -27,7 +27,7 @@ impl Portfolio {
     }
 
     pub fn summary(self) Text {
-        self.ticker ++ ":" ++ text.int_to_text(self.shares)
+        self.ticker ++ ":" ++ text.from_int(self.shares)
     }
 }
 
@@ -55,7 +55,7 @@ pub fn vwap_delta(spot Float, avg_price Float, shares Int) Float {
 
 @ffi.export
 pub fn format_order(symbol Text, qty Int) Text {
-    "ORDER[" ++ symbol ++ "]x" ++ text.int_to_text(qty)
+    "ORDER[" ++ symbol ++ "]x" ++ text.from_int(qty)
 }
 
 @ffi.export
@@ -71,7 +71,7 @@ pub fn sum_int_list(xs List[Int]) Int {
 
 @ffi.export
 pub fn scale_float_list(xs List[Float], factor Float) List[Float] {
-    var out List[Float] = list_filled(len(xs), 0.0)
+    var out List[Float] = List.filled(len(xs), 0.0)
     var i = 0
     while i < len(xs) {
         out[i] = xs[i] * factor

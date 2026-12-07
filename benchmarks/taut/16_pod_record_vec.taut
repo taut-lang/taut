@@ -34,7 +34,7 @@ pub fn main() Int {
             let np = o.price ^ (o.side + pass + 1)
             let nq = o.qty + 1
             xs[j] = Order { id = o.id, price = np, qty = nq, side = o.side }
-            checksum = wrapping_add(checksum, wrapping_mul(np, nq))
+            checksum = checksum.wrapping_add(np.wrapping_mul(nq))
             j += 1
         }
         pass += 1
@@ -42,7 +42,7 @@ pub fn main() Int {
     var k = 0
     while k < n {
         let o = xs[k]
-        checksum = wrapping_add(checksum, o.id + o.price + o.qty + o.side)
+        checksum = checksum.wrapping_add(o.id + o.price + o.qty + o.side)
         k += 1
     }
     print(checksum)

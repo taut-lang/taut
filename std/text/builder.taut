@@ -17,8 +17,16 @@ impl TextBuilder {
         buf_push_str(self.handle, s)
     }
 
-    pub pure fn push_byte(self, b types.ByteVal) {
+    pub pure fn push_byte(self, b Int) {
         buf_push_byte(self.handle, b)
+    }
+
+    pub pure fn push_slice(self, s Text, start Int, end Int) {
+        buf_push_slice(self.handle, s, start, end)
+    }
+
+    pub pure fn push_bytes_range(self, src Bytes, off Int, count Int) {
+        buf_push_bytes_range(self.handle, src, off, count)
     }
 
     pub pure fn push_line(self, s Text) {

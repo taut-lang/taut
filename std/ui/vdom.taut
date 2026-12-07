@@ -144,9 +144,9 @@ pub pure fn ui_store_set(store UiStore, key Text, value Text) UiStore {
 
 pure fn join_path(base Text, idx Int) Text {
     if base == "/" {
-        "/" ++ text.int_to_text(idx)
+        "/" ++ text.from_int(idx)
     } else {
-        base ++ "/" ++ text.int_to_text(idx)
+        base ++ "/" ++ text.from_int(idx)
     }
 }
 
@@ -313,7 +313,7 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
                                             op = "move_child",
                                             path,
                                             key = nk,
-                                            value = text.int_to_text(prev_idx),
+                                            value = text.from_int(prev_idx),
                                             index = ni,
                                     })
                                 }
@@ -472,7 +472,7 @@ pub pure fn patches_to_json(patches List[VDomPatch]) Text {
         }
         if p.op == "insert_child" || p.op == "remove_child" || p.op == "move_child" {
             tb.push_str(",\"index\":")
-            tb.push_str(text.int_to_text(p.index))
+            tb.push_str(text.from_int(p.index))
         }
         tb.push_byte(125) // '}'
         i += 1

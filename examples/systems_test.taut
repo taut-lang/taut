@@ -8,6 +8,7 @@ import std.os.net
 import std.simd.simd
 import std.text.text
 import std.ffi
+import std.mem as std_mem
 
 pub const MAGIC_HEADER UInt32 = 0xDEADBEEF
 pub const FLAG_BITS    UInt8  = 0b1010_0101
@@ -75,7 +76,7 @@ pub pure fn detected_arch_code() Int {
 
 @inline(always)
 pub pure fn fast_mix(a UInt32, b UInt32) UInt32 {
-    wrapping_add(a, b) ^ 0x5A5A5A5A
+    a.wrapping_add(b) ^ 0x5A5A5A5A
 }
 
 @inline(never)
@@ -104,25 +105,25 @@ fn test_defer_order(early Bool) Int {
 }
 
 fn test_defer_early_via_atomic() Int {
-    let a = atomic_new(0)
+    let a = AtomicInt.new(0)
     {
-        defer { atomic_store(a, atomic_load(a, sync.ORDER_SEQ_CST) * 10 + 1, sync.ORDER_SEQ_CST) }
-        defer { atomic_store(a, atomic_load(a, sync.ORDER_SEQ_CST) * 10 + 2, sync.ORDER_SEQ_CST) }
+        defer { a.store(a.load(sync.ORDER_SEQ_CST) * 10 + 1, sync.ORDER_SEQ_CST) }
+        defer { a.store(a.load(sync.ORDER_SEQ_CST) * 10 + 2, sync.ORDER_SEQ_CST) }
         42
     }
-    atomic_load(a, sync.ORDER_SEQ_CST)
+    a.load(sync.ORDER_SEQ_CST)
 }
 
 pub fn main() Int {
     // 1. S1: Exact-width integers, unsigned division/comparison, hex/bin/oct, ~, Float32, casts
     let u8_a UInt8 = 200
     let u8_b UInt8 = 100
-    assert wrapping_add(u8_a, u8_b) == 44
-    assert saturating_add(u8_a, u8_b) == 255
-    assert saturating_sub(u8_b, u8_a) == 0
+    assert u8_a.wrapping_add(u8_b) == 44
+    assert u8_a.saturating_add(u8_b) == 255
+    assert u8_b.saturating_sub(u8_a) == 0
     let i8_a Int8 = -100
     let i8_b Int8 = -50
-    assert saturating_add(i8_a, i8_b) == -128
+    assert i8_a.saturating_add(i8_b) == -128
     assert (~(0 as UInt8)) == 255
     assert FLAG_BITS == 165
     assert OCTAL_PERM == 493
@@ -134,13 +135,13 @@ pub fn main() Int {
     assert big_u64 / (2 as UInt64) == 0x7FFF_FFFF_FFFF_FFFF
 
     // Bit intrinsics
-    assert clz(1) == 63
-    assert ctz(8) == 3
-    assert popcnt(0xFF) == 8
-    assert bswap16(0x1234) == 0x3412
-    assert bswap32(0x12345678) == 0x78563412
-    assert rotl64(1, 4) == 16
-    assert rotr64(16, 4) == 1
+    assert (1).clz() == 63
+    assert (8).ctz() == 3
+    assert (0xFF).popcnt() == 8
+    assert (0x1234 as UInt16).bswap() == 0x3412
+    assert (0x12345678 as UInt32).bswap() == 0x78563412
+    assert (1).rotl(4) == 16
+    assert (16).rotr(4) == 1
 
     // Float32 + L0 float refinement
     let f1 Float32 = 1.5
@@ -149,9 +150,9 @@ pub fn main() Int {
     assert f3 == 3.75
     assert (f3 as Int32) == 3
     assert ((f3 as Float64) > 3.7 && (f3 as Float64) < 3.8)
-    let f32_str = f32_to_text(f3)
+    let f32_str = Text.from_f32(f3)
     assert f32_str == "3.75"
-    assert parse_f32("1.25") == 1.25
+    assert Float32.parse_lossy("1.25") == 1.25
     assert clamp_unit(0.5) == 0.5
 
     // 2. S1: Defer LIFO
@@ -188,7 +189,7 @@ pub fn main() Int {
     assert sl.get(0) == 1
     assert sl.get(3) == 4
 
-    let hello_bytes = text_to_bytes("hello")
+    let hello_bytes = "hello".to_bytes()
     assert hello_bytes.to_text() == "hello"
 
     // 5. S1: Generational `Store[T]` + `Handle`
@@ -257,65 +258,65 @@ pub fn main() Int {
     assert fb_bits == 0x3FC00000
 
     // 9. S2: Raw pointers, volatile ops, raw_alloc/free/memcpy/memset, extern "C" libc/libm
-    let p_null = null_ptr[Int32]()
-    assert ptr_is_null(p_null)
+    let p_null = MutPtr[Int32].null()
+    assert p_null.is_null()
 
     let c_res = unsafe {
-        let mem = raw_alloc(16)
-        raw_memset(mem, 0x41, 4)
-        let b0 = ptr_read(mem)
+        let mem = std_mem.alloc(16)
+        std_mem.memset(mem, 0x41, 4)
+        let b0 = mem.read()
         assert b0 == 0x41
 
         // Read CPoint fields via raw pointer arithmetic
-        let pt_ptr = ptr_of(pt)
-        let pt_copy = ptr_read(pt_ptr)
+        let pt_ptr = Ptr.of(pt)
+        let pt_copy = pt_ptr.read()
         assert pt_copy.x == 99
 
         // Volatile read/write into fixed array buffer
         var vbuf [Int32; 2] = [11; 2]
-        let vp = mut_ptr_of(vbuf)
-        let vp1 = ptr_add(vp, 1)
-        volatile_write(vp1, 77 as Int32)
-        let read_back = volatile_read(vp1)
+        let vp = MutPtr.of(vbuf)
+        let vp1 = vp.add(1)
+        vp1.write_volatile(77 as Int32)
+        let read_back = vp1.read_volatile()
         assert read_back == 77
 
         // Direct libc `strlen` and libm `sin`!
-        let slen = strlen(text_cstr_ptr("TautSystems"))
+        let slen = strlen("TautSystems".as_cstr_ptr())
         assert slen == 11
         let s0 = sin(0.0)
         assert s0 == 0.0
 
-        raw_free(mem, 16)
+        std_mem.free(mem, 16)
         (slen as Int) + (read_back as Int)
     }
     assert c_res == 88
 
     // 10. S3: Hardware SIMD vectors (native LLVM vector IR in AOT!)
-    let vf1 = simd_f32x4_new(1.0, 2.0, 3.0, 4.0)
-    let vf2 = simd_f32x4_new(2.0, 3.0, 4.0, 5.0)
+    let vf1 = Float32x4.new(1.0, 2.0, 3.0, 4.0)
+    let vf2 = Float32x4.new(2.0, 3.0, 4.0, 5.0)
     let vf_sum = vf1.add(vf2)
     assert vf_sum.lane(0) == 3.0
     assert vf_sum.lane(3) == 9.0
     assert vf1.dot(vf2) == 40.0
-    let vf_fma = vf1.fma(vf2, simd_f32x4_splat(1.0))
+    let vf_fma = vf1.fma(vf2, Float32x4.splat(1.0))
     assert vf_fma.reduce_sum() == 44.0
 
-    let vd1 = simd_f64x4_new(1.0, 2.0, 3.0, 4.0)
-    let vd2 = simd_f64x4_splat(2.0)
+    let vd1 = Float64x4.new(1.0, 2.0, 3.0, 4.0)
+    let vd2 = Float64x4.splat(2.0)
     assert vd1.dot(vd2) == 20.0
 
-    let vi1 = simd_i32x4_new(1, 2, 3, 4)
-    let vi2 = simd_i32x4_new(10, 20, 30, 40)
+    let vi1 = Int32x4.new(1, 2, 3, 4)
+    let vi2 = Int32x4.new(10, 20, 30, 40)
     assert vi1.add(vi2).reduce_sum() == 110
 
-    var vu = simd_u8x16_splat(2)
+    var vu = UInt8x16.splat(2)
     vu.set_lane(0, 10)
     assert vu.reduce_sum() == 40
 
     // 11. S3: Real OS Multi-Threading (4 threads + AtomicInt + Mutex + Channel!)
-    let counter = atomic_new(0)
-    let shared_mu = mutex_new(0)
-    let ch Channel[Int] = chan_new()
+    let counter = AtomicInt.new(0)
+    let shared_mu = Mutex.new(0)
+    let ch Channel[Int] = Channel.new()
 
     var workers List[sync.Thread] = []
     var tid = 0
@@ -368,7 +369,7 @@ pub fn main() Int {
     }
     let port = listener.local_port()
     assert port > 0
-    let addr = f"127.0.0.1:{text.int_to_text(port)}"
+    let addr = f"127.0.0.1:{text.from_int(port)}"
 
     let srv_thread = sync.thread_start(|| {
         match listener.accept() {
@@ -389,7 +390,7 @@ pub fn main() Int {
             net.TcpStream.invalid()
         }
     }
-    let payload = text_to_bytes("PING_TAUT!")
+    let payload = "PING_TAUT!".to_bytes()
     let sent = client.write(payload)
     assert sent == 10
     let echoed = client.read(64)

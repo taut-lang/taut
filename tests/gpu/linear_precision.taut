@@ -17,9 +17,9 @@ fn subnormal_reference_preserved() Bool {
 
 pub fn main() Int {
     if !subnormal_reference_preserved() { return 4 }
-    var ad List[Float32] = list_filled(15, 0.0 as Float32)
-    var bd List[Float32] = list_filled(35, 0.0 as Float32)
-    var biasd List[Float32] = list_filled(21, 0.0 as Float32)
+    var ad List[Float32] = List.filled(15, 0.0 as Float32)
+    var bd List[Float32] = List.filled(35, 0.0 as Float32)
+    var biasd List[Float32] = List.filled(21, 0.0 as Float32)
     var i = 0
     while i < 15 invariant len(ad) == 15 {
         ad[i] = (((i * 7 % 17 - 8) as Float) / 8.0) as Float32

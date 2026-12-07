@@ -116,12 +116,12 @@ fn write_all(fd Int, s Text) Bool {
 }
 
 fn send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
-    let hdr = "HTTP/1.1 " ++ text.int_to_text(status) ++ " " ++ reason ++
+    let hdr = "HTTP/1.1 " ++ text.from_int(status) ++ " " ++ reason ++
     "\r\nContent-Type: " ++ ctype ++
     "\r\nAccess-Control-Allow-Origin: *" ++
     "\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS" ++
     "\r\nAccess-Control-Allow-Headers: Content-Type, Authorization" ++
-    "\r\nContent-Length: " ++ text.int_to_text(len(body)) ++
+    "\r\nContent-Length: " ++ text.from_int(len(body)) ++
     "\r\nConnection: close\r\n\r\n"
     write_all(fd, hdr)
     if len(body) > 0 {
@@ -233,9 +233,9 @@ pub fn serve_main() Int {
         return 1
     }
     let port = net_tcp_local_port(lfd)
-    io.println("[taut-llm-server] Pure-Taut GPU Server ready on http://127.0.0.1:" ++ text.int_to_text(port)
+    io.println("[taut-llm-server] Pure-Taut GPU Server ready on http://127.0.0.1:" ++ text.from_int(port)
         ++ " | device=" ++ model.device_name() ++ " | arch=" ++ model.arch()
-        ++ " | layers=" ++ text.int_to_text(model.n_layers()))
+        ++ " | layers=" ++ text.from_int(model.n_layers()))
 
     var req_count = 0
     var total_toks = 0

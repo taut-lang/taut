@@ -29,6 +29,7 @@ import formats.pure_safetensors
 import formats.tensor_nn
 import formats.whisper_audio
 import gpu_nn
+import std.os.env
 
 pub const WHISPER_D_MODEL     Int   = 384
 pub const WHISPER_N_HEADS     Int   = 6
@@ -300,7 +301,7 @@ fn whisper_read_file(path Text) Result[Bytes, Text] {
 }
 
 pure fn build_gpu_mel_trig_table() List[Float32] {
-    var tbl List[Float32] = list_filled(1200, 0.0)
+    var tbl List[Float32] = List.filled(1200, 0.0)
     let win = whisper_audio.build_whisper_hann_window()
     var i = 0
     while i < 400 {
@@ -328,7 +329,7 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
     }
     let fsize = gpu_rt.gpu_mmap_size(mmap_buf)
     let hdr_prefix = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = bytes_read_u64_le(hdr_prefix, 0) as Int
+    let hlen = hdr_prefix.read_u64_le(0) as Int
     let hdr_all = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st_raw = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -396,7 +397,7 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
 
     var el = 0
     while el < WHISPER_ENC_LAYERS {
-        let blk = match WhisperEncoderBlock.load(enc_vb.pp("layers").pp(txt.int_to_text(el))) {
+        let blk = match WhisperEncoderBlock.load(enc_vb.pp("layers").pp(txt.from_int(el))) {
             Ok(b) => b
             Err(e) => { gpu_rt.gpu_buf_free(weights_buf); return Err(e) }
         }
@@ -438,7 +439,7 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
     var cross_v_views List[tensor_nn.GpuTensor] = []
     var dl = 0
     while dl < WHISPER_DEC_LAYERS {
-        let lvb = dec_vb.pp("layers").pp(txt.int_to_text(dl))
+        let lvb = dec_vb.pp("layers").pp(txt.from_int(dl))
         let sk_v = tensor_nn.GpuTensor.view_2d(b_self_k, dl * self_kv_layer_bytes, tensor_nn.DTYPE_F16, WHISPER_DEC_MAX_SEQ, WHISPER_D_MODEL)
         let sv_v = tensor_nn.GpuTensor.view_2d(b_self_v, dl * self_kv_layer_bytes, tensor_nn.DTYPE_F16, WHISPER_DEC_MAX_SEQ, WHISPER_D_MODEL)
         let ck_v = tensor_nn.GpuTensor.view_2d(b_cross_k, dl * cross_kv_layer_bytes, tensor_nn.DTYPE_F16, WHISPER_ENC_SEQ, WHISPER_D_MODEL)
@@ -667,7 +668,7 @@ pure fn w_tokens_json(toks List[Int]) Text {
     var i = 0
     while i < len(toks) {
         if i > 0 { tb.push(",") }
-        tb.push(txt.int_to_text(toks[i]))
+        tb.push(txt.from_int(toks[i]))
         i += 1
     }
     tb.push("]")
@@ -679,7 +680,7 @@ pure fn w_parse_pos_int(s Text, def_v Int) Int {
     var v = 0
     var i = 0
     while i < len(s) {
-        let b = byte_at(s, i)
+        let b = s.byte_at(i)
         if b >= 48 && b <= 57 {
             v = v * 10 + (b - 48)
         } else {
@@ -710,12 +711,12 @@ pure fn w_median(xs List[Float]) Float {
 
 pub fn run_pure_whisper_bench() Int {
     let t_start = gpu_rt.gpu_now_ms()
-    let model_env = sys_env("PURE_WHISPER_MODEL")
+    let model_env = env.Env.get("PURE_WHISPER_MODEL").unwrap_or("")
     let model_dir = if len(model_env) > 0 { model_env } else { "/tmp/models/whisper-tiny" }
-    let audio_env = sys_env("PURE_WHISPER_AUDIO")
+    let audio_env = env.Env.get("PURE_WHISPER_AUDIO").unwrap_or("")
     let audio_path = if len(audio_env) > 0 { audio_env } else { "/opt/homebrew/share/whisper-cpp/jfk.wav" }
-    let dump_mel = sys_env("PURE_WHISPER_DUMP_MEL")
-    let runs = w_parse_pos_int(sys_env("PURE_WHISPER_RUNS"), 1)
+    let dump_mel = env.Env.get("PURE_WHISPER_DUMP_MEL").unwrap_or("")
+    let runs = w_parse_pos_int(env.Env.get("PURE_WHISPER_RUNS").unwrap_or(""), 1)
 
     let t_load0 = gpu_rt.gpu_now_ms()
     var m = match pure_whisper_load(model_dir) {

@@ -11207,3 +11207,127 @@ pub fn main(v NonEmpty[0]) Int {
             rep.diagnostics
         );
     }
+
+    #[test]
+    fn batch_b_pub_pkg_visibility_and_std_intrinsic_firewall_and_oop_surface() {
+        // 1. Minimal core builtins: strictly 10 items (is_finite moved to Float.is_finite())
+        let core = core_builtin_names();
+        assert_eq!(core.len(), 10, "expected 10 core builtins, got {:?}", core);
+        assert!(
+            taut_verify::is_firewalled_std_intrinsic("list_filled")
+                && taut_verify::is_firewalled_std_intrinsic("bytes_new")
+                && taut_verify::is_firewalled_std_intrinsic("sys_env")
+                && taut_verify::is_firewalled_std_intrinsic("int_to_text")
+                && !taut_verify::is_firewalled_std_intrinsic("print")
+                && !taut_verify::is_firewalled_std_intrinsic("gpu_global_id_x")
+                && !taut_verify::is_firewalled_std_intrinsic("yield_val"),
+            "StdIntrinsic firewall classification mismatch"
+        );
+
+        // 2. Unsupported visibility syntax `pub(foo)` rejected at parse time
+        assert!(parse("pub(foo) fn f() Int { 1 }\n").is_err(), "pub(foo) must fail parsing");
+
+        // 3. `pub(pkg)` intra-package access SUCCEEDS; cross-package access FAILS with E0105!
+        let pid = std::process::id();
+        let ws = std::env::temp_dir().join(format!("taut_r8b_pub_pkg_{}", pid));
+        let _ = std::fs::remove_dir_all(&ws);
+        let pkg_a = ws.join("pkg_a");
+        let pkg_b = ws.join("pkg_b");
+        let pkg_c = ws.join("pkg_c");
+        std::fs::create_dir_all(pkg_a.join("sub")).unwrap();
+        std::fs::create_dir_all(&pkg_b).unwrap();
+        std::fs::create_dir_all(&pkg_c).unwrap();
+        std::fs::write(pkg_a.join("taut.toml"), "[package]\nname = \"pkg_a\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(
+            pkg_a.join("sub").join("secret.taut"),
+            "pub(pkg) pure fn pkg_secret(x Int) Int { x + 7 }\npub pure fn public_api(x Int) Int { pkg_secret(x) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_a.join("main.taut"),
+            "import pkg_a.sub.secret\npub fn main() Int { secret.pkg_secret(35) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_b.join("taut.toml"),
+            "[package]\nname = \"pkg_b\"\nversion = \"0.1.0\"\n\n[dependencies.pkg_a]\npath = \"../pkg_a\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_b.join("main.taut"),
+            "import pkg_a.sub.secret\npub fn main() Int { secret.pkg_secret(1) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_c.join("taut.toml"),
+            "[package]\nname = \"pkg_c\"\nversion = \"0.1.0\"\n\n[dependencies.pkg_a]\npath = \"../pkg_a\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_c.join("main.taut"),
+            "import pkg_a.sub.secret\npub fn main() Int { secret.public_api(1) }\n",
+        )
+        .unwrap();
+
+        let intra = taut_syntax::load_package(&pkg_a.join("main.taut"), taut_syntax::LoadMode::Production)
+            .expect("intra-package pub(pkg) load must succeed");
+        let intra_rep = check_program(&intra);
+        assert!(intra_rep.ok, "intra-package pub(pkg) must verify: {:?}", intra_rep.diagnostics);
+
+        let cross_ok = taut_syntax::load_package(&pkg_c.join("main.taut"), taut_syntax::LoadMode::Production)
+            .expect("cross-package pub load must succeed");
+        let cross_ok_rep = check_program(&cross_ok);
+        assert!(cross_ok_rep.ok, "cross-package pub must verify: {:?}", cross_ok_rep.diagnostics);
+
+        let cross_err = taut_syntax::load_package(&pkg_b.join("main.taut"), taut_syntax::LoadMode::Production);
+        let has_e0105 = match cross_err {
+            Err(msg) => msg.contains("E0105"),
+            Ok(prog) => {
+                let r = check_program(&prog);
+                !r.ok && r.diagnostics.iter().any(|d| d.code == "E0105")
+            }
+        };
+        assert!(has_e0105, "cross-package pub(pkg) access must fail with E0105");
+        let _ = std::fs::remove_dir_all(&ws);
+
+        // 4. `StdIntrinsic` firewall: rejected with E0217 outside `std/`, allowed inside `std/`
+        let raw_src = r#"
+pub fn f() Int {
+    let xs = list_filled(4, 1)
+    let b = bytes_new(8)
+    let s = int_to_text(len(xs) + b.len())
+    len(s)
+}
+"#;
+        let mut user_prog = parse(raw_src).unwrap();
+        user_prog.source_files = vec!["app/main.taut".into()];
+        let user_rep = check_program(&user_prog);
+        assert!(
+            !user_rep.ok && user_rep.diagnostics.iter().filter(|d| d.code == "E0217").count() >= 3,
+            "expected >=3 E0217 firewall diagnostics outside std/: {:?}",
+            user_rep.diagnostics
+        );
+
+        let mut std_prog = parse(raw_src).unwrap();
+        std_prog.source_files = vec!["std/internal/demo.taut".into()];
+        let std_rep = check_program(&std_prog);
+        assert!(
+            std_rep.ok,
+            "StdIntrinsic calls inside std/ must be allowed: {:?}",
+            std_rep.diagnostics
+        );
+
+        // 5. Unsafe OOP pointer methods require `unsafe` (E0800)
+        let bad_ptr = parse(r#"
+pub fn bad(x Int) Int {
+    let p = Ptr.of(x)
+    p.read()
+}
+"#).unwrap();
+        let bad_ptr_rep = check_program(&bad_ptr);
+        assert!(
+            !bad_ptr_rep.ok && bad_ptr_rep.diagnostics.iter().any(|d| d.code == "E0800"),
+            "p.read() outside unsafe must emit E0800: {:?}",
+            bad_ptr_rep.diagnostics
+        );
+    }

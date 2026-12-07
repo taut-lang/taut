@@ -38,12 +38,12 @@ pure fn clamp_nn(v Int) types.NonNegative {
 }
 
 pure fn push_i(tb builder.TextBuilder, v Int) {
-    tb.push(text.int_to_text(v))
+    tb.push(text.from_int(v))
     tb.push(",")
 }
 
 pure fn push_f(tb builder.TextBuilder, v Float) {
-    tb.push(text.int_to_text(f2m(v)))
+    tb.push(text.from_int(f2m(v)))
     tb.push(",")
 }
 
@@ -189,14 +189,14 @@ pure fn parse_csv_ints(s Text) List[Int] {
     var i = 0
     while i < n {
         var neg = false
-        if byte_at(s, i) == 45 {
+        if s.byte_at(i) == 45 {
             neg = true
             i += 1
         }
         var acc = 0
         var has_digit = false
         while i < n {
-            let c = byte_at(s, i)
+            let c = s.byte_at(i)
             if c >= 48 && c <= 57 {
                 acc = acc * 10 + (c - 48)
                 has_digit = true
@@ -208,7 +208,7 @@ pure fn parse_csv_ints(s Text) List[Int] {
         if has_digit {
             out = push(out, if neg { -acc } else { acc })
         }
-        if i < n && byte_at(s, i) == 44 { i += 1 }
+        if i < n && s.byte_at(i) == 44 { i += 1 }
         else if !has_digit { i += 1 }
     }
     out

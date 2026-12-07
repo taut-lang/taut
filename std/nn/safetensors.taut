@@ -94,7 +94,7 @@ pure fn format_int_list(xs List[Int]) Text {
     var i = 0
     while i < len(xs) {
         if i > 0 { buf_push_str(b, ",") }
-        buf_push_str(b, int_to_text(xs[i]))
+        buf_push_str(b, Text.from_int(xs[i]))
         i += 1
     }
     buf_push_str(b, "]")
@@ -128,9 +128,9 @@ pub fn safetensors_encode_f16(
         buf_push_str(hb, "\":{\"dtype\":\"F16\",\"shape\":")
         buf_push_str(hb, format_int_list(shapes[i]))
         buf_push_str(hb, ",\"data_offsets\":[")
-        buf_push_str(hb, int_to_text(cur_off))
+        buf_push_str(hb, Text.from_int(cur_off))
         buf_push_str(hb, ",")
-        buf_push_str(hb, int_to_text(end_off))
+        buf_push_str(hb, Text.from_int(end_off))
         buf_push_str(hb, "]}")
         cur_off = end_off
         i += 1

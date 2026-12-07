@@ -27,9 +27,9 @@ pub pure fn kv_pool_new(num_blocks Int) PagedBlockPool {
     let n = if num_blocks > 0 { num_blocks } else { 1 }
     PagedBlockPool {
         num_blocks = n,
-        ref_cnt = list_filled(n, 0),
-        block_hash = list_filled(n, 0),
-        lru_tick = list_filled(n, 0),
+        ref_cnt = List.filled(n, 0),
+        block_hash = List.filled(n, 0),
+        lru_tick = List.filled(n, 0),
         clock = 1,
         cache_hits = 0,
         cache_misses = 0,

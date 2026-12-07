@@ -2417,16 +2417,32 @@ impl CheckerCtx {
                             }
                             if !self.same_package(self.cur_file_id, fdecl.span.file_id)
                                 && !fdecl.is_pub
+                                && !(fdecl.is_pub_pkg
+                                    && self.same_pkg_root(self.cur_file_id, fdecl.span.file_id))
                                 && !fdecl.name.starts_with("__")
                             {
+                                let (msg, note) = if fdecl.is_pub_pkg {
+                                    (
+                                        format!(
+                                            "package-private (`pub(pkg)`) function `{}` cannot be accessed outside its package root",
+                                            fname
+                                        ),
+                                        format!("mark `pub fn {}` to export it outside its package", fname),
+                                    )
+                                } else {
+                                    (
+                                        format!(
+                                            "private function `{}` cannot be accessed outside its defining package",
+                                            fname
+                                        ),
+                                        format!("mark `pub fn {}` to export it", fname),
+                                    )
+                                };
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0105".into(),
-                                    message: format!(
-                                        "private function `{}` cannot be accessed outside its defining package",
-                                        fname
-                                    ),
+                                    message: msg,
                                     span: expr.span,
-                                    notes: vec![format!("mark `pub fn {}` to export it", fname)],
+                                    notes: vec![note],
                                     counterexample: BTreeMap::new(),
                                 });
                             }
@@ -2530,6 +2546,20 @@ impl CheckerCtx {
                 } else if let Some(vi) = self.enum_variants.get(fname).cloned() {
                     self.check_variant_ctor_args(fname, &vi, args, var_types, expr.span);
                 } else if let Some(b) = lookup_builtin(fname) {
+                    if is_firewalled_std_intrinsic(fname)
+                        && self.cur_file_enforces_intrinsic_firewall(expr.span)
+                    {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0217".into(),
+                            message: format!(
+                                "low-level stdlib intrinsic `{}` cannot be called directly outside `std/`",
+                                fname
+                            ),
+                            span: expr.span,
+                            notes: vec![std_intrinsic_replacement_hint(fname).into()],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
                     if fname == "thread_spawn" || fname == "task_spawn" {
                         if let Some(arg0) = args.first() {
                             self.check_spawn_closure_send(&arg0.value, fname, var_types);
@@ -3730,8 +3760,10 @@ impl CheckerCtx {
                         BTreeMap::new(),
                     ));
                 } else if let ExprKind::Call { callee, args } = &val_expr.kind {
-                    if let ExprKind::Ident(cn) = &callee.kind {
-                        if cn == "list_filled" && args.len() == 2 && self.expr_smt_encodable(&args[0].value) {
+                    if is_list_filled_callee(callee)
+                        && args.len() == 2
+                        && self.expr_smt_encodable(&args[0].value)
+                    {
                             let n_expr = &args[0].value;
                             let n_abs = local_env.eval_abs_int(n_expr, None);
                             let fl_min = n_abs.interval.min.max(0);
@@ -3777,7 +3809,6 @@ impl CheckerCtx {
                                 },
                                 BTreeMap::new(),
                             ));
-                        }
                     }
                 }
             }
@@ -4125,6 +4156,18 @@ impl CheckerCtx {
             if let Some(arg0) = args.first() {
                 self.check_spawn_closure_send(&arg0.value, label, var_types);
             }
+        }
+        if mdecl.is_unsafe && !self.in_unsafe {
+            self.diagnostics.push(Diagnostic {
+                code: "E0800".into(),
+                message: format!(
+                    "calling unsafe method `{}` requires an `unsafe` block",
+                    label
+                ),
+                span,
+                notes: vec!["wrap unsafe calls in `unsafe { ... }`".into()],
+                counterexample: BTreeMap::new(),
+            });
         }
         if cur_fn.is_pure && !mdecl.is_pure {
             self.diagnostics.push(Diagnostic {
@@ -5076,6 +5119,7 @@ impl CheckerCtx {
         let synth_fn = FnDecl {
             attrs: vec![],
             is_pub: false,
+            is_pub_pkg: false,
             is_pure: false,
             is_async: false,
             is_test: false,

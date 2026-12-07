@@ -588,7 +588,7 @@ pub fn main() Int {
     assert stack.is_empty()
 
     // Byte literals \`b'...'\`, first-class \`Bytes\` indexing/methods, \`Text.{byte_at,to_bytes}\`, open slicing
-    var buf = bytes_new(16)
+    var buf = Bytes.new(16)
     buf.push(b'H')
     buf.push_text("ello, Taut!")
     buf[0] = b'h'
@@ -596,7 +596,7 @@ pub fn main() Int {
     let head_bytes = buf[..5]
     let tail_name = "Hello, Taut!"[7..]
     assert tail_name.to_bytes().len() == 5
-    var cloned = bytes_new(8)
+    var cloned = Bytes.new(8)
     cloned.append_range(buf, 0, 5)
     let cloned_text = cloned.to_text()
     cloned.clear()
@@ -606,11 +606,11 @@ pub fn main() Int {
     var f32_acc Float32 = 0.0
     f32_acc += 1.5
     assert f32_acc == 1.5
-    var raw = bytes_new(8)
+    var raw = Bytes.new(8)
     raw.push_u32_le(1069547520) // 1.5f32
     let bits = raw.read_u32_le(0) as Int
-    let f = f32_from_bits(bits) as Float
-    let sum_f = f + parse_float("2.5")
+    let f = Float32.from_bits(bits) as Float
+    let sum_f = f + Float.parse_lossy("2.5")
     let total = (sum_f as Int) + PRIME_LUT[2] // 4 + 5 = 9
 
     print(f"{updated.display()} hex=0x{ptag:04x} picked={picked}/{fallback} comb={comb_opt}/{comb_list} enum={enum_sum} pop={pop_sum} slice={head_bytes.to_text()}/{cloned_text}/{tail_name} sum={sum_f:.2f}")

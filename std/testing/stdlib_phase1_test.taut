@@ -275,7 +275,7 @@ fn test_hashdos_and_dense_store() Int {
     var ks = set.Set[Text].with_random_seed()
     var i = 0
     while i < 64 {
-        let k = "k_" ++ text.int_to_text(i)
+        let k = "k_" ++ text.from_int(i)
         km.set(k, i * 10)
         rm.set(i, i * i)
         ks.insert(k)

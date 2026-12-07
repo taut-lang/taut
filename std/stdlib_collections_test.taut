@@ -311,7 +311,7 @@ pub fn test_ordered_map_lru_store_bytes() Int {
     var omt = ordered_map.OrderedMap[Text, Text].new()
     var tj = 0
     while tj < 45 {
-        omt.set("k" ++ text.int_to_text(tj), "v" ++ text.int_to_text(tj))
+        omt.set("k" ++ text.from_int(tj), "v" ++ text.from_int(tj))
         tj += 1
     }
     assert omt.len() == 45 && omt.get_or("k20", "") == "v20"

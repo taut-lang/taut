@@ -254,6 +254,61 @@ int64_t taut_gpu_cos(int64_t x) { return tn_f32_result(tn_wasm_sincosf(tn_f32_ar
 int64_t taut_gpu_sin(int64_t x) { return tn_f32_result(tn_wasm_sincosf(tn_f32_arg(x), 0)); }
 int64_t taut_gpu_pow(int64_t a, int64_t b) { return tn_f32_result(tn_wasm_powf(tn_f32_arg(a), tn_f32_arg(b))); }
 int64_t taut_gpu_tanh(int64_t x) { return tn_f32_result(tn_wasm_tanhf(tn_f32_arg(x))); }
+static inline double tn_f64_arg(int64_t bits) {
+    union { uint64_t u; double d; } v = { .u = (uint64_t)bits };
+    return v.d;
+}
+static inline int64_t tn_f64_result(double value) {
+    union { uint64_t u; double d; } v = { .d = value };
+    return (int64_t)v.u;
+}
+static double tn_wasm_sincosd(double xd, int is_cos) {
+    const double two_pi = 6.2831853071795864769;
+    const double inv_two_pi = 0.15915494309189533577;
+    const double pi = 3.14159265358979323846;
+    const double half_pi = 1.57079632679489661923;
+    double kd = xd * inv_two_pi;
+    int64_t k = (int64_t)(kd >= 0.0 ? (kd + 0.5) : (kd - 0.5));
+    double r = xd - (double)k * two_pi;
+    if (is_cos) r += half_pi;
+    if (r > pi) r -= two_pi;
+    if (r < -pi) r += two_pi;
+    if (r > half_pi) { r = pi - r; }
+    else if (r < -half_pi) { r = -pi - r; }
+    double r2 = r * r;
+    return r * (1.0 + r2 * (-0.16666666666666666 + r2 * (0.008333333333333333 + r2 * (-0.0001984126984126984 + r2 * 2.7557319223985893e-6))));
+}
+static double tn_wasm_powd(double a, double b) {
+    if (a != a || b != b) { union { uint64_t u; double d; } qnan = { .u = 0x7FF8000000000000ULL }; return qnan.d; }
+    if (b == 0.0 || a == 1.0) return 1.0;
+    if (a == 0.0) {
+        if (b > 0.0) return 0.0;
+        union { uint64_t u; double d; } inf = { .u = 0x7FF0000000000000ULL };
+        return inf.d;
+    }
+    if (a < 0.0) {
+        double tr = (double)(int64_t)b;
+        if (b != tr) { union { uint64_t u; double d; } qnan = { .u = 0x7FF8000000000000ULL }; return qnan.d; }
+        double mag = tn_wasm_expd(b * tn_wasm_logd(-a));
+        return (((int64_t)b) & 1) ? -mag : mag;
+    }
+    return tn_wasm_expd(b * tn_wasm_logd(a));
+}
+static double tn_wasm_tanhd(double x) {
+    if (x != x) return x;
+    if (x > 20.0) return 1.0;
+    if (x < -20.0) return -1.0;
+    double e2 = tn_wasm_expd(2.0 * x);
+    return (e2 - 1.0) / (e2 + 1.0);
+}
+int64_t taut_math_sqrt(int64_t x) { return tn_f64_result(__builtin_sqrt(tn_f64_arg(x))); }
+int64_t taut_math_exp(int64_t x) { return tn_f64_result(tn_wasm_expd(tn_f64_arg(x))); }
+int64_t taut_math_log(int64_t x) { return tn_f64_result(tn_wasm_logd(tn_f64_arg(x))); }
+int64_t taut_math_sin(int64_t x) { return tn_f64_result(tn_wasm_sincosd(tn_f64_arg(x), 0)); }
+int64_t taut_math_cos(int64_t x) { return tn_f64_result(tn_wasm_sincosd(tn_f64_arg(x), 1)); }
+int64_t taut_math_tanh(int64_t x) { return tn_f64_result(tn_wasm_tanhd(tn_f64_arg(x))); }
+int64_t taut_math_pow(int64_t a, int64_t b) { return tn_f64_result(tn_wasm_powd(tn_f64_arg(a), tn_f64_arg(b))); }
+int64_t taut_math_fma(int64_t a, int64_t b, int64_t c) { return tn_f64_result(tn_f64_arg(a) * tn_f64_arg(b) + tn_f64_arg(c)); }
 int32_t taut_memcmp_i64(const void* a, const void* b, int64_t n) {
     return (int32_t)memcmp(a, b, (size_t)n);
 }

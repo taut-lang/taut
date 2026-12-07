@@ -72,7 +72,7 @@ pub pure fn promote_safe_price(px SafePx) Price {
 // Verified price-level book builder: Z3 proves EVERY level is strictly positive (`forall k in 0..n: bids[k] >= 1`)
 // and proves ALL index writes & reads in bounds -> LLVM eliminates every bounds check!
 pub fn build_and_score_book(n Int where self >= 1 && self <= 32, base_px Range[100, 10000]) Int {
-    var bids List[Int] = list_filled(n, base_px)
+    var bids List[Int] = List.filled(n, base_px)
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
@@ -136,7 +136,7 @@ pub fn main() Int {
         ["price >= 1 AND price <= 1000000", "qty >= 1 AND qty <= 100000"]
     )
     discard db.exec(ddl)
-    let ins_sql = "INSERT INTO fills(id, price, qty, fee) VALUES (1, " ++ text.int_to_text(o1.price) ++ ", " ++ text.int_to_text(o1.qty) ++ ", " ++ text.int_to_text(fee) ++ ");"
+    let ins_sql = "INSERT INTO fills(id, price, qty, fee) VALUES (1, " ++ text.from_int(o1.price) ++ ", " ++ text.from_int(o1.qty) ++ ", " ++ text.from_int(fee) ++ ");"
     discard db.exec(ins_sql)
     // Verify SQLite enforces the exact same refinement invariant at the storage boundary:
     let bad_rejected = match db.exec("INSERT INTO fills(id, price, qty, fee) VALUES (2, 0, 10, 0);") {

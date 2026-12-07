@@ -26,6 +26,8 @@ import formats.pure_gguf
 import formats.tensor_nn
 import formats.vllm_scheduler
 import gpu_nn
+import std.os.env
+import std.os.net
 
 pub const VLLM_MAX_BATCH Int = 32
 pub const VLLM_MAX_PREFILL Int = 512
@@ -203,9 +205,9 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
     }
 
     // 2. Upload uncached token IDs, positions, paged slot map, and block table
-    var tok_i32 List[Int32] = list_filled(n_new, 0 as Int32)
-    var pos_i32 List[Int32] = list_filled(n_new, 0 as Int32)
-    var slot_i32 List[Int32] = list_filled(n_new, 0 as Int32)
+    var tok_i32 List[Int32] = List.filled(n_new, 0 as Int32)
+    var pos_i32 List[Int32] = List.filled(n_new, 0 as Int32)
+    var slot_i32 List[Int32] = List.filled(n_new, 0 as Int32)
     var i = 0
     while i < n_new {
         let pos = cached_len + i
@@ -216,7 +218,7 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
         slot_i32[i] = (bt[bi] * vllm_scheduler.KV_BLOCK_SIZE + off) as Int32
         i += 1
     }
-    var bt_i32 List[Int32] = list_filled(len(bt), 0 as Int32)
+    var bt_i32 List[Int32] = List.filled(len(bt), 0 as Int32)
     var bi = 0
     while bi < len(bt) {
         bt_i32[bi] = bt[bi] as Int32
@@ -272,11 +274,11 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
     let b = len(active)
     if b <= 0 { return [] }
 
-    var tok_i32 List[Int32] = list_filled(b, 0 as Int32)
-    var pos_i32 List[Int32] = list_filled(b, 0 as Int32)
-    var slot_i32 List[Int32] = list_filled(b, 0 as Int32)
-    var slen_i32 List[Int32] = list_filled(b, 0 as Int32)
-    var bt_i32 List[Int32] = list_filled(b * VLLM_MAX_BLKS_PER_SEQ, 0 as Int32)
+    var tok_i32 List[Int32] = List.filled(b, 0 as Int32)
+    var pos_i32 List[Int32] = List.filled(b, 0 as Int32)
+    var slot_i32 List[Int32] = List.filled(b, 0 as Int32)
+    var slen_i32 List[Int32] = List.filled(b, 0 as Int32)
+    var bt_i32 List[Int32] = List.filled(b * VLLM_MAX_BLKS_PER_SEQ, 0 as Int32)
 
     var si = 0
     while si < b {
@@ -512,11 +514,11 @@ fn vllm_write_all(fd Int, s Text) Bool {
     var retries = 0
     while off < total {
         let slice = if off == 0 { s } else { s[off..total] }
-        let n = net_write_text(fd, slice)
+        let n = net.raw_write_text(fd, slice)
         if n > 0 {
             off += n
             retries = 0
-        } else if net_last_would_block() && retries < 200 {
+        } else if net.last_would_block() && retries < 200 {
             retries += 1
         } else {
             return false
@@ -526,10 +528,10 @@ fn vllm_write_all(fd Int, s Text) Bool {
 }
 
 fn vllm_send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
-    let hdr = "HTTP/1.1 " ++ txt.int_to_text(status) ++ " " ++ reason ++
+    let hdr = "HTTP/1.1 " ++ txt.from_int(status) ++ " " ++ reason ++
         "\r\nContent-Type: " ++ ctype ++
         "\r\nAccess-Control-Allow-Origin: *" ++
-        "\r\nContent-Length: " ++ txt.int_to_text(len(body)) ++
+        "\r\nContent-Length: " ++ txt.from_int(len(body)) ++
         "\r\nConnection: close\r\n\r\n"
     vllm_write_all(fd, hdr)
     if len(body) > 0 {
@@ -699,9 +701,9 @@ fn decode_req_text(meta pure_gguf.GgufModelMeta, toks List[Int]) Text {
 }
 
 pub fn run_pure_vllm_server() Int {
-    let model_env = sys_env("PURE_LLAMA_MODEL")
+    let model_env = env.Env.get("PURE_LLAMA_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v14/Llama-3.2-1B-Instruct-Q8_0.gguf" }
-    let addr_env = sys_env("TAUT_VLLM_ADDR")
+    let addr_env = env.Env.get("TAUT_VLLM_ADDR").unwrap_or("")
     let addr = if len(addr_env) > 0 { addr_env } else { "127.0.0.1:18910" }
 
     let t0 = gpu_rt.gpu_now_ms()
@@ -740,30 +742,30 @@ pub fn run_pure_vllm_server() Int {
     eng.total_pref_ms = 0.0
     eng.total_dec_ms = 0.0
 
-    let lfd = net_tcp_listen(addr)
+    let lfd = net.raw_tcp_listen(addr)
     if lfd < 0 {
         io.println("VLLM BIND ERROR: " ++ addr)
         pure_vllm_free(eng)
         return 1
     }
-    net_set_nonblocking(lfd, true)
+    net.raw_set_nonblocking(lfd, true)
     let reactor = match rct.reactor_open() {
         Ok(r) => r
         Err(e) => {
             io.println("REACTOR ERROR: " ++ e)
-            net_close(lfd)
+            net.raw_close(lfd)
             pure_vllm_free(eng)
             return 1
         }
     }
     reactor.register(lfd, rct.EVENT_READ, lfd)
-    let port = net_tcp_local_port(lfd)
+    let port = net.raw_tcp_local_port(lfd)
     let rss = gpu_rt.gpu_rss_mb()
     io.println("=== 100% PURE-TAUT vLLM ENGINE READY (`gpu_nn.taut` Sequential LlamaModel) ===")
-    io.println("URL: http://127.0.0.1:" ++ txt.int_to_text(port) ++ " | GPU: " ++ gpu_rt.gpu_device_name() ++
-        " | Layers: " ++ txt.int_to_text(eng.model.blocks.depth()) ++
-        " | Load: " ++ f"{load_ms:.1f}" ++ " ms | RSS: " ++ txt.int_to_text(rss) ++
-        " MiB | Blocks: " ++ txt.int_to_text(eng.num_blocks) ++ " (" ++ txt.int_to_text(eng.num_blocks * vllm_scheduler.KV_BLOCK_SIZE) ++ " KV toks)")
+    io.println("URL: http://127.0.0.1:" ++ txt.from_int(port) ++ " | GPU: " ++ gpu_rt.gpu_device_name() ++
+        " | Layers: " ++ txt.from_int(eng.model.blocks.depth()) ++
+        " | Load: " ++ f"{load_ms:.1f}" ++ " ms | RSS: " ++ txt.from_int(rss) ++
+        " MiB | Blocks: " ++ txt.from_int(eng.num_blocks) ++ " (" ++ txt.from_int(eng.num_blocks * vllm_scheduler.KV_BLOCK_SIZE) ++ " KV toks)")
 
     var conns List[PendingHttpConn] = []
     var waiting List[VllmReq] = []
@@ -776,12 +778,12 @@ pub fn run_pure_vllm_server() Int {
 
         var acc_guard = 0
         while acc_guard < 64 {
-            let cfd = net_tcp_accept(lfd)
+            let cfd = net.raw_tcp_accept(lfd)
             if cfd < 0 { break }
-            net_set_nonblocking(cfd, true)
-            net_set_nodelay(cfd, true)
+            net.raw_set_nonblocking(cfd, true)
+            net.raw_set_nodelay(cfd, true)
             reactor.register(cfd, rct.EVENT_READ, cfd)
-            conns = push(conns, PendingHttpConn { fd = cfd, buf = bytes_new(4096) })
+            conns = push(conns, PendingHttpConn { fd = cfd, buf = Bytes.new(4096) })
             acc_guard += 1
         }
 
@@ -792,11 +794,11 @@ pub fn run_pure_vllm_server() Int {
             var closed = false
             var r_guard = 0
             while r_guard < 8 {
-                let chunk = net_read_text(c.fd, 16384)
+                let chunk = net.raw_read_text(c.fd, 16384)
                 if len(chunk) > 0 {
-                    c.buf = bytes_push_text(c.buf, chunk)
+                    c.buf.push_text(chunk)
                 } else {
-                    if !net_last_would_block() {
+                    if !net.last_would_block() {
                         closed = true
                     }
                     break
@@ -806,7 +808,7 @@ pub fn run_pure_vllm_server() Int {
 
             var parsed_hreq Option[(http.HttpRequest, Int)] = None
             if http.http_message_ready(c.buf) {
-                parsed_hreq = http.parse_http_request(bytes_to_text(c.buf))
+                parsed_hreq = http.parse_http_request(c.buf.to_text())
             }
             match parsed_hreq {
                 Some((hreq, _)) => {
@@ -815,7 +817,7 @@ pub fn run_pure_vllm_server() Int {
                     let path = hreq.path
                     if meth == "OPTIONS" {
                         vllm_send_http(c.fd, 204, "No Content", "text/plain", "")
-                        net_close(c.fd)
+                        net.raw_close(c.fd)
                     } else if meth == "GET" && path == "/health" {
                         let body = json.to_json_string(VllmHealthResp {
                             status = "ok",
@@ -829,7 +831,7 @@ pub fn run_pure_vllm_server() Int {
                             prefix_hit_pct = vllm_scheduler.kv_pool_hit_rate_pct(eng.pool),
                         })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
-                        net_close(c.fd)
+                        net.raw_close(c.fd)
                     } else if meth == "GET" && path == "/v1/models" {
                         let body = json.to_json_string(VllmModelsResp {
                             object = "list",
@@ -840,7 +842,7 @@ pub fn run_pure_vllm_server() Int {
                             }],
                         })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
-                        net_close(c.fd)
+                        net.raw_close(c.fd)
                     } else if meth == "GET" && path == "/metrics" {
                         let body = json.to_json_string(VllmMetricsResp {
                             engine = "pure-taut-vllm",
@@ -855,7 +857,7 @@ pub fn run_pure_vllm_server() Int {
                             rss_mb = gpu_rt.gpu_rss_mb(),
                         })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
-                        net_close(c.fd)
+                        net.raw_close(c.fd)
                     } else if meth == "POST" && (path == "/v1/chat/completions" || path == "/v1/completions") {
                         let is_comp = path == "/v1/completions"
                         let (ptoks, max_t, is_stream) = parse_openai_req(eng.meta, hreq.body, is_comp)
@@ -878,13 +880,13 @@ pub fn run_pure_vllm_server() Int {
                         waiting = push(waiting, req)
                     } else {
                         vllm_send_http(c.fd, 404, "Not Found", "text/plain", "not found")
-                        net_close(c.fd)
+                        net.raw_close(c.fd)
                     }
                 }
                 None => {
                     if closed {
                         reactor.unregister(c.fd)
-                        net_close(c.fd)
+                        net.raw_close(c.fd)
                     } else {
                         next_conns = push(next_conns, c)
                     }
@@ -910,7 +912,7 @@ pub fn run_pure_vllm_server() Int {
                     } else {
                         vllm_send_final_json(r.client_fd, r.req_id, r.is_comp, "", len(r.prompt_tokens), 0, r.cached_len)
                     }
-                    net_close(r.client_fd)
+                    net.raw_close(r.client_fd)
                     vllm_scheduler.kv_pool_release_blocks(eng.pool, r.block_table)
                 } else {
                     r.gen_tokens = push(r.gen_tokens, first_tok)
@@ -925,7 +927,7 @@ pub fn run_pure_vllm_server() Int {
                             let full_txt = decode_req_text(eng.meta, r.gen_tokens)
                             vllm_send_final_json(r.client_fd, r.req_id, r.is_comp, full_txt, len(r.prompt_tokens), len(r.gen_tokens), r.cached_len)
                         }
-                        net_close(r.client_fd)
+                        net.raw_close(r.client_fd)
                         vllm_scheduler.kv_pool_release_blocks(eng.pool, r.block_table)
                     } else {
                         active = push(active, r)
@@ -965,7 +967,7 @@ pub fn run_pure_vllm_server() Int {
                             vllm_send_final_json(r.client_fd, r.req_id, r.is_comp, full_txt, len(r.prompt_tokens), len(r.gen_tokens), r.cached_len)
                         }
                     }
-                    net_close(r.client_fd)
+                    net.raw_close(r.client_fd)
                     vllm_scheduler.kv_pool_release_blocks(eng.pool, r.block_table)
                 } else {
                     next_active = push(next_active, r)
@@ -977,7 +979,7 @@ pub fn run_pure_vllm_server() Int {
     }
 
     reactor.close()
-    net_close(lfd)
+    net.raw_close(lfd)
     pure_vllm_free(eng)
     0
 }
@@ -1085,7 +1087,7 @@ fn run_batch_level(
 }
 
 pub fn run_pure_vllm_bench() Int {
-    let model_env = sys_env("PURE_LLAMA_MODEL")
+    let model_env = env.Env.get("PURE_LLAMA_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v14/Llama-3.2-1B-Instruct-Q8_0.gguf" }
 
     let t_load0 = gpu_rt.gpu_now_ms()

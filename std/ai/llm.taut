@@ -418,7 +418,7 @@ impl LLM {
         var layers List[LayerWeights] = []
         var l = 0
         while l < meta.n_layers {
-            let pfx = "blk." ++ text.int_to_text(l) ++ "."
+            let pfx = "blk." ++ text.from_int(l) ++ "."
             let wq_ty = gguf.gguf_find_tensor_type(meta, pfx ++ "attn_q.weight")
             let wk_ty = gguf.gguf_find_tensor_type(meta, pfx ++ "attn_k.weight")
             let wv_ty = gguf.gguf_find_tensor_type(meta, pfx ++ "attn_v.weight")
@@ -449,7 +449,7 @@ impl LLM {
             }
             if lo.wq < 0 || lo.wdown < 0 {
                 hal.ai_buf_free(mmap_buf)
-                return Err("Missing layer weight in GGUF at blk." ++ text.int_to_text(l))
+                return Err("Missing layer weight in GGUF at blk." ++ text.from_int(l))
             }
             layers = push(layers, lo)
             l += 1

@@ -37,7 +37,7 @@ pub pure fn validate_training_ops(ops List[OpRegistration]) Result[Int, Text] {
     while i < len(ops) {
         let op = ops[i]
         if !op.has_vjp {
-            return Err("training graph node " ++ text.int_to_text(i) ++ " (" ++ op.name ++ "): missing backward VJP rule")
+            return Err("training graph node " ++ text.from_int(i) ++ " (" ++ op.name ++ "): missing backward VJP rule")
         }
         i += 1
     }
@@ -330,7 +330,7 @@ pub pure fn checkpoint_save(
 
 pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params types.Positive) Result[TrainCheckpoint, Text] {
     if ckpt.schema_version != 1 {
-        return Err("unsupported checkpoint schema_version: " ++ text.int_to_text(ckpt.schema_version))
+        return Err("unsupported checkpoint schema_version: " ++ text.from_int(ckpt.schema_version))
     }
     if len(ckpt.weights) != expected_params || len(ckpt.adam_m) != expected_params || len(ckpt.adam_v) != expected_params {
         return Err("checkpoint parameter/optimizer length mismatch")

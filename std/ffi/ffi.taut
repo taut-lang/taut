@@ -103,7 +103,7 @@ pub comptime fn verify_ffi_metadata() {
                     } else {
                         meta_entries = push(
                             meta_entries,
-                            "{\"kind\":\"align\",\"target\":" ++ json_escape(rec.name) ++ ",\"bytes\":" ++ int_to_text(n) ++ "}"
+                            "{\"kind\":\"align\",\"target\":" ++ json_escape(rec.name) ++ ",\"bytes\":" ++ Text.from_int(n) ++ "}"
                         )
                     }
                 }

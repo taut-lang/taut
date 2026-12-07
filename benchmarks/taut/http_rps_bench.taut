@@ -2,6 +2,8 @@
 import std.net.http
 import std.sync.sync
 import std.text.text
+import std.time.time
+import std.os.io
 
 pub fn bench_handler(req http.HttpRequest) http.HttpResponse {
     if req.path == "/ping" {
@@ -33,8 +35,8 @@ pub fn run_client_burst(host Text, count Int) Int {
 }
 
 pub fn main() Int {
-    let port_box = atomic_new(0)
-    let stop_flag = atomic_new(0)
+    let port_box = AtomicInt.new(0)
+    let stop_flag = AtomicInt.new(0)
     let per_worker = 1000
 
     let srv_thread = sync.thread_start(|| {
@@ -45,25 +47,25 @@ pub fn main() Int {
     while port == 0 {
         port = port_box.load(sync.ORDER_SEQ_CST)
         if port == 0 {
-            thread_sleep_ms(2)
+            sync.sleep_ms(2)
         }
     }
-    let host = f"127.0.0.1:{text.int_to_text(port)}"
+    let host = f"127.0.0.1:{text.from_int(port)}"
 
-    let t0 = time_now_ns()
+    let t0 = time.monotonic_ns()
     let c0 = sync.thread_start(|| { run_client_burst(host, per_worker) })
     let c1 = sync.thread_start(|| { run_client_burst(host, per_worker) })
     let c2 = sync.thread_start(|| { run_client_burst(host, per_worker) })
     let c3 = sync.thread_start(|| { run_client_burst(host, per_worker) })
 
     let ok_total = c0.join() + c1.join() + c2.join() + c3.join()
-    let elapsed_ns = time_now_ns() - t0
+    let elapsed_ns = time.monotonic_ns() - t0
 
     stop_flag.store(1, sync.ORDER_SEQ_CST)
     srv_thread.join()
 
     let elapsed_ms = if elapsed_ns / 1000000 > 0 { elapsed_ns / 1000000 } else { 1 }
     let rps = (ok_total * 1000000000) / (if elapsed_ns > 0 { elapsed_ns } else { 1 })
-    sys_write_stdout("HTTP/1.1 Keep-Alive 4-worker loopback: ok=" ++ text.int_to_text(ok_total) ++ " elapsed_ms=" ++ text.int_to_text(elapsed_ms) ++ " rps=" ++ text.int_to_text(rps) ++ "\n")
+    io.println("HTTP/1.1 Keep-Alive 4-worker loopback: ok=" ++ text.from_int(ok_total) ++ " elapsed_ms=" ++ text.from_int(elapsed_ms) ++ " rps=" ++ text.from_int(rps))
     if ok_total == per_worker * 4 { 0 } else { 1 }
 }

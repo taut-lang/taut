@@ -25,13 +25,13 @@ requires len(args) > 0
 {
     var b = builder.TextBuilder.new()
     b.push("*")
-    b.push(text.int_to_text(len(args)))
+    b.push(text.from_int(len(args)))
     b.push("\r\n")
     var i = 0
     while i < len(args) {
         let arg = args[i]
         b.push("$")
-        b.push(text.int_to_text(len(arg)))
+        b.push(text.from_int(len(arg)))
         b.push("\r\n")
         b.push(arg)
         b.push("\r\n")
@@ -44,14 +44,14 @@ pub pure fn resp_cmd_ping() Text { resp_encode_command(["PING"]) }
 pub pure fn resp_cmd_get(key Text) Text { resp_encode_command(["GET", key]) }
 pub pure fn resp_cmd_set(key Text, val Text) Text { resp_encode_command(["SET", key, val]) }
 pub pure fn resp_cmd_expire(key Text, ttl_secs types.Positive) Text {
-    resp_encode_command(["EXPIRE", key, text.int_to_text(ttl_secs)])
+    resp_encode_command(["EXPIRE", key, text.from_int(ttl_secs)])
 }
 
 pure fn _resp_find_crlf(src Text, pos types.NonNegative) Int {
     let n = len(src)
     var i = pos
     while i + 1 < n {
-        if byte_at(src, i) == 13 && byte_at(src, i + 1) == 10 {
+        if src.byte_at(i) == 13 && src.byte_at(i + 1) == 10 {
             return i
         }
         i += 1
@@ -64,14 +64,14 @@ pure fn _resp_parse_int(s Text) Result[Int, Text] {
     if n == 0 { return Err("resp: empty integer") }
     var sign = 1
     var i = 0
-    if byte_at(s, 0) == 45 {
+    if s.byte_at(0) == 45 {
         sign = -1
         i = 1
     }
     if i >= n { return Err("resp: invalid integer") }
     var acc = 0
     while i < n {
-        let ch = byte_at(s, i)
+        let ch = s.byte_at(i)
         if ch < 48 || ch > 57 { return Err("resp: non-digit in integer") }
         acc = acc * 10 + (ch - 48)
         i += 1
@@ -85,7 +85,7 @@ pub pure fn resp_decode_at(src Text, pos types.NonNegative) Result[RespParsed, T
     if pos >= n {
         return Err("resp: unexpected EOF")
     }
-    let tag = byte_at(src, pos)
+    let tag = src.byte_at(pos)
     let crlf = _resp_find_crlf(src, pos + 1)
     if crlf < 0 {
         return Err("resp: missing CRLF")

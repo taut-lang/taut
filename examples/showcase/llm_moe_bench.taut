@@ -13,9 +13,10 @@ import std.core.types
 import std.os.io
 import std.text.text
 import std.ai.llm as ai
+import std.os.env
 
 fn main() Int {
-    let model_env = sys_env("TAUT_MODEL")
+    let model_env = env.Env.get("TAUT_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 {
         model_env
     } else {
@@ -32,20 +33,20 @@ fn main() Int {
     }
     io.println("[Pure-Taut LLM Bench] Device=" ++ model.device_name()
         ++ " | Arch=" ++ model.arch()
-        ++ " | Load=" ++ float_to_text(load_ms) ++ "ms")
+        ++ " | Load=" ++ Text.from_float(load_ms) ++ "ms")
 
     // Warmup + steady-state measurement
     let r1 = model.generate(prompt, max_tokens=48, temperature=0.0)
-    io.println("  Run 1 (cold): TTFT=" ++ float_to_text(r1.ttft_ms) ++ "ms | Decode="
-        ++ float_to_text(r1.tok_per_sec) ++ " tok/s | Out: " ++ r1.text)
+    io.println("  Run 1 (cold): TTFT=" ++ Text.from_float(r1.ttft_ms) ++ "ms | Decode="
+        ++ Text.from_float(r1.tok_per_sec) ++ " tok/s | Out: " ++ r1.text)
     let r2 = model.generate(prompt, max_tokens=48, temperature=0.0)
-    io.println("  Run 2 (warm): TTFT=" ++ float_to_text(r2.ttft_ms) ++ "ms | Decode="
-        ++ float_to_text(r2.tok_per_sec) ++ " tok/s | RSS=" ++ text.int_to_text(model.rss_mb()) ++ " MiB")
+    io.println("  Run 2 (warm): TTFT=" ++ Text.from_float(r2.ttft_ms) ++ "ms | Decode="
+        ++ Text.from_float(r2.tok_per_sec) ++ " tok/s | RSS=" ++ text.from_int(model.rss_mb()) ++ " MiB")
     model.free()
 
     // Pure-Taut MoECache LRU verification (4 slots, 8 experts, bounded memory proof!)
     let tmp_path = "/tmp/taut_moe_bench_weights.bin"
-    let payload = bytes_filled(8 * 4096, 7)
+    let payload = Bytes.filled(8 * 4096, 7)
     ai.write_file_bytes(tmp_path, payload)
     var cache = ai.MoECache.new(4, 4096, tmp_path)
     let s0 = cache.acquire(0)
@@ -54,12 +55,12 @@ fn main() Int {
     let s3 = cache.acquire(3)
     let s_hit = cache.acquire(1)
     let s_evict = cache.acquire(4)
-    io.println("[Pure-Taut MoECache] slots=(" ++ text.int_to_text(s0) ++ "," ++ text.int_to_text(s1) ++ ","
-        ++ text.int_to_text(s2) ++ "," ++ text.int_to_text(s3) ++ ") hit_slot=" ++ text.int_to_text(s_hit)
-        ++ " evict_slot=" ++ text.int_to_text(s_evict)
-        ++ " | hits=" ++ text.int_to_text(cache.hits) ++ " misses=" ++ text.int_to_text(cache.misses)
-        ++ " evictions=" ++ text.int_to_text(cache.evictions)
-        ++ " ssd_bytes=" ++ text.int_to_text(cache.ssd_bytes_read))
+    io.println("[Pure-Taut MoECache] slots=(" ++ text.from_int(s0) ++ "," ++ text.from_int(s1) ++ ","
+        ++ text.from_int(s2) ++ "," ++ text.from_int(s3) ++ ") hit_slot=" ++ text.from_int(s_hit)
+        ++ " evict_slot=" ++ text.from_int(s_evict)
+        ++ " | hits=" ++ text.from_int(cache.hits) ++ " misses=" ++ text.from_int(cache.misses)
+        ++ " evictions=" ++ text.from_int(cache.evictions)
+        ++ " ssd_bytes=" ++ text.from_int(cache.ssd_bytes_read))
     cache.free()
     0
 }

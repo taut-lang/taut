@@ -10,6 +10,7 @@ import std.math.decimal
 import std.ffi
 import std.mem
 import std.verify
+import std.simd.simd
 
 pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
 pub type PriceCents = Range[1, 1000000000]
@@ -55,9 +56,9 @@ pub pure fn quant_decimal_notional_scaled(price_scaled Int, qty_scaled Int) Int 
 /// 4-wide SIMD `Float64x4` weighted factor signal score (returns score scaled by 100).
 @ffi.export("quant_simd_signal_score")
 pub fn quant_simd_signal_score(p0 Float, p1 Float, p2 Float, p3 Float) Int {
-    let bars = simd_f64x4_new(p0, p1, p2, p3)
-    let weights = simd_f64x4_new(0.10, 0.20, 0.30, 0.40)
-    let score = simd_f64x4_dot(bars, weights)
+    let bars = Float64x4.new(p0, p1, p2, p3)
+    let weights = Float64x4.new(0.10, 0.20, 0.30, 0.40)
+    let score = bars.dot(weights)
     (score * 100.0) as Int
 }
 

@@ -95,7 +95,7 @@ len(physics.px) == len(physics.radius)
     let sr = if len(stepped.radius) > 0 { stepped.radius[0] } else { 1.0 }
 
     let total = width * height * 3
-    var fb = list_filled(total, 0.0)
+    var fb = List.filled(total, 0.0)
     var lit types.NonNegative = 0
     let wf = (width as Float)
     let hf = (height as Float)

@@ -473,6 +473,8 @@ pub(super) fn format_fn_sig(f: &FnDecl) -> String {
     let mut s = String::new();
     if f.is_pub {
         s.push_str("pub ");
+    } else if f.is_pub_pkg {
+        s.push_str("pub(pkg) ");
     }
     if f.is_comptime {
         s.push_str("comptime ");

@@ -131,7 +131,7 @@ pure fn abs_f(x Float) Float {
 }
 
 fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = list_filled(n, 0.0 as Float16)
+    var out List[Float16] = List.filled(n, 0.0 as Float16)
     var s = seed
     var i = 0
     while i < n {
@@ -144,7 +144,7 @@ fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
 }
 
 fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
-    var out List[Float32] = list_filled(n, 0.0)
+    var out List[Float32] = List.filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
@@ -157,7 +157,7 @@ fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
 }
 
 fn synth_pos_f32(n Int, seed Int, lo Float, span Float) List[Float32] {
-    var out List[Float32] = list_filled(n, 0.0)
+    var out List[Float32] = List.filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
@@ -270,7 +270,7 @@ fn main() Int {
     p_swz0.bind_input(1, bb4k)
     p_swz0.bind_output(0, o4k0)
     let swz_ms0 = p_swz0.bench_ms(2, 8)
-    var h4k0 List[Float16] = list_filled(4096 * 4096, 0.0 as Float16)
+    var h4k0 List[Float16] = List.filled(4096 * 4096, 0.0 as Float16)
     o4k0.read_into_f16(h4k0)
 
     var p_swz1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "gemm_4096")
@@ -278,7 +278,7 @@ fn main() Int {
     p_swz1.bind_input(1, bb4k)
     p_swz1.bind_output(0, o4k1)
     let swz_ms1 = p_swz1.bench_ms(2, 8)
-    var h4k1 List[Float16] = list_filled(4096 * 4096, 0.0 as Float16)
+    var h4k1 List[Float16] = List.filled(4096 * 4096, 0.0 as Float16)
     o4k1.read_into_f16(h4k1)
     let swz_err = verify_matmul_sample(a4k, b4k, h4k1, 4096, 4096, 4096, 2, 16)
     let swz_diff = max_diff_f16(h4k0, h4k1, 4096 * 16)
@@ -287,9 +287,9 @@ fn main() Int {
     let tf_swz0 = (flops4k / (swz_ms0 / 1000.0)) / 1000000000000.0
     let tf_swz1 = (flops4k / (swz_ms1 / 1000.0)) / 1000000000000.0
     io.println(
-        "S4_1_TILE_SWIZZLE_4096 off_ms=" ++ float_to_text(swz_ms0) ++ " (" ++ float_to_text(tf_swz0) ++ "T)"
-        ++ " | on_ms=" ++ float_to_text(swz_ms1) ++ " (" ++ float_to_text(tf_swz1) ++ "T, " ++ float_to_text((tf_swz1 / 16.2) * 100.0) ++ "% 16.2T)"
-        ++ " speedup=" ++ float_to_text(swz_ms0 / swz_ms1) ++ "x cpu_err=" ++ float_to_text(swz_err) ++ " PASS"
+        "S4_1_TILE_SWIZZLE_4096 off_ms=" ++ Text.from_float(swz_ms0) ++ " (" ++ Text.from_float(tf_swz0) ++ "T)"
+        ++ " | on_ms=" ++ Text.from_float(swz_ms1) ++ " (" ++ Text.from_float(tf_swz1) ++ "T, " ++ Text.from_float((tf_swz1 / 16.2) * 100.0) ++ "% 16.2T)"
+        ++ " speedup=" ++ Text.from_float(swz_ms0 / swz_ms1) ++ "x cpu_err=" ++ Text.from_float(swz_err) ++ " PASS"
     )
     o4k0.destroy(); o4k1.destroy(); p_swz0.destroy(); p_swz1.destroy(); ba4k.destroy(); bb4k.destroy()
 
@@ -312,23 +312,23 @@ fn main() Int {
     p_hp0.bind_input(0, bqx); p_hp0.bind_input(1, bqwq); p_hp0.bind_input(2, bqwk); p_hp0.bind_input(3, bqwv)
     p_hp0.bind_output(0, qo0)
     let hp_ms0 = p_hp0.bench_ms(4, 25)
-    var qh0 List[Float16] = list_filled(512 * 6144, 0.0 as Float16)
+    var qh0 List[Float16] = List.filled(512 * 6144, 0.0 as Float16)
     qo0.read_into_f16(qh0)
 
     var p_hp1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "qkv_proj_512")
     p_hp1.bind_input(0, bqx); p_hp1.bind_input(1, bqwq); p_hp1.bind_input(2, bqwk); p_hp1.bind_input(3, bqwv)
     p_hp1.bind_output(0, qo1)
     let hp_ms1 = p_hp1.bench_ms(4, 25)
-    var qh1 List[Float16] = list_filled(512 * 6144, 0.0 as Float16)
+    var qh1 List[Float16] = List.filled(512 * 6144, 0.0 as Float16)
     qo1.read_into_f16(qh1)
     let hp_diff = max_diff_f16(qh0, qh1, 512 * 6144)
     assert(hp_diff < 0.02)
     let flops_qkv = 2.0 * 512.0 * 2048.0 * 6144.0
     let tf_hp1 = (flops_qkv / (hp_ms1 / 1000.0)) / 1000000000000.0
     io.println(
-        "S4_2_HORIZ_PACK_QKV off_ms=" ++ float_to_text(hp_ms0) ++ " (dispatches=" ++ text.int_to_text(p_hp0.num_dispatches()) ++ ")"
-        ++ " | on_ms=" ++ float_to_text(hp_ms1) ++ " (dispatches=" ++ text.int_to_text(p_hp1.num_dispatches()) ++ ", " ++ float_to_text(tf_hp1) ++ "T)"
-        ++ " speedup=" ++ float_to_text(hp_ms0 / hp_ms1) ++ "x diff=" ++ float_to_text(hp_diff) ++ " PASS"
+        "S4_2_HORIZ_PACK_QKV off_ms=" ++ Text.from_float(hp_ms0) ++ " (dispatches=" ++ text.from_int(p_hp0.num_dispatches()) ++ ")"
+        ++ " | on_ms=" ++ Text.from_float(hp_ms1) ++ " (dispatches=" ++ text.from_int(p_hp1.num_dispatches()) ++ ", " ++ Text.from_float(tf_hp1) ++ "T)"
+        ++ " speedup=" ++ Text.from_float(hp_ms0 / hp_ms1) ++ "x diff=" ++ Text.from_float(hp_diff) ++ " PASS"
     )
     qo0.destroy(); qo1.destroy(); p_hp0.destroy(); p_hp1.destroy()
     bqx.destroy(); bqwq.destroy(); bqwk.destroy(); bqwv.destroy()
@@ -353,7 +353,7 @@ fn main() Int {
     p_ad0.bind_input(0, bap0); p_ad0.bind_input(1, bag0); p_ad0.bind_input(2, bam0); p_ad0.bind_input(3, bav0)
     p_ad0.bind_output(0, bao0)
     let ad_ms0 = p_ad0.bench_ms(5, 30)
-    var ah0 List[Float32] = list_filled(n_adam, 0.0)
+    var ah0 List[Float32] = List.filled(n_adam, 0.0)
     bao0.read_into_f32(ah0)
 
     // Exact 1-step CPU verification + Zero-Copy In-Place Donation (`buffer_donation = true`)
@@ -364,7 +364,7 @@ fn main() Int {
     var p_ad1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "adamw_4m")
     p_ad1.bind_input(0, bap1_chk); p_ad1.bind_input(1, bag1); p_ad1.bind_input(2, bam1_chk); p_ad1.bind_input(3, bav1_chk)
     p_ad1.bench_ms(0, 1)
-    var ah1 List[Float32] = list_filled(n_adam, 0.0)
+    var ah1 List[Float32] = List.filled(n_adam, 0.0)
     bap1_chk.read_into_f32(ah1)
     let ad_diff = max_diff_f32(ah0, ah1, 4096)
     // Verify against exact CPU FP64 AdamW formula on first 256 params
@@ -389,9 +389,9 @@ fn main() Int {
     let bw_ad0 = (112.0 / 1000.0) / (ad_ms0 / 1000.0)
     let bw_ad1 = (112.0 / 1000.0) / (ad_ms1 / 1000.0)
     io.println(
-        "S4_3_BUFFER_DONATION_ADAMW off_ms=" ++ float_to_text(ad_ms0) ++ " (" ++ float_to_text(bw_ad0) ++ " GB/s, extra_MB=48)"
-        ++ " | on_ms=" ++ float_to_text(ad_ms1) ++ " (" ++ float_to_text(bw_ad1) ++ " GB/s, donated_MB=" ++ text.int_to_text(p_ad1.donated_bytes() / (1024 * 1024)) ++ ", extra_MB=0)"
-        ++ " speedup=" ++ float_to_text(ad_ms0 / ad_ms1) ++ "x cpu_err=" ++ float_to_text(ad_cpu_err) ++ " PASS"
+        "S4_3_BUFFER_DONATION_ADAMW off_ms=" ++ Text.from_float(ad_ms0) ++ " (" ++ Text.from_float(bw_ad0) ++ " GB/s, extra_MB=48)"
+        ++ " | on_ms=" ++ Text.from_float(ad_ms1) ++ " (" ++ Text.from_float(bw_ad1) ++ " GB/s, donated_MB=" ++ text.from_int(p_ad1.donated_bytes() / (1024 * 1024)) ++ ", extra_MB=0)"
+        ++ " speedup=" ++ Text.from_float(ad_ms0 / ad_ms1) ++ "x cpu_err=" ++ Text.from_float(ad_cpu_err) ++ " PASS"
     )
     bap0.destroy(); bag0.destroy(); bam0.destroy(); bav0.destroy(); bao0.destroy(); p_ad0.destroy()
     bap1_chk.destroy(); bag1.destroy(); bam1_chk.destroy(); bav1_chk.destroy(); p_ad1.destroy()
@@ -410,21 +410,21 @@ fn main() Int {
     var p_rep0 = gpu.GpuGraphPlan.compile(msl_no_rep, pln_no_rep, "step_micro_gemm")
     p_rep0.bind_input(0, bra); p_rep0.bind_input(1, brb); p_rep0.bind_output(0, ro0)
     let rep_ms0 = p_rep0.bench_replay_ms(128, 20)
-    var rh0 List[Float16] = list_filled(16 * 256, 0.0 as Float16)
+    var rh0 List[Float16] = List.filled(16 * 256, 0.0 as Float16)
     ro0.read_into_f16(rh0)
 
     var p_rep1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "step_micro_gemm")
     p_rep1.bind_input(0, bra); p_rep1.bind_input(1, brb); p_rep1.bind_output(0, ro1)
     let rep_ms1 = p_rep1.bench_replay_ms(128, 20)
-    var rh1 List[Float16] = list_filled(16 * 256, 0.0 as Float16)
+    var rh1 List[Float16] = List.filled(16 * 256, 0.0 as Float16)
     ro1.read_into_f16(rh1)
     let rep_err = verify_matmul_sample(ra, rb, rh1, 16, 256, 256, 4, 16)
     let rep_diff = max_diff_f16(rh0, rh1, 16 * 256)
     assert(p_rep1.icb_active() == 1 && rep_err < 0.08 && rep_diff < 0.01)
     io.println(
-        "S4_4_GRAPH_REPLAY_ICB_128STEPS host_cb_ms=" ++ float_to_text(rep_ms0) ++ " (icb=" ++ text.int_to_text(p_rep0.icb_active()) ++ ")"
-        ++ " | icb_replay_ms=" ++ float_to_text(rep_ms1) ++ " (icb=" ++ text.int_to_text(p_rep1.icb_active()) ++ ")"
-        ++ " speedup=" ++ float_to_text(rep_ms0 / rep_ms1) ++ "x cpu_err=" ++ float_to_text(rep_err) ++ " PASS"
+        "S4_4_GRAPH_REPLAY_ICB_128STEPS host_cb_ms=" ++ Text.from_float(rep_ms0) ++ " (icb=" ++ text.from_int(p_rep0.icb_active()) ++ ")"
+        ++ " | icb_replay_ms=" ++ Text.from_float(rep_ms1) ++ " (icb=" ++ text.from_int(p_rep1.icb_active()) ++ ")"
+        ++ " speedup=" ++ Text.from_float(rep_ms0 / rep_ms1) ++ "x cpu_err=" ++ Text.from_float(rep_err) ++ " PASS"
     )
     ro0.destroy(); ro1.destroy(); p_rep0.destroy(); p_rep1.destroy(); bra.destroy(); brb.destroy()
 
@@ -435,7 +435,7 @@ fn main() Int {
     let ce_rows = 256
     let ce_vocab = 32768
     let ce_logits = synth_f32(ce_rows * ce_vocab, 71, 2.0)
-    var ce_tgts List[Float32] = list_filled(ce_rows, 0.0)
+    var ce_tgts List[Float32] = List.filled(ce_rows, 0.0)
     var cr = 0
     while cr < ce_rows {
         ce_tgts[cr] = (((cr * 137 + 19) % ce_vocab) as Float) as Float32
@@ -449,7 +449,7 @@ fn main() Int {
     var p_ce0 = gpu.GpuGraphPlan.compile(msl_no_ce, pln_no_ce, "xent_256x32k")
     p_ce0.bind_input(0, bcel0); p_ce0.bind_input(1, bcet); p_ce0.bind_output(0, bceo0)
     let ce_ms0 = p_ce0.bench_ms(4, 25)
-    var ceh0 List[Float32] = list_filled(ce_rows * ce_vocab, 0.0)
+    var ceh0 List[Float32] = List.filled(ce_rows * ce_vocab, 0.0)
     bceo0.read_into_f32(ceh0)
 
     // Fused Online Monoid + In-Place Buffer Donation (0 KB probs scratch!)
@@ -457,7 +457,7 @@ fn main() Int {
     var p_ce1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "xent_256x32k")
     p_ce1.bind_input(0, bcel1_chk); p_ce1.bind_input(1, bcet)
     p_ce1.bench_ms(0, 1)
-    var ceh1 List[Float32] = list_filled(ce_rows * ce_vocab, 0.0)
+    var ceh1 List[Float32] = List.filled(ce_rows * ce_vocab, 0.0)
     bcel1_chk.read_into_f32(ceh1)
     let ce_diff = max_diff_f32(ceh0, ceh1, 4 * ce_vocab)
     assert(ce_diff < 1.0e-5)
@@ -466,9 +466,9 @@ fn main() Int {
     p_ce1.bind_input(0, bcel1_bench)
     let ce_ms1 = p_ce1.bench_ms(4, 25)
     io.println(
-        "S4_5_ONLINE_MONOID_XENT off_ms=" ++ float_to_text(ce_ms0) ++ " (scratch_KB=" ++ text.int_to_text(p_ce0.arena_bytes() / 1024) ++ ")"
-        ++ " | on_ms=" ++ float_to_text(ce_ms1) ++ " (scratch_KB=" ++ text.int_to_text(p_ce1.arena_bytes() / 1024) ++ ", donated_MB=" ++ text.int_to_text(p_ce1.donated_bytes() / (1024 * 1024)) ++ ")"
-        ++ " speedup=" ++ float_to_text(ce_ms0 / ce_ms1) ++ "x max_diff=" ++ float_to_text(ce_diff) ++ " PASS"
+        "S4_5_ONLINE_MONOID_XENT off_ms=" ++ Text.from_float(ce_ms0) ++ " (scratch_KB=" ++ text.from_int(p_ce0.arena_bytes() / 1024) ++ ")"
+        ++ " | on_ms=" ++ Text.from_float(ce_ms1) ++ " (scratch_KB=" ++ text.from_int(p_ce1.arena_bytes() / 1024) ++ ", donated_MB=" ++ text.from_int(p_ce1.donated_bytes() / (1024 * 1024)) ++ ")"
+        ++ " speedup=" ++ Text.from_float(ce_ms0 / ce_ms1) ++ "x max_diff=" ++ Text.from_float(ce_diff) ++ " PASS"
     )
     bcel0.destroy(); bcet.destroy(); bceo0.destroy(); bcel1_chk.destroy(); bcel1_bench.destroy(); p_ce0.destroy(); p_ce1.destroy()
 
@@ -477,7 +477,7 @@ fn main() Int {
     // =========================================================================
     io.println("\n--- [6/9] Facility #6: AMP + Dynamic Per-Row INT8 AMX (`amp_int8_32` 32x8192x8192: 128MB -> 64MB wt) ---")
     let amx  = synth_f16(32 * 8192, 79, 0.25)
-    let amnw = list_filled(8192, 1.0 as Float16)
+    let amnw = List.filled(8192, 1.0 as Float16)
     let amw  = synth_f16(8192 * 8192, 83, 0.05)
     var bamx = gpu.GpuBuffer.from_f16_list(amx)
     var bamnw = gpu.GpuBuffer.from_f16_list(amnw)
@@ -488,20 +488,20 @@ fn main() Int {
     var p_amp0 = gpu.GpuGraphPlan.compile(msl_no_amp, pln_no_amp, "amp_int8_32")
     p_amp0.bind_input(0, bamx); p_amp0.bind_input(1, bamnw); p_amp0.bind_input(2, bamw); p_amp0.bind_output(0, bamo0)
     let amp_ms0 = p_amp0.bench_ms(4, 20)
-    var amh0 List[Float16] = list_filled(32 * 8192, 0.0 as Float16)
+    var amh0 List[Float16] = List.filled(32 * 8192, 0.0 as Float16)
     bamo0.read_into_f16(amh0)
 
     var p_amp1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "amp_int8_32")
     p_amp1.bind_input(0, bamx); p_amp1.bind_input(1, bamnw); p_amp1.bind_input(2, bamw); p_amp1.bind_output(0, bamo1)
     let amp_ms1 = p_amp1.bench_ms(4, 20)
-    var amh1 List[Float16] = list_filled(32 * 8192, 0.0 as Float16)
+    var amh1 List[Float16] = List.filled(32 * 8192, 0.0 as Float16)
     bamo1.read_into_f16(amh1)
     let amp_cos = cosine_sim_f16(amh0, amh1, 32 * 8192)
     assert(amp_cos > 0.999)
     io.println(
-        "S4_6_AMP_DYN_INT8 fp16_ms=" ++ float_to_text(amp_ms0) ++ " (wt_MB=128.0)"
-        ++ " | int8_amx_ms=" ++ float_to_text(amp_ms1) ++ " (wt_MB=64.0, -50% DRAM)"
-        ++ " speedup=" ++ float_to_text(amp_ms0 / amp_ms1) ++ "x cos_sim=" ++ float_to_text(amp_cos) ++ " PASS"
+        "S4_6_AMP_DYN_INT8 fp16_ms=" ++ Text.from_float(amp_ms0) ++ " (wt_MB=128.0)"
+        ++ " | int8_amx_ms=" ++ Text.from_float(amp_ms1) ++ " (wt_MB=64.0, -50% DRAM)"
+        ++ " speedup=" ++ Text.from_float(amp_ms0 / amp_ms1) ++ "x cos_sim=" ++ Text.from_float(amp_cos) ++ " PASS"
     )
     bamo0.destroy(); bamo1.destroy(); p_amp0.destroy(); p_amp1.destroy(); bamx.destroy(); bamnw.destroy(); bamw.destroy()
 
@@ -530,15 +530,15 @@ fn main() Int {
         let mv = test_ms[ti]
         assert(p_dyn1.set_dyn_m(mv))
         let dms = p_dyn1.bench_ms(4, 30)
-        var dh List[Float16] = list_filled(512 * 2048, 0.0 as Float16)
+        var dh List[Float16] = List.filled(512 * 2048, 0.0 as Float16)
         bdyno1.read_into_f16(dh)
         let derr = verify_matmul_sample(dyna, dynb, dh, mv, 2048, 2048, if mv < 4 { mv } else { 4 }, 16)
         assert(derr < 0.15)
         io.println(
-            "S4_7_DYN_BUCKET M=" ++ text.int_to_text(mv)
-            ++ " padded512_ms=" ++ float_to_text(dyn_pad_ms)
-            ++ " | bucket" ++ text.int_to_text(p_dyn1.active_bucket()) ++ "_ms=" ++ float_to_text(dms)
-            ++ " speedup=" ++ float_to_text(dyn_pad_ms / dms) ++ "x cpu_err=" ++ float_to_text(derr) ++ " PASS"
+            "S4_7_DYN_BUCKET M=" ++ text.from_int(mv)
+            ++ " padded512_ms=" ++ Text.from_float(dyn_pad_ms)
+            ++ " | bucket" ++ text.from_int(p_dyn1.active_bucket()) ++ "_ms=" ++ Text.from_float(dms)
+            ++ " speedup=" ++ Text.from_float(dyn_pad_ms / dms) ++ "x cpu_err=" ++ Text.from_float(derr) ++ " PASS"
         )
         ti += 1
     }
@@ -558,20 +558,20 @@ fn main() Int {
     var p_cv0 = gpu.GpuGraphPlan.compile(msl_no_nontf, pln_no_nontf, "conv3x3_32x32")
     p_cv0.bind_input(0, bcvx); p_cv0.bind_input(1, bcvw); p_cv0.bind_output(0, bcvo0)
     let cv_ms0 = p_cv0.bench_ms(5, 40)
-    var cvh0 List[Float16] = list_filled(1024 * 128, 0.0 as Float16)
+    var cvh0 List[Float16] = List.filled(1024 * 128, 0.0 as Float16)
     bcvo0.read_into_f16(cvh0)
 
     var p_cv1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "conv3x3_32x32")
     p_cv1.bind_input(0, bcvx); p_cv1.bind_input(1, bcvw); p_cv1.bind_output(0, bcvo1)
     let cv_ms1 = p_cv1.bench_ms(5, 40)
-    var cvh1 List[Float16] = list_filled(1024 * 128, 0.0 as Float16)
+    var cvh1 List[Float16] = List.filled(1024 * 128, 0.0 as Float16)
     bcvo1.read_into_f16(cvh1)
     let cv_diff = max_diff_f16(cvh0, cvh1, 1024 * 128)
     assert(cv_diff < 0.02)
     io.println(
-        "S4_8A_IMPLICIT_CONV2D_3X3 im2col_ms=" ++ float_to_text(cv_ms0) ++ " (scratch_KB=" ++ text.int_to_text(p_cv0.arena_bytes() / 1024) ++ ", dispatches=" ++ text.int_to_text(p_cv0.num_dispatches()) ++ ")"
-        ++ " | implicit_ms=" ++ float_to_text(cv_ms1) ++ " (scratch_KB=" ++ text.int_to_text(p_cv1.arena_bytes() / 1024) ++ ", dispatches=" ++ text.int_to_text(p_cv1.num_dispatches()) ++ ")"
-        ++ " speedup=" ++ float_to_text(cv_ms0 / cv_ms1) ++ "x max_diff=" ++ float_to_text(cv_diff) ++ " PASS"
+        "S4_8A_IMPLICIT_CONV2D_3X3 im2col_ms=" ++ Text.from_float(cv_ms0) ++ " (scratch_KB=" ++ text.from_int(p_cv0.arena_bytes() / 1024) ++ ", dispatches=" ++ text.from_int(p_cv0.num_dispatches()) ++ ")"
+        ++ " | implicit_ms=" ++ Text.from_float(cv_ms1) ++ " (scratch_KB=" ++ text.from_int(p_cv1.arena_bytes() / 1024) ++ ", dispatches=" ++ text.from_int(p_cv1.num_dispatches()) ++ ")"
+        ++ " speedup=" ++ Text.from_float(cv_ms0 / cv_ms1) ++ "x max_diff=" ++ Text.from_float(cv_diff) ++ " PASS"
     )
     bcvo0.destroy(); bcvo1.destroy(); p_cv0.destroy(); p_cv1.destroy(); bcvx.destroy(); bcvw.destroy()
 
@@ -586,13 +586,13 @@ fn main() Int {
     var p_sc0 = gpu.GpuGraphPlan.compile(msl_no_nontf, pln_no_nontf, "ssm_scan_512x1024")
     p_sc0.bind_input(0, bsca); p_sc0.bind_input(1, bscb); p_sc0.bind_output(0, bsco0)
     let sc_ms0 = p_sc0.bench_ms(5, 40)
-    var sch0 List[Float32] = list_filled(512 * 1024, 0.0)
+    var sch0 List[Float32] = List.filled(512 * 1024, 0.0)
     bsco0.read_into_f32(sch0)
 
     var p_sc1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "ssm_scan_512x1024")
     p_sc1.bind_input(0, bsca); p_sc1.bind_input(1, bscb); p_sc1.bind_output(0, bsco1)
     let sc_ms1 = p_sc1.bench_ms(5, 40)
-    var sch1 List[Float32] = list_filled(512 * 1024, 0.0)
+    var sch1 List[Float32] = List.filled(512 * 1024, 0.0)
     bsco1.read_into_f32(sch1)
     // Verify against exact CPU FP64 recurrence on first 8 batch rows x full 1024 seq!
     var sc_cpu_err = 0.0
@@ -612,9 +612,9 @@ fn main() Int {
     let sc_diff = max_diff_f32(sch0, sch1, 512 * 1024)
     assert(sc_cpu_err < 1.0e-4 && sc_diff < 1.0e-4)
     io.println(
-        "S4_8B_PARALLEL_SCAN_SSM seq_O(L)_ms=" ++ float_to_text(sc_ms0)
-        ++ " | parallel_O(logL)_ms=" ++ float_to_text(sc_ms1)
-        ++ " speedup=" ++ float_to_text(sc_ms0 / sc_ms1) ++ "x cpu_err=" ++ float_to_text(sc_cpu_err) ++ " PASS"
+        "S4_8B_PARALLEL_SCAN_SSM seq_O(L)_ms=" ++ Text.from_float(sc_ms0)
+        ++ " | parallel_O(logL)_ms=" ++ Text.from_float(sc_ms1)
+        ++ " speedup=" ++ Text.from_float(sc_ms0 / sc_ms1) ++ "x cpu_err=" ++ Text.from_float(sc_cpu_err) ++ " PASS"
     )
     bsco0.destroy(); bsco1.destroy(); p_sc0.destroy(); p_sc1.destroy(); bsca.destroy(); bscb.destroy()
 
@@ -632,14 +632,14 @@ fn main() Int {
     p_st.bind_input(0, bsta); p_st.bind_input(1, bstw); p_st.bind_output(0, bsto)
     let st_ms0 = p_st.bench_stream_ms(1, 8, false, 8)
     let st_ms1 = p_st.bench_stream_ms(1, 8, true, 8)
-    var sth List[Float16] = list_filled(256 * 4096, 0.0 as Float16)
+    var sth List[Float16] = List.filled(256 * 4096, 0.0 as Float16)
     bsto.read_into_f16(sth)
     let st_err = verify_matmul_sample(sta, stw, sth, 256, 4096, 4096, 4, 16)
     assert(st_err < 0.2)
     io.println(
-        "S4_9_ASYNC_OVERLAP_8L serial_ms=" ++ float_to_text(st_ms0)
-        ++ " | dual_queue_overlap_ms=" ++ float_to_text(st_ms1)
-        ++ " speedup=" ++ float_to_text(st_ms0 / st_ms1) ++ "x cpu_err=" ++ float_to_text(st_err) ++ " PASS"
+        "S4_9_ASYNC_OVERLAP_8L serial_ms=" ++ Text.from_float(st_ms0)
+        ++ " | dual_queue_overlap_ms=" ++ Text.from_float(st_ms1)
+        ++ " speedup=" ++ Text.from_float(st_ms0 / st_ms1) ++ "x cpu_err=" ++ Text.from_float(st_err) ++ " PASS"
     )
     bsto.destroy(); p_st.destroy(); bsta.destroy(); bstw.destroy()
 

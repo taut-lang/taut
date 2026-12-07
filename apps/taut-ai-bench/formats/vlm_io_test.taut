@@ -14,13 +14,13 @@ pure fn vi_approx_eq(a Float, b Float, eps Float) Bool {
 
 @test
 fn test_ppm_p6_decode_and_siglip_norm() {
-    var raw = bytes_new(0)
+    var raw = Bytes.new(0)
     raw.push_text("P6\n# test comment\n2 2\n255\n")
     // 4 pixels: (0, 128, 255), (255, 0, 128), (64, 64, 64), (192, 32, 16)
-    raw = bytes_push(raw, 0);   raw = bytes_push(raw, 128); raw = bytes_push(raw, 255)
-    raw = bytes_push(raw, 255); raw = bytes_push(raw, 0);   raw = bytes_push(raw, 128)
-    raw = bytes_push(raw, 64);  raw = bytes_push(raw, 64);  raw = bytes_push(raw, 64)
-    raw = bytes_push(raw, 192); raw = bytes_push(raw, 32);  raw = bytes_push(raw, 16)
+    raw.push(0);   raw.push(128); raw.push(255)
+    raw.push(255); raw.push(0);   raw.push(128)
+    raw.push(64);  raw.push(64);  raw.push(64)
+    raw.push(192); raw.push(32);  raw.push(16)
 
     let img = match vlm_io.decode_image_rgb(raw) {
         Ok(im) => im
@@ -29,14 +29,14 @@ fn test_ppm_p6_decode_and_siglip_norm() {
     assert(img.width == 2)
     assert(img.height == 2)
     assert(img.rgb.len() == 12)
-    assert((bytes_get(img.rgb, 0) as Int) == 0)
-    assert((bytes_get(img.rgb, 1) as Int) == 128)
-    assert((bytes_get(img.rgb, 2) as Int) == 255)
+    assert((img.rgb[0] as Int) == 0)
+    assert((img.rgb[1] as Int) == 128)
+    assert((img.rgb[2] as Int) == 255)
 
     // Exact identity fast path on resize to same dims
     let same = vlm_io.resize_rgb_bilinear(img, 2, 2)
     assert(same.width == 2 && same.height == 2)
-    assert((bytes_get(same.rgb, 3) as Int) == 255)
+    assert((same.rgb[3] as Int) == 255)
 
     // SigLIP normalization: 0 -> -1.0, 255 -> +1.0, 128 -> +0.0039215688
     let chw = vlm_io.normalize_siglip_chw(img)
@@ -50,7 +50,7 @@ fn test_ppm_p6_decode_and_siglip_norm() {
 @test
 fn test_bmp_24bit_bottom_up_decode_and_resize() {
     // 2x2 24-bit bottom-up BMP: row_stride = ((2*3 + 3)/4)*4 = 8 bytes/row (2 bytes pad)
-    var bmp = bytes_new(0)
+    var bmp = Bytes.new(0)
     bmp.push_text("BM")
     bmp.push_u32_le(54 + 16) // file size
     bmp.push_u32_le(0)       // reserved
@@ -68,13 +68,13 @@ fn test_bmp_24bit_bottom_up_decode_and_resize() {
     bmp.push_u32_le(0)       // colors used
     bmp.push_u32_le(0)       // important
     // Bottom row (y=1): pixel(0,1)=RGB(10,20,30) [BGR=30,20,10], pixel(1,1)=RGB(40,50,60) [BGR=60,50,40] + 2 pad
-    bmp = bytes_push(bmp, 30); bmp = bytes_push(bmp, 20); bmp = bytes_push(bmp, 10)
-    bmp = bytes_push(bmp, 60); bmp = bytes_push(bmp, 50); bmp = bytes_push(bmp, 40)
-    bmp = bytes_push(bmp, 0);  bmp = bytes_push(bmp, 0)
+    bmp.push(30); bmp.push(20); bmp.push(10)
+    bmp.push(60); bmp.push(50); bmp.push(40)
+    bmp.push(0);  bmp.push(0)
     // Top row (y=0): pixel(0,0)=RGB(200,100,50) [BGR=50,100,200], pixel(1,0)=RGB(200,100,50) + 2 pad
-    bmp = bytes_push(bmp, 50); bmp = bytes_push(bmp, 100); bmp = bytes_push(bmp, 200)
-    bmp = bytes_push(bmp, 50); bmp = bytes_push(bmp, 100); bmp = bytes_push(bmp, 200)
-    bmp = bytes_push(bmp, 0);  bmp = bytes_push(bmp, 0)
+    bmp.push(50); bmp.push(100); bmp.push(200)
+    bmp.push(50); bmp.push(100); bmp.push(200)
+    bmp.push(0);  bmp.push(0)
 
     let img = match vlm_io.decode_image_rgb(bmp) {
         Ok(im) => im
@@ -82,21 +82,21 @@ fn test_bmp_24bit_bottom_up_decode_and_resize() {
     }
     assert(img.width == 2 && img.height == 2)
     // Top-left (y=0, x=0) must be (200, 100, 50)
-    assert((bytes_get(img.rgb, 0) as Int) == 200)
-    assert((bytes_get(img.rgb, 1) as Int) == 100)
-    assert((bytes_get(img.rgb, 2) as Int) == 50)
+    assert((img.rgb[0] as Int) == 200)
+    assert((img.rgb[1] as Int) == 100)
+    assert((img.rgb[2] as Int) == 50)
     // Bottom-left (y=1, x=0) must be (10, 20, 30)
-    assert((bytes_get(img.rgb, 6) as Int) == 10)
-    assert((bytes_get(img.rgb, 7) as Int) == 20)
-    assert((bytes_get(img.rgb, 8) as Int) == 30)
+    assert((img.rgb[6] as Int) == 10)
+    assert((img.rgb[7] as Int) == 20)
+    assert((img.rgb[8] as Int) == 30)
 
     // Resize 2x2 -> 4x4 should preserve corners smoothly
     let up = vlm_io.resize_rgb_bilinear(img, 4, 4)
     assert(up.width == 4 && up.height == 4)
     assert(up.rgb.len() == 48)
-    assert((bytes_get(up.rgb, 0) as Int) == 200)
-    assert((bytes_get(up.rgb, 1) as Int) == 100)
-    assert((bytes_get(up.rgb, 2) as Int) == 50)
+    assert((up.rgb[0] as Int) == 200)
+    assert((up.rgb[1] as Int) == 100)
+    assert((up.rgb[2] as Int) == 50)
 }
 
 @test
@@ -120,7 +120,7 @@ fn test_vlm_bpe_tokenizer_encode_chat_and_decode() {
             "]" ++
         "}" ++
     "}"
-    var jb = bytes_new(0)
+    var jb = Bytes.new(0)
     jb.push_text(mini_json)
     let tok = match vlm_io.parse_vlm_tokenizer(jb) {
         Ok(t) => t

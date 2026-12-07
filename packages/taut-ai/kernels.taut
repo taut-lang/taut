@@ -70,7 +70,7 @@ requires len(a) == m * k && len(b) == k * n
 ensures len(result) == m * n
 {
     let total = m * n
-    var out = list_filled(total, 0.0)
+    var out = List.filled(total, 0.0)
     var r = 0
     while r < m {
         var c = 0
@@ -242,9 +242,9 @@ requires lr >= 0.0 && eps > 0.0 && beta1 > 0.0 && beta1 < 1.0 && beta2 > 0.0 && 
 ensures len(result.param) == len(grad) && len(result.m) == len(grad) && len(result.v) == len(grad)
 {
     let n = len(grad)
-    var np = list_filled(n, 0.0)
-    var nm = list_filled(n, 0.0)
-    var nv = list_filled(n, 0.0)
+    var np = List.filled(n, 0.0)
+    var nm = List.filled(n, 0.0)
+    var nv = List.filled(n, 0.0)
     let bc1 = 1.0 - pow_int_float(beta1, st.step)
     let bc2 = 1.0 - pow_int_float(beta2, st.step)
     var i = 0
@@ -296,7 +296,7 @@ ensures len(result) == m * n
 {
     let total = m * n
     let scale = scale_a * scale_b
-    var out = list_filled(total, 0.0)
+    var out = List.filled(total, 0.0)
     var r = 0
     while r < m {
         var c = 0

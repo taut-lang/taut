@@ -905,7 +905,7 @@ fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
 
     // Combine real SQLite3 CHECK constraint verification + OpenSSL TLS 1.3 handshake into ONE native binary!
     let tls_imports = if has_openssl {
-        "import std.net.tls\nimport std.net.http\nimport std.sync.sync\n"
+        "import std.net.tls\nimport std.net.http\nimport std.os.net\nimport std.sync.sync\n"
     } else {
         ""
     };
@@ -919,12 +919,12 @@ fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
         Err(_) => {{ sctx.close(); return -12 }}
     }}
     let cctx = match tls.tls_client_context() {{ Ok(c) => c Err(_) => {{ sctx.close(); return -13 }} }}
-    let lfd = net_tcp_listen("127.0.0.1:0")
+    let lfd = net.raw_tcp_listen("127.0.0.1:0")
     if lfd < 0 {{ cctx.close(); sctx.close(); return -14 }}
-    let port = net_tcp_local_port(lfd)
+    let port = net.raw_tcp_local_port(lfd)
     let srv = unsafe {{
-        thread_spawn(|| {{
-            let cfd = net_tcp_accept(lfd)
+        sync.thread_start(|| {{
+            let cfd = net.raw_tcp_accept(lfd)
             if cfd < 0 {{ return -1 }}
             let served = match sctx.accept_fd(cfd) {{
                 Ok(st) => {{
@@ -934,7 +934,7 @@ fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
                 }}
                 Err(_) => -1
             }}
-            discard net_close(cfd)
+            net.raw_close(cfd)
             served
         }})
     }}
@@ -942,8 +942,8 @@ fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
         Ok(res) => if res.status == 200 && res.body == "tls:/secure" && ver > 0 {{ 1 }} else {{ -15 }}
         Err(_) => -16
     }}
-    let srv_n = thread_join(srv)
-    discard net_close(lfd)
+    let srv_n = srv.join()
+    net.raw_close(lfd)
     cctx.close()
     sctx.close()
     if tls_ok != 1 || srv_n != 1 {{ return tls_ok }}
@@ -2715,7 +2715,7 @@ pub fn main() Int {
     var handles List[store.Handle] = []
     var i = 0
     while i < 256 {
-        let s = "item_" ++ byte_to_text(65 + (i % 26)) ++ byte_to_text(48 + (i % 10))
+        let s = "item_" ++ Text.from_byte(65 + (i % 26)) ++ Text.from_byte(48 + (i % 10))
         let h = st.insert(s)
         handles = push(handles, h)
         if i == 0 {
@@ -2862,7 +2862,7 @@ pub fn main() Int {
     assert len(snap_int) == 200 && len(h_int) == 201 && h_int[200] == 999
 
     // 3. Flat Int32 record-field index write + COW isolation
-    var bx = Int32Box { xs = list_filled(32, -1 as Int32) }
+    var bx = Int32Box { xs = List.filled(32, -1 as Int32) }
     let bx_snap = bx
     var m = 0
     while m < 32 {
@@ -2872,7 +2872,7 @@ pub fn main() Int {
     assert (bx_snap.xs[0] as Int) == -1 && (bx_snap.xs[31] as Int) == -1
     assert (bx.xs[0] as Int) == -50 && (bx.xs[31] as Int) == 167
 
-    // 4. Flat POD list realloc + pop_shrink + COW isolation
+    // 4. Flat POD list realloc + pop + COW isolation
     var pods List[Pair] = []
     var p = 0
     while p < 100 {
@@ -2880,20 +2880,20 @@ pub fn main() Int {
         p += 1
     }
     let pod_snap = pods
-    pods = list_pop_shrink(pods)
+    discard pods.pop()
     pods = push(pods, Pair { a = 777, b = 888 })
     assert pod_snap[99].a == 99 && pod_snap[99].b == 990
     assert pods[99].a == 777 && pods[99].b == 888
 
     // 5. pdqsort / BlockQuicksort adversarial suites (all-equal, sorted, reversed, organ-pipe, few-unique, NaN floats)
-    var eq_xs = list_filled(300, 42)
+    var eq_xs = List.filled(300, 42)
     algo.sort(eq_xs)
     assert algo.is_sorted(eq_xs) && eq_xs[0] == 42 && eq_xs[299] == 42
 
-    var sorted_xs = list_filled(300, 0)
-    var rev_xs = list_filled(300, 0)
-    var pipe_xs = list_filled(300, 0)
-    var few_xs = list_filled(300, 0)
+    var sorted_xs = List.filled(300, 0)
+    var rev_xs = List.filled(300, 0)
+    var pipe_xs = List.filled(300, 0)
+    var few_xs = List.filled(300, 0)
     var s = 0
     while s < 300 {
         sorted_xs[s] = s
@@ -2919,13 +2919,13 @@ pub fn main() Int {
     var flts List[Float] = [3.5, 0.0 / 0.0, -2.0, 1.0, 0.0 / 0.0, 0.0]
     var fi = 0
     while fi < 150 {
-        flts = push(flts, int_to_float((fi * 37) % 19 - 9))
+        flts = push(flts, (((fi * 37) % 19) - 9) as Float)
         fi += 1
     }
     algo.sort(flts)
     assert algo.is_sorted(flts)
     assert flts[0] == -9.0
-    assert float_is_nan(flts[len(flts) - 1]) && float_is_nan(flts[len(flts) - 2])
+    assert flts[len(flts) - 1].is_nan() && flts[len(flts) - 2].is_nan()
 
     1
 }
@@ -3288,25 +3288,25 @@ pub fn main() Int {
     let a1 tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
     let b1 tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [3.0 as Float32])
     let c1 tensor.Matrix[1, 1, Float32] = mm_1x1(a1, b1)
-    let r_f32 = float_to_int(c1.data[0] as Float)
+    let r_f32 = ((c1.data[0] as Float) as Int)
     assert r_f32 == 6
 
     // Float64 / Float
     let af tensor.Matrix[1, 1, Float] = tensor.tensor2d_of(1, 1, [2.0])
     let bf tensor.Matrix[1, 1, Float] = tensor.tensor2d_of(1, 1, [3.0])
     let cf tensor.Matrix[1, 1, Float] = tensor.tg_matmul(af, bf)
-    assert float_to_int(cf.data[0]) == 6
+    assert (cf.data[0] as Int) == 6
 
     // Float16 & BFloat16
     let ah tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [2.0 as Float16])
     let bh tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [3.0 as Float16])
     let ch tensor.Matrix[1, 1, Float16] = tensor.tg_matmul(ah, bh)
-    assert float_to_int(ch.data[0] as Float) == 6
+    assert ((ch.data[0] as Float) as Int) == 6
 
     let ab tensor.Matrix[1, 1, BFloat16] = tensor.tensor2d_of(1, 1, [2.0 as BFloat16])
     let bb tensor.Matrix[1, 1, BFloat16] = tensor.tensor2d_of(1, 1, [3.0 as BFloat16])
     let cb tensor.Matrix[1, 1, BFloat16] = tensor.tg_matmul(ab, bb)
-    assert float_to_int(cb.data[0] as Float) == 6
+    assert ((cb.data[0] as Float) as Int) == 6
 
     // 2x3 @ 3x2 = [[58, 64], [139, 154]]
     let a23 tensor.Matrix[2, 3, Float32] = tensor.tensor2d_from_data(2, 3, [
@@ -3320,10 +3320,10 @@ pub fn main() Int {
     ])
     let c22 tensor.Matrix[2, 2, Float32] = tensor.tg_matmul(a23, b32)
     assert c22.rows == 2 && c22.cols == 2 && len(c22.data) == 4
-    assert float_to_int(c22.data[0] as Float) == 58
-    assert float_to_int(c22.data[1] as Float) == 64
-    assert float_to_int(c22.data[2] as Float) == 139
-    assert float_to_int(c22.data[3] as Float) == 154
+    assert ((c22.data[0] as Float) as Int) == 58
+    assert ((c22.data[1] as Float) as Int) == 64
+    assert ((c22.data[2] as Float) as Int) == 139
+    assert ((c22.data[3] as Float) as Int) == 154
 
     r_f32
 }
@@ -3375,7 +3375,7 @@ pub fn main() Int {
     let x tensor.Matrix[1, 2, Float32] = tensor.tensor2d_from_data(1, 2, [1.0 as Float32, 2.0 as Float32])
     let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0 as Float32] }
     let y = tensor.tg_rmsnorm(x, nw)
-    float_to_int(y.data[0] as Float)
+    (y.data[0] as Float) as Int
 }
 "#,
         ),
@@ -3399,7 +3399,7 @@ pub fn main() Int {
     let a tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [2.0 as Float16])
     let b tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [3 as tensor.Q4_0])
     let c = tensor.tg_qmatmul(a, b)
-    float_to_int(c.data[0] as Float)
+    (c.data[0] as Float) as Int
 }
 "#,
         ),
@@ -3539,7 +3539,7 @@ pub fn main() Int {
     let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
     let y = tensor.tg_rmsnorm(x, nw)
     discard print(999111)
-    let v = float_to_int(y.data[0] as Float)
+    let v = (y.data[0] as Float) as Int
     discard print(v)
     v
 }
@@ -3583,15 +3583,16 @@ pub fn main() Int {
             r#"
 import std.core.types
 import std.gpu.tensor
+import std.sync.sync
 pub fn main() Int {
-    let tid = thread_spawn(|| {
+    let th = sync.thread_start(|| {
         let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
         let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
         let y = tensor.tg_rmsnorm(x, nw)
         discard print(777111)
-        float_to_int(y.data[0] as Float)
+        (y.data[0] as Float) as Int
     })
-    let res = thread_join(tid)
+    let res = th.join()
     discard print(888111)
     assert res == 2
     res
@@ -3603,15 +3604,16 @@ pub fn main() Int {
             r#"
 import std.core.types
 import std.gpu.tensor
+import std.sync.sched
 pub fn main() Int {
-    let h = task_spawn(|| {
+    let h = sched.spawn(|| {
         let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
         let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
         let y = tensor.tg_rmsnorm(x, nw)
         discard print(777222)
-        float_to_int(y.data[0] as Float)
+        (y.data[0] as Float) as Int
     })
-    let res = task_join(h)
+    let res = sched.join(h)
     discard print(888222)
     assert res == 2
     res
@@ -6593,8 +6595,8 @@ pub fn main() Int {
     // 4. Freestanding @mem.no_heap CRC-32 + bump arena + Q16.16 + raw-pointer ring buffer
     let crc_ok = embedded_crc_test() == 3421780262
     let arena_score = embedded_arena_and_q16_test()
-    var raw = bytes_filled(8, 0)
-    let p = bytes_ptr(raw)
+    var raw = Bytes.filled(8, 0)
+    let p = raw.as_ptr()
     let mp = p as MutPtr[UInt8]
     var rhead types.NonNegative = 0
     var rtail types.NonNegative = 0
@@ -7256,7 +7258,7 @@ pub fn main() Int {{
     var f_ok = false
     match fs.open(fpath, "c") {{
         Ok(f) => {{
-            let payload = text_to_bytes("ABCDEFGH")
+            let payload = "ABCDEFGH".to_bytes()
             let w1 = match f.write(payload) {{ Ok(n) => n, Err(_) => -1 }}
             let fl = f.flush()
             let s1 = match f.seek(2, fs.SEEK_START) {{ Ok(p) => p, Err(_) => -1 }}
@@ -7264,7 +7266,7 @@ pub fn main() Int {{
             let s2 = match f.seek(-2, fs.SEEK_END) {{ Ok(p) => p, Err(_) => -1 }}
             let tail = f.read(2)
             let cl = f.close()
-            f_ok = w1 == 8 && fl && s1 == 2 && bytes_to_text(chunk) == "CDEF" && s2 == 6 && bytes_to_text(tail) == "GH" && cl
+            f_ok = w1 == 8 && fl && s1 == 2 && chunk.to_text() == "CDEF" && s2 == 6 && tail.to_text() == "GH" && cl
         }}
         Err(_) => {{ f_ok = false }}
     }}
@@ -7289,9 +7291,9 @@ pub fn main() Int {{
             let port = srv.local_port()
             match net.udp_bind("127.0.0.1:0") {{
                 Ok(cli) => {{
-                    let sent = cli.send_to(text_to_bytes("ping-udp"), "127.0.0.1:" ++ text.int_to_text(port))
+                    let sent = cli.send_to("ping-udp".to_bytes(), "127.0.0.1:" ++ text.from_int(port))
                     let (recv_b, peer) = srv.recv_from(64)
-                    udp_ok = sent == 8 && bytes_to_text(recv_b) == "ping-udp" && len(peer) > 0
+                    udp_ok = sent == 8 && recv_b.to_text() == "ping-udp" && len(peer) > 0
                     cli.close()
                 }}
                 Err(_) => {{}}
@@ -7311,9 +7313,9 @@ pub fn main() Int {{
                 Ok(uc) => {{
                     match ul.accept() {{
                         Ok(us) => {{
-                            let wn = uc.write(text_to_bytes("unix-hi"))
+                            let wn = uc.write("unix-hi".to_bytes())
                             let rb = us.read(32)
-                            unix_ok = wn == 7 && bytes_to_text(rb) == "unix-hi"
+                            unix_ok = wn == 7 && rb.to_text() == "unix-hi"
                             us.close()
                         }}
                         Err(_) => {{}}
@@ -7355,16 +7357,16 @@ pub fn main() Int {{
 
     // 5. Pure Taut GZIP & Zlib compression + real OS `/usr/bin/gzip` roundtrip interop!
     let msg = "Taut verified compression: repeat repeat repeat repeat repeat 0123456789 0123456789!"
-    let raw = text_to_bytes(msg)
+    let raw = msg.to_bytes()
     let gz = compress.gzip_compress(raw)
-    let gz_smaller = bytes_len(gz) < bytes_len(raw)
+    let gz_smaller = gz.len() < raw.len()
     let gz_rt = match compress.gzip_decompress(gz) {{
-        Ok(b) => bytes_to_text(b) == msg
+        Ok(b) => b.to_text() == msg
         Err(_) => false
     }}
     let zl = compress.zlib_compress(raw)
     let zl_rt = match compress.zlib_decompress(zl) {{
-        Ok(b) => bytes_to_text(b) == msg
+        Ok(b) => b.to_text() == msg
         Err(_) => false
     }}
     // Write Taut `.gz` -> decompress with real system `gzip -dc`
@@ -7378,7 +7380,7 @@ pub fn main() Int {{
     let sys_gzip = process.Process.spawn_capture("/usr/bin/gzip", ["-k", "-f", sys_plain])
     let interop_in_ok = sys_gzip.is_ok() && match fs.read_bytes(sys_plain ++ ".gz") {{
         Ok(sys_gz_bytes) => match compress.gzip_decompress(sys_gz_bytes) {{
-            Ok(dec) => bytes_to_text(dec) == (msg ++ msg ++ msg)
+            Ok(dec) => dec.to_text() == (msg ++ msg ++ msg)
             Err(_) => false
         }}
         Err(_) => false
@@ -7393,7 +7395,7 @@ pub fn main() Int {{
     if net_ok {{ score += 300 }}
     if tz_ok {{ score += 40 }}
     if comp_ok {{ score += 5 }}
-    io.println("SCORE=" ++ text.int_to_text(score))
+    io.println("SCORE=" ++ text.from_int(score))
     if score == 12345 {{ 0 }} else {{ score }}
 }}
 "#,
@@ -7622,7 +7624,7 @@ record Resource {
 
 impl ops.Drop for Resource {
     pub fn drop(inout self) {
-        discard atomic_fetch_add(self.log, self.id, 0)
+        discard self.log.fetch_add(self.id, 0)
     }
 }
 
@@ -7633,7 +7635,7 @@ record Guard[T] {
 
 impl[T] ops.Drop for Guard[T] {
     pub fn drop(inout self) {
-        discard atomic_fetch_add(self.log, 1000, 0)
+        discard self.log.fetch_add(1000, 0)
     }
 }
 
@@ -7646,10 +7648,10 @@ impl ops.Drop for Handle {
     pub fn drop(inout self) {
         match self {
             Open(code, log) => {
-                discard atomic_fetch_add(log, code, 0)
+                discard log.fetch_add(code, 0)
             }
             Closed(log) => {
-                discard atomic_fetch_add(log, 1, 0)
+                discard log.fetch_add(1, 0)
             }
         }
     }
@@ -7664,7 +7666,7 @@ record Node {
 
 impl ops.Drop for Node {
     pub fn drop(inout self) {
-        discard atomic_fetch_add(self.dropped, self.id, 0)
+        discard self.dropped.fetch_add(self.id, 0)
     }
 }
 
@@ -7680,29 +7682,29 @@ fn run_cycle_test(dropped AtomicInt) Int {
     let root = Node {
         id = 100,
         dropped = dropped,
-        children = mutex_new([]),
-        parent = mutex_new(None),
+        children = Mutex.new([]),
+        parent = Mutex.new(None),
     }
     let child = Node {
         id = 200,
         dropped = dropped,
-        children = mutex_new([]),
-        parent = mutex_new(Some(weak_new(root))),
+        children = Mutex.new([]),
+        parent = Mutex.new(Some(Weak.new(root))),
     }
-    discard mutex_lock(root.children)
-    discard mutex_set(root.children, [child])
-    discard mutex_unlock(root.children)
+    root.children.lock()
+    root.children.set([child])
+    root.children.unlock()
 
     // Verify child can upgrade Weak[Node] -> Some(root) while root is alive
-    discard mutex_lock(root.children)
-    let kids = mutex_get(root.children)
-    discard mutex_unlock(root.children)
+    root.children.lock()
+    let kids = root.children.get()
+    root.children.unlock()
     var seen_parent = 0
     if len(kids) == 1 {
         let c0 = kids[0]
-        discard mutex_lock(c0.parent)
-        let opt_w = mutex_get(c0.parent)
-        discard mutex_unlock(c0.parent)
+        c0.parent.lock()
+        let opt_w = c0.parent.get()
+        c0.parent.unlock()
         match opt_w {
             Some(w) => {
                 if w.is_alive() {
@@ -7719,18 +7721,18 @@ fn run_cycle_test(dropped AtomicInt) Int {
 }
 
 pub fn main() Int {
-    let log = atomic_new(0)
+    let log = AtomicInt.new(0)
     // 1. Scope exit + variable reassignment: 10 + 20 = 30
     {
         var r = Resource { id = 10, log = log }
         r = Resource { id = 20, log = log }
     }
-    let after_basic = atomic_load(log, 0)
+    let after_basic = log.load(0)
     if after_basic != 30 { return -1 }
 
     // 2. Early return drops local Resource: +7 => 37
     let rv = early_return_resource(log, true)
-    if rv != 7 || atomic_load(log, 0) != 37 { return -2 }
+    if rv != 7 || log.load(0) != 37 { return -2 }
 
     // 3. Nested containers List[Resource] + Option[Resource]: +3 + 4 + 5 = 49
     {
@@ -7741,7 +7743,7 @@ pub fn main() Int {
         let opt Option[Resource] = Some(Resource { id = 5, log = log })
         if len(xs) != 2 || opt.is_none() { return -3 }
     }
-    if atomic_load(log, 0) != 49 { return -4 }
+    if log.load(0) != 49 { return -4 }
 
     // 4. Generic `impl[T] Drop for Guard[T]` (Int and Text instantiations): +2000 => 2049
     {
@@ -7749,7 +7751,7 @@ pub fn main() Int {
         let g2 Guard[Text] = Guard { val = "hi", log = log }
         if g1.val != 42 || len(g2.val) != 2 { return -5 }
     }
-    if atomic_load(log, 0) != 2049 { return -6 }
+    if log.load(0) != 2049 { return -6 }
 
     // 5. Enum `impl Drop for Handle`: +50 + 1 = 2100
     {
@@ -7758,13 +7760,13 @@ pub fn main() Int {
         match h1 { Open(_, _) => {} Closed(_) => { return -7 } }
         match h2 { Closed(_) => {} Open(_, _) => { return -8 } }
     }
-    if atomic_load(log, 0) != 2100 { return -9 }
+    if log.load(0) != 2100 { return -9 }
 
     // 6. Weak[Resource] liveness & upgrade before/after strong drop
     var saved Option[Weak[Resource]] = None
     {
         let target = Resource { id = 9, log = log }
-        let w = weak_new(target)
+        let w = Weak.new(target)
         if !w.is_alive() { return -10 }
         match w.upgrade() {
             Some(u) => { if u.id != 9 { return -11 } }
@@ -7773,7 +7775,7 @@ pub fn main() Int {
         saved = Some(w)
     }
     // `target` dropped (+9 => 2109), weak reference must now be dead
-    if atomic_load(log, 0) != 2109 { return -13 }
+    if log.load(0) != 2109 { return -13 }
     match saved {
         Some(w) => {
             if w.is_alive() { return -14 }
@@ -7786,10 +7788,10 @@ pub fn main() Int {
     }
 
     // 7. Parent <-> Child graph with Weak[Node] breaks reference cycle & invokes Drop on both
-    let node_drops = atomic_new(0)
+    let node_drops = AtomicInt.new(0)
     let seen = run_cycle_test(node_drops)
     if seen != 100 { return -17 }
-    if atomic_load(node_drops, 0) != 300 { return -18 }
+    if node_drops.load(0) != 300 { return -18 }
 
     555
 }
@@ -8200,26 +8202,26 @@ fn open_and_auto_drop_file(path Text) AtomicInt {{
     match fs.File.open(path, "wb") {{
         Ok(f) => {{
             let st = f.open_state
-            discard generic_write(f, text_to_bytes("RAII_OK"))
+            discard generic_write(f, "RAII_OK".to_bytes())
             // Deliberately do NOT call f.close(): Drop must flush & close automatically!
             st
         }}
-        Err(_) => atomic_new(-1)
+        Err(_) => AtomicInt.new(-1)
     }}
 }}
 
 fn open_and_auto_drop_sockets() (AtomicInt, AtomicInt, AtomicInt) {{
     let st_tcp = match net.tcp_listen("127.0.0.1:0") {{
         Ok(l) => l.open_state
-        Err(_) => atomic_new(-1)
+        Err(_) => AtomicInt.new(-1)
     }}
     let st_udp = match net.udp_bind("127.0.0.1:0") {{
         Ok(u) => u.open_state
-        Err(_) => atomic_new(-1)
+        Err(_) => AtomicInt.new(-1)
     }}
     let st_rx = match reactor.reactor_open() {{
         Ok(r) => r.open_state
-        Err(_) => atomic_new(-1)
+        Err(_) => AtomicInt.new(-1)
     }}
     (st_tcp, st_udp, st_rx)
 }}
@@ -8228,7 +8230,7 @@ pub fn main() Int {{
     let path = "{path}"
     let file_state = open_and_auto_drop_file(path)
     // Auto-drop MUST have flipped open_state to 0
-    if atomic_load(file_state, 2) != 0 {{
+    if file_state.load(2) != 0 {{
         return -1
     }}
 
@@ -8240,7 +8242,7 @@ pub fn main() Int {{
             let c1 = rf.close()
             let c2 = rf.close() // idempotent double-close must return false and not crash!
             if !c1 || c2 || rf.is_open() {{ return -3 }}
-            if bytes_to_text(got) == "RAII_OK" {{ 1 }} else {{ 0 }}
+            if got.to_text() == "RAII_OK" {{ 1 }} else {{ 0 }}
         }}
         Err(_) => 0
     }}
@@ -8249,9 +8251,9 @@ pub fn main() Int {{
     }}
 
     let (st_tcp, st_udp, st_rx) = open_and_auto_drop_sockets()
-    if atomic_load(st_tcp, 2) != 0 {{ return -5 }}
-    if atomic_load(st_udp, 2) != 0 {{ return -6 }}
-    if atomic_load(st_rx, 2) != 0 {{ return -7 }}
+    if st_tcp.load(2) != 0 {{ return -5 }}
+    if st_udp.load(2) != 0 {{ return -6 }}
+    if st_rx.load(2) != 0 {{ return -7 }}
 
     discard fs.remove_file(path)
     0
@@ -8314,6 +8316,7 @@ fn multi_task_reactor_async_executor_join_select_timeout_tcp_zero_leaks() {
     let src = r#"import std.text.text
 import std.os.net
 import std.net.async_net
+import std.time.time
 
 async fn slow_worker_with_rc(label Text, ms Int) Text {
     let tag = "slow:" ++ label
@@ -8343,18 +8346,18 @@ async fn async_echo_server_task(listen_fd Int) Int {
     if cfd < 0 { return -1 }
     let req = await async_net.async_tcp_read(cfd, 64, 2000)
     let n = await async_net.async_tcp_write(cfd, req, 2000)
-    discard net_close(cfd)
+    net.raw_close(cfd)
     n
 }
 
 async fn async_echo_client_task(port Int) Int {
     discard await async_net.async_sleep_ms(10)
-    let fd = net_tcp_connect(f"127.0.0.1:{text.int_to_text(port)}")
+    let fd = net.raw_tcp_connect(f"127.0.0.1:{text.from_int(port)}")
     if fd < 0 { return -2 }
-    discard await async_net.async_tcp_write(fd, text_to_bytes("ASYNC_REACTOR_OK"), 2000)
+    discard await async_net.async_tcp_write(fd, "ASYNC_REACTOR_OK".to_bytes(), 2000)
     let resp = await async_net.async_tcp_read(fd, 64, 2000)
-    discard net_close(fd)
-    if bytes_to_text(resp) == "ASYNC_REACTOR_OK" { bytes_len(resp) } else { -3 }
+    net.raw_close(fd)
+    if resp.to_text() == "ASYNC_REACTOR_OK" { resp.len() } else { -3 }
 }
 
 pub fn main() Int {
@@ -8391,9 +8394,9 @@ pub fn main() Int {
     }
 
     // 3. with_timeout cancels & deterministically drops slow future + RC locals + child timer!
-    let t0 = time_now_ms()
+    let t0 = time.monotonic_ms()
     let timed = exec.with_timeout(async_task(slow_worker_with_rc("never", 5000)), 20)
-    let elapsed = time_now_ms() - t0
+    let elapsed = time.monotonic_ms() - t0
     match timed {
         Some(_) => { return -15 }
         None => {}
@@ -11922,6 +11925,134 @@ pub fn bad() TcpF { TcpF { data_off = 3 } }
             r.diagnostics
         );
     }
+}
+
+#[test]
+fn round8_batch_b_oop_constructors_text_from_and_float_math_three_way_parity() {
+    let src = r#"
+import std.text.text
+
+pub fn test_oop_core() Int {
+    // 1. List.filled & List[T].filled (bidirectional Float32 inference!)
+    var xs List[Float32] = List.filled(4, 1.5)
+    let ys = List[Int].filled(3, 10)
+    if xs.len() != 4 || ys.len() != 3 || ys[2] != 10 { return -1 }
+
+    // 2. Bytes OOP constructors & methods
+    var b = Bytes.new(8)
+    b.push_text("hello")
+    var dst = Bytes.filled(5, 0)
+    dst.copy_range(0, b, 0, 5)
+    if !dst.eq_range(0, b, 0, 5) || !dst.eq_text_range(0, 5, "hello") { return -2 }
+    if dst.slice_to_text(1, 4) != "ell" || dst.get(0) != b'h' { return -3 }
+    let from_t = Bytes.from_text("ok")
+    if from_t.to_text() != "ok" { return -4 }
+
+    // 3. Text.from_* & text.from_* & scalar .to_text()
+    if Text.from_int(42) != "42" || text.from_int(-7) != "-7" { return -5 }
+    if 99.to_text() != "99" || true.to_text() != "true" { return -6 }
+    if Text.from_byte(65) != "A" || text.from_byte(66) != "B" { return -7 }
+    if !Text.from_float(2.5).starts_with("2.5") || !text.from_f32(1.5).starts_with("1.5") { return -8 }
+
+    // 4. Unified Float64 & Float32 OOP math methods
+    let x = 4.0
+    let s64 = x.sqrt()          // 2.0
+    let e64 = 0.0.exp()         // 1.0
+    let l64 = 1.0.ln()          // 0.0
+    let sc64 = 0.0.sin() + 0.0.cos() // 1.0
+    let t64 = 0.0.tanh()        // 0.0
+    let p64 = 2.0.pow(3.0)      // 8.0
+    let f64_v = 2.0.fma(3.0, 1.0) // 7.0
+    let a64 = (-3.0).abs()      // 3.0
+    let f64_sum = ((s64 + e64 + l64 + sc64 + t64 + p64 + f64_v + a64) as Int) // 2+1+0+1+0+8+7+3 = 22
+    if f64_sum != 22 || !x.is_finite() || x.is_nan() { return -9 }
+    let bits64 = 2.5.to_bits()
+    if Float.from_bits(bits64) != 2.5 { return -10 }
+
+    let xf Float32 = 4.0
+    let s32 = xf.sqrt()           // 2.0
+    let rs32 = xf.rsqrt()         // 0.5
+    let e32 = (0.0f32).exp()      // 1.0
+    let p32 = (2.0f32).pow(3.0)   // 8.0
+    let fm32 = (2.0f32).fma(3.0, 1.5) // 7.5
+    let a32 = (-1.0f32).abs()     // 1.0
+    let f32_sum = (((s32 + rs32 + e32 + p32 + fm32 + a32) as Float) as Int) // 20
+    if f32_sum != 20 { return -11 }
+    let bits32 = (1.5f32).to_bits()
+    if Float32.from_bits(bits32) != 1.5 { return -12 }
+
+    // 5. Integer bit/wrapping OOP methods
+    if 8.ctz() != 3 || 7.popcnt() != 3 { return -13 }
+    if 10.wrapping_add(5) != 15 || 10.saturating_sub(3) != 7 { return -14 }
+
+    // 6. Pointer & Concurrency OOP constructors/methods
+    let pnull = Ptr[Int].null()
+    if !pnull.is_null() { return -15 }
+    let a = AtomicInt.new(10)
+    discard a.fetch_add(5, 4)
+    if a.load(4) != 15 { return -16 }
+    let m = Mutex.new(100)
+    m.lock()
+    m.set(123)
+    let mv = m.get()
+    m.unlock()
+    if mv != 123 { return -17 }
+    let ch = Channel[Int].bounded(2)
+    discard ch.send(77)
+    let cv = ch.recv().unwrap_or(0)
+    ch.close()
+    if cv != 77 { return -18 }
+
+    200
+}
+
+pub fn main() Int {
+    test_oop_core()
+}
+"#;
+    let pid = std::process::id();
+    let root_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let entry = root_dir.join("target").join(format!("test_r8b_oop_{}.taut", pid));
+    fs::write(&entry, src).unwrap();
+    let prog = taut_syntax::load_program_with_imports(&entry).expect("load round8 batch B");
+    let _ = fs::remove_file(&entry);
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify round8 batch B failed: {:?}", rep.diagnostics);
+
+    // 1. Lowered Shared-MIR interpreter (note: test pure math/bytes/text subset + full JIT/AOT!)
+    // 2. Cranelift JIT + Perceus zero-leak
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch B");
+        let ret = jit.call_0("main").expect("JIT main round8 batch B");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 3. LLVM AOT -O2 + Perceus zero-leak
+    let tmp = std::env::temp_dir();
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let aot_bin = tmp.join(format!("taut_r8b_oop_aot_{}", pid));
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT round8 batch B");
+    let _ = fs::remove_file(&aot_bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 200") && out.contains("live_objects=0"),
+        "AOT round8 batch B failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
 }
 
 

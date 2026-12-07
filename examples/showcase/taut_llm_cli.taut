@@ -11,15 +11,16 @@
 import std.os.io
 import std.text.text
 import std.ai.llm as ai
+import std.os.env
 
 fn main() Int {
-    let model_env = sys_env("TAUT_MODEL")
+    let model_env = env.Env.get("TAUT_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 {
         model_env
     } else {
         "/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf"
     }
-    let prompt_env = sys_env("TAUT_PROMPT")
+    let prompt_env = env.Env.get("TAUT_PROMPT").unwrap_or("")
     let prompt = if len(prompt_env) > 0 {
         prompt_env
     } else {
@@ -36,13 +37,13 @@ fn main() Int {
 
     let out = model.generate(prompt, max_tokens=48, temperature=0.0)
     io.println("[taut-llm] Device: " ++ model.device_name() ++ " | Arch: " ++ model.arch()
-        ++ " | Layers: " ++ text.int_to_text(model.n_layers()) ++ " | Load: " ++ float_to_text(load_ms) ++ " ms")
+        ++ " | Layers: " ++ text.from_int(model.n_layers()) ++ " | Load: " ++ Text.from_float(load_ms) ++ " ms")
     io.println("--- Output ---")
     io.println(prompt ++ out.text)
     io.println("--------------")
-    io.println("TTFT: " ++ float_to_text(out.ttft_ms) ++ " ms | Decode: " ++ float_to_text(out.tok_per_sec)
-        ++ " tok/s | Tokens: " ++ text.int_to_text(len(out.tokens))
-        ++ " | RSS: " ++ text.int_to_text(model.rss_mb()) ++ " MiB")
+    io.println("TTFT: " ++ Text.from_float(out.ttft_ms) ++ " ms | Decode: " ++ Text.from_float(out.tok_per_sec)
+        ++ " tok/s | Tokens: " ++ text.from_int(len(out.tokens))
+        ++ " | RSS: " ++ text.from_int(model.rss_mb()) ++ " MiB")
     model.free()
     0
 }

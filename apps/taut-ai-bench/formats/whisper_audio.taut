@@ -112,10 +112,10 @@ pub record WavAudio {
 }
 
 pure fn tag_eq4(buf Bytes, off Int, c0 Int, c1 Int, c2 Int, c3 Int) Bool {
-    (bytes_get(buf, off) as Int) == c0 &&
-    (bytes_get(buf, off + 1) as Int) == c1 &&
-    (bytes_get(buf, off + 2) as Int) == c2 &&
-    (bytes_get(buf, off + 3) as Int) == c3
+    (buf[off] as Int) == c0 &&
+    (buf[off + 1] as Int) == c1 &&
+    (buf[off + 2] as Int) == c2 &&
+    (buf[off + 3] as Int) == c3
 }
 
 /// Parses a RIFF/WAVE 16-bit PCM mono 16 kHz audio file into normalized `Float32` samples in `[-1.0, 1.0]`.
@@ -139,17 +139,17 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
 
     var pos = 12
     while pos + 8 <= n {
-        let csz = bytes_read_u32_le(raw, pos + 4) as Int
+        let csz = raw.read_u32_le(pos + 4) as Int
         let payload = pos + 8
         // "fmt " = (102, 109, 116, 32)
         if tag_eq4(raw, pos, 102, 109, 116, 32) {
             if payload + 16 > n {
                 return Err("WAV fmt chunk truncated")
             }
-            audio_fmt = bytes_read_u16_le(raw, payload) as Int
-            channels = bytes_read_u16_le(raw, payload + 2) as Int
-            sample_rate = bytes_read_u32_le(raw, payload + 4) as Int
-            bits_per_sample = bytes_read_u16_le(raw, payload + 14) as Int
+            audio_fmt = raw.read_u16_le(payload) as Int
+            channels = raw.read_u16_le(payload + 2) as Int
+            sample_rate = raw.read_u32_le(payload + 4) as Int
+            bits_per_sample = raw.read_u16_le(payload + 14) as Int
             found_fmt = true
         } else if tag_eq4(raw, pos, 100, 97, 116, 97) {
             // "data" = (100, 97, 116, 97)
@@ -167,20 +167,20 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
         return Err("WAV missing fmt chunk")
     }
     if audio_fmt != 1 || channels != 1 || sample_rate != 16000 || bits_per_sample != 16 {
-        return Err("WAV must be 16 kHz mono 16-bit PCM (got fmt=" ++ text.int_to_text(audio_fmt) ++
-            " ch=" ++ text.int_to_text(channels) ++ " sr=" ++ text.int_to_text(sample_rate) ++
-            " bits=" ++ text.int_to_text(bits_per_sample) ++ ")")
+        return Err("WAV must be 16 kHz mono 16-bit PCM (got fmt=" ++ text.from_int(audio_fmt) ++
+            " ch=" ++ text.from_int(channels) ++ " sr=" ++ text.from_int(sample_rate) ++
+            " bits=" ++ text.from_int(bits_per_sample) ++ ")")
     }
     if data_off < 0 || data_sz < 2 {
         return Err("WAV missing data chunk")
     }
 
     let num_samples = data_sz / 2
-    var samples List[Float32] = list_filled(num_samples, 0.0)
+    var samples List[Float32] = List.filled(num_samples, 0.0)
     let inv32768 = 1.0 / 32768.0
     var i = 0
     while i < num_samples {
-        let u = bytes_read_u16_le(raw, data_off + i * 2) as Int
+        let u = raw.read_u16_le(data_off + i * 2) as Int
         let s = if u >= 32768 { u - 65536 } else { u }
         samples[i] = ((s as Float) * inv32768) as Float32
         i += 1
@@ -225,7 +225,7 @@ pure fn mel_to_hz_slaney(m Float) Float {
 pub pure fn build_whisper_mel_filters() List[Float32] {
     let m_min = hz_to_mel_slaney(0.0)
     let m_max = hz_to_mel_slaney(8000.0)
-    var f_pts List[Float] = list_filled(WHISPER_N_MELS + 2, 0.0)
+    var f_pts List[Float] = List.filled(WHISPER_N_MELS + 2, 0.0)
     var i = 0
     while i < WHISPER_N_MELS + 2 {
         let t = (i as Float) / ((WHISPER_N_MELS + 1) as Float)
@@ -233,7 +233,7 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
         i += 1
     }
 
-    var filters List[Float32] = list_filled(WHISPER_N_MELS * WHISPER_N_FREQS, 0.0)
+    var filters List[Float32] = List.filled(WHISPER_N_MELS * WHISPER_N_FREQS, 0.0)
     var m = 0
     while m < WHISPER_N_MELS {
         let f_lo = f_pts[m]
@@ -262,7 +262,7 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
 pub pure fn whisper_pad_and_reflect(samples List[Float32]) List[Float32] {
     let pad = 200
     let total = WHISPER_N_SAMPLES + 2 * pad
-    var out List[Float32] = list_filled(total, 0.0)
+    var out List[Float32] = List.filled(total, 0.0)
     let n_in = len(samples)
     let n_copy = if n_in < WHISPER_N_SAMPLES { n_in } else { WHISPER_N_SAMPLES }
     var i = 0
@@ -282,7 +282,7 @@ pub pure fn whisper_pad_and_reflect(samples List[Float32]) List[Float32] {
 
 /// Periodic Hann window of length `400`: `0.5 * (1 - cos(2*pi*n / 400))`.
 pub pure fn build_whisper_hann_window() List[Float32] {
-    var win List[Float32] = list_filled(WHISPER_N_FFT, 0.0)
+    var win List[Float32] = List.filled(WHISPER_N_FFT, 0.0)
     var i = 0
     while i < WHISPER_N_FFT {
         let v = 0.5 * (1.0 - fft.cos_f64(math.TAU * (i as Float) / 400.0))
@@ -303,8 +303,8 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     let bitrev16 List[Int] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
 
     // Precompute 16-point FFT stage twiddles (W_16^j = exp(-2*pi*i*j/16))
-    var w16_re List[Float] = list_filled(16, 0.0)
-    var w16_im List[Float] = list_filled(16, 0.0)
+    var w16_re List[Float] = List.filled(16, 0.0)
+    var w16_im List[Float] = List.filled(16, 0.0)
     var i16 = 0
     while i16 < 16 {
         let ang = -math.TAU * (i16 as Float) / 16.0
@@ -314,8 +314,8 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     }
 
     // Precompute mixed-radix inter-stage twiddles W_400^(k1 * n2) for k1 in 0..16, n2 in 0..25
-    var tw_re List[Float] = list_filled(400, 0.0)
-    var tw_im List[Float] = list_filled(400, 0.0)
+    var tw_re List[Float] = List.filled(400, 0.0)
+    var tw_im List[Float] = List.filled(400, 0.0)
     var k1 = 0
     while k1 < 16 {
         var n2 = 0
@@ -329,8 +329,8 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     }
 
     // Precompute 25-point DFT twiddles W_25^(k2 * n2) for k2 in 0..13, n2 in 0..25
-    var w25_re List[Float] = list_filled(13 * 25, 0.0)
-    var w25_im List[Float] = list_filled(13 * 25, 0.0)
+    var w25_re List[Float] = List.filled(13 * 25, 0.0)
+    var w25_im List[Float] = List.filled(13 * 25, 0.0)
     var k2 = 0
     while k2 < 13 {
         var n2 = 0
@@ -344,13 +344,13 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     }
 
     // Reusable per-frame scratch buffers (zero heap allocations inside 3000-frame loop!)
-    var y_re List[Float] = list_filled(400, 0.0) // layout [k1 * 25 + n2]
-    var y_im List[Float] = list_filled(400, 0.0)
-    var b_re List[Float] = list_filled(16, 0.0)
-    var b_im List[Float] = list_filled(16, 0.0)
-    var mag List[Float] = list_filled(WHISPER_N_FREQS, 0.0)
+    var y_re List[Float] = List.filled(400, 0.0) // layout [k1 * 25 + n2]
+    var y_im List[Float] = List.filled(400, 0.0)
+    var b_re List[Float] = List.filled(16, 0.0)
+    var b_im List[Float] = List.filled(16, 0.0)
+    var mag List[Float] = List.filled(WHISPER_N_FREQS, 0.0)
 
-    var out List[Float32] = list_filled(WHISPER_N_FRAMES * WHISPER_N_MELS, 0.0)
+    var out List[Float32] = List.filled(WHISPER_N_FRAMES * WHISPER_N_MELS, 0.0)
     var max_log = -1000.0
 
     var frame = 0
@@ -491,7 +491,7 @@ pub record WhisperVocab {
 }
 
 pure fn build_gpt2_unicode_to_byte() List[Int] {
-    var u2b List[Int] = list_filled(324, -1)
+    var u2b List[Int] = List.filled(324, -1)
     // Printable direct-mapped ranges: [33..126], [161..172], [174..255]
     var b = 0
     var next_u = 256
@@ -513,7 +513,7 @@ pure fn build_gpt2_unicode_to_byte() List[Int] {
 pure fn wv_skip_ws(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = buf[i] as Int
         if b == 32 || b == 9 || b == 10 || b == 13 { i += 1 } else { break }
     }
     i
@@ -528,49 +528,49 @@ pure fn hex_digit_val(hc Int) Int {
 
 pure fn wv_parse_jstr(buf Bytes, n Int, p Int) (Text, Int) {
     var i = wv_skip_ws(buf, n, p)
-    if i >= n || (bytes_get(buf, i) as Int) != 34 { return ("", i) }
+    if i >= n || (buf[i] as Int) != 34 { return ("", i) }
     i += 1
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     while i < n {
-        let b = bytes_get(buf, i) as Int
-        if b == 34 { return (buf_finish(h), i + 1) }
+        let b = buf[i] as Int
+        if b == 34 { return (h.finish(), i + 1) }
         if b == 92 && i + 1 < n {
-            let nb = bytes_get(buf, i + 1) as Int
+            let nb = buf[i + 1] as Int
             if nb == 117 && i + 5 < n {
-                let code = hex_digit_val(bytes_get(buf, i + 2) as Int) * 4096 +
-                           hex_digit_val(bytes_get(buf, i + 3) as Int) * 256 +
-                           hex_digit_val(bytes_get(buf, i + 4) as Int) * 16 +
-                           hex_digit_val(bytes_get(buf, i + 5) as Int)
+                let code = hex_digit_val(buf[i + 2] as Int) * 4096 +
+                           hex_digit_val(buf[i + 3] as Int) * 256 +
+                           hex_digit_val(buf[i + 4] as Int) * 16 +
+                           hex_digit_val(buf[i + 5] as Int)
                 if code < 128 {
-                    buf_push_byte(h, code)
+                    h.push_byte(code)
                 } else if code < 2048 {
-                    buf_push_byte(h, 192 | (code >> 6))
-                    buf_push_byte(h, 128 | (code & 63))
+                    h.push_byte(192 | (code >> 6))
+                    h.push_byte(128 | (code & 63))
                 } else {
-                    buf_push_byte(h, 224 | (code >> 12))
-                    buf_push_byte(h, 128 | ((code >> 6) & 63))
-                    buf_push_byte(h, 128 | (code & 63))
+                    h.push_byte(224 | (code >> 12))
+                    h.push_byte(128 | ((code >> 6) & 63))
+                    h.push_byte(128 | (code & 63))
                 }
                 i += 6
-            } else if nb == 110 { buf_push_byte(h, 10); i += 2 }
-            else if nb == 114 { buf_push_byte(h, 13); i += 2 }
-            else if nb == 116 { buf_push_byte(h, 9); i += 2 }
-            else if nb == 98  { buf_push_byte(h, 8); i += 2 }
-            else if nb == 102 { buf_push_byte(h, 12); i += 2 }
-            else { buf_push_byte(h, nb); i += 2 }
+            } else if nb == 110 { h.push_byte(10); i += 2 }
+            else if nb == 114 { h.push_byte(13); i += 2 }
+            else if nb == 116 { h.push_byte(9); i += 2 }
+            else if nb == 98  { h.push_byte(8); i += 2 }
+            else if nb == 102 { h.push_byte(12); i += 2 }
+            else { h.push_byte(nb); i += 2 }
         } else {
-            buf_push_byte(h, b)
+            h.push_byte(b)
             i += 1
         }
     }
-    (buf_finish(h), i)
+    (h.finish(), i)
 }
 
 pure fn wv_parse_jint(buf Bytes, n Int, p Int) (Int, Int) {
     var i = wv_skip_ws(buf, n, p)
     var v = 0
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = buf[i] as Int
         if b >= 48 && b <= 57 { v = v * 10 + (b - 48); i += 1 } else { break }
     }
     (v, i)
@@ -580,21 +580,21 @@ pure fn wv_parse_jint(buf Bytes, n Int, p Int) (Int, Int) {
 pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
     let n = vocab_bytes.len()
     var p = wv_skip_ws(vocab_bytes, n, 0)
-    if p >= n || (bytes_get(vocab_bytes, p) as Int) != 123 {
+    if p >= n || (vocab_bytes[p] as Int) != 123 {
         return Err("vocab.json does not start with '{'")
     }
     p += 1
-    var table List[Text] = list_filled(50258, "")
+    var table List[Text] = List.filled(50258, "")
     var count = 0
     while p < n {
         p = wv_skip_ws(vocab_bytes, n, p)
         if p >= n { break }
-        let ch = bytes_get(vocab_bytes, p) as Int
+        let ch = vocab_bytes[p] as Int
         if ch == 125 { break }
         if ch == 44 { p += 1; continue }
         let (tok_str, p1) = wv_parse_jstr(vocab_bytes, n, p)
         p = wv_skip_ws(vocab_bytes, n, p1)
-        if p < n && (bytes_get(vocab_bytes, p) as Int) == 58 { p += 1 }
+        if p < n && (vocab_bytes[p] as Int) == 58 { p += 1 }
         let (tid, p2) = wv_parse_jint(vocab_bytes, n, p)
         p = p2
         if tid >= 0 && tid < 50258 {
@@ -613,7 +613,7 @@ pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
 
 /// Decodes a sequence of Whisper token IDs into exact UTF-8 text (`skip_special_tokens = true`).
 pub pure fn whisper_decode_tokens(vocab WhisperVocab, tokens List[Int]) Text {
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     let nt = len(tokens)
     var i = 0
     while i < nt {
@@ -623,33 +623,33 @@ pub pure fn whisper_decode_tokens(vocab WhisperVocab, tokens List[Int]) Text {
             let plen = len(piece)
             var j = 0
             while j < plen {
-                let b0 = byte_at(piece, j)
+                let b0 = piece.byte_at(j)
                 var cp = b0
                 var step = 1
                 if (b0 & 128) == 0 {
                     cp = b0
                     step = 1
                 } else if (b0 & 224) == 192 && j + 1 < plen {
-                    let b1 = byte_at(piece, j + 1)
+                    let b1 = piece.byte_at(j + 1)
                     cp = ((b0 & 31) << 6) | (b1 & 63)
                     step = 2
                 } else if (b0 & 240) == 224 && j + 2 < plen {
-                    let b1 = byte_at(piece, j + 1)
-                    let b2 = byte_at(piece, j + 2)
+                    let b1 = piece.byte_at(j + 1)
+                    let b2 = piece.byte_at(j + 2)
                     cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
                     step = 3
                 }
                 if cp >= 0 && cp < len(vocab.u2b) && vocab.u2b[cp] >= 0 {
-                    buf_push_byte(h, vocab.u2b[cp])
+                    h.push_byte(vocab.u2b[cp])
                 } else if cp < 128 {
-                    buf_push_byte(h, cp)
+                    h.push_byte(cp)
                 }
                 j += step
             }
         }
         i += 1
     }
-    buf_finish(h)
+    h.finish()
 }
 
 // =========================================================================

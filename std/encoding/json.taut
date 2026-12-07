@@ -401,7 +401,7 @@ pub pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
             text.buf_push_int(b.handle, n)
         }
         JFloat(f) => {
-            let s = float_to_text(f)
+            let s = Text.from_float(f)
             b.push(s)
             if !s.contains(".") && !s.contains("e") && !s.contains("E") {
                 b.push(".0")
@@ -929,14 +929,14 @@ comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
         return val_src
     }
     if head == "Option" && len(parts.args) == 1 {
-        let bind = "__opt_" ++ text.int_to_text(depth)
+        let bind = "__opt_" ++ text.from_int(depth)
         let inner = _json_encode_expr(bind, parts.args[0], depth + 1)
         return "match " ++ val_src ++ " { Some(" ++ bind ++ ") => " ++ inner ++ " None => JNull }"
     }
     if head == "List" && len(parts.args) == 1 {
-        let arr_v = "__arr_" ++ text.int_to_text(depth)
-        let src_v = "__src_" ++ text.int_to_text(depth)
-        let idx_v = "__i_" ++ text.int_to_text(depth)
+        let arr_v = "__arr_" ++ text.from_int(depth)
+        let src_v = "__src_" ++ text.from_int(depth)
+        let idx_v = "__i_" ++ text.from_int(depth)
         let enc_elem = _json_encode_expr(src_v ++ "[" ++ idx_v ++ "]", parts.args[0], depth + 1)
         return "{\n" ++
         "    let " ++ src_v ++ " " ++ ty ++ " = " ++ val_src ++ "\n" ++
@@ -956,7 +956,7 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int) Tex
     let base = _json_resolve_base(ty)
     let parts = type_generic_parts(base)
     let head = parts.head
-    let ds = text.int_to_text(depth)
+    let ds = text.from_int(depth)
     if _json_is_int_ty(head) {
         return "match json_as_int(" ++ jval_src ++ ") { Some(__n_" ++ ds ++ ") => __n_" ++ ds ++
         " None => { return " ++ _json_err_expr("expected integer for `" ++ label ++ "`") ++ " } }"
@@ -1005,7 +1005,7 @@ comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Tex
     if head == "Option" && len(parts.args) == 1 {
         return _json_schema_expr(parts.args[0], doc, field_pred, depth)
     }
-    let v = "__sch_" ++ text.int_to_text(depth)
+    let v = "__sch_" ++ text.from_int(depth)
     var body = ""
     if _json_is_int_ty(head) {
         body = "var " ++ v ++ " = json_obj_new()\n" ++
@@ -1027,10 +1027,10 @@ comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Tex
             }
         }
         if has_min {
-            body = body ++ v ++ " = json_obj_set(" ++ v ++ ", \"minimum\", JInt(" ++ text.int_to_text(min_val) ++ "))\n"
+            body = body ++ v ++ " = json_obj_set(" ++ v ++ ", \"minimum\", JInt(" ++ text.from_int(min_val) ++ "))\n"
         }
         if has_max {
-            body = body ++ v ++ " = json_obj_set(" ++ v ++ ", \"maximum\", JInt(" ++ text.int_to_text(max_val) ++ "))\n"
+            body = body ++ v ++ " = json_obj_set(" ++ v ++ ", \"maximum\", JInt(" ++ text.from_int(max_val) ++ "))\n"
         }
     } else if _json_is_float_ty(head) {
         body = "var " ++ v ++ " = json_obj_new()\n" ++
@@ -1270,7 +1270,7 @@ impl serde.Serializer for JsonSerializer {
     }
 
     pub pure fn emit_float(inout self, v Float) {
-        let s = float_to_text(v)
+        let s = Text.from_float(v)
         self.b.push(s)
         if !s.contains(".") && !s.contains("e") && !s.contains("E") {
             self.b.push(".0")

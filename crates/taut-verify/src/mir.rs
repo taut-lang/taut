@@ -242,10 +242,16 @@ fn expr_is_fresh_local_alloc(expr: &Expr) -> bool {
         ExprKind::RecordLit { .. } => true,
         // Non-empty all-constant scalar lists/arrays are interned as immortal `.rodata` globals (`rc = -1`).
         ExprKind::List(elems) => elems.is_empty() || !elems.iter().all(expr_is_const_scalar_elem),
-        ExprKind::Call { callee, .. } => matches!(
-            &callee.kind,
-            ExprKind::Ident(n) if matches!(n.as_str(), "list_filled" | "bytes_new" | "bytes_filled")
-        ),
+        ExprKind::Call { callee, .. } => match &callee.kind {
+            ExprKind::Ident(n) => matches!(n.as_str(), "list_filled" | "bytes_new" | "bytes_filled"),
+            ExprKind::Field { target, field } => {
+                (field == "filled" && matches!(&target.kind, ExprKind::Ident(t) if t == "List" || t == "Bytes"))
+                    || (field == "filled"
+                        && matches!(&target.kind, ExprKind::GenericInst { expr, .. } if matches!(&expr.kind, ExprKind::Ident(t) if t == "List")))
+                    || (field == "new" && matches!(&target.kind, ExprKind::Ident(t) if t == "Bytes"))
+            }
+            _ => false,
+        },
         _ => false,
     }
 }

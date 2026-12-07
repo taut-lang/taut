@@ -10,6 +10,7 @@ import std.encoding.json
 import std.crypto.crypto
 import std.net.http
 import native_image
+import std.os.net
 
 // =========================================================================
 // 1. Formally Verified AI Service Refinement Types & OpenAI DTOs
@@ -315,11 +316,11 @@ pub fn call_diffusion_worker(
     })
     let hdrs = [http.HttpHeader { name = "Content-Type", value = "application/json" }]
     let res = conn.send_request("POST", "/generate", hdrs, payload, false)
-    net_close(conn.fd)
+    net.raw_close(conn.fd)
     match res {
         Ok(r) => {
             if r.status == 200 { Ok(r.body) }
-            else { Err("diffusion worker returned HTTP " ++ text.int_to_text(r.status)) }
+            else { Err("diffusion worker returned HTTP " ++ text.from_int(r.status)) }
         }
         Err(e) => Err(e)
     }

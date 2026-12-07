@@ -335,7 +335,7 @@ pub pure fn plan_graph(
         if chosen_idx < 0 {
             if policy.keep_on_device || policy.forbid_host_copy {
                 return Err(
-                    "node " ++ text.int_to_text(op.node_id) ++ " (" ++ op.op_name ++
+                    "node " ++ text.from_int(op.node_id) ++ " (" ++ op.op_name ++
                     "): required precision/memory contract cannot be satisfied on " ++ cur_dev ++
                     " under forbid_host_copy/keep_on_device policy",
                 )
@@ -355,7 +355,7 @@ pub pure fn plan_graph(
         }
         if chosen_idx < 0 {
             return Err(
-                "node " ++ text.int_to_text(op.node_id) ++ " (" ++ op.op_name ++
+                "node " ++ text.from_int(op.node_id) ++ " (" ++ op.op_name ++
                 "): no candidate device satisfies numerical and memory constraints",
             )
         }

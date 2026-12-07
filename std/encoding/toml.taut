@@ -526,7 +526,7 @@ impl serde.Serializer for TomlSerializer {
 
     pub pure fn emit_float(inout self, v Float) {
         self.flush_pending_key()
-        let s = float_to_text(v)
+        let s = Text.from_float(v)
         self.b.push(s)
         if !s.contains(".") && !s.contains("e") && !s.contains("E") {
             self.b.push(".0")

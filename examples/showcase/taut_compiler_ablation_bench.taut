@@ -130,7 +130,7 @@ pure fn abs_f(x Float) Float {
 }
 
 fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = list_filled(n, 0.0 as Float16)
+    var out List[Float16] = List.filled(n, 0.0 as Float16)
     var s = seed
     var i = 0
     while i < n {
@@ -143,12 +143,12 @@ fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
 }
 
 fn synth_ones_f16(n Int) List[Float16] {
-    list_filled(n, 1.0 as Float16)
+    List.filled(n, 1.0 as Float16)
 }
 
 /// Builds a 75% structured block-sparse `[K, N]` matrix matching `(kb + tn) % 4 == 0` non-zero `32x32` blocks!
 fn synth_block_sparse_f16(k Int, n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = list_filled(k * n, 0.0 as Float16)
+    var out List[Float16] = List.filled(k * n, 0.0 as Float16)
     var s = seed
     var r = 0
     while r < k {
@@ -236,7 +236,7 @@ fn run_gemm_cfg(
     plan.bind_input(1, bb)
     plan.bind_output(0, bout)
     let ms = plan.bench_ms(warmup, iters)
-    var out_h List[Float16] = list_filled(2048 * 2048, 0.0 as Float16)
+    var out_h List[Float16] = List.filled(2048 * 2048, 0.0 as Float16)
     bout.read_into_f16(out_h)
     let err = verify_matmul_sample(a_host, b_host, out_h, 2048, 2048, 2048, 4, 16)
     assert(err < 0.15)
@@ -245,12 +245,12 @@ fn run_gemm_cfg(
     let pct16 = (tflops / 16.2) * 100.0
     io.println(
         "ABL_GEMM_2048 cfg=" ++ label
-        ++ " ms=" ++ float_to_text(ms)
-        ++ " TFLOPS=" ++ float_to_text(tflops)
-        ++ " pct_16.2T=" ++ float_to_text(pct16) ++ "%"
-        ++ " pgo_cands=" ++ text.int_to_text(plan.pgo_cands())
-        ++ " pgo_win=" ++ text.int_to_text(plan.pgo_winner())
-        ++ " max_err=" ++ float_to_text(err) ++ " PASS"
+        ++ " ms=" ++ Text.from_float(ms)
+        ++ " TFLOPS=" ++ Text.from_float(tflops)
+        ++ " pct_16.2T=" ++ Text.from_float(pct16) ++ "%"
+        ++ " pgo_cands=" ++ text.from_int(plan.pgo_cands())
+        ++ " pgo_win=" ++ text.from_int(plan.pgo_winner())
+        ++ " max_err=" ++ Text.from_float(err) ++ " PASS"
     )
     bout.destroy()
     plan.destroy()
@@ -281,7 +281,7 @@ fn run_mlp_cfg(
     plan.bind_input(4, bwd)
     plan.bind_output(0, bout)
     let ms = plan.bench_ms(warmup, iters)
-    var out_h List[Float16] = list_filled(512 * 2048, 0.0 as Float16)
+    var out_h List[Float16] = List.filled(512 * 2048, 0.0 as Float16)
     bout.read_into_f16(out_h)
     var err = 0.0
     if check_ref {
@@ -293,13 +293,13 @@ fn run_mlp_cfg(
     let pct16 = (tflops / 16.2) * 100.0
     io.println(
         "ABL_MLP_512 cfg=" ++ label
-        ++ " ms=" ++ float_to_text(ms)
-        ++ " TFLOPS=" ++ float_to_text(tflops)
-        ++ " pct_16.2T=" ++ float_to_text(pct16) ++ "%"
-        ++ " dispatches=" ++ text.int_to_text(plan.num_dispatches())
-        ++ " arena_KB=" ++ text.int_to_text(plan.arena_bytes() / 1024)
-        ++ " naive_KB=" ++ text.int_to_text(plan.naive_arena_bytes() / 1024)
-        ++ " ref_diff=" ++ float_to_text(err) ++ " PASS"
+        ++ " ms=" ++ Text.from_float(ms)
+        ++ " TFLOPS=" ++ Text.from_float(tflops)
+        ++ " pct_16.2T=" ++ Text.from_float(pct16) ++ "%"
+        ++ " dispatches=" ++ text.from_int(plan.num_dispatches())
+        ++ " arena_KB=" ++ text.from_int(plan.arena_bytes() / 1024)
+        ++ " naive_KB=" ++ text.from_int(plan.naive_arena_bytes() / 1024)
+        ++ " ref_diff=" ++ Text.from_float(err) ++ " PASS"
     )
     bout.destroy()
     plan.destroy()
@@ -384,7 +384,7 @@ fn main() Int {
     sf_p0.bind_input(1, bsfb)
     sf_p0.bind_output(0, sf_o0)
     let sf_ms0 = sf_p0.bench_ms(5, 40)
-    var sf_h0 List[Float16] = list_filled(32 * 512, 0.0 as Float16)
+    var sf_h0 List[Float16] = List.filled(32 * 512, 0.0 as Float16)
     sf_o0.read_into_f16(sf_h0)
     let sf_err0 = verify_matmul_sample(sfa, sfb, sf_h0, 32, 4096, 512, 4, 16)
     assert(sf_err0 < 0.1)
@@ -395,15 +395,15 @@ fn main() Int {
     sf_p1.bind_input(1, bsfb)
     sf_p1.bind_output(0, sf_o1)
     let sf_ms1 = sf_p1.bench_ms(5, 40)
-    var sf_h1 List[Float16] = list_filled(32 * 512, 0.0 as Float16)
+    var sf_h1 List[Float16] = List.filled(32 * 512, 0.0 as Float16)
     sf_o1.read_into_f16(sf_h1)
     let sf_err1 = max_diff_f16(sf_h0, sf_h1, 32 * 512)
     assert(sf_err1 < 0.05)
     io.println(
-        "ABL_STREAM_K_32x4096x512 off_ms=" ++ float_to_text(sf_ms0)
-        ++ " on_ms=" ++ float_to_text(sf_ms1)
-        ++ " speedup=" ++ float_to_text(sf_ms0 / sf_ms1) ++ "x"
-        ++ " diff=" ++ float_to_text(sf_err1) ++ " PASS"
+        "ABL_STREAM_K_32x4096x512 off_ms=" ++ Text.from_float(sf_ms0)
+        ++ " on_ms=" ++ Text.from_float(sf_ms1)
+        ++ " speedup=" ++ Text.from_float(sf_ms0 / sf_ms1) ++ "x"
+        ++ " diff=" ++ Text.from_float(sf_err1) ++ " PASS"
     )
     sf_o0.destroy()
     sf_o1.destroy()
@@ -428,7 +428,7 @@ fn main() Int {
     eg_p0.bind_input(2, begw2)
     eg_p0.bind_output(0, eg_o0)
     let eg_ms0 = eg_p0.bench_ms(5, 30)
-    var eg_h0 List[Float16] = list_filled(512 * 128, 0.0 as Float16)
+    var eg_h0 List[Float16] = List.filled(512 * 128, 0.0 as Float16)
     eg_o0.read_into_f16(eg_h0)
 
     var eg_p1 = gpu.GpuGraphPlan.compile(msl_eg, pln_eg, "bottleneck_chain")
@@ -438,17 +438,17 @@ fn main() Int {
     eg_p1.bind_input(2, begw2)
     eg_p1.bind_output(0, eg_o1)
     let eg_ms1 = eg_p1.bench_ms(5, 30)
-    var eg_h1 List[Float16] = list_filled(512 * 128, 0.0 as Float16)
+    var eg_h1 List[Float16] = List.filled(512 * 128, 0.0 as Float16)
     eg_o1.read_into_f16(eg_h1)
     let eg_diff = max_diff_f16(eg_h0, eg_h1, 512 * 128)
     assert(eg_diff < 0.08)
     io.println(
-        "ABL_EGRAPH_CHAIN egraph_off_ms=" ++ float_to_text(eg_ms0)
-        ++ " egraph_on_ms=" ++ float_to_text(eg_ms1)
-        ++ " speedup=" ++ float_to_text(eg_ms0 / eg_ms1) ++ "x"
-        ++ " arena_off_KB=" ++ text.int_to_text(eg_p0.arena_bytes() / 1024)
-        ++ " arena_on_KB=" ++ text.int_to_text(eg_p1.arena_bytes() / 1024)
-        ++ " max_diff=" ++ float_to_text(eg_diff) ++ " PASS"
+        "ABL_EGRAPH_CHAIN egraph_off_ms=" ++ Text.from_float(eg_ms0)
+        ++ " egraph_on_ms=" ++ Text.from_float(eg_ms1)
+        ++ " speedup=" ++ Text.from_float(eg_ms0 / eg_ms1) ++ "x"
+        ++ " arena_off_KB=" ++ text.from_int(eg_p0.arena_bytes() / 1024)
+        ++ " arena_on_KB=" ++ text.from_int(eg_p1.arena_bytes() / 1024)
+        ++ " max_diff=" ++ Text.from_float(eg_diff) ++ " PASS"
     )
     eg_o0.destroy()
     eg_o1.destroy()
@@ -474,7 +474,7 @@ fn main() Int {
     fa_p0.bind_input(2, bav)
     fa_p0.bind_output(0, fa_o0)
     let fa_ms0 = fa_p0.bench_ms(2, 10)
-    var fa_h0 List[Float16] = list_filled(1024 * 512, 0.0 as Float16)
+    var fa_h0 List[Float16] = List.filled(1024 * 512, 0.0 as Float16)
     fa_o0.read_into_f16(fa_h0)
 
     var fa_p1 = gpu.GpuGraphPlan.compile(msl_s1, pln_s1, "long_flash_attn")
@@ -484,21 +484,21 @@ fn main() Int {
     fa_p1.bind_input(2, bav)
     fa_p1.bind_output(0, fa_o1)
     let fa_ms1 = fa_p1.bench_ms(4, 25)
-    var fa_h1 List[Float16] = list_filled(1024 * 512, 0.0 as Float16)
+    var fa_h1 List[Float16] = List.filled(1024 * 512, 0.0 as Float16)
     fa_o1.read_into_f16(fa_h1)
     let fa_diff = max_diff_f16(fa_h0, fa_h1, 1024 * 512)
     assert(fa_diff < 0.02)
     // Causal FLOPs = 2 * S^2 * D_total (half of 4*S^2*D_total because causal triangle!)
     let fa1k_tflops = ((2.0 * 1024.0 * 1024.0 * 512.0) / (fa_ms1 / 1000.0)) / 1000000000000.0
     io.println(
-        "ABL_FLASH_ATTN_S1024 naive_ms=" ++ float_to_text(fa_ms0)
-        ++ " flash_amx_ms=" ++ float_to_text(fa_ms1)
-        ++ " speedup=" ++ float_to_text(fa_ms0 / fa_ms1) ++ "x"
-        ++ " TFLOPS=" ++ float_to_text(fa1k_tflops)
-        ++ " pct_16.2T=" ++ float_to_text((fa1k_tflops / 16.2) * 100.0) ++ "%"
-        ++ " naive_scratch_KB=" ++ text.int_to_text(fa_p0.arena_bytes() / 1024)
-        ++ " flash_scratch_KB=" ++ text.int_to_text(fa_p1.arena_bytes() / 1024)
-        ++ " max_diff=" ++ float_to_text(fa_diff) ++ " PASS"
+        "ABL_FLASH_ATTN_S1024 naive_ms=" ++ Text.from_float(fa_ms0)
+        ++ " flash_amx_ms=" ++ Text.from_float(fa_ms1)
+        ++ " speedup=" ++ Text.from_float(fa_ms0 / fa_ms1) ++ "x"
+        ++ " TFLOPS=" ++ Text.from_float(fa1k_tflops)
+        ++ " pct_16.2T=" ++ Text.from_float((fa1k_tflops / 16.2) * 100.0) ++ "%"
+        ++ " naive_scratch_KB=" ++ text.from_int(fa_p0.arena_bytes() / 1024)
+        ++ " flash_scratch_KB=" ++ text.from_int(fa_p1.arena_bytes() / 1024)
+        ++ " max_diff=" ++ Text.from_float(fa_diff) ++ " PASS"
     )
     fa_o0.destroy()
     fa_o1.destroy()
@@ -524,10 +524,10 @@ fn main() Int {
     let fa2_ms = fa2_p.bench_ms(4, 20)
     let fa2k_tflops = ((2.0 * 2048.0 * 2048.0 * 512.0) / (fa2_ms / 1000.0)) / 1000000000000.0
     io.println(
-        "ABL_FLASH_ATTN_S2048 flash_amx_ms=" ++ float_to_text(fa2_ms)
-        ++ " TFLOPS=" ++ float_to_text(fa2k_tflops)
-        ++ " pct_16.2T=" ++ float_to_text((fa2k_tflops / 16.2) * 100.0) ++ "%"
-        ++ " flash_scratch_KB=" ++ text.int_to_text(fa2_p.arena_bytes() / 1024) ++ " PASS"
+        "ABL_FLASH_ATTN_S2048 flash_amx_ms=" ++ Text.from_float(fa2_ms)
+        ++ " TFLOPS=" ++ Text.from_float(fa2k_tflops)
+        ++ " pct_16.2T=" ++ Text.from_float((fa2k_tflops / 16.2) * 100.0) ++ "%"
+        ++ " flash_scratch_KB=" ++ text.from_int(fa2_p.arena_bytes() / 1024) ++ " PASS"
     )
     fa2_o.destroy()
     fa2_p.destroy()
@@ -550,7 +550,7 @@ fn main() Int {
     d_p0.bind_input(1, bdw)
     d_p0.bind_output(0, d_o0)
     let d_ms0 = d_p0.bench_ms(2, 5)
-    var d_ref List[Float16] = list_filled(8192, 0.0 as Float16)
+    var d_ref List[Float16] = List.filled(8192, 0.0 as Float16)
     d_o0.read_into_f16(d_ref)
 
     // 6B: SIMD GEMV without Layout NK (strided!)
@@ -568,7 +568,7 @@ fn main() Int {
     d_p2.bind_input(1, bdw)
     d_p2.bind_output(0, d_o2)
     let d_ms2 = d_p2.bench_ms(5, 30)
-    var d_h2 List[Float16] = list_filled(8192, 0.0 as Float16)
+    var d_h2 List[Float16] = List.filled(8192, 0.0 as Float16)
     d_o2.read_into_f16(d_h2)
     let d_err2 = max_diff_f16(d_ref, d_h2, 8192)
     assert(d_err2 < 0.05)
@@ -580,7 +580,7 @@ fn main() Int {
     d_p3.bind_input(1, bdw)
     d_p3.bind_output(0, d_o3)
     let d_ms3 = d_p3.bench_ms(5, 30)
-    var d_h3 List[Float16] = list_filled(8192, 0.0 as Float16)
+    var d_h3 List[Float16] = List.filled(8192, 0.0 as Float16)
     d_o3.read_into_f16(d_h3)
     let d_cos3 = cosine_sim_f16(d_ref, d_h3, 8192)
     assert(d_cos3 > 0.98)
@@ -591,10 +591,10 @@ fn main() Int {
     let mxfp4_bytes = 8192.0 * 8192.0 * (17.0 / 32.0)
     let bw_mx_phys = (mxfp4_bytes / 1000000000.0) / (d_ms3 / 1000.0)
     io.println(
-        "ABL_DECODE_B1 scalar_ms=" ++ float_to_text(d_ms0) ++ " (" ++ float_to_text(bw_s) ++ " GB/s)"
-        ++ " | simd_rowmaj_ms=" ++ float_to_text(d_ms1) ++ " (" ++ float_to_text(bw_rm) ++ " GB/s)"
-        ++ " | layout_nk_fp16_ms=" ++ float_to_text(d_ms2) ++ " (" ++ float_to_text(bw_nk) ++ " GB/s, " ++ float_to_text((bw_nk / 468.4) * 100.0) ++ "% DRAM, err=" ++ float_to_text(d_err2) ++ ")"
-        ++ " | mxfp4_ms=" ++ float_to_text(d_ms3) ++ " (phys=" ++ float_to_text(bw_mx_phys) ++ " GB/s, " ++ float_to_text(d_ms2 / d_ms3) ++ "x vs FP16, cos=" ++ float_to_text(d_cos3) ++ ") PASS"
+        "ABL_DECODE_B1 scalar_ms=" ++ Text.from_float(d_ms0) ++ " (" ++ Text.from_float(bw_s) ++ " GB/s)"
+        ++ " | simd_rowmaj_ms=" ++ Text.from_float(d_ms1) ++ " (" ++ Text.from_float(bw_rm) ++ " GB/s)"
+        ++ " | layout_nk_fp16_ms=" ++ Text.from_float(d_ms2) ++ " (" ++ Text.from_float(bw_nk) ++ " GB/s, " ++ Text.from_float((bw_nk / 468.4) * 100.0) ++ "% DRAM, err=" ++ Text.from_float(d_err2) ++ ")"
+        ++ " | mxfp4_ms=" ++ Text.from_float(d_ms3) ++ " (phys=" ++ Text.from_float(bw_mx_phys) ++ " GB/s, " ++ Text.from_float(d_ms2 / d_ms3) ++ "x vs FP16, cos=" ++ Text.from_float(d_cos3) ++ ") PASS"
     )
     d_o0.destroy()
     d_o1.destroy()
@@ -633,13 +633,13 @@ fn main() Int {
     ad_p.bind_output(3, out_dw2)
     let ad_ms = ad_p.bench_ms(4, 20)
     // Exact CPU FP64 verification of BOTH Forward `y` AND Backward `dX` (exercises fused `SiluBwd` VJP epilogue!)
-    var y_h List[Float16] = list_filled(512 * 1024, 0.0 as Float16)
-    var dx_h List[Float16] = list_filled(512 * 1024, 0.0 as Float16)
+    var y_h List[Float16] = List.filled(512 * 1024, 0.0 as Float16)
+    var dx_h List[Float16] = List.filled(512 * 1024, 0.0 as Float16)
     out_y.read_into_f16(y_h)
     out_dx.read_into_f16(dx_h)
-    var h_row0 List[Float] = list_filled(2048, 0.0)
-    var a_row0 List[Float] = list_filled(2048, 0.0)
-    var dh_row0 List[Float] = list_filled(2048, 0.0)
+    var h_row0 List[Float] = List.filled(2048, 0.0)
+    var a_row0 List[Float] = List.filled(2048, 0.0)
+    var dh_row0 List[Float] = List.filled(2048, 0.0)
     var c = 0
     while c < 2048 {
         var acc = 0.0
@@ -685,13 +685,13 @@ fn main() Int {
     let ad_flops = 3.0 * 4.0 * 512.0 * 1024.0 * 2048.0
     let ad_tflops = (ad_flops / (ad_ms / 1000.0)) / 1000000000000.0
     io.println(
-        "ABL_TRAIN_AD_FWDBWD ms=" ++ float_to_text(ad_ms)
-        ++ " TFLOPS=" ++ float_to_text(ad_tflops)
-        ++ " pct_16.2T=" ++ float_to_text((ad_tflops / 16.2) * 100.0) ++ "%"
-        ++ " dispatches=" ++ text.int_to_text(ad_p.num_dispatches())
-        ++ " arena_KB=" ++ text.int_to_text(ad_p.arena_bytes() / 1024)
-        ++ " fwd_err=" ++ float_to_text(ad_fwd_err)
-        ++ " bwd_dx_err=" ++ float_to_text(ad_bwd_err) ++ " PASS"
+        "ABL_TRAIN_AD_FWDBWD ms=" ++ Text.from_float(ad_ms)
+        ++ " TFLOPS=" ++ Text.from_float(ad_tflops)
+        ++ " pct_16.2T=" ++ Text.from_float((ad_tflops / 16.2) * 100.0) ++ "%"
+        ++ " dispatches=" ++ text.from_int(ad_p.num_dispatches())
+        ++ " arena_KB=" ++ text.from_int(ad_p.arena_bytes() / 1024)
+        ++ " fwd_err=" ++ Text.from_float(ad_fwd_err)
+        ++ " bwd_dx_err=" ++ Text.from_float(ad_bwd_err) ++ " PASS"
     )
     out_y.destroy()
     out_dx.destroy()
@@ -717,7 +717,7 @@ fn main() Int {
     rg_p0.bind_input(1, brb)
     rg_p0.bind_output(0, rg_o0)
     let rg_ms0 = rg_p0.bench_ms(5, 30)
-    var rg_h0 List[Float16] = list_filled(512 * 1024, 0.0 as Float16)
+    var rg_h0 List[Float16] = List.filled(512 * 1024, 0.0 as Float16)
     rg_o0.read_into_f16(rg_h0)
 
     var rg_p1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "ragged_batch_50")
@@ -726,15 +726,15 @@ fn main() Int {
     rg_p1.bind_input(1, brb)
     rg_p1.bind_output(0, rg_o1)
     let rg_ms1 = rg_p1.bench_ms(5, 30)
-    var rg_h1 List[Float16] = list_filled(512 * 1024, 0.0 as Float16)
+    var rg_h1 List[Float16] = List.filled(512 * 1024, 0.0 as Float16)
     rg_o1.read_into_f16(rg_h1)
     let rg_diff = max_diff_f16(rg_h0, rg_h1, 256 * 1024)
     assert(rg_diff < 0.02)
     io.println(
-        "ABL_RAGGED_50 padded_ms=" ++ float_to_text(rg_ms0)
-        ++ " compact_ms=" ++ float_to_text(rg_ms1)
-        ++ " speedup=" ++ float_to_text(rg_ms0 / rg_ms1) ++ "x"
-        ++ " valid_diff=" ++ float_to_text(rg_diff) ++ " PASS"
+        "ABL_RAGGED_50 padded_ms=" ++ Text.from_float(rg_ms0)
+        ++ " compact_ms=" ++ Text.from_float(rg_ms1)
+        ++ " speedup=" ++ Text.from_float(rg_ms0 / rg_ms1) ++ "x"
+        ++ " valid_diff=" ++ Text.from_float(rg_diff) ++ " PASS"
     )
 
     // 8B: Block-Sparse 1024x2048x2048 (75% zero -> True Compressed BSR-32 -75% weight VRAM + Persistent Work-Stealing Queue!)
@@ -748,7 +748,7 @@ fn main() Int {
     sp_p0.bind_input(1, bsb)
     sp_p0.bind_output(0, sp_o0)
     let sp_ms0 = sp_p0.bench_ms(4, 20)
-    var sp_h0 List[Float16] = list_filled(1024 * 2048, 0.0 as Float16)
+    var sp_h0 List[Float16] = List.filled(1024 * 2048, 0.0 as Float16)
     sp_o0.read_into_f16(sp_h0)
 
     var sp_p1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "block_sparse_25")
@@ -757,15 +757,15 @@ fn main() Int {
     sp_p1.bind_input(1, bsb)
     sp_p1.bind_output(0, sp_o1)
     let sp_ms1 = sp_p1.bench_ms(4, 20)
-    var sp_h1 List[Float16] = list_filled(1024 * 2048, 0.0 as Float16)
+    var sp_h1 List[Float16] = List.filled(1024 * 2048, 0.0 as Float16)
     sp_o1.read_into_f16(sp_h1)
     let sp_diff = max_diff_f16(sp_h0, sp_h1, 1024 * 2048)
     assert(sp_diff < 0.02)
     io.println(
-        "ABL_BLOCK_SPARSE_25 dense_ms=" ++ float_to_text(sp_ms0)
-        ++ " sparse_bsr32_ms=" ++ float_to_text(sp_ms1)
-        ++ " speedup=" ++ float_to_text(sp_ms0 / sp_ms1) ++ "x"
-        ++ " max_diff=" ++ float_to_text(sp_diff) ++ " PASS"
+        "ABL_BLOCK_SPARSE_25 dense_ms=" ++ Text.from_float(sp_ms0)
+        ++ " sparse_bsr32_ms=" ++ Text.from_float(sp_ms1)
+        ++ " speedup=" ++ Text.from_float(sp_ms0 / sp_ms1) ++ "x"
+        ++ " max_diff=" ++ Text.from_float(sp_diff) ++ " PASS"
     )
 
     rg_o0.destroy()

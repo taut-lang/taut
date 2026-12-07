@@ -58,12 +58,12 @@ impl ArchetypePhysicsTable {
     ensures len(result.px) == len(self.px) && len(result.py) == len(self.py) && len(result.pz) == len(self.pz)
     {
         let n = len(self.px)
-        var npx = list_filled(n, 0.0)
-        var npy = list_filled(n, 0.0)
-        var npz = list_filled(n, 0.0)
-        var nvx = list_filled(n, 0.0)
-        var nvy = list_filled(n, 0.0)
-        var nvz = list_filled(n, 0.0)
+        var npx = List.filled(n, 0.0)
+        var npy = List.filled(n, 0.0)
+        var npz = List.filled(n, 0.0)
+        var nvx = List.filled(n, 0.0)
+        var nvy = List.filled(n, 0.0)
+        var nvz = List.filled(n, 0.0)
         var i = 0
         while i < n
         invariant len(npx) == n && len(npy) == n && len(npz) == n && len(nvx) == n && len(nvy) == n && len(nvz) == n

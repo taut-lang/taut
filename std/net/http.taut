@@ -413,7 +413,7 @@ pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)] {
 pub pure fn encode_http_response(res HttpResponse) Text {
     var tb = builder.TextBuilder.new()
     tb.push_str("HTTP/1.1 ")
-    tb.push_str(text.int_to_text(res.status))
+    tb.push_str(text.from_int(res.status))
     tb.push_str(" ")
     tb.push_str(res.reason)
     tb.push_str("\r\n")
@@ -435,7 +435,7 @@ pub pure fn encode_http_response(res HttpResponse) Text {
     }
     if !has_cl {
         tb.push_str("Content-Length: ")
-        tb.push_str(text.int_to_text(len(res.body)))
+        tb.push_str(text.from_int(len(res.body)))
         tb.push_str("\r\n")
     }
     if !has_conn {
@@ -478,7 +478,7 @@ pub pure fn encode_http_request(
     }
     if len(body) > 0 {
         tb.push_str("Content-Length: ")
-        tb.push_str(text.int_to_text(len(body)))
+        tb.push_str(text.from_int(len(body)))
         tb.push_str("\r\n")
     }
     if keep_alive {

@@ -21,6 +21,8 @@ import std.gpu.metal.gpu
 import std.gpu.metal.mps
 import std.nn.safetensors
 import std.nn.gpu.transformer_mps
+import std.time.time
+import std.text.builder
 
 pure fn abs_f32(v Float32) Float32 {
     if v < 0.0 { -v } else { v }
@@ -59,7 +61,7 @@ fn main() Int {
             return 1
         }
     }
-    io.println("[1/3] Safetensors Roundtrip : " ++ text.int_to_text(st_bytes.len()) ++ " bytes (12 FP16 tensors verified bit-exact)")
+    io.println("[1/3] Safetensors Roundtrip : " ++ text.from_int(st_bytes.len()) ++ " bytes (12 FP16 tensors verified bit-exact)")
 
     let prompt List[Int] = [3, 17, 42, 7, 29, 11]
     let ref_logits = transformer_mps.cpu_transformer_forward_ref(w_loaded, prompt)
@@ -85,7 +87,7 @@ fn main() Int {
 
     // Now reset KV-Cache and run incremental 1-token-at-a-time decode across the exact same prompt!
     model_ver.reset_kv_cache()
-    var step_logits List[Float16] = list_filled(cfg_ver.vocab_size, 0.0 as Float16)
+    var step_logits List[Float16] = List.filled(cfg_ver.vocab_size, 0.0 as Float16)
     var p = 0
     while p < len(prompt) {
         step_logits = model_ver.forward_tokens([prompt[p]])
@@ -105,7 +107,7 @@ fn main() Int {
     io.println(msg_err)
     let msg_val = f"      Sample Logit[best]    : CPU={ref_logits[ref_best_i] as Float:.3f}, MPS_Prefill={mps_prefill[ref_best_i] as Float:.3f}, MPS_KVDecode={step_logits[ref_best_i] as Float:.3f}"
     io.println(msg_val)
-    let msg_tok = "      Top-1 Next Token Match: CPU=" ++ text.int_to_text(ref_best_i) ++ ", MPS_Prefill=" ++ text.int_to_text(mps_prefill_tok) ++ ", MPS_KVDecode=" ++ text.int_to_text(mps_kv_tok)
+    let msg_tok = "      Top-1 Next Token Match: CPU=" ++ text.from_int(ref_best_i) ++ ", MPS_Prefill=" ++ text.from_int(mps_prefill_tok) ++ ", MPS_KVDecode=" ++ text.from_int(mps_kv_tok)
     io.println(msg_tok)
     assert max_err_cpu < 0.05
     assert max_err_kv < 0.02
@@ -127,7 +129,7 @@ fn main() Int {
     let n_params = transformer_mps.transformer_param_count(cfg_big)
     let vram_mb = (n_params * 2) / (1024 * 1024)
     io.println("[3/3] 6-Layer Llama-3 GQA   : d_model=512, n_heads=8, n_kv_heads=4, d_ff=1536, vocab=2048")
-    io.println("      Parameters            : " ++ text.int_to_text(n_params) ++ " FP16 params (~" ++ text.int_to_text(vram_mb) ++ " MB VRAM)")
+    io.println("      Parameters            : " ++ text.from_int(n_params) ++ " FP16 params (~" ++ text.from_int(vram_mb) ++ " MB VRAM)")
 
     let w_big = transformer_mps.transformer_weights_init(cfg_big, 2026)
     var llm = transformer_mps.MpsTransformer.from_weights(w_big)
@@ -144,9 +146,9 @@ fn main() Int {
     llm.reset_kv_cache()
 
     // Benchmark 64-token Prefill in ONE single MPS command buffer!
-    let t_pre0 = time_now_ns()
+    let t_pre0 = time.monotonic_ns()
     let pre_logits = llm.forward_tokens(prefill_toks)
-    let pre_us = (time_now_ns() - t_pre0) / 1000
+    let pre_us = (time.monotonic_ns() - t_pre0) / 1000
     let pre_ms = (pre_us as Float) / 1000.0
     // Approximate dense matmul FLOPs: 2 * n_params * seq_len
     let pre_gflops = (2.0 * (n_params as Float) * 64.0) / (((if pre_us > 0 { pre_us } else { 1 }) as Float) * 1000.0)
@@ -154,21 +156,21 @@ fn main() Int {
 
     // Benchmark 32-token Autoregressive KV-Cache Generation!
     var next_tok = transformer_mps.argmax_f16(pre_logits)
-    let gen_buf = buf_new()
-    discard buf_push_str(gen_buf, f"{next_tok}")
+    let gen_buf = builder.TextBuilder.new()
+    discard gen_buf.push(f"{next_tok}")
     let gen_steps = 32
-    let t_dec0 = time_now_ns()
+    let t_dec0 = time.monotonic_ns()
     var step = 0
     while step < gen_steps {
         let step_out = llm.forward_tokens([next_tok])
         next_tok = transformer_mps.argmax_f16(step_out)
         if step < 11 {
-            discard buf_push_str(gen_buf, f" -> {next_tok}")
+            discard gen_buf.push(f" -> {next_tok}")
         }
         step += 1
     }
-    let gen_str = buf_finish(gen_buf)
-    let dec_us = (time_now_ns() - t_dec0) / 1000
+    let gen_str = gen_buf.finish()
+    let dec_us = (time.monotonic_ns() - t_dec0) / 1000
     let dec_ms_tok = ((dec_us as Float) / 1000.0) / (gen_steps as Float)
     let dec_toks_s = ((gen_steps as Float) * 1000000.0) / ((if dec_us > 0 { dec_us } else { 1 }) as Float)
 

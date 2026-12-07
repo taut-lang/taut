@@ -71,7 +71,7 @@ pub pure fn buf_push_int(b Int, n Int) {
     }
 }
 
-pub pure fn int_to_text(n Int) Text {
+pub pure fn from_int(n Int) Text {
     if n >= 0 && n < 10 {
         return match n {
             0 => "0"
@@ -114,9 +114,21 @@ pub pure fn int_to_text(n Int) Text {
     buf_finish(b)
 }
 
+pub pure fn from_float(x Float) Text {
+    float_to_text(x)
+}
+
+pub pure fn from_f32(x Float32) Text {
+    f32_to_text(x)
+}
+
+pub pure fn from_byte(b Int) Text {
+    byte_to_text(b)
+}
+
 impl Int {
     pub pure fn to_text(self) Text {
-        int_to_text(self)
+        from_int(self)
     }
 
     pub pure fn to_float(self) Float {
@@ -159,7 +171,7 @@ impl Text {
         len(self) == 0
     }
 
-    pub pure fn byte_at(self, idx types.NonNegative) Int {
+    pub pure fn byte_at(self, idx Int) Int {
         byte_at(self, idx)
     }
 

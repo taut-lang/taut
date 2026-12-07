@@ -29,7 +29,7 @@ pub fn timing_middleware() Middleware {
         let t0 = time_now_ns()
         let res = next(ctx)
         let dt_us = (time_now_ns() - t0) / 1000
-        res.with_header("X-Response-Time-Us", text.int_to_text(dt_us))
+        res.with_header("X-Response-Time-Us", text.from_int(dt_us))
     }
 }
 
@@ -48,13 +48,13 @@ pub fn request_id_middleware() Middleware {
     |ctx, next| {
         let rid = seq.fetch_add(1, sync.ORDER_SEQ_CST) + 1
         let res = next(ctx)
-        res.with_header("X-Request-Id", "req-" ++ text.int_to_text(rid))
+        res.with_header("X-Request-Id", "req-" ++ text.from_int(rid))
     }
 }
 
 /// Formats a structured JSON access log entry (`{"method","path","status","latency_us"}`).
 pub pure fn format_access_log_json(method Text, path Text, status Int, latency_us Int) Text {
-    "{\"method\":\"" ++ method ++ "\",\"path\":\"" ++ path ++ "\",\"status\":" ++ text.int_to_text(status) ++ ",\"latency_us\":" ++ text.int_to_text(latency_us) ++ "}\n"
+    "{\"method\":\"" ++ method ++ "\",\"path\":\"" ++ path ++ "\",\"status\":" ++ text.from_int(status) ++ ",\"latency_us\":" ++ text.from_int(latency_us) ++ "}\n"
 }
 
 /// Emits structured JSON access logs to `sink` (e.g. `|line| sys_write_stdout(line)` or an in-memory test collector).

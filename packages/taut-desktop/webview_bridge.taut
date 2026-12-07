@@ -7,6 +7,7 @@ import std.encoding.serde
 import std.encoding.json
 import std.text.text
 import std.ffi
+import std.text.builder
 
 /// Comptime IPC payload safety limit (1 MiB) enforced on every WebView <-> Native message.
 pub const MAX_IPC_PAYLOAD_BYTES types.Positive = comptime { 1048576 }
@@ -104,7 +105,7 @@ impl ops.StateMachine for DesktopState {
 pub pure fn ipc_handle_increment(state DesktopState, payload Text) Result[(DesktopState, Text), Text] {
     payload
     match state.step(Increment(1)) {
-        Ok(ns) => Ok((ns, text.int_to_text(ns.counter)))
+        Ok(ns) => Ok((ns, text.from_int(ns.counter)))
         Err(e) => Err(e)
     }
 }
@@ -142,30 +143,30 @@ pub pure fn ipc_handle_reset(state DesktopState, payload Text) Result[(DesktopSt
 /// Zero runtime reflection, zero hand-maintained string dispatch tables.
 pub comptime fn generate_ipc_router() Text {
     let cmds = fns_with_attr(attr_id(ipc_cmd))
-    let disp = buf_new()
-    buf_push_str(disp, "pub pure fn dispatch_registered_ipc(state DesktopState, cmd Text, payload Text) Result[(DesktopState, Text), Text] {\n")
-    let names = buf_new()
+    let disp = builder.TextBuilder.new()
+    disp.push("pub pure fn dispatch_registered_ipc(state DesktopState, cmd Text, payload Text) Result[(DesktopState, Text), Text] {\n")
+    let names = builder.TextBuilder.new()
     var i = 0
     while i < len(cmds) {
         let c = cmds[i]
         let kw = if i == 0 { "    if" } else { "    else if" }
-        buf_push_str(disp, kw)
-        buf_push_str(disp, " cmd == \"")
-        buf_push_str(disp, c.arg)
-        buf_push_str(disp, "\" { ")
-        buf_push_str(disp, c.name)
-        buf_push_str(disp, "(state, payload) }\n")
-        if i > 0 { buf_push_str(names, ", ") }
-        buf_push_str(names, "\"")
-        buf_push_str(names, c.arg)
-        buf_push_str(names, "\"")
+        disp.push(kw)
+        disp.push(" cmd == \"")
+        disp.push(c.arg)
+        disp.push("\" { ")
+        disp.push(c.name)
+        disp.push("(state, payload) }\n")
+        if i > 0 { names.push(", ") }
+        names.push("\"")
+        names.push(c.arg)
+        names.push("\"")
         i += 1
     }
-    buf_push_str(disp, "    else { Err(\"unknown IPC command: \" ++ cmd) }\n}\n\n")
-    buf_push_str(disp, "pub pure fn registered_ipc_commands() List[Text] { [")
-    buf_push_str(disp, buf_finish(names))
-    buf_push_str(disp, "] }\n")
-    buf_finish(disp)
+    disp.push("    else { Err(\"unknown IPC command: \" ++ cmd) }\n}\n\n")
+    disp.push("pub pure fn registered_ipc_commands() List[Text] { [")
+    disp.push(names.finish())
+    disp.push("] }\n")
+    disp.finish()
 }
 
 generate_ipc_router!()
@@ -207,7 +208,7 @@ pub record VirtualAsset {
 }
 
 pub pure fn is_safe_asset_path(p Text) Bool {
-    len(p) > 0 && !p.contains("..") && !p.contains("\\") && byte_at(p, 0) == 47
+    len(p) > 0 && !p.contains("..") && !p.contains("\\") && p.byte_at(0) == 47
 }
 
 pub pure fn resolve_virtual_asset(assets List[VirtualAsset], req_url Text) Result[VirtualAsset, Text] {

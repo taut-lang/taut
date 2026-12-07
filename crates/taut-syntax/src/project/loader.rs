@@ -97,6 +97,30 @@ impl ProjectLoader {
         Ok(exp)
     }
 
+    fn pkg_root_id_for(&mut self, dir: &Path, manifest: Option<&TautManifest>) -> u32 {
+        let root_path = {
+            let mut found = None;
+            let mut cur: Option<&Path> = Some(dir);
+            while let Some(c) = cur {
+                if c.file_name().and_then(|s| s.to_str()) == Some("std") && is_valid_std_dir(c) {
+                    found = Some(c.to_path_buf());
+                    break;
+                }
+                if c.join("taut.toml").is_file() {
+                    found = Some(c.to_path_buf());
+                    break;
+                }
+                cur = c.parent();
+            }
+            found
+                .or_else(|| manifest.map(|m| m.root_dir.clone()))
+                .unwrap_or_else(|| dir.to_path_buf())
+        };
+        let canon = fs::canonicalize(&root_path).unwrap_or(root_path);
+        let next_id = self.pkg_root_ids.len() as u32 + 1;
+        *self.pkg_root_ids.entry(canon).or_insert(next_id)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn load_package_files(
         &mut self,
@@ -108,6 +132,7 @@ impl ProjectLoader {
         manifest: Option<&TautManifest>,
         is_root: bool,
     ) -> Result<PackageExports, String> {
+        let pkg_root_id = self.pkg_root_id_for(pkg_dir, manifest);
         // Phase 1: parse all files in this package and collect imports + local items per file.
         struct ParsedFile {
             file_id: u32,
@@ -135,6 +160,7 @@ impl ProjectLoader {
             let file_id = self.source_files.len() as u32;
             self.source_files.push(canon.to_string_lossy().into_owned());
             self.file_packages.push(pkg_id);
+            self.file_pkg_roots.push(pkg_root_id);
             self.file_visibility.push(FileVisibility {
                 own_pkg_id: pkg_id,
                 ..Default::default()
@@ -192,20 +218,21 @@ impl ProjectLoader {
         if parsed_files.len() > 1 {
             for pf in &parsed_files {
                 let mut sexp = PackageExports::default();
+                sexp.pkg_root_id = pkg_root_id;
                 sexp.stem = source_file_stem(&pf.path);
                 sexp.included_pkgs.insert(pkg_id);
                 for item in &pf.items {
-                    let (name, is_pub) = match item {
-                        Item::Fn(f) => (Some(f.name.as_str()), f.is_pub && !pf.is_test),
-                        Item::Const(c) => (Some(c.name.as_str()), c.is_pub && !pf.is_test),
-                        Item::ExternFn(ef) => (Some(ef.name.as_str()), ef.is_pub && !pf.is_test),
-                        Item::Record(r) => (Some(r.name.as_str()), r.is_pub && !pf.is_test),
-                        Item::Enum(e) => (Some(e.name.as_str()), e.is_pub && !pf.is_test),
-                        Item::Bitfield(b) => (Some(b.name.as_str()), b.is_pub && !pf.is_test),
-                        Item::Union(u) => (Some(u.name.as_str()), u.is_pub && !pf.is_test),
-                        Item::TypeAlias(t) => (Some(t.name.as_str()), t.is_pub && !pf.is_test),
-                        Item::Interface(i) => (Some(i.name.as_str()), i.is_pub && !pf.is_test),
-                        Item::Macro(m) => (Some(m.name.as_str()), m.is_pub && !pf.is_test),
+                    let (name, is_pub, is_pub_pkg) = match item {
+                        Item::Fn(f) => (Some(f.name.as_str()), f.is_pub && !pf.is_test, f.is_pub_pkg && !pf.is_test),
+                        Item::Const(c) => (Some(c.name.as_str()), c.is_pub && !pf.is_test, c.is_pub_pkg && !pf.is_test),
+                        Item::ExternFn(ef) => (Some(ef.name.as_str()), ef.is_pub && !pf.is_test, ef.is_pub_pkg && !pf.is_test),
+                        Item::Record(r) => (Some(r.name.as_str()), r.is_pub && !pf.is_test, r.is_pub_pkg && !pf.is_test),
+                        Item::Enum(e) => (Some(e.name.as_str()), e.is_pub && !pf.is_test, e.is_pub_pkg && !pf.is_test),
+                        Item::Bitfield(b) => (Some(b.name.as_str()), b.is_pub && !pf.is_test, b.is_pub_pkg && !pf.is_test),
+                        Item::Union(u) => (Some(u.name.as_str()), u.is_pub && !pf.is_test, u.is_pub_pkg && !pf.is_test),
+                        Item::TypeAlias(t) => (Some(t.name.as_str()), t.is_pub && !pf.is_test, t.is_pub_pkg && !pf.is_test),
+                        Item::Interface(i) => (Some(i.name.as_str()), i.is_pub && !pf.is_test, i.is_pub_pkg && !pf.is_test),
+                        Item::Macro(m) => (Some(m.name.as_str()), m.is_pub && !pf.is_test, m.is_pub_pkg && !pf.is_test),
                         Item::AttrDecl(a) => {
                             let canon = canonical_attr_id(a, &pf.path, manifest);
                             sexp.all_attrs.insert(a.name.clone());
@@ -213,15 +240,22 @@ impl ProjectLoader {
                                 sexp.pub_attrs.insert(a.name.clone(), canon.clone());
                                 sexp.pub_symbols.insert(a.name.clone(), canon);
                                 sexp.pub_symbol_pkgs.entry(a.name.clone()).or_default().insert(pkg_id);
+                            } else if a.is_pub_pkg && !pf.is_test {
+                                sexp.pkg_attrs.insert(a.name.clone(), canon.clone());
+                                sexp.pkg_symbols.insert(a.name.clone(), canon);
+                                sexp.pub_symbol_pkgs.entry(a.name.clone()).or_default().insert(pkg_id);
                             }
-                            (Some(a.name.as_str()), false)
+                            (Some(a.name.as_str()), false, false)
                         }
-                        _ => (None, false),
+                        _ => (None, false, false),
                     };
                     if let Some(nm) = name {
                         sexp.all_symbols.insert(nm.to_string());
                         if is_pub {
                             sexp.pub_symbols.insert(nm.to_string(), nm.to_string());
+                            sexp.pub_symbol_pkgs.entry(nm.to_string()).or_default().insert(pkg_id);
+                        } else if is_pub_pkg {
+                            sexp.pkg_symbols.insert(nm.to_string(), nm.to_string());
                             sexp.pub_symbol_pkgs.entry(nm.to_string()).or_default().insert(pkg_id);
                         }
                     }
@@ -445,7 +479,7 @@ impl ProjectLoader {
                                     LoadMode::Production,
                                     manifest,
                                     false,
-                                )?;
+                                )?.effective_for_caller(pkg_root_id);
                                 if do_reexport {
                                     reexport_pkgs.extend(&dep_exp.included_pkgs);
                                     for (orig, actual) in &dep_exp.pub_symbols {
@@ -472,7 +506,7 @@ impl ProjectLoader {
                                 }
                             }
                             ResolvedImportTarget::File(f) => {
-                                let dep_exp = if let Some(sib) = sibling_file_exports.get(&f) {
+                                let dep_exp = (if let Some(sib) = sibling_file_exports.get(&f) {
                                     sib.clone()
                                 } else {
                                     self.load_single_file(
@@ -481,7 +515,7 @@ impl ProjectLoader {
                                         manifest,
                                         false,
                                     )?
-                                };
+                                }).effective_for_caller(pkg_root_id);
                                 if do_reexport {
                                     reexport_pkgs.extend(&dep_exp.included_pkgs);
                                     for (orig, actual) in &dep_exp.pub_symbols {
@@ -513,7 +547,7 @@ impl ProjectLoader {
                                     LoadMode::Production,
                                     manifest,
                                     false,
-                                )?;
+                                )?.effective_for_caller(pkg_root_id);
                                 let target_sym = resolve_imported_item(&dep_exp, &item, raw_path)?;
                                 let pkgs = dep_exp.pkgs_for_symbol(&item);
                                 let local_name = alias.clone().unwrap_or_else(|| item.clone());
@@ -541,7 +575,7 @@ impl ProjectLoader {
                                 }
                             }
                             ResolvedImportTarget::ItemInFile { file: f, item } => {
-                                let dep_exp = if let Some(sib) = sibling_file_exports.get(&f) {
+                                let dep_exp = (if let Some(sib) = sibling_file_exports.get(&f) {
                                     sib.clone()
                                 } else {
                                     self.load_single_file(
@@ -550,7 +584,7 @@ impl ProjectLoader {
                                         manifest,
                                         false,
                                     )?
-                                };
+                                }).effective_for_caller(pkg_root_id);
                                 let target_sym = resolve_imported_item(&dep_exp, &item, raw_path)?;
                                 let pkgs = dep_exp.pkgs_for_symbol(&item);
                                 let local_name = alias.clone().unwrap_or_else(|| item.clone());
@@ -589,7 +623,7 @@ impl ProjectLoader {
                             &self.workspace_members_map,
                             false,
                         )?;
-                        let dep_exp = match resolved {
+                        let dep_exp = (match resolved {
                             ResolvedImportTarget::Dir(d) => self.load_dir_package(
                                 &d,
                                 LoadMode::Production,
@@ -614,7 +648,7 @@ impl ProjectLoader {
                                     segments.join(".")
                                 ));
                             }
-                        };
+                        }).effective_for_caller(pkg_root_id);
                         if do_reexport {
                             reexport_pkgs.extend(&dep_exp.included_pkgs);
                             for (orig, actual) in &dep_exp.pub_symbols {
@@ -654,7 +688,7 @@ impl ProjectLoader {
                             &self.workspace_members_map,
                             false,
                         )?;
-                        let dep_exp = match resolved {
+                        let dep_exp = (match resolved {
                             ResolvedImportTarget::Dir(d) => self.load_dir_package(
                                 &d,
                                 LoadMode::Production,
@@ -679,7 +713,7 @@ impl ProjectLoader {
                                     segments.join(".")
                                 ));
                             }
-                        };
+                        }).effective_for_caller(pkg_root_id);
                         for named in names {
                             let target_sym =
                                 resolve_imported_item(&dep_exp, &named.name, raw_path)?;
@@ -731,18 +765,24 @@ impl ProjectLoader {
         let mut pkg_renames: BTreeMap<String, String> = BTreeMap::new();
         let mut exports = PackageExports {
             package_id: pkg_id,
+            pkg_root_id,
             included_pkgs: BTreeSet::from([pkg_id]),
             stem: stem.to_string(),
             pub_symbols: BTreeMap::new(),
+            pkg_symbols: BTreeMap::new(),
             pub_symbol_pkgs: BTreeMap::new(),
             all_symbols: BTreeSet::new(),
             pub_attrs: BTreeMap::new(),
+            pkg_attrs: BTreeMap::new(),
             all_attrs: BTreeSet::new(),
         };
         for prev in preloaded_exports {
             exports.included_pkgs.extend(prev.included_pkgs);
             for (k, v) in prev.pub_symbols {
                 exports.pub_symbols.entry(k).or_insert(v);
+            }
+            for (k, v) in prev.pkg_symbols {
+                exports.pkg_symbols.entry(k).or_insert(v);
             }
             for (k, ps) in prev.pub_symbol_pkgs {
                 exports.pub_symbol_pkgs.entry(k).or_default().extend(ps);
@@ -752,6 +792,9 @@ impl ProjectLoader {
             }
             for (k, v) in prev.pub_attrs {
                 exports.pub_attrs.entry(k).or_insert(v);
+            }
+            for (k, v) in prev.pkg_attrs {
+                exports.pkg_attrs.entry(k).or_insert(v);
             }
             for a in prev.all_attrs {
                 exports.all_attrs.insert(a);
@@ -813,6 +856,9 @@ impl ProjectLoader {
                         if f.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(f.name.clone(), actual);
                             exports.pub_symbol_pkgs.entry(f.name.clone()).or_default().insert(pkg_id);
+                        } else if f.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(f.name.clone(), actual);
+                            exports.pub_symbol_pkgs.entry(f.name.clone()).or_default().insert(pkg_id);
                         }
                         for attr in &f.attrs {
                             if attr.name == "gpu.specialize" || attr.name.ends_with(".specialize") {
@@ -843,12 +889,18 @@ impl ProjectLoader {
                         if c.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(c.name.clone(), actual);
                             exports.pub_symbol_pkgs.entry(c.name.clone()).or_default().insert(pkg_id);
+                        } else if c.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(c.name.clone(), actual);
+                            exports.pub_symbol_pkgs.entry(c.name.clone()).or_default().insert(pkg_id);
                         }
                     }
                     Item::ExternFn(ef) => {
                         exports.all_symbols.insert(ef.name.clone());
                         if ef.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(ef.name.clone(), ef.name.clone());
+                            exports.pub_symbol_pkgs.entry(ef.name.clone()).or_default().insert(pkg_id);
+                        } else if ef.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(ef.name.clone(), ef.name.clone());
                             exports.pub_symbol_pkgs.entry(ef.name.clone()).or_default().insert(pkg_id);
                         }
                     }
@@ -857,12 +909,18 @@ impl ProjectLoader {
                         if r.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(r.name.clone(), r.name.clone());
                             exports.pub_symbol_pkgs.entry(r.name.clone()).or_default().insert(pkg_id);
+                        } else if r.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(r.name.clone(), r.name.clone());
+                            exports.pub_symbol_pkgs.entry(r.name.clone()).or_default().insert(pkg_id);
                         }
                     }
                     Item::Enum(e) => {
                         exports.all_symbols.insert(e.name.clone());
                         if e.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(e.name.clone(), e.name.clone());
+                            exports.pub_symbol_pkgs.entry(e.name.clone()).or_default().insert(pkg_id);
+                        } else if e.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(e.name.clone(), e.name.clone());
                             exports.pub_symbol_pkgs.entry(e.name.clone()).or_default().insert(pkg_id);
                         }
                     }
@@ -871,12 +929,18 @@ impl ProjectLoader {
                         if b.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(b.name.clone(), b.name.clone());
                             exports.pub_symbol_pkgs.entry(b.name.clone()).or_default().insert(pkg_id);
+                        } else if b.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(b.name.clone(), b.name.clone());
+                            exports.pub_symbol_pkgs.entry(b.name.clone()).or_default().insert(pkg_id);
                         }
                     }
                     Item::Union(u) => {
                         exports.all_symbols.insert(u.name.clone());
                         if u.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(u.name.clone(), u.name.clone());
+                            exports.pub_symbol_pkgs.entry(u.name.clone()).or_default().insert(pkg_id);
+                        } else if u.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(u.name.clone(), u.name.clone());
                             exports.pub_symbol_pkgs.entry(u.name.clone()).or_default().insert(pkg_id);
                         }
                     }
@@ -895,6 +959,9 @@ impl ProjectLoader {
                         if t.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(t.name.clone(), actual);
                             exports.pub_symbol_pkgs.entry(t.name.clone()).or_default().insert(pkg_id);
+                        } else if t.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(t.name.clone(), actual);
+                            exports.pub_symbol_pkgs.entry(t.name.clone()).or_default().insert(pkg_id);
                         }
                     }
                     Item::Interface(i) => {
@@ -902,12 +969,18 @@ impl ProjectLoader {
                         if i.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(i.name.clone(), i.name.clone());
                             exports.pub_symbol_pkgs.entry(i.name.clone()).or_default().insert(pkg_id);
+                        } else if i.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(i.name.clone(), i.name.clone());
+                            exports.pub_symbol_pkgs.entry(i.name.clone()).or_default().insert(pkg_id);
                         }
                     }
                     Item::Macro(m) => {
                         exports.all_symbols.insert(m.name.clone());
                         if m.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(m.name.clone(), m.name.clone());
+                            exports.pub_symbol_pkgs.entry(m.name.clone()).or_default().insert(pkg_id);
+                        } else if m.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(m.name.clone(), m.name.clone());
                             exports.pub_symbol_pkgs.entry(m.name.clone()).or_default().insert(pkg_id);
                         }
                     }
@@ -920,6 +993,10 @@ impl ProjectLoader {
                         if a.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(orig.clone(), canon.clone());
                             exports.pub_attrs.insert(orig.clone(), canon.clone());
+                            exports.pub_symbol_pkgs.entry(orig).or_default().insert(pkg_id);
+                        } else if a.is_pub_pkg && !pf.is_test {
+                            exports.pkg_symbols.insert(orig.clone(), canon.clone());
+                            exports.pkg_attrs.insert(orig.clone(), canon.clone());
                             exports.pub_symbol_pkgs.entry(orig).or_default().insert(pkg_id);
                         }
                     }
@@ -1037,6 +1114,12 @@ pub(super) fn resolve_imported_item(
 ) -> Result<String, String> {
     if let Some(actual) = dep_exp.pub_symbols.get(item_name) {
         return Ok(actual.clone());
+    }
+    if dep_exp.pkg_symbols.contains_key(item_name) {
+        return Err(format!(
+            "error[E0105]: cannot import package-private (`pub(pkg)`) item `{}` from `{}` outside its package root",
+            item_name, import_path
+        ));
     }
     if dep_exp.all_symbols.contains(item_name) {
         return Err(format!(

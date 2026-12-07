@@ -92,6 +92,60 @@ impl CheckerCtx {
         }
     }
 
+    #[inline(never)]
+    fn infer_builtin_assoc_call_ty(
+        &self,
+        ename: &str,
+        field: &str,
+        args: &[CallArg],
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        if ename == "List" && field == "filled" && args.len() == 2 {
+            let exp_elem = match expected.map(|t| self.resolve_base_type(t)) {
+                Some(TypeExpr::Named { name, args: ea, .. }) if name == "List" && ea.len() == 1 => {
+                    Some(ea[0].clone())
+                }
+                _ => None,
+            };
+            return Some(generic_ty(
+                "List",
+                vec![self.infer_expr_type_expected(&args[1].value, exp_elem.as_ref(), var_types)],
+            ));
+        }
+        if (ename == "Ptr" || ename == "MutPtr") && field == "of" && args.len() == 1 {
+            let raw_inner = self.infer_expr_type(&args[0].value, var_types);
+            let inner = match self.resolve_base_type(&raw_inner) {
+                TypeExpr::Array { elem, .. } => *elem,
+                _ => raw_inner,
+            };
+            return Some(generic_ty(ename, vec![inner]));
+        }
+        if (ename == "Ptr" || ename == "MutPtr") && field == "null" && args.is_empty() {
+            if let Some(exp) = expected {
+                if let TypeExpr::Named { name, args: ea, .. } = self.resolve_base_type(exp) {
+                    if (name == "Ptr" || name == "MutPtr") && ea.len() == 1 {
+                        return Some(generic_ty(ename, vec![ea[0].clone()]));
+                    }
+                }
+            }
+            return Some(generic_ty(ename, vec![named_ty("Any")]));
+        }
+        if ename == "Channel"
+            && ((field == "new" && args.is_empty()) || (field == "bounded" && args.len() == 1))
+        {
+            if let Some(exp) = expected {
+                if let TypeExpr::Named { name, args: ea, .. } = self.resolve_base_type(exp) {
+                    if name == "Channel" && ea.len() == 1 {
+                        return Some(generic_ty("Channel", vec![ea[0].clone()]));
+                    }
+                }
+            }
+            return Some(generic_ty("Channel", vec![named_ty("Any")]));
+        }
+        None
+    }
+
     pub(super) fn infer_expr_type(
         &self,
         expr: &Expr,
@@ -507,6 +561,9 @@ impl CheckerCtx {
                         if !var_types.contains_key(ename) && self.is_known_type_name(ename) {
                             if field == "from_raw" && self.bitfields.contains_key(ename) {
                                 return named_ty(ename);
+                            }
+                            if let Some(bty) = self.infer_builtin_assoc_call_ty(ename, field, args, expected, var_types) {
+                                return bty;
                             }
                             if let Some(m) = self.resolve_assoc_method_overload_best(ename, field, &[], args, var_types) {
                                 let inst = self.instantiate_assoc_method_from_args(&m, args, var_types);

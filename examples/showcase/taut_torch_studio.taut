@@ -22,6 +22,7 @@ import std.gpu.metal.gpu as gpumod
 import std.gpu.window.window
 import std.nn
 import std.nn.gpu.gpu_ops
+import std.os.env
 
 pub record TorchDataset {
     x      List[Float] // [N, 2]
@@ -74,12 +75,12 @@ pure fn fmt_f2(v Float) Text {
     let w = a / 100
     let f = a % 100
     let pad = if f < 10 { "0" } else { "" }
-    (if neg { "-" } else { "" }) ++ text.int_to_text(w) ++ "." ++ pad ++ text.int_to_text(f)
+    (if neg { "-" } else { "" }) ++ text.from_int(w) ++ "." ++ pad ++ text.from_int(f)
 }
 
 pure fn fmt_pct1(v Float) Text {
     let sc = ((v * 10.0 + 0.5) as Int)
-    text.int_to_text(sc / 10) ++ "." ++ text.int_to_text(sc % 10) ++ "%"
+    text.from_int(sc / 10) ++ "." ++ text.from_int(sc % 10) ++ "%"
 }
 
 /// Generates 48 nonlinear 2D points across 4 swirled classes (requires deep nonlinear decision boundary!).
@@ -525,7 +526,7 @@ fn render_torch_frame(
 
     window.win_draw_text("Cross-Entropy Loss", k0x + 20, kpi_y + 8, 11, false, 148, 163, 184)
     window.win_draw_text(fmt_f2(cur_l), k0x + 20, kpi_y + 24, 20, true, 248, 250, 252)
-    window.win_draw_text("From " ++ fmt_f2(init_l) ++ " (" ++ text.int_to_text(st.epochs) ++ " ep)", k0x + 20, kpi_y + 49, 11, true, 251, 113, 133)
+    window.win_draw_text("From " ++ fmt_f2(init_l) ++ " (" ++ text.from_int(st.epochs) ++ " ep)", k0x + 20, kpi_y + 49, 11, true, 251, 113, 133)
 
     window.win_draw_text("Train Accuracy", k1x + 20, kpi_y + 8, 11, false, 148, 163, 184)
     window.win_draw_text(fmt_pct1(cur_acc), k1x + 20, kpi_y + 24, 20, true, 52, 211, 153)
@@ -537,8 +538,8 @@ fn render_torch_frame(
     window.win_draw_text("Analytical == FiniteDiff", k2x + 20, kpi_y + 49, 11, true, 186, 230, 253)
 
     window.win_draw_text("Metal GPU Inference", k3x + 20, kpi_y + 8, 11, false, 148, 163, 184)
-    window.win_draw_text(text.int_to_text(grid.parity_ok) ++ "/400 Exact", k3x + 20, kpi_y + 25, 18, true, 192, 132, 252)
-    let g_sub = if grid.used_gpu { "Fused ReLU · " ++ text.int_to_text(grid.gpu_us) ++ " us" } else { "CPU Eval Mode" }
+    window.win_draw_text(text.from_int(grid.parity_ok) ++ "/400 Exact", k3x + 20, kpi_y + 25, 18, true, 192, 132, 252)
+    let g_sub = if grid.used_gpu { "Fused ReLU · " ++ text.from_int(grid.gpu_us) ++ " us" } else { "CPU Eval Mode" }
     window.win_draw_text(g_sub, k3x + 20, kpi_y + 49, 11, true, 233, 213, 255)
 
     // Left Top Chart Header
@@ -561,7 +562,7 @@ fn render_torch_frame(
             let idx = ar2 * 4 + ac2
             let wv = if idx < len(st.attn_mat) { st.attn_mat[idx] } else { 0.25 }
             let pct = ((wv * 100.0 + 0.5) as Int)
-            window.win_draw_text(text.int_to_text(pct), am_x + ac2 * (acell + agap) + 5, am_y + ar2 * (acell + agap) + 7, 10, true, 248, 250, 252)
+            window.win_draw_text(text.from_int(pct), am_x + ac2 * (acell + agap) + 5, am_y + ar2 * (acell + agap) + 7, 10, true, 248, 250, 252)
             ac2 += 1
         }
         ar2 += 1
@@ -596,7 +597,7 @@ fn render_torch_frame(
     window.win_draw_text("[T] Toggle Theme", b4x + 42, btn_y + 10, 13, true, 226, 232, 240)
 
     // Footer
-    let foot_txt = "GPU: " ++ gpu_name ++ "  |  Taut-Torch std/nn (PyTorch API + Z3 Shape Proofs)  |  " ++ text.int_to_text(qcount) ++ " SDF Quads  |  Perceus 0 Leaks"
+    let foot_txt = "GPU: " ++ gpu_name ++ "  |  Taut-Torch std/nn (PyTorch API + Z3 Shape Proofs)  |  " ++ text.from_int(qcount) ++ " SDF Quads  |  Perceus 0 Leaks"
     window.win_draw_text(foot_txt, pad + 14, foot_y + 6, 11, false, 148, 163, 184)
 
     let bg_r = if theme == 1 { 7 } else { 9 }
@@ -610,7 +611,7 @@ fn render_torch_frame(
 }
 
 pub fn main() Int {
-    let smoke = sys_env("TAUT_TORCH_SMOKE") == "1"
+    let smoke = env.Env.get("TAUT_TORCH_SMOKE").unwrap_or("") == "1"
     var cur_w = 1120
     var cur_h = 640
     let gpu_ready = gpumod.gpu_init()
@@ -631,7 +632,7 @@ pub fn main() Int {
         render_torch_frame(cur_w, cur_h, st, ds, grid, use_gpu, lr_high, 0, 0, gpu, out_png)
         let cur_l = if len(st.loss_hist) > 0 { st.loss_hist[len(st.loss_hist) - 1] } else { 0.0 }
         let cur_a = if len(st.acc_hist) > 0 { st.acc_hist[len(st.acc_hist) - 1] } else { 0.0 }
-        io.println("Taut-Torch Studio Smoke OK -> " ++ out_png ++ " (epochs=" ++ text.int_to_text(st.epochs) ++ ", loss=" ++ fmt_f2(cur_l) ++ ", acc=" ++ fmt_pct1(cur_a) ++ ", Metal parity=" ++ text.int_to_text(grid.parity_ok) ++ "/400 in " ++ text.int_to_text(grid.gpu_us) ++ "us on " ++ gpu ++ ")")
+        io.println("Taut-Torch Studio Smoke OK -> " ++ out_png ++ " (epochs=" ++ text.from_int(st.epochs) ++ ", loss=" ++ fmt_f2(cur_l) ++ ", acc=" ++ fmt_pct1(cur_a) ++ ", Metal parity=" ++ text.from_int(grid.parity_ok) ++ "/400 in " ++ text.from_int(grid.gpu_us) ++ "us on " ++ gpu ++ ")")
         return 0
     }
 

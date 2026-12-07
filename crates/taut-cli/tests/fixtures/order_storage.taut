@@ -10,8 +10,8 @@ fn exercise(path Text, ddl Text) Result[Int, Text] {
     let (v2, saved) = up(OldOrder { amount = old })
     let residual = match saved { Some(a) => a.original_amount None => { return Err("missing archive") } }
     discard db.exec("BEGIN")?
-    discard db.exec("UPDATE [order] SET amount=" ++ text.int_to_text(v2.amount) ++ ",note='vip' WHERE id=1")?
-    discard db.exec("INSERT INTO order_evolution_archive(entity_id,payload) VALUES (1," ++ text.int_to_text(residual) ++ ")")?
+    discard db.exec("UPDATE [order] SET amount=" ++ text.from_int(v2.amount) ++ ",note='vip' WHERE id=1")?
+    discard db.exec("INSERT INTO order_evolution_archive(entity_id,payload) VALUES (1," ++ text.from_int(residual) ++ ")")?
     discard db.exec("COMMIT")?
     db.close()
 
@@ -21,7 +21,7 @@ fn exercise(path Text, ddl Text) Result[Int, Text] {
     let original = rollback.query_int("SELECT CAST(payload AS INTEGER) FROM order_evolution_archive WHERE entity_id=1")?
     if !(original == 0 && current > 0) { return Err("invalid persisted original") }
     let v1 = down(NewOrder { amount = current, note = Some(note) }, Some(LegacyZero { original_amount = original }))
-    discard rollback.exec("UPDATE [order] SET amount=" ++ text.int_to_text(v1.amount) ++ " WHERE id=1")?
+    discard rollback.exec("UPDATE [order] SET amount=" ++ text.from_int(v1.amount) ++ " WHERE id=1")?
     assert v1.amount == 0
     rollback.close()
 
@@ -40,7 +40,7 @@ fn exercise(path Text, ddl Text) Result[Int, Text] {
     assert merged.amount == 5
     discard again.exec("BEGIN")?
     // memo was checked above and is exactly the literal vip.
-    discard again.exec("UPDATE [order] SET amount=" ++ text.int_to_text(merged.amount) ++ ",note='" ++ memo ++ "' WHERE id=1")?
+    discard again.exec("UPDATE [order] SET amount=" ++ text.from_int(merged.amount) ++ ",note='" ++ memo ++ "' WHERE id=1")?
     match next {
         None => { discard again.exec("DELETE FROM order_evolution_archive WHERE entity_id=1")? }
         Some(_) => { return Err("stale residual archive") }

@@ -133,7 +133,7 @@ impl CheckerCtx {
                         check_env.set_int(rlk, AbsInt::exact(elems.len() as i128));
                     }
                     ExprKind::Call { callee, args }
-                        if matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "list_filled" || fnm == "bytes_filled")
+                        if (is_list_filled_callee(callee) || is_bytes_filled_callee(callee))
                             && args.len() == 2 =>
                     {
                         let n_abs = env.eval_abs_int(&args[0].value, None);
@@ -261,7 +261,7 @@ impl CheckerCtx {
                         q.premises.push(format!("(= {} {})", rlk, elems.len()));
                     }
                     ExprKind::Call { callee, args }
-                        if matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "list_filled" || fnm == "bytes_filled")
+                        if (is_list_filled_callee(callee) || is_bytes_filled_callee(callee))
                             && args.len() == 2 =>
                     {
                         if let Ok(n_smt) = q.encode_expr(&args[0].value, &BTreeMap::new()) {
@@ -1436,8 +1436,8 @@ impl CheckerCtx {
                 ));
             }
             ExprKind::Call { callee, args }
-                if matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "bytes_new")
-                    && args.is_empty() =>
+                if is_bytes_new_callee(callee)
+                    && args.len() <= 1 =>
             {
                 let lk = format!("__len__{}", name);
                 env.set_int(lk.clone(), AbsInt::exact(0));
@@ -1455,7 +1455,7 @@ impl CheckerCtx {
                 ));
             }
             ExprKind::Call { callee, args }
-                if matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "list_filled" || fnm == "bytes_filled")
+                if (is_list_filled_callee(callee) || is_bytes_filled_callee(callee))
                     && args.len() == 2 =>
             {
                 let lk = format!("__len__{}", name);
@@ -1499,7 +1499,7 @@ impl CheckerCtx {
                         ));
                     }
                     let fill_elem_ty = self.infer_expr_type(&args[1].value, var_types);
-                    if matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "list_filled")
+                    if is_list_filled_callee(callee)
                         && self.is_int_ty(&fill_elem_ty)
                         && self.expr_smt_encodable(&args[1].value)
                     {

@@ -595,7 +595,7 @@ pub record CounterState {
 pub pure fn state_create(n Int) CounterState {
     var s = CounterState.default()
     s.label = "taut"
-    s.vals = list_filled(n, 0.0f32)
+    s.vals = List.filled(n, 0.0f32)
     s
 }
 
@@ -715,20 +715,20 @@ pub pure fn test_p1() Text {
     for i in 1..=9 step 2 {
         sum += i
     }
-    let f32v = f32_from_bits(0x3FC00000)
-    let f32b = f32_to_bits(f32v)
-    let f32s = f32_to_text(f32v)
-    let pf32 = parse_f32("2.25")
-    let pf32_ok = f32_to_bits(pf32) == 0x40100000
-    let bad_nan = float_is_nan(parse_float("not-a-float"))
-    let bs32 = bswap32(0x12345678)
-    var bb = bytes_filled(4, 0)
-    bb = bytes_write_u32_le(bb, 0, 0x04030201)
-    let sl = bytes_slice(bb, 1, 3)
-    let sl_ok = slice_len(sl) == 2 && slice_get(sl, 0) == 2 && slice_get(sl, 1) == 3
-    let f64v = f64_from_bits(0x400921FB54442D18)
-    let f64b = f64_to_bits(f64v)
-    let parsed = parse_float("  -12.375e2 ")
+    let f32v = Float32.from_bits(0x3FC00000)
+    let f32b = f32v.to_bits()
+    let f32s = Text.from_f32(f32v)
+    let pf32 = Float32.parse_lossy("2.25")
+    let pf32_ok = pf32.to_bits() == 0x40100000
+    let bad_nan = Float.parse_lossy("not-a-float").is_nan()
+    let bs32 = (0x12345678 as UInt32).bswap()
+    var bb = Bytes.filled(4, 0)
+    bb.write_u32_le(0, 0x04030201)
+    let sl = bb[1..3]
+    let sl_ok = sl.len() == 2 && sl[0] == 2 && sl[1] == 3
+    let f64v = Float.from_bits(0x400921FB54442D18)
+    let f64b = f64v.to_bits()
+    let parsed = Float.parse_lossy("  -12.375e2 ")
     let jv = match json.parse("{\"pi\":3.125,\"neg\":-0.5}") {
         Ok(v) => v.stringify()
         Err(e) => e

@@ -41,6 +41,7 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
                     items: Vec::new(),
                     source_files: Vec::new(),
                     file_packages: Vec::new(),
+                    file_pkg_roots: Vec::new(),
                     test_file_ids: Vec::new(),
                     file_visibility: Vec::new(),
                     build_config: BTreeMap::new(),
@@ -68,6 +69,7 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
                     items: Vec::new(),
                     source_files: Vec::new(),
                     file_packages: Vec::new(),
+                    file_pkg_roots: Vec::new(),
                     test_file_ids: Vec::new(),
                     file_visibility: Vec::new(),
                     build_config: BTreeMap::new(),
@@ -380,6 +382,7 @@ impl Parser {
             items,
             source_files: Vec::new(),
             file_packages: Vec::new(),
+            file_pkg_roots: Vec::new(),
             test_file_ids: Vec::new(),
             file_visibility: Vec::new(),
             build_config: BTreeMap::new(),
@@ -578,7 +581,7 @@ impl Parser {
             let blk = self.parse_block()?;
             return Ok(vec![Item::ComptimeBlock(blk)]);
         }
-        let is_pub = self.eat(&TokenKind::Pub);
+        let (is_pub, is_pub_pkg) = self.parse_visibility()?;
         self.skip_newlines();
         // Top-level macro invocation: `name!(arg1, arg2)` (checked before contextual keywords)
         if matches!(self.peek().kind, TokenKind::Ident(_))
@@ -634,6 +637,7 @@ impl Parser {
                 return Ok(vec![Item::Macro(MacroDecl {
                     attrs,
                     is_pub,
+                    is_pub_pkg,
                     name: mname,
                     params,
                     body,
@@ -716,6 +720,7 @@ impl Parser {
                 return Ok(vec![Item::AttrDecl(AttrDecl {
                     attrs,
                     is_pub,
+                    is_pub_pkg,
                     name: aname,
                     canonical_name: None,
                     params,
@@ -723,22 +728,22 @@ impl Parser {
                 })]);
             }
         }
-        match self.peek().kind {
+        let mut items = match self.peek().kind {
             TokenKind::Type => {
-                Ok(vec![Item::TypeAlias(self.parse_type_alias(attrs, is_pub)?)])
+                vec![Item::TypeAlias(self.parse_type_alias(attrs, is_pub)?)]
             }
-            TokenKind::Record => Ok(vec![self.parse_record_or_bitfield(attrs, is_pub)?]),
-            TokenKind::Enum => Ok(vec![Item::Enum(self.parse_enum(attrs, is_pub)?)]),
-            TokenKind::Union => Ok(vec![Item::Union(self.parse_union(attrs, is_pub)?)]),
-            TokenKind::Const => Ok(vec![Item::Const(self.parse_const(attrs, is_pub)?)]),
-            TokenKind::Extern => self.parse_extern(attrs, is_pub),
-            TokenKind::Interface => Ok(vec![Item::Interface(self.parse_interface(attrs, is_pub)?)]),
-            TokenKind::Impl => Ok(vec![Item::Impl(self.parse_impl(attrs)?)]),
+            TokenKind::Record => vec![self.parse_record_or_bitfield(attrs, is_pub)?],
+            TokenKind::Enum => vec![Item::Enum(self.parse_enum(attrs, is_pub)?)],
+            TokenKind::Union => vec![Item::Union(self.parse_union(attrs, is_pub)?)],
+            TokenKind::Const => vec![Item::Const(self.parse_const(attrs, is_pub)?)],
+            TokenKind::Extern => self.parse_extern(attrs, is_pub)?,
+            TokenKind::Interface => vec![Item::Interface(self.parse_interface(attrs, is_pub)?)],
+            TokenKind::Impl => vec![Item::Impl(self.parse_impl(attrs)?)],
             TokenKind::Pure
             | TokenKind::Async
             | TokenKind::Unsafe
             | TokenKind::Comptime
-            | TokenKind::Fn => Ok(vec![Item::Fn(self.parse_fn(attrs, is_pub)?)]),
+            | TokenKind::Fn => vec![Item::Fn(self.parse_fn(attrs, is_pub)?)],
             TokenKind::Ident(ref s)
                 if s == "ghost"
                     && matches!(
@@ -750,13 +755,43 @@ impl Parser {
                             | TokenKind::Fn
                     ) =>
             {
-                Ok(vec![Item::Fn(self.parse_fn(attrs, is_pub)?)])
+                vec![Item::Fn(self.parse_fn(attrs, is_pub)?)]
             }
-            _ => Err(ParseError {
-                message: format!("unexpected token at top-level: {:?}", self.peek().kind),
-                span: self.peek().span,
-            }),
+            _ => {
+                return Err(ParseError {
+                    message: format!("unexpected token at top-level: {:?}", self.peek().kind),
+                    span: self.peek().span,
+                });
+            }
+        };
+        if is_pub_pkg {
+            for it in &mut items {
+                it.set_pub_pkg(true);
+            }
         }
+        Ok(items)
+    }
+
+    fn parse_visibility(&mut self) -> Result<(bool, bool), ParseError> {
+        if !self.eat(&TokenKind::Pub) {
+            return Ok((false, false));
+        }
+        if self.peek().kind == TokenKind::LParen {
+            self.bump();
+            let (scope, sp) = self.expect_ident()?;
+            if scope != "pkg" {
+                return Err(ParseError {
+                    message: format!(
+                        "unsupported visibility qualifier `pub({})`; only `pub(pkg)` is supported",
+                        scope
+                    ),
+                    span: sp,
+                });
+            }
+            self.expect(TokenKind::RParen)?;
+            return Ok((false, true));
+        }
+        Ok((true, false))
     }
 
     fn parse_extern(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<Vec<Item>, ParseError> {
@@ -782,8 +817,10 @@ impl Parser {
                 let mut fattrs = attrs.clone();
                 fattrs.extend(self.parse_attrs()?);
                 self.skip_newlines();
-                let fpub = self.eat(&TokenKind::Pub) || is_pub;
-                let ef = self.parse_extern_fn_sig(fattrs, fpub, &abi, block_link.clone(), start)?;
+                let (fpub_local, fpub_pkg) = self.parse_visibility()?;
+                let fpub = fpub_local || is_pub;
+                let mut ef = self.parse_extern_fn_sig(fattrs, fpub, &abi, block_link.clone(), start)?;
+                ef.is_pub_pkg = fpub_pkg;
                 out.push(Item::ExternFn(ef));
                 self.eat_sep();
             }
@@ -862,6 +899,7 @@ impl Parser {
         Ok(ExternFnDecl {
             attrs,
             is_pub,
+            is_pub_pkg: false,
             abi: abi.to_string(),
             name,
             params,
@@ -953,6 +991,7 @@ impl Parser {
             return Ok(Item::Bitfield(BitfieldDecl {
                 attrs: rec.attrs,
                 is_pub: rec.is_pub,
+                is_pub_pkg: rec.is_pub_pkg,
                 name: rec.name,
                 backing_ty,
                 fields,
@@ -974,6 +1013,7 @@ impl Parser {
                 return Ok(UnionDecl {
                     attrs,
                     is_pub,
+                    is_pub_pkg: false,
                     name,
                     fields,
                     span: start.merge(end),
@@ -995,6 +1035,7 @@ impl Parser {
         Ok(ConstDecl {
             attrs,
             is_pub,
+            is_pub_pkg: false,
             name,
             ty,
             value,
@@ -1107,6 +1148,7 @@ impl Parser {
                 return Ok(InterfaceDecl {
                     attrs,
                     is_pub,
+                    is_pub_pkg: false,
                     name,
                     type_params,
                     type_param_bounds,
@@ -1248,8 +1290,10 @@ impl Parser {
                 self.eat_sep();
                 continue;
             }
-            let mpub = self.eat(&TokenKind::Pub);
-            methods.push(self.parse_fn(mattrs, mpub)?);
+            let (mpub, mpub_pkg) = self.parse_visibility()?;
+            let mut m = self.parse_fn(mattrs, mpub)?;
+            m.is_pub_pkg = mpub_pkg;
+            methods.push(m);
             self.eat_sep();
         }
     }
@@ -1283,6 +1327,7 @@ impl Parser {
         Ok(TypeAliasDecl {
             attrs,
             is_pub,
+            is_pub_pkg: false,
             name,
             type_params,
             type_param_bounds,
@@ -1309,6 +1354,7 @@ impl Parser {
                 return Ok(RecordDecl {
                     attrs,
                     is_pub,
+                    is_pub_pkg: false,
                     name,
                     type_params,
                     type_param_bounds,
@@ -1444,6 +1490,7 @@ impl Parser {
                 return Ok(EnumDecl {
                     attrs,
                     is_pub,
+                    is_pub_pkg: false,
                     name,
                     type_params,
                     type_param_bounds,
@@ -1612,6 +1659,7 @@ impl Parser {
         Ok(FnDecl {
             attrs,
             is_pub,
+            is_pub_pkg: false,
             is_pure,
             is_async,
             is_test,

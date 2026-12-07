@@ -6,23 +6,25 @@ import std.core.types
 import std.os.io
 import std.os.net
 import std.text.text
+import std.time.time
+import std.os.env
 
 fn http_post_json(addr Text, path Text, body Text) Result[Text, Text] {
     let Ok(stream) = net.tcp_connect(addr) else {
         return Err(f"TCP connect failed to {addr}")
     }
     let req = f"POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}"
-    stream.write(text_to_bytes(req))
-    var rbuf = bytes_new(8192)
+    stream.write(req.to_bytes())
+    var rbuf = Bytes.new(8192)
     var reads = 0
     while reads < 256 {
         let chunk = stream.read(8192)
         if chunk.len() == 0 { break }
-        rbuf = bytes_append(rbuf, chunk)
+        rbuf.append(chunk)
         reads += 1
     }
     stream.close()
-    Ok(bytes_to_text(rbuf))
+    Ok(rbuf.to_text())
 }
 
 pure fn extract_http_body(resp Text) Text {
@@ -39,9 +41,9 @@ pure fn extract_http_body(resp Text) Text {
 }
 
 pub fn main() Int {
-    let llm_addr_env = sys_env("PY_LLM_ADDR")
+    let llm_addr_env = env.Env.get("PY_LLM_ADDR").unwrap_or("")
     let llm_addr = if len(llm_addr_env) > 0 { llm_addr_env } else { "127.0.0.1:18901" }
-    let sd_addr_env = sys_env("PY_SD_ADDR")
+    let sd_addr_env = env.Env.get("PY_SD_ADDR").unwrap_or("")
     let sd_addr = if len(sd_addr_env) > 0 { sd_addr_env } else { "127.0.0.1:18902" }
 
     let llm_prompt = "In two concise sentences, explain why formal verification makes systems software safer."
@@ -50,35 +52,35 @@ pub fn main() Int {
     io.println("=== TAUT -> PYTHON PYTORCH MPS INTEROP CLIENT (END-TO-END HTTP IPC) ===")
 
     // 1. Call Python MPS LLM Worker
-    let t0 = time_now_ns()
+    let t0 = time.monotonic_ns()
     let llm_body = "{\"prompt\":\"" ++ llm_prompt ++ "\",\"max_tokens\":64}"
     let llm_res = match http_post_json(llm_addr, "/generate", llm_body) {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("LLM IPC ERROR: " ++ e); return 1 }
     }
-    let llm_e2e_ms = ((time_now_ns() - t0) as Float) / 1000000.0
+    let llm_e2e_ms = ((time.monotonic_ns() - t0) as Float) / 1000000.0
     io.println(f"LLM E2E (Taut -> Python MPS -> Taut): {llm_e2e_ms:.1f} ms")
     io.println("LLM_JSON=" ++ llm_res)
 
     // 2. Call Python MPS SD-Turbo Worker (1-step)
-    let t1 = time_now_ns()
+    let t1 = time.monotonic_ns()
     let sd1_body = "{\"prompt\":\"" ++ sd_prompt ++ "\",\"steps\":1,\"seed\":42,\"out_path\":\"/tmp/py_sd_1step.png\"}"
     let sd1_res = match http_post_json(sd_addr, "/generate", sd1_body) {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("SD1 IPC ERROR: " ++ e); return 1 }
     }
-    let sd1_e2e_ms = ((time_now_ns() - t1) as Float) / 1000000.0
+    let sd1_e2e_ms = ((time.monotonic_ns() - t1) as Float) / 1000000.0
     io.println(f"SD-Turbo 1-step E2E (Taut -> Python MPS -> Taut): {sd1_e2e_ms:.1f} ms")
     io.println("SD1_JSON=" ++ sd1_res)
 
     // 3. Call Python MPS SD-Turbo Worker (4-step)
-    let t2 = time_now_ns()
+    let t2 = time.monotonic_ns()
     let sd4_body = "{\"prompt\":\"" ++ sd_prompt ++ "\",\"steps\":4,\"seed\":42,\"out_path\":\"/tmp/py_sd_4step.png\"}"
     let sd4_res = match http_post_json(sd_addr, "/generate", sd4_body) {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("SD4 IPC ERROR: " ++ e); return 1 }
     }
-    let sd4_e2e_ms = ((time_now_ns() - t2) as Float) / 1000000.0
+    let sd4_e2e_ms = ((time.monotonic_ns() - t2) as Float) / 1000000.0
     io.println(f"SD-Turbo 4-step E2E (Taut -> Python MPS -> Taut): {sd4_e2e_ms:.1f} ms")
     io.println("SD4_JSON=" ++ sd4_res)
     0

@@ -29,7 +29,7 @@ pub fn main() Int {
     io.println("=== Taut OpenUI -> Unified VDOM -> TUI (Frame 1) ===")
     io.print(tui.tui_buffer_to_plain_text(buf1))
     io.println("=== Reactive State Update ($tps: 182,400/s -> 219,800/s) ===")
-    io.println("VDOM patches emitted : " ++ text.int_to_text(len(vdom_patches)))
-    io.println("TUI ANSI diff bytes  : " ++ text.int_to_text(len(ansi_diff)) ++ " bytes (of 840 cells)")
+    io.println("VDOM patches emitted : " ++ text.from_int(len(vdom_patches)))
+    io.println("TUI ANSI diff bytes  : " ++ text.from_int(len(ansi_diff)) ++ " bytes (of 840 cells)")
     0
 }

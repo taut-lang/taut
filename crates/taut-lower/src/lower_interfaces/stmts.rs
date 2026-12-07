@@ -1537,6 +1537,7 @@ impl LowerCtx {
         let closure_fn = FnDecl {
             attrs: vec![],
             is_pub: false,
+            is_pub_pkg: false,
             is_pure: false,
             is_async: false,
             is_test: false,
