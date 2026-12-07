@@ -6980,8 +6980,12 @@ pub fn main() Int {
         let _guard = PERCEUS_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let jit = taut_codegen::JitProgram::compile(&prog)
-            .unwrap_or_else(|e| panic!("JIT compile failed for phase3: {e}"));
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .unwrap_or_else(|e| panic!("JIT compile failed for phase3: {e}"));
         assert_eq!(jit.call_0("main").unwrap(), 1234);
     }
 
@@ -7419,8 +7423,12 @@ pub fn main() Int {{
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         taut_rt::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog)
-            .unwrap_or_else(|e| panic!("JIT compile failed for step2: {e}"));
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .unwrap_or_else(|e| panic!("JIT compile failed for step2: {e}"));
         assert_eq!(jit.call_0("main").unwrap(), 0);
         let stats = taut_rt::perceus::snapshot_stats();
         assert_eq!(stats.live_objects, 0, "step2 JIT leaked Perceus objects: {:?}", stats);
@@ -9220,22 +9228,22 @@ pub fn main() Int {{
     let eb_replay_src = format!(
         "{eb_base}
 pub fn main() Int {{
-    let r1 = replay(init_eb_reopen_bug(), {ce_reopen_lit})
+    let r1 = ops.replay(init_eb_reopen_bug(), {ce_reopen_lit})
     let hit_reopen = match r1 {{
         Ok(st) => if !st.rsv_settled && st.rsv_hold == 20 && st.available == 80 && is_eff_cancelled(st.effect_state) && is_rsv_active(st.rsv_status) {{ 1 }} else {{ 0 }}
         Err(_) => 0
     }}
-    let r2 = replay(init_eb_dup_settle_bug(), {ce_dup_lit})
+    let r2 = ops.replay(init_eb_dup_settle_bug(), {ce_dup_lit})
     let hit_dup = match r2 {{
         Ok(st) => if !ledger_sum_exact(st) && st.ledger_sum == 14 {{ 10 }} else {{ 0 }}
         Err(_) => 0
     }}
-    let r3 = replay(init_eb_safe(), {ce_dup_lit})
+    let r3 = ops.replay(init_eb_safe(), {ce_dup_lit})
     let safe_idemp = match r3 {{
         Ok(st) => if ledger_sum_exact(st) && balance_conservation(st) && st.ledger_sum == 7 {{ 100 }} else {{ 0 }}
         Err(_) => 0
     }}
-    let r4 = replay(init_eb_safe(), {ce_lasso_lit})
+    let r4 = ops.replay(init_eb_safe(), {ce_lasso_lit})
     let hit_lasso_non_terminal = match r4 {{
         Ok(st) => if effect_started(st) && !terminal_and_settled(st) && balance_conservation(st) {{ 1000 }} else {{ 0 }}
         Err(_) => 0
@@ -9252,11 +9260,18 @@ pub fn main() Int {{
     let eb_rprog = taut_pkg::load_package(&eb_tmp, taut_pkg::LoadMode::Production)
         .expect("load eb replay");
     let _ = fs::remove_file(&eb_tmp);
+    let eb_rep = taut_verify::check_program(&eb_rprog);
+    assert!(eb_rep.ok, "verify eb replay failed: {:?}", eb_rep.diagnostics);
     {
         let _guard = PERCEUS_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let jit = taut_codegen::JitProgram::compile(&eb_rprog).expect("JIT eb replay");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &eb_rprog,
+            Some(&eb_rep.mir.infallible_casts),
+            Some(&eb_rep.mir.hir),
+        )
+        .expect("JIT eb replay");
         assert_eq!(jit.call_0("main").unwrap(), 1111);
     }
     let eb_bin = std::env::temp_dir().join(format!("taut_eb_replay_{}", std::process::id()));
@@ -11236,7 +11251,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round5");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .expect("JIT compile round5");
         let ret = jit.call_0("main").expect("JIT main round5");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 100, "JIT returned wrong code {}", ret);
@@ -11393,7 +11413,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round6");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .expect("JIT compile round6");
         let ret = jit.call_0("main").expect("JIT main round6");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
@@ -12043,7 +12068,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch B");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .expect("JIT compile round8 batch B");
         let ret = jit.call_0("main").expect("JIT main round8 batch B");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 200, "JIT returned wrong code {}", ret);

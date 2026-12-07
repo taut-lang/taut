@@ -1,7 +1,8 @@
 use crate::llvm_aot_rt::{
     TAUT_AOT_HTTP_C, TAUT_AOT_MAIN_CLI_C, TAUT_AOT_MAIN_RUN_C, TAUT_AOT_MAIN_STATS_C,
-    TAUT_AOT_OS_C, TAUT_INLINE_IR_HELPERS, TAUT_NONATOMIC_RC_IR_HELPERS, TAUT_TBAA_METADATA,
-    generate_aot_test_harness_c, taut_aot_runtime_c,
+    TAUT_AOT_OS_C, TAUT_AOT_TINY_SCALAR_RT_C, TAUT_INLINE_IR_HELPERS,
+    TAUT_NONATOMIC_RC_IR_HELPERS, TAUT_TBAA_METADATA, generate_aot_test_harness_c,
+    taut_aot_runtime_c, taut_aot_runtime_core_only_c,
 };
 use crate::llvm_runtime::{
     TAUT_AOT_NET_C, TAUT_AOT_SYNC_C, TAUT_ATOMIC_RC_IR_HELPERS, taut_aot_systems_core_c,
@@ -171,6 +172,84 @@ fn ir_uses_net_runtime(ir: &str) -> bool {
     ir.contains("call i64 @taut_net_")
         || ir.contains("call i64 @taut_reactor_")
         || ir.contains("call i64 @taut_time_")
+}
+
+/// Sound whitelist check: returns `true` only if every `@taut_*` runtime symbol called in `ir`
+/// (ignoring user functions `@taut_fn_*` and top-level `declare` lines) is provided by
+/// `TAUT_AOT_TINY_SCALAR_RT_C`.
+fn ir_fits_tiny_scalar_rt(ir: &str) -> bool {
+    const ALLOWED: &[&str] = &[
+        "taut_rt_assert_fail",
+        "taut_rt_overflow_trap",
+        "taut_rt_panic",
+        "taut_trace_push",
+        "taut_trace_pop",
+        "taut_rt_print_int",
+        "taut_rt_print_float",
+        "taut_rt_print_bool",
+        "taut_rt_print_text",
+        "taut_rt_print_int_part",
+        "taut_rt_print_float_part",
+        "taut_rt_print_bool_part",
+        "taut_rt_print_text_part",
+    ];
+    for line in ir.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("declare ") || trimmed.starts_with(';') {
+            continue;
+        }
+        let mut rest = trimmed;
+        while let Some(pos) = rest.find("@taut_") {
+            let after = &rest[pos + 1..];
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            let sym = &after[..end];
+            if !sym.starts_with("taut_fn_") && !ALLOWED.contains(&sym) {
+                return false;
+            }
+            rest = &after[end..];
+        }
+    }
+    true
+}
+
+/// Returns `true` if `ir` calls any symbol from `taut_portable_core.c`'s `TAUT_PORTABLE_TEXT`
+/// or `TAUT_PORTABLE_BUF` sections.
+fn ir_uses_portable_text(ir: &str) -> bool {
+    const SYMS: &[&str] = &[
+        "@taut_byte_at(",
+        "@taut_str_slice(",
+        "@taut_byte_to_text(",
+        "@taut_str_concat(",
+        "@taut_text_cstr_ptr(",
+        "@taut_int_to_float(",
+        "@taut_float_to_int(",
+        "@taut_float_is_nan(",
+        "@taut_float_is_finite(",
+        "@taut_float_bits(",
+        "@taut_float_to_text(",
+        "@taut_parse_float(",
+        "@taut_int_to_text(",
+        "@taut_float_fmt_fixed(",
+        "@taut_int_fmt_radix(",
+        "@taut_buf_new(",
+        "@taut_buf_finish(",
+        "@taut_buf_push_str(",
+        "@taut_buf_push_slice(",
+        "@taut_buf_push_bytes_range(",
+        "@taut_buf_push_byte(",
+    ];
+    for line in ir.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("declare ") || trimmed.starts_with(';') {
+            continue;
+        }
+        if SYMS.iter().any(|s| trimmed.contains(s)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn sha256_hex_parts(parts: &[&[u8]]) -> String {
