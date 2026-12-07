@@ -1135,6 +1135,35 @@ pub(crate) struct ItemCheckDelta {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+impl ItemCheckDelta {
+    pub(crate) fn extend_from(&mut self, d: ItemCheckDelta) {
+        self.fip_verified_fns.extend(d.fip_verified_fns);
+        self.arena_verified_fns.extend(d.arena_verified_fns);
+        self.checkfree_verified_fns.extend(d.checkfree_verified_fns);
+        self.proved_safe_indices.extend_from(d.proved_safe_indices);
+        self.proved_no_overflow.extend_from(d.proved_no_overflow);
+        self.proved_nonzero_divs.extend_from(d.proved_nonzero_divs);
+        self.farkas_kernel_audited += d.farkas_kernel_audited;
+        self.kernel_witnesses.extend(d.kernel_witnesses);
+        self.infallible_casts.extend_from(d.infallible_casts);
+        self.refine_cast_types.extend(d.refine_cast_types);
+        self.hir.extend_from(d.hir);
+        self.pending_generic_insts.extend(d.pending_generic_insts);
+        self.semantic_local_types.extend(d.semantic_local_types);
+        self.semantic_scopes.extend(d.semantic_scopes);
+        self.semantic_expr_end_types.extend(d.semantic_expr_end_types);
+        self.semantic_binding_defs.extend(d.semantic_binding_defs);
+        self.non_escaping_vars.extend(d.non_escaping_vars);
+        self.stack_promotable_vars.extend(d.stack_promotable_vars);
+        self.gpu_graphs.extend(d.gpu_graphs);
+        self.kernel_dispatch_contracts.extend(d.kernel_dispatch_contracts);
+        self.bf16_shader_items.extend(d.bf16_shader_items);
+        self.fn_summaries.extend(d.fn_summaries);
+        self.proofs.extend(d.proofs);
+        self.diagnostics.extend(d.diagnostics);
+    }
+}
+
 /// Inferred precise `modifies` frame summary for an `inout` parameter of a function/method.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ParamModifies {
@@ -3228,88 +3257,172 @@ impl CheckerCtx {
         #[cfg(target_arch = "wasm32")]
         let _ = force_serial;
         #[cfg(not(target_arch = "wasm32"))]
-        let allow_parallel = !recording
-            && !force_serial
-            && std::env::var_os("TAUT_SERIAL_VERIFY").is_none()
-            && misses.len() >= 4;
-
-        #[cfg(not(target_arch = "wasm32"))]
-        if allow_parallel {
-            // Longest-Processing-Time-first (LPT) scheduling: sort by AST span size descending so
-            // heavy verification items start immediately on t=0 (zero straggler tail latency!).
-            // Merge order remains 100% deterministic because results are placed at `orig_idx`.
-            misses.sort_by(|(_, _, a), (_, _, b)| {
-                let sz = |it: &Item| match it {
-                    Item::Fn(f) => f.span.end.saturating_sub(f.span.start),
-                    Item::Impl(imp) => imp.span.end.saturating_sub(imp.span.start),
-                    _ => 0,
-                };
-                sz(b).cmp(&sz(a))
-            });
-            let trace_timing = std::env::var_os("TAUT_TRACE_TIMING").is_some();
-            let n_threads = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1)
-                .clamp(1, 8)
-                .min(misses.len());
-            if n_threads > 1 {
-                let next_idx = std::sync::atomic::AtomicUsize::new(0);
-                let out_slots: Vec<std::sync::Mutex<Option<(Option<String>, ItemCheckDelta)>>> =
-                    (0..misses.len()).map(|_| std::sync::Mutex::new(None)).collect();
-                let misses_ref = &misses;
-                let out_ref = &out_slots;
-                let base_ctx: &CheckerCtx = &*self;
-                std::thread::scope(|s| {
-                    for _ in 0..n_threads {
-                        let next_ref = &next_idx;
-                        std::thread::Builder::new()
-                            .stack_size(16 * 1024 * 1024)
-                            .spawn_scoped(s, move || {
-                                let mut worker = base_ctx.fork_worker();
-                                loop {
-                                    let mi = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    if mi >= misses_ref.len() {
-                                        break;
-                                    }
-                                    let (_, ref key_opt, item) = misses_ref[mi];
-                                    let t0 = if trace_timing { Some(std::time::Instant::now()) } else { None };
-                                    match item {
-                                        Item::Fn(f) => worker.check_fn(f),
-                                        Item::Impl(imp) => worker.check_impl(imp),
-                                        _ => {}
-                                    }
-                                    if let Some(start) = t0 {
-                                        let ms = start.elapsed().as_secs_f64() * 1000.0;
-                                        if ms >= 100.0 {
-                                            let label = match item {
-                                                Item::Fn(f) => f.name.clone(),
-                                                Item::Impl(imp) => format!("impl {}", imp.target_ty.display_name()),
-                                                _ => "item".into(),
-                                            };
-                                            eprintln!("[taut-timing] {:<40} {:8.1}ms", label, ms);
-                                        }
-                                    }
-                                    let delta = worker.take_delta();
-                                    *out_ref[mi].lock().unwrap() = Some((key_opt.clone(), delta));
-                                }
-                            })
-                            .expect("spawn verifier worker");
-                    }
-                });
-                for (mi, (orig_idx, _, item)) in misses.iter().enumerate() {
-                    if let Some((key_opt, delta)) = out_slots[mi].lock().unwrap().take() {
-                        if let Some(ref k) = key_opt {
-                            crate::db::store_fn_delta_cached_for_item(k, item, &delta);
+        {
+            enum VerifyWork<'a> {
+                WholeItem { miss_idx: usize, slot_idx: usize, span_sz: usize, item: &'a Item },
+                ImplHeader { miss_idx: usize, slot_idx: usize, imp: &'a ImplDecl },
+                InherentMethod { miss_idx: usize, slot_idx: usize, span_sz: usize, imp: &'a ImplDecl, method_idx: usize },
+            }
+            let mut work_units: Vec<VerifyWork<'_>> = Vec::with_capacity(misses.len());
+            let mut miss_slot_counts: Vec<usize> = Vec::with_capacity(misses.len());
+            let mut has_split_impl = false;
+            for (mi, (_, _, item)) in misses.iter().enumerate() {
+                match item {
+                    Item::Impl(imp) if imp.interface.is_none() && imp.methods.len() >= 2 => {
+                        has_split_impl = true;
+                        miss_slot_counts.push(1 + imp.methods.len());
+                        work_units.push(VerifyWork::ImplHeader {
+                            miss_idx: mi,
+                            slot_idx: 0,
+                            imp,
+                        });
+                        for (m_idx, m) in imp.methods.iter().enumerate() {
+                            work_units.push(VerifyWork::InherentMethod {
+                                miss_idx: mi,
+                                slot_idx: 1 + m_idx,
+                                span_sz: m.span.end.saturating_sub(m.span.start),
+                                imp,
+                                method_idx: m_idx,
+                            });
                         }
-                        results[*orig_idx] = Some((None, delta));
+                    }
+                    _ => {
+                        let span_sz = match item {
+                            Item::Fn(f) => f.span.end.saturating_sub(f.span.start),
+                            Item::Impl(imp) => imp.span.end.saturating_sub(imp.span.start),
+                            _ => 0,
+                        };
+                        miss_slot_counts.push(1);
+                        work_units.push(VerifyWork::WholeItem {
+                            miss_idx: mi,
+                            slot_idx: 0,
+                            span_sz,
+                            item,
+                        });
                     }
                 }
-                for slot in results {
-                    if let Some((_, delta)) = slot {
-                        self.apply_delta(delta);
+            }
+
+            let allow_parallel = !recording
+                && !force_serial
+                && std::env::var_os("TAUT_SERIAL_VERIFY").is_none()
+                && (misses.len() >= 4 || (has_split_impl && work_units.len() >= 3));
+
+            if allow_parallel {
+                // Longest-Processing-Time-first (LPT) scheduling across both top-level items
+                // AND individual methods of large inherent `impl` blocks (e.g. `Deque`, `OrderedMap`).
+                // Merge order remains 100% deterministic via `(miss_idx, slot_idx)`.
+                work_units.sort_by(|a, b| {
+                    let sz = |w: &VerifyWork<'_>| match w {
+                        VerifyWork::WholeItem { span_sz, .. } => *span_sz,
+                        VerifyWork::InherentMethod { span_sz, .. } => *span_sz,
+                        VerifyWork::ImplHeader { .. } => 1,
+                    };
+                    sz(b).cmp(&sz(a))
+                });
+                let trace_timing = std::env::var_os("TAUT_TRACE_TIMING").is_some();
+                let n_threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .clamp(1, 8)
+                    .min(work_units.len());
+                if n_threads > 1 {
+                    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                    let out_slots: Vec<Vec<std::sync::Mutex<Option<ItemCheckDelta>>>> = miss_slot_counts
+                        .iter()
+                        .map(|&cnt| (0..cnt).map(|_| std::sync::Mutex::new(None)).collect())
+                        .collect();
+                    let work_ref = &work_units;
+                    let out_ref = &out_slots;
+                    let base_ctx: &CheckerCtx = &*self;
+                    std::thread::scope(|s| {
+                        for _ in 0..n_threads {
+                            let next_ref = &next_idx;
+                            std::thread::Builder::new()
+                                .stack_size(16 * 1024 * 1024)
+                                .spawn_scoped(s, move || {
+                                    let mut worker = base_ctx.fork_worker();
+                                    loop {
+                                        let wi = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        if wi >= work_ref.len() {
+                                            break;
+                                        }
+                                        let t0 = if trace_timing { Some(std::time::Instant::now()) } else { None };
+                                        let (miss_idx, slot_idx, label) = match &work_ref[wi] {
+                                            VerifyWork::WholeItem { miss_idx, slot_idx, item, .. } => {
+                                                match item {
+                                                    Item::Fn(f) => worker.check_fn(f),
+                                                    Item::Impl(imp) => worker.check_impl(imp),
+                                                    _ => {}
+                                                }
+                                                let lbl = if trace_timing {
+                                                    match item {
+                                                        Item::Fn(f) => f.name.clone(),
+                                                        Item::Impl(imp) => format!("impl {}", imp.target_ty.display_name()),
+                                                        _ => "item".into(),
+                                                    }
+                                                } else {
+                                                    String::new()
+                                                };
+                                                (*miss_idx, *slot_idx, lbl)
+                                            }
+                                            VerifyWork::ImplHeader { miss_idx, slot_idx, imp } => {
+                                                worker.check_impl_inherent_header(imp);
+                                                let lbl = if trace_timing {
+                                                    format!("impl {} [hdr]", imp.target_ty.display_name())
+                                                } else {
+                                                    String::new()
+                                                };
+                                                (*miss_idx, *slot_idx, lbl)
+                                            }
+                                            VerifyWork::InherentMethod { miss_idx, slot_idx, imp, method_idx, .. } => {
+                                                worker.check_impl_inherent_method(imp, *method_idx);
+                                                let lbl = if trace_timing {
+                                                    format!("{}::{}", imp.target_ty.display_name(), imp.methods[*method_idx].name)
+                                                } else {
+                                                    String::new()
+                                                };
+                                                (*miss_idx, *slot_idx, lbl)
+                                            }
+                                        };
+                                        if let Some(start) = t0 {
+                                            let ms = start.elapsed().as_secs_f64() * 1000.0;
+                                            if ms >= 100.0 {
+                                                eprintln!("[taut-timing] {:<40} {:8.1}ms", label, ms);
+                                            }
+                                        }
+                                        let delta = worker.take_delta();
+                                        *out_ref[miss_idx][slot_idx].lock().unwrap() = Some(delta);
+                                    }
+                                })
+                                .expect("spawn verifier worker");
+                        }
+                    });
+                    for (mi, (orig_idx, key_opt, item)) in misses.iter().enumerate() {
+                        let mut merged: Option<ItemCheckDelta> = None;
+                        for slot in &out_slots[mi] {
+                            if let Some(d) = slot.lock().unwrap().take() {
+                                if let Some(ref mut acc) = merged {
+                                    acc.extend_from(d);
+                                } else {
+                                    merged = Some(d);
+                                }
+                            }
+                        }
+                        if let Some(delta) = merged {
+                            if let Some(k) = key_opt {
+                                crate::db::store_fn_delta_cached_for_item(k, item, &delta);
+                            }
+                            results[*orig_idx] = Some((None, delta));
+                        }
                     }
+                    for slot in results {
+                        if let Some((_, delta)) = slot {
+                            self.apply_delta(delta);
+                        }
+                    }
+                    return;
                 }
-                return;
             }
         }
 
@@ -6303,6 +6416,56 @@ impl CheckerCtx {
             }
         }
 
+        self.cur_type_params = prev_tp;
+        self.cur_type_param_bounds = prev_bounds;
+        self.cur_file_id = prev_file_id;
+        self.ssa_counter = prev_ssa_counter;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_impl_inherent_header(&mut self, imp: &ImplDecl) {
+        let prev_file_id = self.cur_file_id;
+        let prev_ssa_counter = self.ssa_counter;
+        self.ssa_counter = 0;
+        if imp.span.file_id != 0 {
+            self.cur_file_id = imp.span.file_id;
+        }
+        let prev_tp = self.cur_type_params.clone();
+        let prev_bounds = self.cur_type_param_bounds.clone();
+        for tp in &imp.type_params {
+            self.cur_type_params.insert(tp.clone());
+        }
+        for (k, v) in &imp.type_param_bounds {
+            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+        }
+        self.check_type_bounds(&imp.target_ty, imp.span);
+        self.cur_type_params = prev_tp;
+        self.cur_type_param_bounds = prev_bounds;
+        self.cur_file_id = prev_file_id;
+        self.ssa_counter = prev_ssa_counter;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_impl_inherent_method(&mut self, imp: &ImplDecl, method_idx: usize) {
+        let prev_file_id = self.cur_file_id;
+        let prev_ssa_counter = self.ssa_counter;
+        self.ssa_counter = 0;
+        if imp.span.file_id != 0 {
+            self.cur_file_id = imp.span.file_id;
+        }
+        let tname = type_head_name(&imp.target_ty);
+        let prev_tp = self.cur_type_params.clone();
+        let prev_bounds = self.cur_type_param_bounds.clone();
+        for tp in &imp.type_params {
+            self.cur_type_params.insert(tp.clone());
+        }
+        for (k, v) in &imp.type_param_bounds {
+            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+        }
+        let m = &imp.methods[method_idx];
+        let mut concrete_m = subst_fn_self(m, &imp.target_ty);
+        concrete_m.name = format!("{}::{}", tname, m.name);
+        self.check_fn(&concrete_m);
         self.cur_type_params = prev_tp;
         self.cur_type_param_bounds = prev_bounds;
         self.cur_file_id = prev_file_id;

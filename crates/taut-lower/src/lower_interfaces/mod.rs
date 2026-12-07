@@ -1349,6 +1349,12 @@ where
         final_items = out_items;
     }
 
+    // Pass 4.5: Inline 1-line `std.simd.simd` method wrappers (`__m__Float64x4__dot(a, b)` ->
+    // `simd_f64x4_dot(a, b)`) so LLVM AOT's `lower_simd_vec_reg` loads flat SIMD list elements
+    // directly into `<4 x double>`/`<4 x float>`/`<8 x float>`/`<16 x i8>` registers with ZERO
+    // `taut_cstruct_alloc` heap boxing (and dead-fn pruning eliminates unused wrapper stubs).
+    inline_trivial_simd_wrappers(&mut final_items);
+
     // Pass 5: Erase all `ghost` fields, whole `ghost record` / `ghost linear record` types,
     // ghost-typed parameters/returns/call arguments, and ghost-referencing `where` clauses from
     // runtime layouts & functions so Cranelift JIT, LLVM AOT, and Wasm emit zero bytes and zero
@@ -2112,6 +2118,203 @@ fn erase_ghost_records_in_expr(
                 is_ghost_ty,
             );
         }
+        _ => {}
+    }
+}
+
+#[derive(Clone)]
+enum SimdWrapArg {
+    Param(usize),
+    IntConst(i64),
+}
+
+fn inline_trivial_simd_wrappers(items: &mut [Item]) {
+    let mut wrappers: BTreeMap<String, (String, usize, Vec<SimdWrapArg>)> = BTreeMap::new();
+    for item in items.iter() {
+        let Item::Fn(f) = item else { continue };
+        if !f.name.starts_with("__m__") || f.params.iter().any(|p| p.is_inout) {
+            continue;
+        }
+        if !f.body.stmts.is_empty() {
+            continue;
+        }
+        let Some(Expr {
+            kind: ExprKind::Call { callee, args },
+            ..
+        }) = f.body.tail.as_deref()
+        else {
+            continue;
+        };
+        let ExprKind::Ident(cname) = &callee.kind else {
+            continue;
+        };
+        if !cname.starts_with("simd_") {
+            continue;
+        }
+        let mut mapped = Vec::with_capacity(args.len());
+        let mut ok = true;
+        for a in args {
+            match &a.value.kind {
+                ExprKind::Ident(pn) => {
+                    if let Some(pidx) = f.params.iter().position(|p| &p.name == pn) {
+                        mapped.push(SimdWrapArg::Param(pidx));
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                ExprKind::Int(k) => mapped.push(SimdWrapArg::IntConst(*k)),
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            wrappers.insert(f.name.clone(), (cname.clone(), f.params.len(), mapped));
+        }
+    }
+    if wrappers.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        if let Item::Fn(f) = item {
+            rewrite_simd_wrappers_block(&mut f.body, &wrappers);
+        }
+    }
+}
+
+fn rewrite_simd_wrappers_block(
+    blk: &mut Block,
+    wrappers: &BTreeMap<String, (String, usize, Vec<SimdWrapArg>)>,
+) {
+    for st in &mut blk.stmts {
+        match st {
+            Stmt::Let { value, .. } => rewrite_simd_wrappers_expr(value, wrappers),
+            Stmt::Assign { target, value, .. } => {
+                rewrite_simd_wrappers_expr(target, wrappers);
+                rewrite_simd_wrappers_expr(value, wrappers);
+            }
+            Stmt::While { cond, body, .. } => {
+                rewrite_simd_wrappers_expr(cond, wrappers);
+                rewrite_simd_wrappers_block(body, wrappers);
+            }
+            Stmt::For { iter, body, .. } => {
+                rewrite_simd_wrappers_expr(iter, wrappers);
+                rewrite_simd_wrappers_block(body, wrappers);
+            }
+            Stmt::Mutate { body, .. } => rewrite_simd_wrappers_block(body, wrappers),
+            Stmt::Defer { body, .. } => rewrite_simd_wrappers_block(body, wrappers),
+            Stmt::Return { value: Some(v), .. } => rewrite_simd_wrappers_expr(v, wrappers),
+            Stmt::Break { value: Some(v), .. } => rewrite_simd_wrappers_expr(v, wrappers),
+            Stmt::Expr { expr: e, .. } => rewrite_simd_wrappers_expr(e, wrappers),
+            _ => {}
+        }
+    }
+    if let Some(t) = &mut blk.tail {
+        rewrite_simd_wrappers_expr(t, wrappers);
+    }
+}
+
+fn rewrite_simd_wrappers_expr(
+    expr: &mut Expr,
+    wrappers: &BTreeMap<String, (String, usize, Vec<SimdWrapArg>)>,
+) {
+    match &mut expr.kind {
+        ExprKind::Call { callee, args } => {
+            rewrite_simd_wrappers_expr(callee, wrappers);
+            for a in args.iter_mut() {
+                rewrite_simd_wrappers_expr(&mut a.value, wrappers);
+            }
+            if let ExprKind::Ident(wname) = &callee.kind {
+                if let Some((cname, expected_arity, mapping)) = wrappers.get(wname) {
+                    if args.len() == *expected_arity && args.iter().all(|a| a.name.is_none()) {
+                        let old_args = std::mem::take(args);
+                        let mut new_args = Vec::with_capacity(mapping.len());
+                        for m in mapping {
+                            match m {
+                                SimdWrapArg::Param(idx) => {
+                                    new_args.push(old_args[*idx].clone());
+                                }
+                                SimdWrapArg::IntConst(k) => {
+                                    new_args.push(CallArg {
+                                        name: None,
+                                        value: Expr {
+                                            kind: ExprKind::Int(*k),
+                                            span: expr.span,
+                                            id: NodeId::default(),
+                                        },
+                                    });
+                                }
+                            }
+                        }
+                        callee.kind = ExprKind::Ident(cname.clone());
+                        *args = new_args;
+                    }
+                }
+            }
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            rewrite_simd_wrappers_expr(left, wrappers);
+            rewrite_simd_wrappers_expr(right, wrappers);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner) => rewrite_simd_wrappers_expr(inner, wrappers),
+        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+            rewrite_simd_wrappers_expr(target, wrappers);
+        }
+        ExprKind::Index { target, index } => {
+            rewrite_simd_wrappers_expr(target, wrappers);
+            rewrite_simd_wrappers_expr(index, wrappers);
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => {
+            for e in es {
+                rewrite_simd_wrappers_expr(e, wrappers);
+            }
+        }
+        ExprKind::ArrayRepeat { value, .. } => rewrite_simd_wrappers_expr(value, wrappers),
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                rewrite_simd_wrappers_expr(v, wrappers);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            rewrite_simd_wrappers_expr(base, wrappers);
+            for (_, v) in fields {
+                rewrite_simd_wrappers_expr(v, wrappers);
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            rewrite_simd_wrappers_expr(cond, wrappers);
+            rewrite_simd_wrappers_block(then_block, wrappers);
+            if let Some(eb) = else_branch {
+                rewrite_simd_wrappers_expr(eb, wrappers);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            rewrite_simd_wrappers_expr(scrutinee, wrappers);
+            for arm in arms {
+                if let Some(g) = &mut arm.guard {
+                    rewrite_simd_wrappers_expr(g, wrappers);
+                }
+                rewrite_simd_wrappers_expr(&mut arm.body, wrappers);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            rewrite_simd_wrappers_block(b, wrappers);
+        }
+        ExprKind::Loop { body, .. } => {
+            rewrite_simd_wrappers_block(body, wrappers);
+        }
+        ExprKind::Lambda { body, .. } => rewrite_simd_wrappers_expr(body, wrappers),
         _ => {}
     }
 }

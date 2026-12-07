@@ -157,7 +157,13 @@ pub fn compile_with_options(
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e == "o" || e == "obj");
-    let split_by_package = opts.output_kind == OutputKind::Executable
+    // Content-addressed SHA-256 incremental object cache (respects TAUT_NO_CACHE=1 / TAUT_NO_DISK_CACHE=1).
+    // Resolve up-front: when caching is disabled (pure cold build), keep a single unified LLVM IR
+    // module with `internal` linkage so LLVM performs full intra-module -O3 inlining and skips
+    // spawning per-package `clang -c` subprocesses.
+    let cache_dir = resolve_build_cache_dir(opts);
+    let split_by_package = cache_dir.is_some()
+        && opts.output_kind == OutputKind::Executable
         && is_host_target
         && !is_freestanding
         && !emit_obj_only_early
@@ -271,6 +277,15 @@ pub fn compile_with_options(
             || uses_net
             || uses_sys_core
             || ir_units.iter().any(|(_, u)| ir_uses_portable_text(u)));
+    let is_lib_export = matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
+    let uses_weak = is_lib_export || ir_units.iter().any(|(_, u)| ir_uses_weak_rt(u));
+    let uses_ext_list = is_lib_export
+        || uses_portable_text
+        || ir_units.iter().any(|(_, u)| ir_uses_ext_list_rt(u));
+    let uses_async = is_lib_export
+        || uses_sync
+        || uses_net
+        || ir_units.iter().any(|(_, u)| ir_uses_async_rt(u));
 
     let target_clang_args: Vec<String> = if let Some(rt) = &opts.resolved_target {
         rt.clang_compile_args()
@@ -301,7 +316,15 @@ pub fn compile_with_options(
         if opts.optimize_size && !opts.debug_info {
             rt_c.push_str("#define TAUT_RT_MINIMAL_SIZE 1\n");
         }
-        let is_lib_export = matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
+        if !uses_weak {
+            rt_c.push_str("#define TAUT_SKIP_WEAK 1\n");
+        }
+        if !uses_ext_list {
+            rt_c.push_str("#define TAUT_SKIP_EXT_LIST 1\n");
+        }
+        if !uses_async {
+            rt_c.push_str("#define TAUT_SKIP_ASYNC 1\n");
+        }
         if uses_sync {
             rt_c.push_str("#define TAUT_THREAD_SAFE 1\n#define TAUT_USE_SYNC 1\n");
         } else if is_lib_export {
@@ -454,8 +477,6 @@ pub fn compile_with_options(
         && !has_objc_sources
         && has_thin_lto_linker;
 
-    // Content-addressed SHA-256 incremental object cache (respects TAUT_NO_CACHE=1 / TAUT_NO_DISK_CACHE=1)
-    let cache_dir = resolve_build_cache_dir(opts);
     if let Some(cd) = &cache_dir {
         let _ = fs::create_dir_all(cd);
     }
@@ -481,7 +502,10 @@ pub fn compile_with_options(
         | ((uses_os as u16) << 5)
         | ((uses_http as u16) << 6)
         | ((use_tiny_scalar_rt as u16) << 7)
-        | ((uses_portable_text as u16) << 8);
+        | ((uses_portable_text as u16) << 8)
+        | ((uses_weak as u16) << 9)
+        | ((uses_ext_list as u16) << 10)
+        | ((uses_async as u16) << 11);
 
     let flags_tag = taut_syntax::cache::short_stable_tag(&flags_sig);
 
@@ -796,10 +820,11 @@ pub fn compile_with_options(
                     let tmp_rt_ref = &tmp_rt;
                     let rt_c_ref = rt_c.as_str();
 
+                    let rt_opt_flag = if use_thin_lto && opt_flag == "-O3" { "-O1" } else { opt_flag };
                     let rt_handle = s.spawn(move || -> (PathBuf, bool, bool) {
                         if let Some(cd) = cache_dir_ref {
                             let rt_key = sha256_hex_parts(&[
-                                b"rt-v2",
+                                b"rt-v3",
                                 rt_c_ref.as_bytes(),
                                 flags_sig_ref.as_bytes(),
                             ]);
@@ -815,7 +840,7 @@ pub fn compile_with_options(
                             }
                             let rt_tmp_obj = cd.join(format!("rt_tmp_{}_{}.o", pid, seq));
                             let mut crt = Command::new("clang");
-                            crt.arg(opt_flag).arg("-c");
+                            crt.arg(rt_opt_flag).arg("-c");
                             if use_gc_sections {
                                 crt.args(["-ffunction-sections", "-fdata-sections"]);
                             }
@@ -843,7 +868,7 @@ pub fn compile_with_options(
                         } else {
                             let rt_tmp_obj = std::env::temp_dir().join(format!("taut_rt_obj_{}_{}.o", pid, seq));
                             let mut crt = Command::new("clang");
-                            crt.arg(opt_flag).arg("-c");
+                            crt.arg(rt_opt_flag).arg("-c");
                             if use_gc_sections {
                                 crt.args(["-ffunction-sections", "-fdata-sections"]);
                             }

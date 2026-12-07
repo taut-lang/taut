@@ -214,6 +214,19 @@ fn ir_fits_tiny_scalar_rt(ir: &str) -> bool {
     true
 }
 
+fn ir_calls_any_sym(ir: &str, syms: &[&str]) -> bool {
+    for line in ir.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("declare ") || trimmed.starts_with(';') {
+            continue;
+        }
+        if syms.iter().any(|s| trimmed.contains(s)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Returns `true` if `ir` calls any symbol from `taut_portable_core.c`'s `TAUT_PORTABLE_TEXT`
 /// or `TAUT_PORTABLE_BUF` sections.
 fn ir_uses_portable_text(ir: &str) -> bool {
@@ -240,16 +253,29 @@ fn ir_uses_portable_text(ir: &str) -> bool {
         "@taut_buf_push_bytes_range(",
         "@taut_buf_push_byte(",
     ];
-    for line in ir.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("declare ") || trimmed.starts_with(';') {
-            continue;
-        }
-        if SYMS.iter().any(|s| trimmed.contains(s)) {
-            return true;
-        }
-    }
-    false
+    ir_calls_any_sym(ir, SYMS)
+}
+
+fn ir_uses_weak_rt(ir: &str) -> bool {
+    const SYMS: &[&str] = &["@taut_weak_"];
+    ir_calls_any_sym(ir, SYMS)
+}
+
+fn ir_uses_ext_list_rt(ir: &str) -> bool {
+    const SYMS: &[&str] = &[
+        "@taut_flat_",
+        "@taut_cstruct_",
+        "@taut_list_pop_shrink(",
+        "@taut_list_clear(",
+        "@taut_list_extend(",
+        "@taut_list_slice(",
+    ];
+    ir_calls_any_sym(ir, SYMS)
+}
+
+fn ir_uses_async_rt(ir: &str) -> bool {
+    const SYMS: &[&str] = &["@taut_async_", "@taut_cell_"];
+    ir_calls_any_sym(ir, SYMS)
 }
 
 fn sha256_hex_parts(parts: &[&[u8]]) -> String {

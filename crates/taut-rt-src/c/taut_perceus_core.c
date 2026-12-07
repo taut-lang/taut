@@ -1105,7 +1105,7 @@ void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) {
 #endif
 
 /* ===== Weak Reference Registry (Shared JIT + AOT + Wasm32) ===== */
-#if defined(TAUT_TARGET_FREESTANDING)
+#if defined(TAUT_TARGET_FREESTANDING) || defined(TAUT_SKIP_WEAK)
 static inline void taut_weak_invalidate_target(int64_t target) { (void)target; }
 static inline void taut_weak_release_cb(int64_t cb_addr) { (void)cb_addr; }
 static inline void taut_weak_retain_cb(int64_t cb_addr) { (void)cb_addr; }
@@ -1863,6 +1863,7 @@ int64_t taut_list_filled(int64_t len, int64_t init_val, int64_t elem_is_rc) {
     return (int64_t)(uintptr_t)fresh;
 }
 
+#ifndef TAUT_SKIP_EXT_LIST
 int64_t taut_flat_list_filled(int64_t len, int64_t elem_bytes, const void* init_ptr) {
     int64_t n = len < 0 ? 0 : len;
     int64_t stride = elem_bytes <= 0 ? 8 : elem_bytes;
@@ -2376,8 +2377,10 @@ int64_t taut_list_slice(int64_t ptr, int64_t start, int64_t end) {
     }
     return (int64_t)(uintptr_t)fresh;
 }
+#endif /* TAUT_SKIP_EXT_LIST */
 
 /* ===== Cell & Stackless AsyncFrame Runtime (Shared JIT + AOT) ===== */
+#ifndef TAUT_SKIP_ASYNC
 
 int64_t taut_async_frame_alloc(int64_t total_slots, int64_t poll_fn_ptr) {
     int64_t slots = total_slots < 4 ? 4 : total_slots;
@@ -2504,6 +2507,7 @@ int64_t taut_async_wait_hint(int64_t frame) {
     }
     return 0;
 }
+#endif /* TAUT_SKIP_ASYNC */
 
 #ifdef TAUT_INCLUDE_PORTABLE_CORE
 #  include "taut_portable_core.c"
