@@ -442,10 +442,11 @@ pub fn compile_with_options(
     });
 
     let has_thin_lto_linker = cfg!(target_os = "macos")
-        || Command::new("ld.lld")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success());
+        || (!windows_target
+            && Command::new("ld.lld")
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success()));
     let use_thin_lto = opts.output_kind == OutputKind::Executable
         && (opt_flag == "-O3" || opts.optimize_size)
         && !opts.debug_info
@@ -1093,7 +1094,10 @@ pub fn compile_with_options(
                 cmd.args(["-c", "-Wno-override-module", tmp_ll.to_str().unwrap()]);
             } else {
                 if opts.output_kind == OutputKind::SharedLib {
-                    cmd.args(["-shared", "-fPIC"]);
+                    cmd.arg("-shared");
+                    if !windows_target {
+                        cmd.arg("-fPIC");
+                    }
                 } else if use_thin_lto {
                     cmd.arg("-flto=thin");
                     if cfg!(target_os = "linux") && opts.linker.is_none() {
@@ -1109,6 +1113,8 @@ pub fn compile_with_options(
                 if use_gc_sections {
                     if apple_target {
                         cmd.arg("-Wl,-dead_strip");
+                    } else if windows_target {
+                        cmd.arg("-Wl,/OPT:REF");
                     } else {
                         cmd.arg("-Wl,--gc-sections");
                     }
@@ -1116,7 +1122,7 @@ pub fn compile_with_options(
                 if do_strip {
                     if apple_target {
                         cmd.args(["-Wl,-x", "-Wl,-S"]);
-                    } else {
+                    } else if !windows_target {
                         cmd.arg("-Wl,-s");
                     }
                 }
@@ -1141,8 +1147,13 @@ pub fn compile_with_options(
                 for dir in &opts.link_dirs {
                     cmd.arg(format!("-L{}", dir));
                 }
-                if is_target_win_bundle {
-                    cmd.arg("-lws2_32");
+                if windows_target || is_target_win_bundle {
+                    if uses_net || is_target_win_bundle {
+                        cmd.arg("-lws2_32");
+                    }
+                    if uses_http {
+                        cmd.arg("-lcurl");
+                    }
                 } else {
                     if uses_http {
                         cmd.args(["-lcurl", "-lpthread"]);
@@ -1226,9 +1237,19 @@ pub fn compile_with_options(
                         String::from_utf8_lossy(&out.stderr)
                     ))
                 } else {
+                    let produced_path = if windows_target
+                        && opts.output_kind == OutputKind::Executable
+                        && !emit_obj_only
+                        && !output_path.is_file()
+                        && output_path.with_extension("exe").is_file()
+                    {
+                        output_path.with_extension("exe")
+                    } else {
+                        output_path.to_path_buf()
+                    };
                     if let Some(ref cbin) = cached_bin_path {
                         let tmp_bin = cbin.with_extension(format!("{}.tmp", pid));
-                        if fs::copy(output_path, &tmp_bin).is_ok() {
+                        if fs::copy(&produced_path, &tmp_bin).is_ok() {
                             let _ = fs::rename(&tmp_bin, cbin);
                         }
                     }
@@ -1246,10 +1267,21 @@ pub fn compile_with_options(
     }
     res?;
 
+    let final_out_path = if windows_target
+        && opts.output_kind == OutputKind::Executable
+        && !emit_obj_only_early
+        && !output_path.is_file()
+        && output_path.with_extension("exe").is_file()
+    {
+        output_path.with_extension("exe")
+    } else {
+        output_path.to_path_buf()
+    };
+
     if let Some((ref fbin, ref fmeta)) = fast_bin_paths {
         let total_units = (cached_objects + compiled_objects).max(1);
         let tmp_fb = fbin.with_extension(format!("{}.{}.tmp", pid, seq));
-        if fs::copy(output_path, &tmp_fb).is_ok() {
+        if fs::copy(&final_out_path, &tmp_fb).is_ok() {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -1263,9 +1295,9 @@ pub fn compile_with_options(
         }
     }
 
-    let binary_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
+    let binary_bytes = fs::metadata(&final_out_path).map(|m| m.len()).unwrap_or(0);
     Ok(BuildArtifact {
-        output_path: output_path.display().to_string(),
+        output_path: final_out_path.display().to_string(),
         llvm_ir_bytes: total_ir_bytes,
         binary_bytes,
         opt_level: opt_flag.to_string(),

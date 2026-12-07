@@ -117,11 +117,20 @@ fn emit_llvm_ir_units_inner(
         .resolved_target
         .as_ref()
         .is_some_and(|t| t.freestanding);
+    let is_wasm_target = opts
+        .target_triple
+        .as_deref()
+        .is_some_and(|t| t.starts_with("wasm"))
+        || opts
+            .resolved_target
+            .as_ref()
+            .is_some_and(|t| t.arch.starts_with("wasm"));
     let has_entry_root = !opts.test_harness_fns.is_empty()
         || sync_fns.iter().any(|f| f.name == "main")
         || async_fns.iter().any(|f| f.name == "main");
     let prune_dead_fns = opts.output_kind == OutputKind::Executable
         && !is_freestanding
+        && !is_wasm_target
         && has_entry_root;
     let mut reachable_vtables: Option<BTreeSet<String>> = None;
     if prune_dead_fns {
