@@ -1916,6 +1916,7 @@ impl LowerCtx {
                                     args,
                                     var_types,
                                     ret_ty,
+                                    expected_ty,
                                     callee.span,
                                     sp,
                                 ) {
@@ -2167,6 +2168,7 @@ impl LowerCtx {
                     name: mono_name.clone(),
                     type_params: Vec::new(),
                     type_param_bounds: BTreeMap::new(),
+                    type_param_where: BTreeMap::new(),
                     type_param_defaults: BTreeMap::new(),
                     variants: Vec::new(),
                     span: tmpl.span,
@@ -2178,6 +2180,7 @@ impl LowerCtx {
                 spec.name = mono_name.clone();
                 spec.type_params.clear();
                 spec.type_param_bounds.clear();
+                spec.type_param_where.clear();
                 for v in &mut spec.variants {
                     let mangled_vname = format!("{}__{}", mono_name, v.name);
                     v.name = mangled_vname.clone();
@@ -2220,6 +2223,7 @@ impl LowerCtx {
                     name: mono_name.clone(),
                     type_params: Vec::new(),
                     type_param_bounds: BTreeMap::new(),
+                    type_param_where: BTreeMap::new(),
                     type_param_defaults: BTreeMap::new(),
                     fields: Vec::new(),
                     where_clauses: Vec::new(),
@@ -2230,6 +2234,7 @@ impl LowerCtx {
                 spec.name = mono_name.clone();
                 spec.type_params.clear();
                 spec.type_param_bounds.clear();
+                spec.type_param_where.clear();
                 for f in &mut spec.fields {
                     let st = subst_type(&f.ty, &subst);
                     f.ty = self.rewrite_generic_record_ty(&st);
@@ -2337,9 +2342,10 @@ impl LowerCtx {
                 es.iter().map(|e| self.rewrite_generic_record_ty(e)).collect(),
                 *span,
             ),
-            TypeExpr::Fn { params, ret, span } => TypeExpr::Fn {
+            TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
                 params: params.iter().map(|p| self.rewrite_generic_record_ty(p)).collect(),
                 ret: ret.as_ref().map(|r| Box::new(self.rewrite_generic_record_ty(r))),
+                effects: effects.clone(),
                 span: *span,
             },
         }
@@ -2356,6 +2362,40 @@ impl LowerCtx {
                 for (i, sp) in pats.iter_mut().enumerate() {
                     let ety = elems.get(i).cloned().unwrap_or_else(|| named_ty("Any"));
                     self.rewrite_pattern_generic_enums(sp, &ety);
+                }
+            }
+            Pattern::Record { name, fields, .. } => {
+                let (rec_key, rec_args) = match &base {
+                    TypeExpr::Named { name: sn, args: sa, .. } => {
+                        if self.generic_records.contains_key(sn) && !sa.is_empty() {
+                            let mono = self.ensure_record_monomorphized(sn, sa);
+                            *name = mono.clone();
+                            (mono, Vec::new())
+                        } else {
+                            if self.records.contains_key(sn)
+                                && sn.starts_with(&format!("{}__", name))
+                            {
+                                *name = sn.clone();
+                            }
+                            (sn.clone(), sa.clone())
+                        }
+                    }
+                    _ => (name.clone(), Vec::new()),
+                };
+                if let Some(rd) = self.records.get(&rec_key).cloned() {
+                    let mut tsubst = BTreeMap::new();
+                    for (tp, ta) in rd.type_params.iter().zip(rec_args.iter()) {
+                        tsubst.insert(tp.clone(), ta.clone());
+                    }
+                    for (fname, fpat) in fields.iter_mut() {
+                        let fty = rd
+                            .fields
+                            .iter()
+                            .find(|f| &f.name == fname)
+                            .map(|fd| subst_type(&fd.ty, &tsubst))
+                            .unwrap_or_else(|| named_ty("Any"));
+                        self.rewrite_pattern_generic_enums(fpat, &fty);
+                    }
                 }
             }
             Pattern::Variant { name, .. } => {
@@ -3236,6 +3276,7 @@ impl LowerCtx {
                 name: fn_name.clone(),
                 type_params: Vec::new(),
                 type_param_bounds: BTreeMap::new(),
+                type_param_where: BTreeMap::new(),
                 params,
                 ret_ty,
                 requires: Vec::new(),
@@ -3261,6 +3302,7 @@ impl LowerCtx {
         args: &[CallArg],
         var_types: &BTreeMap<String, TypeExpr>,
         ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
         callee_span: Span,
         sp: Span,
     ) -> Option<Expr> {
@@ -3824,6 +3866,724 @@ impl LowerCtx {
                 callee_span,
                 sp,
             ),
+            ("List" | "Option" | "Result", _, _) => self.lower_combinator_method(
+                tname,
+                rargs,
+                field,
+                lowered_target,
+                args,
+                var_types,
+                ret_ty,
+                expected_ty,
+                sp,
+            ),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn apply_combinator_cb(
+        &mut self,
+        cb_expr: &Expr,
+        arg_vals: Vec<(Expr, TypeExpr)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_out_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Expr {
+        if let ExprKind::Lambda { params, body, .. } = &cb_expr.kind {
+            if params.len() == arg_vals.len() && !expr_contains_return(body) {
+                let mut inner_vars = var_types.clone();
+                let mut bstmts = Vec::with_capacity(params.len());
+                for (p, (aval, aty)) in params.iter().zip(arg_vals.into_iter()) {
+                    let eff_ty = p
+                        .ty
+                        .as_ref()
+                        .filter(|t| t.display_name() != "Any")
+                        .cloned()
+                        .unwrap_or(aty);
+                    if p.name != "_" {
+                        inner_vars.insert(p.name.clone(), eff_ty.clone());
+                    }
+                    bstmts.push(Stmt::Let {
+                        name: p.name.clone(),
+                        ty: (eff_ty.display_name() != "Any").then_some(eff_ty),
+                        value: aval,
+                        is_mut: false,
+                        span: sp,
+                    });
+                }
+                let lowered_body = self.lower_expr(body, &inner_vars, ret_ty, expected_out_ty);
+                return Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: bstmts,
+                        tail: Some(Box::new(lowered_body)),
+                        span: sp,
+                    }),
+                    span: sp,
+                };
+            }
+        }
+        let mut inner_vars = var_types.clone();
+        let mut call_args = Vec::with_capacity(arg_vals.len());
+        let mut bstmts = Vec::new();
+        for (aval, aty) in arg_vals {
+            match &aval.kind {
+                ExprKind::Ident(s) => {
+                    if !inner_vars.contains_key(s) && aty.display_name() != "Any" {
+                        inner_vars.insert(s.clone(), aty);
+                    }
+                    call_args.push(CallArg { name: None, value: aval });
+                }
+                _ => {
+                    let aid = self.fresh_id();
+                    let aname = format!("__cba_{}", aid);
+                    if aty.display_name() != "Any" {
+                        inner_vars.insert(aname.clone(), aty.clone());
+                    }
+                    bstmts.push(Stmt::Let {
+                        name: aname.clone(),
+                        ty: (aty.display_name() != "Any").then_some(aty),
+                        value: aval,
+                        is_mut: false,
+                        span: sp,
+                    });
+                    call_args.push(CallArg {
+                        name: None,
+                        value: Expr { kind: ExprKind::Ident(aname), span: sp },
+                    });
+                }
+            }
+        }
+        let call_ast = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(cb_expr.clone()),
+                args: call_args,
+            },
+            span: sp,
+        };
+        let lowered_call = self.lower_expr(&call_ast, &inner_vars, ret_ty, expected_out_ty);
+        if bstmts.is_empty() {
+            lowered_call
+        } else {
+            Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: bstmts,
+                    tail: Some(Box::new(lowered_call)),
+                    span: sp,
+                }),
+                span: sp,
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_combinator_method(
+        &mut self,
+        tname: &str,
+        rargs: &[TypeExpr],
+        field: &str,
+        lowered_target: Expr,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Option<Expr> {
+        let mk_id = |n: String| Expr { kind: ExprKind::Ident(n), span: sp };
+        let mk_wrap = |ctor: &str, inner: Expr| Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr { kind: ExprKind::Ident(ctor.into()), span: sp }),
+                args: vec![CallArg { name: None, value: inner }],
+            },
+            span: sp,
+        };
+        match (tname, field, args.len()) {
+            ("Option", "map" | "and_then" | "filter" | "unwrap_or_else" | "or_else", 1) => {
+                let inner_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let cb = &args[0].value;
+                let id = self.fresh_id();
+                let v_var = format!("__cv_{}", id);
+                let out_var = format!("__cout_{}", id);
+                let (some_body, none_body, out_ty) = match field {
+                    "map" => {
+                        let mut u_ty = self.infer_combinator_cb_ret_ty(cb, &[inner_ty.clone()], var_types);
+                        if u_ty.display_name() == "Any" {
+                            if let Some(TypeExpr::Named { name, args: ea, .. }) = expected_ty {
+                                if name == "Option" {
+                                    if let Some(t0) = ea.first() {
+                                        u_ty = t0.clone();
+                                    }
+                                }
+                            }
+                        }
+                        let exp_u = (u_ty.display_name() != "Any").then_some(&u_ty);
+                        let mapped = self.apply_combinator_cb(
+                            cb,
+                            vec![(mk_id(v_var.clone()), inner_ty.clone())],
+                            var_types,
+                            ret_ty,
+                            exp_u,
+                            sp,
+                        );
+                        (
+                            mk_wrap("Some", mapped),
+                            mk_id("None".into()),
+                            generic_ty("Option", vec![u_ty]),
+                        )
+                    }
+                    "and_then" => {
+                        let mut o_ty = self.infer_combinator_cb_ret_ty(cb, &[inner_ty.clone()], var_types);
+                        if o_ty.display_name() == "Any" {
+                            if let Some(exp) = expected_ty {
+                                o_ty = exp.clone();
+                            }
+                        }
+                        let exp_o = (o_ty.display_name() != "Any").then_some(&o_ty);
+                        let res = self.apply_combinator_cb(
+                            cb,
+                            vec![(mk_id(v_var.clone()), inner_ty.clone())],
+                            var_types,
+                            ret_ty,
+                            exp_o,
+                            sp,
+                        );
+                        (res, mk_id("None".into()), o_ty)
+                    }
+                    "filter" => {
+                        let cond = self.apply_combinator_cb(
+                            cb,
+                            vec![(mk_id(v_var.clone()), inner_ty.clone())],
+                            var_types,
+                            ret_ty,
+                            Some(&named_ty("Bool")),
+                            sp,
+                        );
+                        let if_expr = Expr {
+                            kind: ExprKind::If {
+                                cond: Box::new(cond),
+                                then_block: Block {
+                                    stmts: vec![],
+                                    tail: Some(Box::new(mk_wrap("Some", mk_id(v_var.clone())))),
+                                    span: sp,
+                                },
+                                else_branch: Some(Box::new(Expr {
+                                    kind: ExprKind::Block(Block {
+                                        stmts: vec![],
+                                        tail: Some(Box::new(mk_id("None".into()))),
+                                        span: sp,
+                                    }),
+                                    span: sp,
+                                })),
+                            },
+                            span: sp,
+                        };
+                        (if_expr, mk_id("None".into()), generic_ty("Option", vec![inner_ty.clone()]))
+                    }
+                    "unwrap_or_else" => {
+                        let mut o_ty = inner_ty.clone();
+                        if o_ty.display_name() == "Any" {
+                            o_ty = self.infer_combinator_cb_ret_ty(cb, &[], var_types);
+                        }
+                        let exp_o = (o_ty.display_name() != "Any").then_some(&o_ty);
+                        let fb = self.apply_combinator_cb(cb, vec![], var_types, ret_ty, exp_o, sp);
+                        (mk_id(v_var.clone()), fb, o_ty)
+                    }
+                    "or_else" => {
+                        let o_ty = if inner_ty.display_name() != "Any" {
+                            generic_ty("Option", vec![inner_ty.clone()])
+                        } else {
+                            self.infer_combinator_cb_ret_ty(cb, &[], var_types)
+                        };
+                        let exp_o = (o_ty.display_name() != "Any").then_some(&o_ty);
+                        let fb = self.apply_combinator_cb(cb, vec![], var_types, ret_ty, exp_o, sp);
+                        (mk_wrap("Some", mk_id(v_var.clone())), fb, o_ty)
+                    }
+                    _ => return None,
+                };
+                let m_expr = Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(lowered_target),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "Some".into(),
+                                    binding: Some(v_var),
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: some_body,
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "None".into(),
+                                    binding: None,
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: none_body,
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                };
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![Stmt::Let {
+                            name: out_var.clone(),
+                            ty: (out_ty.display_name() != "Any").then_some(out_ty),
+                            value: m_expr,
+                            is_mut: false,
+                            span: sp,
+                        }],
+                        tail: Some(Box::new(mk_id(out_var))),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
+            ("Result", "map" | "map_err" | "and_then" | "unwrap_or_else" | "or_else", 1) => {
+                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+                let cb = &args[0].value;
+                let id = self.fresh_id();
+                let v_var = format!("__cv_{}", id);
+                let e_var = format!("__ce_{}", id);
+                let out_var = format!("__cout_{}", id);
+                let (ok_body, err_body, out_ty) = match field {
+                    "map" => {
+                        let u_ty = self.infer_combinator_cb_ret_ty(cb, &[ok_ty.clone()], var_types);
+                        let exp_u = (u_ty.display_name() != "Any").then_some(&u_ty);
+                        let mapped = self.apply_combinator_cb(
+                            cb,
+                            vec![(mk_id(v_var.clone()), ok_ty.clone())],
+                            var_types,
+                            ret_ty,
+                            exp_u,
+                            sp,
+                        );
+                        (
+                            mk_wrap("Ok", mapped),
+                            mk_wrap("Err", mk_id(e_var.clone())),
+                            generic_ty("Result", vec![u_ty, err_ty.clone()]),
+                        )
+                    }
+                    "map_err" => {
+                        let f_ty = self.infer_combinator_cb_ret_ty(cb, &[err_ty.clone()], var_types);
+                        let exp_f = (f_ty.display_name() != "Any").then_some(&f_ty);
+                        let mapped = self.apply_combinator_cb(
+                            cb,
+                            vec![(mk_id(e_var.clone()), err_ty.clone())],
+                            var_types,
+                            ret_ty,
+                            exp_f,
+                            sp,
+                        );
+                        (
+                            mk_wrap("Ok", mk_id(v_var.clone())),
+                            mk_wrap("Err", mapped),
+                            generic_ty("Result", vec![ok_ty.clone(), f_ty]),
+                        )
+                    }
+                    "and_then" => {
+                        let mut o_ty = self.infer_combinator_cb_ret_ty(cb, &[ok_ty.clone()], var_types);
+                        if o_ty.display_name() == "Any" {
+                            if let Some(exp) = expected_ty {
+                                o_ty = exp.clone();
+                            }
+                        }
+                        let exp_o = (o_ty.display_name() != "Any").then_some(&o_ty);
+                        let res = self.apply_combinator_cb(
+                            cb,
+                            vec![(mk_id(v_var.clone()), ok_ty.clone())],
+                            var_types,
+                            ret_ty,
+                            exp_o,
+                            sp,
+                        );
+                        (res, mk_wrap("Err", mk_id(e_var.clone())), o_ty)
+                    }
+                    "unwrap_or_else" => {
+                        let mut o_ty = ok_ty.clone();
+                        if o_ty.display_name() == "Any" {
+                            o_ty = self.infer_combinator_cb_ret_ty(cb, &[err_ty.clone()], var_types);
+                        }
+                        let exp_o = (o_ty.display_name() != "Any").then_some(&o_ty);
+                        let fb = self.apply_combinator_cb(
+                            cb,
+                            vec![(mk_id(e_var.clone()), err_ty.clone())],
+                            var_types,
+                            ret_ty,
+                            exp_o,
+                            sp,
+                        );
+                        (mk_id(v_var.clone()), fb, o_ty)
+                    }
+                    "or_else" => {
+                        let mut o_ty = self.infer_combinator_cb_ret_ty(cb, &[err_ty.clone()], var_types);
+                        if o_ty.display_name() == "Any" {
+                            if let Some(exp) = expected_ty {
+                                o_ty = exp.clone();
+                            }
+                        }
+                        let exp_o = (o_ty.display_name() != "Any").then_some(&o_ty);
+                        let fb = self.apply_combinator_cb(
+                            cb,
+                            vec![(mk_id(e_var.clone()), err_ty.clone())],
+                            var_types,
+                            ret_ty,
+                            exp_o,
+                            sp,
+                        );
+                        (mk_wrap("Ok", mk_id(v_var.clone())), fb, o_ty)
+                    }
+                    _ => return None,
+                };
+                let m_expr = Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(lowered_target),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "Ok".into(),
+                                    binding: Some(v_var),
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: ok_body,
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant {
+                                    name: "Err".into(),
+                                    binding: Some(e_var),
+                                    span: sp,
+                                }],
+                                guard: None,
+                                body: err_body,
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                };
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![Stmt::Let {
+                            name: out_var.clone(),
+                            ty: (out_ty.display_name() != "Any").then_some(out_ty),
+                            value: m_expr,
+                            is_mut: false,
+                            span: sp,
+                        }],
+                        tail: Some(Box::new(mk_id(out_var))),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
+            ("List", "map" | "filter" | "any" | "all", 1) | ("List", "fold", 2) => {
+                let elem_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let id = self.fresh_id();
+                let src_var = format!("__csrc_{}", id);
+                let len_var = format!("__clen_{}", id);
+                let idx_var = format!("__ci_{}", id);
+                let el_var = format!("__cel_{}", id);
+                let out_var = format!("__cout_{}", id);
+                let src_list_ty = generic_ty("List", vec![elem_ty.clone()]);
+                let mut loop_vars = var_types.clone();
+                loop_vars.insert(src_var.clone(), src_list_ty.clone());
+                loop_vars.insert(len_var.clone(), named_ty("Int"));
+                loop_vars.insert(idx_var.clone(), named_ty("Int"));
+                loop_vars.insert(el_var.clone(), elem_ty.clone());
+
+                let cb_raw = if field == "fold" { &args[1].value } else { &args[0].value };
+                let mut pre_stmts = vec![
+                    Stmt::Let {
+                        name: src_var.clone(),
+                        ty: Some(src_list_ty),
+                        value: lowered_target,
+                        is_mut: false,
+                        span: sp,
+                    },
+                    Stmt::Let {
+                        name: len_var.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(mk_id("len".into())),
+                                args: vec![CallArg { name: None, value: mk_id(src_var.clone()) }],
+                            },
+                            span: sp,
+                        },
+                        is_mut: false,
+                        span: sp,
+                    },
+                    Stmt::Let {
+                        name: idx_var.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr { kind: ExprKind::Int(0), span: sp },
+                        is_mut: true,
+                        span: sp,
+                    },
+                ];
+                let cb_eff = if matches!(cb_raw.kind, ExprKind::Lambda { .. } | ExprKind::Ident(_)) {
+                    cb_raw.clone()
+                } else {
+                    let cb_var = format!("__ccb_{}", id);
+                    let cb_ty = self.infer_expr_ty(cb_raw, var_types);
+                    let lcb = self.lower_expr(cb_raw, var_types, ret_ty, None);
+                    if cb_ty.display_name() != "Any" {
+                        loop_vars.insert(cb_var.clone(), cb_ty.clone());
+                    }
+                    pre_stmts.push(Stmt::Let {
+                        name: cb_var.clone(),
+                        ty: (cb_ty.display_name() != "Any").then_some(cb_ty),
+                        value: lcb,
+                        is_mut: false,
+                        span: sp,
+                    });
+                    mk_id(cb_var)
+                };
+
+                let el_stmt = Stmt::Let {
+                    name: el_var.clone(),
+                    ty: (elem_ty.display_name() != "Any").then_some(elem_ty.clone()),
+                    value: Expr {
+                        kind: ExprKind::Index {
+                            target: Box::new(mk_id(src_var.clone())),
+                            index: Box::new(mk_id(idx_var.clone())),
+                        },
+                        span: sp,
+                    },
+                    is_mut: false,
+                    span: sp,
+                };
+                let inc_stmt = Stmt::Assign {
+                    target: mk_id(idx_var.clone()),
+                    op: AssignOp::Set,
+                    value: Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Add,
+                            left: Box::new(mk_id(idx_var.clone())),
+                            right: Box::new(Expr { kind: ExprKind::Int(1), span: sp }),
+                        },
+                        span: sp,
+                    },
+                    span: sp,
+                };
+
+                let mut body_stmts = vec![el_stmt];
+                match field {
+                    "map" => {
+                        let mut u_ty = self.infer_combinator_cb_ret_ty(&cb_eff, &[elem_ty.clone()], &loop_vars);
+                        if u_ty.display_name() == "Any" {
+                            if let Some(TypeExpr::Named { name, args: ea, .. }) = expected_ty {
+                                if name == "List" {
+                                    if let Some(t0) = ea.first() {
+                                        u_ty = t0.clone();
+                                    }
+                                }
+                            }
+                        }
+                        let out_list_ty = generic_ty("List", vec![u_ty.clone()]);
+                        loop_vars.insert(out_var.clone(), out_list_ty.clone());
+                        pre_stmts.push(Stmt::Let {
+                            name: out_var.clone(),
+                            ty: Some(out_list_ty),
+                            value: Expr { kind: ExprKind::List(vec![]), span: sp },
+                            is_mut: true,
+                            span: sp,
+                        });
+                        let exp_u = (u_ty.display_name() != "Any").then_some(&u_ty);
+                        let mapped = self.apply_combinator_cb(
+                            &cb_eff,
+                            vec![(mk_id(el_var), elem_ty)],
+                            &loop_vars,
+                            ret_ty,
+                            exp_u,
+                            sp,
+                        );
+                        body_stmts.push(Stmt::Assign {
+                            target: mk_id(out_var.clone()),
+                            op: AssignOp::Set,
+                            value: Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(mk_id("push".into())),
+                                    args: vec![
+                                        CallArg { name: None, value: mk_id(out_var.clone()) },
+                                        CallArg { name: None, value: mapped },
+                                    ],
+                                },
+                                span: sp,
+                            },
+                            span: sp,
+                        });
+                    }
+                    "filter" => {
+                        let out_list_ty = generic_ty("List", vec![elem_ty.clone()]);
+                        loop_vars.insert(out_var.clone(), out_list_ty.clone());
+                        pre_stmts.push(Stmt::Let {
+                            name: out_var.clone(),
+                            ty: Some(out_list_ty),
+                            value: Expr { kind: ExprKind::List(vec![]), span: sp },
+                            is_mut: true,
+                            span: sp,
+                        });
+                        let pred = self.apply_combinator_cb(
+                            &cb_eff,
+                            vec![(mk_id(el_var.clone()), elem_ty)],
+                            &loop_vars,
+                            ret_ty,
+                            Some(&named_ty("Bool")),
+                            sp,
+                        );
+                        body_stmts.push(Stmt::Expr {
+                            expr: Expr {
+                                kind: ExprKind::If {
+                                    cond: Box::new(pred),
+                                    then_block: Block {
+                                        stmts: vec![Stmt::Assign {
+                                            target: mk_id(out_var.clone()),
+                                            op: AssignOp::Set,
+                                            value: Expr {
+                                                kind: ExprKind::Call {
+                                                    callee: Box::new(mk_id("push".into())),
+                                                    args: vec![
+                                                        CallArg { name: None, value: mk_id(out_var.clone()) },
+                                                        CallArg { name: None, value: mk_id(el_var) },
+                                                    ],
+                                                },
+                                                span: sp,
+                                            },
+                                            span: sp,
+                                        }],
+                                        tail: None,
+                                        span: sp,
+                                    },
+                                    else_branch: None,
+                                },
+                                span: sp,
+                            },
+                            is_discard: false,
+                            span: sp,
+                        });
+                    }
+                    "fold" => {
+                        let mut acc_ty = self.infer_expr_ty(&args[0].value, var_types);
+                        if acc_ty.display_name() == "Any" {
+                            if let Some(exp) = expected_ty {
+                                acc_ty = exp.clone();
+                            }
+                        }
+                        let exp_acc = (acc_ty.display_name() != "Any").then_some(&acc_ty);
+                        let init_val = self.lower_expr(&args[0].value, var_types, ret_ty, exp_acc);
+                        if acc_ty.display_name() != "Any" {
+                            loop_vars.insert(out_var.clone(), acc_ty.clone());
+                        }
+                        pre_stmts.push(Stmt::Let {
+                            name: out_var.clone(),
+                            ty: (acc_ty.display_name() != "Any").then_some(acc_ty.clone()),
+                            value: init_val,
+                            is_mut: true,
+                            span: sp,
+                        });
+                        let next_acc = self.apply_combinator_cb(
+                            &cb_eff,
+                            vec![(mk_id(out_var.clone()), acc_ty.clone()), (mk_id(el_var), elem_ty)],
+                            &loop_vars,
+                            ret_ty,
+                            exp_acc,
+                            sp,
+                        );
+                        body_stmts.push(Stmt::Assign {
+                            target: mk_id(out_var.clone()),
+                            op: AssignOp::Set,
+                            value: next_acc,
+                            span: sp,
+                        });
+                    }
+                    "any" | "all" => {
+                        let is_any = field == "any";
+                        loop_vars.insert(out_var.clone(), named_ty("Bool"));
+                        pre_stmts.push(Stmt::Let {
+                            name: out_var.clone(),
+                            ty: Some(named_ty("Bool")),
+                            value: Expr { kind: ExprKind::Bool(!is_any), span: sp },
+                            is_mut: true,
+                            span: sp,
+                        });
+                        let pred = self.apply_combinator_cb(
+                            &cb_eff,
+                            vec![(mk_id(el_var), elem_ty)],
+                            &loop_vars,
+                            ret_ty,
+                            Some(&named_ty("Bool")),
+                            sp,
+                        );
+                        let trigger = if is_any {
+                            pred
+                        } else {
+                            Expr {
+                                kind: ExprKind::Unary { op: UnOp::Not, expr: Box::new(pred) },
+                                span: sp,
+                            }
+                        };
+                        body_stmts.push(Stmt::Expr {
+                            expr: Expr {
+                                kind: ExprKind::If {
+                                    cond: Box::new(trigger),
+                                    then_block: Block {
+                                        stmts: vec![
+                                            Stmt::Assign {
+                                                target: mk_id(out_var.clone()),
+                                                op: AssignOp::Set,
+                                                value: Expr { kind: ExprKind::Bool(is_any), span: sp },
+                                                span: sp,
+                                            },
+                                            Stmt::Break { span: sp },
+                                        ],
+                                        tail: None,
+                                        span: sp,
+                                    },
+                                    else_branch: None,
+                                },
+                                span: sp,
+                            },
+                            is_discard: false,
+                            span: sp,
+                        });
+                    }
+                    _ => return None,
+                }
+                body_stmts.push(inc_stmt);
+                pre_stmts.push(Stmt::While {
+                    cond: Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Lt,
+                            left: Box::new(mk_id(idx_var)),
+                            right: Box::new(mk_id(len_var)),
+                        },
+                        span: sp,
+                    },
+                    invariants: vec![],
+                    decreases: None,
+                    body: Block { stmts: body_stmts, tail: None, span: sp },
+                    span: sp,
+                });
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: pre_stmts,
+                        tail: Some(Box::new(mk_id(out_var))),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
             _ => None,
         }
     }
@@ -4361,6 +5121,7 @@ impl LowerCtx {
                 name: fn_name.clone(),
                 type_params: Vec::new(),
                 type_param_bounds: BTreeMap::new(),
+                type_param_where: BTreeMap::new(),
                 params,
                 ret_ty: Some(named_ty("Bytes")),
                 requires: Vec::new(),
@@ -4474,6 +5235,7 @@ impl LowerCtx {
                 name: fn_name.clone(),
                 type_params: Vec::new(),
                 type_param_bounds: BTreeMap::new(),
+                type_param_where: BTreeMap::new(),
                 params,
                 ret_ty: None,
                 requires: Vec::new(),
@@ -5574,8 +6336,70 @@ fn collect_pattern_names(pat: &Pattern, out: &mut BTreeSet<String>) {
                 collect_pattern_names(p, out);
             }
         }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                collect_pattern_names(p, out);
+            }
+        }
         _ => {}
     }
+}
+
+fn expr_contains_return(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_contains_return(b),
+        ExprKind::If { cond, then_block, else_branch } => {
+            expr_contains_return(cond)
+                || block_contains_return(then_block)
+                || else_branch.as_deref().is_some_and(expr_contains_return)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_contains_return(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(expr_contains_return)
+                        || expr_contains_return(&a.body)
+                })
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            expr_contains_return(left) || expr_contains_return(right)
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::ArrayRepeat { value: inner, .. } => expr_contains_return(inner),
+        ExprKind::Call { callee, args } => {
+            expr_contains_return(callee) || args.iter().any(|a| expr_contains_return(&a.value))
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_return),
+        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_contains_return(v)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_contains_return(base) || fields.iter().any(|(_, v)| expr_contains_return(v))
+        }
+        ExprKind::Lambda { .. } => false,
+        _ => false,
+    }
+}
+
+fn block_contains_return(blk: &Block) -> bool {
+    blk.stmts.iter().any(|s| match s {
+        Stmt::Return { .. } => true,
+        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
+            expr_contains_return(value)
+        }
+        Stmt::Expr { expr, .. } => expr_contains_return(expr),
+        Stmt::While { cond, body, .. } => expr_contains_return(cond) || block_contains_return(body),
+        Stmt::For { iter, body, .. } => expr_contains_return(iter) || block_contains_return(body),
+        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            block_contains_return(body)
+        }
+        _ => false,
+    }) || blk.tail.as_deref().is_some_and(expr_contains_return)
 }
 
 pub(super) fn find_mutably_captured_vars_in_block(blk: &Block) -> BTreeSet<String> {

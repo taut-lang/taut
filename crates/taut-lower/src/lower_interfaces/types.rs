@@ -393,6 +393,7 @@ impl LowerCtx {
                 TypeExpr::Fn {
                     params: resolved_params,
                     ret: inferred_ret,
+                    effects: Vec::new(),
                     span: expr.span,
                 }
             }
@@ -554,6 +555,7 @@ impl LowerCtx {
                                     return TypeExpr::Fn {
                                         params: ps,
                                         ret: sig.ret_ty.clone().map(Box::new),
+                                        effects: Vec::new(),
                                         span: expr.span,
                                     };
                                 }
@@ -1087,6 +1089,24 @@ impl LowerCtx {
                                 let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
                                 return generic_ty("Option", vec![elem]);
                             }
+                            ("List", "map", 1) => {
+                                let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                let out_elem = self.infer_combinator_cb_ret_ty(&args[0].value, &[elem], var_types);
+                                return generic_ty("List", vec![out_elem]);
+                            }
+                            ("List", "filter", 1) => {
+                                let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                return generic_ty("List", vec![elem]);
+                            }
+                            ("List", "fold", 2) => {
+                                let acc_ty = self.infer_expr_ty(&args[0].value, var_types);
+                                if acc_ty.display_name() != "Any" {
+                                    return acc_ty;
+                                }
+                                let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                return self.infer_combinator_cb_ret_ty(&args[1].value, &[acc_ty, elem], var_types);
+                            }
+                            ("List", "any" | "all", 1) => return named_ty("Bool"),
                             ("Option", "is_some" | "is_none", 0) => return named_ty("Bool"),
                             ("Option", "unwrap_or", 1) => {
                                 let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -1094,6 +1114,33 @@ impl LowerCtx {
                                     return inner;
                                 }
                                 return self.infer_expr_ty(&args[0].value, var_types);
+                            }
+                            ("Option", "unwrap_or_else", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                if inner.display_name() != "Any" {
+                                    return inner;
+                                }
+                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[], var_types);
+                            }
+                            ("Option", "map", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                let out = self.infer_combinator_cb_ret_ty(&args[0].value, &[inner], var_types);
+                                return generic_ty("Option", vec![out]);
+                            }
+                            ("Option", "and_then", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[inner], var_types);
+                            }
+                            ("Option", "filter", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                return generic_ty("Option", vec![inner]);
+                            }
+                            ("Option", "or_else", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                if inner.display_name() != "Any" {
+                                    return generic_ty("Option", vec![inner]);
+                                }
+                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[], var_types);
                             }
                             ("Option", "ok_or", 1) => {
                                 let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -1107,6 +1154,34 @@ impl LowerCtx {
                                     return inner;
                                 }
                                 return self.infer_expr_ty(&args[0].value, var_types);
+                            }
+                            ("Result", "unwrap_or_else", 1) => {
+                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                if inner.display_name() != "Any" {
+                                    return inner;
+                                }
+                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[err_ty], var_types);
+                            }
+                            ("Result", "map", 1) => {
+                                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+                                let out_ok = self.infer_combinator_cb_ret_ty(&args[0].value, &[ok_ty], var_types);
+                                return generic_ty("Result", vec![out_ok, err_ty]);
+                            }
+                            ("Result", "map_err", 1) => {
+                                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+                                let out_err = self.infer_combinator_cb_ret_ty(&args[0].value, &[err_ty], var_types);
+                                return generic_ty("Result", vec![ok_ty, out_err]);
+                            }
+                            ("Result", "and_then", 1) => {
+                                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[ok_ty], var_types);
+                            }
+                            ("Result", "or_else", 1) => {
+                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[err_ty], var_types);
                             }
                             ("Result", "ok", 0) => {
                                 let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
@@ -1277,6 +1352,44 @@ impl LowerCtx {
         Vec::new()
     }
 
+    #[inline(never)]
+    pub(super) fn infer_combinator_cb_ret_ty(
+        &self,
+        cb_expr: &Expr,
+        param_tys: &[TypeExpr],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> TypeExpr {
+        if let ExprKind::Lambda { params, ret_ty, body, .. } = &cb_expr.kind {
+            if let Some(rt) = ret_ty {
+                return rt.clone();
+            }
+            let mut inner = var_types.clone();
+            for (p, pty) in params.iter().zip(param_tys.iter()) {
+                let eff = p
+                    .ty
+                    .as_ref()
+                    .filter(|t| t.display_name() != "Any")
+                    .cloned()
+                    .unwrap_or_else(|| pty.clone());
+                if p.name != "_" {
+                    inner.insert(p.name.clone(), eff);
+                }
+            }
+            return self.infer_expr_ty(body, &inner);
+        }
+        if let TypeExpr::Fn { ret: Some(r), .. } = self.resolve_alias(&self.infer_expr_ty(cb_expr, var_types)) {
+            return *r;
+        }
+        if let ExprKind::Ident(fname) = &cb_expr.kind {
+            if let Some(sig) = self.fn_sigs.get(fname) {
+                if let Some(rt) = &sig.ret_ty {
+                    return rt.clone();
+                }
+            }
+        }
+        named_ty("Any")
+    }
+
     pub(super) fn bind_pattern_vars(&self, scrutinee_ty: &TypeExpr, pat: &Pattern, vars: &mut BTreeMap<String, TypeExpr>) {
         let base = self.resolve_alias(scrutinee_ty);
         match pat {
@@ -1305,6 +1418,33 @@ impl LowerCtx {
                 for (i, sp) in patterns.iter().enumerate() {
                     let pty = ptys.get(i).cloned().unwrap_or_else(|| named_ty("Any"));
                     self.bind_pattern_vars(&pty, sp, vars);
+                }
+            }
+            Pattern::Record { name, fields, .. } => {
+                let (rname, rargs) = match &base {
+                    TypeExpr::Named { name: sn, args, .. } => (sn.as_str(), args.as_slice()),
+                    _ => (name.as_str(), &[][..]),
+                };
+                let rec = self
+                    .records
+                    .get(rname)
+                    .or_else(|| self.generic_records.get(rname))
+                    .or_else(|| {
+                        let short = name.rsplit('.').next().unwrap_or(name);
+                        self.records.get(short).or_else(|| self.generic_records.get(short))
+                    });
+                let mut tsubst = BTreeMap::new();
+                if let Some(rd) = rec {
+                    for (tp, ta) in rd.type_params.iter().zip(rargs.iter()) {
+                        tsubst.insert(tp.clone(), ta.clone());
+                    }
+                }
+                for (fname, fpat) in fields {
+                    let fty = rec
+                        .and_then(|rd| rd.fields.iter().find(|f| &f.name == fname))
+                        .map(|fd| subst_type(&fd.ty, &tsubst))
+                        .unwrap_or_else(|| named_ty("Any"));
+                    self.bind_pattern_vars(&fty, fpat, vars);
                 }
             }
             _ => {}
@@ -1886,6 +2026,7 @@ impl LowerCtx {
             spec.name = mono_name.clone();
             spec.type_params.clear();
             spec.type_param_bounds.clear();
+            spec.type_param_where.clear();
             let _ = eval_comptime_in_fn(&self.comptime_ctx, &mut spec);
             self.fn_sigs.insert(mono_name.clone(), spec.clone());
             self.mono_queue.push_back(spec);

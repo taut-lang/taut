@@ -106,6 +106,11 @@ pub(super) fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>
                 collect_pattern_bindings(p, out);
             }
         }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                collect_pattern_bindings(p, out);
+            }
+        }
         _ => {}
     }
 }
@@ -133,6 +138,15 @@ pub(super) fn rewrite_pattern_bindings(
         }
         Pattern::Tuple(ps, _) => {
             for p in ps {
+                rewrite_pattern_bindings(p, bindings, vis);
+            }
+        }
+        Pattern::Record { name, fields, span, .. } => {
+            if let Some((resolved, pkgs)) = resolve_qualified_symbol(name, bindings) {
+                *name = resolved;
+                record_qualified_span(vis, *span, pkgs);
+            }
+            for (_, p) in fields {
                 rewrite_pattern_bindings(p, bindings, vis);
             }
         }

@@ -1724,6 +1724,7 @@ pub(super) fn collect_eq_impls(prog: &Program) -> (BTreeMap<String, EqImplEntry>
                                 name: im.name.clone(),
                                 type_params: imp.type_params.clone(),
                                 type_param_bounds: imp.type_param_bounds.clone(),
+                                type_param_where: imp.type_param_where.clone(),
                                 params: im.params.clone(),
                                 ret_ty: im.ret_ty.clone(),
                                 requires: im.requires.clone(),

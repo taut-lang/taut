@@ -1220,6 +1220,7 @@ fn synthesize_record_where_helpers(program: &Program, target_records: &BTreeSet<
                     name: helper_name.clone(),
                     type_params: Vec::new(),
                     type_param_bounds: BTreeMap::new(),
+                    type_param_where: BTreeMap::new(),
                     params: vec![ParamDecl {
                         name: "self".into(),
                         is_inout: false,

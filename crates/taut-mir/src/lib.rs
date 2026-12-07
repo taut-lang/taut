@@ -1643,6 +1643,9 @@ impl<'a> FnLowerer<'a> {
                     }
 
                     // 3. Receiver method call (`recv.method(args)` / `s.field.method(args)`)
+                    if let Some(comb_res) = self.try_lower_combinator_method(target, field, args, expr.span) {
+                        return comb_res;
+                    }
                     let recv = self.lower_expr(target, None)?;
                     let mut avs = Vec::with_capacity(args.len());
                     for a in args {
@@ -2540,7 +2543,569 @@ impl<'a> FnLowerer<'a> {
                     self.lower_pattern_test_and_bind(ev, sp, fail_bb);
                 }
             }
+            Pattern::Record { fields, .. } => {
+                for (fname, sp) in fields {
+                    let fv = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::FieldLoad {
+                        dst: fv,
+                        target: val,
+                        field: fname.clone(),
+                        ty: MirType::Any,
+                    });
+                    self.lower_pattern_test_and_bind(fv, sp, fail_bb);
+                }
+            }
         }
+    }
+
+    #[inline(never)]
+    fn build_combinator_apply_expr(fn_expr: &Expr, arg_exprs: Vec<Expr>, sp: Span) -> Expr {
+        if let ExprKind::Lambda { params, body, .. } = &fn_expr.kind {
+            if params.len() == arg_exprs.len() {
+                let mut stmts = Vec::with_capacity(params.len());
+                for (p, a) in params.iter().zip(arg_exprs) {
+                    if p.name != "_" {
+                        stmts.push(Stmt::Let {
+                            name: p.name.clone(),
+                            ty: p.ty.clone(),
+                            value: a,
+                            is_mut: false,
+                            span: sp,
+                        });
+                    } else {
+                        stmts.push(Stmt::Expr {
+                            expr: a,
+                            is_discard: true,
+                            span: sp,
+                        });
+                    }
+                }
+                return Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts,
+                        tail: Some(body.clone()),
+                        span: sp,
+                    }),
+                    span: sp,
+                };
+            }
+        }
+        Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(fn_expr.clone()),
+                args: arg_exprs
+                    .into_iter()
+                    .map(|value| CallArg { name: None, value })
+                    .collect(),
+            },
+            span: sp,
+        }
+    }
+
+    /// Lowers zero-import functional combinators (`Option`/`Result`/`List`: `map`, `filter`,
+    /// `and_then`, `map_err`, `unwrap_or_else`, `or_else`, `fold`, `any`, `all`) directly into
+    /// Shared-MIR control flow with inline lambda beta-reduction so they run natively in
+    /// Playground WASM and Shared-MIR without closure heap allocations.
+    #[inline(never)]
+    fn try_lower_combinator_method(
+        &mut self,
+        target: &Expr,
+        field: &str,
+        args: &[CallArg],
+        sp: Span,
+    ) -> Option<Option<MirVal>> {
+        let is_comb = matches!(
+            (field, args.len()),
+            ("map" | "filter" | "and_then" | "map_err" | "unwrap_or_else" | "or_else" | "any" | "all", 1)
+                | ("fold", 2)
+        );
+        if !is_comb {
+            return None;
+        }
+        let recv_val = match self.lower_expr(target, None) {
+            Some(v) => v,
+            None => return Some(None),
+        };
+        // Never shadow user-defined record methods (e.g. a custom `Stream.map` or `Iter.filter`)
+        if let Some(rn) = self.val_records.get(&recv_val) {
+            if self.fn_ret_types.contains_key(&format!("{}.{}", rn, field)) {
+                return None;
+            }
+        }
+        let cid = self.next_val;
+        let recv_name = format!("__comb_r_{}", cid);
+        let recv_slot = self.alloc_local_slot(&recv_name, self.val_ty(recv_val));
+        self.emit(MirInst::StoreLocal {
+            name: recv_slot,
+            val: recv_val,
+        });
+        let recv_ident = Expr {
+            kind: ExprKind::Ident(recv_name),
+            span: sp,
+        };
+        let mk_ident = |n: &str| Expr {
+            kind: ExprKind::Ident(n.to_string()),
+            span: sp,
+        };
+        let mk_call = |fname: &str, a: Vec<Expr>| Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(mk_ident(fname)),
+                args: a.into_iter().map(|value| CallArg { name: None, value }).collect(),
+            },
+            span: sp,
+        };
+
+        let desugared = match field {
+            "map" => {
+                let fn_e = &args[0].value;
+                let v = format!("__cm_v_{}", cid);
+                let e = format!("__cm_e_{}", cid);
+                let out_n = format!("__cm_out_{}", cid);
+                let elem_n = format!("__cm_x_{}", cid);
+                let list_loop = Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![
+                            Stmt::Let {
+                                name: out_n.clone(),
+                                ty: None,
+                                value: Expr { kind: ExprKind::List(Vec::new()), span: sp },
+                                is_mut: true,
+                                span: sp,
+                            },
+                            Stmt::For {
+                                binding: ForBinding::Ident(elem_n.clone()),
+                                iter: recv_ident.clone(),
+                                step: None,
+                                invariants: Vec::new(),
+                                decreases: None,
+                                body: Block {
+                                    stmts: vec![Stmt::Assign {
+                                        target: mk_ident(&out_n),
+                                        op: AssignOp::Set,
+                                        value: mk_call(
+                                            "push",
+                                            vec![
+                                                mk_ident(&out_n),
+                                                Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&elem_n)], sp),
+                                            ],
+                                        ),
+                                        span: sp,
+                                    }],
+                                    tail: None,
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                        ],
+                        tail: Some(Box::new(mk_ident(&out_n))),
+                        span: sp,
+                    }),
+                    span: sp,
+                };
+                Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(recv_ident),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Some".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: mk_call("Some", vec![Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&v)], sp)]),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "None".into(), binding: None, span: sp }],
+                                guard: None,
+                                body: mk_ident("None"),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Ok".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: mk_call("Ok", vec![Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&v)], sp)]),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Err".into(), binding: Some(e.clone()), span: sp }],
+                                guard: None,
+                                body: mk_call("Err", vec![mk_ident(&e)]),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Wildcard(sp)],
+                                guard: None,
+                                body: list_loop,
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                }
+            }
+            "filter" => {
+                let fn_e = &args[0].value;
+                let v = format!("__cf_v_{}", cid);
+                let out_n = format!("__cf_out_{}", cid);
+                let elem_n = format!("__cf_x_{}", cid);
+                let list_loop = Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![
+                            Stmt::Let {
+                                name: out_n.clone(),
+                                ty: None,
+                                value: Expr { kind: ExprKind::List(Vec::new()), span: sp },
+                                is_mut: true,
+                                span: sp,
+                            },
+                            Stmt::For {
+                                binding: ForBinding::Ident(elem_n.clone()),
+                                iter: recv_ident.clone(),
+                                step: None,
+                                invariants: Vec::new(),
+                                decreases: None,
+                                body: Block {
+                                    stmts: vec![Stmt::Expr {
+                                        expr: Expr {
+                                            kind: ExprKind::If {
+                                                cond: Box::new(Self::build_combinator_apply_expr(
+                                                    fn_e,
+                                                    vec![mk_ident(&elem_n)],
+                                                    sp,
+                                                )),
+                                                then_block: Block {
+                                                    stmts: vec![Stmt::Assign {
+                                                        target: mk_ident(&out_n),
+                                                        op: AssignOp::Set,
+                                                        value: mk_call("push", vec![mk_ident(&out_n), mk_ident(&elem_n)]),
+                                                        span: sp,
+                                                    }],
+                                                    tail: None,
+                                                    span: sp,
+                                                },
+                                                else_branch: None,
+                                            },
+                                            span: sp,
+                                        },
+                                        is_discard: false,
+                                        span: sp,
+                                    }],
+                                    tail: None,
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                        ],
+                        tail: Some(Box::new(mk_ident(&out_n))),
+                        span: sp,
+                    }),
+                    span: sp,
+                };
+                Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(recv_ident),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Some".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::If {
+                                        cond: Box::new(Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&v)], sp)),
+                                        then_block: Block {
+                                            stmts: Vec::new(),
+                                            tail: Some(Box::new(mk_call("Some", vec![mk_ident(&v)]))),
+                                            span: sp,
+                                        },
+                                        else_branch: Some(Box::new(mk_ident("None"))),
+                                    },
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "None".into(), binding: None, span: sp }],
+                                guard: None,
+                                body: mk_ident("None"),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Wildcard(sp)],
+                                guard: None,
+                                body: list_loop,
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                }
+            }
+            "and_then" => {
+                let fn_e = &args[0].value;
+                let v = format!("__cat_v_{}", cid);
+                let e = format!("__cat_e_{}", cid);
+                Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(recv_ident),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Some".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&v)], sp),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "None".into(), binding: None, span: sp }],
+                                guard: None,
+                                body: mk_ident("None"),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Ok".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&v)], sp),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Err".into(), binding: Some(e.clone()), span: sp }],
+                                guard: None,
+                                body: mk_call("Err", vec![mk_ident(&e)]),
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                }
+            }
+            "map_err" => {
+                let fn_e = &args[0].value;
+                let v = format!("__cme_v_{}", cid);
+                let e = format!("__cme_e_{}", cid);
+                Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(recv_ident),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Ok".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: mk_call("Ok", vec![mk_ident(&v)]),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Err".into(), binding: Some(e.clone()), span: sp }],
+                                guard: None,
+                                body: mk_call("Err", vec![Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&e)], sp)]),
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                }
+            }
+            "unwrap_or_else" => {
+                let fn_e = &args[0].value;
+                let v = format!("__cuoe_v_{}", cid);
+                let e = format!("__cuoe_e_{}", cid);
+                let none_body = if matches!(&fn_e.kind, ExprKind::Lambda { params, .. } if params.is_empty()) {
+                    Self::build_combinator_apply_expr(fn_e, Vec::new(), sp)
+                } else {
+                    Self::build_combinator_apply_expr(fn_e, Vec::new(), sp)
+                };
+                let err_body = if matches!(&fn_e.kind, ExprKind::Lambda { params, .. } if params.is_empty()) {
+                    Self::build_combinator_apply_expr(fn_e, Vec::new(), sp)
+                } else {
+                    Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&e)], sp)
+                };
+                Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(recv_ident),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Some".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: mk_ident(&v),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "None".into(), binding: None, span: sp }],
+                                guard: None,
+                                body: none_body,
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Ok".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: mk_ident(&v),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Err".into(), binding: Some(e.clone()), span: sp }],
+                                guard: None,
+                                body: err_body,
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                }
+            }
+            "or_else" => {
+                let fn_e = &args[0].value;
+                let v = format!("__coe_v_{}", cid);
+                let e = format!("__coe_e_{}", cid);
+                let none_body = Self::build_combinator_apply_expr(fn_e, Vec::new(), sp);
+                let err_body = if matches!(&fn_e.kind, ExprKind::Lambda { params, .. } if params.is_empty()) {
+                    Self::build_combinator_apply_expr(fn_e, Vec::new(), sp)
+                } else {
+                    Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&e)], sp)
+                };
+                Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(recv_ident),
+                        arms: vec![
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Some".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: mk_call("Some", vec![mk_ident(&v)]),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "None".into(), binding: None, span: sp }],
+                                guard: None,
+                                body: none_body,
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Ok".into(), binding: Some(v.clone()), span: sp }],
+                                guard: None,
+                                body: mk_call("Ok", vec![mk_ident(&v)]),
+                                span: sp,
+                            },
+                            MatchArm {
+                                patterns: vec![Pattern::Variant { name: "Err".into(), binding: Some(e.clone()), span: sp }],
+                                guard: None,
+                                body: err_body,
+                                span: sp,
+                            },
+                        ],
+                    },
+                    span: sp,
+                }
+            }
+            "fold" => {
+                let init_e = args[0].value.clone();
+                let fn_e = &args[1].value;
+                let acc_n = format!("__cfold_acc_{}", cid);
+                let elem_n = format!("__cfold_x_{}", cid);
+                Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![
+                            Stmt::Let {
+                                name: acc_n.clone(),
+                                ty: None,
+                                value: init_e,
+                                is_mut: true,
+                                span: sp,
+                            },
+                            Stmt::For {
+                                binding: ForBinding::Ident(elem_n.clone()),
+                                iter: recv_ident,
+                                step: None,
+                                invariants: Vec::new(),
+                                decreases: None,
+                                body: Block {
+                                    stmts: vec![Stmt::Assign {
+                                        target: mk_ident(&acc_n),
+                                        op: AssignOp::Set,
+                                        value: Self::build_combinator_apply_expr(
+                                            fn_e,
+                                            vec![mk_ident(&acc_n), mk_ident(&elem_n)],
+                                            sp,
+                                        ),
+                                        span: sp,
+                                    }],
+                                    tail: None,
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                        ],
+                        tail: Some(Box::new(mk_ident(&acc_n))),
+                        span: sp,
+                    }),
+                    span: sp,
+                }
+            }
+            "any" | "all" => {
+                let is_any = field == "any";
+                let fn_e = &args[0].value;
+                let res_n = format!("__cpred_r_{}", cid);
+                let elem_n = format!("__cpred_x_{}", cid);
+                let cond_raw = Self::build_combinator_apply_expr(fn_e, vec![mk_ident(&elem_n)], sp);
+                let check_cond = if is_any {
+                    cond_raw
+                } else {
+                    Expr {
+                        kind: ExprKind::Unary {
+                            op: UnOp::Not,
+                            expr: Box::new(cond_raw),
+                        },
+                        span: sp,
+                    }
+                };
+                Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![
+                            Stmt::Let {
+                                name: res_n.clone(),
+                                ty: None,
+                                value: Expr { kind: ExprKind::Bool(!is_any), span: sp },
+                                is_mut: true,
+                                span: sp,
+                            },
+                            Stmt::For {
+                                binding: ForBinding::Ident(elem_n.clone()),
+                                iter: recv_ident,
+                                step: None,
+                                invariants: Vec::new(),
+                                decreases: None,
+                                body: Block {
+                                    stmts: vec![Stmt::Expr {
+                                        expr: Expr {
+                                            kind: ExprKind::If {
+                                                cond: Box::new(check_cond),
+                                                then_block: Block {
+                                                    stmts: vec![
+                                                        Stmt::Assign {
+                                                            target: mk_ident(&res_n),
+                                                            op: AssignOp::Set,
+                                                            value: Expr { kind: ExprKind::Bool(is_any), span: sp },
+                                                            span: sp,
+                                                        },
+                                                        Stmt::Break { span: sp },
+                                                    ],
+                                                    tail: None,
+                                                    span: sp,
+                                                },
+                                                else_branch: None,
+                                            },
+                                            span: sp,
+                                        },
+                                        is_discard: false,
+                                        span: sp,
+                                    }],
+                                    tail: None,
+                                    span: sp,
+                                },
+                                span: sp,
+                            },
+                        ],
+                        tail: Some(Box::new(mk_ident(&res_n))),
+                        span: sp,
+                    }),
+                    span: sp,
+                }
+            }
+            _ => return None,
+        };
+        Some(self.lower_expr(&desugared, None))
     }
 
     fn is_irrefutable_pattern(&self, pat: &Pattern) -> bool {

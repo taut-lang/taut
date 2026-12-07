@@ -1259,6 +1259,7 @@ impl<'a> GhostAnalyzer<'a> {
                     step,
                     body,
                     span,
+                    ..
                 } => {
                     if let Some(se) = step {
                         let sinfo = self.check_expr(
@@ -1849,6 +1850,11 @@ fn bind_pattern_taint(pat: &Pattern, tainted: &mut BTreeSet<String>) {
                 bind_pattern_taint(p, tainted);
             }
         }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                bind_pattern_taint(p, tainted);
+            }
+        }
         _ => {}
     }
 }
@@ -1868,6 +1874,11 @@ fn clear_pattern_taint(pat: &Pattern, tainted: &mut BTreeSet<String>) {
                 clear_pattern_taint(p, tainted);
             }
         }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                clear_pattern_taint(p, tainted);
+            }
+        }
         _ => {}
     }
 }
@@ -1877,6 +1888,12 @@ fn collect_spec_calls_in_block(block: &Block, out: &mut BTreeSet<String>) {
         match stmt {
             Stmt::Ghost { body, .. } => collect_called_fn_names_block(body, out),
             Stmt::While {
+                invariants,
+                decreases,
+                body,
+                ..
+            }
+            | Stmt::For {
                 invariants,
                 decreases,
                 body,
@@ -1892,8 +1909,7 @@ fn collect_spec_calls_in_block(block: &Block, out: &mut BTreeSet<String>) {
             }
             Stmt::Mutate { body, .. }
             | Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::For { body, .. } => {
+            | Stmt::Defer { body, .. } => {
                 collect_spec_calls_in_block(body, out);
             }
             Stmt::Expr { expr, .. } => collect_spec_calls_in_expr(expr, out),

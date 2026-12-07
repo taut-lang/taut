@@ -73,8 +73,8 @@ impl CheckerCtx {
                         .all(|(x, y)| self.types_compatible(x, y))
             }
             (
-                TypeExpr::Fn { params: ep, ret: er, .. },
-                TypeExpr::Fn { params: ap, ret: ar, .. },
+                TypeExpr::Fn { params: ep, ret: er, effects: ee, .. },
+                TypeExpr::Fn { params: ap, ret: ar, effects: ae, .. },
             ) => {
                 ep.len() == ap.len()
                     && ep
@@ -86,6 +86,7 @@ impl CheckerCtx {
                         (Some(e), Some(a)) => self.types_compatible(e, a),
                         (Some(e), None) => e.display_name() == "Any",
                     }
+                    && ae.iter().all(|eff| ee.contains(eff))
             }
             _ => false,
         }
@@ -306,6 +307,7 @@ impl CheckerCtx {
                 TypeExpr::Fn {
                     params: resolved_params,
                     ret: inferred_ret,
+                    effects: Vec::new(),
                     span: expr.span,
                 }
             }
@@ -994,6 +996,34 @@ impl CheckerCtx {
                     self.bind_pattern_types(&pty, sp, arm_vars);
                 }
             }
+            Pattern::Record { name, fields, .. } => {
+                let leaf = name.rsplit('.').next().unwrap_or(name);
+                let rec_decl = self
+                    .records
+                    .get(name)
+                    .or_else(|| self.records.get(leaf))
+                    .cloned();
+                let mut subst = BTreeMap::new();
+                if let (Some(rd), TypeExpr::Named { args, .. }) = (&rec_decl, &base) {
+                    for (tp, arg) in rd.type_params.iter().zip(args.iter()) {
+                        subst.insert(tp.clone(), arg.clone());
+                    }
+                }
+                for (fname, sp) in fields {
+                    let fty = rec_decl
+                        .as_ref()
+                        .and_then(|rd| rd.fields.iter().find(|f| f.name == *fname))
+                        .map(|f| {
+                            if subst.is_empty() {
+                                f.ty.clone()
+                            } else {
+                                subst_type_expr(&f.ty, &subst)
+                            }
+                        })
+                        .unwrap_or_else(|| named_ty("Any"));
+                    self.bind_pattern_types(&fty, sp, arm_vars);
+                }
+            }
             _ => {}
         }
     }
@@ -1131,6 +1161,15 @@ impl CheckerCtx {
                     .collect(),
                 *span,
             ),
+            Pattern::Record { name, fields, has_rest, span } => Pattern::Record {
+                name: name.clone(),
+                fields: fields
+                    .iter()
+                    .map(|(fname, p)| (fname.clone(), self.alpha_rename_pattern(p, arm_map, arm_bound, used_names)))
+                    .collect(),
+                has_rest: *has_rest,
+                span: *span,
+            },
         }
     }
 
@@ -1248,6 +1287,8 @@ impl CheckerCtx {
                     binding,
                     iter,
                     step,
+                    invariants,
+                    decreases,
                     body,
                     span,
                 } => {
@@ -1266,10 +1307,19 @@ impl CheckerCtx {
                                 .collect(),
                         ),
                     };
+                    let new_invariants = invariants
+                        .iter()
+                        .map(|e| self.alpha_rename_expr(e, &body_map, old_map, used_names))
+                        .collect();
+                    let new_decreases = decreases
+                        .as_ref()
+                        .map(|e| self.alpha_rename_expr(e, &body_map, old_map, used_names));
                     Stmt::For {
                         binding: new_binding,
                         iter: new_iter,
                         step: new_step,
+                        invariants: new_invariants,
+                        decreases: new_decreases,
                         body: self.alpha_rename_block(body, &body_map, old_map, used_names),
                         span: *span,
                     }

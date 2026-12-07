@@ -52,6 +52,10 @@ impl CheckerCtx {
         for cname in self.consts.keys() {
             self.cur_used_idents.insert(cname.clone());
         }
+        for (tp, pred) in &f.type_param_where {
+            self.cur_used_idents.insert(tp.clone());
+            collect_all_idents_expr(pred, &mut self.cur_used_idents);
+        }
         for req in &f.requires {
             collect_all_idents_expr(req, &mut self.cur_used_idents);
         }
@@ -209,6 +213,14 @@ impl CheckerCtx {
         collect_lambda_mutated_vars_block(&f_canon.body, &mut self.cur_closure_mutated_vars);
 
         // 0b. Validate parameter default expressions in isolated const-only scope (no param/local capture)
+        for (tp, pred) in &f.type_param_where {
+            smt_int_vars.insert(tp.clone());
+            var_types.entry(tp.clone()).or_insert_with(|| named_ty("Int"));
+            env.assume_expr(pred, Some(tp));
+            let mut subst = BTreeMap::new();
+            subst.insert("self".into(), tp.clone());
+            smt_premises.push((pred.clone(), subst));
+        }
         for p in &f_canon.params {
             if let Some(def) = &p.default {
                 if p.is_inout {
@@ -1736,12 +1748,12 @@ impl CheckerCtx {
                     collect_expr_var_refs(value, &BTreeMap::new(), &mut val_refs);
                     let value_mentions_name = val_refs.contains(name);
 
-                    // Snapshot record-literal / copied-record field facts BEFORE clearing shadowed `name.*`.
+                    // Snapshot record-literal / record-update / copied-record field facts BEFORE clearing shadowed `name.*`.
                     let pre_reclit_fields: Option<Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>, Option<(String, AbsInt, Vec<(String, String)>)>, Expr)>> =
-                        if let ExprKind::RecordLit { name: rname, fields, .. } = &value.kind {
-                            let rec_decl = self.records.get(rname).cloned();
+                        if let Some((rname, fields)) = self.unwrap_record_lit_or_update(value) {
+                            let rec_decl = self.records.get(&rname).cloned();
                             let mut snap = Vec::with_capacity(fields.len());
-                            for (fname, fexpr) in fields {
+                            for (fname, fexpr) in &fields {
                                 let fty = rec_decl
                                     .as_ref()
                                     .and_then(|r| r.fields.iter().find(|f| f.name == *fname))
@@ -3568,6 +3580,8 @@ impl CheckerCtx {
                     binding,
                     iter,
                     step,
+                    invariants,
+                    decreases,
                     body,
                     span,
                 } => {
@@ -3602,6 +3616,17 @@ impl CheckerCtx {
                     } else {
                         true
                     };
+                    if !invariants.is_empty() {
+                        self.check_for_invariants_base(
+                            invariants,
+                            binding,
+                            iter,
+                            cur_fn,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                        );
+                    }
                     let iter_ty = self.resolve_base_type(&self.infer_expr_type(iter, var_types));
                     // Pre-compute loop-body variable types including `binding` so method calls on
                     // the loop element receiver resolve `inout` arguments accurately.
@@ -4023,6 +4048,18 @@ impl CheckerCtx {
                         }
                         self.push_semantic_scope(body.span, for_scope_vars);
                     }
+                    let dec_entry_name = if !invariants.is_empty() || decreases.is_some() {
+                        self.setup_for_body_contracts(
+                            invariants,
+                            decreases.as_ref(),
+                            cur_fn,
+                            &mut body_env,
+                            &mut body_vars,
+                            &mut body_premises,
+                        )
+                    } else {
+                        None
+                    };
                     if let Some(btail) = self.check_block(
                         body,
                         cur_fn,
@@ -4035,6 +4072,23 @@ impl CheckerCtx {
                         saw_return,
                     ) {
                         self.check_unused_must_use_expr(&btail, &cur_fn.name, &body_types, btail.span);
+                    }
+                    if !invariants.is_empty() || decreases.is_some() {
+                        self.check_for_inductive_and_post(
+                            invariants,
+                            decreases.as_ref(),
+                            dec_entry_name,
+                            binding,
+                            &iter_ty,
+                            step.as_deref(),
+                            body,
+                            cur_fn,
+                            &mut body_env,
+                            &mut body_vars,
+                            &mut body_premises,
+                            env,
+                            smt_premises,
+                        );
                     }
                 }
                 Stmt::Defer { body, .. } => {
@@ -4712,6 +4766,237 @@ impl CheckerCtx {
                 }
             }
             _ => {}
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_for_invariants_base(
+        &mut self,
+        invariants: &[Expr],
+        binding: &ForBinding,
+        iter: &Expr,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) {
+        let mut base_env = env.clone();
+        let mut base_vars = smt_int_vars.clone();
+        let mut base_premises = smt_premises.to_vec();
+        if let (ExprKind::Range { start, .. }, ForBinding::Ident(v)) = (&iter.kind, binding) {
+            if v != "_" {
+                let start_abs = base_env.eval_abs_int(start, None);
+                base_env.set_int(v.clone(), start_abs);
+                base_vars.insert(v.clone());
+                if self.expr_smt_encodable(start) {
+                    base_premises.push((
+                        Self::make_bind_eq(v.clone(), (**start).clone(), start.span),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+        }
+        for inv in invariants {
+            self.check_predicate_obligation(
+                inv,
+                None,
+                &base_env,
+                &base_vars,
+                &base_premises,
+                &format!("for invariant (base case) in `{}`", cur_fn.name),
+                "E0431",
+                "E0431",
+                inv.span,
+            );
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn setup_for_body_contracts(
+        &mut self,
+        invariants: &[Expr],
+        decreases: Option<&Expr>,
+        cur_fn: &FnDecl,
+        body_env: &mut L0Env,
+        body_vars: &mut BTreeSet<String>,
+        body_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) -> Option<String> {
+        for inv in invariants {
+            body_env.assume_expr(inv, None);
+            body_env.assume_float_expr(inv, None);
+            body_premises.push((inv.clone(), BTreeMap::new()));
+        }
+        if let Some(dec) = decreases {
+            let ge0 = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Ge,
+                    left: Box::new(dec.clone()),
+                    right: Box::new(Expr { kind: ExprKind::Int(0), span: dec.span }),
+                },
+                span: dec.span,
+            };
+            self.check_predicate_obligation(
+                &ge0,
+                None,
+                body_env,
+                body_vars,
+                body_premises,
+                &format!("for `decreases` measure >= 0 in `{}`", cur_fn.name),
+                "E0433",
+                "E0433",
+                dec.span,
+            );
+            let dname = self.fresh_internal_name("__dec_entry");
+            body_vars.insert(dname.clone());
+            body_premises.push((
+                Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr { kind: ExprKind::Ident(dname.clone()), span: dec.span }),
+                        right: Box::new(dec.clone()),
+                    },
+                    span: dec.span,
+                },
+                BTreeMap::new(),
+            ));
+            Some(dname)
+        } else {
+            None
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_for_inductive_and_post(
+        &mut self,
+        invariants: &[Expr],
+        decreases: Option<&Expr>,
+        dec_entry_name: Option<String>,
+        binding: &ForBinding,
+        iter_ty: &TypeExpr,
+        step: Option<&Expr>,
+        body: &Block,
+        cur_fn: &FnDecl,
+        body_env: &mut L0Env,
+        body_vars: &mut BTreeSet<String>,
+        body_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        env: &mut L0Env,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        if !block_always_diverges(body) {
+            if matches!(iter_ty, TypeExpr::Named { name, .. } if name == "Range") {
+                if let ForBinding::Ident(v) = binding {
+                    if v != "_" {
+                        let step_expr = step
+                            .cloned()
+                            .unwrap_or_else(|| Expr { kind: ExprKind::Int(1), span: body.span });
+                        let next_expr = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Add,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Ident(v.clone()),
+                                    span: body.span,
+                                }),
+                                right: Box::new(step_expr),
+                            },
+                            span: body.span,
+                        };
+                        let next_abs = body_env.eval_abs_int(&next_expr, None);
+                        body_env.set_int(v.clone(), next_abs);
+                        if self.expr_smt_encodable(&next_expr) {
+                            let prev_name = self.fresh_internal_name(&format!("__ssa_{}", v));
+                            body_vars.insert(prev_name.clone());
+                            body_vars.insert(v.clone());
+                            let mut rhs_renamed = next_expr;
+                            rename_ident_in_expr(&mut rhs_renamed, v, &prev_name);
+                            rename_ident_in_premises(body_premises, v, &prev_name);
+                            body_premises.push((
+                                Self::make_bind_eq(v.clone(), rhs_renamed, body.span),
+                                BTreeMap::new(),
+                            ));
+                        }
+                    }
+                }
+            }
+            for inv in invariants {
+                self.check_predicate_obligation(
+                    inv,
+                    None,
+                    body_env,
+                    body_vars,
+                    body_premises,
+                    &format!("for invariant (inductive step) in `{}`", cur_fn.name),
+                    "E0432",
+                    "E0432",
+                    inv.span,
+                );
+            }
+            if let (Some(dec), Some(dname)) = (decreases, dec_entry_name) {
+                let strictly_dec = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::And,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Ge,
+                                left: Box::new(dec.clone()),
+                                right: Box::new(Expr { kind: ExprKind::Int(0), span: dec.span }),
+                            },
+                            span: dec.span,
+                        }),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Lt,
+                                left: Box::new(dec.clone()),
+                                right: Box::new(Expr { kind: ExprKind::Ident(dname), span: dec.span }),
+                            },
+                            span: dec.span,
+                        }),
+                    },
+                    span: dec.span,
+                };
+                self.check_predicate_obligation(
+                    &strictly_dec,
+                    None,
+                    body_env,
+                    body_vars,
+                    body_premises,
+                    &format!("for `decreases` strictly decreases in `{}`", cur_fn.name),
+                    "E0433",
+                    "E0433",
+                    dec.span,
+                );
+            }
+        }
+        // Post-loop propagation: split top-level `&&` conjuncts and assume every proved
+        // conjunct that does not reference a loop-local binding.
+        fn split_conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+            if let ExprKind::Binary { op: BinOp::And, left, right } = &e.kind {
+                split_conjuncts(left, out);
+                split_conjuncts(right, out);
+            } else {
+                out.push(e);
+            }
+        }
+        let loop_locals: Vec<&str> = match binding {
+            ForBinding::Ident(v) if v != "_" => vec![v.as_str()],
+            ForBinding::Tuple(vs) => vs.iter().filter(|s| s.as_str() != "_").map(|s| s.as_str()).collect(),
+            _ => vec![],
+        };
+        for inv in invariants {
+            let mut conjs = Vec::new();
+            split_conjuncts(inv, &mut conjs);
+            for conj in conjs {
+                let mentions_local = loop_locals
+                    .iter()
+                    .any(|lb| premise_mentions_target(conj, &BTreeMap::new(), lb));
+                if !mentions_local {
+                    env.assume_expr(conj, None);
+                    env.assume_float_expr(conj, None);
+                    smt_premises.push((conj.clone(), BTreeMap::new()));
+                }
+            }
         }
     }
 

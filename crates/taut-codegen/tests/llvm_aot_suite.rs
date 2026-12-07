@@ -11415,5 +11415,164 @@ pub fn main() Int {
     );
 }
 
+#[test]
+fn round7_p0_combinators_record_pattern_for_enumerate_parity_zero_leaks() {
+    let src = r#"
+pub record Point {
+    x Int
+    y Int
+}
+
+pub record Packet {
+    tag Int
+    label Text
+    size Int
+}
+
+pub pure fn move_x(p Point, nx Int) Point
+    ensures result.x == nx && result.y == p.y
+{
+    Point { x = nx, ..p }
+}
+
+pub pure fn sum_with_contract(n Int) Int
+    requires n >= 0 && n <= 100
+    ensures result >= 0
+{
+    var acc = 0
+    for i in 0..n
+        invariant acc >= 0 && acc >= i
+        decreases n - i
+    {
+        acc = acc + 1
+    }
+    acc
+}
+
+pub pure fn inspect_packet(p Packet) Int {
+    match p {
+        Packet { tag = 42, label = "vip", size } => size * 10
+        Packet { tag = 42, size, .. } => size * 2
+        Packet { label = "ping", .. } => 99
+        Packet { tag, size, .. } => tag + size
+    }
+}
+
+comptime {
+    var tb = TextBuilder.new()
+    tb.push("pub pure fn ct_offset() Int { ")
+    tb.push_line("13 }")
+    tb.finish()
+}
+
+pub fn main() Int {
+    // 1. Zero-import List combinators (scalar & RC heap Text)
+    let nums = [-3, 1, 2, 3, 4]
+    let doubled_pos = nums.filter(|x| x > 0).map(|x| x * 2)
+    let sum = doubled_pos.fold(0, |a, b| a + b)
+    assert sum == 20
+    assert doubled_pos.any(|x| x == 8)
+    assert !doubled_pos.any(|x| x > 10)
+    assert doubled_pos.all(|x| x > 0)
+    assert !doubled_pos.all(|x| x > 4)
+
+    let words = ["a", "bb", "ccc"]
+    let long_lens = words.filter(|w| len(w) >= 2).map(|w| len(w))
+    assert long_lens.fold(0, |a, b| a + b) == 5
+
+    // 2. Zero-import Option combinators (Some + None + laziness)
+    let o1 Option[Int] = Some(10)
+    let o2 Option[Int] = None
+    assert o1.filter(|x| x > 5).map(|x| x + 2).and_then(|x| Some(x * 3)).unwrap_or_else(|| 999) == 36
+    assert o1.filter(|x| x > 20).or_else(|| Some(7)).unwrap_or_else(|| 0) == 7
+    assert o2.map(|x| x + 1).unwrap_or_else(|| 55) == 55
+
+    // 3. Zero-import Result combinators (Ok + Err)
+    let r1 Result[Int, Text] = Ok(5)
+    let r2 Result[Int, Text] = Err("bad")
+    assert r1.map(|x| x * 4).and_then(|x| Ok(x + 1)).unwrap_or_else(|_| 0) == 21
+    assert r2.map(|x| x * 4).map_err(|e| e ++ "!").unwrap_or_else(|e| len(e)) == 4
+    let r3 Result[Int, Text] = r2.or_else(|_| Ok(88))
+    assert r3.unwrap_or(0) == 88
+
+    // 4. `for (i, x) in xs.enumerate()` on both Int and RC Text lists
+    var weighted = 0
+    for (i, x) in [10, 20, 30].enumerate() {
+        weighted = weighted + i * x
+    }
+    assert weighted == 80
+    var text_score = 0
+    for (i, w) in words.enumerate() {
+        text_score = text_score + (i + 1) * len(w)
+    }
+    assert text_score == 14
+
+    // 5. `for` loop invariant/decreases
+    assert sum_with_contract(10) == 10
+
+    // 6. `match` Pattern::Record (literal, shorthand, rest `..`, RC Text fields)
+    assert inspect_packet(Packet { tag = 42, label = "vip", size = 5 }) == 50
+    assert inspect_packet(Packet { tag = 42, label = "reg", size = 5 }) == 10
+    assert inspect_packet(Packet { tag = 9, label = "ping", size = 1 }) == 99
+    assert inspect_packet(Packet { tag = 3, label = "other", size = 4 }) == 7
+
+    // 7. RecordUpdate `..base` with verified `ensures` + comptime TextBuilder fn
+    let p2 = move_x(Point { x = 1, y = 9 }, 5)
+    assert p2.x == 5 && p2.y == 9
+    assert ct_offset() == 13
+
+    200
+}
+"#;
+
+    let mut prog = taut_syntax::parse(src).expect("parse round7 P0 parity");
+    taut_syntax::expand_comptime_and_macros(&mut prog).expect("expand round7 P0 comptime");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify round7 P0 parity failed: {:?}", rep.diagnostics);
+
+    // 1. Shared-MIR evaluator (Playground WASM parity)
+    {
+        let mir_prog = taut_mir::lower_program_to_mir(&prog);
+        let (rv, _out) = taut_mir::eval_mir_fn_with_output(&mir_prog, "main", &[])
+            .expect("MIR eval round7 P0");
+        assert_eq!(rv, taut_mir::MirValue::Int(200), "MIR returned {:?}", rv);
+    }
+
+    // 2. Cranelift JIT + Perceus zero-leak verification
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round7 P0");
+        let ret = jit.call_0("main").expect("JIT main round7 P0");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 3. LLVM AOT -O2 + Perceus zero-leak verification
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let aot_bin = std::env::temp_dir().join(format!(
+        "taut_r7_p0_parity_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT compile+run round7 P0");
+    let _ = fs::remove_file(&aot_bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 200") && out.contains("live_objects=0"),
+        "AOT round7 P0 test failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 
 

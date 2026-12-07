@@ -1608,6 +1608,31 @@ impl<'a> LensEval<'a> {
                     );
                 }
             }
+            Pattern::Record { name, fields, .. } => {
+                let rec_decl = eff_scrut_ty
+                    .and_then(|st| resolve_alias_base(st, defs.aliases).ok())
+                    .and_then(|b| match b {
+                        TypeExpr::Named { name: rn, .. } => defs.records.get(rn.as_str()),
+                        _ => None,
+                    })
+                    .or_else(|| defs.records.get(name.as_str()));
+                let sym_fields = match scrutinee_sym {
+                    Some(SymVal::Record { fields: rf, .. }) => Some(rf),
+                    _ => None,
+                };
+                for (fname, sp) in fields {
+                    let fty = rec_decl
+                        .and_then(|rd| rd.fields.iter().find(|f| &f.name == fname))
+                        .map(|f| &f.ty);
+                    self.bind_pattern_static_tys(
+                        sym_fields.and_then(|rf| rf.get(fname)),
+                        fty,
+                        sp,
+                        ty_env,
+                        defs,
+                    );
+                }
+            }
             Pattern::Variant {
                 name,
                 binding: Some(bn),
