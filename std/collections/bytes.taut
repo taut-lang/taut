@@ -2,16 +2,12 @@
 
 import std.core.types
 
-pub fn bytes_with_capacity(cap Int) Bytes {
-    bytes_new(cap)
-}
-
-pub fn bytes_zeroed(n Int) Bytes {
-    bytes_filled(n, 0)
-}
-
 impl Bytes {
     pub fn new(cap types.NonNegative) Bytes {
+        bytes_new(cap)
+    }
+
+    pub fn with_capacity(cap types.NonNegative) Bytes {
         bytes_new(cap)
     }
 

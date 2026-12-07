@@ -151,9 +151,9 @@ pure fn extract_prompt_and_opts(body Text) (Text, Int, Bool) {
     var prompt = "Hello"
     var max_toks = 64
     var stream = false
-    match json.json_parse(body) {
+    match json.JsonValue.parse(body) {
         Ok(root) => {
-            match json.json_get(root, "stream") {
+            match root.get("stream") {
                 Some(sv) => {
                     match sv {
                         json.JsonValue.JBool(b) => { stream = b }
@@ -162,7 +162,7 @@ pure fn extract_prompt_and_opts(body Text) (Text, Int, Bool) {
                 }
                 None => {}
             }
-            match json.json_get(root, "max_tokens") {
+            match root.get("max_tokens") {
                 Some(mv) => {
                     match mv {
                         json.JsonValue.JInt(k) => {
@@ -173,7 +173,7 @@ pure fn extract_prompt_and_opts(body Text) (Text, Int, Bool) {
                 }
                 None => {}
             }
-            match json.json_get(root, "prompt") {
+            match root.get("prompt") {
                 Some(pv) => {
                     match pv {
                         json.JsonValue.JStr(s) => { prompt = s }
@@ -182,13 +182,13 @@ pure fn extract_prompt_and_opts(body Text) (Text, Int, Bool) {
                 }
                 None => {}
             }
-            match json.json_get(root, "messages") {
+            match root.get("messages") {
                 Some(mval) => {
                     match mval {
                         json.JsonValue.JArr(arr) => {
                             if len(arr) > 0 {
                                 let last = arr[len(arr) - 1]
-                                match json.json_get(last, "content") {
+                                match last.get("content") {
                                     Some(cv) => {
                                         match cv {
                                             json.JsonValue.JStr(s) => { prompt = s }

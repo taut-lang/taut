@@ -255,12 +255,12 @@ pub record TaskScope {
     cancelled AtomicInt
 }
 
-pub fn task_scope_new() TaskScope {
-    let hs List[Int] = []
-    TaskScope { handles = hs, cancelled = atomic_new(0) }
-}
-
 impl TaskScope {
+    pub fn new() TaskScope {
+        let hs List[Int] = []
+        TaskScope { handles = hs, cancelled = atomic_new(0) }
+    }
+
     pub fn spawn(inout self, f fn() Int) {
         let h = thread_spawn(f)
         self.handles = push(self.handles, h)

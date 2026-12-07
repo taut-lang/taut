@@ -1,5 +1,6 @@
 // Taut Standard Library — Layer 3: std/os/http.taut
-// Generic vendor-neutral HTTP/SSE streaming client (`HttpStream.open` / `next_line` / `close`).
+// Minimal host-transport HTTP/SSE streaming handle (`HttpStream.open` / `next_line` / `close`).
+// For the full pure-Taut HTTP/1.1 client/server protocol stack, import `std.net.http`.
 
 import std.core.types
 import std.text.text

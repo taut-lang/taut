@@ -101,22 +101,22 @@ pub pure fn parse_gltf_summary(src Text) Result[GltfSummary, Text] {
         Ok(v) => v
         Err(e) => { return Err("gltf JSON parse error: " ++ e.message) }
     }
-    let version = match json.json_get(root, "asset") {
-        Some(asset_obj) => match json.json_get_str(asset_obj, "version") {
+    let version = match root.get("asset") {
+        Some(asset_obj) => match asset_obj.get_str("version") {
             Some(v) => v
             None => { return Err("gltf missing asset.version") }
         }
         None => { return Err("gltf missing asset object") }
     }
-    let meshes = match json.json_get(root, "meshes") {
+    let meshes = match root.get("meshes") {
         Some(JArr(xs)) => types.clamp_non_neg(len(xs))
         _ => 0
     }
-    let nodes = match json.json_get(root, "nodes") {
+    let nodes = match root.get("nodes") {
         Some(JArr(xs)) => types.clamp_non_neg(len(xs))
         _ => 0
     }
-    let accessors = match json.json_get(root, "accessors") {
+    let accessors = match root.get("accessors") {
         Some(JArr(xs)) => types.clamp_non_neg(len(xs))
         _ => 0
     }

@@ -31,15 +31,6 @@ pub record WebApp {
     openapi_json Text
 }
 
-pub pure fn web_app_new() WebApp {
-    WebApp {
-        routes = []
-        radix = router.radix_router_new()
-        middlewares = []
-        openapi_json = ""
-    }
-}
-
 pub pure fn infer_mime_type(path Text) Text {
     if path.ends_with(".html") || path.ends_with(".htm") { "text/html; charset=utf-8" }
     else if path.ends_with(".js") || path.ends_with(".mjs") { "application/javascript; charset=utf-8" }
@@ -67,6 +58,15 @@ pub pure fn serve_static_with(root_dir Text, rel_path Text, loader fn(Text) Opti
 }
 
 impl WebApp {
+    pub pure fn new() WebApp {
+        WebApp {
+            routes = []
+            radix = router.RadixRouter.new()
+            middlewares = []
+            openapi_json = ""
+        }
+    }
+
     pub pure fn route(self, method Text, path Text, handler middleware.Handler) WebApp {
         let idx = len(self.routes)
         var rs = self.routes
