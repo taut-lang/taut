@@ -783,6 +783,10 @@ fn parse_block(
             pos += 1
             let cond = parse_or(tk, tt, tv, pos, ek, ei, es, ea, eb, ec, call_args)
             sid = add_stmt(sk, ss, sa, sb, sc, sn, 10, "", cond, 0, 0)
+        } else if k == 1 && pt(tt, pos) == "discard" {
+            pos += 1
+            let e = parse_or(tk, tt, tv, pos, ek, ei, es, ea, eb, ec, call_args)
+            sid = add_stmt(sk, ss, sa, sb, sc, sn, 7, "", e, 0, 0)
         } else if k == 9 {
             pos += 1
             let cond = parse_or(tk, tt, tv, pos, ek, ei, es, ea, eb, ec, call_args)
