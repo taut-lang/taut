@@ -1,15 +1,185 @@
 use super::common::{load_and_parse, verify_program_cached};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 #[cfg(feature = "jit")]
 use taut_codegen::JitProgram;
-use taut_syntax::{Item};
 use taut_pkg::{discover_test_packages, load_program_for_test};
+use taut_syntax::{Item, Program};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecBackend {
+    Auto,
+    Jit,
+    Aot,
+    Mir,
+}
+
+impl ExecBackend {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "jit" => Ok(Self::Jit),
+            "aot" => Ok(Self::Aot),
+            "mir" => Ok(Self::Mir),
+            other => Err(format!(
+                "unknown backend `{}` (expected `auto`, `jit`, `aot`, or `mir`)",
+                other
+            )),
+        }
+    }
+}
+
+fn prepare_mir_for_exec(
+    prog: &Program,
+    report: &taut_verify::CheckReport,
+) -> Result<taut_mir::MirProgram, String> {
+    let gpu_analysis = report.mir.gpu_analysis();
+    let prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_mir(
+        prog,
+        Some(&report.mir),
+        |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+    )?;
+    Ok(taut_mir::lower_program_to_ssa_mir(
+        &prepared.program,
+        &report.mir.to_mir_hints(),
+    ))
+}
+
+fn format_mir_return_value(val: &taut_mir::MirValue) -> String {
+    match val {
+        taut_mir::MirValue::Int(n) => n.to_string(),
+        taut_mir::MirValue::Bool(b) => if *b { "1" } else { "0" }.to_string(),
+        taut_mir::MirValue::Float(x) => format!("{}", x),
+        taut_mir::MirValue::Text(s) => s.clone(),
+        taut_mir::MirValue::Unit => "0".to_string(),
+        other => other.format_taut_expr(),
+    }
+}
+
+fn run_via_mir(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
+    let mir = match prepare_mir_for_exec(prog, report) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("MIR lowering error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    // Upfront static eligibility check BEFORE executing a single statement!
+    if let Err(reason) = taut_mir::check_mir_exec_eligibility(&mir, "main") {
+        eprintln!(
+            "error: `--backend=mir` cannot execute this program (rejected upfront before execution): {}",
+            reason
+        );
+        return ExitCode::from(1);
+    }
+    println!(
+        "Verified ({} proofs) & MIR-lowered {} function(s) -> executing main()...",
+        report.proofs.len(),
+        mir.functions.len()
+    );
+    match taut_mir::eval_mir_fn_with_output(&mir, "main", &[]) {
+        Ok((val, lines)) => {
+            for line in lines {
+                println!("{}", line);
+            }
+            println!("main() => {}", format_mir_return_value(&val));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("runtime error: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_via_aot(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
+    if !taut_llvm::llvm_aot::has_clang() {
+        eprintln!(
+            "error: `--backend=aot` requires `clang` on PATH (install LLVM/clang, or run with `--backend=jit` / `--backend=mir` for pure programs)."
+        );
+        return ExitCode::from(1);
+    }
+    let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
+    opts.opt_level = "O0".into();
+    opts.force_run_stats_main = true;
+    opts.build_cache_dir = Some(taut_syntax::cache::build_cache_dir());
+    opts.apply_verified_mir(&report.mir);
+    let (bin_path, is_temp, art) = match taut_llvm::llvm_aot::compile_cached_exec_path(prog, &opts) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("AOT build error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    println!(
+        "Verified ({} proofs) & AOT-ready (opt={}, cache={}/{}) -> executing main()...",
+        report.proofs.len(),
+        art.opt_level,
+        art.cached_objects,
+        art.cached_objects + art.compiled_objects
+    );
+    let status = Command::new(&bin_path).status();
+    if is_temp {
+        let _ = fs::remove_file(&bin_path);
+    }
+    match status {
+        Ok(st) if st.success() => ExitCode::SUCCESS,
+        Ok(st) => {
+            eprintln!("runtime error: process exited with status {}", st);
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("runtime error: failed to launch `{}`: {}", bin_path.display(), e);
+            ExitCode::from(1)
+        }
+    }
+}
 
 pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
-    let Some(file) = args.first() else {
-        eprintln!("usage: taut run <file.taut>");
+    let mut file_opt: Option<&str> = None;
+    let mut backend = ExecBackend::Auto;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--backend" => {
+                if i + 1 < args.len() {
+                    match ExecBackend::parse(&args[i + 1]) {
+                        Ok(b) => backend = b,
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            return ExitCode::from(2);
+                        }
+                    }
+                    i += 2;
+                } else {
+                    eprintln!("error: `--backend` requires a value (`auto`, `jit`, `aot`, or `mir`)");
+                    return ExitCode::from(2);
+                }
+            }
+            s if s.starts_with("--backend=") => {
+                match ExecBackend::parse(&s["--backend=".len()..]) {
+                    Ok(b) => backend = b,
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 1;
+            }
+            other if !other.starts_with('-') && file_opt.is_none() => {
+                file_opt = Some(other);
+                i += 1;
+            }
+            other => {
+                eprintln!("unknown option `{}` for `taut run`", other);
+                eprintln!("usage: taut run <file.taut> [--backend auto|jit|aot|mir]");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(file) = file_opt else {
+        eprintln!("usage: taut run <file.taut> [--backend auto|jit|aot|mir]");
         return ExitCode::from(2);
     };
     let prog = match load_and_parse(file) {
@@ -32,70 +202,245 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
 
+    match backend {
+        ExecBackend::Mir => return run_via_mir(&prog, &report),
+        ExecBackend::Aot => return run_via_aot(&prog, &report),
+        ExecBackend::Auto => {
+            #[cfg(not(feature = "jit"))]
+            {
+                if let Ok(mir) = prepare_mir_for_exec(&prog, &report) {
+                    if taut_mir::check_mir_exec_eligibility(&mir, "main").is_ok() {
+                        return run_via_mir(&prog, &report);
+                    }
+                }
+                return run_via_aot(&prog, &report);
+            }
+        }
+        ExecBackend::Jit => {}
+    }
+
     #[cfg(not(feature = "jit"))]
     {
         let _ = (&prog, &report);
         eprintln!(
-            "error: `taut run` requires the Cranelift `jit` feature (rebuild with `--features jit`, or compile natively via `taut build {}`).",
-            file
+            "error: `taut run --backend=jit` requires the Cranelift `jit` feature (rebuild with `--features jit`, or use `--backend=aot` / `--backend=mir`)."
         );
         return ExitCode::from(1);
     }
 
     #[cfg(feature = "jit")]
     {
-    let mut jit_prog = prog.clone();
-    let gpu_analysis = report.mir.gpu_analysis();
-    if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
-        &mut jit_prog,
-        &gpu_analysis,
-    ) {
-        eprintln!("gpu shader inline error: {}", e);
-        return ExitCode::from(1);
-    }
-    taut_rt::perceus::reset_stats();
-    let jit = match JitProgram::compile_with_hir(
-        &jit_prog,
-        Some(&report.mir.infallible_casts),
-        report.verified_hir(),
-    ) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("codegen error: {}", e);
+        let mut jit_prog = prog.clone();
+        let gpu_analysis = report.mir.gpu_analysis();
+        if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
+            &mut jit_prog,
+            &gpu_analysis,
+        ) {
+            eprintln!("gpu shader inline error: {}", e);
             return ExitCode::from(1);
+        }
+        taut_rt::perceus::reset_stats();
+        let jit = match JitProgram::compile_with_hir(
+            &jit_prog,
+            Some(&report.mir.infallible_casts),
+            report.verified_hir(),
+        ) {
+            Ok(j) => j,
+            Err(e) => {
+                eprintln!("codegen error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        println!(
+            "Verified ({} proofs) & JIT-compiled {} function(s) (derived parsers: {:?}) -> executing main()...",
+            report.proofs.len(),
+            jit.compiled_fns.len(),
+            jit.derived_parsers
+        );
+        taut_rt::perceus::set_abort_on_host_error(true);
+        let call_res = jit.call_0("main");
+        taut_rt::perceus::set_abort_on_host_error(false);
+        match call_res {
+            Ok(val) => {
+                let st = taut_rt::perceus::snapshot_stats();
+                println!("main() => {}", val);
+                if st.total_allocs > 0 || st.async_polls > 0 {
+                    println!(
+                        "Perceus/Async stats: allocs={}, unique_reuse_hits={}, cow_clones={}, live_objects={}, async_polls={}, async_suspends={}",
+                        st.total_allocs,
+                        st.reuse_hits,
+                        st.cow_clones,
+                        st.live_objects,
+                        st.async_polls,
+                        st.async_suspends
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("runtime error: {}", e);
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
+fn run_tests_via_mir(
+    pkg: &Path,
+    prog: &Program,
+    report: &taut_verify::CheckReport,
+    selected: &[String],
+    total_passed: &mut usize,
+    total_failed: &mut usize,
+) {
+    let mir = match prepare_mir_for_exec(prog, report) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("FAIL `{}` MIR lowering error: {}", pkg.display(), e);
+            *total_failed += selected.len();
+            return;
+        }
+    };
+    if let Err(reason) = taut_mir::check_mir_exec_eligibility_for_entries(&mir, selected) {
+        eprintln!(
+            "FAIL `{}`: `--backend=mir` cannot run these tests (rejected upfront before execution): {}",
+            pkg.display(),
+            reason
+        );
+        *total_failed += selected.len();
+        return;
+    }
+    println!(
+        "running {} test(s) in `{}` ({} proofs verified, backend=mir)",
+        selected.len(),
+        pkg.display(),
+        report.proofs.len()
+    );
+    for name in selected {
+        let t0 = std::time::Instant::now();
+        match taut_mir::eval_mir_fn_with_output(&mir, name, &[]) {
+            Ok((_, lines)) => {
+                let elapsed = t0.elapsed();
+                for line in lines {
+                    println!("{}", line);
+                }
+                println!(
+                    "  test {} ... ok ({:.2}ms, mir)",
+                    name,
+                    elapsed.as_secs_f64() * 1000.0
+                );
+                *total_passed += 1;
+            }
+            Err(e) => {
+                eprintln!("  test {} ... FAILED ({})", name, e);
+                *total_failed += 1;
+            }
+        }
+    }
+}
+
+fn run_tests_via_aot(
+    pkg: &Path,
+    prog: &Program,
+    report: &taut_verify::CheckReport,
+    selected: &[String],
+    check_leaks: bool,
+    total_passed: &mut usize,
+    total_failed: &mut usize,
+) {
+    if !taut_llvm::llvm_aot::has_clang() {
+        eprintln!(
+            "FAIL `{}`: `--backend=aot` requires `clang` on PATH (install LLVM/clang, or run with `--backend=jit` / `--backend=mir` for pure tests).",
+            pkg.display()
+        );
+        *total_failed += selected.len();
+        return;
+    }
+    let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
+    opts.opt_level = "O0".into();
+    opts.build_cache_dir = Some(taut_syntax::cache::build_cache_dir());
+    opts.test_harness_fns = selected.to_vec();
+    opts.apply_verified_mir(&report.mir);
+    let (bin_path, is_temp, _art) = match taut_llvm::llvm_aot::compile_cached_exec_path(prog, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("FAIL `{}` AOT build error: {}", pkg.display(), e);
+            *total_failed += selected.len();
+            return;
         }
     };
     println!(
-        "Verified ({} proofs) & JIT-compiled {} function(s) (derived parsers: {:?}) -> executing main()...",
-        report.proofs.len(),
-        jit.compiled_fns.len(),
-        jit.derived_parsers
+        "running {} test(s) in `{}` ({} proofs verified, backend=aot)",
+        selected.len(),
+        pkg.display(),
+        report.proofs.len()
     );
-    taut_rt::perceus::set_abort_on_host_error(true);
-    let call_res = jit.call_0("main");
-    taut_rt::perceus::set_abort_on_host_error(false);
-    match call_res {
-        Ok(val) => {
-            let st = taut_rt::perceus::snapshot_stats();
-            println!("main() => {}", val);
-            if st.total_allocs > 0 || st.async_polls > 0 {
-                println!(
-                    "Perceus/Async stats: allocs={}, unique_reuse_hits={}, cow_clones={}, live_objects={}, async_polls={}, async_suspends={}",
-                    st.total_allocs,
-                    st.reuse_hits,
-                    st.cow_clones,
-                    st.live_objects,
-                    st.async_polls,
-                    st.async_suspends
-                );
+    let mut start_idx = 0usize;
+    while start_idx < selected.len() {
+        let out = match Command::new(&bin_path)
+            .args(["--from", &start_idx.to_string()])
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("  test {} ... FAILED (exec error: {})", selected[start_idx], e);
+                *total_failed += selected.len() - start_idx;
+                break;
             }
-            ExitCode::SUCCESS
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut completed_up_to = start_idx;
+        for line in stdout.lines() {
+            if let Some(rest) = line.strip_prefix("@@TAUT_TEST_OK ") {
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                if parts.len() == 4
+                    && let (Ok(idx), Ok(us), Ok(allocs), Ok(live)) = (
+                        parts[0].parse::<usize>(),
+                        parts[1].parse::<i64>(),
+                        parts[2].parse::<i64>(),
+                        parts[3].parse::<i64>(),
+                    )
+                    && idx < selected.len()
+                {
+                    let name = &selected[idx];
+                    if check_leaks && live != 0 {
+                        eprintln!(
+                            "  test {} ... FAILED (Perceus memory leak: live_objects={})",
+                            name, live
+                        );
+                        *total_failed += 1;
+                    } else {
+                        println!(
+                            "  test {} ... ok ({:.2}ms, allocs={}, live=0)",
+                            name,
+                            (us as f64) / 1000.0,
+                            allocs
+                        );
+                        *total_passed += 1;
+                    }
+                    completed_up_to = idx + 1;
+                }
+            } else {
+                println!("{}", line);
+            }
         }
-        Err(e) => {
-            eprintln!("runtime error: {}", e);
-            ExitCode::from(1)
+        if out.status.success() && completed_up_to >= selected.len() {
+            break;
         }
+        // A test aborted/panicked/assert-failed at `completed_up_to` -> report it and resume with the rest!
+        let fail_idx = completed_up_to.min(selected.len() - 1);
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let reason = if stderr.is_empty() {
+            format!("exited with status {}", out.status)
+        } else {
+            stderr.lines().next().unwrap_or("runtime failure").to_string()
+        };
+        eprintln!("  test {} ... FAILED ({})", selected[fail_idx], reason);
+        *total_failed += 1;
+        start_idx = fail_idx + 1;
     }
+    if is_temp {
+        let _ = fs::remove_file(&bin_path);
     }
 }
 
@@ -105,6 +450,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let mut recursive = false;
     let mut workspace_mode = false;
     let mut check_leaks = true;
+    let mut backend = ExecBackend::Auto;
 
     let mut i = 0;
     while i < args.len() {
@@ -115,6 +461,31 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             }
             "--workspace" => {
                 workspace_mode = true;
+                i += 1;
+            }
+            "--backend" => {
+                if i + 1 < args.len() {
+                    match ExecBackend::parse(&args[i + 1]) {
+                        Ok(b) => backend = b,
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            return ExitCode::from(2);
+                        }
+                    }
+                    i += 2;
+                } else {
+                    eprintln!("error: `--backend` requires a value (`auto`, `jit`, `aot`, or `mir`)");
+                    return ExitCode::from(2);
+                }
+            }
+            s if s.starts_with("--backend=") => {
+                match ExecBackend::parse(&s["--backend=".len()..]) {
+                    Ok(b) => backend = b,
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        return ExitCode::from(2);
+                    }
+                }
                 i += 1;
             }
             "--filter" | "-f" => {
@@ -150,7 +521,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             }
             other => {
                 eprintln!("unknown option `{}` for `taut test`", other);
-                eprintln!("usage: taut test [file.taut|pkg_dir] [--workspace] [--filter <substr>] [-r|--recursive]");
+                eprintln!("usage: taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--workspace] [--filter <substr>] [-r|--recursive]");
                 return ExitCode::from(2);
             }
         }
@@ -242,11 +613,62 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             continue;
         }
 
+        match backend {
+            ExecBackend::Mir => {
+                run_tests_via_mir(pkg, &prog, &report, &selected, &mut total_passed, &mut total_failed);
+                continue;
+            }
+            ExecBackend::Aot => {
+                run_tests_via_aot(
+                    pkg,
+                    &prog,
+                    &report,
+                    &selected,
+                    check_leaks,
+                    &mut total_passed,
+                    &mut total_failed,
+                );
+                continue;
+            }
+            ExecBackend::Auto => {
+                #[cfg(not(feature = "jit"))]
+                {
+                    let mir_ok = prepare_mir_for_exec(&prog, &report)
+                        .ok()
+                        .is_some_and(|m| {
+                            taut_mir::check_mir_exec_eligibility_for_entries(&m, &selected).is_ok()
+                        });
+                    if mir_ok {
+                        run_tests_via_mir(
+                            pkg,
+                            &prog,
+                            &report,
+                            &selected,
+                            &mut total_passed,
+                            &mut total_failed,
+                        );
+                    } else {
+                        run_tests_via_aot(
+                            pkg,
+                            &prog,
+                            &report,
+                            &selected,
+                            check_leaks,
+                            &mut total_passed,
+                            &mut total_failed,
+                        );
+                    }
+                    continue;
+                }
+            }
+            ExecBackend::Jit => {}
+        }
+
         #[cfg(not(feature = "jit"))]
         {
             let _ = (&prog, &report, check_leaks, &mut total_passed);
             eprintln!(
-                "FAIL `{}`: `taut test` JIT execution requires the `jit` feature (rebuild with `--features jit`)",
+                "FAIL `{}`: `taut test --backend=jit` requires the `jit` feature (rebuild with `--features jit`, or use `--backend=aot` / `--backend=mir`)",
                 pkg.display()
             );
             total_failed += selected.len();
@@ -255,64 +677,64 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
 
         #[cfg(feature = "jit")]
         {
-        let mut jit_prog = prog.clone();
-        let gpu_analysis = report.mir.gpu_analysis();
-        if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
-            &mut jit_prog,
-            &gpu_analysis,
-        ) {
-            eprintln!("FAIL `{}` gpu shader inline error: {}", pkg.display(), e);
-            total_failed += selected.len();
-            continue;
-        }
-        let jit = match JitProgram::compile_with_hir(
-        &jit_prog,
-        Some(&report.mir.infallible_casts),
-        report.verified_hir(),
-    ) {
-            Ok(j) => j,
-            Err(e) => {
-                eprintln!("FAIL `{}` codegen error: {}", pkg.display(), e);
+            let mut jit_prog = prog.clone();
+            let gpu_analysis = report.mir.gpu_analysis();
+            if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
+                &mut jit_prog,
+                &gpu_analysis,
+            ) {
+                eprintln!("FAIL `{}` gpu shader inline error: {}", pkg.display(), e);
                 total_failed += selected.len();
                 continue;
             }
-        };
+            let jit = match JitProgram::compile_with_hir(
+                &jit_prog,
+                Some(&report.mir.infallible_casts),
+                report.verified_hir(),
+            ) {
+                Ok(j) => j,
+                Err(e) => {
+                    eprintln!("FAIL `{}` codegen error: {}", pkg.display(), e);
+                    total_failed += selected.len();
+                    continue;
+                }
+            };
 
-        println!(
-            "running {} test(s) in `{}` ({} proofs verified)",
-            selected.len(),
-            pkg.display(),
-            report.proofs.len()
-        );
-        for name in &selected {
-            let t0 = std::time::Instant::now();
-            taut_rt::perceus::reset_stats();
-            match jit.call_0(name) {
-                Ok(_) => {
-                    let elapsed = t0.elapsed();
-                    let st = taut_rt::perceus::snapshot_stats();
-                    if check_leaks && st.live_objects != 0 {
-                        eprintln!(
-                            "  test {} ... FAILED (Perceus memory leak: live_objects={})",
-                            name, st.live_objects
-                        );
+            println!(
+                "running {} test(s) in `{}` ({} proofs verified)",
+                selected.len(),
+                pkg.display(),
+                report.proofs.len()
+            );
+            for name in &selected {
+                let t0 = std::time::Instant::now();
+                taut_rt::perceus::reset_stats();
+                match jit.call_0(name) {
+                    Ok(_) => {
+                        let elapsed = t0.elapsed();
+                        let st = taut_rt::perceus::snapshot_stats();
+                        if check_leaks && st.live_objects != 0 {
+                            eprintln!(
+                                "  test {} ... FAILED (Perceus memory leak: live_objects={})",
+                                name, st.live_objects
+                            );
+                            total_failed += 1;
+                        } else {
+                            println!(
+                                "  test {} ... ok ({:.2}ms, allocs={}, live=0)",
+                                name,
+                                elapsed.as_secs_f64() * 1000.0,
+                                st.total_allocs
+                            );
+                            total_passed += 1;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("  test {} ... FAILED ({})", name, e);
                         total_failed += 1;
-                    } else {
-                        println!(
-                            "  test {} ... ok ({:.2}ms, allocs={}, live=0)",
-                            name,
-                            elapsed.as_secs_f64() * 1000.0,
-                            st.total_allocs
-                        );
-                        total_passed += 1;
                     }
                 }
-                Err(e) => {
-                    eprintln!("  test {} ... FAILED ({})", name, e);
-                    total_failed += 1;
-                }
             }
-        }
         }
     }
 
@@ -329,7 +751,6 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         ExitCode::from(1)
     }
 }
-
 
 pub(crate) fn cmd_bench(args: &[String]) -> ExitCode {
     let mut file_opt: Option<&str> = None;
@@ -386,7 +807,11 @@ pub(crate) fn cmd_bench(args: &[String]) -> ExitCode {
         match out {
             Ok(o) if o.status.success() => samples_ms.push(ms),
             Ok(o) => {
-                eprintln!("benchmark exited with {:?}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+                eprintln!(
+                    "benchmark exited with {:?}: {}",
+                    o.status,
+                    String::from_utf8_lossy(&o.stderr)
+                );
                 let _ = fs::remove_file(&bin);
                 return ExitCode::from(1);
             }
@@ -414,4 +839,3 @@ pub(crate) fn cmd_bench(args: &[String]) -> ExitCode {
     );
     ExitCode::SUCCESS
 }
-

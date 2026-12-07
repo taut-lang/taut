@@ -4667,7 +4667,7 @@ impl<'a> LlvmFnGen<'a> {
                 fn_p, file_p, f.span.line
             ));
         }
-        if f.name == "main" && self.has_drops {
+        if (f.name == "main" || f.is_test) && self.has_drops {
             self.code.push_str("  call void @__taut_init_drops()\n");
         }
 
@@ -4684,7 +4684,7 @@ impl<'a> LlvmFnGen<'a> {
             self.code.push_str(&format!("  ret i64 {}{}\n", ret_val, dbg));
         }
 
-        let linkage = if f.name == "main" || export_external {
+        let linkage = if f.name == "main" || f.is_test || export_external {
             ""
         } else if self.cross_unit_linkage {
             "hidden "

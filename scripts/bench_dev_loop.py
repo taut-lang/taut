@@ -228,6 +228,7 @@ def main() -> int:
         benches["fib_taut_run_aot"] = bench_fib_cycle(taut, args.trials, "run_aot")
         benches["fib_taut_run_mir"] = bench_fib_cycle(taut, args.trials, "run_mir")
         benches["suite8_taut_test_aot"] = bench_test_cycle(taut, args.trials, ["--backend", "aot"])
+        benches["suite8_taut_test_mir"] = bench_test_cycle(taut, args.trials, ["--backend", "mir"])
 
     results["benchmarks"] = benches
 

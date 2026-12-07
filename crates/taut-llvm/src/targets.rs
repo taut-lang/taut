@@ -351,13 +351,13 @@ const TAUT_AOT_FREESTANDING_EXT_C: &str = include_str!("../runtime/c/taut_freest
 
 /// Zero-OS, zero-libc Freestanding Perceus Runtime for Bare-Metal MCUs
 /// (ARM Cortex-M0/M4/M7, RP2040, STM32F4, RISC-V ESP32-C3, AVR), composed from
-/// the single canonical Perceus C core (`taut_rt::PERCEUS_CORE_C_SRC`) and the
-/// unified `TautBuf` section of `taut_rt::PORTABLE_CORE_C_SRC`.
+/// the single canonical Perceus C core (`taut_rt_src::PERCEUS_CORE_C_SRC`) and the
+/// unified `TautBuf` section of `taut_rt_src::PORTABLE_CORE_C_SRC`.
 pub fn taut_aot_freestanding_rt_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
-        let core = taut_rt::PERCEUS_CORE_C_SRC;
-        let portable = taut_rt::PORTABLE_CORE_C_SRC;
+        let core = taut_rt_src::PERCEUS_CORE_C_SRC;
+        let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
         let mut s =
             String::with_capacity(core.len() + portable.len() + TAUT_AOT_FREESTANDING_EXT_C.len() + 192);
         s.push_str("#define TAUT_TARGET_FREESTANDING 1\n#define TAUT_PERCEUS_CORE_INCLUDED 1\n#define TAUT_PORTABLE_CORE_INCLUDED 1\n");

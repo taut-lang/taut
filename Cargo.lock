@@ -1480,7 +1480,7 @@ dependencies = [
  "taut-lower",
  "taut-mir",
  "taut-pkg",
- "taut-rt",
+ "taut-rt-src",
  "taut-syntax",
  "taut-verify",
 ]
@@ -1529,7 +1529,12 @@ name = "taut-rt"
 version = "0.4.0"
 dependencies = [
  "cc",
+ "taut-rt-src",
 ]
+
+[[package]]
+name = "taut-rt-src"
+version = "0.4.0"
 
 [[package]]
 name = "taut-syntax"

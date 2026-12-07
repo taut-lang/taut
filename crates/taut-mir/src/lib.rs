@@ -4350,6 +4350,123 @@ pub fn has_unsupported_inst(mf: &MirFunction) -> bool {
         .any(|bb| bb.insts.iter().any(|inst| matches!(inst, MirInst::Unsupported { .. })))
 }
 
+/// Static upfront eligibility check for executing `entry_fn` via `taut-mir` (`eval_mir_fn`).
+///
+/// Walks the entire reachable call graph from `entry_fn` BEFORE executing a single instruction
+/// and rejects any `MirInst::Unsupported` placeholder, non-`MIR_EVAL` builtin, or unlowered
+/// external/FFI callee so callers can choose between MIR, JIT, or AOT deterministically upfront
+/// (never running halfway through side effects and hitting `Unsupported`).
+pub fn check_mir_exec_eligibility(mir: &MirProgram, entry_fn: &str) -> Result<(), String> {
+    check_mir_exec_eligibility_for_entries(mir, &[entry_fn])
+}
+
+/// Static upfront eligibility check for executing one or more entry functions (e.g. `taut test`)
+/// via `taut-mir`.
+pub fn check_mir_exec_eligibility_for_entries<S: AsRef<str>>(
+    mir: &MirProgram,
+    entries: &[S],
+) -> Result<(), String> {
+    let fn_map: BTreeMap<&str, &MirFunction> = mir
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+    for e in entries {
+        let name = e.as_ref();
+        if !fn_map.contains_key(name) {
+            return Err(format!(
+                "entry function `{}` was not lowered to MIR",
+                name
+            ));
+        }
+        if visited.insert(name) {
+            queue.push_back(name);
+        }
+    }
+
+    while let Some(cur_name) = queue.pop_front() {
+        let Some(mf) = fn_map.get(cur_name) else {
+            continue;
+        };
+        for bb in &mf.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::Unsupported { reason, .. } => {
+                        return Err(format!(
+                            "function `{}` contains construct unsupported by MIR evaluator: {}",
+                            cur_name, reason
+                        ));
+                    }
+                    MirInst::Call { callee, .. } => {
+                        if let Some(target_fn) = fn_map.get(callee.as_str()) {
+                            if visited.insert(target_fn.name.as_str()) {
+                                queue.push_back(target_fn.name.as_str());
+                            }
+                            continue;
+                        }
+                        if callee.starts_with("__mir_")
+                            || callee.starts_with("__print_")
+                            || matches!(
+                                callee.as_str(),
+                                "int_to_f32"
+                                    | "float_to_f32"
+                                    | "parse_int"
+                                    | "float_is_finite"
+                                    | "display"
+                                    | "hash"
+                                    | "eq"
+                                    | "Bytes.new"
+                                    | "Bytes.filled"
+                                    | "Map.new"
+                                    | "Set.new"
+                                    | "List.filled"
+                                    | "Text.from_int"
+                                    | "Text.from_float"
+                                    | "Text.from_f32"
+                                    | "Text.from_byte"
+                                    | "Float.parse"
+                                    | "Float.parse_lossy"
+                                    | "Float32.parse"
+                                    | "Float32.parse_lossy"
+                                    | "Float.from_bits"
+                                    | "Float32.from_bits"
+                            )
+                        {
+                            continue;
+                        }
+                        if let Some(decl) = taut_syntax::lookup_builtin_decl(callee) {
+                            if !decl.targets.contains(taut_syntax::TargetSupport::MIR_EVAL) {
+                                return Err(format!(
+                                    "builtin `{}` (called in `{}`) is not supported by the MIR evaluator",
+                                    callee, cur_name
+                                ));
+                            }
+                            continue;
+                        }
+                        return Err(format!(
+                            "external or unlowered callee `{}` (called in `{}`) is not supported by the MIR evaluator",
+                            callee, cur_name
+                        ));
+                    }
+                    MirInst::MethodCall { method, .. } => {
+                        // Conservatively check any lowered user impl method matching `::<method>` / `__<method>`.
+                        let suffix_dunder = format!("__{}", method);
+                        for (fname, _) in &fn_map {
+                            if fname.ends_with(&suffix_dunder) && visited.insert(fname) {
+                                queue.push_back(fname);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Lowers an AST `Program` directly into unoptimized base Typed SSA/CFG MIR (zero verifier dependency).
 /// Suitable as input to `verify_mir_program`, `eval_mir_fn`, and MIR-based static verification!
 pub fn lower_program_to_mir(program: &Program) -> MirProgram {

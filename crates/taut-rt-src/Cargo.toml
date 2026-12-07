@@ -1,0 +1,6 @@
+[package]
+name = "taut-rt-src"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Target-side single-source C11 runtime sources shared by LLVM AOT, Wasm32, Freestanding, and JIT"

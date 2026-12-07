@@ -3,32 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub const TAG_ERR: i64 = 0;
-pub const TAG_OK: i64 = 1;
-pub const TAG_NONE: i64 = 2;
-pub const TAG_SOME: i64 = 3;
-pub const TAG_LIST: i64 = 4;
-pub const TAG_TEXT: i64 = 5;
-pub const TAG_ASYNC_FRAME: i64 = 6;
-pub const TAG_DYN: i64 = 7;
-pub const TAG_CLOSURE: i64 = 8;
-pub const TAG_TUPLE: i64 = 9;
-pub const TAG_BYTES: i64 = 10;
-pub const TAG_SLICE: i64 = 11;
-pub const TAG_CSTRUCT: i64 = 12;
-pub const TAG_ATOMIC: i64 = 13;
-pub const TAG_MUTEX: i64 = 14;
-pub const TAG_CHANNEL: i64 = 15;
-pub const TAG_SIMD: i64 = 16;
-pub const TAG_ARRAY: i64 = 17;
-pub const TAG_CELL: i64 = 24;
-pub const TAG_WEAK: i64 = 25;
-pub const TAG_ENUM_BASE: i64 = 100;
-pub const TAG_RECORD_BASE: i64 = 10_000;
-/// Sentinel `rc_mask` meaning EVERY element in `0..len` is an RC pointer (used for `List[T]` of RC `T`).
-pub const RC_MASK_ALL: u64 = u64::MAX;
-/// Sentinel `rc_mask` meaning `fields[len]` holds a static `*const u64` bitmap pointer for `>64`-field objects.
-pub const RC_MASK_OVERFLOW: u64 = u64::MAX - 1;
+pub use taut_rt_src::abi::*;
 
 static LAST_ASSERT_FAILED: AtomicI64 = AtomicI64::new(0);
 static LAST_PRINTED: AtomicI64 = AtomicI64::new(0);

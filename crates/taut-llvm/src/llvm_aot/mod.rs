@@ -1,13 +1,14 @@
 use crate::llvm_aot_rt::{
-    TAUT_AOT_HTTP_C, TAUT_AOT_MAIN_CLI_C, TAUT_AOT_MAIN_STATS_C, TAUT_AOT_OS_C,
-    TAUT_INLINE_IR_HELPERS, TAUT_NONATOMIC_RC_IR_HELPERS, TAUT_TBAA_METADATA, taut_aot_runtime_c,
+    TAUT_AOT_HTTP_C, TAUT_AOT_MAIN_CLI_C, TAUT_AOT_MAIN_RUN_C, TAUT_AOT_MAIN_STATS_C,
+    TAUT_AOT_OS_C, TAUT_INLINE_IR_HELPERS, TAUT_NONATOMIC_RC_IR_HELPERS, TAUT_TBAA_METADATA,
+    generate_aot_test_harness_c, taut_aot_runtime_c,
 };
 use crate::llvm_runtime::{
     TAUT_AOT_NET_C, TAUT_AOT_SYNC_C, TAUT_ATOMIC_RC_IR_HELPERS, taut_aot_systems_core_c,
 };
 pub use crate::llvm_runtime::emit_c_header;
 use crate::lower_interfaces::DynInterfaceLayout;
-use crate::perceus::{
+use taut_rt_src::abi::{
     RC_MASK_ALL, TAG_CLOSURE, TAG_DYN, TAG_ERR, TAG_LIST, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE,
 };
 use crate::targets::{ResolvedTarget, taut_aot_freestanding_rt_c};
@@ -77,6 +78,10 @@ pub struct BuildOptions {
     /// Optional precomputed verified MIR passed down from the caller to eliminate duplicate
     /// verification passes during lowering and embedded GPU shader inlining.
     pub verified_mir: Option<taut_verify::VerifiedMir>,
+    /// When true, emits the `taut run` stats/return-value `main()` wrapper even when OS syscalls are linked.
+    pub force_run_stats_main: bool,
+    /// When non-empty, emits a single-binary multi-test AOT harness calling each listed `@test fn`.
+    pub test_harness_fns: Vec<String>,
 }
 
 impl Default for BuildOptions {
@@ -106,6 +111,8 @@ impl Default for BuildOptions {
             optimize_size: false,
             strip_symbols: false,
             verified_mir: None,
+            force_run_stats_main: false,
+            test_harness_fns: Vec::new(),
         }
     }
 }
@@ -358,6 +365,7 @@ fn runtime_c_templates_digest() -> &'static str {
             TAUT_AOT_HTTP_C.as_bytes(),
             TAUT_AOT_MAIN_CLI_C.as_bytes(),
             TAUT_AOT_MAIN_STATS_C.as_bytes(),
+            TAUT_AOT_MAIN_RUN_C.as_bytes(),
         ])
     })
 }
@@ -370,7 +378,7 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
     h.update(taut_verify::program_full_hash(program).as_bytes());
     h.update(b"\x00");
     let opts_sig = format!(
-        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}",
+        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}",
         opt_flag,
         opts.output_kind,
         opts.debug_info,
@@ -388,6 +396,8 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
         opts.non_escaping_vars,
         opts.stack_promotable_vars,
         opts.last_use_move_spans,
+        opts.force_run_stats_main,
+        opts.test_harness_fns,
     );
     h.update(opts_sig.as_bytes());
     h.update(b"\x00");
@@ -450,7 +460,10 @@ mod ir_module;
 pub mod lowered_emit;
 mod stmts;
 
-pub use driver::{compile_and_run_for_test, compile_with_options, has_llvm_lli, run_c_driver_against_taut_lib_for_test};
+pub use driver::{
+    compile_and_run_for_test, compile_cached_exec_path, compile_with_options, has_clang,
+    has_llvm_lli, run_c_driver_against_taut_lib_for_test,
+};
 pub use ir_module::{emit_llvm_ir, emit_llvm_ir_units_with_build_options, emit_llvm_ir_with_build_options, emit_llvm_ir_with_options};
 pub(crate) use ir_module::emit_llvm_ir_and_prepared;
 pub use lowered_emit::{compile_and_run_lowered_aot, emit_llvm_ir_from_lowered};

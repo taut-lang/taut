@@ -278,13 +278,13 @@ def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
 
 
 def check_batch_d_single_source_rt_and_bpe(errors: list[str]) -> None:
-    """Enforce single-source C11 runtime files in `crates/taut-rt/c/` and zero duplicate
+    """Enforce single-source C11 runtime files in `crates/taut-rt-src/c/` and zero duplicate
     FNV-1a / GPT-2 BPE tables outside `std/`."""
     for retired in ("taut_systems_core.c", "taut_aot_os.c", "taut_net.c"):
         p = ROOT / "crates/taut-llvm/runtime/c" / retired
         if p.exists():
             errors.append(
-                f"[H11:single-source-rt] {p.relative_to(ROOT).as_posix()} should live only in crates/taut-rt/c/"
+                f"[H11:single-source-rt] {p.relative_to(ROOT).as_posix()} should live only in crates/taut-rt-src/c/"
             )
     rx_fnv = re.compile(r"\b2166136261\b")
     rx_gpt2 = re.compile(r"b\s*>=\s*161\s*&&\s*b\s*<=\s*172")

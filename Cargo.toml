@@ -7,6 +7,7 @@ members = [
     "crates/taut-verify",
     "crates/taut-evolve",
     "crates/taut-mir",
+    "crates/taut-rt-src",
     "crates/taut-rt",
     "crates/taut-lower",
     "crates/taut-gpu",
@@ -73,6 +74,7 @@ taut-prove = { path = "crates/taut-prove" }
 taut-verify = { path = "crates/taut-verify" }
 taut-evolve = { path = "crates/taut-evolve" }
 taut-mir = { path = "crates/taut-mir" }
+taut-rt-src = { path = "crates/taut-rt-src" }
 taut-rt = { path = "crates/taut-rt" }
 taut-lower = { path = "crates/taut-lower" }
 taut-gpu = { path = "crates/taut-gpu" }

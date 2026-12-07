@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use taut_syntax::*;
 
 /// Composes the LLVM AOT systems runtime from the unified portable systems core
-/// (`taut_rt::PORTABLE_CORE_C_SRC` with `TAUT_PORTABLE_SYSTEMS`) plus native host extensions
-/// (`taut_rt::SYSTEMS_CORE_C_SRC`: `taut_raw_*`, `taut_cstr_to_text`, libm math & GPU math).
+/// (`taut_rt_src::PORTABLE_CORE_C_SRC` with `TAUT_PORTABLE_SYSTEMS`) plus native host extensions
+/// (`taut_rt_src::SYSTEMS_CORE_C_SRC`: `taut_raw_*`, `taut_cstr_to_text`, libm math & GPU math).
 pub(crate) fn taut_aot_systems_core_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
-        let portable = taut_rt::PORTABLE_CORE_C_SRC;
-        let host_sys = taut_rt::SYSTEMS_CORE_C_SRC;
+        let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
+        let host_sys = taut_rt_src::SYSTEMS_CORE_C_SRC;
         let mut s = String::with_capacity(portable.len() + host_sys.len() + 96);
         s.push_str("\n#define TAUT_PORTABLE_SYSTEMS 1\n");
         s.push_str(portable);
@@ -23,7 +23,7 @@ pub(crate) fn taut_aot_systems_core_c() -> &'static str {
 
 pub(crate) const TAUT_AOT_SYNC_C: &str = include_str!("../runtime/c/taut_sync.c");
 
-pub(crate) const TAUT_AOT_NET_C: &str = taut_rt::NET_C_SRC;
+pub(crate) const TAUT_AOT_NET_C: &str = taut_rt_src::NET_C_SRC;
 
 /// Biased Non-Atomic + Atomic Perceus RC inline LLVM IR helpers — ONLY emitted when the program uses threads/atomics!
 /// Thread-local objects (`owner_tid == taut_tls_owner_tid`) execute 0 atomic instructions (~0.5ns vs ~5ns)!

@@ -839,7 +839,9 @@ fn try_eval_builtin_call(
     bufs: &mut Vec<Vec<u8>>,
 ) -> Result<Option<MirValue>, String> {
     match fn_name {
-        "print" if !args.is_empty() => {
+        "print" | "__print_int" | "__print_float" | "__print_bool" | "__print_text"
+            if !args.is_empty() =>
+        {
             let parts: Vec<String> = args
                 .iter()
                 .map(|a| match a {
@@ -854,6 +856,32 @@ fn try_eval_builtin_call(
                 })
                 .collect();
             output.push(parts.join(" "));
+            Ok(Some(MirValue::Unit))
+        }
+        "__print_int_part"
+        | "__print_float_part"
+        | "__print_bool_part"
+        | "__print_text_part"
+            if args.len() == 1 =>
+        {
+            let part = match &args[0] {
+                MirValue::Int(n) => n.to_string(),
+                MirValue::Float(x) => {
+                    let clean = if *x == 0.0 { 0.0 } else { *x };
+                    format!("{}", clean)
+                }
+                MirValue::Bool(b) => (if *b { "true" } else { "false" }).to_string(),
+                MirValue::Text(s) => s.clone(),
+                other => other.format_taut_expr(),
+            };
+            if let Some(last) = output.last_mut() {
+                if !last.is_empty() {
+                    last.push(' ');
+                }
+                last.push_str(&part);
+            } else {
+                output.push(part);
+            }
             Ok(Some(MirValue::Unit))
         }
         "__mir_assert" if args.len() == 1 => {

@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [features]
 default = ["jit"]
-jit = ["dep:taut-codegen"]
+jit = ["dep:taut-codegen", "dep:taut-rt"]
 
 [dependencies]
 taut-syntax = { workspace = true }
@@ -18,7 +18,7 @@ taut-pkg = { workspace = true }
 taut-verify = { workspace = true }
 taut-evolve = { workspace = true }
 taut-mir = { workspace = true }
-taut-rt = { workspace = true }
+taut-rt = { workspace = true, optional = true }
 taut-lower = { workspace = true }
 taut-gpu = { workspace = true }
 taut-wasm-client = { workspace = true }

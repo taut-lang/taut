@@ -1,4 +1,4 @@
-/* ===== Taut LLVM AOT Runtime Extensions (appended after crates/taut-rt/c/taut_perceus_core.c) ===== */
+/* ===== Taut LLVM AOT Runtime Extensions (appended after crates/taut-rt-src/c/taut_perceus_core.c) ===== */
 
 typedef struct {
     const char* fn_name;
@@ -174,6 +174,6 @@ int64_t taut_rt_print_text_part(int64_t s) {
     return 0;
 }
 
-/* Portable text/float & `TautBuf` primitives live in `crates/taut-rt/c/taut_portable_core.c`. */
+/* Portable text/float & `TautBuf` primitives live in `crates/taut-rt-src/c/taut_portable_core.c`. */
 
 extern int64_t taut_fn_main(void);
