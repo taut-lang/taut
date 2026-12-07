@@ -857,22 +857,19 @@ pub pure fn kokoro_encode_wav_pcm16(samples List[Float32], sample_rate Int) Byte
     let n = len(samples)
     let data_bytes = n * 2
     let riff_sz = 36 + data_bytes
-    var out = bytes_filled(44 + data_bytes, 0)
-    out = bytes_set(out, 0, 82); out = bytes_set(out, 1, 73); out = bytes_set(out, 2, 70); out = bytes_set(out, 3, 70)
-    out = bytes_set(out, 4, riff_sz & 255); out = bytes_set(out, 5, (riff_sz >> 8) & 255)
-    out = bytes_set(out, 6, (riff_sz >> 16) & 255); out = bytes_set(out, 7, (riff_sz >> 24) & 255)
-    out = bytes_set(out, 8, 87); out = bytes_set(out, 9, 65); out = bytes_set(out, 10, 86); out = bytes_set(out, 11, 69)
-    out = bytes_set(out, 12, 102); out = bytes_set(out, 13, 109); out = bytes_set(out, 14, 116); out = bytes_set(out, 15, 32)
-    out = bytes_set(out, 16, 16); out = bytes_set(out, 20, 1); out = bytes_set(out, 22, 1)
-    out = bytes_set(out, 24, sample_rate & 255); out = bytes_set(out, 25, (sample_rate >> 8) & 255)
-    out = bytes_set(out, 26, (sample_rate >> 16) & 255); out = bytes_set(out, 27, (sample_rate >> 24) & 255)
-    let br = sample_rate * 2
-    out = bytes_set(out, 28, br & 255); out = bytes_set(out, 29, (br >> 8) & 255)
-    out = bytes_set(out, 30, (br >> 16) & 255); out = bytes_set(out, 31, (br >> 24) & 255)
-    out = bytes_set(out, 32, 2); out = bytes_set(out, 34, 16)
-    out = bytes_set(out, 36, 100); out = bytes_set(out, 37, 97); out = bytes_set(out, 38, 116); out = bytes_set(out, 39, 97)
-    out = bytes_set(out, 40, data_bytes & 255); out = bytes_set(out, 41, (data_bytes >> 8) & 255)
-    out = bytes_set(out, 42, (data_bytes >> 16) & 255); out = bytes_set(out, 43, (data_bytes >> 24) & 255)
+    var out = bytes_new(44 + data_bytes)
+    out.push_text("RIFF")
+    out.push_u32_le(riff_sz)
+    out.push_text("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(sample_rate * 2)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_text("data")
+    out.push_u32_le(data_bytes)
 
     var i = 0
     while i < n {
@@ -884,9 +881,7 @@ pub pure fn kokoro_encode_wav_pcm16(samples List[Float32], sample_rate Int) Byte
         if s > 32767 { s = 32767 }
         if s < -32768 { s = -32768 }
         let u = if s < 0 { s + 65536 } else { s }
-        let off = 44 + i * 2
-        out = bytes_set(out, off, u & 255)
-        out = bytes_set(out, off + 1, (u >> 8) & 255)
+        out.push_u16_le(u)
         i += 1
     }
     out
@@ -1377,7 +1372,7 @@ pub fn pure_kokoro_synthesize_ids(
     let do_sync = profile_stages || len(dump_dir) > 0
 
     gpu_rt.gpu_buf_write_i32(m.b_ids, 0, input_ids)
-    if bytes_len(ref_s_override) == 256 * 4 {
+    if ref_s_override.len() == 256 * 4 {
         gpu_rt.gpu_buf_write_bytes(m.b_ref_s, 0, ref_s_override)
     } else {
         var ridx = ref_s_idx
@@ -1518,7 +1513,7 @@ pure fn k_median(xs List[Float]) Float {
 
 fn read_i32_file(path Text) Result[List[Int32], Text] {
     let raw = kokoro_read_file(path)?
-    let n = bytes_len(raw) / 4
+    let n = raw.len() / 4
     var out List[Int32] = list_filled(n, 0 as Int32)
     var i = 0
     while i < n {

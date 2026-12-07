@@ -138,7 +138,7 @@ pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes {
     net_set_nonblocking(fd, true)
     let deadline = time_now_ms() + timeout_ms
     var buf = net_read(fd, max_bytes)
-    while bytes_len(buf) == 0 && time_now_ms() < deadline {
+    while buf.len() == 0 && time_now_ms() < deadline {
         await yield_val(wait_read(fd))
         buf = net_read(fd, max_bytes)
     }

@@ -93,7 +93,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
 
     // 8. PostgreSQL v3.0 `SSLRequest` wire packet encoding & SCRAM-SHA-256 auth handshake
     let ssl_pkt = postgres.pg_encode_ssl_request()
-    assert bytes_len(ssl_pkt) == 8 && (bytes_get(ssl_pkt, 3) as Int) == 8 && (bytes_get(ssl_pkt, 4) as Int) == 4
+    assert ssl_pkt.len() == 8 && (bytes_get(ssl_pkt, 3) as Int) == 8 && (bytes_get(ssl_pkt, 4) as Int) == 4
     let scram_c1 = postgres.pg_scram_client_first("postgres", "rOprNGfwEbeRWgbNEkqO")
     assert scram_c1.contains("n=postgres") && scram_c1.contains("r=rOprNGfwEbeRWgbNEkqO")
     let c1_bare = "n=postgres,r=rOprNGfwEbeRWgbNEkqO"
@@ -153,15 +153,15 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
 
     // 11. RFC 9113 HTTP/2 binary frame encode/decode round-trip (SETTINGS ACK, WINDOW_UPDATE, GOAWAY, DATA)
     let h2_ack = http2.h2_encode_settings_ack()
-    assert bytes_len(h2_ack) == 9
+    assert h2_ack.len() == 9
     let h2_win = http2.h2_encode_window_update(3, 65536)
     match http2.h2_decode_frame(h2_win, 0) {
-        Ok(f) => { assert f.frame_type == http2.H2_FRAME_WINDOW_UPDATE && f.stream_id == 3 && bytes_len(f.payload) == 4 }
+        Ok(f) => { assert f.frame_type == http2.H2_FRAME_WINDOW_UPDATE && f.stream_id == 3 && f.payload.len() == 4 }
         Err(_) => { assert false }
     }
     let h2_go = http2.h2_encode_goaway(7, 0)
     match http2.h2_decode_frame(h2_go, 0) {
-        Ok(f) => { assert f.frame_type == http2.H2_FRAME_GOAWAY && bytes_len(f.payload) == 8 }
+        Ok(f) => { assert f.frame_type == http2.H2_FRAME_GOAWAY && f.payload.len() == 8 }
         Err(_) => { assert false }
     }
 
@@ -188,7 +188,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     // 14. TLS ALPN RFC 7301 wire-format encoding (`["h2", "http/1.1"]`)
     match tls.tls_encode_alpn_wire(["h2", "http/1.1"]) {
         Ok(wire) => {
-            assert bytes_len(wire) == 12
+            assert wire.len() == 12
             assert (bytes_get(wire, 0) as Int) == 2 && (bytes_get(wire, 1) as Int) == 104
             assert (bytes_get(wire, 3) as Int) == 8 && (bytes_get(wire, 4) as Int) == 104
         }
@@ -212,7 +212,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
             assert hd1.table.current_bytes <= hd1.table.max_bytes
             // Second request reuses dynamic table entries (much smaller wire size!)
             let he2 = http2.hpack_encode_headers(he1.table, req_hdrs)
-            assert bytes_len(he2.block) < bytes_len(he1.block)
+            assert he2.block.len() < he1.block.len()
             match http2.hpack_decode_headers(hd1.table, he2.block) {
                 Ok(hd2) => { assert len(hd2.headers) == 3 && hd2.headers[2].value == "acme" }
                 Err(_) => { assert false }
@@ -232,7 +232,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
             match http2.h2_conn_process_frame(srv, sf) {
                 Ok(sr) => {
                     srv = sr.conn
-                    assert srv.max_concurrent_streams == 64 && bytes_len(sr.outbound_frames) == 9
+                    assert srv.max_concurrent_streams == 64 && sr.outbound_frames.len() == 9
                 }
                 Err(_) => { assert false }
             }
@@ -245,7 +245,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
             match http2.h2_conn_process_frame(srv, pf) {
                 Ok(pr) => {
                     srv = pr.conn
-                    assert bytes_len(pr.outbound_frames) == 17
+                    assert pr.outbound_frames.len() == 17
                 }
                 Err(_) => { assert false }
             }
@@ -278,7 +278,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
                 match http2.h2_conn_process_frame(srv, df) {
                     Ok(r2) => {
                         srv = r2.conn
-                        assert r2.completed_sid == sid && bytes_len(r2.outbound_frames) == 26
+                        assert r2.completed_sid == sid && r2.outbound_frames.len() == 26
                     }
                     Err(_) => { assert false }
                 }
@@ -289,7 +289,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
         match http2.h2_conn_encode_response(srv, sid, resp_hdrs, text_to_bytes("ok")) {
             Ok(r3) => {
                 srv = r3.conn
-                assert bytes_len(r3.outbound_frames) > 18
+                assert r3.outbound_frames.len() > 18
             }
             Err(_) => { assert false }
         }

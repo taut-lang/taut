@@ -228,36 +228,30 @@ impl ops.StateMachine for EffectBudget {
                 if !is_eff_none(self.effect_state) || !is_rsv_none(self.rsv_status) || self.available < RESERVE_AMOUNT {
                     return Err(Disabled)
                 }
-                var next = self
-                mutate next {
-                    next.effect_state = EffPending
-                    next.rsv_status = RsvReserved
-                    next.rsv_hold = RESERVE_AMOUNT
-                    next.available = self.available - RESERVE_AMOUNT
-                }
-                Ok(next)
+                Ok(EffectBudget {
+                    ..self,
+                    effect_state = EffPending,
+                    rsv_status = RsvReserved,
+                    rsv_hold = RESERVE_AMOUNT,
+                    available = self.available - RESERVE_AMOUNT,
+                })
             }
             ExpireReservation => {
                 if !is_rsv_reserved(self.rsv_status) {
                     return Err(Disabled)
                 }
-                var next = self
-                mutate next {
-                    next.rsv_status = RsvExpired
-                    next.available = self.available + self.rsv_hold
-                    next.rsv_hold = 0
-                }
-                Ok(next)
+                Ok(EffectBudget {
+                    ..self,
+                    rsv_status = RsvExpired,
+                    available = self.available + self.rsv_hold,
+                    rsv_hold = 0,
+                })
             }
             LeaseExpireRequeue => {
                 if !is_eff_dispatched(self.effect_state) || self.attempt_seq >= MAX_ATTEMPTS {
                     return Err(Disabled)
                 }
-                var next = self
-                mutate next {
-                    next.effect_state = EffPending
-                }
-                Ok(next)
+                Ok(EffectBudget { ..self, effect_state = EffPending })
             }
             LeaseExpireUnknown => {
                 if !is_eff_dispatched(self.effect_state) || self.attempt_seq != MAX_ATTEMPTS {
@@ -265,12 +259,11 @@ impl ops.StateMachine for EffectBudget {
                 }
                 var ob = self.outbox
                 ob.insert(pack_outbox(KIND_MISSING, self.active_attempt, false, false))
-                var next = self
-                mutate next {
-                    next.effect_state = EffUnknown
-                    next.outbox = ob
-                }
-                Ok(next)
+                Ok(EffectBudget {
+                    ..self,
+                    effect_state = EffUnknown,
+                    outbox = ob,
+                })
             }
             CancelEffect => {
                 if !is_eff_pending(self.effect_state) && !is_eff_dispatched(self.effect_state) {
@@ -278,12 +271,11 @@ impl ops.StateMachine for EffectBudget {
                 }
                 var ob = self.outbox
                 ob.insert(pack_outbox(KIND_CANCEL, 0, false, true))
-                var next = self
-                mutate next {
-                    next.effect_state = EffCancelled
-                    next.outbox = ob
-                }
-                Ok(next)
+                Ok(EffectBudget {
+                    ..self,
+                    effect_state = EffCancelled,
+                    outbox = ob,
+                })
             }
             ClaimPending(w) => {
                 if (w != 1 && w != 2) || self.worker_pc.get_or(w, -1) != PC_IDLE || !is_eff_pending(self.effect_state) || self.attempt_seq >= MAX_ATTEMPTS {
@@ -294,15 +286,14 @@ impl ops.StateMachine for EffectBudget {
                 wpc.set(w, PC_CLAIMED)
                 var watt = self.worker_attempt
                 watt.set(w, next_att)
-                var next = self
-                mutate next {
-                    next.attempt_seq = next_att
-                    next.active_attempt = next_att
-                    next.effect_state = EffDispatched
-                    next.worker_pc = wpc
-                    next.worker_attempt = watt
-                }
-                Ok(next)
+                Ok(EffectBudget {
+                    ..self,
+                    attempt_seq = next_att,
+                    active_attempt = next_att,
+                    effect_state = EffDispatched,
+                    worker_pc = wpc,
+                    worker_attempt = watt,
+                })
             }
             WorkerConfirm(w) => {
                 if (w != 1 && w != 2) || self.worker_pc.get_or(w, -1) != PC_CLAIMED {
@@ -315,44 +306,37 @@ impl ops.StateMachine for EffectBudget {
                         }
                         var wpc = self.worker_pc
                         wpc.set(w, PC_CONFIRMED)
-                        var next = self
-                        mutate next {
-                            next.rsv_status = RsvCommitted
-                            next.rsv_settled = false
-                            next.rsv_hold = RESERVE_AMOUNT
-                            next.available = self.available - RESERVE_AMOUNT
-                            next.worker_pc = wpc
-                        }
-                        return Ok(next)
+                        return Ok(EffectBudget {
+                            ..self,
+                            rsv_status = RsvCommitted,
+                            rsv_settled = false,
+                            rsv_hold = RESERVE_AMOUNT,
+                            available = self.available - RESERVE_AMOUNT,
+                            worker_pc = wpc,
+                        })
                     } else {
                         var wpc = self.worker_pc
                         wpc.set(w, PC_IDLE)
                         var watt = self.worker_attempt
                         watt.set(w, 0)
-                        var next = self
-                        mutate next {
-                            next.worker_pc = wpc
-                            next.worker_attempt = watt
-                        }
-                        return Ok(next)
+                        return Ok(EffectBudget {
+                            ..self,
+                            worker_pc = wpc,
+                            worker_attempt = watt,
+                        })
                     }
                 } else if is_rsv_active(self.rsv_status) {
                     var wpc = self.worker_pc
                     wpc.set(w, PC_CONFIRMED)
-                    var next = self
-                    mutate next {
-                        next.rsv_status = RsvCommitted
-                        next.worker_pc = wpc
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget {
+                        ..self,
+                        rsv_status = RsvCommitted,
+                        worker_pc = wpc,
+                    })
                 } else {
                     var wpc = self.worker_pc
                     wpc.set(w, PC_NEED_RESERVE)
-                    var next = self
-                    mutate next {
-                        next.worker_pc = wpc
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget { ..self, worker_pc = wpc })
                 }
             }
             WorkerReReserve(w) => {
@@ -366,46 +350,39 @@ impl ops.StateMachine for EffectBudget {
                         }
                         var wpc = self.worker_pc
                         wpc.set(w, PC_RESERVED_AGAIN)
-                        var next = self
-                        mutate next {
-                            next.rsv_status = RsvReserved
-                            next.rsv_settled = false
-                            next.rsv_hold = RESERVE_AMOUNT
-                            next.available = self.available - RESERVE_AMOUNT
-                            next.worker_pc = wpc
-                        }
-                        return Ok(next)
+                        return Ok(EffectBudget {
+                            ..self,
+                            rsv_status = RsvReserved,
+                            rsv_settled = false,
+                            rsv_hold = RESERVE_AMOUNT,
+                            available = self.available - RESERVE_AMOUNT,
+                            worker_pc = wpc,
+                        })
                     } else {
                         var wpc = self.worker_pc
                         wpc.set(w, PC_IDLE)
                         var watt = self.worker_attempt
                         watt.set(w, 0)
-                        var next = self
-                        mutate next {
-                            next.worker_pc = wpc
-                            next.worker_attempt = watt
-                        }
-                        return Ok(next)
+                        return Ok(EffectBudget {
+                            ..self,
+                            worker_pc = wpc,
+                            worker_attempt = watt,
+                        })
                     }
                 } else if is_rsv_active(self.rsv_status) {
                     var wpc = self.worker_pc
                     wpc.set(w, PC_RESERVED_AGAIN)
-                    var next = self
-                    mutate next {
-                        next.worker_pc = wpc
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget { ..self, worker_pc = wpc })
                 } else if self.available >= RESERVE_AMOUNT {
                     var wpc = self.worker_pc
                     wpc.set(w, PC_RESERVED_AGAIN)
-                    var next = self
-                    mutate next {
-                        next.rsv_status = RsvReserved
-                        next.rsv_hold = RESERVE_AMOUNT
-                        next.available = self.available - RESERVE_AMOUNT
-                        next.worker_pc = wpc
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget {
+                        ..self,
+                        rsv_status = RsvReserved,
+                        rsv_hold = RESERVE_AMOUNT,
+                        available = self.available - RESERVE_AMOUNT,
+                        worker_pc = wpc,
+                    })
                 } else {
                     let att = self.worker_attempt.get_or(w, 0)
                     var wpc = self.worker_pc
@@ -440,21 +417,19 @@ impl ops.StateMachine for EffectBudget {
                     wpc.set(w, PC_IDLE)
                     var watt = self.worker_attempt
                     watt.set(w, 0)
-                    var next = self
-                    mutate next {
-                        next.worker_pc = wpc
-                        next.worker_attempt = watt
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget {
+                        ..self,
+                        worker_pc = wpc,
+                        worker_attempt = watt,
+                    })
                 } else if is_rsv_active(self.rsv_status) {
                     var wpc = self.worker_pc
                     wpc.set(w, PC_CONFIRMED)
-                    var next = self
-                    mutate next {
-                        next.rsv_status = RsvCommitted
-                        next.worker_pc = wpc
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget {
+                        ..self,
+                        rsv_status = RsvCommitted,
+                        worker_pc = wpc,
+                    })
                 } else {
                     let att = self.worker_attempt.get_or(w, 0)
                     var wpc = self.worker_pc
@@ -488,22 +463,17 @@ impl ops.StateMachine for EffectBudget {
                 if is_eff_dispatched(self.effect_state) && self.active_attempt == att {
                     var wpc = self.worker_pc
                     wpc.set(w, PC_UPSTREAM)
-                    var next = self
-                    mutate next {
-                        next.worker_pc = wpc
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget { ..self, worker_pc = wpc })
                 } else {
                     var wpc = self.worker_pc
                     wpc.set(w, PC_IDLE)
                     var watt = self.worker_attempt
                     watt.set(w, 0)
-                    var next = self
-                    mutate next {
-                        next.worker_pc = wpc
-                        next.worker_attempt = watt
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget {
+                        ..self,
+                        worker_pc = wpc,
+                        worker_attempt = watt,
+                    })
                 }
             }
             WorkerUpstreamComplete(w) => {
@@ -547,12 +517,11 @@ impl ops.StateMachine for EffectBudget {
                 wpc.set(w, PC_IDLE)
                 var watt = self.worker_attempt
                 watt.set(w, 0)
-                var next = self
-                mutate next {
-                    next.worker_pc = wpc
-                    next.worker_attempt = watt
-                }
-                Ok(next)
+                Ok(EffectBudget {
+                    ..self,
+                    worker_pc = wpc,
+                    worker_attempt = watt,
+                })
             }
             FlushSettle(item) => {
                 if !self.outbox.contains(item) || self.settled_unmarked.contains(item) {
@@ -570,11 +539,7 @@ impl ops.StateMachine for EffectBudget {
 
                 if self.ledger.contains(ev_id) && !self.allow_duplicate_settle {
                     // Production ON CONFLICT (ledger_event_id) DO NOTHING: idempotent no-op!
-                    var next = self
-                    mutate next {
-                        next.settled_unmarked = su
-                    }
-                    return Ok(next)
+                    return Ok(EffectBudget { ..self, settled_unmarked = su })
                 }
 
                 let primary = (!is_late) && (!self.rsv_settled)
@@ -590,18 +555,17 @@ impl ops.StateMachine for EffectBudget {
 
                 var led = self.ledger
                 led.insert(ev_id)
-                var next = self
-                mutate next {
-                    next.ledger = led
-                    next.ledger_sum = self.ledger_sum + cost
-                    next.available = self.available + refund - cost
-                    next.rsv_hold = next_hold
-                    next.rsv_status = next_st
-                    next.rsv_settled = next_set
-                    next.ever_settled = self.ever_settled || next_set
-                    next.settled_unmarked = su
-                }
-                Ok(next)
+                Ok(EffectBudget {
+                    ..self,
+                    ledger = led,
+                    ledger_sum = self.ledger_sum + cost,
+                    available = self.available + refund - cost,
+                    rsv_hold = next_hold,
+                    rsv_status = next_st,
+                    rsv_settled = next_set,
+                    ever_settled = self.ever_settled || next_set,
+                    settled_unmarked = su,
+                })
             }
             CrashAfterSettleBeforeMark(item) => {
                 if !self.settled_unmarked.contains(item) {
@@ -609,11 +573,7 @@ impl ops.StateMachine for EffectBudget {
                 }
                 var su = self.settled_unmarked
                 su.remove(item)
-                var next = self
-                mutate next {
-                    next.settled_unmarked = su
-                }
-                Ok(next)
+                Ok(EffectBudget { ..self, settled_unmarked = su })
             }
             FlushMarkSettled(item) => {
                 if !self.settled_unmarked.contains(item) {
@@ -623,12 +583,11 @@ impl ops.StateMachine for EffectBudget {
                 ob.remove(item)
                 var su = self.settled_unmarked
                 su.remove(item)
-                var next = self
-                mutate next {
-                    next.outbox = ob
-                    next.settled_unmarked = su
-                }
-                Ok(next)
+                Ok(EffectBudget {
+                    ..self,
+                    outbox = ob,
+                    settled_unmarked = su,
+                })
             }
         }
     }

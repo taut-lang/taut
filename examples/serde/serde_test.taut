@@ -89,7 +89,7 @@ fn test_serde_json_wire_toml_tri_codec_roundtrip() {
 
     // 2. Compact binary Wire round-trip
     let wb = wire.wire_encode(cfg)
-    assert(bytes_len(wb) > 0)
+    assert(wb.len() > 0)
     let dec_w = match wire.wire_decode[ServiceConfig](wb) {
         Ok(v) => v
         Err(_) => {

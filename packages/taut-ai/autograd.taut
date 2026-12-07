@@ -59,7 +59,7 @@ pub pure fn device_tensor_to_backend(t DeviceTensor, dst DeviceBackend) DeviceTe
 requires len(t.data) == t.rows * t.cols
 ensures result.rows == t.rows && result.cols == t.cols && len(result.data) == t.rows * t.cols
 {
-    DeviceTensor { rows = t.rows, cols = t.cols, backend = dst, data = t.data }
+    DeviceTensor { ..t, backend = dst }
 }
 
 /// Live `DeviceTensor` matrix multiplication bridged seamlessly to `std/gpu/tensor.taut` `tg_matmul`

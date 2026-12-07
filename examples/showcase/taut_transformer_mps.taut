@@ -59,7 +59,7 @@ fn main() Int {
             return 1
         }
     }
-    io.println("[1/3] Safetensors Roundtrip : " ++ text.int_to_text(bytes_len(st_bytes)) ++ " bytes (12 FP16 tensors verified bit-exact)")
+    io.println("[1/3] Safetensors Roundtrip : " ++ text.int_to_text(st_bytes.len()) ++ " bytes (12 FP16 tensors verified bit-exact)")
 
     let prompt List[Int] = [3, 17, 42, 7, 29, 11]
     let ref_logits = transformer_mps.cpu_transformer_forward_ref(w_loaded, prompt)

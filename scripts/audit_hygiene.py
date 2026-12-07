@@ -15,6 +15,9 @@ examples, and documentation so regressions cannot silently re-enter the tree:
      (use `buf_new`/`buf_push_str`/`buf_finish` or `TextBuilder`).
   5. Zero stale documentation caveats or drifted keyword-count claims in `site/`
      and top-level docs.
+  6. Zero raw `list_pop_shrink(...)` calls outside `std/core/ops.taut` (use `.pop()`).
+  7. Zero redundant float-literal `as Float32` casts (bidirectional narrow-float inference).
+  8. Zero hardcoded `1179993927` GGUF magic outside `std/nn/gguf.taut` (`GGUF_MAGIC_LE`).
 """
 from __future__ import annotations
 
@@ -150,6 +153,9 @@ def check_stale_docs(errors: list[str]) -> None:
     stale_site_patterns = [
         ("stale associated-type caveat", re.compile(r"missing unused associated type can pass checking", re.I)),
         ("stale alias-bound caveat", re.compile(r"discards interface bounds written on an alias parameter", re.I)),
+        ("stale generic-where caveat", re.compile(r"consumes an inline where predicate without storing it", re.I)),
+        ("stale fn-type-effect caveat", re.compile(r"discards its effect names from the function-type AST", re.I)),
+        ("stale duplicate-impl caveat", re.compile(r"duplicate implementation can pass checking", re.I)),
         ("legacy tenon-lang GitHub URL", re.compile(r"github\.com/[^/]+/tenon-lang", re.I)),
         ("stale keyword count (40/41 keywords)", re.compile(r"\b(?:40|41)[- ]keywords?\b", re.I)),
     ]
@@ -169,6 +175,48 @@ def check_stale_docs(errors: list[str]) -> None:
                 errors.append(f"[H5:stale-docs] {rel}: stale keyword count (expected 36 keywords)")
 
 
+def check_legacy_list_pop_shrink(errors: list[str]) -> None:
+    allowed = {"std/core/ops.taut"}
+    rx = re.compile(r"\blist_pop_shrink\s*\(")
+    for p in iter_taut_files("std", "packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel in allowed:
+            continue
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        if rx.search(txt):
+            errors.append(
+                f"[H6:legacy-list-pop-shrink] {rel}: raw `list_pop_shrink(...)` outside std/core/ops.taut; use `.pop()`"
+            )
+
+
+def check_redundant_float32_literal_casts(errors: list[str]) -> None:
+    rx = re.compile(r"(?<![a-zA-Z0-9_.\"])\d+\.\d+(?:[eE][+-]?\d+)?\s+as\s+Float32\b")
+    for p in iter_taut_files("std", "packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
+        rel = p.relative_to(ROOT).as_posix()
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        txt = re.sub(r'"(?:\\.|[^"\\])*"', '""', txt)
+        m = rx.search(txt)
+        if m:
+            lineno = txt.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"[H7:redundant-f32-lit-cast] {rel}:{lineno}: redundant `{m.group(0)}`; narrow-float literals infer `Float32` bidirectionally"
+            )
+
+
+def check_hardcoded_gguf_magic(errors: list[str]) -> None:
+    allowed = {"std/nn/gguf.taut"}
+    rx = re.compile(r"\b1179993927\b")
+    for p in iter_taut_files("std", "packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel in allowed:
+            continue
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        if rx.search(txt):
+            errors.append(
+                f"[H8:hardcoded-gguf-magic] {rel}: hardcoded `1179993927` outside std/nn/gguf.taut; use `GGUF_MAGIC_LE`"
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -176,12 +224,19 @@ def main() -> int:
     check_hot_function_const_tables(errors)
     check_quadratic_string_concat_loops(errors)
     check_stale_docs(errors)
+    check_legacy_list_pop_shrink(errors)
+    check_redundant_float32_literal_casts(errors)
+    check_hardcoded_gguf_magic(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 1
-    print("  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, 0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats)")
+    print(
+        "  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, "
+        "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
+        "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic)"
+    )
     return 0
 
 

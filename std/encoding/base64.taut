@@ -44,7 +44,7 @@ pure fn b64_dec_val(ch Int, url_safe Bool) Int {
 }
 
 pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
-    let n = bytes_len(data)
+    let n = data.len()
     let b = buf_new()
     var i = 0
     while i + 2 < n {

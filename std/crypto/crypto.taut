@@ -26,7 +26,7 @@ pure fn cr_hex_digit(n Int) Int {
 }
 
 pub pure fn crypto_bytes_to_hex(data Bytes) Text {
-    let n = bytes_len(data)
+    let n = data.len()
     var tb = builder.TextBuilder.new()
     var i = 0
     while i < n {
@@ -40,8 +40,8 @@ pub pure fn crypto_bytes_to_hex(data Bytes) Text {
 
 /// Constant-time equality over two `Bytes` buffers (mitigates timing side-channels).
 pub pure fn ct_eq_bytes(a Bytes, b Bytes) Bool {
-    let la = bytes_len(a)
-    let lb = bytes_len(b)
+    let la = a.len()
+    let lb = b.len()
     var diff = la ^ lb
     let n = if la < lb { la } else { lb }
     var i = 0
@@ -241,9 +241,9 @@ pub pure fn crypto_sha1_hex(msg Text) Text {
 
 /// RFC 2104 HMAC-SHA-256 returning 32-byte `Bytes` MAC.
 pub pure fn crypto_hmac_sha256(key Bytes, msg Bytes) Bytes {
-    let kbuf = if bytes_len(key) > 64 { crypto_sha256_bytes(key) } else { key }
-    let klen = bytes_len(kbuf)
-    var ipad = bytes_new(64 + bytes_len(msg))
+    let kbuf = if key.len() > 64 { crypto_sha256_bytes(key) } else { key }
+    let klen = kbuf.len()
+    var ipad = bytes_new(64 + msg.len())
     var opad = bytes_new(96)
     var i = 0
     while i < 64 {
@@ -265,7 +265,7 @@ pub pure fn crypto_hmac_sha256_hex(key Text, msg Text) Text {
 /// RFC 2898 PBKDF2-HMAC-SHA-256 (32-byte derived key).
 pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int where self >= 1) Bytes {
     let pwd_b = text_to_bytes(password)
-    var salt1 = bytes_new(bytes_len(salt) + 4)
+    var salt1 = bytes_new(salt.len() + 4)
     salt1 = bytes_append(salt1, salt)
     salt1 = bytes_push(salt1, 0)
     salt1 = bytes_push(salt1, 0)

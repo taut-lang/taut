@@ -7,78 +7,61 @@ import std.text.text
 import pure_gguf
 import pure_safetensors
 
-pure fn push_u32_le(inout b Bytes, v Int) {
-    b = bytes_push(b, v & 255)
-    b = bytes_push(b, (v >> 8) & 255)
-    b = bytes_push(b, (v >> 16) & 255)
-    b = bytes_push(b, (v >> 24) & 255)
-}
-
-pure fn push_u64_le(inout b Bytes, v Int) {
-    push_u32_le(b, v & 4294967295)
-    push_u32_le(b, (v >> 32) & 4294967295)
-}
-
 pure fn push_gguf_str(inout b Bytes, s Text) {
-    let n = len(s)
-    push_u64_le(b, n)
-    b = bytes_push_text(b, s)
-}
-
-pure fn push_raw_text(inout b Bytes, s Text) {
-    b = bytes_push_text(b, s)
+    b.push_u64_le(len(s))
+    b.push_text(s)
 }
 
 @test
 fn test_pure_gguf_v3_and_tokenizer_roundtrip() {
     var b = bytes_new(0)
     // Header: magic="GGUF", version=3, n_tensors=2, n_kv=4
-    push_u32_le(b, 1179993927)
-    push_u32_le(b, 3)
-    push_u64_le(b, 2)
-    push_u64_le(b, 4)
+    b.push_u32_le(pure_gguf.GGUF_MAGIC_LE)
+    b.push_u32_le(3)
+    b.push_u64_le(2)
+    b.push_u64_le(4)
 
     // KV 0: llama.block_count = 16 (u32)
     push_gguf_str(b, "llama.block_count")
-    push_u32_le(b, pure_gguf.GGUF_TYPE_UINT32)
-    push_u32_le(b, 16)
+    b.push_u32_le(pure_gguf.GGUF_TYPE_UINT32)
+    b.push_u32_le(16)
 
     // KV 1: llama.embedding_length = 2048 (u32)
     push_gguf_str(b, "llama.embedding_length")
-    push_u32_le(b, pure_gguf.GGUF_TYPE_UINT32)
-    push_u32_le(b, 2048)
+    b.push_u32_le(pure_gguf.GGUF_TYPE_UINT32)
+    b.push_u32_le(2048)
 
     // KV 2: general.alignment = 32 (u32)
     push_gguf_str(b, "general.alignment")
-    push_u32_le(b, pure_gguf.GGUF_TYPE_UINT32)
-    push_u32_le(b, 32)
+    b.push_u32_le(pure_gguf.GGUF_TYPE_UINT32)
+    b.push_u32_le(32)
 
     // KV 3: tokenizer.ggml.tokens = ["Hello", "Ġworld", "!"]
     push_gguf_str(b, "tokenizer.ggml.tokens")
-    push_u32_le(b, pure_gguf.GGUF_TYPE_ARRAY)
-    push_u32_le(b, pure_gguf.GGUF_TYPE_STRING)
-    push_u64_le(b, 3)
+    b.push_u32_le(pure_gguf.GGUF_TYPE_ARRAY)
+    b.push_u32_le(pure_gguf.GGUF_TYPE_STRING)
+    b.push_u64_le(3)
     push_gguf_str(b, "Hello")
     // "Ġworld" = 0xC4 0xA0 + "world"
-    push_u64_le(b, 7)
+    b.push_u64_le(7)
     b = bytes_push(b, 196); b = bytes_push(b, 160)
-    push_raw_text(b, "world")
+    b.push_text("world")
     push_gguf_str(b, "!")
 
     // Tensor 0: token_embd.weight [2048, 3] Q8_0 rel_off=0
     push_gguf_str(b, "token_embd.weight")
-    push_u32_le(b, 2)
-    push_u64_le(b, 2048)
-    push_u64_le(b, 3)
-    push_u32_le(b, 8)
-    push_u64_le(b, 0)
+    b.push_u32_le(2)
+    b.push_u64_le(2048)
+    b.push_u64_le(3)
+    b.push_u32_le(8)
+    b.push_u64_le(0)
 
     // Tensor 1: output_norm.weight [2048] F32 rel_off=4096
     push_gguf_str(b, "output_norm.weight")
-    push_u32_le(b, 1)
-    push_u64_le(b, 2048)
-    push_u32_le(b, 0)
-    push_u64_le(b, 4096)
+    b.push_u32_le(1)
+    b.push_u64_le(2048)
+    b.push_u32_le(0)
+    b.push_u64_le(4096)
 
     let meta = match pure_gguf.parse_gguf_full(b) {
         Ok(m) => m
@@ -109,8 +92,8 @@ fn test_pure_gguf_v3_and_tokenizer_roundtrip() {
 fn test_pure_safetensors_o1_index() {
     let hdr_json = "{\"__metadata__\":{\"format\":\"pt\"},\"conv_in.weight\":{\"dtype\":\"F16\",\"shape\":[320,4,3,3],\"data_offsets\":[0,23040]},\"conv_in.bias\":{\"dtype\":\"F16\",\"shape\":[320],\"data_offsets\":[23040,23680]}}"
     var b = bytes_new(0)
-    push_u64_le(b, len(hdr_json))
-    push_raw_text(b, hdr_json)
+    b.push_u64_le(len(hdr_json))
+    b.push_text(hdr_json)
 
     let st = match pure_safetensors.parse_safetensors_header(b) {
         Ok(s) => s

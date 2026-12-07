@@ -186,7 +186,7 @@ impl GpuBuffer {
     }
 
     pub fn from_bytes(bs Bytes) GpuBuffer {
-        let nbytes = bytes_len(bs)
+        let nbytes = bs.len()
         let h = unsafe { tn_metal_buf_create(bytes_ptr(bs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
     }

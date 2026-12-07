@@ -168,7 +168,7 @@ impl TlsContext {
         match tls_encode_alpn_wire(protos) {
             Err(e) => Err(e)
             Ok(wire) => {
-                let wlen = bytes_len(wire)
+                let wlen = wire.len()
                 if wlen == 0 {
                     return Err("tls: empty ALPN protocol list")
                 }

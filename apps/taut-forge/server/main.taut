@@ -39,7 +39,13 @@ pub fn docs_handler(ctx router.Context) http.HttpResponse {
 
 @web.get("/health")
 pub fn health_handler(ctx router.Context) http.HttpResponse {
-    ctx.json_raw(200, "{\"status\":\"ok\",\"framework\":\"taut-forge\",\"engine\":\"kqueue/epoll\",\"sqlite\":\"enabled\",\"verified\":true}")
+    ctx.json(200, forge.ForgeHealthResp {
+        status = "ok",
+        framework = "taut-forge",
+        engine = "kqueue/epoll",
+        sqlite = "enabled",
+        verified = true,
+    })
 }
 
 @web.get("/api/h2-probe")
@@ -50,9 +56,22 @@ pub fn h2_probe_handler(ctx router.Context) http.HttpResponse {
 @web.sse("/api/events")
 pub fn events_sse_handler(ctx router.Context) http.HttpResponse {
     forge.forge_sse_response("telemetry", [
-        "{\"type\":\"boot\",\"framework\":\"taut-forge\",\"status\":\"ready\"}",
-        "{\"type\":\"security\",\"jwt\":\"HS256\",\"rbac\":\"enabled\",\"rate_limit\":\"token-bucket\"}",
-        "{\"type\":\"storage\",\"engine\":\"sqlite3\",\"check_constraints\":true}"
+        json.to_json_string(forge.ForgeSseBootEvent {
+            kind = "boot",
+            framework = "taut-forge",
+            status = "ready",
+        }),
+        json.to_json_string(forge.ForgeSseSecurityEvent {
+            kind = "security",
+            jwt = "HS256",
+            rbac = "enabled",
+            rate_limit = "token-bucket",
+        }),
+        json.to_json_string(forge.ForgeSseStorageEvent {
+            kind = "storage",
+            engine = "sqlite3",
+            check_constraints = true,
+        }),
     ])
 }
 

@@ -132,11 +132,7 @@ impl ops.StateMachine for LeaseFence {
                 if self.lease_expired {
                     return Err(LeaseAlreadyExpired)
                 }
-                var next = self
-                mutate next {
-                    next.lease_expired = true
-                }
-                Ok(next)
+                Ok(LeaseFence { ..self, lease_expired = true })
             }
             Renew => {
                 if self.cur_run != RUN_ID {
@@ -145,11 +141,7 @@ impl ops.StateMachine for LeaseFence {
                 if !self.lease_expired {
                     return Err(LeaseNotExpired)
                 }
-                var next = self
-                mutate next {
-                    next.lease_expired = false
-                }
-                Ok(next)
+                Ok(LeaseFence { ..self, lease_expired = false })
             }
             Takeover(w) => {
                 if self.cur_run != RUN_ID {
@@ -173,25 +165,23 @@ impl ops.StateMachine for LeaseFence {
                 let next_epoch = self.epoch + 1
                 var le = self.local_epoch
                 le.set(w, next_epoch)
-                var next = self
-                mutate next {
-                    next.epoch = next_epoch
-                    next.owner = w
-                    next.lease_expired = false
-                    next.local_epoch = le
-                }
-                Ok(next)
+                Ok(LeaseFence {
+                    ..self,
+                    epoch = next_epoch,
+                    owner = w,
+                    lease_expired = false,
+                    local_epoch = le,
+                })
             }
             Stop => {
                 if self.cur_run != RUN_ID || !is_running(self.terminal) {
                     return Err(NotRunning)
                 }
-                var next = self
-                mutate next {
-                    next.cur_run = 0
-                    next.terminal = Stopped
-                }
-                Ok(next)
+                Ok(LeaseFence {
+                    ..self,
+                    cur_run = 0,
+                    terminal = Stopped,
+                })
             }
             Commit(w) => {
                 let w_epoch = self.local_epoch.get_or(w, 0)
@@ -211,15 +201,14 @@ impl ops.StateMachine for LeaseFence {
                 fin.insert(w)
                 let is_stale = w_epoch != self.epoch
                 let is_term = !is_running(self.terminal)
-                var next = self
-                mutate next {
-                    next.cur_run = 0
-                    next.terminal = Done
-                    next.finished = fin
-                    next.stale_write = self.stale_write || is_stale
-                    next.terminal_write = self.terminal_write || is_term
-                }
-                Ok(next)
+                Ok(LeaseFence {
+                    ..self,
+                    cur_run = 0,
+                    terminal = Done,
+                    finished = fin,
+                    stale_write = self.stale_write || is_stale,
+                    terminal_write = self.terminal_write || is_term,
+                })
             }
         }
     }

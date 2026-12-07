@@ -49,7 +49,7 @@ pub record GgufHeader {
 
 /// Validates and parses a GGUF v3 binary file header (`"GGUF"` magic + version + tensor/kv counts).
 pub pure fn gguf_parse_header(raw Bytes) Result[GgufHeader, Text] {
-    if bytes_len(raw) < 24 {
+    if raw.len() < 24 {
         return Err("GGUF buffer shorter than 24-byte header")
     }
     let magic = bytes_read_u32_le(raw, 0) as Int
@@ -77,7 +77,7 @@ pub pure fn gguf_encode_header(tensor_count Int, kv_count Int) Bytes {
 
 /// Zero-copy GGUF string range reader: returns `(byte_start, byte_len, next_off)` with ZERO allocations!
 pub pure fn gguf_read_str_range(buf Bytes, off Int) (Int, Int, Int) {
-    let blen = bytes_len(buf)
+    let blen = buf.len()
     if off < 0 || off + 8 > blen { return (0, 0, blen) }
     let slen = bytes_read_u64_le(buf, off) as Int
     let start = off + 8
@@ -101,7 +101,7 @@ pub pure fn gguf_range_ends_with(buf Bytes, start Int, slen Int, suf Text) Bool 
 
 /// Skips any GGUF metadata value (including O(1) fast-path for primitive arrays).
 pub pure fn gguf_skip_val(buf Bytes, off Int, vtype Int) Int {
-    let blen = bytes_len(buf)
+    let blen = buf.len()
     if off < 0 || off >= blen { return blen }
     if vtype == 0 || vtype == 1 || vtype == 7 { return off + 1 }
     if vtype == 2 || vtype == 3 { return off + 2 }

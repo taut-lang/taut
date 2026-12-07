@@ -120,7 +120,7 @@ pure fn tag_eq4(buf Bytes, off Int, c0 Int, c1 Int, c2 Int, c3 Int) Bool {
 
 /// Parses a RIFF/WAVE 16-bit PCM mono 16 kHz audio file into normalized `Float32` samples in `[-1.0, 1.0]`.
 pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
-    let n = bytes_len(raw)
+    let n = raw.len()
     if n < 44 {
         return Err("WAV file too short")
     }
@@ -578,7 +578,7 @@ pure fn wv_parse_jint(buf Bytes, n Int, p Int) (Int, Int) {
 
 /// Parses Whisper `vocab.json` (`{ "token": id, ... }`) into an O(1) `id -> token` decoder table.
 pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
-    let n = bytes_len(vocab_bytes)
+    let n = vocab_bytes.len()
     var p = wv_skip_ws(vocab_bytes, n, 0)
     if p >= n || (bytes_get(vocab_bytes, p) as Int) != 123 {
         return Err("vocab.json does not start with '{'")

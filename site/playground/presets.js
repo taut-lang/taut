@@ -124,24 +124,14 @@ impl StateMachine for Lease {
         match event {
             Acquire => {
                 if self.owner == 0 && self.epoch < 2 && (self.allow_reopen_bug || self.epoch == 0) {
-                    var next = self
-                    mutate next {
-                        next.owner = 1
-                        next.epoch = self.epoch + 1
-                    }
-                    Ok(next)
+                    Ok(Lease { ..self, owner = 1, epoch = self.epoch + 1 })
                 } else {
                     Err(Disabled)
                 }
             }
             Revoke => {
                 if self.owner == 1 {
-                    var next = self
-                    mutate next {
-                        next.owner = 0
-                        next.ever_revoked = true
-                    }
-                    Ok(next)
+                    Ok(Lease { ..self, owner = 0, ever_revoked = true })
                 } else {
                     Err(Disabled)
                 }
@@ -251,31 +241,21 @@ impl StateMachine for Outbox {
             Enqueue => Err(Disabled)
             Settle => {
                 if self.pending && !self.settled_unmarked && !self.done {
-                    var next = self
-                    mutate next { next.settled_unmarked = true }
-                    Ok(next)
+                    Ok(Outbox { ..self, settled_unmarked = true })
                 } else {
                     Err(Disabled)
                 }
             }
             CrashBeforeMark => {
                 if self.settled_unmarked {
-                    var next = self
-                    mutate next { next.settled_unmarked = false }
-                    Ok(next)
+                    Ok(Outbox { ..self, settled_unmarked = false })
                 } else {
                     Err(Disabled)
                 }
             }
             MarkSettled => {
                 if self.settled_unmarked {
-                    var next = self
-                    mutate next {
-                        next.pending = false
-                        next.settled_unmarked = false
-                        next.done = true
-                    }
-                    Ok(next)
+                    Ok(Outbox { ..self, pending = false, settled_unmarked = false, done = true })
                 } else {
                     Err(Disabled)
                 }
@@ -531,7 +511,7 @@ pub fn main() Int {
     title: "Modern Ergonomics & Bytes",
     pillar: "Systems & Comptime",
     defaultAction: "run",
-    description: "Zero-import `@derive(Eq, Default, Display)`, immortal `.rodata` `const` lookup tables, record shorthand (`Record { tag, label }`), destructuring (`let Record { tag, .. } = r`) & `..base` spread, `let ... else`, `??`, `Option.ok_or`/`Result.{ok,err}`, byte literals `b'A'`, `Bytes.{push,read}_u32_le`, open-ended slicing (`s[..5]`/`s[7..]`/`xs[1..]`), and `f\"{v:.2f}\"` live in-browser.",
+    description: "Zero-import `@derive(Eq, Default, Display)`, immortal `.rodata` `const` lookup tables, record shorthand (`Record { tag, label }`), `let` & `match` record patterns (`Packet { tag = t, .. }`) & `..base` spread, `let ... else`, `??`, zero-import `Option`/`Result`/`List` combinators (`map`/`filter`/`and_then`/`fold`/`any`/`all`), `for (i, v) in xs.enumerate()` & `for` `invariant` contracts, bidirectional `Float32` literals, byte literals `b'A'`, `Bytes.{push,read}_u32_le`, open-ended slicing (`s[..5]`/`s[7..]`/`xs[1..]`), and `f\"{v:.2f}\"` live in-browser.",
     source: `// Modern Taut Ergonomics & Portable Systems Builtins (Zero Imports!)
 // Runs identically in Playground Shared-MIR, Cranelift JIT, LLVM AOT, and Wasm32!
 
@@ -544,6 +524,18 @@ pub record Packet {
     label Text = "ok"
 }
 
+pub pure fn triangle_sum(n Int where self >= 0) Int
+    ensures result >= 0
+{
+    var acc = 0
+    for i in 0..n
+        invariant acc >= 0
+    {
+        acc += i
+    }
+    acc
+}
+
 pub fn main() Int {
     // Record field shorthand + structural equality on records, tuples, Option & List
     let tag = 7
@@ -553,10 +545,15 @@ pub fn main() Int {
     assert p1 == p2
     assert (p1.tag, p1.label, Some([1, 2])) == (7, "ok", Some([1, 2]))
 
-    // Functional record update spread + record destructuring + \`let ... else\` + \`??\` + \`ok_or\`/\`ok\`/\`err\`
+    // Functional record update spread + \`let\` & \`match\` record patterns + \`let ... else\` + \`??\`
     let updated = Packet { ..p1, tag = 42 }
     let Packet { tag = ptag, label = plabel } = updated
     assert ptag == 42 && plabel == "ok"
+    let matched_bonus = match updated {
+        Packet { tag = t, .. } if t > 40 => t - 40
+        _ => 0
+    }
+    assert matched_bonus == 2
     let opt Option[Text] = Some(plabel)
     let Some(picked) = opt else { return -1 }
     let as_res = opt.ok_or("missing")
@@ -564,6 +561,17 @@ pub fn main() Int {
     let missing Option[Text] = None
     assert missing.ok_or("nope").err() == Some("nope")
     let fallback = missing ?? "default"
+
+    // Zero-import Option/Result/List combinators + zero-cost \`.enumerate()\` + \`for invariant\`
+    let comb_opt = Some(20).filter(|x| x > 10).map(|x| x * 2).and_then(|x| Some(x + 2)).unwrap_or_else(|| 0)
+    assert comb_opt == 42
+    let comb_list = [1, 2, 3, 4, 5].filter(|x| x % 2 == 1).map(|x| x * 10).fold(0, |a, b| a + b)
+    assert comb_list == 90 && [2, 4, 6].all(|x| x % 2 == 0) && [1, 4, 5].any(|x| x == 4)
+    var enum_sum = 0
+    for (idx, p) in PRIME_LUT.enumerate() {
+        enum_sum += idx * p
+    }
+    assert enum_sum == 78 && triangle_sum(5) == 10
 
     // Zero-import List methods (\`push\`, \`extend\`, \`pop\`, \`clear\`) + open-ended slicing \`xs[1..]\`
     var stack = [10, 20]
@@ -594,7 +602,10 @@ pub fn main() Int {
     cloned.clear()
     assert cloned.is_empty()
 
-    // Zero-import binary endian append/read + IEEE-754 f32 bit-casting + f-string precision & hex specs
+    // Bidirectional narrow-float \`Float32\` literals + binary endian append/read + f-string specs
+    var f32_acc Float32 = 0.0
+    f32_acc += 1.5
+    assert f32_acc == 1.5
     var raw = bytes_new(8)
     raw.push_u32_le(1069547520) // 1.5f32
     let bits = raw.read_u32_le(0) as Int
@@ -602,7 +613,7 @@ pub fn main() Int {
     let sum_f = f + parse_float("2.5")
     let total = (sum_f as Int) + PRIME_LUT[2] // 4 + 5 = 9
 
-    print(f"{updated.display()} hex=0x{ptag:04x} picked={picked}/{fallback} pop={pop_sum} slice={head_bytes.to_text()}/{cloned_text}/{tail_name} prime={PRIME_LUT[2]} sum={sum_f:.2f}")
+    print(f"{updated.display()} hex=0x{ptag:04x} picked={picked}/{fallback} comb={comb_opt}/{comb_list} enum={enum_sum} pop={pop_sum} slice={head_bytes.to_text()}/{cloned_text}/{tail_name} sum={sum_f:.2f}")
     total
 }
 `

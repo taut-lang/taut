@@ -286,7 +286,7 @@ impl BpeTokenizer {
 
 /// Loads a zero-copy flat-pool GPT-2 byte-level BPE tokenizer directly from a GGUF header buffer.
 pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
-    let blen = bytes_len(hdr)
+    let blen = hdr.len()
     let n_kv = if blen >= 24 { bytes_read_u64_le(hdr, 16) as Int } else { 0 }
 
     var tokens_off = -1

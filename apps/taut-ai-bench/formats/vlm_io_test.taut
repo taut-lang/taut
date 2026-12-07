@@ -11,26 +11,11 @@ pure fn vi_approx_eq(a Float, b Float, eps Float) Bool {
     d >= -eps && d <= eps
 }
 
-pure fn vi_push_str(inout b Bytes, s Text) {
-    b = bytes_push_text(b, s)
-}
-
-pure fn vi_push_u16_le(inout b Bytes, v Int) {
-    b = bytes_push(b, v & 255)
-    b = bytes_push(b, (v >> 8) & 255)
-}
-
-pure fn vi_push_u32_le(inout b Bytes, v Int) {
-    b = bytes_push(b, v & 255)
-    b = bytes_push(b, (v >> 8) & 255)
-    b = bytes_push(b, (v >> 16) & 255)
-    b = bytes_push(b, (v >> 24) & 255)
-}
 
 @test
 fn test_ppm_p6_decode_and_siglip_norm() {
     var raw = bytes_new(0)
-    vi_push_str(raw, "P6\n# test comment\n2 2\n255\n")
+    raw.push_text("P6\n# test comment\n2 2\n255\n")
     // 4 pixels: (0, 128, 255), (255, 0, 128), (64, 64, 64), (192, 32, 16)
     raw = bytes_push(raw, 0);   raw = bytes_push(raw, 128); raw = bytes_push(raw, 255)
     raw = bytes_push(raw, 255); raw = bytes_push(raw, 0);   raw = bytes_push(raw, 128)
@@ -43,7 +28,7 @@ fn test_ppm_p6_decode_and_siglip_norm() {
     }
     assert(img.width == 2)
     assert(img.height == 2)
-    assert(bytes_len(img.rgb) == 12)
+    assert(img.rgb.len() == 12)
     assert((bytes_get(img.rgb, 0) as Int) == 0)
     assert((bytes_get(img.rgb, 1) as Int) == 128)
     assert((bytes_get(img.rgb, 2) as Int) == 255)
@@ -66,22 +51,22 @@ fn test_ppm_p6_decode_and_siglip_norm() {
 fn test_bmp_24bit_bottom_up_decode_and_resize() {
     // 2x2 24-bit bottom-up BMP: row_stride = ((2*3 + 3)/4)*4 = 8 bytes/row (2 bytes pad)
     var bmp = bytes_new(0)
-    vi_push_str(bmp, "BM")
-    vi_push_u32_le(bmp, 54 + 16) // file size
-    vi_push_u32_le(bmp, 0)       // reserved
-    vi_push_u32_le(bmp, 54)      // pixel offset
+    bmp.push_text("BM")
+    bmp.push_u32_le(54 + 16) // file size
+    bmp.push_u32_le(0)       // reserved
+    bmp.push_u32_le(54)      // pixel offset
     // DIB BITMAPINFOHEADER (40 bytes)
-    vi_push_u32_le(bmp, 40)
-    vi_push_u32_le(bmp, 2)       // width = 2
-    vi_push_u32_le(bmp, 2)       // height = +2 (bottom-up)
-    vi_push_u16_le(bmp, 1)       // planes
-    vi_push_u16_le(bmp, 24)      // bpp = 24
-    vi_push_u32_le(bmp, 0)       // BI_RGB
-    vi_push_u32_le(bmp, 16)      // image size
-    vi_push_u32_le(bmp, 2835)    // x ppm
-    vi_push_u32_le(bmp, 2835)    // y ppm
-    vi_push_u32_le(bmp, 0)       // colors used
-    vi_push_u32_le(bmp, 0)       // important
+    bmp.push_u32_le(40)
+    bmp.push_u32_le(2)       // width = 2
+    bmp.push_u32_le(2)       // height = +2 (bottom-up)
+    bmp.push_u16_le(1)       // planes
+    bmp.push_u16_le(24)      // bpp = 24
+    bmp.push_u32_le(0)       // BI_RGB
+    bmp.push_u32_le(16)      // image size
+    bmp.push_u32_le(2835)    // x ppm
+    bmp.push_u32_le(2835)    // y ppm
+    bmp.push_u32_le(0)       // colors used
+    bmp.push_u32_le(0)       // important
     // Bottom row (y=1): pixel(0,1)=RGB(10,20,30) [BGR=30,20,10], pixel(1,1)=RGB(40,50,60) [BGR=60,50,40] + 2 pad
     bmp = bytes_push(bmp, 30); bmp = bytes_push(bmp, 20); bmp = bytes_push(bmp, 10)
     bmp = bytes_push(bmp, 60); bmp = bytes_push(bmp, 50); bmp = bytes_push(bmp, 40)
@@ -108,7 +93,7 @@ fn test_bmp_24bit_bottom_up_decode_and_resize() {
     // Resize 2x2 -> 4x4 should preserve corners smoothly
     let up = vlm_io.resize_rgb_bilinear(img, 4, 4)
     assert(up.width == 4 && up.height == 4)
-    assert(bytes_len(up.rgb) == 48)
+    assert(up.rgb.len() == 48)
     assert((bytes_get(up.rgb, 0) as Int) == 200)
     assert((bytes_get(up.rgb, 1) as Int) == 100)
     assert((bytes_get(up.rgb, 2) as Int) == 50)
@@ -136,7 +121,7 @@ fn test_vlm_bpe_tokenizer_encode_chat_and_decode() {
         "}" ++
     "}"
     var jb = bytes_new(0)
-    vi_push_str(jb, mini_json)
+    jb.push_text(mini_json)
     let tok = match vlm_io.parse_vlm_tokenizer(jb) {
         Ok(t) => t
         Err(_) => { assert(false); return }

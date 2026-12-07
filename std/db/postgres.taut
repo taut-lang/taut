@@ -130,15 +130,11 @@ pub pure fn pg_scram_client_final(password Text, client_first_bare Text, server_
 // =========================================================================
 
 pure fn push_u16_be(buf Bytes, v Int) Bytes {
-    var out = bytes_push(buf, (v >> 8) & 255)
-    bytes_push(out, v & 255)
+    bytes_push_u16_be(buf, v)
 }
 
 pure fn push_u32_be(buf Bytes, v Int) Bytes {
-    var out = bytes_push(buf, (v >> 24) & 255)
-    out = bytes_push(out, (v >> 16) & 255)
-    out = bytes_push(out, (v >> 8) & 255)
-    bytes_push(out, v & 255)
+    bytes_push_u32_be(buf, v)
 }
 
 pure fn push_bytes_all(buf Bytes, src Bytes) Bytes {
@@ -150,7 +146,7 @@ pure fn push_cstr(buf Bytes, s Text) Bytes {
 }
 
 pure fn wrap_tagged_frame(tag Int, body Bytes) Bytes {
-    let msg_len = bytes_len(body) + 4
+    let msg_len = body.len() + 4
     var out = bytes_new(msg_len + 1)
     out = bytes_push(out, tag)
     out = push_u32_be(out, msg_len)
@@ -165,7 +161,7 @@ pub pure fn pg_encode_startup(user Text, database Text) Bytes {
     body = push_cstr(body, "database")
     body = push_cstr(body, database)
     body = bytes_push(body, 0)
-    let total = bytes_len(body) + 4
+    let total = body.len() + 4
     var msg = bytes_new(total)
     msg = push_u32_be(msg, total)
     push_bytes_all(msg, body)
@@ -199,7 +195,7 @@ pub pure fn pg_encode_row_desc(col_names List[Text]) Bytes {
 
 /// Decodes a PostgreSQL Backend `RowDescription` (`'T'` = 84) payload into column names.
 pub pure fn pg_decode_row_desc(payload Bytes) List[Text] {
-    let plen = bytes_len(payload)
+    let plen = payload.len()
     if plen < 2 {
         return []
     }
@@ -269,7 +265,7 @@ pub pure fn pg_encode_sasl_initial(mech Text, initial_data Text) Bytes {
     var body = bytes_new(len(mech) + len(initial_data) + 8)
     body = push_cstr(body, mech)
     let db = text_to_bytes(initial_data)
-    body = push_u32_be(body, bytes_len(db))
+    body = push_u32_be(body, db.len())
     body = push_bytes_all(body, db)
     wrap_tagged_frame(112, body)
 }
@@ -297,7 +293,7 @@ pub pure fn pg_encode_bind(portal Text, stmt_name Text, params List[Text]) Bytes
     var i = 0
     while i < len(params) {
         let pb = text_to_bytes(params[i])
-        body = push_u32_be(body, bytes_len(pb))
+        body = push_u32_be(body, pb.len())
         body = push_bytes_all(body, pb)
         i += 1
     }
@@ -345,7 +341,7 @@ pub pure fn pg_encode_data_row(cols List[Option[Text]]) Bytes {
         match cols[i] {
             Some(v) => {
                 let vb = text_to_bytes(v)
-                body = push_u32_be(body, bytes_len(vb))
+                body = push_u32_be(body, vb.len())
                 body = push_bytes_all(body, vb)
             }
             None => {
@@ -359,7 +355,7 @@ pub pure fn pg_encode_data_row(cols List[Option[Text]]) Bytes {
 
 /// Decodes one PostgreSQL wire frame starting at byte offset `start`.
 pub pure fn pg_decode_frame(buf Bytes, start Int) Result[PgFrame, Text] {
-    let blen = bytes_len(buf)
+    let blen = buf.len()
     if blen - start < 5 {
         return Err("incomplete postgres frame header")
     }
@@ -380,7 +376,7 @@ pub pure fn pg_decode_frame(buf Bytes, start Int) Result[PgFrame, Text] {
 
 /// Decodes a backend `DataRow` (`'D'`) payload into `List[Option[Text]]`.
 pub pure fn pg_decode_data_row(payload Bytes) List[Option[Text]] {
-    let plen = bytes_len(payload)
+    let plen = payload.len()
     if plen < 2 {
         return []
     }
@@ -424,7 +420,7 @@ fn pg_read_next_frame(inout cli PgClient) Result[PgFrame, Text] {
             }
             Err(_) => {
                 let chunk = net_read(cli.fd, 8192)
-                if bytes_len(chunk) == 0 {
+                if chunk.len() == 0 {
                     return Err("postgres server closed connection")
                 }
                 cli.rxbuf = push_bytes_all(cli.rxbuf, chunk)
@@ -465,7 +461,7 @@ pub fn pg_connect(host_port Text, user Text, password Text, database Text) Resul
             }
         }
         if frame.tag == 82 { // 'R' Authentication
-            let auth_code = if bytes_len(frame.payload) >= 4 {
+            let auth_code = if frame.payload.len() >= 4 {
                 bytes_read_u32_be(frame.payload, 0) as Int
             } else { -1 }
             if auth_code == 0 {
@@ -605,7 +601,7 @@ pub fn pg_negotiate_ssl(fd Int) Result[Bool, Text] {
         return Err("postgres SSLRequest write failed")
     }
     let resp = net_read(fd, 1)
-    if bytes_len(resp) < 1 {
+    if resp.len() < 1 {
         return Err("postgres SSLRequest EOF")
     }
     let tag = bytes_get(resp, 0) as Int

@@ -299,7 +299,7 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
 
 /// Parses Kokoro `config.json` `"vocab"` object into an O(1) hash table.
 pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
-    let n = bytes_len(cfg_bytes)
+    let n = cfg_bytes.len()
     var p = g2p_skip_ws(cfg_bytes, n, 0)
     if p >= n || (bytes_get(cfg_bytes, p) as Int) != 123 {
         return Err("Kokoro config.json does not start with '{'")
@@ -422,7 +422,7 @@ pure fn next_pow2_min(n Int) Int {
 
 /// Builds a zero-copy O(1) open-addressed hash table directly over `en_lexicon.tsv` bytes!
 pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
-    let n = bytes_len(tsv)
+    let n = tsv.len()
     // Pass 1: count lines to size hash table cleanly (load factor <= 0.45)
     var n_lines = 0
     var i = 0

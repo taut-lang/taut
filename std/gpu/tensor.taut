@@ -174,7 +174,7 @@ ensures len(result.shape) == len(x.shape) && len(result.data) == leading * dim
         }
         row += 1
     }
-    NdTensor { shape = x.shape, data = out }
+    NdTensor { ..x, data = out }
 }
 
 pub pure fn tensor2d_zeros(
@@ -289,7 +289,7 @@ ensures len(result.shape) == len(shape) && len(result.data) == total
 {
     let z Float32 = 0.0
     let data List[Float32] = list_filled(total, z)
-    NdTensor { shape = shape, data = data }
+    NdTensor { shape, data }
 }
 
 /// Zero-initialized N-dimensional `Float16` tensor (2 bytes/elem) with verified rank & element count.
@@ -301,7 +301,7 @@ ensures len(result.shape) == len(shape) && len(result.data) == total
 {
     let z Float16 = 0.0 as Float16
     let data List[Float16] = list_filled(total, z)
-    NdTensor { shape = shape, data = data }
+    NdTensor { shape, data }
 }
 
 /// Zero-copy-friendly verified N-D reshape: preserves backing element count (`len(result.data) == len(t.data)`),
@@ -313,7 +313,7 @@ pub pure fn nd_reshape[DType](
 ) NdTensor[DType]
 ensures len(result.shape) == len(new_shape) && len(result.data) == len(t.data)
 {
-    NdTensor { shape = new_shape, data = t.data }
+    NdTensor { ..t, shape = new_shape }
 }
 
 /// Verified Matrix Multiplication `C[M, N] = A[M, K] * B[K, N]`.

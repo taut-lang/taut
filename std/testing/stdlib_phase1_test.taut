@@ -170,7 +170,7 @@ fn test_base64() Int {
     assert_mod.assert_eq_text(url_enc, "-_-_", "url alphabet")
     match base64.base64_url_decode(url_enc) {
         Ok(dec) => {
-            assert_mod.assert_eq_int(bytes_len(dec), 3, "url dec len")
+            assert_mod.assert_eq_int(dec.len(), 3, "url dec len")
             assert_mod.assert_eq_int(bytes_get(dec, 0) as Int, 251, "url dec b0")
             assert_mod.assert_eq_int(bytes_get(dec, 2) as Int, 191, "url dec b2")
         }

@@ -12,7 +12,7 @@ pub record BytesView {
 
 /// Creates a clamped zero-copy view `[off, off + length)` over `buf`.
 pub pure fn bytes_view(buf Bytes, off Int, length Int) BytesView {
-    let blen = bytes_len(buf)
+    let blen = buf.len()
     let st = if off < 0 { 0 } else if off > blen { blen } else { off }
     let avail = blen - st
     let n = if length < 0 { 0 } else if length > avail { avail } else { length }

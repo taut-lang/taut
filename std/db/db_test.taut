@@ -13,15 +13,10 @@ pub record OrderRow {
 
 pure fn pg_u32_frame(tag Int, code Int) Bytes {
     var b = bytes_new(9)
-    b = bytes_push(b, tag)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 8)
-    b = bytes_push(b, (code >> 24) & 255)
-    b = bytes_push(b, (code >> 16) & 255)
-    b = bytes_push(b, (code >> 8) & 255)
-    bytes_push(b, code & 255)
+    b.push(tag)
+    b.push_u32_be(8)
+    b.push_u32_be(code)
+    b
 }
 
 pure fn pg_sasl_offer() Bytes {
@@ -29,34 +24,24 @@ pure fn pg_sasl_offer() Bytes {
     let mech = text_to_bytes("SCRAM-SHA-256")
     let total = 4 + 4 + mech.len() + 2
     var b = bytes_new(total + 1)
-    b = bytes_push(b, 82)
-    b = bytes_push(b, (total >> 24) & 255)
-    b = bytes_push(b, (total >> 16) & 255)
-    b = bytes_push(b, (total >> 8) & 255)
-    b = bytes_push(b, total & 255)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 10)
-    b = bytes_append(b, mech)
-    b = bytes_push(b, 0)
-    bytes_push(b, 0)
+    b.push(b'R')
+    b.push_u32_be(total)
+    b.push_u32_be(10)
+    b.append(mech)
+    b.push(0)
+    b.push(0)
+    b
 }
 
 pure fn pg_sasl_continue(sf Text) Bytes {
     let sb = text_to_bytes(sf)
     let total = 4 + 4 + sb.len()
     var b = bytes_new(total + 1)
-    b = bytes_push(b, 82)
-    b = bytes_push(b, (total >> 24) & 255)
-    b = bytes_push(b, (total >> 16) & 255)
-    b = bytes_push(b, (total >> 8) & 255)
-    b = bytes_push(b, total & 255)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 0)
-    b = bytes_push(b, 11)
-    bytes_push_text(b, sf)
+    b.push(b'R')
+    b.push_u32_be(total)
+    b.push_u32_be(11)
+    b.push_text(sf)
+    b
 }
 
 @test

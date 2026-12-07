@@ -134,19 +134,19 @@ let moved = Point { ..p, x = 10 }</code></pre>
           <h3><a href="#generic">Generic parameters and arguments</a></h3>
           <pre><code>impl[K Hash + Eq, V] Map[K, V] { … }
 type Tensor[...Shape Int, DType = Float32] = …</code></pre>
-          <p>The grammar admits type parameters, interface bounds joined by +, integer parameters, comptime parameters, a variadic shape and defaults. Type arguments may include integer literals and named arguments such as DType = Float32. The forms and retained bounds depend on the enclosing declaration. In particular, the generic-parameter parser consumes an inline where predicate without storing it.</p>
+          <p>The grammar admits type parameters, interface bounds joined by +, integer parameters, comptime parameters, a variadic shape and defaults. Type arguments may include integer literals and named arguments such as DType = Float32. Inline <code>where</code> predicates on generic integer/type parameters (for example <code>fn tile[N Int where N &gt; 0](...)</code>) are retained in the AST and statically checked at every call site (<code>E0505</code>).</p>
         </div>
         <div class="syntax-entry" id="functions">
           <h3><a href="#functions">Functions, parameters and effects</a></h3>
           <pre><code>pub pure fn double(x Int) Int { x + x }
 fn bump(inout x Int) { x += 1 }</code></pre>
-          <p>The test runner discovers <code>@test fn</code> declarations. Functions may be private or public, generic, <code>pure</code>, <code>async</code>, <code>unsafe</code>, or <code>comptime</code>, and may carry core/domain attributes such as <code>@test</code>, <code>@ghost</code>, or <code>@verify.lemma</code>. The return type follows the parameter list, for example <code>fn f(x Int) Bool</code>. Parameters can be <code>inout</code>, <code>comptime</code> or refined inline. An effect list follows a slash. A generic function can declare <code>[effect E]</code>. The parser accepts a slash clause in function types but discards its effect names from the function-type AST.</p>
+          <p>The test runner discovers <code>@test fn</code> declarations. Functions may be private or public, generic, <code>pure</code>, <code>async</code>, <code>unsafe</code>, or <code>comptime</code>, and may carry core/domain attributes such as <code>@test</code>, <code>@ghost</code>, or <code>@verify.lemma</code>. The return type follows the parameter list, for example <code>fn f(x Int) Bool</code>. Parameters can be <code>inout</code>, <code>comptime</code> or refined inline. An effect list follows a slash (<code>/ io[Fs]</code>), and a generic function can declare <code>[effect E]</code>. Function types retain slash effect clauses in the AST (<code>fn(Int) Int / io[Fs]</code>) and enforce effect subeffecting and purity checking (<code>E0601</code>).</p>
         </div>
         <div class="syntax-entry" id="interfaces">
           <h3><a href="#interfaces">Interfaces, implementations and dynamic dispatch</a></h3>
           <pre><code>interface OrdKey { pure fn key(self) Int }
 impl OrdKey for Int { pure fn key(self) Int { self } }</code></pre>
-          <p>Interfaces may declare associated types, generic methods, contracts and default method bodies. Implementations can supply associated types and methods or add inherent methods to a type. An interface writes <code>type Item</code> and an implementation writes <code>type Item = Int</code>; missing required associated types are rejected during type-checking. Receiver forms include <code>self</code> and <code>inout self</code>. Generic bounds select implementations statically. A <code>dyn</code> interface type permits dynamic calls. At this revision a duplicate implementation can pass checking and fail during code generation.</p>
+          <p>Interfaces may declare associated types, generic methods, contracts and default method bodies. Implementations can supply associated types and methods or add inherent methods to a type. An interface writes <code>type Item</code> and an implementation writes <code>type Item = Int</code>; missing required associated types are rejected during type-checking. Receiver forms include <code>self</code> and <code>inout self</code>. Generic bounds select implementations statically. A <code>dyn</code> interface type permits dynamic calls. Duplicate implementations of the same interface for the same target type are rejected statically during checking (<code>E0507</code>).</p>
         </div>
         <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Item &amp; Type grammar</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/modules_demo/app/main.taut">Package example</a></p>
       </section>
@@ -181,10 +181,11 @@ s[..5]    s[7..]    b[a..b]    xs[1..=3]    xs[..]    Point { x, y }.x</code></p
         <div class="syntax-entry" id="calls">
           <h3><a href="#calls">Calls, closures and propagation</a></h3>
           <pre><code>f(x, y)    f(key = v)    f[Int](x)
-xs.push(v)    xs.pop()    xs.extend(ys)    xs.clear()    opt.ok_or("missing")
+xs.push(v)    xs.pop()    xs.extend(ys)    xs.clear()    xs.filter(|v| v &gt; 0).map(|v| v * 2).fold(0, |a, b| a + b)
+opt.map(|x| x + 1).and_then(check).unwrap_or_else(|| 0)    res.map_err(|e| "err: " ++ e).or_else(recover)
 buf.push_u32_be(n)    buf.read_u32_be(0)    buf.append_range(src, 0, n)    txt.byte_at(0)
 |x Int| x + 1    || 42    parse(input)?</code></pre>
-          <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Core container and protocol methods (<code>List.{len, is_empty, push, pop, clear, extend}</code>, <code>Bytes.{len, is_empty, push, append, append_range, push_text, clear, to_text, push_u{16,32,64}_{le,be}, read_u{16,32,64}_{le,be}, write_u{16,32,64}_{le,be}}</code>, <code>Text.{len, is_empty, byte_at, to_bytes}</code>, <code>Option.{is_some, is_none, unwrap_or, ok_or}</code>, <code>Result.{is_ok, is_err, unwrap_or, ok, err}</code>) are built in with zero imports and Perceus O(1) <code>clear</code>/<code>pop</code> and single-grow bulk <code>extend</code>/<code>append_range</code>. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
+          <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Core container, combinator, and protocol methods (<code>List.{len, is_empty, push, pop, clear, extend, map, filter, fold, any, all}</code>, <code>Bytes.{len, is_empty, push, append, append_range, push_text, clear, to_text, push_u{16,32,64}_{le,be}, read_u{16,32,64}_{le,be}, write_u{16,32,64}_{le,be}}</code>, <code>Text.{len, is_empty, byte_at, to_bytes}</code>, <code>Option.{is_some, is_none, unwrap_or, unwrap_or_else, ok_or, map, and_then, filter, or_else}</code>, <code>Result.{is_ok, is_err, unwrap_or, unwrap_or_else, ok, err, map, map_err, and_then, or_else}</code>) are built in with zero imports, Perceus O(1) <code>clear</code>/<code>pop</code>, single-grow bulk <code>extend</code>/<code>append_range</code>, and zero-allocation inline lambda beta-reduction across Cranelift JIT, LLVM AOT, and Shared-MIR. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
         </div>
         <div class="syntax-entry" id="casts">
           <h3><a href="#casts">Conversions</a></h3>
@@ -194,15 +195,16 @@ buf.push_u32_be(n)    buf.read_u32_be(0)    buf.append_range(src, 0, n)    txt.b
         <div class="syntax-entry" id="branches">
           <h3><a href="#branches">Branches, blocks and patterns</a></h3>
           <pre><code>if p { a } else if q { b } else { c }
-match value { Some(x) if x &gt; 0 =&gt; x, _ =&gt; 0 }</code></pre>
-          <p>Blocks have local scope and can yield a value. Match arms accept alternatives with | and guards with if. Patterns include wildcard, binding, signed integer, boolean, string, tuple and qualified or unqualified enum constructors with nested payload patterns.</p>
+match value { Some(Point { x, y = py, .. }) if x &gt; 0 =&gt; x + py, _ =&gt; 0 }</code></pre>
+          <p>Blocks have local scope and can yield a value. Match arms accept alternatives with | and guards with if. Patterns include wildcard, binding, signed integer, boolean, string, tuple, record destructuring (<code>[mod.]Record { field, other = pat, .. }</code>, including <code>@c.struct</code> records), and qualified or unqualified enum constructors with nested payload patterns.</p>
         </div>
         <div class="syntax-entry" id="loops">
           <h3><a href="#loops">Iteration and exits</a></h3>
           <pre><code>while i &lt; n { i += 1 }
 for i in 0..n { … }
+for (i, item) in xs.enumerate() { … }
 for (key, value) in pairs { … }</code></pre>
-          <p>Ranges use two dots with an exclusive upper bound. For can bind a name or tuple. break and continue transfer loop control. return can carry a value. defer schedules a block at scope exit.</p>
+          <p>Ranges use two dots with an exclusive upper bound (<code>a..b</code>), inclusive upper bound (<code>a..=b</code>), or stride (<code>a..b step k</code>). <code>for</code> binds a name or tuple, lowers <code>for (i, x) in xs.enumerate()</code> with zero intermediate allocation, and supports <code>invariant</code> and <code>decreases</code> loop contracts. <code>break</code> and <code>continue</code> transfer loop control. <code>return</code> can carry a value. <code>defer</code> schedules a block at scope exit.</p>
         </div>
         <div class="syntax-entry" id="async">
           <h3><a href="#async">Async, capability effects &amp; lexical <code>phase</code></a></h3>
@@ -232,8 +234,13 @@ pub fn value() NonNegativeOf[Int] { 3 }</code></pre>
           <pre><code>while i &lt; n
     invariant 0 &lt;= i &amp;&amp; i &lt;= n
     decreases n - i
-{ i += 1 }</code></pre>
-          <p>A while header can carry invariants and a decreasing measure. Proof results depend on the expression fragment and solver. A function that parses can still yield an unknown or unsupported verification result.</p>
+{ i += 1 }
+
+for i in 0..n
+    invariant acc &gt;= 0 &amp;&amp; acc &gt;= i
+    decreases n - i
+{ acc += 1 }</code></pre>
+          <p>Both <code>while</code> and <code>for</code> headers carry Floyd-Hoare <code>invariant</code> and <code>decreases</code> clauses verified via L0/L1 SMT (<code>E0431</code>/<code>E0432</code>/<code>E0433</code>), with automatic range-counter advancement and loop-local-free conjunct propagation after loop exit.</p>
         </div>
         <div class="syntax-entry" id="logic">
           <h3><a href="#logic">Quantifiers and proof-only code</a></h3>

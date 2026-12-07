@@ -41,7 +41,7 @@ pub pure fn ws_upgrade_response(client_key Text) Text {
 /// Encodes an RFC 6455 WebSocket frame. Pass `masked = true` for client->server frames.
 pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
     let pbytes = text_to_bytes(payload)
-    let plen = bytes_len(pbytes)
+    let plen = pbytes.len()
     var out = bytes_new(plen + 16)
     out = bytes_push(out, 128 | (opcode & 15))
     let mbit = if masked { 128 } else { 0 }
@@ -82,7 +82,7 @@ pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int)
 
 /// Decodes an RFC 6455 WebSocket frame from `buf` starting at byte offset `start`.
 pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
-    let blen = bytes_len(buf)
+    let blen = buf.len()
     if blen - start < 2 {
         return Err("incomplete websocket frame header")
     }

@@ -158,7 +158,7 @@ requires len(atlas.pixels) == atlas.atlas_w * atlas.atlas_h && scale > 0.0
     var cur_pixels = atlas.pixels
     var quads List[GlyphQuad] = []
     let raw = text_to_bytes(text)
-    let n = bytes_len(raw)
+    let n = raw.len()
     var pen_x = origin_x
     let advance = ((GLYPH_CELL_W + GLYPH_PAD_X) as Float) * scale
     let gw_f = (GLYPH_CELL_W as Float) * scale

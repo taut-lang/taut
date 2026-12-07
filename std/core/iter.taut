@@ -104,7 +104,7 @@ impl Iterator for BytesIter {
     type Item = Int
 
     pub pure fn next(inout self) Option[Int] {
-        if self.idx >= bytes_len(self.data) {
+        if self.idx >= self.data.len() {
             return None
         }
         let b = bytes_get(self.data, self.idx) as Int
