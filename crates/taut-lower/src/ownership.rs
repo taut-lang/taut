@@ -1,19 +1,19 @@
 //! Unified backend-agnostic Ownership & POD Optimization Plan.
 //!
-//! Combines `taut-mir` SSA/CFG liveness (Last-Use Move spans), `taut-verify` Tier-2 escape
-//! analysis (non-escaping & stack-promotable locals), and [`LayoutTable`] POD classification
-//! into a single immutable plan consumed by Cranelift JIT and LLVM AOT/WASM backends.
+//! Combines `taut-mir` SSA/CFG liveness (Last-Use Move `NodeId`s), verifier escape analysis
+//! (non-escaping & stack-promotable locals), and [`LayoutTable`] POD classification into a
+//! single immutable plan consumed by Cranelift JIT and LLVM AOT/WASM backends without coupling
+//! `taut-lower` to `taut-verify`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use taut_mir::MirProgram;
-use taut_verify::VerifiedMir;
+use taut_syntax::NodeId;
 
 use crate::layout::LayoutTable;
 
 #[derive(Debug, Clone, Default)]
 pub struct OwnershipPlan {
-    /// Per-function byte offsets (`span.start`) of owned RC local reads proved to be Last-Use Moves.
-    pub last_use_move_spans: BTreeMap<String, BTreeSet<usize>>,
+    /// Per-function `NodeId`s of owned RC local reads proved to be Last-Use Moves.
+    pub last_use_move_nodes: BTreeMap<String, BTreeSet<NodeId>>,
     /// Per-function locals proved non-escaping (eliminates COW uniqueness checks).
     pub non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
     /// Per-function immutable scalar-only locals eligible for zero-malloc stack `alloca` promotion.
@@ -25,34 +25,11 @@ pub struct OwnershipPlan {
 }
 
 impl OwnershipPlan {
-    /// Builds a unified ownership plan directly from verified MIR facts, SSA liveness MIR, and layouts.
-    pub fn from_mir(
-        verified: Option<&VerifiedMir>,
-        ssa: Option<&MirProgram>,
-        layouts: &LayoutTable,
-    ) -> Self {
-        let non_escaping_vars = verified
-            .map(|v| v.non_escaping_vars.clone())
-            .unwrap_or_default();
-        let stack_promotable_vars = verified
-            .map(|v| v.stack_promotable_vars.clone())
-            .unwrap_or_default();
-        let last_use_move_spans = ssa
-            .map(taut_mir::collect_last_use_move_spans)
-            .unwrap_or_default();
-        Self::from_parts(
-            non_escaping_vars,
-            stack_promotable_vars,
-            last_use_move_spans,
-            layouts,
-        )
-    }
-
-    /// Builds a unified ownership plan from pre-extracted option maps and [`LayoutTable`].
+    /// Builds a unified ownership plan from pre-extracted analysis maps and [`LayoutTable`].
     pub fn from_parts(
         non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
         stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
-        last_use_move_spans: BTreeMap<String, BTreeSet<usize>>,
+        last_use_move_nodes: BTreeMap<String, BTreeSet<NodeId>>,
         layouts: &LayoutTable,
     ) -> Self {
         let mut pod_records = BTreeSet::new();
@@ -66,7 +43,7 @@ impl OwnershipPlan {
             }
         }
         Self {
-            last_use_move_spans,
+            last_use_move_nodes,
             non_escaping_vars,
             stack_promotable_vars,
             pod_records,
@@ -75,10 +52,13 @@ impl OwnershipPlan {
     }
 
     #[inline]
-    pub fn is_last_use_move(&self, fn_name: &str, span_start: usize) -> bool {
-        self.last_use_move_spans
+    pub fn is_last_use_move(&self, fn_name: &str, node_id: NodeId) -> bool {
+        if !node_id.is_valid() {
+            return false;
+        }
+        self.last_use_move_nodes
             .get(fn_name)
-            .is_some_and(|s| s.contains(&span_start))
+            .is_some_and(|s| s.contains(&node_id))
     }
 
     #[inline]
@@ -100,12 +80,11 @@ impl OwnershipPlan {
 mod tests {
     use super::*;
     use crate::lower_interfaces::prepare_program_for_codegen;
-    use taut_mir::lower_program_to_mir;
+    use taut_mir::{collect_last_use_move_nodes, lower_program_to_ssa_mir};
     use taut_syntax::parse;
-    use taut_verify::check_program;
 
     #[test]
-    fn ownership_plan_unifies_pod_escape_and_last_use_moves() {
+    fn ownership_plan_unifies_pod_and_node_id_last_use_moves() {
         let src = r#"
 pub record Point { x Int, y Int }
 pub record Named { label Text, value Int }
@@ -121,16 +100,27 @@ pub fn forward_label(s Text) Int {
 }
 "#;
         let prog = parse(src).unwrap();
-        let rep = check_program(&prog);
-        assert!(rep.ok, "unexpected diagnostics: {:?}", rep.diagnostics);
-        let ssa = lower_program_to_mir(&prog);
+        let ssa = lower_program_to_ssa_mir(&prog, &taut_mir::MirProofHints::default());
         let prep = prepare_program_for_codegen(&prog).unwrap();
         let layouts = LayoutTable::compute(&prep);
-        let plan = OwnershipPlan::from_mir(Some(&rep.mir), Some(&ssa), &layouts);
+        let mut stack_promotable = BTreeMap::new();
+        stack_promotable.insert("sum_point".to_string(), BTreeSet::from(["p".to_string()]));
+        let plan = OwnershipPlan::from_parts(
+            BTreeMap::new(),
+            stack_promotable,
+            collect_last_use_move_nodes(&ssa),
+            &layouts,
+        );
 
         assert!(plan.pod_records.contains("Point"));
         assert!(plan.small_pod_records.contains("Point"));
         assert!(!plan.pod_records.contains("Named"));
         assert!(plan.is_stack_promotable("sum_point", "p"));
+        assert!(!plan.is_last_use_move("forward_label", NodeId::DUMMY));
+        let fwd_moves = plan.last_use_move_nodes.get("forward_label").unwrap();
+        assert!(!fwd_moves.is_empty());
+        for &nid in fwd_moves {
+            assert!(plan.is_last_use_move("forward_label", nid));
+        }
     }
 }

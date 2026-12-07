@@ -3204,10 +3204,10 @@ impl LowerCtx {
         {
             return true;
         }
-        matches!(
-            taut_verify::check_type_subsumption(&self.orig_program, src_ty, dst_ty),
-            taut_verify::CastVerdict::Infallible
-        )
+        // Pure widening to an unrefined base type with identical representation (e.g.
+        // `refine_cast[Int](x)` where `x: SmallPos`) is trivially infallible without SMT.
+        self.collect_type_predicates(dst_ty).is_empty()
+            && self.resolve_alias(src_ty).display_name() == self.resolve_alias(dst_ty).display_name()
     }
 
     pub(super) fn lower_fallible_refinement_check(

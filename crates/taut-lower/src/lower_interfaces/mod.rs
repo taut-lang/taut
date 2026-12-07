@@ -570,7 +570,6 @@ struct LowerCtx {
     cur_fn_name: Option<String>,
     active_type_subst: BTreeMap<String, TypeExpr>,
     mono_type_substs: BTreeMap<String, BTreeMap<String, TypeExpr>>,
-    orig_program: Program,
     records: BTreeMap<String, RecordDecl>,
     generic_records: BTreeMap<String, RecordDecl>,
     mono_records: Vec<RecordDecl>,
@@ -636,7 +635,7 @@ use exprs::{collect_free_vars_expr, find_mutably_captured_vars_in_block};
 
 
 pub fn prepare_program_for_codegen(program: &Program) -> Result<PreparedProgram, String> {
-    prepare_program_for_codegen_with_mir(program, None, |_| Ok(()))
+    prepare_program_for_codegen_with_hir(program, None, None, |_| Ok(()))
 }
 
 pub fn prepare_program_for_codegen_with<F>(
@@ -646,29 +645,11 @@ pub fn prepare_program_for_codegen_with<F>(
 where
     F: FnOnce(&mut Program) -> Result<(), String>,
 {
-    prepare_program_for_codegen_with_mir(program, None, pre_lower)
-}
-
-/// Prepares a program for codegen, reusing precomputed [`taut_verify::VerifiedMir`] facts
-/// (such as statically proved `infallible_casts`) to avoid re-running full verification inside lowering.
-pub fn prepare_program_for_codegen_with_mir<F>(
-    program: &Program,
-    precomputed_mir: Option<&taut_verify::VerifiedMir>,
-    pre_lower: F,
-) -> Result<PreparedProgram, String>
-where
-    F: FnOnce(&mut Program) -> Result<(), String>,
-{
-    prepare_program_for_codegen_with_hir(
-        program,
-        precomputed_mir.map(|m| &m.infallible_casts),
-        precomputed_mir.map(|m| &m.hir),
-        pre_lower,
-    )
+    prepare_program_for_codegen_with_hir(program, None, None, pre_lower)
 }
 
 /// Prepares a program for codegen using precomputed `ProofSet` & `VerifiedHir` directly from
-/// `taut-syntax`, allowing backends like Cranelift JIT to stay decoupled from `taut-verify`.
+/// `taut-syntax`, keeping `taut-lower` and `taut-codegen` completely decoupled from `taut-verify`.
 pub fn prepare_program_for_codegen_with_hir<F>(
     program: &Program,
     precomputed_infallible_casts: Option<&ProofSet>,
@@ -708,7 +689,19 @@ where
     }
     crate::linear_graph::lower(&mut expanded);
     pre_lower(&mut expanded)?;
-    let ghost_plan = taut_verify::ghost::collect_ghost_erasure_plan(&expanded)?;
+    let has_ghost_fields = expanded
+        .items
+        .iter()
+        .any(|it| matches!(it, Item::Record(r) if r.fields.iter().any(|f| f.is_ghost)));
+    let ghost_plan = if let Some(plan) = precomputed_hir.and_then(|h| h.ghost_plan.clone()) {
+        plan
+    } else if has_ghost_fields {
+        return Err(
+            "FAIL-CLOSED: program declares `ghost` fields and requires a verified `VerifiedHir` ghost erasure plan from `taut_verify::check_program` before codegen".into(),
+        );
+    } else {
+        GhostErasurePlan::default()
+    };
     let mut non_ghost_field_names: BTreeSet<String> = BTreeSet::new();
     let mut all_ghost_field_names: BTreeSet<String> = BTreeSet::new();
     for item in &expanded.items {
@@ -729,19 +722,8 @@ where
 
     let layout = LayoutEngine::from_program(&expanded);
     let comptime_ctx = ComptimeContext::from_program(&expanded);
-    let (infallible_casts, hir) = match (precomputed_infallible_casts, precomputed_hir) {
-        (Some(ic), Some(h)) => (ic.clone(), h.clone()),
-        _ => {
-            // Ensure Typed HIR & proof sets are always available even for callers that don't pass VerifiedMir.
-            let rep = taut_verify::check_program(&expanded);
-            (
-                precomputed_infallible_casts
-                    .cloned()
-                    .unwrap_or(rep.mir.infallible_casts),
-                precomputed_hir.cloned().unwrap_or(rep.mir.hir),
-            )
-        }
-    };
+    let infallible_casts = precomputed_infallible_casts.cloned().unwrap_or_default();
+    let hir = precomputed_hir.cloned().unwrap_or_default();
     let mut ctx = LowerCtx {
         alias_bases: BTreeMap::new(),
         type_aliases: BTreeMap::new(),
@@ -754,7 +736,6 @@ where
         cur_fn_name: None,
         active_type_subst: BTreeMap::new(),
         mono_type_substs: BTreeMap::new(),
-        orig_program: expanded.clone(),
         records: BTreeMap::new(),
         generic_records: BTreeMap::new(),
         mono_records: Vec::new(),
@@ -1358,7 +1339,7 @@ where
                 if r.fields.iter().any(|f| f.is_ghost) {
                     r.fields.retain(|f| !f.is_ghost);
                     r.where_clauses.retain(|w| {
-                        !taut_verify::ghost::expr_references_ghost_field(
+                        !taut_syntax::expr_references_ghost_field(
                             w,
                             &ctx.ghost_fields,
                             Some(&r.name),

@@ -291,9 +291,13 @@ pub(crate) fn check_program_with_options(
 
     // Compile-time ghost field non-interference check (`E0703`):
     // ensures `ghost` record fields cannot influence production branches, loops, non-ghost writes,
-    // return values, or side effects before Cranelift/LLVM runtime layout erasure.
-    for diag in crate::ghost::check_ghost_field_non_interference(program) {
-        ctx.diagnostics.push(diag);
+    // return values, or side effects before Cranelift/LLVM runtime layout erasure, and attaches
+    // the verified erasure plan to `VerifiedHir` so `taut-lower` stays decoupled from `taut-verify`.
+    let (ghost_diags, ghost_plan) = crate::ghost::analyze_ghost_fields(program);
+    if ghost_diags.is_empty() {
+        ctx.hir.ghost_plan = Some(ghost_plan);
+    } else {
+        ctx.diagnostics.extend(ghost_diags);
     }
     let mut f64_shader_items = BTreeSet::new();
     for item in &program.items {

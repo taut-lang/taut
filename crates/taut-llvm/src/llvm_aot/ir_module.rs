@@ -45,31 +45,36 @@ fn emit_llvm_ir_units_inner(
     let proved_no_overflow = &opts.proved_no_overflow;
     let non_escaping_vars = &opts.non_escaping_vars;
     let stack_promotable_vars = &opts.stack_promotable_vars;
-    let last_use_move_spans = &opts.last_use_move_spans;
+    let last_use_move_nodes = &opts.last_use_move_nodes;
     let checked_overflow = opts.checked_overflow;
     let target_triple = opts.target_triple.as_deref();
-    let precomputed_mir = opts.verified_mir.as_ref();
-    let prepared = crate::lower_interfaces::prepare_program_for_codegen_with_mir(
+    let fallback_rep = if opts.verified_mir.is_none() {
+        Some(taut_verify::check_program(program))
+    } else {
+        None
+    };
+    let effective_mir = opts
+        .verified_mir
+        .as_ref()
+        .or_else(|| fallback_rep.as_ref().map(|r| &r.mir));
+    let gpu_analysis = effective_mir.map(|m| m.gpu_analysis()).unwrap_or_default();
+    let prepared = crate::lower_interfaces::prepare_program_for_codegen_with_hir(
         program,
-        precomputed_mir,
-        |p| {
-            let ga = precomputed_mir
-                .map(|m| m.gpu_analysis())
-                .unwrap_or_else(|| taut_verify::check_program(p).mir.gpu_analysis());
-            crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &ga)
-        },
+        effective_mir.map(|m| &m.infallible_casts),
+        effective_mir.map(|m| &m.hir),
+        |p| crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     let program = &prepared.program;
     let layouts = LayoutTable::compute(&prepared);
     let ownership = OwnershipPlan::from_parts(
         non_escaping_vars.clone(),
         stack_promotable_vars.clone(),
-        last_use_move_spans.clone(),
+        last_use_move_nodes.clone(),
         &layouts,
     );
     let non_escaping_vars = &ownership.non_escaping_vars;
     let stack_promotable_vars = &ownership.stack_promotable_vars;
-    let last_use_move_spans = &ownership.last_use_move_spans;
+    let last_use_move_nodes = &ownership.last_use_move_nodes;
     let LayoutTable {
         layout_engine,
         alias_preds: _,
@@ -455,7 +460,7 @@ fn emit_llvm_ir_units_inner(
             proved_no_overflow,
             non_escaping_vars,
             stack_promotable_vars,
-            last_use_move_spans,
+            last_use_move_nodes,
             &non_escaping_pod_params,
             &sret_pod_fns,
             &opt_unboxed_fns,
@@ -508,7 +513,7 @@ fn emit_llvm_ir_units_inner(
                 proved_no_overflow,
                 non_escaping_vars,
                 stack_promotable_vars,
-                last_use_move_spans,
+                last_use_move_nodes,
                 &non_escaping_pod_params,
                 &sret_pod_fns,
                 &opt_unboxed_fns,
@@ -551,7 +556,7 @@ fn emit_llvm_ir_units_inner(
                 proved_no_overflow,
                 non_escaping_vars,
                 stack_promotable_vars,
-                last_use_move_spans,
+                last_use_move_nodes,
                 &non_escaping_pod_params,
                 &sret_pod_fns,
                 &opt_unboxed_fns,
@@ -631,7 +636,7 @@ fn emit_llvm_ir_units_inner(
             proved_no_overflow,
             non_escaping_vars,
             stack_promotable_vars,
-            last_use_move_spans,
+            last_use_move_nodes,
             &non_escaping_pod_params,
             &sret_pod_fns,
             &opt_unboxed_fns,
@@ -680,7 +685,7 @@ fn emit_llvm_ir_units_inner(
             proved_no_overflow,
             non_escaping_vars,
             stack_promotable_vars,
-            last_use_move_spans,
+            last_use_move_nodes,
             &non_escaping_pod_params,
             &sret_pod_fns,
             &opt_unboxed_fns,
