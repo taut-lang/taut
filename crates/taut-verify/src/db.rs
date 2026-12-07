@@ -81,13 +81,14 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
         type_param_where,
         params,
         ret_ty,
+        effects,
         requires,
         ensures,
         body: _,
         span: _,
     } = f;
     out.push_str(&format!(
-        "fn:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+        "fn:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
         is_pub,
         is_pure,
         is_async,
@@ -102,6 +103,7 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
         type_param_where,
         params,
         ret_ty,
+        effects,
         requires,
         ensures,
     ));

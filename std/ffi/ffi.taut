@@ -111,16 +111,18 @@ pub comptime fn verify_ffi_metadata() {
         }
     }
 
-    // 2. Validate `@ffi.repr(...)` layout mode (`C` or `transparent`)
+    // 2. Validate `@ffi.repr(...)` layout mode (`C`, `transparent`, `packed`, or unsigned bitfield backing `UInt8`..`UInt64`)
     let repr_recs = records_with_attr(a_repr)
     for rec in repr_recs {
         for ae in rec.attr_entries {
             if ae.name == a_repr {
-                if len(ae.args) != 1 || (ae.args[0] != "C" && ae.args[0] != "transparent") {
+                let mode = if len(ae.args) == 1 { ae.args[0] } else { "" }
+                let ok_mode = mode == "C" || mode == "transparent" || mode == "packed" || mode == "UInt8" || mode == "UInt16" || mode == "UInt32" || mode == "UInt64"
+                if len(ae.args) != 1 || !ok_mode {
                     compile_error_at(
                         ae.span,
                         "E0806",
-                        "`@ffi.repr(...)` on record `" ++ rec.name ++ "` only supports `C` or `transparent`"
+                        "`@ffi.repr(...)` on record `" ++ rec.name ++ "` supports `C`, `transparent`, `packed`, or unsigned bitfield backing `UInt8`/`UInt16`/`UInt32`/`UInt64`"
                     )
                 } else {
                     meta_entries = push(

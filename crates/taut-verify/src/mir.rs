@@ -1303,8 +1303,8 @@ pub fn verify_linear_tokens(
     let mut live: BTreeMap<String, (String, Span)> = BTreeMap::new();
     let mut consumed: BTreeMap<String, (String, Span)> = BTreeMap::new();
     let mut var_ty_names: BTreeMap<String, String> = BTreeMap::new();
-    let is_consumer_fn = f.attrs.iter().any(|a| a.name == "consume");
-    let is_borrow_fn = f.attrs.iter().any(|a| a.name == "borrow");
+    let is_consumer_fn = f.attrs.iter().any(|a| a.name == "mem.consume");
+    let is_borrow_fn = f.attrs.iter().any(|a| a.name == "mem.borrow");
     for p in &f.params {
         let tn = type_expr_to_linear_name(&p.ty, linear_records).unwrap_or_default();
         if !tn.is_empty() {

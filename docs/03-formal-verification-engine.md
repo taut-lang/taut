@@ -78,13 +78,11 @@ flowchart TD
 
 ```taut,ignore
 // L2-a 示例：排序完整规约（MVS + inout 独占，零全局堆帧条件与别名干扰！）
-@ghost
-pub pure fn is_sorted(xs Slice[Int64]) Bool {
+ghost pub pure fn is_sorted(xs Slice[Int64]) Bool {
     forall i USize where i + 1 < xs.len => xs[i] <= xs[i + 1]
 }
 
-@ghost
-pub pure fn is_permutation(a Slice[Int64], b Slice[Int64]) Bool {
+ghost pub pure fn is_permutation(a Slice[Int64], b Slice[Int64]) Bool {
     a.len == b.len && (forall v Int64 => count(a, v) == count(b, v))
 }
 

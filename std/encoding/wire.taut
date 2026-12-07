@@ -287,11 +287,11 @@ impl serde.Deserializer for WireDeserializer {
             return Ok(true)
         }
         if tag == WIRE_TAG_BOOL {
-            let _ = self.read_u8()?
+            discard self.read_u8()?
             return Ok(true)
         }
         if tag == WIRE_TAG_INT || tag == WIRE_TAG_FLOAT {
-            let _ = self.read_i64()?
+            discard self.read_i64()?
             return Ok(true)
         }
         if tag == WIRE_TAG_TEXT || tag == WIRE_TAG_BYTES {
@@ -305,20 +305,20 @@ impl serde.Deserializer for WireDeserializer {
         if tag == WIRE_TAG_RECORD {
             let cnt = self.read_u32()?
             for _ in 0..cnt {
-                let _ = self.read_str_raw()?
-                let _ = self.skip_value()?
+                discard self.read_str_raw()?
+                discard self.skip_value()?
             }
             return Ok(true)
         }
         if tag == WIRE_TAG_SEQ {
             let cnt = self.read_u32()?
             for _ in 0..cnt {
-                let _ = self.skip_value()?
+                discard self.skip_value()?
             }
             return Ok(true)
         }
         if tag == WIRE_TAG_VARIANT {
-            let _ = self.read_str_raw()?
+            discard self.read_str_raw()?
             let hp = self.read_u8()?
             if hp != 0 {
                 return self.skip_value()

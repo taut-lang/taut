@@ -433,8 +433,8 @@ impl CheckerCtx {
                         }
                     }
                     if let Some(bf) = self.bitfields.get(&rname) {
-                        if bf.fields.iter().any(|f| f.name == *field) {
-                            return bf.backing_ty.clone();
+                        if let Some(f) = bf.fields.iter().find(|f| f.name == *field) {
+                            return f.ty.clone().unwrap_or_else(|| bf.backing_ty.clone());
                         }
                     }
                     if let Some(u) = self.unions.get(&rname) {

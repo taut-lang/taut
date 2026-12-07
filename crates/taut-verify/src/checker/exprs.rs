@@ -1081,6 +1081,27 @@ impl CheckerCtx {
                                     notes: vec![],
                                     counterexample: BTreeMap::new(),
                                 });
+                            } else if let Some(bw) = fdecl.bit_width {
+                                if !self.is_bool_ty(&expected_fty) {
+                                    let max_v = if bw >= 64 {
+                                        u64::MAX as i128
+                                    } else {
+                                        ((1u64 << bw) - 1) as i128
+                                    };
+                                    let abs = env.eval_abs_int(fval, None);
+                                    if abs.interval.max < 0 || abs.interval.min > max_v {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0410".into(),
+                                            message: format!(
+                                                "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                                                rec.name, fname, bw, max_v
+                                            ),
+                                            span: fval.span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                }
                             }
                         } else {
                             self.diagnostics.push(Diagnostic {
@@ -1118,39 +1139,15 @@ impl CheckerCtx {
                         expr.span,
                     );
                 } else if let Some(bf) = self.bitfields.get(name).cloned() {
-                    for (fname, fval) in fields {
-                        if let Some(bfd) = bf.fields.iter().find(|f| f.name == *fname) {
-                            let max_v = if bfd.bits >= 64 {
-                                u64::MAX as i128
-                            } else {
-                                ((1u64 << bfd.bits) - 1) as i128
-                            };
-                            let abs = env.eval_abs_int(fval, None);
-                            if abs.interval.max < 0 || abs.interval.min > max_v {
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0410".into(),
-                                    message: format!(
-                                        "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                                        bf.name, fname, bfd.bits, max_v
-                                    ),
-                                    span: fval.span,
-                                    notes: vec![],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
-                        } else {
-                            self.diagnostics.push(Diagnostic {
-                                code: "E0204".into(),
-                                message: format!(
-                                    "unknown field `{}` in bitfield `{}` literal",
-                                    fname, bf.name
-                                ),
-                                span: fval.span,
-                                notes: vec![],
-                                counterexample: BTreeMap::new(),
-                            });
-                        }
-                    }
+                    self.check_bitfield_lit(
+                        &bf,
+                        fields,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                        expr.span,
+                    );
                 } else if let Some(u) = self.unions.get(name).cloned() {
                     if fields.len() != 1 {
                         self.diagnostics.push(Diagnostic {
@@ -3430,6 +3427,193 @@ impl CheckerCtx {
         }
     }
 
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_bitfield_lit(
+        &mut self,
+        bf: &BitfieldDecl,
+        fields: &[(String, Expr)],
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
+        span: Span,
+    ) {
+        let mut provided_map: BTreeMap<&str, &Expr> = BTreeMap::new();
+        for (fname, fval) in fields {
+            provided_map.insert(fname.as_str(), fval);
+            if let Some(bfd) = bf.fields.iter().find(|f| f.name == *fname) {
+                let expected_fty = bfd
+                    .ty
+                    .clone()
+                    .unwrap_or_else(|| bf.backing_ty.clone());
+                let actual_ty =
+                    self.infer_expr_type_expected(fval, Some(&expected_fty), var_types);
+                if !self.types_compatible(&expected_fty, &actual_ty) {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0205".into(),
+                        message: format!(
+                            "field `{}` of bitfield `{}` expects `{}`, found `{}`",
+                            fname,
+                            bf.name,
+                            expected_fty.display_name(),
+                            actual_ty.display_name()
+                        ),
+                        span: fval.span,
+                        notes: vec![],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else if !self.is_bool_ty(&expected_fty) {
+                    let max_v = if bfd.bits >= 64 {
+                        u64::MAX as i128
+                    } else {
+                        ((1u64 << bfd.bits) - 1) as i128
+                    };
+                    let abs = env.eval_abs_int(fval, None);
+                    if abs.interval.max < 0 || abs.interval.min > max_v {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0410".into(),
+                            message: format!(
+                                "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                                bf.name, fname, bfd.bits, max_v
+                            ),
+                            span: fval.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+            } else {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0204".into(),
+                    message: format!(
+                        "unknown field `{}` in bitfield `{}` literal",
+                        fname, bf.name
+                    ),
+                    span: fval.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+        for bfd in &bf.fields {
+            if let Some(pred) = &bfd.predicate {
+                let val_expr = provided_map
+                    .get(bfd.name.as_str())
+                    .copied()
+                    .or(bfd.default.as_ref());
+                let zero_fallback = Expr {
+                    kind: ExprKind::Int(0),
+                    span,
+                };
+                let eff = val_expr.unwrap_or(&zero_fallback);
+                let mut local_env = env.clone();
+                local_env.set_int(bfd.name.clone(), local_env.eval_abs_int(eff, None));
+                match local_env.check_predicate(pred, Some(&bfd.name)) {
+                    L0Result::Proved => {
+                        self.proofs.push(ProofRecord {
+                            obligation: format!(
+                                "bitfield `{}` field `{}` refinement",
+                                bf.name, bfd.name
+                            ),
+                            tier: ProofTier::L0Fast,
+                            span: eff.span,
+                        });
+                    }
+                    L0Result::Disproved(reason) => {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0412".into(),
+                            message: format!(
+                                "refinement constraint not satisfied for bitfield field `{}` of `{}`",
+                                bfd.name, bf.name
+                            ),
+                            span: eff.span,
+                            notes: vec![reason],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                    L0Result::Unknown => {
+                        let mut local_vars = smt_int_vars.clone();
+                        local_vars.insert(bfd.name.clone());
+                        let mut local_premises = smt_premises.to_vec();
+                        local_premises.push((
+                            Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Eq,
+                                    left: Box::new(Expr {
+                                        kind: ExprKind::Ident(bfd.name.clone()),
+                                        span: eff.span,
+                                    }),
+                                    right: Box::new(eff.clone()),
+                                },
+                                span: eff.span,
+                            },
+                            BTreeMap::new(),
+                        ));
+                        let mut q = self.new_smt_query();
+                        for v in &local_vars {
+                            q.declare_int(v.clone());
+                        }
+                        for (p, sm) in &local_premises {
+                            let _ = q.add_premise_expr(p, sm);
+                        }
+                        let mut subst = BTreeMap::new();
+                        subst.insert("self".into(), bfd.name.clone());
+                        if let Err(e) = q.set_goal_expr(pred, &subst) {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0413".into(),
+                                message: format!(
+                                    "cannot statically prove refinement for bitfield `{}.{}` (Fail-Closed)",
+                                    bf.name, bfd.name
+                                ),
+                                span: eff.span,
+                                notes: vec![e],
+                                counterexample: BTreeMap::new(),
+                            });
+                        } else {
+                            match q.solve() {
+                                SmtOutcome::Proved => {
+                                    self.proofs.push(ProofRecord {
+                                        obligation: format!(
+                                            "bitfield `{}` field `{}` refinement (SMT)",
+                                            bf.name, bfd.name
+                                        ),
+                                        tier: ProofTier::L1Smt,
+                                        span: eff.span,
+                                    });
+                                }
+                                SmtOutcome::Counterexample(ce) => {
+                                    self.diagnostics.push(Diagnostic {
+                                        code: "E0412".into(),
+                                        message: format!(
+                                            "refinement constraint not satisfied for bitfield field `{}` of `{}`",
+                                            bfd.name, bf.name
+                                        ),
+                                        span: eff.span,
+                                        notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                                        counterexample: ce,
+                                    });
+                                }
+                                SmtOutcome::Unknown(msg) => {
+                                    self.diagnostics.push(Diagnostic {
+                                        code: "E0413".into(),
+                                        message: format!(
+                                            "could not prove refinement for bitfield field `{}` of `{}`",
+                                            bfd.name, bf.name
+                                        ),
+                                        span: eff.span,
+                                        notes: vec![msg],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn check_record_construction(
         &mut self,
         rec: &RecordDecl,
@@ -4904,6 +5088,7 @@ impl CheckerCtx {
             type_param_where: BTreeMap::new(),
             params: vec![],
             ret_ty: effective_ret.clone(),
+            effects: vec![],
             requires: vec![],
             ensures: vec![],
             body: Block { stmts: vec![], tail: None, span },

@@ -3799,7 +3799,7 @@ pub fn bound(inout out List[Float32]) {
     let tn_blk_0 = 7
     let x = { let y = tn_blk_0; y + 1 }
     for j in start..{ start = gpu_local_id_x() as Int; 4 } {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
     out[gpu_global_id_x()] = x as Float32
 }
@@ -3870,7 +3870,7 @@ pub fn tiled_shared_matmul(
     let col = gpu_group_id_x() * 4 + lx
     tile_a[ly * 4 + lx] = a[row * (dims.k as Int) + lx]
     tile_b[ly * 4 + lx] = b[ly * (dims.n as Int) + col]
-    let _ = gpu_barrier()
+    discard gpu_barrier()
     var acc Float32 = 0.0 as Float32
     var p = 0
     while p < 4 {
@@ -3942,7 +3942,7 @@ import std.nn.gpu
 pub fn bad_div_barrier(inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
     if i < (n as Int) {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
         out[i] = 1.0 as Float32
     }
 }
@@ -4035,7 +4035,7 @@ pub fn tiled_f16_norm(x List[Float16], inout out List[Float16], n UInt32) {
     if lx < 16 {
         tile[lx] = x[tid]
     }
-    let _ = gpu_barrier()
+    discard gpu_barrier()
     if tid < (n as Int) {
         let v Float32 = (tile[lx] as Float32) * gpu_rsqrt(4.0 as Float32)
         out[tid] = (v / ((1.0 as Float32) + gpu_exp(-v))) as Float16
@@ -4120,7 +4120,7 @@ pub fn mma_tile_f16(x List[Float16], inout out List[Float16], n UInt32) {
     if lx < 16 {
         tile[lx] = x[tid]
     }
-    let _ = gpu_barrier()
+    discard gpu_barrier()
     if tid < (n as Int) {
         let v Float32 = (tile[lx] as Float32) * gpu_rsqrt(4.0 as Float32)
         out[tid] = (v / ((1.0 as Float32) + gpu_exp(-v))) as Float16
@@ -4175,16 +4175,16 @@ pub fn k_test_mma(a List[Float32], b List[Float16], inout out List[Float32], n U
         sa[tid] = a[tid] as Float16
         sb[tid] = b[tid]
     }
-    let _ = gpu_barrier()
-    let _ = gpu_mma_zero(0)
-    let _ = gpu_mma_load_a(0, sa, 0, 8, 0)
-    let _ = gpu_mma_load_b(0, b, 0, 8, 1)
-    let _ = gpu_mma_mad(0, 0, 0)
-    let _ = gpu_mma_store_sh(0, sc, 0, 8)
-    let _ = gpu_simd_barrier()
-    let _ = gpu_mma_load_c(0, sc, 0, 8)
-    let _ = gpu_mma_store_sh(0, sc, 0, 8)
-    let _ = gpu_barrier()
+    discard gpu_barrier()
+    discard gpu_mma_zero(0)
+    discard gpu_mma_load_a(0, sa, 0, 8, 0)
+    discard gpu_mma_load_b(0, b, 0, 8, 1)
+    discard gpu_mma_mad(0, 0, 0)
+    discard gpu_mma_store_sh(0, sc, 0, 8)
+    discard gpu_simd_barrier()
+    discard gpu_mma_load_c(0, sc, 0, 8)
+    discard gpu_mma_store_sh(0, sc, 0, 8)
+    discard gpu_barrier()
     let _h = gpu_u16_bits_to_f16(15360)
     let gid = gpu_group_id_x() * 64 + tid
     if gid < (n as Int) && tid < 64 {
@@ -4226,7 +4226,7 @@ pub fn shadow_block_barrier(inout out List[Float32]) {
         lane
     }
     if v == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
     out[gpu_global_id_x()] = (v + lane) as Float32
 }

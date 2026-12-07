@@ -748,11 +748,11 @@ impl PartialOrd for {ty} {{
             for i in 0..len(info.type_params) {
                 let tp = info.type_params[i]
                 if i > 0 {
-                    let _ = buf_push_str(bh, ", ")
-                    let _ = buf_push_str(th, ", ")
+                    discard buf_push_str(bh, ", ")
+                    discard buf_push_str(th, ", ")
                 }
-                let _ = buf_push_str(bh, f"{tp} {trait_name}")
-                let _ = buf_push_str(th, tp)
+                discard buf_push_str(bh, f"{tp} {trait_name}")
+                discard buf_push_str(th, tp)
             }
             let bounds = buf_finish(bh)
             let targs = buf_finish(th)
@@ -808,26 +808,26 @@ impl PartialOrd for {ty} {{
             let sty = _derive_self_ty(info)
             if info.kind == "Record" {
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        ")
+                discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        ")
                 if len(info.fields) == 0 {
-                    let _ = buf_push_str(h, "true")
+                    discard buf_push_str(h, "true")
                 } else {
                     for i in 0..len(info.fields) {
                         let f = info.fields[i]
-                        if i > 0 { let _ = buf_push_str(h, " && ") }
-                        let _ = buf_push_str(h, _eq_cmp_expr(f"self.{f.name}", f"other.{f.name}", f.base_ty))
+                        if i > 0 { discard buf_push_str(h, " && ") }
+                        discard buf_push_str(h, _eq_cmp_expr(f"self.{f.name}", f"other.{f.name}", f.base_ty))
                     }
                 }
-                let _ = buf_push_str(h, "\n    }\n}\n")
+                discard buf_push_str(h, "\n    }\n}\n")
                 return buf_finish(h)
             }
             if info.kind == "Enum" {
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        match self {{\n")
+                discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        match self {{\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     if v.payload_count == 0 {
-                        let _ = buf_push_str(h, f"            {v.name} => match other {{ {v.name} => true _ => false }}\n")
+                        discard buf_push_str(h, f"            {v.name} => match other {{ {v.name} => true _ => false }}\n")
                     } else {
                         let ap = buf_new()
                         let bp = buf_new()
@@ -836,21 +836,21 @@ impl PartialOrd for {ty} {{
                             let an = f"__a{pi}"
                             let bn = f"__b{pi}"
                             if pi > 0 {
-                                let _ = buf_push_str(ap, ", ")
-                                let _ = buf_push_str(bp, ", ")
-                                let _ = buf_push_str(cp, " && ")
+                                discard buf_push_str(ap, ", ")
+                                discard buf_push_str(bp, ", ")
+                                discard buf_push_str(cp, " && ")
                             }
-                            let _ = buf_push_str(ap, an)
-                            let _ = buf_push_str(bp, bn)
-                            let _ = buf_push_str(cp, _eq_cmp_expr(an, bn, v.payload_types[pi]))
+                            discard buf_push_str(ap, an)
+                            discard buf_push_str(bp, bn)
+                            discard buf_push_str(cp, _eq_cmp_expr(an, bn, v.payload_types[pi]))
                         }
                         let a_pats = buf_finish(ap)
                         let b_pats = buf_finish(bp)
                         let cmp = buf_finish(cp)
-                        let _ = buf_push_str(h, f"            {v.name}({a_pats}) => match other {{ {v.name}({b_pats}) => {cmp} _ => false }}\n")
+                        discard buf_push_str(h, f"            {v.name}({a_pats}) => match other {{ {v.name}({b_pats}) => {cmp} _ => false }}\n")
                     }
                 }
-                let _ = buf_push_str(h, "        }\n    }\n}\n")
+                discard buf_push_str(h, "        }\n    }\n}\n")
                 return buf_finish(h)
             }
             ""
@@ -861,37 +861,37 @@ impl PartialOrd for {ty} {{
             let hdr = _derive_impl_header(info, "Hash")
             if info.kind == "Record" {
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative {{\n        var __h = 2166136261\n")
+                discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative {{\n        var __h = 2166136261\n")
                 for i in 0..len(info.fields) {
                     let f = info.fields[i]
-                    let _ = buf_push_str(h, f"        __h = (__h ^ self.{f.name}.hash()) * 16777619\n")
+                    discard buf_push_str(h, f"        __h = (__h ^ self.{f.name}.hash()) * 16777619\n")
                 }
-                let _ = buf_push_str(h, "        __h & 9223372036854775807\n    }\n}\n")
+                discard buf_push_str(h, "        __h & 9223372036854775807\n    }\n}\n")
                 return buf_finish(h)
             }
             if info.kind == "Enum" {
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative {{\n        match self {{\n")
+                discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative {{\n        match self {{\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     if v.payload_count == 0 {
-                        let _ = buf_push_str(h, f"            {v.name} => {{ var __h = (2166136261 ^ {v.index}) * 16777619; __h & 9223372036854775807 }}\n")
+                        discard buf_push_str(h, f"            {v.name} => {{ var __h = (2166136261 ^ {v.index}) * 16777619; __h & 9223372036854775807 }}\n")
                     } else {
                         let pt = buf_new()
                         let mx = buf_new()
-                        let _ = buf_push_str(mx, f"var __h = (2166136261 ^ {v.index}) * 16777619; ")
+                        discard buf_push_str(mx, f"var __h = (2166136261 ^ {v.index}) * 16777619; ")
                         for pi in 0..v.payload_count {
                             let pn = f"__p{pi}"
-                            if pi > 0 { let _ = buf_push_str(pt, ", ") }
-                            let _ = buf_push_str(pt, pn)
-                            let _ = buf_push_str(mx, f"__h = (__h ^ {pn}.hash()) * 16777619; ")
+                            if pi > 0 { discard buf_push_str(pt, ", ") }
+                            discard buf_push_str(pt, pn)
+                            discard buf_push_str(mx, f"__h = (__h ^ {pn}.hash()) * 16777619; ")
                         }
                         let pats = buf_finish(pt)
                         let mix = buf_finish(mx)
-                        let _ = buf_push_str(h, f"            {v.name}({pats}) => {{ {mix}__h & 9223372036854775807 }}\n")
+                        discard buf_push_str(h, f"            {v.name}({pats}) => {{ {mix}__h & 9223372036854775807 }}\n")
                     }
                 }
-                let _ = buf_push_str(h, "        }\n    }\n}\n")
+                discard buf_push_str(h, "        }\n    }\n}\n")
                 return buf_finish(h)
             }
             ""
@@ -902,49 +902,49 @@ impl PartialOrd for {ty} {{
             let hdr = _derive_impl_header(info, "Display")
             if info.kind == "Record" {
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n    pub pure fn display(self) Text {{\n        \"{info.name}(\"")
+                discard buf_push_str(h, f"{hdr} {{\n    pub pure fn display(self) Text {{\n        \"{info.name}(\"")
                 for i in 0..len(info.fields) {
                     let f = info.fields[i]
-                    if i > 0 { let _ = buf_push_str(h, " ++ \", \"") }
-                    let _ = buf_push_str(h, f" ++ \"{f.name}=\"")
+                    if i > 0 { discard buf_push_str(h, " ++ \", \"") }
+                    discard buf_push_str(h, f" ++ \"{f.name}=\"")
                     if has_attr(f, "redact") {
-                        let _ = buf_push_str(h, " ++ \"<redacted>\"")
+                        discard buf_push_str(h, " ++ \"<redacted>\"")
                     } else {
                         let val_expr = _display_val_expr(f"self.{f.name}", f.base_ty)
-                        let _ = buf_push_str(h, f" ++ {val_expr}")
+                        discard buf_push_str(h, f" ++ {val_expr}")
                     }
                 }
-                let _ = buf_push_str(h, " ++ \")\"\n    }\n}\n")
+                discard buf_push_str(h, " ++ \")\"\n    }\n}\n")
                 return buf_finish(h)
             }
             if info.kind == "Enum" {
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n    pub pure fn display(self) Text {{\n        match self {{\n")
+                discard buf_push_str(h, f"{hdr} {{\n    pub pure fn display(self) Text {{\n        match self {{\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     if v.payload_count == 0 {
-                        let _ = buf_push_str(h, f"            {v.name} => \"{v.name}\"\n")
+                        discard buf_push_str(h, f"            {v.name} => \"{v.name}\"\n")
                     } else {
                         let pt = buf_new()
                         let ob = buf_new()
-                        let _ = buf_push_str(ob, f"\"{v.name}(\"")
+                        discard buf_push_str(ob, f"\"{v.name}(\"")
                         for pi in 0..v.payload_count {
                             let pn = f"__p{pi}"
                             if pi > 0 {
-                                let _ = buf_push_str(pt, ", ")
-                                let _ = buf_push_str(ob, " ++ \", \"")
+                                discard buf_push_str(pt, ", ")
+                                discard buf_push_str(ob, " ++ \", \"")
                             }
-                            let _ = buf_push_str(pt, pn)
+                            discard buf_push_str(pt, pn)
                             let dv = _display_val_expr(pn, v.payload_types[pi])
-                            let _ = buf_push_str(ob, f" ++ {dv}")
+                            discard buf_push_str(ob, f" ++ {dv}")
                         }
-                        let _ = buf_push_str(ob, " ++ \")\"")
+                        discard buf_push_str(ob, " ++ \")\"")
                         let pats = buf_finish(pt)
                         let out = buf_finish(ob)
-                        let _ = buf_push_str(h, f"            {v.name}({pats}) => {out}\n")
+                        discard buf_push_str(h, f"            {v.name}({pats}) => {out}\n")
                     }
                 }
-                let _ = buf_push_str(h, "        }\n    }\n}\n")
+                discard buf_push_str(h, "        }\n    }\n}\n")
                 return buf_finish(h)
             }
             ""
@@ -979,13 +979,13 @@ impl PartialOrd for {ty} {{
             let hdr = _derive_impl_header(info, "Default")
             let sty = _derive_self_ty(info)
             let h = buf_new()
-            let _ = buf_push_str(h, f"{hdr} {{\n    pub pure fn default() {sty} {{\n        {info.name} {{\n")
+            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn default() {sty} {{\n        {info.name} {{\n")
             for i in 0..len(info.fields) {
                 let f = info.fields[i]
-                if i > 0 { let _ = buf_push_str(h, ",\n") }
+                if i > 0 { discard buf_push_str(h, ",\n") }
                 let val = if f.has_default { f.default_src } else { _default_field_expr(f.ty, f.base_ty) }
-                let _ = buf_push_str(h, f"            {f.name} = {val}")
+                discard buf_push_str(h, f"            {f.name} = {val}")
             }
-            let _ = buf_push_str(h, "\n        }\n    }\n}\n")
+            discard buf_push_str(h, "\n        }\n    }\n}\n")
             buf_finish(h)
         }

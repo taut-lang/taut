@@ -123,7 +123,7 @@ def execute(directory, args):
         # Use the public embedding API so the dispatch plan and shader come from the same settings.
         tile = "tile_" + name
         exports = [("msl", "metal"), ("cuda", "cu"), ("plan", "plan"), ("stablehlo", "mlir")]
-        writes = [f'let _ = sys_write_file({json.dumps(str(directory/(tile+"."+ext)))}, gpu_embedded_{backend}_opt("none,+general_fusion"))' for backend, ext in exports]
+        writes = [f'discard sys_write_file({json.dumps(str(directory/(tile+"."+ext)))}, gpu_embedded_{backend}_opt("none,+general_fusion"))' for backend, ext in exports]
         embedded = directory / ("embed_" + name + ".taut")
         embedded.write_text(src.read_text().replace("pub fn main() Int { 0 }", "pub fn main() Int {\n" + "\n".join(writes) + "\n0\n}"))
         subprocess.run([compiler, "run", embedded], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)

@@ -38,34 +38,23 @@ pub use span::{ParseError, Span};
 
 /// Single source of truth for core unprefixed language attributes that require no `import`.
 /// ALL domain attributes (`@gpu.*`, `@mem.*`, `@ffi.*`, `@verify.*`, `@evolve.*`, `@lock.*`,
-/// `@sync.*`, `@web.*`, `@db.*`, and user domains) MUST be imported via `import` (zero unimported fallback!).
+/// `@sync.*`, `@web.*`, `@db.*`, `@serde.*`, and user domains) MUST be imported via `import`
+/// (zero unimported fallback!).
 pub fn is_builtin_attr_name(name: &str) -> bool {
     matches!(
         name,
         "test"
-            | "ghost"
-            | "bitfield"
-            | "bits"
+            | "bench"
             | "must_use"
             | "linear"
-            | "borrow"
-            | "consume"
             | "derive"
             | "derive_impl"
             | "cfg"
             | "inline"
             | "cold"
             | "doc"
-            | "redact"
-            | "preemptible"
-            | "rename"
-            | "tag"
-            | "skip"
-            | "skip_if_none"
             | "builtin_attr"
-            | "comptime"
             | "comptime.check"
-            | "__effects"
     )
 }
 
@@ -352,12 +341,12 @@ pub union FloatBits {
     u UInt32
 }
 
-@bitfield(UInt16)
+@ffi.repr(UInt16)
 pub record TcpFlags {
-    @bits(4) data_offset UInt16
-    @bits(3) reserved    UInt16
-    @bits(1) syn         UInt16
-    @bits(1) ack         UInt16
+    data_offset UInt16 : 4
+    reserved    UInt16 : 3
+    syn         UInt16 : 1
+    ack         UInt16 : 1
 }
 
 @ffi.link("m")
@@ -371,7 +360,7 @@ pub fn dropped_by_cfg() Int { 1 }
 
 pub unsafe fn demo(p Ptr[UInt8]) Int {
     let arr [UInt8; 16] = [0; 16]
-    defer { let _ = arr[0] }
+    defer { discard arr[0] }
     let x = (~0b1010) as UInt32
     let y = unsafe { sin(1.0) }
     0
@@ -564,8 +553,14 @@ pub pure fn use_names(old Int, output Int, view Int, stream Int, move Int, disti
             ("removed lemma keyword", "lemma add_comm(a Int, b Int) ensures a + b == b + a {}\n"),
             ("removed bitfield keyword", "pub bitfield F : UInt16 { syn : 1 }\n"),
             ("removed test fn keyword", "test fn t() { assert true }\n"),
-            ("removed bare ghost fn", "ghost pure fn g() Int { 0 }\n"),
-            ("removed bare ghost field", "pub record R { ghost g Bool }\n"),
+            ("removed @ghost fn attr", "@ghost pure fn g() Int { 0 }\n"),
+            ("removed @ghost field attr", "pub record R { @ghost g Bool }\n"),
+            ("removed ghost let single-stmt", "pub fn f() Int { ghost let x = 1\n 0 }\n"),
+            ("removed ghost assert single-stmt", "pub fn f() Int { ghost assert true\n 0 }\n"),
+            ("removed @bitfield attr", "@bitfield(UInt16) pub record F { @bits(1) syn UInt16 }\n"),
+            ("removed @bits attr", "pub record F { @bits(1) syn UInt16 }\n"),
+            ("removed standalone let _ =", "pub fn f() Int { let _ = 1\n 0 }\n"),
+            ("removed standalone _ =", "pub fn f() Int { _ = 1\n 0 }\n"),
             ("legacy dotted pub attr decl", "pub attr my_domain.cmd(x Text)\n"),
         ] {
             assert!(
@@ -760,6 +755,7 @@ comptime {
             &entry,
             r#"import std.core.ops
 import std.core.types.{Positive}
+import std.encoding.serde
 import std.encoding.json
 
 @derive(Eq, Hash, Display)
@@ -769,7 +765,7 @@ pub record Pair[A, B] {
 }
 
 @derive(Eq, Hash, Display, ToJson, FromJson)
-@tag("kind")
+@serde.tag("kind")
 pub enum Shape {
     Empty
     Circle(Int)
@@ -777,10 +773,10 @@ pub enum Shape {
 
 @derive(ToJson, FromJson, JsonSchema)
 pub record Config {
-    @rename("max_retries")
+    @serde.rename("max_retries")
     @doc("Retry cap")
     retries Positive
-    @skip_if_none
+    @serde.skip_if_none
     label Option[Text]
 }
 "#,

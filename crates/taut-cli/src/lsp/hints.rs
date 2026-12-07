@@ -536,7 +536,7 @@ impl LspServer {
                         word,
                         "pub" | "fn" | "pure" | "async" | "await" | "unsafe" | "comptime" | "macro"
                             | "quote" | "attr" | "record" | "enum" | "interface" | "impl" | "type"
-                            | "const" | "extern" | "bitfield" | "union" | "test" | "let" | "var"
+                            | "const" | "extern" | "union" | "test" | "let" | "var"
                             | "if" | "else" | "match" | "while" | "for" | "in" | "return" | "break"
                             | "continue" | "defer" | "assert" | "mutate" | "import" | "as" | "where"
                             | "requires" | "ensures" | "invariant" | "decreases" | "old" | "forall"

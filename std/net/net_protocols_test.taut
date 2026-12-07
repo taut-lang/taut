@@ -109,7 +109,7 @@ async fn async_nb_echo_once(lfd Int) Int {
     if cfd < 0 { return -1 }
     let data = await async_net.async_tcp_read(cfd, 1024, 2000)
     let n = data.len()
-    let _ = await async_net.async_tcp_write(cfd, data, 2000)
+    discard await async_net.async_tcp_write(cfd, data, 2000)
     net_close(cfd)
     n
 }

@@ -83,10 +83,12 @@ pub fn emit_c_header(program: &Program) -> String {
                     if f.is_ghost {
                         continue;
                     }
-                    out.push_str(&format!(
-                        "    {};\n",
-                        c_field_decl(&f.name, &f.ty, &aliases, &bitfield_backing)
-                    ));
+                    let decl = c_field_decl(&f.name, &f.ty, &aliases, &bitfield_backing);
+                    if let Some(bw) = f.bit_width {
+                        out.push_str(&format!("    {} : {};\n", decl, bw));
+                    } else {
+                        out.push_str(&format!("    {};\n", decl));
+                    }
                 }
                 out.push_str(&format!("}} {};\n\n", r.name));
             }
@@ -97,10 +99,12 @@ pub fn emit_c_header(program: &Program) -> String {
                 }
                 out.push_str(&format!("typedef union{} {} {{\n", attrs_c, u.name));
                 for f in &u.fields {
-                    out.push_str(&format!(
-                        "    {};\n",
-                        c_field_decl(&f.name, &f.ty, &aliases, &bitfield_backing)
-                    ));
+                    let decl = c_field_decl(&f.name, &f.ty, &aliases, &bitfield_backing);
+                    if let Some(bw) = f.bit_width {
+                        out.push_str(&format!("    {} : {};\n", decl, bw));
+                    } else {
+                        out.push_str(&format!("    {};\n", decl));
+                    }
                 }
                 out.push_str(&format!("}} {};\n\n", u.name));
             }

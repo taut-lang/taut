@@ -138,7 +138,7 @@ pub record EffectBudget {
     attempt_seq Int
     rsv_status RsvStatus
     rsv_settled Bool
-    @ghost ever_settled Bool
+    ghost ever_settled Bool
     rsv_hold Int
     available Int
     outbox set.Set[Int]

@@ -451,7 +451,7 @@ pure fn toml_push_escaped(inout b builder.TextBuilder, s Text) {
         else if ch == b'\n' { b.push("\\n") }
         else if ch == b'\r' { b.push("\\r") }
         else if ch == b'\t' { b.push("\\t") }
-        else { let _ = buf_push_byte(b.handle, ch) }
+        else { discard buf_push_byte(b.handle, ch) }
     }
     b.push_byte(34)
 }
@@ -733,7 +733,7 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
-        let _ = self.begin_seq()?
+        discard self.begin_seq()?
         var out = bytes_new(16)
         while self.next_seq_elem()? {
             let bv = self.expect_int()?
@@ -845,7 +845,7 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
-        let _ = self.begin_record()?
+        discard self.begin_record()?
         let d = len(self.frames)
         let fr = self.frames[d - 1]
         let tpath = toml_join_key(fr.prefix, tag_key)

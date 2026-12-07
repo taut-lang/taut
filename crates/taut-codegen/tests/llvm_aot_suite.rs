@@ -113,16 +113,16 @@ pub fn main() Int {
     list = push(list, en)
     list = push(list, zh)
     let b = buf_new()
-    let _ = buf_push_str(b, run_dyn(list[0], "World"))
-    let _ = buf_push_byte(b, 124)
-    let _ = buf_push_str(b, list[1].greet("World"))
+    discard buf_push_str(b, run_dyn(list[0], "World"))
+    discard buf_push_byte(b, 124)
+    discard buf_push_str(b, list[1].greet("World"))
     let joined = buf_finish(b)
     assert joined == "Hello World|NiHao, World"
     var c dyn Accumulator = Counter { val = 10 }
     let c2 dyn Accumulator = c
     assert c.add(5) == 15 && c.current() == 15 && c2.current() == 10
 
-    let _ = sys_write_stdout(out ++ "|" ++ joined ++ "\n")
+    discard sys_write_stdout(out ++ "|" ++ joined ++ "\n")
     0
 }
 "#;
@@ -934,7 +934,7 @@ fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
                 }}
                 Err(_) => -1
             }}
-            let _ = net_close(cfd)
+            discard net_close(cfd)
             served
         }})
     }}
@@ -943,7 +943,7 @@ fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
         Err(_) => -16
     }}
     let srv_n = thread_join(srv)
-    let _ = net_close(lfd)
+    discard net_close(lfd)
     cctx.close()
     sctx.close()
     if tls_ok != 1 || srv_n != 1 {{ return tls_ok }}
@@ -974,8 +974,8 @@ pub fn main() Int {{
         Ok(_) => {{}}
         Err(_) => {{ db.close(); return -2 }}
     }}
-    let _ = db.exec("INSERT INTO orders(id, sym, qty, px) VALUES (1, 'BTC', 10, 50000);")
-    let _ = db.exec("INSERT INTO orders(id, sym, qty, px) VALUES (2, 'ETH', 25, 3000);")
+    discard db.exec("INSERT INTO orders(id, sym, qty, px) VALUES (1, 'BTC', 10, 50000);")
+    discard db.exec("INSERT INTO orders(id, sym, qty, px) VALUES (2, 'ETH', 25, 3000);")
     let rejected = match db.exec("INSERT INTO orders(id, sym, qty, px) VALUES (3, 'BAD', -5, 100);") {{
         Ok(_) => 0
         Err(_) => 1
@@ -1267,7 +1267,7 @@ pub fn early_ret_else(flag Int, x Int) Int {
 }
 
 pub fn early_ret_both(flag Int, x Int) Int {
-    let _ = if flag != 0 { return x + 10 } else { return x - 10 }
+    discard if flag != 0 { return x + 10 } else { return x - 10 }
     999
 }
 
@@ -1456,29 +1456,29 @@ pub fn main() Int {
             let r18 = while_sum_continue(a, b)
             let r19 = while_break_early_ret(a, b)
             let r20 = while_match_combined(a, b)
-            let _ = print(a)
-            let _ = print(b)
-            let _ = print(r0)
-            let _ = print(r1)
-            let _ = print(r2)
-            let _ = print(r3)
-            let _ = print(r4)
-            let _ = print(r5)
-            let _ = print(r6)
-            let _ = print(r7)
-            let _ = print(r8)
-            let _ = print(r9)
-            let _ = print(r10)
-            let _ = print(r11)
-            let _ = print(r12)
-            let _ = print(r13)
-            let _ = print(r14)
-            let _ = print(r15)
-            let _ = print(r16)
-            let _ = print(r17)
-            let _ = print(r18)
-            let _ = print(r19)
-            let _ = print(r20)
+            discard print(a)
+            discard print(b)
+            discard print(r0)
+            discard print(r1)
+            discard print(r2)
+            discard print(r3)
+            discard print(r4)
+            discard print(r5)
+            discard print(r6)
+            discard print(r7)
+            discard print(r8)
+            discard print(r9)
+            discard print(r10)
+            discard print(r11)
+            discard print(r12)
+            discard print(r13)
+            discard print(r14)
+            discard print(r15)
+            discard print(r16)
+            discard print(r17)
+            discard print(r18)
+            discard print(r19)
+            discard print(r20)
             checksum += r0 + r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9 + r10 + r11 + r12 + r13 + r14 + r15 + r16 + r17 + r18 + r19 + r20
             j += 1
         }
@@ -1808,8 +1808,8 @@ pub fn main() Int {
     let wrap_ok = if w.orders[0].id == 55 && w2.orders[0].id == 7 { 1 } else { 0 }
 
     // 6. Unboxed `Option[Int]`: discarded call, direct `match` with guard fallthrough, AND escaping boxed Option
-    let _ = maybe_val(5)
-    let _ = maybe_val(-1)
+    discard maybe_val(5)
+    discard maybe_val(-1)
     let m1 = match maybe_val(3) {
         Some(v) if v > 50 => 1
         Some(v) => v
@@ -1946,12 +1946,14 @@ pub fn main() Int {
 #[test]
 fn llvm_aot_specialized_entries_preserve_preemptible_and_avoid_symbol_collisions() {
     let src = r#"
+import std.sync
+
 pub record Pair {
     a Int
     b Int
 }
 
-@preemptible
+@sync.preemptible
 pub fn spin_pair(n Int) Pair {
     var i = 0
     var acc = 0
@@ -1962,7 +1964,7 @@ pub fn spin_pair(n Int) Pair {
     Pair { a = acc, b = i }
 }
 
-@preemptible
+@sync.preemptible
 pub fn spin_opt(n Int) Option[Int] {
     var i = 0
     var acc = 0
@@ -2283,7 +2285,7 @@ pub fn check_cow_isolation() Int {
     let snap = a
     a.push_val(30)
     let popped = a.pop_val().unwrap_or(0)
-    let _ = a.pop_val()
+    discard a.pop_val()
     // snap MUST still have [10, 20], a has [10], popped == 30
     len(snap.xs) * 1000 + snap.xs[1] * 10 + len(a.xs) + popped
 }
@@ -2605,26 +2607,26 @@ pub fn make_op() dyn Op {
 
 pub fn ret_in_dyn_call_arg() Int {
     let op dyn Op = AddOp { base = 10, tags = [1, 2] }
-    let _ = op.apply({ return 41; 9 })
+    discard op.apply({ return 41; 9 })
     99
 }
 
 pub fn ret_in_temp_dyn_call_arg() Int {
     // Temporary `dyn Op` receiver with RC payload MUST be cleaned up on early return!
-    let _ = make_op().apply({ return 43; 9 })
+    discard make_op().apply({ return 43; 9 })
     99
 }
 
 pub fn ret_in_inout_dyn_call_arg() Int {
     var op dyn Op = AddOp { base = 10, tags = [1, 2] }
-    let _ = op.bump({ return 47; 5 })
+    discard op.bump({ return 47; 5 })
     99
 }
 
 pub fn ret_in_closure_call_arg() Int {
     let captured = [10, 20, 30]
     let add = |x Int| captured[0] + x
-    let _ = add({ return 53; 9 })
+    discard add({ return 53; 9 })
     99
 }
 
@@ -2635,13 +2637,13 @@ pub fn make_adder() fn(Int) Int {
 
 pub fn ret_in_temp_closure_call_arg() Int {
     // Temporary closure capturing an RC `List[Int]` MUST be cleaned up on early return!
-    let _ = make_adder()({ return 59; 9 })
+    discard make_adder()({ return 59; 9 })
     99
 }
 
 pub fn ret_in_closure_multi_arg_temp() Int {
     let combine = |xs List[Int], y Int| len(xs) + y
-    let _ = combine([1, 2, 3], { return 61; 9 })
+    discard combine([1, 2, 3], { return 61; 9 })
     99
 }
 
@@ -2973,7 +2975,7 @@ pub record Vec2 {
 pub pure fn mix_casts(v Int, pad Int) Int
     ensures result >= -2147483648
 {
-    let _ = pad
+    discard pad
     let u8v = (v as UInt8) as Int
     let i8v = (v as Int8) as Int
     let u16v = (v as UInt16) as Int
@@ -2993,7 +2995,7 @@ pub pure fn narrow_u8_wrap_arith(a Int, b Int) Int
 pub pure fn narrow_i8_neg_wrap(a Int, pad Int) Int
     ensures result >= -128 && result <= 127
 {
-    let _ = pad
+    discard pad
     let x = a as Int8
     let nx = -x
     nx as Int
@@ -3536,9 +3538,9 @@ pub fn main() Int {
     let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
     let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
     let y = tensor.tg_rmsnorm(x, nw)
-    let _ = print(999111)
+    discard print(999111)
     let v = float_to_int(y.data[0] as Float)
-    let _ = print(v)
+    discard print(v)
     v
 }
 "#;
@@ -3586,11 +3588,11 @@ pub fn main() Int {
         let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
         let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
         let y = tensor.tg_rmsnorm(x, nw)
-        let _ = print(777111)
+        discard print(777111)
         float_to_int(y.data[0] as Float)
     })
     let res = thread_join(tid)
-    let _ = print(888111)
+    discard print(888111)
     assert res == 2
     res
 }
@@ -3606,11 +3608,11 @@ pub fn main() Int {
         let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
         let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
         let y = tensor.tg_rmsnorm(x, nw)
-        let _ = print(777222)
+        discard print(777222)
         float_to_int(y.data[0] as Float)
     })
     let res = task_join(h)
-    let _ = print(888222)
+    discard print(888222)
     assert res == 2
     res
 }
@@ -6370,6 +6372,8 @@ pub comptime fn derive_redacted_debug(info TypeInfo) Text {
     "impl RedactedDebug for " ++ info.name ++ " { pure fn redacted_debug(self) Text { " ++ body ++ " } }"
 }
 
+pub attr redact()
+
 @derive(RedactedDebug)
 pub record Account {
     name Text
@@ -6538,8 +6542,8 @@ pub fn main() Int {
     let map_it_sum = iter.iter_fold(m_it, 0, |a, kv| a + kv.0 + kv.1)
 
     var s = set.Set[Int].new()
-    let _ = s.insert(5)
-    let _ = s.insert(7)
+    discard s.insert(5)
+    discard s.insert(7)
     var s_it = s.iter()
     let set_it_sum = iter.iter_fold(s_it, 0, |a, v| a + v)
 
@@ -6553,9 +6557,9 @@ pub fn main() Int {
     let om_sorted_ok = len(om_collected) == 3 && om_collected[0].0 == 10 && om_collected[1].0 == 20 && om_collected[2].0 == 30
 
     var os = ordered_set.OrderedSet[Int].new()
-    let _ = os.insert(9)
-    let _ = os.insert(2)
-    let _ = os.insert(5)
+    discard os.insert(9)
+    discard os.insert(2)
+    discard os.insert(5)
     var os_it = os.iter()
     let os_list = iter.iter_collect(os_it)
     let os_sorted_ok = len(os_list) == 3 && os_list[0] == 2 && os_list[1] == 5 && os_list[2] == 9
@@ -7365,12 +7369,12 @@ pub fn main() Int {{
     }}
     // Write Taut `.gz` -> decompress with real system `gzip -dc`
     let gz_path = sub ++ "/taut_out.gz"
-    let _ = fs.write_bytes(gz_path, gz)
+    discard fs.write_bytes(gz_path, gz)
     let sys_gunzip = process.Process.spawn_capture("/usr/bin/gzip", ["-dc", gz_path])
     let interop_out_ok = sys_gunzip.is_ok() && sys_gunzip.stdout == msg
     // Compress a text file with real system `gzip -k -f` -> decompress with Taut `gzip_decompress`!
     let sys_plain = sub ++ "/sys_in.txt"
-    let _ = fs.write(sys_plain, msg ++ msg ++ msg)
+    discard fs.write(sys_plain, msg ++ msg ++ msg)
     let sys_gzip = process.Process.spawn_capture("/usr/bin/gzip", ["-k", "-f", sys_plain])
     let interop_in_ok = sys_gzip.is_ok() && match fs.read_bytes(sys_plain ++ ".gz") {{
         Ok(sys_gz_bytes) => match compress.gzip_decompress(sys_gz_bytes) {{
@@ -7618,7 +7622,7 @@ record Resource {
 
 impl ops.Drop for Resource {
     pub fn drop(inout self) {
-        let _ = atomic_fetch_add(self.log, self.id, 0)
+        discard atomic_fetch_add(self.log, self.id, 0)
     }
 }
 
@@ -7629,7 +7633,7 @@ record Guard[T] {
 
 impl[T] ops.Drop for Guard[T] {
     pub fn drop(inout self) {
-        let _ = atomic_fetch_add(self.log, 1000, 0)
+        discard atomic_fetch_add(self.log, 1000, 0)
     }
 }
 
@@ -7642,10 +7646,10 @@ impl ops.Drop for Handle {
     pub fn drop(inout self) {
         match self {
             Open(code, log) => {
-                let _ = atomic_fetch_add(log, code, 0)
+                discard atomic_fetch_add(log, code, 0)
             }
             Closed(log) => {
-                let _ = atomic_fetch_add(log, 1, 0)
+                discard atomic_fetch_add(log, 1, 0)
             }
         }
     }
@@ -7660,7 +7664,7 @@ record Node {
 
 impl ops.Drop for Node {
     pub fn drop(inout self) {
-        let _ = atomic_fetch_add(self.dropped, self.id, 0)
+        discard atomic_fetch_add(self.dropped, self.id, 0)
     }
 }
 
@@ -7685,20 +7689,20 @@ fn run_cycle_test(dropped AtomicInt) Int {
         children = mutex_new([]),
         parent = mutex_new(Some(weak_new(root))),
     }
-    let _ = mutex_lock(root.children)
-    let _ = mutex_set(root.children, [child])
-    let _ = mutex_unlock(root.children)
+    discard mutex_lock(root.children)
+    discard mutex_set(root.children, [child])
+    discard mutex_unlock(root.children)
 
     // Verify child can upgrade Weak[Node] -> Some(root) while root is alive
-    let _ = mutex_lock(root.children)
+    discard mutex_lock(root.children)
     let kids = mutex_get(root.children)
-    let _ = mutex_unlock(root.children)
+    discard mutex_unlock(root.children)
     var seen_parent = 0
     if len(kids) == 1 {
         let c0 = kids[0]
-        let _ = mutex_lock(c0.parent)
+        discard mutex_lock(c0.parent)
         let opt_w = mutex_get(c0.parent)
-        let _ = mutex_unlock(c0.parent)
+        discard mutex_unlock(c0.parent)
         match opt_w {
             Some(w) => {
                 if w.is_alive() {
@@ -8196,7 +8200,7 @@ fn open_and_auto_drop_file(path Text) AtomicInt {{
     match fs.File.open(path, "wb") {{
         Ok(f) => {{
             let st = f.open_state
-            let _ = generic_write(f, text_to_bytes("RAII_OK"))
+            discard generic_write(f, text_to_bytes("RAII_OK"))
             // Deliberately do NOT call f.close(): Drop must flush & close automatically!
             st
         }}
@@ -8249,7 +8253,7 @@ pub fn main() Int {{
     if atomic_load(st_udp, 2) != 0 {{ return -6 }}
     if atomic_load(st_rx, 2) != 0 {{ return -7 }}
 
-    let _ = fs.remove_file(path)
+    discard fs.remove_file(path)
     0
 }}
 "#,
@@ -8313,19 +8317,19 @@ import std.net.async_net
 
 async fn slow_worker_with_rc(label Text, ms Int) Text {
     let tag = "slow:" ++ label
-    let _ = await async_net.async_sleep_ms(ms)
+    discard await async_net.async_sleep_ms(ms)
     tag
 }
 
 async fn fast_label(name Text) Text {
-    let _ = await async_net.async_sleep_ms(10)
+    discard await async_net.async_sleep_ms(10)
     "fast:" ++ name
 }
 
 async fn cancellable_counter(tok async_net.CancelToken) Int {
     var ticks = 0
     while !tok.is_cancelled() && ticks < 100 {
-        let _ = await yield_val(0)
+        discard await yield_val(0)
         ticks += 1
         if ticks == 5 {
             tok.cancel()
@@ -8339,17 +8343,17 @@ async fn async_echo_server_task(listen_fd Int) Int {
     if cfd < 0 { return -1 }
     let req = await async_net.async_tcp_read(cfd, 64, 2000)
     let n = await async_net.async_tcp_write(cfd, req, 2000)
-    let _ = net_close(cfd)
+    discard net_close(cfd)
     n
 }
 
 async fn async_echo_client_task(port Int) Int {
-    let _ = await async_net.async_sleep_ms(10)
+    discard await async_net.async_sleep_ms(10)
     let fd = net_tcp_connect(f"127.0.0.1:{text.int_to_text(port)}")
     if fd < 0 { return -2 }
-    let _ = await async_net.async_tcp_write(fd, text_to_bytes("ASYNC_REACTOR_OK"), 2000)
+    discard await async_net.async_tcp_write(fd, text_to_bytes("ASYNC_REACTOR_OK"), 2000)
     let resp = await async_net.async_tcp_read(fd, 64, 2000)
-    let _ = net_close(fd)
+    discard net_close(fd)
     if bytes_to_text(resp) == "ASYNC_REACTOR_OK" { bytes_len(resp) } else { -3 }
 }
 
@@ -9376,10 +9380,10 @@ pub pure fn replay_generic_matches() Int {{
 }}
 
 pub fn main() Int {{
-    let _ = print(eb_runtime_size())
-    let _ = print(replay_safe_checksum())
-    let _ = print(replay_reopen_bug_checksum())
-    let _ = print(replay_generic_matches())
+    discard print(eb_runtime_size())
+    discard print(replay_safe_checksum())
+    discard print(replay_reopen_bug_checksum())
+    discard print(replay_generic_matches())
     eb_runtime_size()
 }}
 "
@@ -9862,10 +9866,10 @@ pub fn main() Int {
     // Also verify zero conflict when user defines overloaded `print` (as in `std/os/io.taut`)
     let user_print_src = r#"
 pub fn print(s Text) {
-    let _ = sys_write_stdout("U:" ++ s ++ "\n")
+    discard sys_write_stdout("U:" ++ s ++ "\n")
 }
 pub fn print(n Int) {
-    let _ = sys_write_stdout("I:" ++ byte_to_text(48 + n) ++ "\n")
+    discard sys_write_stdout("I:" ++ byte_to_text(48 + n) ++ "\n")
 }
 pub fn main() Int {
     print("ok")
@@ -10144,7 +10148,7 @@ pub fn main() Int {
     let prod = thread_spawn(|| {
         assert chan_send(ch, 30)
         assert chan_send(ch, 40)
-        let _ = chan_close(ch)
+        discard chan_close(ch)
         1
     })
 
@@ -10156,7 +10160,7 @@ pub fn main() Int {
             None => { active = false }
         }
     }
-    let _ = thread_join(prod)
+    discard thread_join(prod)
     assert !chan_try_send(ch, 1)
 
     let tch = chan_bounded[Text](1)
@@ -10167,7 +10171,7 @@ pub fn main() Int {
         None => { assert false }
     }
     assert chan_try_send(tch, "two")
-    let _ = chan_close(tch)
+    discard chan_close(tch)
     match chan_recv(tch) {
         Some(s) => { assert s == "two" }
         None => { assert false }
@@ -11695,6 +11699,231 @@ pub fn main() Int {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn round8_batch_a_plan_a_bitfields_ghost_discard_and_attrs_three_way_parity() {
+    let src = r#"
+import std.ffi
+import std.mem
+import std.sync
+
+// 1. Register-packed Plan-A bitfield (`Bool : 1`, typed `: N`, defaults, `where`, RecordUpdate)
+@ffi.repr(UInt16)
+pub record TcpFlags {
+    fin      Bool   : 1 = false
+    syn      Bool   : 1 = false
+    rst      Bool   : 1 = false
+    psh      Bool   : 1 = false
+    ack      Bool   : 1 = false
+    urg      Bool   : 1 = false
+    reserved UInt16 : 6 = 0
+    data_off UInt16 : 4 where self >= 5 = 5
+}
+
+// 2. Mixed C-ABI record combining `: N` bitfields + `Bool : 1` + normal fields
+@ffi.repr(C)
+pub record Ipv4Hdr {
+    version   UInt8  : 4 = 4
+    ihl       UInt8  : 4 = 5
+    dscp      UInt8  : 6 = 0
+    ecn       UInt8  : 2 = 0
+    total_len UInt16
+    dont_frag Bool   : 1 = true
+    more_frag Bool   : 1 = false
+    ttl       UInt8  = 64
+}
+
+// 3. Unified `ghost` keyword (fields + functions + blocks), erased to 0 bytes at runtime
+pub record Ledger {
+    balance Int
+    ghost ever_settled Bool
+}
+
+ghost pure fn ghost_ok(l Ledger) Bool {
+    !l.ever_settled || l.balance >= 0
+}
+
+@bench
+@sync.preemptible
+pub fn bench_helper(x Int) Int {
+    x + 1
+}
+
+@must_use
+pub fn side_effect_id(x Int) Int {
+    x * 2
+}
+
+pub fn ignore_param(_ Int, y Int) Int {
+    let (_, second) = (99, y)
+    discard side_effect_id(10)
+    match second {
+        _ => second
+    }
+}
+
+pub fn test_bitfields_and_ghost() Int {
+    // Pure bitfield: defaults + Bool : 1 + mutation + RecordUpdate + raw/from_raw
+    var f = TcpFlags { syn = true }
+    let ok1 = !f.fin && f.syn && !f.ack && f.data_off == 5
+    f.ack = true
+    f.data_off = 8
+    let f2 = TcpFlags { ..f, fin = true }
+    let f3 = TcpFlags.from_raw(f2.raw())
+    let ok2 = f3.fin && f3.syn && f3.ack && !f3.rst && f3.data_off == 8
+
+    // Mixed `@ffi.repr(C)` bitfield record: C layout + defaults + read + write + RecordUpdate
+    var pkt = Ipv4Hdr { total_len = 1500 }
+    let ok3 = pkt.version == 4 && pkt.ihl == 5 && pkt.dscp == 0 && pkt.ecn == 0 &&
+        pkt.total_len == 1500 && pkt.dont_frag && !pkt.more_frag && pkt.ttl == 64
+    pkt.dscp = 46
+    pkt.ecn = 3
+    pkt.more_frag = true
+    let pkt2 = Ipv4Hdr { ..pkt, ttl = 32, dont_frag = false }
+    let ok4 = pkt2.version == 4 && pkt2.ihl == 5 && pkt2.dscp == 46 && pkt2.ecn == 3 &&
+        pkt2.total_len == 1500 && !pkt2.dont_frag && pkt2.more_frag && pkt2.ttl == 32
+
+    // Ghost erasure + block + discard + wildcard
+    let led = Ledger { balance = 10, ever_settled = true }
+    ghost {
+        assert led.balance == 10
+    }
+    let ok5 = ignore_param(1, 42) == 42 && bench_helper(9) == 10 && led.balance == 10
+
+    if ok1 && ok2 && ok3 && ok4 && ok5 { 200 } else { 1 }
+}
+
+pub fn main() Int {
+    let core_ok = test_bitfields_and_ghost() == 200
+    let sz_ok = size_of[Ipv4Hdr]() == 6 && offset_of(Ipv4Hdr, "total_len") == 2 && offset_of(Ipv4Hdr, "ttl") == 5
+    if core_ok && sz_ok { 200 } else { 1 }
+}
+"#;
+    let prog = parse(src).expect("parse round8 batch A");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "round8 batch A must verify cleanly: {:?}", rep.diagnostics);
+
+    // 0. Generated C99 header must emit C bitfield syntax (`: N`) and compile cleanly with clang!
+    let c_hdr = taut_llvm::llvm_runtime::emit_c_header(&prog);
+    assert!(
+        c_hdr.contains("uint8_t version : 4;")
+            && c_hdr.contains("uint8_t ihl : 4;")
+            && c_hdr.contains("bool dont_frag : 1;")
+            && c_hdr.contains("uint16_t total_len;"),
+        "expected C99 bitfield declarations in header:\n{}",
+        c_hdr
+    );
+    let tmp = std::env::temp_dir();
+    let pid = std::process::id();
+    let h_path = tmp.join(format!("taut_r8a_bf_{}.h", pid));
+    let c_path = tmp.join(format!("taut_r8a_bf_{}.c", pid));
+    let o_path = tmp.join(format!("taut_r8a_bf_{}.o", pid));
+    fs::write(&h_path, &c_hdr).unwrap();
+    fs::write(
+        &c_path,
+        format!(
+            "#include \"{}\"\n_Static_assert(sizeof(Ipv4Hdr) == 6, \"size\");\n_Static_assert(offsetof(Ipv4Hdr, total_len) == 2, \"off_total_len\");\n_Static_assert(offsetof(Ipv4Hdr, ttl) == 5, \"off_ttl\");\n",
+            h_path.display()
+        ),
+    )
+    .unwrap();
+    let cc = Command::new("clang")
+        .args(["-std=c11", "-c", c_path.to_str().unwrap(), "-o", o_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&h_path);
+    let _ = fs::remove_file(&c_path);
+    let _ = fs::remove_file(&o_path);
+    assert!(
+        cc.status.success(),
+        "C11 _Static_assert on generated bitfield header failed:\n{}\nheader:\n{}",
+        String::from_utf8_lossy(&cc.stderr),
+        c_hdr
+    );
+
+    // 1. Lowered Shared-MIR interpreter
+    {
+        let lowered = taut_lower::lower_interfaces::prepare_program_for_codegen_with_mir(
+            &prog,
+            Some(&rep.mir),
+            |_| Ok(()),
+        )
+        .expect("prepare round8 batch A");
+        let mir_prog = taut_mir::lower_program_to_mir(&lowered.program);
+        let (rv, _out) = taut_mir::eval_mir_fn_with_output(&mir_prog, "test_bitfields_and_ghost", &[])
+            .expect("MIR eval round8 batch A");
+        assert_eq!(rv, taut_mir::MirValue::Int(200), "MIR returned {:?}", rv);
+    }
+
+    // 2. Cranelift JIT + Perceus zero-leak
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch A");
+        let ret = jit.call_0("main").expect("JIT main round8 batch A");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 3. LLVM AOT -O2 + Perceus zero-leak
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let aot_bin = tmp.join(format!("taut_r8a_bf_aot_{}", pid));
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT round8 batch A");
+    let _ = fs::remove_file(&aot_bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 200") && out.contains("live_objects=0"),
+        "AOT round8 batch A failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // 4. Negative controls: bitfield range E0410, bitfield `where` E0412, unimported attrs E0216
+    let bad_bf_range = parse(r#"
+import std.ffi
+@ffi.repr(C)
+pub record Pkt {
+    ver UInt8 : 4
+    len UInt16
+}
+pub fn bad() Pkt { Pkt { ver = 16, len = 10 } }
+"#).unwrap();
+    let r1 = taut_verify::check_program(&bad_bf_range);
+    assert!(r1.diagnostics.iter().any(|d| d.code == "E0410"), "expected E0410: {:?}", r1.diagnostics);
+
+    let bad_bf_where = parse(r#"
+import std.ffi
+@ffi.repr(UInt16)
+pub record TcpF {
+    data_off UInt16 : 4 where self >= 5 = 5
+}
+pub fn bad() TcpF { TcpF { data_off = 3 } }
+"#).unwrap();
+    let r2 = taut_verify::check_program(&bad_bf_where);
+    assert!(r2.diagnostics.iter().any(|d| d.code == "E0412"), "expected E0412: {:?}", r2.diagnostics);
+
+    for (label, bad_attr_src) in [
+        ("bare @preemptible", "@preemptible\npub fn f() Int { 1 }\n"),
+        ("bare @borrow", "@borrow\npub fn f(x Int) Int { x }\n"),
+        ("bare @consume", "@consume\npub fn f(x Int) Int { x }\n"),
+        ("bare @redact", "pub record R { @redact x Int }\n"),
+        ("bare @rename", "pub record R { @rename(\"a\") x Int }\n"),
+    ] {
+        let p = parse(bad_attr_src).unwrap();
+        let r = taut_verify::check_program(&p);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code == "E0216"),
+            "unimported {label} must fail with E0216, got {:?}",
+            r.diagnostics
+        );
+    }
+}
+
 
 
 

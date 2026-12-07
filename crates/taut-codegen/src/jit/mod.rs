@@ -613,9 +613,9 @@ pub fn main() Int {
     list = push(list, en)
     list = push(list, zh)
     let b = buf_new()
-    let _ = buf_push_str(b, run_dyn(list[0], "World"))
-    let _ = buf_push_byte(b, 124)
-    let _ = buf_push_str(b, list[1].greet("World"))
+    discard buf_push_str(b, run_dyn(list[0], "World"))
+    discard buf_push_byte(b, 124)
+    discard buf_push_str(b, list[1].greet("World"))
     let joined = buf_finish(b)
     assert joined == "Hello World!|NiHao, World"
 
@@ -981,7 +981,7 @@ impl[K Hash + Eq, V] MiniMap[K, V] {
     }
 
     pub pure fn get_or(self, k K, fallback V) V {
-        let _ = k.hash()
+        discard k.hash()
         var i = 0
         while i < len(self.keys) {
             if self.keys[i].eq(k) {
@@ -1622,7 +1622,7 @@ pub fn fuzz_case_{idx}() Int {{
 pub fn spawn_bg(ready_ch Int, release_ch Int) Int {
     thread_spawn(|| {
         chan_send(ready_ch, 1)
-        let _ = chan_recv(release_ch)
+        discard chan_recv(release_ch)
         42
     })
 }
@@ -1630,7 +1630,7 @@ pub fn spawn_bg(ready_ch Int, release_ch Int) Int {
 pub fn spawn_sched(ready_ch Int, release_ch Int) Int {
     task_spawn(|| {
         chan_send(ready_ch, 2)
-        let _ = chan_recv(release_ch)
+        discard chan_recv(release_ch)
         99
     })
 }

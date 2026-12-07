@@ -42,10 +42,18 @@ impl LowerCtx {
                             Some(generic_ty("Range", vec![named_ty("Int")]))
                         }
                         ExprKind::RecordLit { name: rname, .. }
+                        | ExprKind::RecordUpdate { name: rname, .. }
                             if self.bitfields.contains_key(rname) =>
                         {
                             Some(named_ty(rname))
                         }
+                        ExprKind::Block(b) => match b.tail.as_deref().map(|e| &e.kind) {
+                            Some(
+                                ExprKind::RecordLit { name: rname, .. }
+                                | ExprKind::RecordUpdate { name: rname, .. },
+                            ) if self.bitfields.contains_key(rname) => Some(named_ty(rname)),
+                            _ => None,
+                        },
                         ExprKind::Call { callee, .. } => match &callee.kind {
                             ExprKind::GenericInst { expr: inner, type_args }
                                 if type_args.len() == 1
@@ -280,89 +288,19 @@ impl LowerCtx {
                             continue;
                         }
                     }
-                    // Bitfield field assignment: `bf.flag = v` -> `bf = (bf & ~(mask << off)) | (((v as U) & mask) << off)`
+                    // Bitfield field assignment (pure or mixed): extracted `#[inline(never)]` to keep debug stack frames small.
                     if *op == AssignOp::Set {
                         if let ExprKind::Field { target: bf_tgt, field } = &target.kind {
-                            let bty = self.resolve_alias(&self.infer_expr_ty(bf_tgt, var_types));
-                            if let TypeExpr::Named { name: bname, .. } = &bty {
-                                if let Some(bl) = self.bitfields.get(bname).cloned() {
-                                    if let Some(fl) = bl.fields.iter().find(|f| f.name == *field) {
-                                        let lbf = self.lower_expr(bf_tgt, var_types, ret_ty, None);
-                                        let bty_expr = named_ty(bl.backing.canonical_name());
-                                        let lv = self.lower_expr(value, var_types, ret_ty, Some(&bty_expr));
-                                        let clear_mask = !(fl.mask << fl.bit_offset) as i64;
-                                        let cleared = Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::BitAnd,
-                                                left: Box::new(lbf.clone()),
-                                                right: Box::new(Expr {
-                                                    kind: ExprKind::Cast {
-                                                        expr: Box::new(Expr {
-                                                            kind: ExprKind::Int(clear_mask),
-                                                            span: *span,
-                                                        }),
-                                                        ty: bty_expr.clone(),
-                                                    },
-                                                    span: *span,
-                                                }),
-                                            },
-                                            span: *span,
-                                        };
-                                        let masked_v = Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::BitAnd,
-                                                left: Box::new(Expr {
-                                                    kind: ExprKind::Cast {
-                                                        expr: Box::new(lv),
-                                                        ty: bty_expr.clone(),
-                                                    },
-                                                    span: *span,
-                                                }),
-                                                right: Box::new(Expr {
-                                                    kind: ExprKind::Cast {
-                                                        expr: Box::new(Expr {
-                                                            kind: ExprKind::Int(fl.mask as i64),
-                                                            span: *span,
-                                                        }),
-                                                        ty: bty_expr.clone(),
-                                                    },
-                                                    span: *span,
-                                                }),
-                                            },
-                                            span: *span,
-                                        };
-                                        let shifted_v = if fl.bit_offset == 0 {
-                                            masked_v
-                                        } else {
-                                            Expr {
-                                                kind: ExprKind::Binary {
-                                                    op: BinOp::Shl,
-                                                    left: Box::new(masked_v),
-                                                    right: Box::new(Expr {
-                                                        kind: ExprKind::Int(fl.bit_offset as i64),
-                                                        span: *span,
-                                                    }),
-                                                },
-                                                span: *span,
-                                            }
-                                        };
-                                        let updated = Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::BitOr,
-                                                left: Box::new(cleared),
-                                                right: Box::new(shifted_v),
-                                            },
-                                            span: *span,
-                                        };
-                                        stmts.push(Stmt::Assign {
-                                            target: lbf,
-                                            op: AssignOp::Set,
-                                            value: updated,
-                                            span: *span,
-                                        });
-                                        continue;
-                                    }
-                                }
+                            if self.try_lower_bitfield_assign(
+                                bf_tgt,
+                                field,
+                                value,
+                                *span,
+                                var_types,
+                                ret_ty,
+                                &mut stmts,
+                            ) {
+                                continue;
                             }
                         }
                     }
@@ -1611,6 +1549,7 @@ impl LowerCtx {
             type_param_where: BTreeMap::new(),
             params: full_params,
             ret_ty: inferred_ret,
+            effects: vec![],
             requires: vec![],
             ensures: vec![],
             body: Block {
@@ -2080,6 +2019,129 @@ impl LowerCtx {
             value: set_call,
             span,
         });
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn try_lower_bitfield_assign(
+        &mut self,
+        bf_tgt: &Expr,
+        field: &str,
+        value: &Expr,
+        span: Span,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+    ) -> bool {
+        let bty = self.resolve_alias(&self.infer_expr_ty(bf_tgt, var_types));
+        let TypeExpr::Named { name: bname, .. } = &bty else {
+            return false;
+        };
+        let (target_expr, word_ty, exp_ty, is_bool, bit_offset, mask) =
+            if let Some(bl) = self.bitfields.get(bname).cloned() {
+                let Some(fl) = bl.fields.iter().find(|f| f.name == field) else {
+                    return false;
+                };
+                let lbf = self.lower_expr(bf_tgt, var_types, ret_ty, None);
+                let bty_expr = named_ty(bl.backing.canonical_name());
+                let exp_ty = self
+                    .bitfield_decls
+                    .get(bname)
+                    .and_then(|d| d.fields.iter().find(|f| f.name == field))
+                    .and_then(|f| f.ty.clone())
+                    .unwrap_or_else(|| bty_expr.clone());
+                (lbf, bty_expr, exp_ty, fl.is_bool, fl.bit_offset, fl.mask)
+            } else if let Some(plan) = self.mixed_bitfields.get(bname).cloned() {
+                let Some(slot) = plan.slots.iter().find(|s| s.field_name == field) else {
+                    return false;
+                };
+                let lrec = self.lower_expr(bf_tgt, var_types, ret_ty, None);
+                let wty_expr = named_ty(slot.storage_ty.canonical_name());
+                let word_target = Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(lrec),
+                        field: slot.storage_field.clone(),
+                    },
+                    span,
+                };
+                (
+                    word_target,
+                    wty_expr,
+                    slot.field_ty.clone(),
+                    slot.is_bool,
+                    slot.bit_offset,
+                    slot.mask,
+                )
+            } else {
+                return false;
+            };
+        let lv = self.lower_expr(value, var_types, ret_ty, Some(&exp_ty));
+        let as_w = Self::bool_or_int_to_backing(lv, is_bool, &word_ty, span);
+        let clear_mask = !(mask << bit_offset) as i64;
+        let cleared = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left: Box::new(target_expr.clone()),
+                right: Box::new(Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(Expr {
+                            kind: ExprKind::Int(clear_mask),
+                            span,
+                        }),
+                        ty: word_ty.clone(),
+                    },
+                    span,
+                }),
+            },
+            span,
+        };
+        let masked_v = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left: Box::new(as_w),
+                right: Box::new(Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(Expr {
+                            kind: ExprKind::Int(mask as i64),
+                            span,
+                        }),
+                        ty: word_ty,
+                    },
+                    span,
+                }),
+            },
+            span,
+        };
+        let shifted_v = if bit_offset == 0 {
+            masked_v
+        } else {
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Shl,
+                    left: Box::new(masked_v),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(bit_offset as i64),
+                        span,
+                    }),
+                },
+                span,
+            }
+        };
+        let updated = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::BitOr,
+                left: Box::new(cleared),
+                right: Box::new(shifted_v),
+            },
+            span,
+        };
+        stmts.push(Stmt::Assign {
+            target: target_expr,
+            op: AssignOp::Set,
+            value: updated,
+            span,
+        });
+        true
     }
 
 }

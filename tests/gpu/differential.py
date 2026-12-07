@@ -53,7 +53,7 @@ def precision_cases(taut, directory):
     for ty, expected in [("Float64", [0, 1, 2, 3]), ("Float32", [0, 0, 2, 4])]:
         body = f"let x = (16777216 + lane) as {ty}; let base = 16777216 as {ty}; (x - base) as Int"
         source = directory / f"precision_{ty}.taut"
-        host = f"pub fn scalar(lane Int) Int {{ {body} }}\npub fn main() Int {{ for i in 0..4 {{ let _ = print(scalar(i)) }}; 0 }}"
+        host = f"pub fn scalar(lane Int) Int {{ {body} }}\npub fn main() Int {{ for i in 0..4 {{ discard print(scalar(i)) }}; 0 }}"
         source.write_text(host)
         binary = directory / f"host_{ty}"
         run([taut, "build", source, "-o", binary, "--opt", "O2"])
@@ -96,7 +96,7 @@ pub fn probe(inout out List[Float32]) {{
 pub fn scalar(lane Int) Int {{ {body}; {visits} }}
 pub fn main() Int {{
     var lane = 0
-    while lane < {LANES} {{ let _ = print(scalar(lane)); lane += 1 }}
+    while lane < {LANES} {{ discard print(scalar(lane)); lane += 1 }}
     0
 }}
 """
@@ -107,7 +107,7 @@ pub fn main() Int {{
             predicate = f"hits == {expected[0]}"
             if any(v != expected[0] for v in expected):
                 control = directory / (key + "_divergent.taut")
-                control.write_text(f"import std.nn.gpu\n@gpu.kernel\npub fn control() {{ let lane = gpu_global_id_x(); {body}; if {predicate} {{ let _ = gpu_barrier() }} }}")
+                control.write_text(f"import std.nn.gpu\n@gpu.kernel\npub fn control() {{ let lane = gpu_global_id_x(); {body}; if {predicate} {{ discard gpu_barrier() }} }}")
                 rejected = subprocess.run([taut, "check", control], cwd=ROOT, capture_output=True, text=True)
                 if rejected.returncode == 0 or "E0842" not in rejected.stdout + rejected.stderr:
                     raise AssertionError(f"divergent barrier accepted or wrong diagnostic: {control.read_text()}")

@@ -515,6 +515,8 @@ struct LowerCtx {
     enum_variants: BTreeMap<String, (String, Vec<TypeExpr>)>,
     unions: BTreeMap<String, UnionDecl>,
     bitfields: BTreeMap<String, BitfieldLayout>,
+    bitfield_decls: BTreeMap<String, BitfieldDecl>,
+    mixed_bitfields: BTreeMap<String, MixedBitfieldPlan>,
     extern_fns: BTreeMap<String, ExternFnDecl>,
     consts: BTreeMap<String, (TypeExpr, Expr)>,
     layout: LayoutEngine,
@@ -665,6 +667,8 @@ where
         enum_variants: BTreeMap::new(),
         unions: BTreeMap::new(),
         bitfields: BTreeMap::new(),
+        bitfield_decls: BTreeMap::new(),
+        mixed_bitfields: BTreeMap::new(),
         extern_fns: BTreeMap::new(),
         consts: BTreeMap::new(),
         layout,
@@ -718,6 +722,9 @@ where
             Item::Record(r) => {
                 if r.type_params.is_empty() {
                     ctx.records.insert(r.name.clone(), r.clone());
+                    if let Some(plan) = ctx.layout.mixed_bitfield_plan(&r.name) {
+                        ctx.mixed_bitfields.insert(r.name.clone(), plan);
+                    }
                 } else {
                     ctx.generic_records.insert(r.name.clone(), r.clone());
                 }
@@ -743,6 +750,7 @@ where
                 if let Some(bl) = ctx.layout.bitfield_layout(&bf.name) {
                     ctx.bitfields.insert(bf.name.clone(), bl);
                 }
+                ctx.bitfield_decls.insert(bf.name.clone(), bf.clone());
             }
             Item::ExternFn(ef) => {
                 ctx.extern_fns.insert(ef.name.clone(), ef.clone());
@@ -916,6 +924,7 @@ where
                                     type_param_where: imp.type_param_where.clone(),
                                     params: im.params.clone(),
                                     ret_ty: im.ret_ty.clone(),
+                                    effects: Vec::new(),
                                     requires: im.requires.clone(),
                                     ensures: im.ensures.clone(),
                                     body: body.clone(),
@@ -1026,6 +1035,7 @@ where
     if !ctx.generic_records.is_empty()
         || !ctx.generic_enums.is_empty()
         || !ctx.bitfields.is_empty()
+        || !ctx.mixed_bitfields.is_empty()
         || ctx.type_aliases.values().any(|t| !t.type_params.is_empty())
     {
         let mut rewritten_items: Vec<Item> = Vec::with_capacity(final_items.len());
@@ -1035,8 +1045,41 @@ where
                     if !r.type_params.is_empty() {
                         continue;
                     }
-                    for f in &mut r.fields {
-                        f.ty = ctx.rewrite_generic_record_ty(&f.ty);
+                    if let Some(plan) = ctx.mixed_bitfields.get(&r.name).cloned() {
+                        let mut emitted_words = BTreeSet::new();
+                        let mut phys_fields = Vec::new();
+                        for f in &r.fields {
+                            if f.is_ghost {
+                                continue;
+                            }
+                            if f.bit_width.is_some() {
+                                if let Some(slot) =
+                                    plan.slots.iter().find(|s| s.field_name == f.name)
+                                {
+                                    if emitted_words.insert(slot.storage_field.clone()) {
+                                        phys_fields.push(FieldDecl {
+                                            attrs: Vec::new(),
+                                            is_ghost: false,
+                                            name: slot.storage_field.clone(),
+                                            ty: named_ty(slot.storage_ty.canonical_name()),
+                                            bit_width: None,
+                                            predicate: None,
+                                            default: None,
+                                            span: f.span,
+                                        });
+                                    }
+                                }
+                            } else {
+                                let mut nf = f.clone();
+                                nf.ty = ctx.rewrite_generic_record_ty(&nf.ty);
+                                phys_fields.push(nf);
+                            }
+                        }
+                        r.fields = phys_fields;
+                    } else {
+                        for f in &mut r.fields {
+                            f.ty = ctx.rewrite_generic_record_ty(&f.ty);
+                        }
                     }
                 }
                 Item::Union(u) => {

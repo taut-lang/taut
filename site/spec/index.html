@@ -187,7 +187,7 @@ let p = x as? Percent   // Result[Percent, Text] if partial; statically `Percent
         <h2>7. Interfaces, Generics, Comptime &amp; Hygienic <code>quote</code></h2>
         <p>Ad-hoc polymorphism uses <code>interface</code> and <code>impl Interface for Type</code> with associated types (e.g., <code>type Event</code>, <code>type Rejection</code> in <code>StateMachine</code>), type-parameter bounds (<code>fn sort[T: Ord](xs List[T])</code>), retained inline generic parameter <code>where</code> predicates (<code>[N Int where N &gt; 0]</code>, <code>E0505</code>), and static duplicate-<code>impl</code> rejection (<code>E0507</code>).</p>
         <ul>
-          <li><strong><code>@derive(Default, Eq, Hash, Display, Serialize, Deserialize, JsonSchema)</code></strong> expands deterministically in pure-Taut <code>comptime</code> reflection (<code>TypeInfo</code> / <code>FieldInfo</code>) before verification. <code>std.encoding.serde</code> generates format-agnostic zero-AST streaming <code>Serializer</code> / <code>Deserializer</code> impls for concrete &amp; generic records (<code>Page[T]</code>) and tagged enums (<code>@rename</code>, <code>@skip</code>, <code>@skip_if_none</code>, <code>@tag</code>, defaults, and refinement checks) working across streaming JSON, compact binary <code>std.encoding.wire</code>, and <code>std.encoding.toml</code>. Tuples, <code>Option[T]</code>, <code>List[T]</code>, <code>Result[T, E]</code>, and <code>Bytes</code> also provide recursive structural <code>==</code>, <code>.hash()</code>, and <code>.display()</code> automatically.</li>
+          <li><strong><code>@derive(Default, Eq, Hash, Display, Serialize, Deserialize, JsonSchema)</code></strong> expands deterministically in pure-Taut <code>comptime</code> reflection (<code>TypeInfo</code> / <code>FieldInfo</code>) before verification. <code>std.encoding.serde</code> generates format-agnostic zero-AST streaming <code>Serializer</code> / <code>Deserializer</code> impls for concrete &amp; generic records (<code>Page[T]</code>) and tagged enums (<code>@serde.rename</code>, <code>@serde.skip</code>, <code>@serde.skip_if_none</code>, <code>@serde.tag</code>, defaults, and refinement checks) working across streaming JSON, compact binary <code>std.encoding.wire</code>, and <code>std.encoding.toml</code>. Tuples, <code>Option[T]</code>, <code>List[T]</code>, <code>Result[T, E]</code>, and <code>Bytes</code> also provide recursive structural <code>==</code>, <code>.hash()</code>, and <code>.display()</code> automatically.</li>
           <li><strong><code>comptime</code> &amp; <code>macro</code></strong> evaluate pure compile-time expressions and hygienic AST <code>quote { ... }</code> splices with zero runtime overhead.</li>
         </ul>
       </section>
@@ -216,19 +216,19 @@ pub pure fn verify_protocol() Bool { true }</code></pre>
       </section>
 
       <section class="guide-section" id="ghost">
-        <h2>9. Proof-Only <code>@ghost</code> Fields, Non-Interference &amp; Erasure</h2>
-        <p>Record fields and helper functions may be annotated with <code>@ghost</code> (and local proof statements use <code>ghost { ... }</code>):</p>
+        <h2>9. Proof-Only <code>ghost</code> Fields, Non-Interference &amp; Erasure</h2>
+        <p>Record fields and helper functions use the unified <code>ghost</code> modifier (and local proof statements use <code>ghost { ... }</code>):</p>
         <div class="command-card">
           <div class="command-header"><span>Zero-Cost Ghost History Variable</span></div>
           <pre><code>pub record EffectBudget {
     available Int
     rsv_status RsvStatus
-    @ghost ever_settled Bool   // visible to invariants &amp; @verify.model_check; ERASED in JIT/AOT/C-ABI
+    ghost ever_settled Bool   // visible to invariants &amp; @verify.model_check; ERASED in JIT/AOT/C-ABI
 }</code></pre>
         </div>
         <ul>
-          <li><strong>Non-Interference Checker (<code>E0703</code>)</strong>: Statically rejects reading any <code>@ghost</code> field in production branches (<code>if</code>/<code>while</code>/<code>match</code>), non-ghost field assignments, production function return values, or impure side effects. Ghost-observing predicates (invariants, liveness predicates) remain freely callable by <code>@verify.model_check</code>.</li>
-          <li><strong>Unified Runtime Erasure</strong>: <code>LayoutEngine</code>, Cranelift JIT, LLVM AOT, Wasm32, C headers, and polyglot bindings strip all <code>@ghost</code> fields before layout &amp; codegen — guaranteeing <strong>0 bytes</strong> of runtime memory overhead and bit-identical business state between Shared-MIR, JIT, and AOT.</li>
+          <li><strong>Non-Interference Checker (<code>E0703</code>)</strong>: Statically rejects reading any <code>ghost</code> field in production branches (<code>if</code>/<code>while</code>/<code>match</code>), non-ghost field assignments, production function return values, or impure side effects. Ghost-observing predicates (invariants, liveness predicates) remain freely callable by <code>@verify.model_check</code>.</li>
+          <li><strong>Unified Runtime Erasure</strong>: <code>LayoutEngine</code>, Cranelift JIT, LLVM AOT, Wasm32, C headers, and polyglot bindings strip all <code>ghost</code> fields before layout &amp; codegen — guaranteeing <strong>0 bytes</strong> of runtime memory overhead and bit-identical business state between Shared-MIR, JIT, and AOT.</li>
         </ul>
       </section>
 

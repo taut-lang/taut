@@ -157,7 +157,7 @@ pub type Range2to4 = Int where self >= 2 && self <= 4
 pub pure fn demo(r Range3to5) Int {
     let a = refine_cast[Range2to6](r)
     let b = refine_cast[Range2to4](r)
-    let _ = b
+    discard b
     a
 }
 "#;

@@ -978,7 +978,7 @@ pub fn http_serve_multiplexed_hardened(
                     let cfd = net_tcp_accept(lfd)
                     if cfd >= 0 {
                         if len(conn_fds) >= limits.max_connections {
-                            let _ = net_write_text(cfd, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy")
+                            discard net_write_text(cfd, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy")
                             net_close(cfd)
                             evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                         } else {
@@ -1013,11 +1013,11 @@ pub fn http_serve_multiplexed_hardened(
                             conn_last_ms[slot] = now_ms
                             let blen = len(conn_bufs[slot])
                             if blen > limits.max_buf_bytes {
-                                let _ = net_write_text(tok, "HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large")
+                                discard net_write_text(tok, "HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large")
                                 evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                                 should_close = true
                             } else if find_header_end(conn_bufs[slot]) < 0 && blen > limits.max_header_bytes {
-                                let _ = net_write_text(tok, "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!")
+                                discard net_write_text(tok, "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!")
                                 evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                                 should_close = true
                             }

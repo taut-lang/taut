@@ -96,12 +96,12 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
     "mem": (
         "verify",
         "Memory & Reuse Contracts",
-        "Importable <code>@mem.no_heap</code>, <code>@mem.arena</code>, and <code>@mem.fip</code> static allocation and Functional-In-Place reuse contracts.",
+        "Importable <code>@mem.no_heap</code>, <code>@mem.arena</code>, <code>@mem.fip</code>, <code>@mem.borrow</code>, and <code>@mem.consume</code> static allocation, reuse, and linear-resource contracts.",
     ),
     "ffi": (
         "verify",
         "C-ABI Layout & Linkage",
-        "Importable <code>@ffi.repr(C)</code>, <code>@ffi.packed</code>, <code>@ffi.align</code>, <code>@ffi.export</code>, <code>@ffi.link</code>, and <code>@ffi.c_src</code>.",
+        "Importable <code>@ffi.repr(C|UIntN)</code>, <code>@ffi.packed</code>, <code>@ffi.align</code>, <code>@ffi.export</code>, <code>@ffi.link</code>, and <code>@ffi.c_src</code>.",
     ),
     "ai": (
         "ai",
@@ -197,7 +197,12 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
     "std/mem/mem.taut": (
         "import std.mem",
         "<code>fn</code>",
-        "Static zero-heap-allocation, arena-scoped allocation, or Functional-In-Place (<code>@mem.fip</code>) constant-space reuse contracts",
+        "Static zero-heap-allocation, arena-scoped, Functional-In-Place (<code>@mem.fip</code>), and <code>@linear</code> borrow/consume contracts",
+    ),
+    "std/encoding/serde.taut": (
+        "import std.encoding.serde",
+        "<code>enum</code> / field",
+        "Wire-name overrides (<code>@serde.rename</code>), field skipping (<code>@serde.skip</code>, <code>@serde.skip_if_none</code>), and enum tag keys (<code>@serde.tag</code>) for derived serialization",
     ),
     "std/lock/lock.taut": (
         "import std.lock",
@@ -210,9 +215,9 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
         "SMT-verified bidirectional schema evolution lenses, capability compatibility gates, and zero-downtime Expand/Contract SQL generation",
     ),
     "std/sync/topology.taut": (
-        "import std.sync.topology as sync",
-        "<code>record</code>",
-        "Pure-Taut <code>@comptime.check</code> topology solver verifying bounded offline recovery (<code>P2014</code>/<code>P2019</code>) and emitting SyncKernel manifests",
+        "import std.sync (or std.sync.topology as sync)",
+        "<code>record</code> / <code>fn</code>",
+        "Pure-Taut <code>@comptime.check</code> topology solver (<code>P2014</code>/<code>P2019</code>), SyncKernel manifests, and cooperative M:N preemption (<code>@sync.preemptible</code>)",
     ),
     "std/web/app.taut": (
         "import std.web.app as web",
@@ -663,7 +668,7 @@ def render_references_errors(grouped: dict[str, list[str]]) -> str:
 
 def render_references_attrs(attr_groups: list[dict]) -> str:
     rows = [
-        '              <tr><td data-label="Attribute"><code>@test</code> / <code>@ghost</code> / <code>@must_use</code> / <code>@linear</code> / <code>@bitfield</code> / <code>@bits(N)</code> / <code>@derive(...)</code> / <code>@comptime.check</code> / <code>@cfg(...)</code> / <code>@inline</code> / <code>@cold</code> / <code>@preemptible</code></td><td data-label="Applies To">Core (no import)</td><td data-label="Effect">Built-in language attributes for unit tests, erased proof fields (<code>E0703</code>), mandatory use (<code>E0822</code>), linear tokens (<code>E0821</code>), bit-packed layouts, derives, compile-time verification hooks, and target cfg</td></tr>'
+        '              <tr><td data-label="Attribute"><code>@test</code> / <code>@bench</code> / <code>@must_use</code> / <code>@linear</code> / <code>@derive(...)</code> / <code>@derive_impl(...)</code> / <code>@comptime.check</code> / <code>@cfg(...)</code> / <code>@inline</code> / <code>@cold</code> / <code>@doc(...)</code> / <code>@builtin_attr(...)</code></td><td data-label="Applies To">Core (12, no import)</td><td data-label="Effect">Minimal built-in language attributes for tests/benchmarks, mandatory use (<code>E0822</code>), linear tokens (<code>E0821</code>), pure-Taut derives &amp; compile-time verification hooks, conditional compilation, optimizer hints, and metadata (proof erasure uses the <code>ghost</code> keyword; bitfields use <code>field Type : N</code>; serde/mem/sync attrs live in their stdlib domains)</td></tr>'
     ]
     for g in attr_groups:
         attrs_html = " / ".join(f"<code>@{esc(g['prefix'])}.{esc(name)}</code>" for name, _ in g["attrs"])

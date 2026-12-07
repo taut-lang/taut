@@ -1,6 +1,323 @@
 use super::*;
 
 impl LowerCtx {
+    pub(super) fn bool_or_int_to_backing(
+        lv: Expr,
+        is_bool: bool,
+        bty: &TypeExpr,
+        sp: Span,
+    ) -> Expr {
+        if is_bool {
+            Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(lv),
+                    then_block: Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Cast {
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Int(1),
+                                    span: sp,
+                                }),
+                                ty: bty.clone(),
+                            },
+                            span: sp,
+                        })),
+                        span: sp,
+                    },
+                    else_branch: Some(Box::new(Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(Expr {
+                                kind: ExprKind::Int(0),
+                                span: sp,
+                            }),
+                            ty: bty.clone(),
+                        },
+                        span: sp,
+                    })),
+                },
+                span: sp,
+            }
+        } else {
+            Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(lv),
+                    ty: bty.clone(),
+                },
+                span: sp,
+            }
+        }
+    }
+
+    pub(super) fn extract_bitfield_value(
+        word_expr: Expr,
+        bit_offset: u32,
+        mask: u64,
+        word_ty: &TypeExpr,
+        is_bool: bool,
+        field_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Expr {
+        let shifted = if bit_offset == 0 {
+            word_expr
+        } else {
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Shr,
+                    left: Box::new(word_expr),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(bit_offset as i64),
+                        span: sp,
+                    }),
+                },
+                span: sp,
+            }
+        };
+        let extracted = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left: Box::new(shifted),
+                right: Box::new(Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(Expr {
+                            kind: ExprKind::Int(mask as i64),
+                            span: sp,
+                        }),
+                        ty: word_ty.clone(),
+                    },
+                    span: sp,
+                }),
+            },
+            span: sp,
+        };
+        if is_bool {
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Ne,
+                    left: Box::new(extracted),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(Expr {
+                                kind: ExprKind::Int(0),
+                                span: sp,
+                            }),
+                            ty: word_ty.clone(),
+                        },
+                        span: sp,
+                    }),
+                },
+                span: sp,
+            }
+        } else if let Some(fty) = field_ty {
+            if fty.display_name() != word_ty.display_name() {
+                Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(extracted),
+                        ty: fty.clone(),
+                    },
+                    span: sp,
+                }
+            } else {
+                extracted
+            }
+        } else {
+            extracted
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn try_lower_bitfield_record_lit(
+        &mut self,
+        name: &str,
+        version: &Option<String>,
+        fields: &[(String, Expr)],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Option<Expr> {
+        if let Some(bl) = self.bitfields.get(name).cloned() {
+            let bf_decl = self.bitfield_decls.get(name).cloned();
+            let bty = named_ty(bl.backing.canonical_name());
+            let provided_map: BTreeMap<&str, &Expr> =
+                fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            let mut acc = Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span: sp,
+                    }),
+                    ty: bty.clone(),
+                },
+                span: sp,
+            };
+            for fl in &bl.fields {
+                let bfd = bf_decl
+                    .as_ref()
+                    .and_then(|d| d.fields.iter().find(|f| f.name == fl.name));
+                let Some(fval) = provided_map
+                    .get(fl.name.as_str())
+                    .copied()
+                    .or_else(|| bfd.and_then(|f| f.default.as_ref()))
+                else {
+                    continue;
+                };
+                let exp_ty = bfd.and_then(|f| f.ty.as_ref()).unwrap_or(&bty);
+                let lv = self.lower_expr(fval, var_types, ret_ty, Some(exp_ty));
+                let as_b = Self::bool_or_int_to_backing(lv, fl.is_bool, &bty, sp);
+                let masked = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::BitAnd,
+                        left: Box::new(as_b),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Cast {
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Int(fl.mask as i64),
+                                    span: sp,
+                                }),
+                                ty: bty.clone(),
+                            },
+                            span: sp,
+                        }),
+                    },
+                    span: sp,
+                };
+                let shifted = if fl.bit_offset == 0 {
+                    masked
+                } else {
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Shl,
+                            left: Box::new(masked),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(fl.bit_offset as i64),
+                                span: sp,
+                            }),
+                        },
+                        span: sp,
+                    }
+                };
+                acc = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::BitOr,
+                        left: Box::new(acc),
+                        right: Box::new(shifted),
+                    },
+                    span: sp,
+                };
+            }
+            return Some(acc);
+        }
+        if let (Some(plan), Some(rec)) = (
+            self.mixed_bitfields.get(name).cloned(),
+            self.records.get(name).cloned(),
+        ) {
+            let provided_map: BTreeMap<&str, &Expr> =
+                fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            let mut emitted_words = BTreeSet::new();
+            let mut new_fields: Vec<(String, Expr)> = Vec::new();
+            for f in &rec.fields {
+                if f.is_ghost {
+                    continue;
+                }
+                if f.bit_width.is_some() {
+                    if let Some(first_slot) = plan.slots.iter().find(|s| s.field_name == f.name) {
+                        if emitted_words.insert(first_slot.storage_field.clone()) {
+                            let wty = named_ty(first_slot.storage_ty.canonical_name());
+                            let mut acc = Expr {
+                                kind: ExprKind::Cast {
+                                    expr: Box::new(Expr {
+                                        kind: ExprKind::Int(0),
+                                        span: sp,
+                                    }),
+                                    ty: wty.clone(),
+                                },
+                                span: sp,
+                            };
+                            for slot in plan
+                                .slots
+                                .iter()
+                                .filter(|s| s.storage_field == first_slot.storage_field)
+                            {
+                                let rf = rec.fields.iter().find(|rf| rf.name == slot.field_name);
+                                let Some(fval) = provided_map
+                                    .get(slot.field_name.as_str())
+                                    .copied()
+                                    .or_else(|| rf.and_then(|d| d.default.as_ref()))
+                                else {
+                                    continue;
+                                };
+                                let lv =
+                                    self.lower_expr(fval, var_types, ret_ty, Some(&slot.field_ty));
+                                let as_w =
+                                    Self::bool_or_int_to_backing(lv, slot.is_bool, &wty, sp);
+                                let masked = Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::BitAnd,
+                                        left: Box::new(as_w),
+                                        right: Box::new(Expr {
+                                            kind: ExprKind::Cast {
+                                                expr: Box::new(Expr {
+                                                    kind: ExprKind::Int(slot.mask as i64),
+                                                    span: sp,
+                                                }),
+                                                ty: wty.clone(),
+                                            },
+                                            span: sp,
+                                        }),
+                                    },
+                                    span: sp,
+                                };
+                                let shifted = if slot.bit_offset == 0 {
+                                    masked
+                                } else {
+                                    Expr {
+                                        kind: ExprKind::Binary {
+                                            op: BinOp::Shl,
+                                            left: Box::new(masked),
+                                            right: Box::new(Expr {
+                                                kind: ExprKind::Int(slot.bit_offset as i64),
+                                                span: sp,
+                                            }),
+                                        },
+                                        span: sp,
+                                    }
+                                };
+                                acc = Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::BitOr,
+                                        left: Box::new(acc),
+                                        right: Box::new(shifted),
+                                    },
+                                    span: sp,
+                                };
+                            }
+                            new_fields.push((first_slot.storage_field.clone(), acc));
+                        }
+                    }
+                } else if let Some(fval) = provided_map
+                    .get(f.name.as_str())
+                    .copied()
+                    .or(f.default.as_ref())
+                {
+                    let mut lv = self.lower_expr(fval, var_types, ret_ty, Some(&f.ty));
+                    let aty = self.infer_expr_ty(&lv, var_types);
+                    lv = self.maybe_box_dyn(lv, &f.ty, &aty);
+                    new_fields.push((f.name.clone(), lv));
+                }
+            }
+            return Some(Expr {
+                kind: ExprKind::RecordLit {
+                    name: name.to_string(),
+                    version: version.clone(),
+                    fields: new_fields,
+                },
+                span: sp,
+            });
+        }
+        None
+    }
+
     pub(super) fn lower_expr(
         &mut self,
         expr: &Expr,
@@ -400,38 +717,41 @@ impl LowerCtx {
                     if let Some(bl) = self.bitfields.get(bname).cloned() {
                         if let Some(fl) = bl.fields.iter().find(|f| f.name == *field) {
                             let bty = named_ty(bl.backing.canonical_name());
-                            let shifted = if fl.bit_offset == 0 {
-                                lt
-                            } else {
-                                Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::Shr,
-                                        left: Box::new(lt),
-                                        right: Box::new(Expr {
-                                            kind: ExprKind::Int(fl.bit_offset as i64),
-                                            span: sp,
-                                        }),
-                                    },
-                                    span: sp,
-                                }
-                            };
-                            return Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::BitAnd,
-                                    left: Box::new(shifted),
-                                    right: Box::new(Expr {
-                                        kind: ExprKind::Cast {
-                                            expr: Box::new(Expr {
-                                                kind: ExprKind::Int(fl.mask as i64),
-                                                span: sp,
-                                            }),
-                                            ty: bty,
-                                        },
-                                        span: sp,
-                                    }),
+                            let field_ty = self
+                                .bitfield_decls
+                                .get(bname)
+                                .and_then(|d| d.fields.iter().find(|f| f.name == *field))
+                                .and_then(|f| f.ty.clone());
+                            return Self::extract_bitfield_value(
+                                lt,
+                                fl.bit_offset,
+                                fl.mask,
+                                &bty,
+                                fl.is_bool,
+                                field_ty.as_ref(),
+                                sp,
+                            );
+                        }
+                    }
+                    if let Some(plan) = self.mixed_bitfields.get(bname).cloned() {
+                        if let Some(slot) = plan.slots.iter().find(|s| s.field_name == *field) {
+                            let wty = named_ty(slot.storage_ty.canonical_name());
+                            let word_expr = Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(lt),
+                                    field: slot.storage_field.clone(),
                                 },
                                 span: sp,
                             };
+                            return Self::extract_bitfield_value(
+                                word_expr,
+                                slot.bit_offset,
+                                slot.mask,
+                                &wty,
+                                slot.is_bool,
+                                Some(&slot.field_ty),
+                                sp,
+                            );
                         }
                     }
                 }
@@ -572,71 +892,11 @@ impl LowerCtx {
                 version,
                 fields,
             } => {
-                // Bitfield literal -> packed unboxed unsigned integer!
-                if let Some(bl) = self.bitfields.get(name).cloned() {
-                    let bty = named_ty(bl.backing.canonical_name());
-                    let mut acc = Expr {
-                        kind: ExprKind::Cast {
-                            expr: Box::new(Expr {
-                                kind: ExprKind::Int(0),
-                                span: sp,
-                            }),
-                            ty: bty.clone(),
-                        },
-                        span: sp,
-                    };
-                    for (fname, fval) in fields {
-                        if let Some(fl) = bl.fields.iter().find(|f| f.name == *fname) {
-                            let lv = self.lower_expr(fval, var_types, ret_ty, Some(&bty));
-                            let masked = Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::BitAnd,
-                                    left: Box::new(Expr {
-                                        kind: ExprKind::Cast {
-                                            expr: Box::new(lv),
-                                            ty: bty.clone(),
-                                        },
-                                        span: sp,
-                                    }),
-                                    right: Box::new(Expr {
-                                        kind: ExprKind::Cast {
-                                            expr: Box::new(Expr {
-                                                kind: ExprKind::Int(fl.mask as i64),
-                                                span: sp,
-                                            }),
-                                            ty: bty.clone(),
-                                        },
-                                        span: sp,
-                                    }),
-                                },
-                                span: sp,
-                            };
-                            let shifted = if fl.bit_offset == 0 {
-                                masked
-                            } else {
-                                Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::Shl,
-                                        left: Box::new(masked),
-                                        right: Box::new(Expr {
-                                            kind: ExprKind::Int(fl.bit_offset as i64),
-                                            span: sp,
-                                        }),
-                                    },
-                                    span: sp,
-                                }
-                            };
-                            acc = Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::BitOr,
-                                    left: Box::new(acc),
-                                    right: Box::new(shifted),
-                                },
-                                span: sp,
-                            };
-                        }
-                    }
-                    return acc;
+                // Pure or mixed bitfield literal (extracted `#[inline(never)]` to keep debug stack frames small).
+                if let Some(bf_lit) =
+                    self.try_lower_bitfield_record_lit(name, version, fields, var_types, ret_ty, sp)
+                {
+                    return bf_lit;
                 }
                 let rec_opt = self
                     .records
@@ -3279,6 +3539,7 @@ impl LowerCtx {
                 type_param_where: BTreeMap::new(),
                 params,
                 ret_ty,
+                effects: Vec::new(),
                 requires: Vec::new(),
                 ensures: Vec::new(),
                 body,
@@ -5124,6 +5385,7 @@ impl LowerCtx {
                 type_param_where: BTreeMap::new(),
                 params,
                 ret_ty: Some(named_ty("Bytes")),
+                effects: Vec::new(),
                 requires: Vec::new(),
                 ensures: Vec::new(),
                 body,
@@ -5238,6 +5500,7 @@ impl LowerCtx {
                 type_param_where: BTreeMap::new(),
                 params,
                 ret_ty: None,
+                effects: Vec::new(),
                 requires: Vec::new(),
                 ensures: Vec::new(),
                 body,

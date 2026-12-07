@@ -121,7 +121,7 @@ pub record Lease {
     owner Int
     epoch Int
     allow_reopen_bug Bool
-    @ghost ever_revoked Bool   // erased in Cranelift &amp; LLVM (0 runtime bytes)
+    ghost ever_revoked Bool   // erased in Cranelift &amp; LLVM (0 runtime bytes)
 }
 
 pub pure fn revoked_never_reacquires(s Lease) Bool {
@@ -161,7 +161,7 @@ pub pure fn verify_lease_reopen_bug_caught() Bool { true }</code></pre>
           </div>
           <pre><code id="cb-3" data-lang="taut" data-taut="compile_fail=E0703">pub record Ledger {
     balance Int
-    @ghost ever_overdrawn Bool
+    ghost ever_overdrawn Bool
 }
 
 // OK: production code may update ghost history

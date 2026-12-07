@@ -2128,7 +2128,7 @@ pub(super) fn llvm_opt_unboxed_symbol(fname: &str) -> String {
 }
 
 pub(super) fn llvm_fn_is_preemptible(f: &FnDecl) -> bool {
-    f.attrs.iter().any(|a| a.name == "preemptible") || f.name.starts_with("__closure_")
+    f.attrs.iter().any(|a| a.name == "sync.preemptible") || f.name.starts_with("__closure_")
 }
 
 pub(super) fn llvm_specialized_fn_attrs(f: &FnDecl) -> String {
@@ -2270,7 +2270,7 @@ pub(super) fn classify_opt_unboxed_method(
         || !f.ensures.is_empty()
         || f.attrs
             .iter()
-            .any(|a| a.name == "preemptible" || a.name == "mem.arena")
+            .any(|a| a.name == "sync.preemptible" || a.name == "mem.arena")
         || f.params.is_empty()
         || f.params.iter().any(|p| p.is_inout)
         || !f.body.stmts.is_empty()

@@ -1727,6 +1727,7 @@ pub(super) fn collect_eq_impls(prog: &Program) -> (BTreeMap<String, EqImplEntry>
                                 type_param_where: imp.type_param_where.clone(),
                                 params: im.params.clone(),
                                 ret_ty: im.ret_ty.clone(),
+                                effects: Vec::new(),
                                 requires: im.requires.clone(),
                                 ensures: im.ensures.clone(),
                                 body: body.clone(),
