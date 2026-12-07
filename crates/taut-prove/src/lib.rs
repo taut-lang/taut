@@ -7,6 +7,7 @@
 pub mod diag;
 pub mod ghost;
 pub mod l0;
+pub mod lean4;
 pub mod mir_verify;
 pub(crate) mod mir_verify_ext;
 pub mod modelcheck;
@@ -15,18 +16,24 @@ pub mod smt;
 pub mod sync_solver;
 
 pub use diag::{CastVerdict, Diagnostic, ProofRecord, ProofTier};
+pub use l0::AffineFloat;
+pub use lean4::{
+    LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportOutput, Lean4Manifest, Lean4ObligationEntry,
+    Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,
+    verify_lean4_certificates_dir, write_lean4_export_dir,
+};
 pub use mir_verify::{
     HybridVerifySummary, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,
     run_mir_hybrid_pass, verify_program_via_mir, verify_program_via_mir_m5,
 };
 pub use modelcheck::{
-    FairnessConstraint, FairnessKind, LabeledEdge, LassoCounterexample, LivenessCheckResult,
-    ModelCheckCaseResult, ModelCheckSuiteReport, ModelCheckVerdict, TraceEvent,
-    TraceRefinementReport, check_builtin_liveness, check_liveness_leads_to,
-    check_program_protocols, export_program_quint_specs, export_program_tla_specs,
-    export_quint_specs, export_tla_specs, find_fair_liveness_counterexample,
-    render_program_quint_specs, render_program_tla_specs, replay_trace_jsonl_file,
-    run_all_protocol_checks, verify_runtime_trace,
+    DporConfig, DporReport, DporStep, FairnessConstraint, FairnessKind, LabeledEdge,
+    LassoCounterexample, LivenessCheckResult, ModelCheckCaseResult, ModelCheckSuiteReport,
+    ModelCheckVerdict, TraceEvent, TraceRefinementReport, check_builtin_liveness,
+    check_liveness_leads_to, check_program_protocols, explore_concurrent_dpor,
+    export_program_quint_specs, export_program_tla_specs, export_quint_specs, export_tla_specs,
+    find_fair_liveness_counterexample, render_program_quint_specs, render_program_tla_specs,
+    replay_trace_jsonl_file, run_all_protocol_checks, verify_runtime_trace,
 };
 pub use proof_kernel::{
     FarkasLinearLe, KERNEL_PROOF_FORMAT, KernelBvOp, KernelCmp, KernelProofBundle, KernelProofCert,

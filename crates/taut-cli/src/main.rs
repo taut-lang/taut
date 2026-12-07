@@ -95,10 +95,10 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut> [--json] [--profile-proofs] [--emit-proofs <dir>] [--emit-repro-test <out.taut>]
+  taut check <file.taut> [--json] [--profile-proofs] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
-  taut verify-proofs <dir> [--solver z3|cvc5|auto]
-                                                  Independently audit exported SMT-LIB2 proof certificates
+  taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
+                                                  Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
   taut run <file.taut> [--backend auto|jit|aot|mir]
                                                   Verify and execute `main()` via JIT, cached AOT, or pure MIR
   taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--filter <substr>] [-r|--recursive] [--no-leak-check]

@@ -11931,3 +11931,40 @@ pub ghost fn bad_lemma_sum(n Int)
             rep_bad.diagnostics
         );
     }
+
+    #[test]
+    fn milestone_i_relational_conservation_loop_and_affine_fp() {
+        // Zero-annotation inventory transfer loop: `stock -= 1; reserved += 1`
+        // Relational conservation synthesizer automatically proves `stock + reserved == total`!
+        let src = r#"
+pub pure fn transfer_inventory(total Int, steps Int) Int
+    requires total >= 0 && total <= 10000
+    requires steps >= 0 && steps <= total
+    ensures result == total
+{
+    var stock = total
+    var reserved = 0
+    var i = 0
+    while i < steps {
+        stock -= 1
+        reserved += 1
+        i += 1
+    }
+    stock + reserved
+}
+
+pub pure fn affine_fp_cancel(x Float) Float
+    requires x >= 0.0 && x <= 100.0
+    ensures result >= -0.0001 && result <= 0.0001
+{
+    x - x
+}
+"#;
+        let prog = parse(src).unwrap();
+        let rep = check_program(&prog);
+        assert!(
+            rep.ok,
+            "Milestone I relational conservation & affine FP failed: {:?}",
+            rep.diagnostics
+        );
+    }
