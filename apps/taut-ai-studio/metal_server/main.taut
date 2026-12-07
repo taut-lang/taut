@@ -383,14 +383,14 @@ pub fn main() Int {
                         if use_worker {
                             match studio_core.call_diffusion_worker(img_worker, prompt, iw, ih, steps, "") {
                                 Ok(wbody) => {
-                                    match json.json_parse(wbody) {
+                                    match json.JsonValue.parse(wbody) {
                                         Ok(wj) => {
-                                            let b64 = json.json_get_str(wj, "b64_json") ?? ""
+                                            let b64 = wj.get_str("b64_json") ?? ""
                                             if len(b64) > 32 {
-                                                let lat = json.json_get_int(wj, "latency_ms") ?? 0
-                                                let nbytes = json.json_get_int(wj, "bytes") ?? 0
-                                                let dev = json.json_get_str(wj, "device") ?? "mps"
-                                                let wmod = json.json_get_str(wj, "model") ?? "stabilityai/sd-turbo"
+                                                let lat = wj.get_int("latency_ms") ?? 0
+                                                let nbytes = wj.get_int("bytes") ?? 0
+                                                let dev = wj.get_str("device") ?? "mps"
+                                                let wmod = wj.get_str("model") ?? "stabilityai/sd-turbo"
                                                 let png_bytes = crypto.base64_decode_any(b64)
                                                 png_gallery = push(png_gallery, png_bytes.to_text())
                                                 let out_json = json.to_json_string(MetalImageResp {

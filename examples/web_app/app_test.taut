@@ -18,7 +18,7 @@ fn router_matches_static_param_and_wildcard() {
 
 @test
 fn radix_router_and_static_security_work() {
-    var rx = router.radix_router_new()
+    var rx = router.RadixRouter.new()
     rx = rx.insert("GET", "/health", 0)
     rx = rx.insert("GET", "/users/:id/posts/:pid", 1)
     rx = rx.insert("POST", "/users/:id/posts/:pid", 2)

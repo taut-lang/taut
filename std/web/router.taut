@@ -58,10 +58,6 @@ pure fn empty_radix_node() RadixNode {
     }
 }
 
-pub pure fn radix_router_new() RadixRouter {
-    RadixRouter { nodes = [empty_radix_node()] }
-}
-
 pure fn split_path_segments(path Text) List[Text] {
     var segs List[Text] = []
     let n = len(path)
@@ -109,6 +105,10 @@ pure fn find_static_edge(edges List[RadixEdge], seg Text) Int {
 }
 
 impl RadixRouter {
+    pub pure fn new() RadixRouter {
+        RadixRouter { nodes = [empty_radix_node()] }
+    }
+
     /// Inserts `(method, pattern, route_idx)` into the segment radix trie.
     pub pure fn insert(self, method Text, pattern Text, route_idx Int) RadixRouter {
         let segs = split_path_segments(pattern)

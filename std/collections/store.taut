@@ -28,10 +28,6 @@ pub record Store[T] {
     max_gen       Int
 }
 
-pub fn store_new[T]() Store[T] {
-    Store[T].new()
-}
-
 impl[T] Store[T] {
     pub pure fn new() Store[T] {
         let es List[Int32] = []

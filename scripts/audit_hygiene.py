@@ -18,6 +18,12 @@ examples, and documentation so regressions cannot silently re-enter the tree:
   6. Zero raw `list_pop_shrink(...)` calls outside `std/core/ops.taut` (use `.pop()`).
   7. Zero redundant float-literal `as Float32` casts (bidirectional narrow-float inference).
   8. Zero hardcoded `1179993927` GGUF magic outside `std/nn/gguf.taut` (`GGUF_MAGIC_LE`).
+  9. Zero retired `@ghost`/`@bitfield`/`@bits`/`let _ =` syntax (`H9`).
+  10. Canonical OOP builtins & `StdIntrinsic` firewall outside `std/` (`H10`).
+  11. Single-source C11 runtime in `crates/taut-rt-src/c/` & zero duplicate FNV-1a/BPE (`H11`).
+  12. Zero tracked compiled `.wasm` binary artifacts in Git (`H12`).
+  13. Canonical stdlib OOP API discipline (`AGENTS.md` §3): zero retired procedural mirrors
+      and zero top-level `pub fn <type>_new` free constructors for types defining `impl Type` (`H13`).
 """
 from __future__ import annotations
 
@@ -319,6 +325,59 @@ def check_no_tracked_wasm_binaries(errors: list[str]) -> None:
                 )
 
 
+def check_stdlib_oop_api_norm(errors: list[str]) -> None:
+    """Enforce `AGENTS.md` §3: no retired procedural JSON/constructor mirrors, and no top-level
+    `pub fn <type>_new` free constructors in `std/` files that define `impl Type`."""
+    rx_retired = re.compile(
+        r"\b(json_arr_new|json_obj_new|json_arr_push|json_obj_set|json_get|json_at|json_len|"
+        r"json_as_str|json_as_int|json_as_float|json_as_bool|json_get_str|json_get_int|"
+        r"json_get_float|json_get_bool|json_parse|json_stringify|json_encode|json_decode|"
+        r"store_new|conn_pool_new|bytes_with_capacity|bytes_zeroed|task_scope_new|"
+        r"web_app_new|radix_router_new)\s*(?:\[[^\]]*\])?\s*\("
+    )
+    for p in iter_taut_files(
+        "std", "packages", "apps", "examples", "benchmarks", "tests",
+        exclude_prefixes=("examples/bootstrap/",),
+    ):
+        rel = p.relative_to(ROOT).as_posix()
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        txt_ns = re.sub(r'"(?:\\.|[^"\\])*"', '""', txt)
+        m = rx_retired.search(txt_ns)
+        if m:
+            errors.append(
+                f"[H13:stdlib-oop-api] {rel}: retired procedural API `{m.group(1)}`; "
+                f"use canonical OOP `Type.new()` / `JsonValue.*` methods (see AGENTS.md §3)"
+            )
+
+    rx_impl_ty = re.compile(r"^\s*impl(?:\[[^\]]*\])?\s+(?:[A-Za-z0-9_.\[\], ]+\s+for\s+)?([A-Z][A-Za-z0-9_]*)")
+    rx_pub_new = re.compile(r"^pub\s+(?:pure\s+)?(?:unsafe\s+)?fn\s+([a-z][a-z0-9_]*)_new\s*(?:\[|\()")
+    for p in iter_taut_files("std"):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.endswith("_test.taut"):
+            continue
+        lines = p.read_text(encoding="utf-8").splitlines()
+        impl_snakes: set[str] = set()
+        for line in lines:
+            mi = rx_impl_ty.match(line)
+            if mi:
+                ty = mi.group(1)
+                snake = re.sub(r"(?<!^)(?=[A-Z])", "_", ty).lower()
+                impl_snakes.add(snake)
+        if not impl_snakes:
+            continue
+        depth = 0
+        for lineno, line in enumerate(lines, 1):
+            code = line.split("//", 1)[0]
+            if depth == 0:
+                mf = rx_pub_new.match(code.strip())
+                if mf and mf.group(1) in impl_snakes:
+                    errors.append(
+                        f"[H13:stdlib-oop-api] {rel}:{lineno}: top-level `pub fn {mf.group(1)}_new` "
+                        f"duplicates `impl` type; define `pub fn new(...)` inside `impl` (AGENTS.md §3)"
+                    )
+            depth = max(0, depth + code.count("{") - code.count("}"))
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -333,6 +392,7 @@ def main() -> int:
     check_batch_b_oop_and_firewall(errors)
     check_batch_d_single_source_rt_and_bpe(errors)
     check_no_tracked_wasm_binaries(errors)
+    check_stdlib_oop_api_norm(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -343,7 +403,8 @@ def main() -> int:
         "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
         "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
         "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
-        "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, 0 tracked .wasm binaries)"
+        "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
+        "0 tracked .wasm binaries, canonical stdlib OOP APIs)"
     )
     return 0
 

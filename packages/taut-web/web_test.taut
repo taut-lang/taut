@@ -47,7 +47,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
         }
         Err(_) => { assert false }
     }
-    let schema = json.json_stringify(ApiEnvelope.json_schema())
+    let schema = ApiEnvelope.json_schema().stringify()
     assert len(schema) > 20
 
     // 4. Deterministic StateMachine replay for order lifecycle
@@ -78,7 +78,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     assert spec.contains("3.1.0") && spec.contains("GET /health") && spec.contains("POST /v1/orders")
 
     // 7. RAII `PooledConn[T]` automatically returns connection on scope exit + health check
-    let pool = dbpool.conn_pool_new([10, 20])
+    let pool = dbpool.ConnPool[Int].new([10, 20])
     assert borrow_and_auto_return(pool) == 10
     assert pool.active_count() == 0
     match pool.acquire_healthy(|c| c >= 20) {

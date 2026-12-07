@@ -1,0 +1,100 @@
+# Taut Compiler & Standard Library — Agent Engineering Rules (`AGENTS.md`)
+
+This file is automatically loaded by AI coding agents working in this repository. Follow every rule below strictly when designing, implementing, or reviewing changes.
+
+---
+
+## 1. Workspace Architecture & Crate Dependency Direction
+
+The workspace is strictly layered to preserve fast incremental rebuilds and clear ownership:
+
+| Layer | Crates | Allowed Workspace Dependencies |
+|---|---|---|
+| **Roots (zero internal deps)** | `taut-syntax` (ext: `serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`), `taut-wasm-client`, `taut-llm` | `[]` |
+| **Front-end & Analysis** | `taut-pkg`, `taut-mir` | `[taut-syntax]` |
+| **Proof & Verification** | `taut-prove` | `[taut-syntax, taut-mir]` |
+| | `taut-verify` | `[taut-syntax, taut-mir, taut-prove]` |
+| **Target Lowering & Emit** | `taut-gpu` | `[taut-syntax]` (**NEVER** `taut-verify`) |
+| | `taut-lower` | `[taut-syntax, taut-mir]` (**NEVER** `taut-verify`) |
+| | `taut-rt` (host JIT adapter) | `[taut-rt-src]` |
+| | `taut-codegen` (Cranelift JIT) | `[taut-syntax, taut-rt, taut-lower]` (**NEVER** `taut-verify`) |
+| | `taut-llvm` (LLVM AOT & Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (**NEVER** `taut-rt`) |
+| **Tools & Entrypoints** | `taut-wasm-playground` | `[taut-syntax, taut-mir, taut-verify]` (**NEVER** `taut-pkg`; stdlib loads purely in-memory via `taut_syntax::virtual_std`) |
+| | `taut-evolve`, `taut-dist`, `taut-cli` | `taut-cli` gates Cranelift behind `default = ["jit"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds. |
+
+### Hard Dependency Rules
+1. **Never re-introduce reverse edges**: do not add `taut-verify` to `taut-gpu`, `taut-lower`, or `taut-codegen`; do not add `taut-rt` to `taut-llvm`; do not add filesystem/package logic or `serde_json`/`sha2` to `taut-syntax` (put FS/package logic in `taut-pkg`).
+2. **Single-source C11 runtime (`H11`)**: target C11 runtime files live exclusively in `crates/taut-rt-src/c/`. Never copy C11 runtime sources into `crates/taut-llvm/runtime/c/` or `crates/taut-rt/`.
+3. **No `.wasm` binaries in Git (`H12`)**: never commit compiled `.wasm` artifacts. Playground and AI Demo Wasm binaries are built fresh from source by CI/Pages (`scripts/build_wasm_playground.sh`, `scripts/build_site_ai_demo.sh`).
+
+---
+
+## 2. Compiler Soundness, Identity & HIR Invariants
+
+1. **No raw `span.start` keys for proofs or optimizations**:
+   - Every safety proof (bounds-check elimination, overflow-free arithmetic, non-zero division, infallible casts) MUST use `ProofKey { node_id, inst }` / `ProofSet` (`crates/taut-syntax/src/node_id.rs`).
+   - Every ownership / liveness optimization (e.g. Last-Use Moves) MUST be keyed by `NodeId` (never `span.start`).
+   - `NodeId::DUMMY` (`NodeId(0)`) MUST ALWAYS fail closed (never match any proof or optimization).
+   - Generic instantiation-dependent proofs MUST be isolated by canonical `mangle_mono_fn_name(...)` (`crates/taut-syntax/src/hir.rs`).
+   - Any change to serialized `VerifiedHir` or proof cache format MUST bump `VERIFY_CACHE_VERSION` / `FN_VERIFY_CACHE_VERSION` in `crates/taut-verify/src/db.rs`.
+2. **Typed HIR (`VerifiedHir`) is the single source of semantic truth**:
+   - Semantic resolution (impl/method dispatch, index ops, generic arguments, ghost erasure plans) is owned by `taut-verify` and stored in `taut_syntax::VerifiedHir`.
+   - **Never add new duplicate type inference or impl resolution** in `taut-lower`, `taut-llvm`, `taut-codegen`, or `taut-mir`. When touching a language feature, migrate its resolution into `VerifiedHir` (following the `Index`/`IndexMut` vertical slice) and delete duplicate inference code from `taut-lower`.
+   - Keep the two front-end entry points strictly separated: backends consume verified programs via `CheckReport::verified_hir()` (`ok == true`), while LSP partial-program recovery reads `CheckReport::semantic.hir`.
+3. **Declarative builtins only in `taut-syntax`**:
+   - `crates/taut-syntax/src/builtins.rs` (`BUILTIN_DECLS`, `BuiltinId`, `TargetSupport`) is the single declarative registry for builtin signatures, effects, and target coverage. Never put C symbol names, GPU templates, or interpreter dispatch code inside `taut-syntax`.
+   - Every declared target in `TargetSupport` must stay covered by `builtin_registry_cross_backend_parity`.
+4. **Execution backend discipline**:
+   - `taut run` and `taut test` support `--backend auto|jit|aot|mir`.
+   - Pure MIR execution (`--backend=mir`) MUST validate eligibility upfront (`taut_mir::check_mir_exec_eligibility*`) before executing any statement (zero half-run side effects).
+   - Do not delete Cranelift JIT (`default = ["jit"]`) or `wasm_general` unless their replacement matches dev-loop edit-1-line latency, CLI contracts, and tool-less fallback parity.
+
+---
+
+## 3. Standard Library & Language API Style Norm (OOP vs Procedural)
+
+Follow one crisp rule across `std/`, `packages/`, `apps/`, and `examples/` so users never face dual procedural + OOP APIs for the same capability:
+
+### Canonical Style Rule
+- **Type-owned & stateful APIs → OOP (`impl Type`)**:
+  - Constructors MUST be associated static methods on the type: `Type.new(...)`, `Type.with_capacity(...)`, `Type.zeroed(...)`, `Type.from_*`, `Type.parse(...)`, `Type.object()`, `Type.array()`.
+  - Operations on an instance MUST be methods: `val.len()`, `val.get(k)`, `val.set(k, v)`, `val.push(x)`, `val.stringify()`, `conn.close()`.
+  - **NEVER** add 1:1 procedural mirrors for types that have an `impl` block (e.g. no `json_obj_new`/`json_get`/`json_stringify`, no `store_new`, `conn_pool_new`, `bytes_zeroed`, `task_scope_new`, `web_app_new`, `radix_router_new`). Enforced statically by `H13:stdlib-oop-api` in `scripts/audit_hygiene.py`.
+  - Pure-Taut `@derive_impl` comptime macros MUST emit canonical OOP method calls (e.g. `JsonValue.object()`, `.set(...)`, `.get(...)`), not procedural helpers.
+- **Stateless pure algorithms & cross-type generic entry points → Procedural**:
+  - Pure mathematical, cryptographic, sorting, and encoding combinators stay free functions in their module namespace: `math.*`, `algo.*`, `crypto.*`, `base64.*`, `print`/`println`, and generic serialization entry points (`json.encode[T]`, `json.decode[T]`, `json.to_json_string[T]`, `json.from_json_string[T]`).
+- **StdIntrinsic firewall (`H10`)**:
+  - Low-level procedural intrinsics (`bytes_*`, `simd_*`, `sys_*`, `net_*`, `atomic_*`, `chan_*`, `mutex_*`, `buf_*`, `reactor_*`, `thread_*`, `raw_*`, `ptr_*`) are internal building blocks for `std/` ONLY. Outside `std/`, always use the safe OOP types and `std.*` APIs.
+- **RAII resource handles**:
+  - OS/network/DB handles MUST implement `ops.Drop` (idempotent via `AtomicInt`) plus `is_open()` and explicit `.close()`.
+
+### Explicit Module Layering (Do Not Duplicate Across Directories)
+- **GGUF**: `std/nn/gguf.taut` is the canonical zero-copy binary cursor, header writer, and `GGUF_MAGIC_LE` single source of truth; `std/ai/gguf.taut` builds full LLM metadata + tokenizer parsing strictly on top of `std.nn.gguf`.
+- **HTTP**: `std/os/http.taut` is the minimal native streaming HTTP handle (`HttpStream`) over host transport; `std/net/http.taut` is the pure-Taut full HTTP/1.1 client/server protocol stack.
+- **GPU HAL**: `std/gpu/common/hal.taut` is the zero-AI cross-platform GPU compute HAL (`gpu_dispatch`); `std/ai/hal.taut` adds AI LLM pipeline wrappers on top (`ai_dispatch`). Never call raw 30-arg `tn_gpu_dispatch` directly (`H2`).
+- **Stability boundary (ADR-0008)**: keep `std/` minimal and additive-only; evolve high-velocity domain frameworks inside `packages/*` (`taut-ai`, `taut-web`, `taut-desktop`, `taut-game`).
+
+---
+
+## 4. Mandatory Verification Before Opening / Merging a PR
+
+Run these checks locally before pushing:
+
+```bash
+# 1. Static hygiene gate (H1–H13: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, C11 rt, .wasm, stdlib OOP API)
+python3 scripts/audit_hygiene.py
+
+# 2. If std/ or docs/references changed, keep site indexes in sync
+python3 scripts/sync_site.py --check   # or run without --check to update
+
+# 3. Fast compile & JIT-less check
+cargo check --workspace --tests
+cargo check --release -p taut-cli --no-default-features
+
+# 4. Run targeted unit, parity, and stdlib/package tests covering touched areas
+cargo test -p taut-syntax -p taut-mir -p taut-lower
+cargo test -p taut-codegen --test proof_identity_and_hir_index --test three_way_parity
+cargo test -p taut-cli --bins --test execution_backends_parity
+```
+
+When benchmarking execution/dev-loop latency, use `python3 scripts/bench_dev_loop.py` on a freshly built release binary (`cargo build --release -p taut-cli`).

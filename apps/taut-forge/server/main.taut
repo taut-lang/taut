@@ -120,7 +120,7 @@ pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limit
         base_spec
     }
 
-    mount_routes(web.web_app_new())
+    mount_routes(web.WebApp.new())
         .with_openapi(full_spec)
         .get("/metrics", |ctx| {
             http.http_text(200, forge.render_prometheus_metrics(metrics, limiter))

@@ -50,11 +50,15 @@ pub interface JsonSchema {
     pure fn json_schema() JsonValue
 }
 
-pub pure fn json_encode[T ToJson](val T) Text {
+pub pure fn parse(src Text) Result[JsonValue, JsonError] {
+    JsonValue.parse(src)
+}
+
+pub pure fn encode[T ToJson](val T) Text {
     val.to_json().stringify()
 }
 
-pub pure fn json_decode[T FromJson](src Text) Result[T, JsonError] {
+pub pure fn decode[T FromJson](src Text) Result[T, JsonError] {
     match JsonValue.parse(src) {
         Err(e) => Err(e)
         Ok(v) => T.from_json(v)
@@ -62,212 +66,190 @@ pub pure fn json_decode[T FromJson](src Text) Result[T, JsonError] {
 }
 
 // =========================================================================
-// 2. Constructors & Accessors (backing helpers for `@derive` & module alias)
-// =========================================================================
-
-pub pure fn json_arr_new() JsonValue {
-    let empty List[JsonValue] = []
-    JArr(empty)
-}
-
-pub pure fn json_obj_new() JsonValue {
-    let empty List[JsonEntry] = []
-    JObj(empty)
-}
-
-pub pure fn json_arr_push(arr JsonValue, item JsonValue) JsonValue {
-    match arr {
-        JArr(items) => {
-            var next List[JsonValue] = items
-            next.push(item)
-            JArr(next)
-        }
-        JNull => {
-            var next List[JsonValue] = []
-            next.push(item)
-            JArr(next)
-        }
-        JBool(_) => arr
-        JInt(_) => arr
-        JFloat(_) => arr
-        JStr(_) => arr
-        JObj(_) => arr
-    }
-}
-
-pub pure fn json_obj_set(obj JsonValue, key Text, val JsonValue) JsonValue {
-    match obj {
-        JObj(entries) => {
-            var next List[JsonEntry] = entries
-            var i = 0
-            while i < next.len() {
-                if next[i].key == key {
-                    next[i] = JsonEntry { key, val }
-                    return JObj(next)
-                }
-                i += 1
-            }
-            next.push(JsonEntry { key, val })
-            JObj(next)
-        }
-        JNull => {
-            var next List[JsonEntry] = []
-            next.push(JsonEntry { key, val })
-            JObj(next)
-        }
-        JBool(_) => obj
-        JInt(_) => obj
-        JFloat(_) => obj
-        JStr(_) => obj
-        JArr(_) => obj
-    }
-}
-
-pub pure fn json_get(v JsonValue, key Text) Option[JsonValue] {
-    match v {
-        JObj(entries) => {
-            let n = entries.len()
-            var i = 0
-            while i < n {
-                if entries[i].key == key {
-                    return Some(entries[i].val)
-                }
-                i += 1
-            }
-            None
-        }
-        JNull => None
-        JBool(_) => None
-        JInt(_) => None
-        JFloat(_) => None
-        JStr(_) => None
-        JArr(_) => None
-    }
-}
-
-pub pure fn json_at(v JsonValue, idx types.NonNegative) Option[JsonValue] {
-    match v {
-        JArr(items) => items.get(idx)
-        JNull => None
-        JBool(_) => None
-        JInt(_) => None
-        JFloat(_) => None
-        JStr(_) => None
-        JObj(_) => None
-    }
-}
-
-pub pure fn json_len(v JsonValue) types.NonNegative {
-    match v {
-        JArr(items) => items.len()
-        JObj(entries) => entries.len()
-        JStr(s) => s.len()
-        JNull => 0
-        JBool(_) => 0
-        JInt(_) => 0
-        JFloat(_) => 0
-    }
-}
-
-pub pure fn json_as_str(v JsonValue) Option[Text] {
-    match v {
-        JStr(s) => Some(s)
-        JNull => None
-        JBool(_) => None
-        JInt(_) => None
-        JFloat(_) => None
-        JArr(_) => None
-        JObj(_) => None
-    }
-}
-
-pub pure fn json_as_int(v JsonValue) Option[Int] {
-    match v {
-        JInt(n) => Some(n)
-        JNull => None
-        JBool(_) => None
-        JFloat(_) => None
-        JStr(_) => None
-        JArr(_) => None
-        JObj(_) => None
-    }
-}
-
-pub pure fn json_as_float(v JsonValue) Option[Float] {
-    match v {
-        JFloat(f) => Some(f)
-        JInt(n) => Some((n as Float))
-        JNull => None
-        JBool(_) => None
-        JStr(_) => None
-        JArr(_) => None
-        JObj(_) => None
-    }
-}
-
-pub pure fn json_as_bool(v JsonValue) Option[Bool] {
-    match v {
-        JBool(b) => Some(b)
-        JNull => None
-        JInt(_) => None
-        JFloat(_) => None
-        JStr(_) => None
-        JArr(_) => None
-        JObj(_) => None
-    }
-}
-
-pub pure fn json_get_str(v JsonValue, key Text) Option[Text] {
-    match json_get(v, key) {
-        Some(inner) => json_as_str(inner)
-        None => None
-    }
-}
-
-pub pure fn json_get_int(v JsonValue, key Text) Option[Int] {
-    match json_get(v, key) {
-        Some(inner) => json_as_int(inner)
-        None => None
-    }
-}
-
-pub pure fn json_get_float(v JsonValue, key Text) Option[Float] {
-    match json_get(v, key) {
-        Some(inner) => json_as_float(inner)
-        None => None
-    }
-}
-
-pub pure fn json_get_bool(v JsonValue, key Text) Option[Bool] {
-    match json_get(v, key) {
-        Some(inner) => json_as_bool(inner)
-        None => None
-    }
-}
-
-// =========================================================================
-// 3. OOP `impl JsonValue` (Static Constructors + Fluent Methods)
+// 2. Canonical OOP `impl JsonValue` (Static Constructors + Fluent Methods)
 // =========================================================================
 
 impl JsonValue {
     pub pure fn null() JsonValue { JNull }
-    pub pure fn object() JsonValue { json_obj_new() }
-    pub pure fn array() JsonValue { json_arr_new() }
-    pub pure fn parse(src Text) Result[JsonValue, JsonError] { json_parse(src) }
 
-    pub pure fn get(self, key Text) Option[JsonValue] { json_get(self, key) }
-    pub pure fn at(self, idx types.NonNegative) Option[JsonValue] { json_at(self, idx) }
-    pub pure fn len(self) types.NonNegative { json_len(self) }
-    pub pure fn is_empty(self) Bool { json_len(self) == 0 }
-    pub pure fn as_str(self) Option[Text] { json_as_str(self) }
-    pub pure fn as_int(self) Option[Int] { json_as_int(self) }
-    pub pure fn as_float(self) Option[Float] { json_as_float(self) }
-    pub pure fn as_bool(self) Option[Bool] { json_as_bool(self) }
-    pub pure fn get_str(self, key Text) Option[Text] { json_get_str(self, key) }
-    pub pure fn get_int(self, key Text) Option[Int] { json_get_int(self, key) }
-    pub pure fn get_float(self, key Text) Option[Float] { json_get_float(self, key) }
-    pub pure fn get_bool(self, key Text) Option[Bool] { json_get_bool(self, key) }
-    pub pure fn set(self, key Text, val JsonValue) JsonValue { json_obj_set(self, key, val) }
+    pub pure fn object() JsonValue {
+        let empty List[JsonEntry] = []
+        JObj(empty)
+    }
+
+    pub pure fn array() JsonValue {
+        let empty List[JsonValue] = []
+        JArr(empty)
+    }
+
+    pub pure fn parse(src Text) Result[JsonValue, JsonError] {
+        let n = src.len()
+        var pos = 0
+        var err_pos = -1
+        var err_msg = ""
+        let val = json_parse_value_cursor(src, n, pos, err_pos, err_msg)
+        if err_pos >= 0 {
+            return Err(JsonError { pos = types.clamp_non_neg(err_pos), message = err_msg })
+        }
+        json_skip_ws_cursor(src, n, pos)
+        if pos < n {
+            return Err(JsonError { pos = types.clamp_non_neg(pos), message = "trailing characters after JSON value" })
+        }
+        Ok(val)
+    }
+
+    pub pure fn get(self, key Text) Option[JsonValue] {
+        match self {
+            JObj(entries) => {
+                let n = entries.len()
+                var i = 0
+                while i < n {
+                    if entries[i].key == key {
+                        return Some(entries[i].val)
+                    }
+                    i += 1
+                }
+                None
+            }
+            JNull => None
+            JBool(_) => None
+            JInt(_) => None
+            JFloat(_) => None
+            JStr(_) => None
+            JArr(_) => None
+        }
+    }
+
+    pub pure fn at(self, idx types.NonNegative) Option[JsonValue] {
+        match self {
+            JArr(items) => items.get(idx)
+            JNull => None
+            JBool(_) => None
+            JInt(_) => None
+            JFloat(_) => None
+            JStr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn len(self) types.NonNegative {
+        match self {
+            JArr(items) => items.len()
+            JObj(entries) => entries.len()
+            JStr(s) => s.len()
+            JNull => 0
+            JBool(_) => 0
+            JInt(_) => 0
+            JFloat(_) => 0
+        }
+    }
+
+    pub pure fn is_empty(self) Bool { self.len() == 0 }
+
+    pub pure fn as_str(self) Option[Text] {
+        match self {
+            JStr(s) => Some(s)
+            JNull => None
+            JBool(_) => None
+            JInt(_) => None
+            JFloat(_) => None
+            JArr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn as_int(self) Option[Int] {
+        match self {
+            JInt(n) => Some(n)
+            JNull => None
+            JBool(_) => None
+            JFloat(_) => None
+            JStr(_) => None
+            JArr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn as_float(self) Option[Float] {
+        match self {
+            JFloat(f) => Some(f)
+            JInt(n) => Some((n as Float))
+            JNull => None
+            JBool(_) => None
+            JStr(_) => None
+            JArr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn as_bool(self) Option[Bool] {
+        match self {
+            JBool(b) => Some(b)
+            JNull => None
+            JInt(_) => None
+            JFloat(_) => None
+            JStr(_) => None
+            JArr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn get_str(self, key Text) Option[Text] {
+        match self.get(key) {
+            Some(inner) => inner.as_str()
+            None => None
+        }
+    }
+
+    pub pure fn get_int(self, key Text) Option[Int] {
+        match self.get(key) {
+            Some(inner) => inner.as_int()
+            None => None
+        }
+    }
+
+    pub pure fn get_float(self, key Text) Option[Float] {
+        match self.get(key) {
+            Some(inner) => inner.as_float()
+            None => None
+        }
+    }
+
+    pub pure fn get_bool(self, key Text) Option[Bool] {
+        match self.get(key) {
+            Some(inner) => inner.as_bool()
+            None => None
+        }
+    }
+
+    pub pure fn set(self, key Text, val JsonValue) JsonValue {
+        match self {
+            JObj(entries) => {
+                var next List[JsonEntry] = entries
+                var i = 0
+                while i < next.len() {
+                    if next[i].key == key {
+                        next[i] = JsonEntry { key, val }
+                        return JObj(next)
+                    }
+                    i += 1
+                }
+                next.push(JsonEntry { key, val })
+                JObj(next)
+            }
+            JNull => {
+                var next List[JsonEntry] = []
+                next.push(JsonEntry { key, val })
+                JObj(next)
+            }
+            JBool(_) => self
+            JInt(_) => self
+            JFloat(_) => self
+            JStr(_) => self
+            JArr(_) => self
+        }
+    }
+
     pub pure fn put(inout self, key Text, val JsonValue) {
         match self {
             JObj(entries) => {
@@ -298,7 +280,27 @@ impl JsonValue {
             JArr(_) => {}
         }
     }
-    pub pure fn push(self, item JsonValue) JsonValue { json_arr_push(self, item) }
+
+    pub pure fn push(self, item JsonValue) JsonValue {
+        match self {
+            JArr(items) => {
+                var next List[JsonValue] = items
+                next.push(item)
+                JArr(next)
+            }
+            JNull => {
+                var next List[JsonValue] = []
+                next.push(item)
+                JArr(next)
+            }
+            JBool(_) => self
+            JInt(_) => self
+            JFloat(_) => self
+            JStr(_) => self
+            JObj(_) => self
+        }
+    }
+
     pub pure fn append(inout self, item JsonValue) {
         match self {
             JArr(items) => {
@@ -319,7 +321,12 @@ impl JsonValue {
             JObj(_) => {}
         }
     }
-    pub pure fn stringify(self) Text { json_stringify(self) }
+
+    pub pure fn stringify(self) Text {
+        let b = builder.TextBuilder.new()
+        json_write_value(b, self)
+        b.finish()
+    }
 }
 
 impl ToJson for JsonValue {
@@ -334,7 +341,7 @@ impl ops.Display for JsonValue {
 // 4. O(n) Buffered JSON Serializer (`TextBuilder`)
 // =========================================================================
 
-pub pure fn json_write_escaped(b builder.TextBuilder, s Text) {
+pure fn json_write_escaped(b builder.TextBuilder, s Text) {
     let n = s.len()
     var run_start = 0
     var i = 0
@@ -385,7 +392,7 @@ pub pure fn json_write_escaped(b builder.TextBuilder, s Text) {
     }
 }
 
-pub pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
+pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
     match v {
         JNull => {
             b.push("null")
@@ -443,14 +450,8 @@ pub pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
     }
 }
 
-pub pure fn json_stringify(v JsonValue) Text {
-    let b = builder.TextBuilder.new()
-    json_write_value(b, v)
-    b.finish()
-}
-
 // =========================================================================
-// 5. Full Recursive-Descent Parser (`JsonValue.parse` / `json.parse`)
+// 5. Full Recursive-Descent Parser (backing `JsonValue.parse`)
 // =========================================================================
 
 pub pure fn codepoint_to_utf8(cp types.NonNegative) Text {
@@ -554,7 +555,7 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
     b.finish()
 }
 
-pub pure fn json_unescape(raw Text) Text {
+pure fn json_unescape(raw Text) Text {
     let n = raw.len()
     var k = 0
     while k + 16 <= n {
@@ -839,39 +840,6 @@ pure fn json_parse_value_cursor(src Text, n Int, inout pos Int, inout err_pos In
     JNull
 }
 
-pub pure fn json_skip_ws(src Text, pos types.NonNegative) types.NonNegative {
-    var p = pos
-    json_skip_ws_cursor(src, src.len(), p)
-    types.clamp_non_neg(p)
-}
-
-pub pure fn json_parse_value_at(src Text, pos types.NonNegative) Result[JsonParsed, JsonError] {
-    var p = pos
-    var err_pos = -1
-    var err_msg = ""
-    let v = json_parse_value_cursor(src, src.len(), p, err_pos, err_msg)
-    if err_pos >= 0 {
-        return Err(JsonError { pos = types.clamp_non_neg(err_pos), message = err_msg })
-    }
-    Ok(JsonParsed { value = v, next = types.clamp_non_neg(p) })
-}
-
-pub pure fn json_parse(src Text) Result[JsonValue, JsonError] {
-    let n = src.len()
-    var pos = 0
-    var err_pos = -1
-    var err_msg = ""
-    let val = json_parse_value_cursor(src, n, pos, err_pos, err_msg)
-    if err_pos >= 0 {
-        return Err(JsonError { pos = types.clamp_non_neg(err_pos), message = err_msg })
-    }
-    json_skip_ws_cursor(src, n, pos)
-    if pos < n {
-        return Err(JsonError { pos = types.clamp_non_neg(pos), message = "trailing characters after JSON value" })
-    }
-    Ok(val)
-}
-
 // =========================================================================
 // 7. Pure-Taut Compile-Time `@derive_impl(ToJson, FromJson, JsonSchema)`
 // Replaces 1,600+ lines of compiler-hardcoded JSON AST builders (`derive.rs`)
@@ -940,10 +908,10 @@ comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
         let enc_elem = _json_encode_expr(src_v ++ "[" ++ idx_v ++ "]", parts.args[0], depth + 1)
         return "{\n" ++
         "    let " ++ src_v ++ " " ++ ty ++ " = " ++ val_src ++ "\n" ++
-        "    var " ++ arr_v ++ " = json_arr_new()\n" ++
+        "    var " ++ arr_v ++ " = JsonValue.array()\n" ++
         "    var " ++ idx_v ++ " = 0\n" ++
         "    while " ++ idx_v ++ " < len(" ++ src_v ++ ") {\n" ++
-        "        " ++ arr_v ++ " = json_arr_push(" ++ arr_v ++ ", " ++ enc_elem ++ ")\n" ++
+        "        " ++ arr_v ++ " = " ++ arr_v ++ ".push(" ++ enc_elem ++ ")\n" ++
         "        " ++ idx_v ++ " += 1\n" ++
         "    }\n" ++
         "    " ++ arr_v ++ "\n" ++
@@ -958,19 +926,19 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int) Tex
     let head = parts.head
     let ds = text.from_int(depth)
     if _json_is_int_ty(head) {
-        return "match json_as_int(" ++ jval_src ++ ") { Some(__n_" ++ ds ++ ") => __n_" ++ ds ++
+        return "match (" ++ jval_src ++ ").as_int() { Some(__n_" ++ ds ++ ") => __n_" ++ ds ++
         " None => { return " ++ _json_err_expr("expected integer for `" ++ label ++ "`") ++ " } }"
     }
     if _json_is_float_ty(head) {
-        return "match json_as_float(" ++ jval_src ++ ") { Some(__f_" ++ ds ++ ") => __f_" ++ ds ++
+        return "match (" ++ jval_src ++ ").as_float() { Some(__f_" ++ ds ++ ") => __f_" ++ ds ++
         " None => { return " ++ _json_err_expr("expected number for `" ++ label ++ "`") ++ " } }"
     }
     if head == "Bool" {
-        return "match json_as_bool(" ++ jval_src ++ ") { Some(__b_" ++ ds ++ ") => __b_" ++ ds ++
+        return "match (" ++ jval_src ++ ").as_bool() { Some(__b_" ++ ds ++ ") => __b_" ++ ds ++
         " None => { return " ++ _json_err_expr("expected boolean for `" ++ label ++ "`") ++ " } }"
     }
     if head == "Text" {
-        return "match json_as_str(" ++ jval_src ++ ") { Some(__s_" ++ ds ++ ") => __s_" ++ ds ++
+        return "match (" ++ jval_src ++ ").as_str() { Some(__s_" ++ ds ++ ") => __s_" ++ ds ++
         " None => { return " ++ _json_err_expr("expected string for `" ++ label ++ "`") ++ " } }"
     }
     if head == "JsonValue" {
@@ -1008,8 +976,8 @@ comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Tex
     let v = "__sch_" ++ text.from_int(depth)
     var body = ""
     if _json_is_int_ty(head) {
-        body = "var " ++ v ++ " = json_obj_new()\n" ++
-        v ++ " = json_obj_set(" ++ v ++ ", \"type\", JStr(\"integer\"))\n"
+        body = "var " ++ v ++ " = JsonValue.object()\n" ++
+        v ++ " = " ++ v ++ ".set(\"type\", JStr(\"integer\"))\n"
         let al = type_alias_info(ty)
         var has_min = al.has_min
         var min_val = al.min_val
@@ -1027,32 +995,32 @@ comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Tex
             }
         }
         if has_min {
-            body = body ++ v ++ " = json_obj_set(" ++ v ++ ", \"minimum\", JInt(" ++ text.from_int(min_val) ++ "))\n"
+            body = body ++ v ++ " = " ++ v ++ ".set(\"minimum\", JInt(" ++ text.from_int(min_val) ++ "))\n"
         }
         if has_max {
-            body = body ++ v ++ " = json_obj_set(" ++ v ++ ", \"maximum\", JInt(" ++ text.from_int(max_val) ++ "))\n"
+            body = body ++ v ++ " = " ++ v ++ ".set(\"maximum\", JInt(" ++ text.from_int(max_val) ++ "))\n"
         }
     } else if _json_is_float_ty(head) {
-        body = "var " ++ v ++ " = json_obj_new()\n" ++
-        v ++ " = json_obj_set(" ++ v ++ ", \"type\", JStr(\"number\"))\n"
+        body = "var " ++ v ++ " = JsonValue.object()\n" ++
+        v ++ " = " ++ v ++ ".set(\"type\", JStr(\"number\"))\n"
     } else if head == "Bool" {
-        body = "var " ++ v ++ " = json_obj_new()\n" ++
-        v ++ " = json_obj_set(" ++ v ++ ", \"type\", JStr(\"boolean\"))\n"
+        body = "var " ++ v ++ " = JsonValue.object()\n" ++
+        v ++ " = " ++ v ++ ".set(\"type\", JStr(\"boolean\"))\n"
     } else if head == "Text" {
-        body = "var " ++ v ++ " = json_obj_new()\n" ++
-        v ++ " = json_obj_set(" ++ v ++ ", \"type\", JStr(\"string\"))\n"
+        body = "var " ++ v ++ " = JsonValue.object()\n" ++
+        v ++ " = " ++ v ++ ".set(\"type\", JStr(\"string\"))\n"
     } else if head == "List" && len(parts.args) == 1 {
         let item_sch = _json_schema_expr(parts.args[0], "", "", depth + 1)
-        body = "var " ++ v ++ " = json_obj_new()\n" ++
-        v ++ " = json_obj_set(" ++ v ++ ", \"type\", JStr(\"array\"))\n" ++
-        v ++ " = json_obj_set(" ++ v ++ ", \"items\", " ++ item_sch ++ ")\n"
+        body = "var " ++ v ++ " = JsonValue.object()\n" ++
+        v ++ " = " ++ v ++ ".set(\"type\", JStr(\"array\"))\n" ++
+        v ++ " = " ++ v ++ ".set(\"items\", " ++ item_sch ++ ")\n"
     } else if head == "JsonValue" {
-        body = "var " ++ v ++ " = json_obj_new()\n"
+        body = "var " ++ v ++ " = JsonValue.object()\n"
     } else {
         body = "var " ++ v ++ " = " ++ head ++ ".json_schema()\n"
     }
     if len(doc) > 0 {
-        body = body ++ v ++ " = json_obj_set(" ++ v ++ ", \"description\", JStr(" ++ _json_quote_str(doc) ++ "))\n"
+        body = body ++ v ++ " = " ++ v ++ ".set(\"description\", JStr(" ++ _json_quote_str(doc) ++ "))\n"
     }
     "{\n" ++ body ++ v ++ "\n}"
 }
@@ -1064,7 +1032,7 @@ pub comptime fn derive_to_json_impl(info TypeInfo) Text {
     }
     if info.kind == "Record" {
         let h = buf_new()
-        discard buf_push_str(h, f"impl ToJson for {info.name} {{\n    pub pure fn to_json(self) JsonValue {{\n        var __obj = json_obj_new()\n")
+        discard buf_push_str(h, f"impl ToJson for {info.name} {{\n    pub pure fn to_json(self) JsonValue {{\n        var __obj = JsonValue.object()\n")
         for i in 0..len(info.fields) {
             let f = info.fields[i]
             if !has_attr(f, "serde.skip") {
@@ -1075,10 +1043,10 @@ pub comptime fn derive_to_json_impl(info TypeInfo) Text {
                 if has_attr(f, "serde.skip_if_none") && parts.head == "Option" && len(parts.args) == 1 {
                     let bind = f"__v_{i}"
                     let enc = _json_encode_expr(bind, parts.args[0], i + 1)
-                    discard buf_push_str(h, f"        match self.{f.name} {{\n            Some({bind}) => {{ __obj = json_obj_set(__obj, {qk}, {enc}) }}\n            None => {{}}\n        }}\n")
+                    discard buf_push_str(h, f"        match self.{f.name} {{\n            Some({bind}) => {{ __obj = __obj.set({qk}, {enc}) }}\n            None => {{}}\n        }}\n")
                 } else {
                     let enc = _json_encode_expr(f"self.{f.name}", f.ty, i + 1)
-                    discard buf_push_str(h, f"        __obj = json_obj_set(__obj, {qk}, {enc})\n")
+                    discard buf_push_str(h, f"        __obj = __obj.set({qk}, {enc})\n")
                 }
             }
         }
@@ -1095,11 +1063,11 @@ pub comptime fn derive_to_json_impl(info TypeInfo) Text {
             let v = info.variant_infos[vi]
             let qv = _json_quote_str(v.name)
             if v.payload_count == 0 {
-                discard buf_push_str(h, f"            {v.name} => {{\n                var __o = json_obj_new()\n                __o = json_obj_set(__o, {qtag}, JStr({qv}))\n                __o\n            }}\n")
+                discard buf_push_str(h, f"            {v.name} => {{\n                var __o = JsonValue.object()\n                __o = __o.set({qtag}, JStr({qv}))\n                __o\n            }}\n")
             } else {
                 let bind = f"__p_{vi}"
                 let enc = _json_encode_expr(bind, v.payload_types[0], vi + 1)
-                discard buf_push_str(h, f"            {v.name}({bind}) => {{\n                var __o = json_obj_new()\n                __o = json_obj_set(__o, {qtag}, JStr({qv}))\n                __o = json_obj_set(__o, \"value\", {enc})\n                __o\n            }}\n")
+                discard buf_push_str(h, f"            {v.name}({bind}) => {{\n                var __o = JsonValue.object()\n                __o = __o.set({qtag}, JStr({qv}))\n                __o = __o.set(\"value\", {enc})\n                __o\n            }}\n")
             }
         }
         discard buf_push_str(h, "        }\n    }\n}\n")
@@ -1134,7 +1102,7 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
             let base = _json_resolve_base(f.ty)
             let parts = type_generic_parts(base)
             let jv_bind = f"__jf_{i}"
-            let lookup = f"json_get(v, {_json_quote_str(key)})"
+            let lookup = f"v.get({_json_quote_str(key)})"
             if parts.head == "Option" && len(parts.args) == 1 {
                 let inner_dec = _json_decode_expr(jv_bind, parts.args[0], label, i * 10 + 1)
                 discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => None\n                _ => Some({inner_dec})\n            }}\n        }}\n")
@@ -1181,7 +1149,7 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
         let qtag = _json_quote_str(tag_key)
         let mtag_err = _json_err_expr(f"missing tag field `{tag_key}` for enum `{info.name}`")
         let h = buf_new()
-        discard buf_push_str(h, f"impl FromJson for {info.name} {{\n    pub pure fn from_json(v JsonValue) Result[{info.name}, JsonError] {{\n        let __tag = match json_get_str(v, {qtag}) {{\n            Some(__t) => __t\n            None => {{ return {mtag_err} }}\n        }}\n")
+        discard buf_push_str(h, f"impl FromJson for {info.name} {{\n    pub pure fn from_json(v JsonValue) Result[{info.name}, JsonError] {{\n        let __tag = match v.get_str({qtag}) {{\n            Some(__t) => __t\n            None => {{ return {mtag_err} }}\n        }}\n")
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
             let qv = _json_quote_str(v.name)
@@ -1192,7 +1160,7 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                 let pv = f"__pv_{vi}"
                 let dec = _json_decode_expr(jv, v.payload_types[0], f"{info.name}.{v.name}", vi + 1)
                 let mve = _json_err_expr(f"missing `value` for variant `{info.name}.{v.name}`")
-                discard buf_push_str(h, f"        if __tag == {qv} {{\n            let {pv} = match json_get(v, \"value\") {{\n                Some({jv}) => {dec}\n                None => {{ return {mve} }}\n            }}\n            return Ok({v.name}({pv}))\n        }}\n")
+                discard buf_push_str(h, f"        if __tag == {qv} {{\n            let {pv} = match v.get(\"value\") {{\n                Some({jv}) => {dec}\n                None => {{ return {mve} }}\n            }}\n            return Ok({v.name}({pv}))\n        }}\n")
             }
         }
         let unk = _json_err_expr(f"unknown enum tag for `{info.name}`")
@@ -1208,7 +1176,7 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
         return ""
     }
     let h = buf_new()
-    discard buf_push_str(h, f"impl JsonSchema for {info.name} {{\n    pub pure fn json_schema() JsonValue {{\n        var __props = json_obj_new()\n        var __req = json_arr_new()\n")
+    discard buf_push_str(h, f"impl JsonSchema for {info.name} {{\n    pub pure fn json_schema() JsonValue {{\n        var __props = JsonValue.object()\n        var __req = JsonValue.array()\n")
     for i in 0..len(info.fields) {
         let f = info.fields[i]
         if !has_attr(f, "serde.skip") {
@@ -1217,15 +1185,15 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
             let qk = _json_quote_str(key)
             let doc = attr_arg(f, "doc")
             let fsch = _json_schema_expr(f.ty, doc, f.field_refinement, i + 1)
-            discard buf_push_str(h, f"        __props = json_obj_set(__props, {qk}, {fsch})\n")
+            discard buf_push_str(h, f"        __props = __props.set({qk}, {fsch})\n")
             let parts = type_generic_parts(_json_resolve_base(f.ty))
             let is_opt = parts.head == "Option" && len(parts.args) == 1
             if !is_opt && !f.has_default {
-                discard buf_push_str(h, f"        __req = json_arr_push(__req, JStr({qk}))\n")
+                discard buf_push_str(h, f"        __req = __req.push(JStr({qk}))\n")
             }
         }
     }
-    discard buf_push_str(h, "        var __out = json_obj_new()\n        __out = json_obj_set(__out, \"type\", JStr(\"object\"))\n        __out = json_obj_set(__out, \"properties\", __props)\n        __out = json_obj_set(__out, \"required\", __req)\n        __out\n    }\n}\n")
+    discard buf_push_str(h, "        var __out = JsonValue.object()\n        __out = __out.set(\"type\", JStr(\"object\"))\n        __out = __out.set(\"properties\", __props)\n        __out = __out.set(\"required\", __req)\n        __out\n    }\n}\n")
     buf_finish(h)
 }
 
