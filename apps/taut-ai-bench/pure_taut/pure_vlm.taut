@@ -746,17 +746,28 @@ pub fn pure_vlm_generate(
 // 3. CLI / Benchmark Harness Entrypoint (`PURE_BENCH_MODE=vlm`)
 // =========================================================================
 
-pure fn vlm_ints_json(xs List[Int]) Text {
-    var tb = builder.TextBuilder.new()
-    tb.push("[")
-    var i = 0
-    while i < len(xs) {
-        if i > 0 { tb.push(",") }
-        tb.push(txt.int_to_text(xs[i]))
-        i += 1
-    }
-    tb.push("]")
-    tb.finish()
+@derive(Serialize)
+record VlmBenchMetric {
+    engine          Text
+    load_ms         Float
+    warm_img_ms     Float
+    warm_vision_ms  Float
+    warm_prefill_ms Float
+    warm_ttft_ms    Float
+    warm_decode_ms  Float
+    warm_decode_tps Float
+    warm_total_ms   Float
+    phys_mb         Int
+    prompt_len      Int
+    gen_len         Int
+    prompt_tokens   List[Int]
+    gen_tokens      List[Int]
+    text            Text
+    prof_v_embed_ms Float
+    prof_v_blks_ms  Float
+    prof_conn_ms    Float
+    prof_prefill_ms Float
+    prof_decode_ms  Float
 }
 
 pure fn vlm_parse_pos_int(s Text, def_v Int) Int {
@@ -901,7 +912,29 @@ pub fn run_pure_vlm_bench() Int {
         io.println(f"Stage Profile: vision_embed={prof_ve:.2f} ms | vision_blocks={prof_vb:.2f} ms | connector={prof_cn:.2f} ms | prefill={prof_pr:.2f} ms | decode={prof_dc:.2f} ms")
     }
     io.println("OUTPUT: " ++ last_res.text)
-    io.println(f"JSON_VLM={{\"engine\":\"Pure-Taut Metal\",\"load_ms\":{load_ms:.2f},\"warm_img_ms\":{warm_img:.2f},\"warm_vision_ms\":{warm_vis:.2f},\"warm_prefill_ms\":{warm_pre:.2f},\"warm_ttft_ms\":{warm_ttft:.2f},\"warm_decode_ms\":{warm_dec:.2f},\"warm_decode_tps\":{warm_tps:.2f},\"warm_total_ms\":{warm_tot:.2f},\"phys_mb\":{phys_mb},\"prompt_len\":{len(last_res.prompt_tokens)},\"gen_len\":{len(last_res.gen_tokens)},\"prompt_tokens\":{vlm_ints_json(last_res.prompt_tokens)},\"gen_tokens\":{vlm_ints_json(last_res.gen_tokens)},\"text\":\"{json.escape_string(last_res.text)}\",\"prof_v_embed_ms\":{prof_ve:.2f},\"prof_v_blks_ms\":{prof_vb:.2f},\"prof_conn_ms\":{prof_cn:.2f},\"prof_prefill_ms\":{prof_pr:.2f},\"prof_decode_ms\":{prof_dc:.2f}}}")
+    let vlm_json = json.to_json_string(VlmBenchMetric {
+        engine = "Pure-Taut Metal",
+        load_ms,
+        warm_img_ms = warm_img,
+        warm_vision_ms = warm_vis,
+        warm_prefill_ms = warm_pre,
+        warm_ttft_ms = warm_ttft,
+        warm_decode_ms = warm_dec,
+        warm_decode_tps = warm_tps,
+        warm_total_ms = warm_tot,
+        phys_mb,
+        prompt_len = len(last_res.prompt_tokens),
+        gen_len = len(last_res.gen_tokens),
+        prompt_tokens = last_res.prompt_tokens,
+        gen_tokens = last_res.gen_tokens,
+        text = last_res.text,
+        prof_v_embed_ms = prof_ve,
+        prof_v_blks_ms = prof_vb,
+        prof_conn_ms = prof_cn,
+        prof_prefill_ms = prof_pr,
+        prof_decode_ms = prof_dc,
+    })
+    io.println("JSON_VLM=" ++ vlm_json)
 
     pure_vlm_free(model)
     0

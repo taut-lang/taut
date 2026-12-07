@@ -44,10 +44,10 @@ pub record GgufModelMeta {
 const TOK_HASH_MASK Int = 262143
 
 pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
-    let blen = bytes_len(hdr_buf)
+    let blen = hdr_buf.len()
     if blen < 24 { return Err("GGUF header shorter than 24 bytes") }
     let magic = bytes_read_u32_le(hdr_buf, 0) as Int
-    if magic != 1179993927 { return Err("invalid GGUF magic") }
+    if magic != gguf.GGUF_MAGIC_LE { return Err("invalid GGUF magic") }
     let ver = bytes_read_u32_le(hdr_buf, 4) as Int
     if ver < 2 || ver > 3 { return Err("unsupported GGUF version") }
     let n_tensors = bytes_read_u64_le(hdr_buf, 8) as Int

@@ -231,14 +231,14 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                 }
                 if self.count > 0 {
                     mutate self {
-                        self.items = list_pop_shrink(self.items)
-                        self.hashes = list_pop_shrink(self.hashes)
+                        discard self.items.pop()
+                        discard self.hashes.pop()
                         self.count -= 1
                     }
                 } else {
                     mutate self {
-                        self.items = list_pop_shrink(self.items)
-                        self.hashes = list_pop_shrink(self.hashes)
+                        discard self.items.pop()
+                        discard self.hashes.pop()
                     }
                 }
                 return true

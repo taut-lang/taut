@@ -70,7 +70,7 @@ pure fn ppm_read_uint(buf Bytes, n Int, p Int) (Int, Int, Bool) {
 
 /// Decodes binary Netpbm PPM (`P6`) RGB image bytes directly into `RgbImage`.
 pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
-    let n = bytes_len(raw)
+    let n = raw.len()
     if n < 11 {
         return Err("PPM too short")
     }
@@ -111,7 +111,7 @@ pure fn vlm_read_i32_le(buf Bytes, off Int) Int {
 
 /// Decodes uncompressed 24-bit BGR or 32-bit BGRA Windows BMP directly into top-down RGB.
 pub pure fn parse_bmp_rgb(raw Bytes) Result[RgbImage, Text] {
-    let n = bytes_len(raw)
+    let n = raw.len()
     if n < 54 {
         return Err("BMP too short")
     }
@@ -165,7 +165,7 @@ pub pure fn parse_bmp_rgb(raw Bytes) Result[RgbImage, Text] {
 
 /// Auto-detects PPM (`P6`) or BMP (`BM`) magic and decodes into `RgbImage`.
 pub pure fn decode_image_rgb(raw Bytes) Result[RgbImage, Text] {
-    let n = bytes_len(raw)
+    let n = raw.len()
     if n < 2 {
         return Err("Image buffer too short")
     }
@@ -540,7 +540,7 @@ pure fn merge_map_lookup(tok VlmTokenizer, id_a Int, id_b Int) (Int, Int) {
 
 /// Parses a HuggingFace `tokenizer.json` into a full Pure-Taut BPE encoder & decoder.
 pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
-    let n = bytes_len(json_bytes)
+    let n = json_bytes.len()
     var p = tj_skip_ws(json_bytes, n, 0)
     if p >= n || (bytes_get(json_bytes, p) as Int) != 123 {
         return Err("tokenizer.json must start with '{'")

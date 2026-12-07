@@ -56,7 +56,7 @@ pub pure fn calc_fee_notional(px Price, qty Qty, bps FeeBps) Int {
 pub pure fn adjust_order_qty(o Order, new_qty Qty) Order
     ensures result.id == o.id && result.price == o.price && result.qty == new_qty
 {
-    Order { id = o.id, price = o.price, qty = new_qty }
+    Order { ..o, qty = new_qty }
 }
 
 // Subtype-dependent risk-limit check using `refine_cast[SafePx]` (returns `Result[SafePx, Text]`)

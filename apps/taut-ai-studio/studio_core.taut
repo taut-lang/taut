@@ -334,7 +334,7 @@ pub pure fn generate_native_image_json(prompt Text, width native_image.ImageDim,
         backend = "taut-native-pbr-raytracer",
         width,
         height,
-        bytes = bytes_len(png),
+        bytes = png.len(),
         data = [ImageGenItem {
             b64_json = b64,
             url = img_url,

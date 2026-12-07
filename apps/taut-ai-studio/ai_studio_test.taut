@@ -12,7 +12,7 @@ import std.web.app as webapp
 fn test_ai_studio_png_encoder_pbr_raytracer_and_openai_api() {
     // 1. Verify Pure-Taut RFC 2083 PNG Encoder + 3D PBR Raytracer!
     let png = render_prompt_pbr_png("cyber neon futuristic gallery", 64, 64)
-    assert bytes_len(png) > 64 * 64 * 3
+    assert png.len() > 64 * 64 * 3
     // PNG 8-byte magic header: 137 80 78 71 13 10 26 10
     assert (bytes_get(png, 0) as Int) == 137 && (bytes_get(png, 1) as Int) == 80
     assert (bytes_get(png, 2) as Int) == 78 && (bytes_get(png, 3) as Int) == 71

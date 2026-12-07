@@ -424,7 +424,7 @@ pub fn main() Int {
                             let dt_ms = (ai.now_ms() - t0 + 0.5) as Int
                             png_gallery = push(png_gallery, bytes_to_text(png))
                             send_http(cfd, 200, "OK", "application/json", resp_json)
-                            io.println(f"[taut-ai-studio] image #{img_id} via taut-native-pbr {iw}x{ih} in {dt_ms}ms ({bytes_len(png)} bytes)")
+                            io.println(f"[taut-ai-studio] image #{img_id} via taut-native-pbr {iw}x{ih} in {dt_ms}ms ({png.len()} bytes)")
                         }
                     }
                 } else {

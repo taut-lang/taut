@@ -10,21 +10,6 @@ import pure_safetensors
 import tensor_nn
 import whisper_audio
 
-pure fn w_push_u16_le(inout b Bytes, v Int) {
-    b = bytes_push(b, v & 255)
-    b = bytes_push(b, (v >> 8) & 255)
-}
-
-pure fn w_push_u32_le(inout b Bytes, v Int) {
-    b = bytes_push(b, v & 255)
-    b = bytes_push(b, (v >> 8) & 255)
-    b = bytes_push(b, (v >> 16) & 255)
-    b = bytes_push(b, (v >> 24) & 255)
-}
-
-pure fn w_push_str(inout b Bytes, s Text) {
-    b = bytes_push_text(b, s)
-}
 
 @test
 fn test_whisper_transcendentals_accuracy() {
@@ -41,32 +26,32 @@ fn test_whisper_transcendentals_accuracy() {
 @test
 fn test_wav_pcm16_parser_with_extra_chunk() {
     var b = bytes_new(0)
-    w_push_str(b, "RIFF")
-    w_push_u32_le(b, 60)
-    w_push_str(b, "WAVE")
+    b.push_text("RIFF")
+    b.push_u32_le(60)
+    b.push_text("WAVE")
     // fmt chunk (16 bytes: PCM=1, mono=1, 16000 Hz, 16-bit)
-    w_push_str(b, "fmt ")
-    w_push_u32_le(b, 16)
-    w_push_u16_le(b, 1)     // PCM
-    w_push_u16_le(b, 1)     // mono
-    w_push_u32_le(b, 16000) // sample rate
-    w_push_u32_le(b, 32000) // byte rate
-    w_push_u16_le(b, 2)     // block align
-    w_push_u16_le(b, 16)    // bits per sample
+    b.push_text("fmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)     // PCM
+    b.push_u16_le(1)     // mono
+    b.push_u32_le(16000) // sample rate
+    b.push_u32_le(32000) // byte rate
+    b.push_u16_le(2)     // block align
+    b.push_u16_le(16)    // bits per sample
     // Extra odd-sized FLLR chunk (3 bytes + 1 pad byte) to test chunk walker!
-    w_push_str(b, "FLLR")
-    w_push_u32_le(b, 3)
+    b.push_text("FLLR")
+    b.push_u32_le(3)
     b = bytes_push(b, 1)
     b = bytes_push(b, 2)
     b = bytes_push(b, 3)
     b = bytes_push(b, 0) // word-alignment pad
     // data chunk: 4 samples = [0, 16384 (+0.5), -16384 (-0.5), -32768 (-1.0)]
-    w_push_str(b, "data")
-    w_push_u32_le(b, 8)
-    w_push_u16_le(b, 0)
-    w_push_u16_le(b, 16384)
-    w_push_u16_le(b, 49152) // -16384 in two's complement
-    w_push_u16_le(b, 32768) // -32768 in two's complement
+    b.push_text("data")
+    b.push_u32_le(8)
+    b.push_u16_le(0)
+    b.push_u16_le(16384)
+    b.push_u16_le(49152) // -16384 in two's complement
+    b.push_u16_le(32768) // -32768 in two's complement
 
     let wav = match whisper_audio.parse_wav_pcm16_mono(b) {
         Ok(w) => w
@@ -108,7 +93,7 @@ fn test_whisper_bpe_vocab_decode_and_utf8() {
     // Token 100 = "And", 200 = "\u0120so" (" so"), 300 = "\u00c3" (0xC3), 301 = "\u00a9" (0xA9 -> "é")
     let vocab_json = "{\"And\":100,\"\\u0120so\":200,\"\\u00c3\":300,\"\\u00a9\":301,\".\":13}"
     var vb = bytes_new(0)
-    w_push_str(vb, vocab_json)
+    vb.push_text(vocab_json)
     let vocab = match whisper_audio.parse_whisper_vocab(vb) {
         Ok(v) => v
         Err(_) => { assert(false); return }
@@ -129,9 +114,9 @@ fn test_whisper_bpe_vocab_decode_and_utf8() {
 fn test_safetensors_f32_to_f16_rescaler_with_varbuilder() {
     let hdr_json = "{\"model.encoder.conv1.weight\":{\"dtype\":\"F32\",\"shape\":[384,80,3],\"data_offsets\":[0,368640]},\"model.encoder.conv1.bias\":{\"dtype\":\"F32\",\"shape\":[384],\"data_offsets\":[368640,370176]}}"
     var b = bytes_new(0)
-    w_push_u32_le(b, len(hdr_json))
-    w_push_u32_le(b, 0)
-    w_push_str(b, hdr_json)
+    b.push_u32_le(len(hdr_json))
+    b.push_u32_le(0)
+    b.push_text(hdr_json)
 
     let st_f32 = match pure_safetensors.parse_safetensors_header(b) {
         Ok(s) => s

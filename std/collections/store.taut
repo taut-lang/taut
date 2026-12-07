@@ -75,7 +75,7 @@ impl[T] Store[T] {
         let fl_len = len(self.free_list)
         if fl_len > 0 {
             let slot = self.free_list[fl_len - 1] as Int
-            self.free_list = list_pop_shrink(self.free_list)
+            discard self.free_list.pop()
             self.items = push(self.items, val)
             self.dense_to_slot = push(self.dense_to_slot, slot as Int32)
             self.sparse[slot] = d as Int32
@@ -155,8 +155,8 @@ impl[T] Store[T] {
             self.dense_to_slot[d] = moved_slot as Int32
             self.sparse[moved_slot] = d as Int32
         }
-        self.items = list_pop_shrink(self.items)
-        self.dense_to_slot = list_pop_shrink(self.dense_to_slot)
+        discard self.items.pop()
+        discard self.dense_to_slot.pop()
         self.sparse[h.index] = -1 as Int32
         let next_g = self.gens[h.index] + 1
         self.gens[h.index] = next_g

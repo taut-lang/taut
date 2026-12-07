@@ -54,7 +54,7 @@ pub fn main() Int {
     let grn_g = px_channel(fb, 256, 180, 34, 1)
     let blu_b = px_channel(fb, 256, 180, 92, 2)
 
-    io.println("Rendered 256x128 RGBA8 (" ++ text.int_to_text(bytes_len(fb)) ++ " bytes, 3 SDF quads in 1 instanced draw call)")
+    io.println("Rendered 256x128 RGBA8 (" ++ text.int_to_text(fb.len()) ++ " bytes, 3 SDF quads in 1 instanced draw call)")
     io.println("  BG   (2,2)     R=" ++ text.int_to_text(bg_r) ++ " B=" ++ text.int_to_text(bg_b))
     io.println("  Red  (60,60)   R=" ++ text.int_to_text(red_r) ++ " G=" ++ text.int_to_text(red_g))
     io.println("  Grn  (180,34)  R=" ++ text.int_to_text(grn_r) ++ " G=" ++ text.int_to_text(grn_g))

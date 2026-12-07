@@ -148,12 +148,11 @@ impl ops.StateMachine for BarrierProtocol {
                 td.insert(tid)
                 var ib = self.inbox_tool_done
                 ib.insert(tid)
-                var next = self
-                mutate next {
-                    next.tool_done = td
-                    next.inbox_tool_done = ib
-                }
-                Ok(next)
+                Ok(BarrierProtocol {
+                    ..self,
+                    tool_done = td,
+                    inbox_tool_done = ib,
+                })
             }
             SendDeadlineWarn => {
                 if !is_waiting(self.agent_state) {
@@ -162,11 +161,7 @@ impl ops.StateMachine for BarrierProtocol {
                 if self.inbox_deadline_warn {
                     return Err(DuplicateEnvelope)
                 }
-                var next = self
-                mutate next {
-                    next.inbox_deadline_warn = true
-                }
-                Ok(next)
+                Ok(BarrierProtocol { ..self, inbox_deadline_warn = true })
             }
             SendBarrierTimeout => {
                 if !is_waiting(self.agent_state) {
@@ -178,11 +173,7 @@ impl ops.StateMachine for BarrierProtocol {
                 if self.inbox_barrier_timeout {
                     return Err(DuplicateEnvelope)
                 }
-                var next = self
-                mutate next {
-                    next.inbox_barrier_timeout = true
-                }
-                Ok(next)
+                Ok(BarrierProtocol { ..self, inbox_barrier_timeout = true })
             }
             SendCancel => {
                 if !is_waiting(self.agent_state) {
@@ -191,11 +182,7 @@ impl ops.StateMachine for BarrierProtocol {
                 if self.inbox_cancel {
                     return Err(DuplicateEnvelope)
                 }
-                var next = self
-                mutate next {
-                    next.inbox_cancel = true
-                }
-                Ok(next)
+                Ok(BarrierProtocol { ..self, inbox_cancel = true })
             }
             StepCancel => {
                 if !is_waiting(self.agent_state) {
@@ -204,16 +191,15 @@ impl ops.StateMachine for BarrierProtocol {
                 if !self.inbox_cancel {
                     return Err(CancelNotPending)
                 }
-                var next = self
-                mutate next {
-                    next.agent_state = Cancelled
-                    next.barrier_set = set.Set[Int].new()
-                    next.inbox_tool_done = set.Set[Int].new()
-                    next.inbox_deadline_warn = false
-                    next.inbox_barrier_timeout = false
-                    next.inbox_cancel = false
-                }
-                Ok(next)
+                Ok(BarrierProtocol {
+                    ..self,
+                    agent_state = Cancelled,
+                    barrier_set = set.Set[Int].new(),
+                    inbox_tool_done = set.Set[Int].new(),
+                    inbox_deadline_warn = false,
+                    inbox_barrier_timeout = false,
+                    inbox_cancel = false,
+                })
             }
             StepHandleToolDone => {
                 if !is_waiting(self.agent_state) {

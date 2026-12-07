@@ -61,7 +61,7 @@ pub pure fn siphash13_bytes_raw(data Bytes, k0 Int, k1 Int) Int {
     var v1 = 7237128888997146477 ^ k1
     var v2 = 7816392313619706465 ^ k0
     var v3 = 8387220255154660723 ^ k1
-    let n = bytes_len(data)
+    let n = data.len()
     let blocks = n / 8
     var i = 0
     while i < blocks {
@@ -570,16 +570,16 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                     }
                     if self.count > 0 {
                         mutate self {
-                            self.keys = list_pop_shrink(self.keys)
-                            self.vals = list_pop_shrink(self.vals)
-                            self.back = list_pop_shrink(self.back)
+                            discard self.keys.pop()
+                            discard self.vals.pop()
+                            discard self.back.pop()
                             self.count -= 1
                         }
                     } else {
                         mutate self {
-                            self.keys = list_pop_shrink(self.keys)
-                            self.vals = list_pop_shrink(self.vals)
-                            self.back = list_pop_shrink(self.back)
+                            discard self.keys.pop()
+                            discard self.vals.pop()
+                            discard self.back.pop()
                         }
                     }
                     return Some(old_val)

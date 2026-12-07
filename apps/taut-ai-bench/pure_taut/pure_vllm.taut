@@ -472,6 +472,36 @@ record VllmModelsResp {
     data   List[VllmModelEntry]
 }
 
+@derive(Serialize)
+record VllmMetricsResp {
+    engine              Text
+    total_reqs          Int
+    total_gen_toks      Int
+    cache_hits          Int
+    cache_misses        Int
+    cached_tokens_saved Int
+    blocks_used         Int
+    blocks_cached       Int
+    arena_peak_kb       Int
+    rss_mb              Int
+}
+
+@derive(Serialize)
+record VllmBenchMetric {
+    engine           Text
+    load_ms          Float
+    b1_ttft_ms       Float
+    b1_tps           Float
+    b4_tps           Float
+    b8_tps           Float
+    b16_tps          Float
+    prefix_cold_ms   Float
+    prefix_warm_ms   Float
+    prefix_saved_tok Int
+    arena_peak_kb    Int
+    rss_mb           Int
+}
+
 // =========================================================================
 // OpenAI-Compatible Non-Blocking HTTP/1.1 + SSE Continuous-Batching Server
 // =========================================================================
@@ -812,15 +842,18 @@ pub fn run_pure_vllm_server() Int {
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
                         net_close(c.fd)
                     } else if meth == "GET" && path == "/metrics" {
-                        let body = "{\"engine\":\"pure-taut-vllm\",\"total_reqs\":" ++ txt.int_to_text(eng.total_reqs) ++
-                            ",\"total_gen_toks\":" ++ txt.int_to_text(eng.total_gen_toks) ++
-                            ",\"cache_hits\":" ++ txt.int_to_text(eng.pool.cache_hits) ++
-                            ",\"cache_misses\":" ++ txt.int_to_text(eng.pool.cache_misses) ++
-                            ",\"cached_tokens_saved\":" ++ txt.int_to_text(eng.pool.cached_tokens_saved) ++
-                            ",\"blocks_used\":" ++ txt.int_to_text(vllm_scheduler.kv_pool_used_blocks(eng.pool)) ++
-                            ",\"blocks_cached\":" ++ txt.int_to_text(vllm_scheduler.kv_pool_cached_blocks(eng.pool)) ++
-                            ",\"arena_peak_kb\":" ++ txt.int_to_text(eng.ctx.arena.peak_bytes / 1024) ++
-                            ",\"rss_mb\":" ++ txt.int_to_text(gpu_rt.gpu_rss_mb()) ++ "}"
+                        let body = json.to_json_string(VllmMetricsResp {
+                            engine = "pure-taut-vllm",
+                            total_reqs = eng.total_reqs,
+                            total_gen_toks = eng.total_gen_toks,
+                            cache_hits = eng.pool.cache_hits,
+                            cache_misses = eng.pool.cache_misses,
+                            cached_tokens_saved = eng.pool.cached_tokens_saved,
+                            blocks_used = vllm_scheduler.kv_pool_used_blocks(eng.pool),
+                            blocks_cached = vllm_scheduler.kv_pool_cached_blocks(eng.pool),
+                            arena_peak_kb = eng.ctx.arena.peak_bytes / 1024,
+                            rss_mb = gpu_rt.gpu_rss_mb(),
+                        })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
                         net_close(c.fd)
                     } else if meth == "POST" && (path == "/v1/chat/completions" || path == "/v1/completions") {
@@ -1102,7 +1135,21 @@ pub fn run_pure_vllm_bench() Int {
     let rss = gpu_rt.gpu_rss_mb()
     io.println(f"Prefix Cache (long sys): Cold TTFT={ttft_cold:.1f} ms (saved={c_cold} tok) -> Warm Hit TTFT={ttft_warm:.1f} ms (saved={c_warm} tok, arena_peak={eng.ctx.arena.peak_bytes / 1024} KiB, RSS={rss} MiB)")
 
-    io.println(f"JSON_VLLM_METRIC={{\"engine\":\"pure-taut-vllm\",\"load_ms\":{load_ms:.1f},\"b1_ttft_ms\":{ttft1:.1f},\"b1_tps\":{dtps1:.1f},\"b4_tps\":{dtps4:.1f},\"b8_tps\":{dtps8:.1f},\"b16_tps\":{dtps16:.1f},\"prefix_cold_ms\":{ttft_cold:.1f},\"prefix_warm_ms\":{ttft_warm:.1f},\"prefix_saved_tok\":{c_warm},\"arena_peak_kb\":{eng.ctx.arena.peak_bytes / 1024},\"rss_mb\":{rss}}}")
+    let metric_json = json.to_json_string(VllmBenchMetric {
+        engine = "pure-taut-vllm",
+        load_ms,
+        b1_ttft_ms = ttft1,
+        b1_tps = dtps1,
+        b4_tps = dtps4,
+        b8_tps = dtps8,
+        b16_tps = dtps16,
+        prefix_cold_ms = ttft_cold,
+        prefix_warm_ms = ttft_warm,
+        prefix_saved_tok = c_warm,
+        arena_peak_kb = eng.ctx.arena.peak_bytes / 1024,
+        rss_mb = rss,
+    })
+    io.println("JSON_VLLM_METRIC=" ++ metric_json)
     pure_vllm_free(eng)
     0
 }

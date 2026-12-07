@@ -104,7 +104,7 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
     var vids List[Int] = []
     var vbuckets List[Int] = list_filled(CLIP_HASH_SIZE, 0)
 
-    let vn = bytes_len(vocab_bytes)
+    let vn = vocab_bytes.len()
     var p = clip_skip_ws(vocab_bytes, vn, 0)
     if p < vn && (bytes_get(vocab_bytes, p) as Int) == 123 { p += 1 }
     while p < vn {
@@ -137,7 +137,7 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
     var mranks List[Int] = []
     var mbuckets List[Int] = list_filled(CLIP_HASH_SIZE, 0)
 
-    let mn = bytes_len(merges_bytes)
+    let mn = merges_bytes.len()
     var mp = 0
     // Skip first line (`#version: 0.2`)
     while mp < mn && (bytes_get(merges_bytes, mp) as Int) != 10 { mp += 1 }

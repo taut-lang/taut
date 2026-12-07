@@ -147,7 +147,13 @@ pub fn rate_limit_middleware(lim RateLimiter) middleware.Middleware {
         } else {
             let rem = lim.try_acquire()
             if rem < 0 {
-                http.http_json(429, "{\"error\":\"rate limit exceeded\",\"retry_after_sec\":1}")
+                http.http_json(
+                    429,
+                    json.to_json_string(ForgeRateLimitError {
+                        error = "rate limit exceeded",
+                        retry_after_sec = 1,
+                    }),
+                )
                     .with_header("X-RateLimit-Limit", text.int_to_text(lim.capacity))
                     .with_header("X-RateLimit-Remaining", "0")
                     .with_header("Retry-After", "1")
@@ -206,6 +212,51 @@ pub record ForgeError {
 pub record ForgeDeletedResp {
     deleted Bool
     id      Int
+}
+
+@derive(Serialize)
+pub record ForgeRateLimitError {
+    error           Text
+    retry_after_sec Int
+}
+
+@derive(Serialize)
+pub record ForgeHealthResp {
+    status    Text
+    framework Text
+    engine    Text
+    sqlite    Text
+    verified  Bool
+}
+
+@derive(Serialize)
+pub record ForgeH2Probe {
+    protocol    Text
+    frame_bytes Int
+    stream_id   Int
+    verified    Bool
+}
+
+@derive(Serialize)
+pub record ForgeSseBootEvent {
+    kind      Text
+    framework Text
+    status    Text
+}
+
+@derive(Serialize)
+pub record ForgeSseSecurityEvent {
+    kind       Text
+    jwt        Text
+    rbac       Text
+    rate_limit Text
+}
+
+@derive(Serialize)
+pub record ForgeSseStorageEvent {
+    kind              Text
+    engine            Text
+    check_constraints Bool
 }
 
 pub pure fn forge_sign_jwt(username Text, role Text, secret Text) Text {
@@ -520,7 +571,12 @@ pub pure fn forge_ws_upgrade(ctx router.Context) http.HttpResponse {
 pub pure fn forge_h2_probe_json() Text {
     let payload = text_to_bytes("{\"ok\":true,\"proto\":\"h2\"}")
     let frame = http2.h2_encode_frame(http2.H2_FRAME_DATA, http2.H2_FLAG_END_STREAM, 1, payload)
-    "{\"protocol\":\"HTTP/2 (RFC 9113 + HPACK RFC 7541)\",\"frame_bytes\":" ++ text.int_to_text(bytes_len(frame)) ++ ",\"stream_id\":1,\"verified\":true}"
+    json.to_json_string(ForgeH2Probe {
+        protocol = "HTTP/2 (RFC 9113 + HPACK RFC 7541)",
+        frame_bytes = frame.len(),
+        stream_id = 1,
+        verified = true,
+    })
 }
 
 // =========================================================================

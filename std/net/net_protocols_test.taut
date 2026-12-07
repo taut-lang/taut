@@ -24,7 +24,7 @@ fn test_ws_rfc6455_test_vector_and_frame_roundtrip() {
             assert f.opcode == ws.WS_OP_TEXT
             assert f.masked
             assert f.payload == "hello taut ws!"
-            assert f.consumed == bytes_len(masked)
+            assert f.consumed == masked.len()
         }
         Err(_) => { assert false }
     }
@@ -108,7 +108,7 @@ async fn async_nb_echo_once(lfd Int) Int {
     let cfd = await async_net.async_accept_nb(lfd, 2000)
     if cfd < 0 { return -1 }
     let data = await async_net.async_tcp_read(cfd, 1024, 2000)
-    let n = bytes_len(data)
+    let n = data.len()
     let _ = await async_net.async_tcp_write(cfd, data, 2000)
     net_close(cfd)
     n

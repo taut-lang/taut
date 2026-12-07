@@ -283,7 +283,7 @@ pub fn run_pure_moe_bench() Int {
     var e = 0
     while e < n_exp {
         let mbytes = make_uniform_q4_0_bytes(dff, d, 0, f16_his[e])
-        let mlen = bytes_len(mbytes)
+        let mlen = mbytes.len()
         var part = 0
         while part < 3 {
             let dst_off = e * exp_stride + part * mat_bytes

@@ -87,11 +87,7 @@ fn bench_declarative_gpu_graph_tpu(embedded_shlo Text, iters Int) Int {
     let w_bytes = 3.0 * 2048.0 * 8192.0 * 2.0
     let gbs = (w_bytes / 1000000000.0) / (ms / 1000.0)
     let pct_bw = (gbs / 819.0) * 100.0
-    io.println(
-        "DECLARATIVE_GPU_GRAPH_TPU llama3_ffn_b32 ms=" ++ float_to_text(ms)
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " pct_v5e_819GBs=" ++ float_to_text(pct_bw) ++ "% PASS"
-    )
+    io.println(f"DECLARATIVE_GPU_GRAPH_TPU llama3_ffn_b32 ms={ms} eff_GBs={gbs} pct_v5e_819GBs={pct_bw}% PASS")
     x.free()
     nw.free()
     wg.free()
@@ -132,19 +128,7 @@ fn bench_tpu_mxu_bf16(m Int, k Int, n Int, iters Int) Int {
     let p_ms = ((time_now_ns() - tp0) as Float) / ((iters as Float) * 1000000.0)
     let p_tflops = (flops / (p_ms / 1000.0)) / 1000000000000.0
     let p_gbs = (bytes / 1000000000.0) / (p_ms / 1000.0)
-    io.println(
-        "TPU_MXU_BF16 " ++ text.int_to_text(m) ++ "x" ++ text.int_to_text(k) ++ "x" ++ text.int_to_text(n)
-        ++ " ms=" ++ float_to_text(ms)
-        ++ " TFLOPS=" ++ float_to_text(tflops)
-        ++ " pct_197T=" ++ float_to_text((tflops / 197.0) * 100.0) ++ "%"
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " pct_819GBs=" ++ float_to_text((gbs / 819.0) * 100.0) ++ "%"
-        ++ " pipe_ms=" ++ float_to_text(p_ms)
-        ++ " pipe_TFLOPS=" ++ float_to_text(p_tflops)
-        ++ " pipe_pct_197T=" ++ float_to_text((p_tflops / 197.0) * 100.0) ++ "%"
-        ++ " pipe_GBs=" ++ float_to_text(p_gbs)
-        ++ " pipe_pct_819GBs=" ++ float_to_text((p_gbs / 819.0) * 100.0) ++ "%"
-    )
+    io.println(f"TPU_MXU_BF16 {m}x{k}x{n} ms={ms} TFLOPS={tflops} pct_197T={(tflops / 197.0) * 100.0}% eff_GBs={gbs} pct_819GBs={(gbs / 819.0) * 100.0}% pipe_ms={p_ms} pipe_TFLOPS={p_tflops} pipe_pct_197T={(p_tflops / 197.0) * 100.0}% pipe_GBs={p_gbs} pipe_pct_819GBs={(p_gbs / 819.0) * 100.0}%")
     a.free()
     b.free()
     exec.free()
@@ -181,15 +165,7 @@ fn bench_tpu_w8a16_gemv(k Int, n Int, iters Int) Int {
     pout.free()
     let p_ms = ((time_now_ns() - tp0) as Float) / ((iters as Float) * 1000000.0)
     let p_gbs = (bytes / 1000000000.0) / (p_ms / 1000.0)
-    io.println(
-        "TPU_HBM_W8A16_GEMV 1x" ++ text.int_to_text(k) ++ "x" ++ text.int_to_text(n)
-        ++ " ms=" ++ float_to_text(ms)
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " pct_819GBs=" ++ float_to_text((gbs / 819.0) * 100.0) ++ "%"
-        ++ " pipe_ms=" ++ float_to_text(p_ms)
-        ++ " pipe_GBs=" ++ float_to_text(p_gbs)
-        ++ " pipe_pct_819GBs=" ++ float_to_text((p_gbs / 819.0) * 100.0) ++ "%"
-    )
+    io.println(f"TPU_HBM_W8A16_GEMV 1x{k}x{n} ms={ms} eff_GBs={gbs} pct_819GBs={(gbs / 819.0) * 100.0}% pipe_ms={p_ms} pipe_GBs={p_gbs} pipe_pct_819GBs={(p_gbs / 819.0) * 100.0}%")
     x.free()
     wq.free()
     sc.free()
@@ -225,15 +201,7 @@ fn bench_tpu_mxu_int8(m Int, k Int, n Int, iters Int) Int {
     pout.free()
     let p_ms = ((time_now_ns() - tp0) as Float) / ((iters as Float) * 1000000.0)
     let p_tops = (ops / (p_ms / 1000.0)) / 1000000000000.0
-    io.println(
-        "TPU_MXU_INT8 " ++ text.int_to_text(m) ++ "x" ++ text.int_to_text(k) ++ "x" ++ text.int_to_text(n)
-        ++ " ms=" ++ float_to_text(ms)
-        ++ " TOPS=" ++ float_to_text(tops)
-        ++ " pct_394T=" ++ float_to_text((tops / 394.0) * 100.0) ++ "%"
-        ++ " pipe_ms=" ++ float_to_text(p_ms)
-        ++ " pipe_TOPS=" ++ float_to_text(p_tops)
-        ++ " pipe_pct_394T=" ++ float_to_text((p_tops / 394.0) * 100.0) ++ "%"
-    )
+    io.println(f"TPU_MXU_INT8 {m}x{k}x{n} ms={ms} TOPS={tops} pct_394T={(tops / 394.0) * 100.0}% pipe_ms={p_ms} pipe_TOPS={p_tops} pipe_pct_394T={(p_tops / 394.0) * 100.0}%")
     a.free()
     b.free()
     exec.free()
@@ -265,12 +233,7 @@ fn bench_tpu_w4a16_gemv(k Int, n Int, iters Int) Int {
     let ms = (dt_ns as Float) / ((iters as Float) * 1000000.0)
     let bytes = ((k * (n / 2)) as Float)
     let gbs = (bytes / 1000000000.0) / (ms / 1000.0)
-    io.println(
-        "TPU_HBM_W4A16_GEMV 1x" ++ text.int_to_text(k) ++ "x" ++ text.int_to_text(n)
-        ++ " ms=" ++ float_to_text(ms)
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " pct_819GBs=" ++ float_to_text((gbs / 819.0) * 100.0) ++ "%"
-    )
+    io.println(f"TPU_HBM_W4A16_GEMV 1x{k}x{n} ms={ms} eff_GBs={gbs} pct_819GBs={(gbs / 819.0) * 100.0}%")
     x.free()
     wq.free()
     sc.free()
@@ -308,15 +271,7 @@ fn bench_tpu_w4a8_gemv(k Int, n Int, iters Int) Int {
     pout.free()
     let p_ms = ((time_now_ns() - tp0) as Float) / ((iters as Float) * 1000000.0)
     let p_gbs = (bytes / 1000000000.0) / (p_ms / 1000.0)
-    io.println(
-        "TPU_HBM_W4A8_GEMV 1x" ++ text.int_to_text(k) ++ "x" ++ text.int_to_text(n)
-        ++ " ms=" ++ float_to_text(ms)
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " pct_819GBs=" ++ float_to_text((gbs / 819.0) * 100.0) ++ "%"
-        ++ " pipe_ms=" ++ float_to_text(p_ms)
-        ++ " pipe_GBs=" ++ float_to_text(p_gbs)
-        ++ " pipe_pct_819GBs=" ++ float_to_text((p_gbs / 819.0) * 100.0) ++ "%"
-    )
+    io.println(f"TPU_HBM_W4A8_GEMV 1x{k}x{n} ms={ms} eff_GBs={gbs} pct_819GBs={(gbs / 819.0) * 100.0}% pipe_ms={p_ms} pipe_GBs={p_gbs} pipe_pct_819GBs={(p_gbs / 819.0) * 100.0}%")
     x.free()
     wq.free()
     sc.free()
@@ -349,12 +304,7 @@ fn bench_tpu_w4a8_pack_gemv(label Text, k Int, n Int, use_concat Bool, iters Int
     let ms = (dt_ns as Float) / ((iters as Float) * 1000000.0)
     let bytes = (((k / 2) * n) as Float)
     let gbs = (bytes / 1000000000.0) / (ms / 1000.0)
-    io.println(
-        label ++ " 1x" ++ text.int_to_text(k) ++ "x" ++ text.int_to_text(n)
-        ++ " ms=" ++ float_to_text(ms)
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " pct_819GBs=" ++ float_to_text((gbs / 819.0) * 100.0) ++ "%"
-    )
+    io.println(f"{label} 1x{k}x{n} ms={ms} eff_GBs={gbs} pct_819GBs={(gbs / 819.0) * 100.0}%")
     x.free()
     wp.free()
     sc.free()
@@ -423,21 +373,7 @@ fn bench_tpu_llama3_gqa16(
     let p_gbs = (total_w_bytes / 1000000000.0) / (p_ms / 1000.0)
     let p_tflops = (total_flops / (p_ms / 1000.0)) / 1000000000000.0
     let p_pct = (t_min_ms / p_ms) * 100.0
-    io.println(
-        "BENCH_TPU_GQA16 " ++ name
-        ++ " seq=" ++ text.int_to_text(seq)
-        ++ " full_ms=" ++ float_to_text(full_ms)
-        ++ " tok_s=" ++ float_to_text(tok_s)
-        ++ " TFLOPS=" ++ float_to_text(tflops)
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " t_min_ms=" ++ float_to_text(t_min_ms)
-        ++ " pct_silicon=" ++ float_to_text(pct_silicon) ++ "%"
-        ++ " pipe_ms=" ++ float_to_text(p_ms)
-        ++ " pipe_tok_s=" ++ float_to_text(p_tok_s)
-        ++ " pipe_TFLOPS=" ++ float_to_text(p_tflops)
-        ++ " pipe_GBs=" ++ float_to_text(p_gbs)
-        ++ " pipe_pct=" ++ float_to_text(p_pct) ++ "%"
-    )
+    io.println(f"BENCH_TPU_GQA16 {name} seq={seq} full_ms={full_ms} tok_s={tok_s} TFLOPS={tflops} eff_GBs={gbs} t_min_ms={t_min_ms} pct_silicon={pct_silicon}% pipe_ms={p_ms} pipe_tok_s={p_tok_s} pipe_TFLOPS={p_tflops} pipe_GBs={p_gbs} pipe_pct={p_pct}%")
     x0.free()
     n1.free()
     n2.free()
@@ -497,16 +433,7 @@ fn bench_tpu_llama3_fused16(
     let t_cmp_ms = (total_flops / 197000000000000.0) * 1000.0
     let t_min_ms = if t_mem_ms > t_cmp_ms { t_mem_ms } else { t_cmp_ms }
     let pct_silicon = (t_min_ms / full_ms) * 100.0
-    io.println(
-        "BENCH_TPU_FUSED16 " ++ name
-        ++ " seq=" ++ text.int_to_text(seq)
-        ++ " full_ms=" ++ float_to_text(full_ms)
-        ++ " tok_s=" ++ float_to_text(tok_s)
-        ++ " TFLOPS=" ++ float_to_text(tflops)
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " t_min_ms=" ++ float_to_text(t_min_ms)
-        ++ " pct_silicon=" ++ float_to_text(pct_silicon) ++ "%"
-    )
+    io.println(f"BENCH_TPU_FUSED16 {name} seq={seq} full_ms={full_ms} tok_s={tok_s} TFLOPS={tflops} eff_GBs={gbs} t_min_ms={t_min_ms} pct_silicon={pct_silicon}%")
     x0.free()
     n1.free()
     n2.free()
@@ -561,16 +488,7 @@ fn bench_tpu_llama3_full16(name Text, n_layers Int where self > 0, seq Int where
     let t_cmp_ms = (total_flops / 197000000000000.0) * 1000.0
     let t_min_ms = if t_mem_ms > t_cmp_ms { t_mem_ms } else { t_cmp_ms }
     let pct_silicon = (t_min_ms / full_ms) * 100.0
-    io.println(
-        "BENCH_TPU_FULL16 " ++ name
-        ++ " seq=" ++ text.int_to_text(seq)
-        ++ " full_ms=" ++ float_to_text(full_ms)
-        ++ " tok_s=" ++ float_to_text(tok_s)
-        ++ " TFLOPS=" ++ float_to_text(tflops)
-        ++ " eff_GBs=" ++ float_to_text(gbs)
-        ++ " t_min_ms=" ++ float_to_text(t_min_ms)
-        ++ " pct_silicon=" ++ float_to_text(pct_silicon) ++ "%"
-    )
+    io.println(f"BENCH_TPU_FULL16 {name} seq={seq} full_ms={full_ms} tok_s={tok_s} TFLOPS={tflops} eff_GBs={gbs} t_min_ms={t_min_ms} pct_silicon={pct_silicon}%")
     x0.free()
     n1.free()
     wq.free()
@@ -588,18 +506,13 @@ fn bench_tpu_llama3_full16(name Text, n_layers Int where self > 0, seq Int where
 fn main() Int {
     io.println("=== Taut Native Google Cloud TPU Engine (Declarative @gpu.graph + Direct libtpu.so PJRT) ===")
     let embedded_shlo = gpu_embedded_stablehlo()
-    io.println("EMBEDDED_STABLEHLO_BYTES=" ++ text.int_to_text(len(embedded_shlo)))
+    io.println(f"EMBEDDED_STABLEHLO_BYTES={len(embedded_shlo)}")
 
     if !tpu.tpu_init() {
         io.println("Google Cloud TPU PJRT plugin (`libtpu.so`) not detected on this host (expected on macOS).")
         return 0
     }
-    io.println(
-        "TPU_DEVICE platform=\"" ++ tpu.tpu_platform_name()
-        ++ "\" kind=\"" ++ tpu.tpu_device_kind()
-        ++ "\" count=" ++ text.int_to_text(tpu.tpu_device_count())
-        ++ " PJRT=v" ++ text.int_to_text(tpu.tpu_pjrt_major()) ++ "." ++ text.int_to_text(tpu.tpu_pjrt_minor())
-    )
+    io.println(f"TPU_DEVICE platform=\"{tpu.tpu_platform_name()}\" kind=\"{tpu.tpu_device_kind()}\" count={tpu.tpu_device_count()} PJRT=v{tpu.tpu_pjrt_major()}.{tpu.tpu_pjrt_minor()}")
 
     // 1. Exact Numerical Verification of Taut StableHLO BF16 Matmul on real Google TPU MXU!
     let vm = 64
@@ -636,7 +549,7 @@ fn main() Int {
         r += 1
     }
     assert(max_err < 0.05)
-    io.println("VERIFY_TPU_MXU_BF16 64x64x64 max_err=" ++ float_to_text(max_err) ++ " PASS")
+    io.println(f"VERIFY_TPU_MXU_BF16 64x64x64 max_err={max_err} PASS")
     // 1A. Verify 4-Step On-Device Chained PJRT Async Pipeline (`x_{t+1} = x_t @ B` in HBM, exact bit match vs sync!)
     var s1 = mm_exec.run_2(ta.handle, tb.handle, vm * vn, tpu.TPU_BF16)
     var s2 = mm_exec.run_2(s1.handle, tb.handle, vm * vn, tpu.TPU_BF16)
@@ -656,7 +569,7 @@ fn main() Int {
         if d > chain_err { chain_err = d }
         ci += 1
     }
-    io.println("VERIFY_TPU_ASYNC_CHAIN 4step_64x64x64 max_err=" ++ float_to_text(chain_err) ++ " PASS")
+    io.println(f"VERIFY_TPU_ASYNC_CHAIN 4step_64x64x64 max_err={chain_err} PASS")
     assert(chain_err == 0.0)
     s1.free()
     s2.free()
@@ -708,7 +621,7 @@ fn main() Int {
         }
         r += 1
     }
-    io.println("VERIFY_TPU_W4A16 64x64x64 max_err=" ++ float_to_text(w4_err) ++ " PASS")
+    io.println(f"VERIFY_TPU_W4A16 64x64x64 max_err={w4_err} PASS")
     assert(w4_err < 0.05)
 
     // 1C. Exact Numerical Verification of Taut **W4A8 INT8 MXU** (`i4 -> i8` + dynamic per-row `i8` -> 394 TOPS INT8 MXU!)
@@ -734,7 +647,7 @@ fn main() Int {
         }
         r += 1
     }
-    io.println("VERIFY_TPU_W4A8 64x64x64 max_err=" ++ float_to_text(w4a8_err) ++ " PASS")
+    io.println(f"VERIFY_TPU_W4A8 64x64x64 max_err={w4a8_err} PASS")
     assert(w4a8_err < 0.05)
     w4a8_c.free()
     w4a8_exec.free()
@@ -779,7 +692,7 @@ fn main() Int {
         }
         r += 1
     }
-    io.println("VERIFY_TPU_W4A8_PACKED 64x64x64 max_err=" ++ float_to_text(wp_err) ++ " PASS")
+    io.println(f"VERIFY_TPU_W4A8_PACKED 64x64x64 max_err={wp_err} PASS")
     assert(wp_err < 0.05)
     wp_b.free()
     wp_c.free()

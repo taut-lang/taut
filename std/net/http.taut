@@ -684,7 +684,7 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
                 if wn < 0 || !res.keep_alive {
                     alive = false
                 } else {
-                    let cur_len = bytes_len(rbuf)
+                    let cur_len = rbuf.len()
                     if consumed < cur_len {
                         let rem = cur_len - consumed
                         var next_b = bytes_filled(rem, 0)
@@ -898,8 +898,8 @@ pub fn http_serve_multiplexed(
                             conn_fds[slot] = conn_fds[last]
                             conn_bufs[slot] = conn_bufs[last]
                         }
-                        conn_fds = list_pop_shrink(conn_fds)
-                        conn_bufs = list_pop_shrink(conn_bufs)
+                        discard conn_fds.pop()
+                        discard conn_bufs.pop()
                     }
                 }
             }
@@ -1067,9 +1067,9 @@ pub fn http_serve_multiplexed_hardened(
                             conn_bufs[slot] = conn_bufs[last]
                             conn_last_ms[slot] = conn_last_ms[last]
                         }
-                        conn_fds = list_pop_shrink(conn_fds)
-                        conn_bufs = list_pop_shrink(conn_bufs)
-                        conn_last_ms = list_pop_shrink(conn_last_ms)
+                        discard conn_fds.pop()
+                        discard conn_bufs.pop()
+                        discard conn_last_ms.pop()
                     }
                 }
             }
@@ -1091,9 +1091,9 @@ pub fn http_serve_multiplexed_hardened(
                         conn_bufs[k] = conn_bufs[last]
                         conn_last_ms[k] = conn_last_ms[last]
                     }
-                    conn_fds = list_pop_shrink(conn_fds)
-                    conn_bufs = list_pop_shrink(conn_bufs)
-                    conn_last_ms = list_pop_shrink(conn_last_ms)
+                    discard conn_fds.pop()
+                    discard conn_bufs.pop()
+                    discard conn_last_ms.pop()
                 } else {
                     k += 1
                 }

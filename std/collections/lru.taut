@@ -156,7 +156,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         if fl > 0 {
             slot = self.free_list[fl - 1]
             mutate self {
-                self.free_list = list_pop_shrink(self.free_list)
+                discard self.free_list.pop()
             }
             self.keys[slot] = key
             self.vals[slot] = val

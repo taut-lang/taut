@@ -3,7 +3,7 @@
 //   - 4-ary cache-line-friendly layout (half the tree depth & ~40% fewer cache misses vs binary heap)
 //   - Branchless 2-level tournament child selection + Floyd bottom-up sift-down on `pop`
 //   - O(1) `peek`, O(log_4 n) `push` / `pop` / `replace`, O(n) Floyd bottom-up `from_list`
-//   - Zero heap node allocations (contiguous `List[T]` with Perceus in-place `push` & `list_pop_shrink`)
+//   - Zero heap node allocations (contiguous `List[T]` with Perceus in-place `.push()` & `.pop()`)
 //   - Z3-verified loop invariants eliminate 100% of inner sift bounds checks!
 
 import std.core.types
@@ -416,10 +416,10 @@ impl[T ops.Ord] MinHeap[T] {
         mutate self {
             let last_idx = n - 1
             if last_idx == 0 {
-                self.data = list_pop_shrink(self.data)
+                discard self.data.pop()
             } else {
                 let last = self.data[last_idx]
-                self.data = list_pop_shrink(self.data)
+                discard self.data.pop()
                 heap_sift_down_bottom_min(self.data, last_idx, last)
             }
         }
@@ -522,10 +522,10 @@ impl[T ops.Ord] MaxHeap[T] {
         mutate self {
             let last_idx = n - 1
             if last_idx == 0 {
-                self.data = list_pop_shrink(self.data)
+                discard self.data.pop()
             } else {
                 let last = self.data[last_idx]
-                self.data = list_pop_shrink(self.data)
+                discard self.data.pop()
                 heap_sift_down_bottom_max(self.data, last_idx, last)
             }
         }

@@ -89,13 +89,13 @@ impl serde.Serializer for WireSerializer {
 
     pub pure fn emit_bytes(inout self, v Bytes) {
         self.buf = bytes_push(self.buf, WIRE_TAG_BYTES)
-        push_u32_le(self.buf, bytes_len(v))
+        push_u32_le(self.buf, v.len())
         self.buf = bytes_append(self.buf, v)
     }
 
     pub pure fn begin_record(inout self, name Text, field_count Int) {
         self.buf = bytes_push(self.buf, WIRE_TAG_RECORD)
-        let off = bytes_len(self.buf)
+        let off = self.buf.len()
         push_u32_le(self.buf, 0)
         self.rec_count_offs = push(self.rec_count_offs, off)
         self.rec_field_cnts = push(self.rec_field_cnts, 0)
@@ -115,8 +115,8 @@ impl serde.Serializer for WireSerializer {
             let off = self.rec_count_offs[d - 1]
             let cnt = self.rec_field_cnts[d - 1]
             self.buf = bytes_write_u32_le(self.buf, off, cnt)
-            self.rec_count_offs = list_pop_shrink(self.rec_count_offs)
-            self.rec_field_cnts = list_pop_shrink(self.rec_field_cnts)
+            discard self.rec_count_offs.pop()
+            discard self.rec_field_cnts.pop()
         }
     }
 
@@ -150,7 +150,7 @@ impl WireDeserializer {
     }
 
     pure fn read_u8(inout self) Result[Int, serde.SerdeError] {
-        if self.pos >= bytes_len(self.raw) {
+        if self.pos >= self.raw.len() {
             return Err(serde.serde_err(self.pos, "unexpected end of wire input"))
         }
         let b = bytes_get(self.raw, self.pos) as Int
@@ -159,7 +159,7 @@ impl WireDeserializer {
     }
 
     pure fn read_u32(inout self) Result[Int, serde.SerdeError] {
-        if self.pos + 4 > bytes_len(self.raw) {
+        if self.pos + 4 > self.raw.len() {
             return Err(serde.serde_err(self.pos, "unexpected end of wire u32"))
         }
         let v = bytes_read_u32_le(self.raw, self.pos) as Int
@@ -168,7 +168,7 @@ impl WireDeserializer {
     }
 
     pure fn read_i64(inout self) Result[Int, serde.SerdeError] {
-        if self.pos + 8 > bytes_len(self.raw) {
+        if self.pos + 8 > self.raw.len() {
             return Err(serde.serde_err(self.pos, "unexpected end of wire i64"))
         }
         let v = bytes_read_u64_le(self.raw, self.pos) as Int
@@ -178,7 +178,7 @@ impl WireDeserializer {
 
     pure fn read_str_raw(inout self) Result[Text, serde.SerdeError] {
         let slen = self.read_u32()?
-        if slen < 0 || self.pos + slen > bytes_len(self.raw) {
+        if slen < 0 || self.pos + slen > self.raw.len() {
             return Err(serde.serde_err(self.pos, "wire string length out of bounds"))
         }
         let s = bytes_slice_to_text(self.raw, self.pos, self.pos + slen)
@@ -188,14 +188,14 @@ impl WireDeserializer {
 
     pure fn pop_rem(inout self) {
         if len(self.rem_stack) > 0 {
-            self.rem_stack = list_pop_shrink(self.rem_stack)
+            discard self.rem_stack.pop()
         }
     }
 }
 
 impl serde.Deserializer for WireDeserializer {
     pub pure fn is_next_null(inout self) Bool {
-        if self.pos < bytes_len(self.raw) && (bytes_get(self.raw, self.pos) as Int) == WIRE_TAG_NULL {
+        if self.pos < self.raw.len() && (bytes_get(self.raw, self.pos) as Int) == WIRE_TAG_NULL {
             self.pos += 1
             return true
         }
@@ -246,7 +246,7 @@ impl serde.Deserializer for WireDeserializer {
             return Err(serde.serde_err(self.pos, "expected wire bytes"))
         }
         let blen = self.read_u32()?
-        if blen < 0 || self.pos + blen > bytes_len(self.raw) {
+        if blen < 0 || self.pos + blen > self.raw.len() {
             return Err(serde.serde_err(self.pos, "wire bytes length out of bounds"))
         }
         var out = bytes_filled(blen, 0)
@@ -296,7 +296,7 @@ impl serde.Deserializer for WireDeserializer {
         }
         if tag == WIRE_TAG_TEXT || tag == WIRE_TAG_BYTES {
             let n = self.read_u32()?
-            if n < 0 || self.pos + n > bytes_len(self.raw) {
+            if n < 0 || self.pos + n > self.raw.len() {
                 return Err(serde.serde_err(self.pos, "wire skip length out of bounds"))
             }
             self.pos += n
