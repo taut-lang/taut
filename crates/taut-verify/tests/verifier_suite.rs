@@ -157,9 +157,9 @@ pub fn shift_safe(inout d Date)
             let fake = repo_root.join(format!("examples/protocols/__{}.taut", name));
             let mut ov = BTreeMap::new();
             ov.insert(fake.clone(), src.to_string());
-            taut_syntax::load_package_with_overlays(
+            taut_pkg::load_package_with_overlays(
                 &fake,
-                taut_syntax::LoadMode::Production,
+                taut_pkg::LoadMode::Production,
                 &BTreeMap::new(),
                 &ov,
             )
@@ -805,7 +805,7 @@ pub fn bad_index_assign() Int {
         ];
         for f in files {
             let path = bench_dir.join(f);
-            let prog = taut_syntax::load_program_with_imports(&path)
+            let prog = taut_pkg::load_program_with_imports(&path)
                 .unwrap_or_else(|e| panic!("failed to load benchmark `{}`: {}", f, e));
             let rep = check_program(&prog);
             assert!(
@@ -1384,7 +1384,7 @@ pub fn bad_dec(n Int where self >= 1) Int {
             .and_then(|p| p.parent())
             .expect("workspace root");
         let adv_path = ws_root.join("examples/refinements/advanced_verification.taut");
-        let prog = taut_syntax::load_program_with_imports(&adv_path).unwrap();
+        let prog = taut_pkg::load_program_with_imports(&adv_path).unwrap();
         let db = IncrementalDb::new();
         db.set_file("advanced_verification.taut", std::fs::read_to_string(&adv_path).unwrap());
         let rep = db.check_file("advanced_verification.taut").unwrap();
@@ -1676,7 +1676,7 @@ pub pure fn bad_hof(x Range[1, 10]) Range[2, 20] {
             .and_then(|p| p.parent())
             .expect("workspace root");
         let adv_path = ws_root.join("examples/refinements/advanced_verification.taut");
-        let prog = taut_syntax::load_program_with_imports(&adv_path).unwrap();
+        let prog = taut_pkg::load_program_with_imports(&adv_path).unwrap();
 
         begin_proof_recording();
         let rep = check_program(&prog);
@@ -8291,9 +8291,9 @@ pure fn paired_against_incomplete_base() Bool { true }
             .unwrap()
             .parent()
             .unwrap();
-        let prog = taut_syntax::load_package(
+        let prog = taut_pkg::load_package(
             &repo_root.join("examples/protocols/fenced_lease.taut"),
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
         )
         .expect("load fenced_lease.taut");
         let vrep = check_program(&prog);
@@ -8339,7 +8339,7 @@ pub fn use_legacy(r LegacyNamedGhost) Int {
             .parent()
             .unwrap();
         let eb_path = repo_root.join("examples/protocols/effect_budget_protocol.taut");
-        let eb_prog = taut_syntax::load_package(&eb_path, taut_syntax::LoadMode::Production)
+        let eb_prog = taut_pkg::load_package(&eb_path, taut_pkg::LoadMode::Production)
             .expect("load effect_budget_protocol.taut");
         let eb_rec = eb_prog
             .items
@@ -8586,9 +8586,9 @@ pub fn bad_runtime_assert(s Ledger) Int {
             "examples/protocols/fenced_lease.taut",
             "examples/dast_os_kernel/kernel_v2.taut",
         ] {
-            let prog = taut_syntax::load_package(
+            let prog = taut_pkg::load_package(
                 &repo_root.join(rel),
-                taut_syntax::LoadMode::Production,
+                taut_pkg::LoadMode::Production,
             )
             .unwrap_or_else(|e| panic!("load {rel}: {e}"));
             let mc = check_program_protocols(&prog);
@@ -9234,7 +9234,7 @@ pub pure fn run() helpers.Positive {
 "#,
         )
         .unwrap();
-        let prog_qual = taut_syntax::load_package(&ok_qual, taut_syntax::LoadMode::Production).unwrap();
+        let prog_qual = taut_pkg::load_package(&ok_qual, taut_pkg::LoadMode::Production).unwrap();
         let r_qual = check_program(&prog_qual);
         assert!(r_qual.ok, "qualified import must pass: {:?}", r_qual.diagnostics);
 
@@ -9247,7 +9247,7 @@ pub pure fn a() h.Positive { h.double_pos(h.BASE) }
 "#,
         )
         .unwrap();
-        let r_alias = check_program(&taut_syntax::load_package(&ok_forms, taut_syntax::LoadMode::Production).unwrap());
+        let r_alias = check_program(&taut_pkg::load_package(&ok_forms, taut_pkg::LoadMode::Production).unwrap());
         assert!(r_alias.ok, "aliased import must pass: {:?}", r_alias.diagnostics);
 
         let ok_sel = tmp.join("ok_sel.taut");
@@ -9258,7 +9258,7 @@ pub pure fn a(x Positive) Positive { double_pos(x) }
 "#,
         )
         .unwrap();
-        let r_sel = check_program(&taut_syntax::load_package(&ok_sel, taut_syntax::LoadMode::Production).unwrap());
+        let r_sel = check_program(&taut_pkg::load_package(&ok_sel, taut_pkg::LoadMode::Production).unwrap());
         assert!(r_sel.ok, "selective import must pass: {:?}", r_sel.diagnostics);
 
         let ok_glob = tmp.join("ok_glob.taut");
@@ -9269,7 +9269,7 @@ pub pure fn a() Positive { double_pos(BASE) }
 "#,
         )
         .unwrap();
-        let r_glob = check_program(&taut_syntax::load_package(&ok_glob, taut_syntax::LoadMode::Production).unwrap());
+        let r_glob = check_program(&taut_pkg::load_package(&ok_glob, taut_pkg::LoadMode::Production).unwrap());
         assert!(r_glob.ok, "glob import must pass: {:?}", r_glob.diagnostics);
 
         // (c) Unqualified access with `import helpers` MUST FAIL with E0108 (both fn AND type AND const)!
@@ -9282,7 +9282,7 @@ pub pure fn a() Positive { double_pos(BASE) }
         ] {
             let f = tmp.join(format!("bad_{}.taut", label.replace(' ', "_")));
             std::fs::write(&f, body).unwrap();
-            let prog = taut_syntax::load_package(&f, taut_syntax::LoadMode::Production).unwrap();
+            let prog = taut_pkg::load_package(&f, taut_pkg::LoadMode::Production).unwrap();
             let rep = check_program(&prog);
             assert!(
                 !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0108"),
@@ -9295,7 +9295,7 @@ pub pure fn a() Positive { double_pos(BASE) }
         // (d) Legacy string-path import `import "helpers.taut"` MUST FAIL with E0109!
         let bad_legacy = tmp.join("bad_legacy.taut");
         std::fs::write(&bad_legacy, "import \"helpers.taut\"\npub pure fn bad() Int { 1 }\n").unwrap();
-        let err_legacy = taut_syntax::load_package(&bad_legacy, taut_syntax::LoadMode::Production).unwrap_err();
+        let err_legacy = taut_pkg::load_package(&bad_legacy, taut_pkg::LoadMode::Production).unwrap_err();
         assert!(
             err_legacy.contains("E0109"),
             "legacy string-path import must fail with E0109, got: {}",
@@ -9621,9 +9621,9 @@ pub fn main() Int { 0 }
 "#
             .to_string(),
         );
-        let gpu_prog = taut_syntax::load_package_with_overlays(
+        let gpu_prog = taut_pkg::load_package_with_overlays(
             &gpu_path,
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
             &BTreeMap::new(),
             &ov,
         )
@@ -9691,7 +9691,7 @@ pub fn main() Int { 0 }
         )
         .unwrap();
         let iso_prog =
-            taut_syntax::load_package(&iso_tmp, taut_syntax::LoadMode::Production)
+            taut_pkg::load_package(&iso_tmp, taut_pkg::LoadMode::Production)
                 .expect("isolation package must load");
         let iso_rep = check_program(&iso_prog);
         let _ = std::fs::remove_dir_all(&iso_tmp);
@@ -9762,9 +9762,9 @@ pub fn main() Int {
 "#,
         )
         .unwrap();
-        let col_prog = taut_syntax::load_package(
+        let col_prog = taut_pkg::load_package(
             &tmp.join("main.taut"),
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
         )
         .expect("collision-free dual-domain package must load");
         let col_rep = check_program(&col_prog);
@@ -9889,9 +9889,9 @@ pub fn main() Int {
 "#,
         )
         .unwrap();
-        let ok_prog = taut_syntax::load_package(
+        let ok_prog = taut_pkg::load_package(
             &tmp.join("main_ok.taut"),
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
         )
         .expect("pub import facade consumer must load");
         let ok_rep = check_program(&ok_prog);
@@ -9913,9 +9913,9 @@ pub fn bad() Int { 0 }
 "#,
         )
         .unwrap();
-        let bad_prog = taut_syntax::load_package(
+        let bad_prog = taut_pkg::load_package(
             &tmp.join("main_bad_attr.taut"),
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
         )
         .expect("bad_attr test must parse");
         let bad_rep = check_program(&bad_prog);
@@ -9939,9 +9939,9 @@ pub fn bad() Int { 0 }
             "import reexp.extpkg.helper\n\npub fn run_dir() Int { helper.ext_val() }\n",
         )
         .unwrap();
-        let dir_prog = taut_syntax::load_package(
+        let dir_prog = taut_pkg::load_package(
             &tmp.join("dirpkg/a_user.taut"),
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
         )
         .expect("multi-file directory pub import order-independence must load");
         let dir_rep = check_program(&dir_prog);
@@ -10140,7 +10140,7 @@ pub fn bad_seq(n Int where self >= 1 && self <= 10) Int {
             .unwrap()
             .parent()
             .unwrap();
-        let members = taut_syntax::resolve_workspace_member_dirs(repo_root)
+        let members = taut_pkg::resolve_workspace_member_dirs(repo_root)
             .expect("resolve workspace members");
         assert!(members.len() >= 4);
 
@@ -10154,13 +10154,13 @@ pub fn bad_seq(n Int where self >= 1 && self <= 10) Int {
             let folder = m.file_name().unwrap();
             let dst = exported.join(folder);
             let (pkg_name, locked, digest) =
-                taut_syntax::export_standalone_package_repo(m, &dst)
+                taut_pkg::export_standalone_package_repo(m, &dst)
                     .expect("standalone repo export must succeed");
             assert!(!pkg_name.is_empty() && locked >= 1 && digest.len() == 64);
-            let verified = taut_syntax::verify_lockfile(&dst)
+            let verified = taut_pkg::verify_lockfile(&dst)
                 .expect("exported standalone repo lockfile must verify");
             assert!(verified >= 1);
-            let audit = taut_syntax::audit_package(&dst).expect("audit_package must succeed");
+            let audit = taut_pkg::audit_package(&dst).expect("audit_package must succeed");
             assert!(
                 audit.errors.is_empty(),
                 "exported standalone repo `{}` failed publish audit: {:?}",
@@ -10206,9 +10206,9 @@ pub fn main() Int {
         )
         .unwrap();
 
-        let prog = taut_syntax::load_package(
+        let prog = taut_pkg::load_package(
             &consumer.join("main.taut"),
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
         )
         .expect("outside consumer importing all 4 exported standalone repos must load");
         let rep = check_program(&prog);
@@ -10378,9 +10378,9 @@ pub fn bad_async_send(c Cell[Int]) {
             let fake = root_dir.join(format!("examples/dast_mini/__{}.taut", name));
             let mut ov = std::collections::BTreeMap::new();
             ov.insert(fake.clone(), src.to_string());
-            taut_syntax::load_package_with_overlays(
+            taut_pkg::load_package_with_overlays(
                 &fake,
-                taut_syntax::LoadMode::Production,
+                taut_pkg::LoadMode::Production,
                 &std::collections::BTreeMap::new(),
                 &ov,
             )
@@ -11269,17 +11269,17 @@ pub fn main(v NonEmpty[0]) Int {
         )
         .unwrap();
 
-        let intra = taut_syntax::load_package(&pkg_a.join("main.taut"), taut_syntax::LoadMode::Production)
+        let intra = taut_pkg::load_package(&pkg_a.join("main.taut"), taut_pkg::LoadMode::Production)
             .expect("intra-package pub(pkg) load must succeed");
         let intra_rep = check_program(&intra);
         assert!(intra_rep.ok, "intra-package pub(pkg) must verify: {:?}", intra_rep.diagnostics);
 
-        let cross_ok = taut_syntax::load_package(&pkg_c.join("main.taut"), taut_syntax::LoadMode::Production)
+        let cross_ok = taut_pkg::load_package(&pkg_c.join("main.taut"), taut_pkg::LoadMode::Production)
             .expect("cross-package pub load must succeed");
         let cross_ok_rep = check_program(&cross_ok);
         assert!(cross_ok_rep.ok, "cross-package pub must verify: {:?}", cross_ok_rep.diagnostics);
 
-        let cross_err = taut_syntax::load_package(&pkg_b.join("main.taut"), taut_syntax::LoadMode::Production);
+        let cross_err = taut_pkg::load_package(&pkg_b.join("main.taut"), taut_pkg::LoadMode::Production);
         let has_e0105 = match cross_err {
             Err(msg) => msg.contains("E0105"),
             Ok(prog) => {

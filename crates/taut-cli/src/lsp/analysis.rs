@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
-use taut_syntax::{LoadMode, load_package_with_overlays, parse_with_recovery};
+use taut_syntax::{parse_with_recovery};
+use taut_pkg::{LoadMode, load_package_with_overlays};
 
 impl LspServer {
     pub(super) fn overlays(&self) -> BTreeMap<PathBuf, String> {
@@ -52,7 +53,7 @@ impl LspServer {
             let overlays = self.overlays();
             let loaded = if let Some(path) = &doc.path {
                 if path.exists() || path.parent().is_some_and(|p| p.exists()) {
-                    let mode = if taut_syntax::is_test_source_file(path) {
+                    let mode = if taut_pkg::is_test_source_file(path) {
                         LoadMode::Test
                     } else {
                         LoadMode::Production

@@ -5,11 +5,8 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(feature = "jit")]
 use taut_codegen::JitProgram;
-use taut_syntax::{
-    DocBlockMode, DocCodeBlock, Item, LoadMode, extract_html_blocks, extract_markdown_blocks,
-    has_literate_directive, has_no_run_directive, is_html_path, is_literate_module_path,
-    is_markdown_path, load_package, load_package_with_overlays, parse,
-};
+use taut_syntax::{DocBlockMode, DocCodeBlock, Item, extract_html_blocks, extract_markdown_blocks, has_literate_directive, has_no_run_directive, is_html_path, is_literate_module_path, is_markdown_path, parse};
+use taut_pkg::{LoadMode, load_package, load_package_with_overlays};
 use crate::verify_program_cached;
 
 static DOCTEST_COUNTER: AtomicUsize = AtomicUsize::new(0);

@@ -849,6 +849,20 @@ impl CheckerCtx {
                 let (k_diags, k_proofs) = crate::gpu_graph::verify_gpu_kernel_safety(&inlined_f);
                 self.diagnostics.extend(k_diags);
                 self.proofs.extend(k_proofs);
+                if let Some(attr) = crate::gpu_writes::bounded_attribute(&inlined_f) {
+                    let wgsl_f = crate::gpu_graph::fold_gpu_target_capabilities_in_fn(
+                        &inlined_f, false, false, true,
+                    );
+                    let (w_diags, w_proofs) = crate::gpu_graph::verify_gpu_kernel_safety(&wgsl_f);
+                    let contract = if w_diags.is_empty()
+                        && w_proofs.iter().any(|p| p.obligation.starts_with("E0843 disjoint-write"))
+                    {
+                        crate::gpu_writes::dispatch_contract(&wgsl_f, attr)
+                    } else {
+                        Err("kernel lacks its bounded write proof".into())
+                    };
+                    self.kernel_dispatch_contracts.insert(f.name.clone(), contract);
+                }
             } else if crate::gpu_graph::has_device_attr(&f.attrs) {
                 for p in &f.params { self.check_kernel_precision(f, &p.ty, p.span); }
                 if let Some(ret) = &f.ret_ty { self.check_kernel_precision(f, ret, f.span); }

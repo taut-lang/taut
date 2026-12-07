@@ -52,7 +52,12 @@ fn emit_llvm_ir_units_inner(
     let prepared = crate::lower_interfaces::prepare_program_for_codegen_with_mir(
         program,
         precomputed_mir,
-        |p| crate::gpu_shader::inline_embedded_gpu_shaders_with_mir(p, precomputed_mir),
+        |p| {
+            let ga = precomputed_mir
+                .map(|m| m.gpu_analysis())
+                .unwrap_or_else(|| taut_verify::check_program(p).mir.gpu_analysis());
+            crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &ga)
+        },
     )?;
     let program = &prepared.program;
     let layouts = LayoutTable::compute(&prepared);

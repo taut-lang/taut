@@ -4,6 +4,10 @@ use crate::smt::{SmtOutcome, SmtSort, solve_raw_smtlib};
 use crate::{Diagnostic, ProofRecord, ProofTier};
 use std::collections::BTreeMap;
 use taut_syntax::*;
+pub use taut_syntax::gpu_ir::{
+    GpuDispatchBinding as DispatchBinding, GpuDispatchContract as DispatchContract,
+    bounded_attribute, gpu_attr_dims as dims, wgsl_geometry,
+};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -344,32 +348,6 @@ fn scalar_type(name: &str) -> Ty {
         _ => Ty::Data,
     }
 }
-fn dims(attr: &Attr, prefix: &str) -> Result<Option<[i64; 3]>> {
-    let mut sizes = [None; 3];
-    for a in &attr.args {
-        let Some(key) = &a.key else { continue };
-        let Some(axis) = key.strip_prefix(prefix) else {
-            continue;
-        };
-        let i = match axis {
-            "x" => 0,
-            "y" => 1,
-            "z" => 2,
-            _ => return Err(format!("unknown {key}")),
-        };
-        let ExprKind::Int(n) = a.value.kind else {
-            return Err(format!("{key} must be an integer literal"));
-        };
-        if !(1..=i32::MAX as i64).contains(&n) || sizes[i].replace(n).is_some() {
-            return Err(format!("invalid or repeated {key}"));
-        }
-    }
-    match sizes {
-        [None, None, None] => Ok(None),
-        [Some(x), Some(y), Some(z)] => Ok(Some([x, y, z])),
-        _ => Err(format!("supply all three {prefix} dimensions")),
-    }
-}
 
 enum WriteCheck {
     Disjoint(String),
@@ -547,39 +525,6 @@ fn analyze(f: &FnDecl, attr: &Attr) -> Result<WriteCheck> {
         "E0843 disjoint-write for {} within grid {grid:?}{shape} (per output buffer, assuming entry contracts)",
         f.name
     )))
-}
-
-pub fn bounded_attribute(f: &FnDecl) -> Option<&Attr> {
-    f.attrs.iter().find(|a| {
-        a.name == "gpu.kernel"
-            && a.args.iter().any(|v| {
-                v.key
-                    .as_deref()
-                    .is_some_and(|k| k.starts_with("grid_") || k.starts_with("group_"))
-            })
-    })
-}
-
-pub fn wgsl_geometry(attr: &Attr) -> Result<([i64; 3], [i64; 3])> {
-    let grid = dims(attr, "grid_")?.ok_or("missing grid")?;
-    let group = dims(attr, "group_")?.unwrap_or_else(|| {
-        let x = (1..=64).rev().find(|n| grid[0] % n == 0).unwrap();
-        [x, 1, 1]
-    });
-    Ok((grid, group))
-}
-
-#[derive(serde::Serialize)]
-pub struct DispatchBinding {
-    bytes: u64,
-    storage: bool,
-    writable: bool,
-}
-#[derive(serde::Serialize)]
-pub struct DispatchContract {
-    grid: [i64; 3],
-    group: [i64; 3],
-    bindings: Vec<DispatchBinding>,
 }
 
 /// Called after normal kernel verification. Bound *all* memory accesses over

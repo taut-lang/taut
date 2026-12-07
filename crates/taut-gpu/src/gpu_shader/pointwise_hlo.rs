@@ -99,8 +99,8 @@ pub(super) fn emit(f: &FnDecl) -> Option<String> {
     if outputs.next().is_some() || f.body.tail.is_some() {
         return None;
     }
-    let extent = if let Some(attr) = taut_verify::gpu_writes::bounded_attribute(f) {
-        let ([n, 1, 1], _) = taut_verify::gpu_writes::wgsl_geometry(attr).ok()? else {
+    let extent = if let Some(attr) = taut_syntax::gpu_ir::bounded_attribute(f) {
+        let ([n, 1, 1], _) = taut_syntax::gpu_ir::wgsl_geometry(attr).ok()? else {
             return None;
         };
         n.to_string()

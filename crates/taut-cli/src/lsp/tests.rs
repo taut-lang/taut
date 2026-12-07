@@ -504,7 +504,7 @@ pub pure fn inspect_tensor(t Tensor[1, 1, 2, 3, 4, DType = Float16]) Int {
         let me_src = std::fs::read_to_string(&me_path).expect("read matching_engine.taut");
 
         // 1. Correct implementation (`examples/dogfood/matching_engine.taut` with `apply_partial_fill`) -> PASS in CLI & LSP
-        let ok_prog = taut_syntax::load_program_with_imports(&me_path).expect("load matching_engine.taut");
+        let ok_prog = taut_pkg::load_program_with_imports(&me_path).expect("load matching_engine.taut");
         let ok_rep = taut_verify::check_program(&ok_prog);
         assert!(ok_rep.ok, "correct matching_engine.taut must verify cleanly: {:?}", ok_rep.diagnostics);
 
@@ -549,9 +549,9 @@ pub pure fn inspect_tensor(t Tensor[1, 1, 2, 3, 4, DType = Float16]) Int {
         let mut overlays = BTreeMap::new();
         let canon_me = std::fs::canonicalize(&me_path).unwrap();
         overlays.insert(canon_me.clone(), buggy_src.clone());
-        let buggy_prog = taut_syntax::load_package_with_overlays(
+        let buggy_prog = taut_pkg::load_package_with_overlays(
             &canon_me,
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
             &BTreeMap::new(),
             &overlays,
         )

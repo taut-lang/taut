@@ -107,11 +107,11 @@ fn evolution_lock_ledger_and_expand_contract_sql_codegen() {
         .parent()
         .and_then(|p| p.parent())
         .expect("workspace root");
-    let v1 = taut_syntax::load_program_with_imports(
+    let v1 = taut_pkg::load_program_with_imports(
         &ws_root.join("examples/dast_os_kernel/kernel_v1.taut"),
     )
     .unwrap();
-    let v2 = taut_syntax::load_program_with_imports(
+    let v2 = taut_pkg::load_program_with_imports(
         &ws_root.join("examples/dast_os_kernel/kernel_v2.taut"),
     )
     .unwrap();

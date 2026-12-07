@@ -508,11 +508,11 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v20";
+pub const VERIFY_CACHE_VERSION: &str = "v21";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v8";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v9";
 const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 2048;
@@ -1593,9 +1593,9 @@ mod tests {
             let fake = repo_root.join(format!("examples/dast_mini/__{}.taut", name));
             let mut ov = BTreeMap::new();
             ov.insert(fake.clone(), src.to_string());
-            taut_syntax::load_package_with_overlays(
+            taut_pkg::load_package_with_overlays(
                 &fake,
-                taut_syntax::LoadMode::Production,
+                taut_pkg::LoadMode::Production,
                 &BTreeMap::new(),
                 &ov,
             )
@@ -1757,9 +1757,9 @@ pub fn check_inc(x Float) Float
             let fake = repo_root.join(format!("examples/protocols/__{}.taut", name));
             let mut ov = BTreeMap::new();
             ov.insert(fake.clone(), src.to_string());
-            taut_syntax::load_package_with_overlays(
+            taut_pkg::load_package_with_overlays(
                 &fake,
-                taut_syntax::LoadMode::Production,
+                taut_pkg::LoadMode::Production,
                 &BTreeMap::new(),
                 &ov,
             )

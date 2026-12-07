@@ -1,14 +1,28 @@
-use crate::ast::*;
-use crate::parser::parse_with_file_id;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use taut_syntax::ast::*;
+use taut_syntax::parser::parse_with_file_id;
+use taut_syntax::{ParseError, Span};
 
-pub(super) const MAX_PARSED_AST_CACHE_ENTRIES: usize = 1024;
+/// Load a `.taut` source file or package directory and recursively resolve all imports
+/// (`import pkg.subpkg [as alias]`, `import pkg.subpkg.*`,
+/// `import pkg.subpkg.{A, B as C}`), then run `taut_syntax::expand_program`.
+pub fn load_program_with_imports(entry: &Path) -> Result<Program, String> {
+    load_package(entry, LoadMode::Production)
+}
 
-pub(super) fn parse_with_file_id_cached(src: &str, file_id: u32) -> Result<Program, crate::ParseError> {
+/// Load a `.taut` source file or package directory in test mode (including `*_test.taut` and `@test fn`
+/// for the root package while loading imported dependencies in production mode).
+pub fn load_program_for_test(entry: &Path) -> Result<Program, String> {
+    load_package(entry, LoadMode::Test)
+}
+
+pub(crate) const MAX_PARSED_AST_CACHE_ENTRIES: usize = 1024;
+
+pub(crate) fn parse_with_file_id_cached(src: &str, file_id: u32) -> Result<Program, ParseError> {
     static AST_CACHE: OnceLock<Mutex<HashMap<(u32, [u8; 32]), Program>>> = OnceLock::new();
     let mut hasher = Sha256::new();
     hasher.update(src.as_bytes());
@@ -252,7 +266,7 @@ impl TautManifest {
     }
 }
 
-pub(super) fn parse_toml_str_array(raw: &str) -> Vec<String> {
+pub(crate) fn parse_toml_str_array(raw: &str) -> Vec<String> {
     let inner = raw.trim().trim_start_matches('[').trim_end_matches(']');
     inner
         .split(',')
@@ -332,7 +346,7 @@ pub fn resolve_workspace_member_dirs(start: &Path) -> Result<Vec<PathBuf>, Strin
     Ok(out)
 }
 
-pub(super) fn strip_toml_comment(line: &str) -> &str {
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut in_str = false;
     let mut escaped = false;
     for (i, ch) in line.char_indices() {
@@ -355,7 +369,7 @@ pub(super) fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-pub(super) fn unquote_toml_str(s: &str) -> String {
+pub(crate) fn unquote_toml_str(s: &str) -> String {
     let s = s.trim();
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
         s[1..s.len() - 1]
@@ -403,10 +417,10 @@ pub fn is_test_source_file(path: &Path) -> bool {
         .is_some_and(|n| n.ends_with("_test.taut") || n.ends_with("_test.taut.md"))
 }
 
-pub(super) fn is_package_source_file(path: &Path) -> bool {
+pub(crate) fn is_package_source_file(path: &Path) -> bool {
     path.is_file()
         && (path.extension().and_then(|e| e.to_str()) == Some("taut")
-            || crate::literate::is_literate_module_path(path))
+            || taut_syntax::literate::is_literate_module_path(path))
 }
 
 /// Discover all Taut package directories recursively under `root`, stopping at nested
@@ -419,11 +433,11 @@ pub fn discover_test_packages(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-pub(super) fn discover_packages_rec(dir: &Path, is_root: bool, out: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(crate) fn discover_packages_rec(dir: &Path, is_root: bool, out: &mut Vec<PathBuf>) -> Result<(), String> {
     if !dir.is_dir() {
         if dir.is_file()
             && (dir.extension().and_then(|e| e.to_str()) == Some("taut")
-                || crate::literate::is_markdown_path(dir))
+                || taut_syntax::literate::is_markdown_path(dir))
         {
             out.push(dir.to_path_buf());
         }
@@ -463,33 +477,33 @@ pub(super) fn discover_packages_rec(dir: &Path, is_root: bool, out: &mut Vec<Pat
 
 /// Export table for a loaded package/module.
 #[derive(Debug, Clone, Default)]
-pub(super) struct PackageExports {
+pub(crate) struct PackageExports {
     #[allow(dead_code)]
-    pub(super) package_id: u32,
+    pub(crate) package_id: u32,
     /// Package root ID (shared across all subpackages under the same `taut.toml` or `std/` root).
-    pub(super) pkg_root_id: u32,
+    pub(crate) pkg_root_id: u32,
     /// All package IDs whose files belong to this logical package (includes preloaded sibling files).
-    pub(super) included_pkgs: BTreeSet<u32>,
-    pub(super) stem: String,
+    pub(crate) included_pkgs: BTreeSet<u32>,
+    pub(crate) stem: String,
     /// Publicly exported symbol name -> actual lowered/resolved symbol name in merged `Program`.
-    pub(super) pub_symbols: BTreeMap<String, String>,
+    pub(crate) pub_symbols: BTreeMap<String, String>,
     /// Package-private (`pub(pkg)`) symbol name -> actual lowered/resolved symbol name.
-    pub(super) pkg_symbols: BTreeMap<String, String>,
+    pub(crate) pkg_symbols: BTreeMap<String, String>,
     /// Publicly exported symbol name -> defining package ID(s) for strict visibility checking.
-    pub(super) pub_symbol_pkgs: BTreeMap<String, BTreeSet<u32>>,
+    pub(crate) pub_symbol_pkgs: BTreeMap<String, BTreeSet<u32>>,
     /// All top-level symbol names defined in this package (pub + pub(pkg) + private) for clearer diagnostics.
-    pub(super) all_symbols: BTreeSet<String>,
+    pub(crate) all_symbols: BTreeSet<String>,
     /// Publicly exported attribute short name -> canonical resolved attribute ID
     /// (e.g. `"get" -> "std.web.app.get"` or `"kernel" -> "gpu.kernel"`).
-    pub(super) pub_attrs: BTreeMap<String, String>,
+    pub(crate) pub_attrs: BTreeMap<String, String>,
     /// Package-private (`pub(pkg)`) attribute short name -> canonical resolved attribute ID.
-    pub(super) pkg_attrs: BTreeMap<String, String>,
+    pub(crate) pkg_attrs: BTreeMap<String, String>,
     /// All attribute short names declared in this package (pub + pub(pkg) + private) for `E0105` privacy checks.
-    pub(super) all_attrs: BTreeSet<String>,
+    pub(crate) all_attrs: BTreeSet<String>,
 }
 
 impl PackageExports {
-    pub(super) fn effective_for_caller(&self, caller_root_id: u32) -> Self {
+    pub(crate) fn effective_for_caller(&self, caller_root_id: u32) -> Self {
         let mut out = self.clone();
         if caller_root_id != 0 && self.pkg_root_id == caller_root_id {
             for (k, v) in &self.pkg_symbols {
@@ -502,7 +516,7 @@ impl PackageExports {
         out
     }
 
-    pub(super) fn included_pkgs_vec(&self) -> Vec<u32> {
+    pub(crate) fn included_pkgs_vec(&self) -> Vec<u32> {
         let mut out: Vec<u32> = self.included_pkgs.iter().copied().collect();
         if out.is_empty() && self.package_id != 0 {
             out.push(self.package_id);
@@ -510,7 +524,7 @@ impl PackageExports {
         out
     }
 
-    pub(super) fn pkgs_for_symbol(&self, sym: &str) -> Vec<u32> {
+    pub(crate) fn pkgs_for_symbol(&self, sym: &str) -> Vec<u32> {
         if let Some(ps) = self.pub_symbol_pkgs.get(sym) {
             if !ps.is_empty() {
                 return ps.iter().copied().collect();
@@ -522,56 +536,56 @@ impl PackageExports {
 
 /// Per-file namespace bindings created by its `import` statements.
 #[derive(Debug, Clone, Default)]
-pub(super) struct LocalBindings {
+pub(crate) struct LocalBindings {
     /// Namespace alias (e.g. `math` from `import demo.math` or `m` from `import demo.math as m`)
     /// -> `(stem, pub_symbol_map, all_symbols)`
-    pub(super) namespaces: BTreeMap<String, PackageExports>,
+    pub(crate) namespaces: BTreeMap<String, PackageExports>,
     /// Direct unqualified symbol aliases (from `import pkg.{A as B}` or collision-mangled imports):
     /// local_name -> (target_name, allowed_pkg_ids; empty = same-package collision rename)
-    pub(super) direct_aliases: BTreeMap<String, (String, Vec<u32>)>,
+    pub(crate) direct_aliases: BTreeMap<String, (String, Vec<u32>)>,
     /// Direct unqualified attributes visible in this file (from same package, `import pkg.*`,
     /// `import pkg.{attr}`, or `import pkg.{attr as local}`): local_name -> canonical_attr_id.
-    pub(super) direct_attrs: BTreeMap<String, String>,
+    pub(crate) direct_attrs: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum PackageKey {
+pub(crate) enum PackageKey {
     Dir(PathBuf),
     File(PathBuf),
 }
 
-pub(super) struct ProjectLoader {
-    pub(super) visited: BTreeMap<PackageKey, PackageExports>,
+pub(crate) struct ProjectLoader {
+    pub(crate) visited: BTreeMap<PackageKey, PackageExports>,
     /// Per-file pre-indexed exports populated in Phase 1b so transitive imports back into an
     /// already-parsed sibling file of an in-progress directory package (e.g. `std/nn/gpu.taut`
     /// imported from `std/gpu/tensor.taut` while `std/nn/` is loading) still resolve cleanly!
-    pub(super) file_exports: BTreeMap<PathBuf, PackageExports>,
-    pub(super) loading: BTreeSet<PackageKey>,
-    pub(super) loaded_files: BTreeSet<PathBuf>,
-    pub(super) source_files: Vec<String>,
-    pub(super) file_packages: Vec<u32>,
-    pub(super) file_pkg_roots: Vec<u32>,
-    pub(super) pkg_root_ids: BTreeMap<PathBuf, u32>,
-    pub(super) test_file_ids: Vec<u32>,
-    pub(super) file_visibility: Vec<FileVisibility>,
-    pub(super) next_package_id: u32,
+    pub(crate) file_exports: BTreeMap<PathBuf, PackageExports>,
+    pub(crate) loading: BTreeSet<PackageKey>,
+    pub(crate) loaded_files: BTreeSet<PathBuf>,
+    pub(crate) source_files: Vec<String>,
+    pub(crate) file_packages: Vec<u32>,
+    pub(crate) file_pkg_roots: Vec<u32>,
+    pub(crate) pkg_root_ids: BTreeMap<PathBuf, u32>,
+    pub(crate) test_file_ids: Vec<u32>,
+    pub(crate) file_visibility: Vec<FileVisibility>,
+    pub(crate) next_package_id: u32,
     /// Tracks already-claimed global function overload signatures in `out_items` so distinct
     /// packages defining identical `(fn_name, erased_param_sig)` don't collide at codegen time,
     /// while intra-package and complementary cross-package overloads (e.g. `abs(Int)` + `abs(Float)`)
     /// merge cleanly without mangling!
-    pub(super) global_fn_sigs: BTreeMap<String, BTreeSet<String>>,
-    pub(super) global_const_names: BTreeSet<String>,
-    pub(super) global_type_aliases: BTreeMap<String, TypeAliasDecl>,
-    pub(super) global_type_alias_names: BTreeSet<String>,
-    pub(super) out_items: Vec<Item>,
-    pub(super) build_config: BTreeMap<String, String>,
-    pub(super) file_overlays: BTreeMap<PathBuf, String>,
+    pub(crate) global_fn_sigs: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) global_const_names: BTreeSet<String>,
+    pub(crate) global_type_aliases: BTreeMap<String, TypeAliasDecl>,
+    pub(crate) global_type_alias_names: BTreeSet<String>,
+    pub(crate) out_items: Vec<Item>,
+    pub(crate) build_config: BTreeMap<String, String>,
+    pub(crate) file_overlays: BTreeMap<PathBuf, String>,
     /// Root & workspace-level `[patch.<dep>]` overrides (applied transitively across all deps).
-    pub(super) root_patches: BTreeMap<String, (PathBuf, DepSpec)>,
+    pub(crate) root_patches: BTreeMap<String, (PathBuf, DepSpec)>,
     /// Workspace member name -> directory map (for zero-config monorepo imports).
-    pub(super) workspace_members_map: BTreeMap<String, PathBuf>,
+    pub(crate) workspace_members_map: BTreeMap<String, PathBuf>,
     /// Diagnostics collected during module-qualified attribute resolution (`E0216` / `E0105`).
-    pub(super) attr_diagnostics: Vec<ComptimeDiagnostic>,
+    pub(crate) attr_diagnostics: Vec<ComptimeDiagnostic>,
 }
 
 /// Load a `.taut` file OR a Taut package directory in `Production` or `Test` mode, resolving all
@@ -666,8 +680,8 @@ pub fn load_package_with_overlays(
         // so sibling files share private declarations (Loom directory-as-package semantics!).
         let has_manifest_in_parent = manifest.is_some();
         let is_test_entry = mode == LoadMode::Test && is_test_source_file(&canon);
-        let is_standalone_md =
-            crate::literate::is_markdown_path(&canon) && !crate::literate::is_literate_module_path(&canon);
+        let is_standalone_md = taut_syntax::literate::is_markdown_path(&canon)
+            && !taut_syntax::literate::is_literate_module_path(&canon);
         if !is_standalone_md && (has_manifest_in_parent || is_test_entry) {
             let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
             loader.load_dir_package(&parent_canon, mode, manifest.as_ref(), true)?;
@@ -687,15 +701,13 @@ pub fn load_package_with_overlays(
         comptime_items: Vec::new(),
         comptime_diagnostics: loader.attr_diagnostics,
         comptime_artifacts: BTreeMap::new(),
-     node_provenance: Default::default() };
-    crate::eval_cfg_attrs(&mut prog);
-    crate::comptime::expand_comptime_and_macros(&mut prog)?;
-    crate::expand_derives(&mut prog);
-    crate::assign_node_ids(&mut prog);
+        node_provenance: Default::default(),
+    };
+    taut_syntax::expand_program(&mut prog)?;
     Ok(prog)
 }
 
-pub(super) enum ResolvedImportTarget {
+pub(crate) enum ResolvedImportTarget {
     Dir(PathBuf),
     File(PathBuf),
     /// Dotted import where the last segment is an exported item inside the resolved package
@@ -704,7 +716,7 @@ pub(super) enum ResolvedImportTarget {
     ItemInFile { file: PathBuf, item: String },
 }
 
-pub(super) fn canonical_attr_id(a: &AttrDecl, file_path: &Path, manifest: Option<&TautManifest>) -> String {
+pub(crate) fn canonical_attr_id(a: &AttrDecl, file_path: &Path, manifest: Option<&TautManifest>) -> String {
     for ma in &a.attrs {
         if ma.name == "builtin_attr" {
             if let Some(arg) = ma.args.first() {
@@ -753,7 +765,7 @@ pub(super) fn canonical_attr_id(a: &AttrDecl, file_path: &Path, manifest: Option
     }
 }
 
-pub(super) fn source_file_stem(path: &Path) -> String {
+pub(crate) fn source_file_stem(path: &Path) -> String {
     if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
         if let Some(base) = name.strip_suffix(".taut.md") {
             return base.to_string();
@@ -773,3 +785,363 @@ mod rewrite;
 pub use pkg_ops::*;
 use loader::*;
 use rewrite::*;
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use taut_syntax::parse;
+
+    #[test]
+    fn resolves_recursive_imports_utf8_and_loop_control() {
+        let dir = std::env::temp_dir().join(format!("taut_import_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mylib")).unwrap();
+        fs::write(
+            dir.join("mylib/base.taut"),
+            "pub fn greet() Text { \"你好 Taut\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("mylib/helper.taut"),
+            "import mylib.base\npub fn count_to(n Int) Int {\n  var i = 0\n  while i < n {\n    i += 1\n    if i == 2 { continue }\n    if i == 5 { break }\n  }\n  i\n}\n",
+        )
+        .unwrap();
+        let entry = dir.join("app.taut");
+        fs::write(
+            &entry,
+            "import mylib.helper\nimport mylib.base\npub fn main() Int { helper.count_to(10) }\n",
+        )
+        .unwrap();
+
+        let prog = load_program_with_imports(&entry).expect("should load with imports");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(prog.items.len(), 3);
+        if let Item::Fn(f) = &prog.items[0] {
+            assert_eq!(f.name, "greet");
+            if let Some(tail) = &f.body.tail {
+                assert_eq!(tail.kind, ExprKind::Str("你好 Taut".into()));
+            } else {
+                panic!("expected tail str");
+            }
+        } else {
+            panic!("expected greet first");
+        }
+    }
+
+    #[test]
+    fn loads_directory_packages_and_discovers_tests() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("examples/modules_demo");
+        let pkgs = discover_test_packages(&root).expect("discover_test_packages must succeed");
+        assert_eq!(pkgs.len(), 2, "expected app & util packages under root boundary; got {:?}", pkgs);
+        let nested_pkgs = discover_test_packages(&root.join("mathlib"))
+            .expect("nested mathlib module discovery must succeed");
+        assert_eq!(nested_pkgs.len(), 1, "expected mathlib package; got {:?}", nested_pkgs);
+
+        let prod = load_package(&root.join("app"), LoadMode::Production)
+            .expect("production load of modules_demo/app must succeed");
+        assert!(
+            !prod.items.iter().any(|i| matches!(i, Item::Fn(f) if f.is_test)),
+            "production mode must strip inline test fns"
+        );
+        assert!(prod.items.iter().any(|i| matches!(i, Item::Fn(f) if f.name == "main")));
+
+        let test_prog = load_package(&root.join("mathlib"), LoadMode::Test)
+            .expect("test load of modules_demo/mathlib must succeed");
+        assert!(!test_prog.test_file_ids.is_empty(), "mathlib_test.taut must be marked as test file");
+        assert!(
+            test_prog.items.iter().any(|i| matches!(i, Item::Fn(f) if f.is_test)),
+            "test mode must load test fn items"
+        );
+    }
+
+    #[test]
+    fn binary_package_bundle_private_git_auth_and_workspace_members() {
+        let ws_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..");
+        let members = resolve_workspace_member_dirs(&ws_root)
+            .expect("workspace member dirs must resolve cleanly");
+        assert!(
+            members.len() >= 4,
+            "expected at least 4 ecosystem workspace members, got {:?}",
+            members
+        );
+
+        let bearer = build_git_auth_args("https://git.corp.internal/org/repo.git", Some("ghp_secret123"));
+        assert_eq!(bearer, vec!["-c", "http.extraHeader=Authorization: Bearer ghp_secret123"]);
+        let basic = build_git_auth_args("https://git.corp.internal/org/repo.git", Some("x-access-token:tok"));
+        assert_eq!(basic.len(), 2);
+        assert!(basic[1].starts_with("http.extraHeader=Authorization: Basic "));
+        assert!(build_git_auth_args("git@git.corp.internal:org/repo.git", Some("tok")).is_empty());
+        assert!(build_git_auth_args("https://git.corp.internal/org/repo.git", None).is_empty());
+
+        let tmp = std::env::temp_dir().join(format!("taut_bin_pkg_test_{}", std::process::id()));
+        let src_dir = tmp.join("src_pkg");
+        let dst_dir = tmp.join("dst_pkg");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(src_dir.join("assets")).unwrap();
+        std::fs::write(
+            src_dir.join("taut.toml"),
+            "[package]\nname = \"binpkg\"\nversion = \"0.1.0\"\ninclude = [\"assets/blob.bin\"]\n",
+        )
+        .unwrap();
+        std::fs::write(src_dir.join("lib.taut"), "pub pure fn id(x Int) Int { x }\n").unwrap();
+        let raw_bin: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, 0xFE, 0x42, 0x13, 0x37];
+        std::fs::write(src_dir.join("assets/blob.bin"), &raw_bin).unwrap();
+
+        let (digest, bundle_json) = pack_package_json(&src_dir, "binpkg", "0.1.0")
+            .expect("pack_package_json must encode binary assets via base64");
+        assert!(bundle_json.contains("\"encoding\": \"base64\""));
+        let unpacked_digest = unpack_package_json(bundle_json.as_bytes(), &dst_dir, Some(&digest))
+            .expect("unpack_package_json must decode binary assets and verify SHA-256");
+        assert_eq!(unpacked_digest, digest);
+        assert_eq!(std::fs::read(dst_dir.join("assets/blob.bin")).unwrap(), raw_bin);
+
+        assert!(unpack_package_json(bundle_json.as_bytes(), &dst_dir, Some("0000000000000000")).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn structured_quote_splicing_and_pure_taut_generic_enum_and_json_derives() {
+        let quote_src = r#"
+pub record Point {
+    x Int
+    y Int
+}
+
+comptime fn gen_accessor(info TypeInfo) QuoteItems {
+    let T = type_of(info.name)
+    let f0 = info.fields[0].name
+    let f1 = info.fields[1].name
+    let sum_e = quote expr { unquote_field(p, f0) + unquote_field(p, f1) }
+    let items_a = quote items {
+        pub pure fn point_sum(p T) Int {
+            unquote(sum_e)
+        }
+    }
+    let items_b = quote items {
+        pub pure fn point_field_count() Int {
+            var n = 0
+            comptime for f in info.fields {
+                n = n + 1
+            }
+            n
+        }
+    }
+    items_a ++ items_b
+}
+
+comptime {
+    gen_accessor(type_info[Point]())
+}
+"#;
+        let qprog = parse(quote_src).expect("structured quote splicing must parse & expand");
+        let fn_names: Vec<_> = qprog
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Fn(f) => Some(f.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(fn_names.contains(&"point_sum"), "expected point_sum in {:?}", fn_names);
+        assert!(fn_names.contains(&"point_field_count"), "expected point_field_count in {:?}", fn_names);
+
+        let tmp = std::env::temp_dir().join(format!("taut_pure_derive_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let entry = tmp.join("main.taut");
+        std::fs::write(
+            &entry,
+            r#"import std.core.ops
+import std.core.types.{Positive}
+import std.encoding.serde
+import std.encoding.json
+
+@derive(Eq, Hash, Display)
+pub record Pair[A, B] {
+    first A
+    second B
+}
+
+@derive(Eq, Hash, Display, ToJson, FromJson)
+@serde.tag("kind")
+pub enum Shape {
+    Empty
+    Circle(Int)
+}
+
+@derive(ToJson, FromJson, JsonSchema)
+pub record Config {
+    @serde.rename("max_retries")
+    @doc("Retry cap")
+    retries Positive
+    @serde.skip_if_none
+    label Option[Text]
+}
+"#,
+        )
+        .unwrap();
+        let loaded = load_package(&entry, LoadMode::Production).expect("pure-Taut derives must load cleanly");
+        let has_impl = |target_prefix: &str, iface: &str| {
+            loaded.items.iter().any(|it| match it {
+                Item::Impl(imp) => {
+                    imp.target_ty.display_name().starts_with(target_prefix)
+                        && imp.interface.as_ref().is_some_and(|i| i.display_name() == iface)
+                }
+                _ => false,
+            })
+        };
+        assert!(has_impl("Pair[A, B]", "Eq"));
+        assert!(has_impl("Pair[A, B]", "Hash"));
+        assert!(has_impl("Pair[A, B]", "Display"));
+        assert!(has_impl("Shape", "Eq"));
+        assert!(has_impl("Shape", "Hash"));
+        assert!(has_impl("Shape", "Display"));
+        assert!(has_impl("Shape", "ToJson"));
+        assert!(has_impl("Shape", "FromJson"));
+        assert!(has_impl("Config", "ToJson"));
+        assert!(has_impl("Config", "FromJson"));
+        assert!(has_impl("Config", "JsonSchema"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn package_audit_passes_workspace_and_rejects_leaked_git_secret_or_missing_asset() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let members = resolve_workspace_member_dirs(repo_root).expect("workspace members");
+        assert!(members.len() >= 4, "expected all 4 ecosystem packages");
+        for m in &members {
+            let report = audit_package(m).expect("workspace package audit");
+            assert!(
+                report.ok && report.errors.is_empty(),
+                "workspace package `{}` failed audit: {:?}",
+                report.package,
+                report.errors
+            );
+        }
+
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_audit_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join("taut.toml"),
+            r#"[package]
+name = "leaky_pkg"
+version = "0.1.0"
+include = ["missing_native.c"]
+
+[registries.corp]
+url = "https://bot:ghp_supersecret123@registry.example.com"
+
+[dependencies.priv_dep]
+git = "https://oauth2:glpat-secret999@gitlab.example.com/team/priv.git"
+"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.join("lib.taut"), "pub fn ok() Int { 1 }\n").unwrap();
+        std::fs::write(tmp.join("taut.lock"), "version = 1\n# tampered\n").unwrap();
+
+        let bad = audit_package(&tmp).expect("audit report");
+        assert!(!bad.ok, "expected audit failure on secret/asset/lockfile violations");
+        assert!(bad.errors.iter().any(|e| e.contains("missing_native.c")));
+        assert!(bad.errors.iter().any(|e| e.contains("[registries.corp].url")));
+        assert!(bad.errors.iter().any(|e| e.contains("priv_dep")));
+        assert!(bad.errors.iter().any(|e| e.contains("taut.lock")));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn split_repo_export_bundles_all_workspace_packages_with_native_shims_and_lockfiles() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let members = resolve_workspace_member_dirs(repo_root).expect("workspace members");
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_split_export_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        for m in &members {
+            let folder = m.file_name().unwrap();
+            let dst = tmp.join(folder);
+            let (pkg_name, locked, digest) =
+                export_standalone_package_repo(m, &dst).expect("standalone export must succeed");
+            assert!(!pkg_name.is_empty() && locked >= 1 && digest.len() == 64);
+            assert!(dst.join("taut.toml").is_file());
+            assert!(dst.join("taut.lock").is_file());
+            let lock_txt = std::fs::read_to_string(dst.join("taut.lock")).unwrap();
+            assert!(
+                lock_txt.contains("source = \"path:.\""),
+                "exported taut.lock must use portable `path:.` root source, got:\n{}",
+                lock_txt
+            );
+            let relocated = tmp.join(format!("{}_relocated", folder.to_string_lossy()));
+            std::fs::rename(&dst, &relocated).unwrap();
+            assert!(
+                verify_lockfile(&relocated).is_ok(),
+                "exported taut.lock must verify after relocating directory"
+            );
+            std::fs::rename(&relocated, &dst).unwrap();
+            if pkg_name == "taut_desktop" {
+                assert!(dst.join("webview_linux.c").is_file());
+                assert!(dst.join("webview_windows.c").is_file());
+                assert!(dst.join("webview_macos.m").is_file());
+            }
+            if pkg_name == "taut_ai" {
+                assert!(dst.join("nccl_shim.c").is_file());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn literate_markdown_loads_directly_and_supports_taut_md_module_imports() {
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_literate_import_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let lib_md = tmp.join("calc.taut.md");
+        std::fs::write(
+            &lib_md,
+            "# Calc Library\n\nProse before code.\n\n```taut\npub pure fn triple(x Int) Int { x * 3 }\n```\n",
+        )
+        .unwrap();
+
+        let app_md = tmp.join("guide.md");
+        std::fs::write(
+            &app_md,
+            "# Guide\n\n```bash\necho hello\n```\n\n```taut\nimport calc\npub fn main() Int { calc.triple(14) }\n```\n\n```taut,compile_fail\nthis is not valid syntax @@@\n```\n",
+        )
+        .unwrap();
+
+        let prog = load_program_with_imports(&app_md).expect("literate .md importing .taut.md must load");
+        let fns: Vec<(&str, usize)> = prog
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Fn(f) => Some((f.name.as_str(), f.span.line)),
+                _ => None,
+            })
+            .collect();
+        assert!(fns.contains(&("triple", 6)), "expected triple at line 6, got {:?}", fns);
+        assert!(fns.contains(&("main", 9)), "expected main at line 9, got {:?}", fns);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

@@ -10,7 +10,6 @@ mod pointwise_hlo;
 
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
-use taut_verify::VerifiedMir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShaderTarget {
@@ -2354,14 +2353,14 @@ fn prepare_gpu_program(
     has_f16: bool,
     is_wgsl: bool,
 ) -> Program {
-    let inlined = taut_verify::gpu_graph::inline_gpu_device_calls(program);
-    taut_verify::gpu_graph::fold_gpu_target_capabilities(&inlined, has_subgroups, has_f16, is_wgsl)
+    let inlined = taut_syntax::gpu_ir::inline_gpu_device_calls(program);
+    taut_syntax::gpu_ir::fold_gpu_target_capabilities(&inlined, has_subgroups, has_f16, is_wgsl)
 }
 
 /// Emits Apple Metal Shading Language (`.metal`) for all `@gpu.struct` records,
 /// `@gpu.kernel` compute functions (including `threadgroup` shared memory & barriers),
 /// and AST-fused `@gpu.graph` kernels in `program`.
-pub fn emit_msl(program: &Program, verified: &VerifiedMir) -> String {
+pub fn emit_msl(program: &Program, verified: &GpuProgramAnalysis) -> String {
     let prepared = prepare_gpu_program(program, true, true, false);
     let program = &prepared;
     let msl = emit_shaders(program, verified, ShaderTarget::Msl);
@@ -2396,7 +2395,7 @@ pub fn emit_msl(program: &Program, verified: &VerifiedMir) -> String {
 /// Emits NVIDIA CUDA C++ / PTX-ready compute kernels (`.cu`) with native `__half` / `__nv_bfloat16`,
 /// warp shuffle reductions (`__shfl_xor_sync`), `__dp4a`, `__shared__` memory, `__syncthreads()`,
 /// and Tensor Core `mma.sync.aligned.m16n8k16` / `nvcuda::wmma::mma_sync`!
-pub fn emit_cuda(program: &Program, verified: &VerifiedMir) -> String {
+pub fn emit_cuda(program: &Program, verified: &GpuProgramAnalysis) -> String {
     let msl = emit_msl(program, verified);
     let tgraphs = crate::tensor_graph::compile_tensor_graphs(program);
     let mut out = String::new();
@@ -2631,7 +2630,7 @@ pub fn emit_cuda(program: &Program, verified: &VerifiedMir) -> String {
 /// Export a tensor graph, or straight-line Float32 kernels that fully overwrite
 /// a single one-dimensional output. Other raw kernels require dispatch semantics
 /// (for example barriers or partial writes) that this tensor ABI cannot express.
-pub fn emit_stablehlo(program: &Program, _verified: &VerifiedMir) -> Result<String, String> {
+pub fn emit_stablehlo(program: &Program, _verified: &GpuProgramAnalysis) -> Result<String, String> {
     let graphs = crate::tensor_graph::compile_tensor_graphs(program);
     if let Some(graph) = graphs.first() {
         return Ok(crate::tensor_graph::emit_tensor_graph_stablehlo(graph));
@@ -2658,8 +2657,8 @@ pub fn emit_stablehlo(program: &Program, _verified: &VerifiedMir) -> Result<Stri
 }
 
 fn bounded_workgroup(f: &FnDecl) -> Option<[i64; 3]> {
-    if let Some(attr) = taut_verify::gpu_writes::bounded_attribute(f) {
-        if let Ok((_, group)) = taut_verify::gpu_writes::wgsl_geometry(attr) {
+    if let Some(attr) = taut_syntax::gpu_ir::bounded_attribute(f) {
+        if let Ok((_, group)) = taut_syntax::gpu_ir::wgsl_geometry(attr) {
             return Some(group);
         }
     }
@@ -2698,7 +2697,7 @@ fn bounded_workgroup(f: &FnDecl) -> Option<[i64; 3]> {
 }
 
 /// Emits Vulkan 1.3 GLSL 460 compute shader source (`.comp`, directly compilable to SPIR-V via `glslc`)!
-pub fn emit_spirv_glsl(program: &Program, _verified: &VerifiedMir) -> String {
+pub fn emit_spirv_glsl(program: &Program, _verified: &GpuProgramAnalysis) -> String {
     let prepared = prepare_gpu_program(program, false, false, false);
     let program = &prepared;
     let mut body = String::new();
@@ -2807,8 +2806,8 @@ pub fn emit_spirv_glsl(program: &Program, _verified: &VerifiedMir) -> String {
 }
 
 /// The graph shader ABIs currently expose binary16, bfloat16 and binary32 activations.
-pub fn validate_graph_export_precision(mir: &VerifiedMir) -> Result<(), String> {
-    if let Some(name) = mir.f64_shader_items.first() {
+pub fn validate_graph_export_precision(analysis: &GpuProgramAnalysis) -> Result<(), String> {
+    if let Some(name) = analysis.f64_shader_items.first() {
         return Err(format!("E0844: GPU shader export cannot preserve Float64 in `{name}`; use host evaluation or explicitly convert the graph inputs to Float32"));
     }
     Ok(())
@@ -2817,14 +2816,9 @@ pub fn validate_graph_export_precision(mir: &VerifiedMir) -> Result<(), String> 
 /// Emits portable WebGPU Shading Language (`.wgsl`) for all `@gpu.struct` records,
 /// `@gpu.kernel` compute functions (including `var<workgroup>` shared memory & `workgroupBarrier()`),
 /// and AST-fused `@gpu.graph` kernels in `program`.
-pub fn emit_wgsl(program: &Program, verified: &VerifiedMir) -> Result<String, String> {
-    let checked;
-    let mir = if verified.bf16_shader_items.is_some() { verified } else {
-        checked = taut_verify::check_program(program);
-        &checked.mir
-    };
-    validate_graph_export_precision(mir)?;
-    if let Some(name) = mir.bf16_shader_items.iter().flatten().next() {
+pub fn emit_wgsl(program: &Program, verified: &GpuProgramAnalysis) -> Result<String, String> {
+    validate_graph_export_precision(verified)?;
+    if let Some(name) = verified.bf16_shader_items.iter().flatten().next() {
         return Err(format!("WGSL cannot preserve the 2-byte BFloat16 representation in `{name}`; use Float32 buffers with an explicit conversion or export native Metal"));
     }
     let prepared = prepare_gpu_program(program, false, false, true);
@@ -2852,7 +2846,7 @@ pub fn emit_wgsl(program: &Program, verified: &VerifiedMir) -> Result<String, St
     Ok(wgsl)
 }
 
-fn emit_shaders(program: &Program, verified: &VerifiedMir, target: ShaderTarget) -> String {
+fn emit_shaders(program: &Program, verified: &GpuProgramAnalysis, target: ShaderTarget) -> String {
     let mut out = String::new();
     match target {
         ShaderTarget::Msl => {
@@ -3082,20 +3076,19 @@ fn emit_shaders(program: &Program, verified: &VerifiedMir, target: ShaderTarget)
     out
 }
 
-fn bounded_contracts(program: &Program, verified: &VerifiedMir) -> BTreeMap<String, serde_json::Value> {
-    let prepared = prepare_gpu_program(program, false, false, true);
+fn bounded_contracts(program: &Program, verified: &GpuProgramAnalysis) -> BTreeMap<String, serde_json::Value> {
     let mut contracts = BTreeMap::<String, serde_json::Value>::new();
-    for item in &prepared.items {
+    for item in &program.items {
         let Item::Fn(f) = item else { continue };
-        let Some(attr) = taut_verify::gpu_writes::bounded_attribute(f) else { continue };
-        let (diagnostics, proofs) = taut_verify::gpu_graph::verify_gpu_kernel_safety(f);
-        let contract = if diagnostics.is_empty() && proofs.iter().any(|p| p.obligation.starts_with("E0843 disjoint-write")) {
-            taut_verify::gpu_writes::dispatch_contract(f, attr)
-        } else { Err("kernel lacks its bounded write proof".into()) };
-        contracts.insert(f.name.clone(), match contract {
-            Ok(c) => serde_json::json!(c),
-            Err(reason) => serde_json::json!({"error":reason}),
-        });
+        if taut_syntax::gpu_ir::bounded_attribute(f).is_none() {
+            continue;
+        }
+        let contract_val = match verified.kernel_dispatch_contracts.get(&f.name) {
+            Some(Ok(c)) => serde_json::json!(c),
+            Some(Err(reason)) => serde_json::json!({"error": reason}),
+            None => serde_json::json!({"error": "kernel lacks its bounded write proof"}),
+        };
+        contracts.insert(f.name.clone(), contract_val);
     }
     for plan in &verified.gpu_graphs {
         for fusion in &plan.fusions {
@@ -3110,7 +3103,7 @@ fn bounded_contracts(program: &Program, verified: &VerifiedMir) -> BTreeMap<Stri
 /// Emits a zero-boilerplate Browser WebGPU ESM Host Dispatcher (`--emit-webgpu <file.mjs>`)
 /// embedding the compiled WGSL module, typed `@gpu.struct` uniform layouts, typed kernel dispatchers,
 /// and auto-fused `@gpu.graph` runners!
-pub fn emit_webgpu_host_mjs(program: &Program, verified: &VerifiedMir) -> Result<String, String> {
+pub fn emit_webgpu_host_mjs(program: &Program, verified: &GpuProgramAnalysis) -> Result<String, String> {
     let wgsl = emit_wgsl(program, verified)?;
     let escaped_wgsl = wgsl.replace('\\', "\\\\").replace('`', "\\`").replace("${", "\\${");
     let mut out = String::new();
@@ -3517,15 +3510,12 @@ pub fn emit_universal_stablehlo_opt(program: &Program, cfg: crate::tile_ir::GpuO
 /// Replaces zero-argument `gpu_embedded_msl()` / `gpu_embedded_wgsl()` / `gpu_embedded_cuda()` /
 /// `gpu_embedded_stablehlo()` / `gpu_embedded_plan()` AND 1-argument opt-spec variants
 /// `gpu_embedded_{msl,plan,cuda,stablehlo}_opt("...")` with compile-time synthesized sources!
-pub fn inline_embedded_gpu_shaders(prog: &mut Program) -> Result<(), String> {
-    inline_embedded_gpu_shaders_with_mir(prog, None)
-}
-
-/// Same as [`inline_embedded_gpu_shaders`], reusing a precomputed [`taut_verify::VerifiedMir`]
-/// when available to avoid re-running full program verification inside lowering.
-pub fn inline_embedded_gpu_shaders_with_mir(
+/// Inlines embedded GPU shader intrinsics (`gpu_embedded_msl()`, `gpu_embedded_wgsl()`, etc.)
+/// using a precomputed [`taut_syntax::GpuProgramAnalysis`] from `taut-verify`, keeping `taut-gpu`
+/// completely decoupled from `taut-verify`.
+pub fn inline_embedded_gpu_shaders_with_analysis(
     prog: &mut Program,
-    precomputed_mir: Option<&taut_verify::VerifiedMir>,
+    analysis: &GpuProgramAnalysis,
 ) -> Result<(), String> {
     let mut needs = [false; 5]; // [msl, wgsl, cuda, stablehlo, plan]
     let mut opt_specs: std::collections::BTreeSet<(u8, String)> = std::collections::BTreeSet::new();
@@ -3544,20 +3534,12 @@ pub fn inline_embedded_gpu_shaders_with_mir(
         return Ok(());
     }
 
-    let owned_mir;
-    let mir = match precomputed_mir {
-        Some(m) => m,
-        None => {
-            owned_mir = taut_verify::check_program(prog).mir;
-            &owned_mir
-        }
-    };
-    validate_graph_export_precision(mir)?;
+    validate_graph_export_precision(analysis)?;
 
-    let msl_src = if needs[0] { Some(emit_msl(prog, mir)) } else { None };
-    let wgsl_src = if needs[1] { Some(emit_wgsl(prog, mir)?) } else { None };
-    let cuda_src = if needs[2] { Some(emit_cuda(prog, mir)) } else { None };
-    let shlo_src = if needs[3] { Some(emit_stablehlo(prog, mir)?) } else { None };
+    let msl_src = if needs[0] { Some(emit_msl(prog, analysis)) } else { None };
+    let wgsl_src = if needs[1] { Some(emit_wgsl(prog, analysis)?) } else { None };
+    let cuda_src = if needs[2] { Some(emit_cuda(prog, analysis)) } else { None };
+    let shlo_src = if needs[3] { Some(emit_stablehlo(prog, analysis)?) } else { None };
     let plan_src = if needs[4] {
         Some(emit_universal_msl_and_plan(prog, crate::tile_ir::GpuOptConfig::from_env()).1)
     } else {
@@ -3892,9 +3874,9 @@ pub fn pairs(inout out List[Float32]) {
         let program = taut_syntax::parse(source).unwrap();
         let rep = taut_verify::check_program(&program);
         assert!(rep.ok, "{:?}", rep.diagnostics);
-        let wgsl = emit_wgsl(&program, &rep.mir).unwrap();
+        let wgsl = emit_wgsl(&program, &rep.mir.gpu_analysis()).unwrap();
         validate_wgsl(&wgsl);
-        let msl = emit_msl(&program, &rep.mir);
+        let msl = emit_msl(&program, &rep.mir.gpu_analysis());
         assert!(msl.find(" = start;").unwrap() < msl.find("start = ((int)").unwrap());
         assert!(msl.contains(" == 0)") && msl.contains(" == true)"));
     }
@@ -3988,26 +3970,26 @@ pub fn mlp_layer(a List[Float32], b List[Float32], bias List[Float32], dims MatM
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
         assert_eq!(rep.mir.gpu_graphs.len(), 1);
-        let plan = &rep.mir.gpu_graphs[0];
+        let plan = &rep.mir.gpu_analysis().gpu_graphs[0];
         assert_eq!(plan.nodes.len(), 3);
         assert_eq!(plan.fusions.len(), 1);
         assert_eq!(plan.fusions[0].fused_name, "scale_bias__fused__relu_act");
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(msl.contains("threadgroup float tile_a[16];"), "missing MSL shared memory:\n{}", msl);
         assert!(msl.contains("threadgroup_barrier(mem_flags::mem_threadgroup);"), "missing MSL barrier:\n{}", msl);
         assert!(msl.contains("kernel void scale_bias__fused__relu_act("));
         // Real AST fusion must inline `* 2.0f + bias[idx]` rather than hardcoded `a[idx] + b[idx]`!
         assert!(msl.contains("2.0f") && msl.contains("const float tn_fused_tmp ="), "expected AST-inlined MSL fusion:\n{}", msl);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).unwrap();
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).unwrap();
         validate_wgsl(&wgsl);
         assert!(wgsl.contains("var<workgroup> tiled_shared_matmul__tile_a: array<f32, 16>;"), "missing WGSL workgroup:\n{}", wgsl);
         assert!(wgsl.contains("workgroupBarrier();"), "missing WGSL barrier:\n{}", wgsl);
         assert!(wgsl.contains("fn scale_bias__fused__relu_act("));
         assert!(wgsl.contains("let tn_fused_tmp: f32 =") && wgsl.contains("select("), "expected real AST-inlined WGSL fusion:\n{}", wgsl);
 
-        let webgpu = emit_webgpu_host_mjs(&prog, &rep.mir).unwrap();
+        let webgpu = emit_webgpu_host_mjs(&prog, &rep.mir.gpu_analysis()).unwrap();
         assert!(webgpu.contains("export async function createTautWebGpu"));
         assert!(webgpu.contains("graph_mlp_layer:") && webgpu.contains("scale_bias__fused__relu_act"));
 
@@ -4052,7 +4034,7 @@ pub fn bad_race_write(x List[Float32], inout out List[Float32]) {
             src
         );
         let mut emb_prog = taut_syntax::parse(&emb_src).unwrap();
-        inline_embedded_gpu_shaders(&mut emb_prog).unwrap();
+        { let ga = taut_verify::check_program(&emb_prog).mir.gpu_analysis(); inline_embedded_gpu_shaders_with_analysis(&mut emb_prog, &ga) }.unwrap();
         let has_inlined_msl = emb_prog.items.iter().any(|it| match it {
             Item::Fn(f) if f.name == "get_msl" => matches!(
                 f.body.tail.as_deref().map(|e| &e.kind),
@@ -4076,14 +4058,14 @@ pub fn fp16_mixed_dot(a List[Float16], b List[BFloat16], inout out List[Float32]
         let fp16_prog = taut_syntax::parse(fp16_src).unwrap();
         let fp16_rep = taut_verify::check_program(&fp16_prog);
         assert!(fp16_rep.ok, "fp16 kernel verify failed: {:?}", fp16_rep.diagnostics);
-        let fp16_msl = emit_msl(&fp16_prog, &fp16_rep.mir);
+        let fp16_msl = emit_msl(&fp16_prog, &fp16_rep.mir.gpu_analysis());
         assert!(
             fp16_msl.contains("device const half* a") && fp16_msl.contains("device const bfloat* b"),
             "expected native Metal half & bfloat buffers:\n{}",
             fp16_msl
         );
-        assert!(emit_wgsl(&fp16_prog, &fp16_rep.mir).unwrap_err().contains("BFloat16"));
-        assert!(emit_webgpu_host_mjs(&fp16_prog, &fp16_rep.mir).is_err());
+        assert!(emit_wgsl(&fp16_prog, &fp16_rep.mir.gpu_analysis()).unwrap_err().contains("BFloat16"));
+        assert!(emit_webgpu_host_mjs(&fp16_prog, &fp16_rep.mir.gpu_analysis()).is_err());
 
         for source in [
             "type Weight = BFloat16\n@gpu.kernel\npub fn copy(inout out List[Weight]) { let i = gpu_global_id_x(); out[i] = i as BFloat16 }",
@@ -4091,13 +4073,14 @@ pub fn fp16_mixed_dot(a List[Float16], b List[BFloat16], inout out List[Float32]
             "@gpu.kernel\npub fn narrow(inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = (i as BFloat16) as Float32 }",
         ] {
             let prog = taut_syntax::parse(source).unwrap();
-            let mir = taut_verify::check_program(&prog).mir;
+            let mir = taut_verify::check_program(&prog).mir.gpu_analysis();
             assert!(emit_wgsl(&prog, &mir).unwrap_err().contains("2-byte BFloat16"));
             let mut embedded = taut_syntax::parse(&format!("{source}\npub fn get_shader() Text {{ gpu_embedded_wgsl() }}")).unwrap();
-            assert!(inline_embedded_gpu_shaders(&mut embedded).unwrap_err().contains("BFloat16"));
+            let emb_ga = taut_verify::check_program(&embedded).mir.gpu_analysis();
+            assert!(inline_embedded_gpu_shaders_with_analysis(&mut embedded, &emb_ga).unwrap_err().contains("BFloat16"));
         }
         let half_only = taut_syntax::parse(&fp16_src.replace("BFloat16", "Float16")).unwrap();
-        let source = emit_wgsl(&half_only, &taut_verify::check_program(&half_only).mir).unwrap();
+        let source = emit_wgsl(&half_only, &taut_verify::check_program(&half_only).mir.gpu_analysis()).unwrap();
         assert!(source.contains("enable f16;") && source.contains("array<f16>"));
 
         // J3: `gpu_shared_f16` (`threadgroup half` / `var<workgroup> array<f16>`) + GPU math (`gpu_rsqrt`, `gpu_exp`) + 3-stage `@gpu.graph` fusion!
@@ -4163,7 +4146,7 @@ pub fn three_stage_chain(x List[Float32], b List[Float32], n UInt32) List[Float3
             j3_rep.mir.gpu_graphs[0].fusions[0].fused_name,
             "st_scale__fused__st_bias__fused__st_silu"
         );
-        let j3_msl = emit_msl(&j3_prog, &j3_rep.mir);
+        let j3_msl = emit_msl(&j3_prog, &j3_rep.mir.gpu_analysis());
         assert!(
             j3_msl.contains("threadgroup half tile[16];")
                 && j3_msl.contains("rsqrt(")
@@ -4173,7 +4156,7 @@ pub fn three_stage_chain(x List[Float32], b List[Float32], n UInt32) List[Float3
             "expected J3 MSL shared_f16 + rsqrt + 3-stage fusion:\n{}",
             j3_msl
         );
-        let j3_wgsl = emit_wgsl(&j3_prog, &j3_rep.mir).unwrap();
+        let j3_wgsl = emit_wgsl(&j3_prog, &j3_rep.mir.gpu_analysis()).unwrap();
         assert!(
             j3_wgsl.contains("enable f16;")
                 && j3_wgsl.contains("array<f16, 16>")
@@ -4207,7 +4190,7 @@ pub fn mma_tile_f16(x List[Float16], inout out List[Float16], n UInt32) {
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "MMA kernel verify failed: {:?}", rep.diagnostics);
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(
             msl.contains("#include <metal_simdgroup_matrix>")
                 && msl.contains("simdgroup_half8x8")
@@ -4216,7 +4199,7 @@ pub fn mma_tile_f16(x List[Float16], inout out List[Float16], n UInt32) {
             msl
         );
 
-        let cuda = emit_cuda(&prog, &rep.mir);
+        let cuda = emit_cuda(&prog, &rep.mir.gpu_analysis());
         assert!(
             cuda.contains("#include <cuda_fp16.h>")
                 && cuda.contains("#include <mma.h>")
@@ -4228,7 +4211,7 @@ pub fn mma_tile_f16(x List[Float16], inout out List[Float16], n UInt32) {
             cuda
         );
 
-        let glsl = emit_spirv_glsl(&prog, &rep.mir);
+        let glsl = emit_spirv_glsl(&prog, &rep.mir.gpu_analysis());
         assert!(
             glsl.contains("#version 460")
                 && glsl.contains("GL_EXT_shader_explicit_arithmetic_types_float16")
@@ -4271,7 +4254,7 @@ pub fn k_test_mma(a List[Float32], b List[Float16], inout out List[Float32], n U
         let mma_prog = taut_syntax::parse(mma_src).unwrap();
         let mma_rep = taut_verify::check_program(&mma_prog);
         assert!(mma_rep.ok, "MMA intrinsic kernel failed: {:?}", mma_rep.diagnostics);
-        let mma_msl = emit_msl(&mma_prog, &mma_rep.mir);
+        let mma_msl = emit_msl(&mma_prog, &mma_rep.mir.gpu_analysis());
         assert!(
             mma_msl.contains("#include <metal_simdgroup_matrix>")
                 && mma_msl.contains("simdgroup_float8x8 _tn_mma_c[16];")
@@ -4286,7 +4269,7 @@ pub fn k_test_mma(a List[Float32], b List[Float16], inout out List[Float32], n U
             mma_msl
         );
 
-        let err = emit_stablehlo(&prog, &rep.mir).unwrap_err();
+        let err = emit_stablehlo(&prog, &rep.mir.gpu_analysis()).unwrap_err();
         assert!(err.contains("mma_tile_f16"), "{err}");
     }
 
@@ -4376,7 +4359,7 @@ pub fn control_flow_exprs(flag UInt32, inout out List[Float32]) {
             rep.proofs
         );
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         // 1. shadow_block_barrier MUST NOT drop `let lane = 0` or bind `v = lane`!
         assert!(
             !msl.contains("const int v = lane;"),
@@ -4413,7 +4396,7 @@ pub fn control_flow_exprs(flag UInt32, inout out List[Float32]) {
             msl
         );
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).unwrap();
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).unwrap();
         assert!(
             !wgsl.contains("let v: i32 = lane;"),
             "WGSL dropped inner block shadow and read outer `lane`:\n{}",
@@ -4447,13 +4430,13 @@ pub fn control_flow_exprs(flag UInt32, inout out List[Float32]) {
             wgsl
         );
 
-        let cuda = emit_cuda(&prog, &rep.mir);
+        let cuda = emit_cuda(&prog, &rep.mir.gpu_analysis());
         assert!(
             cuda.contains("const int lane__s1 = 0;") && cuda.contains("x = 7;"),
             "expected CUDA backend to preserve block statements:\n{}",
             cuda
         );
-        let glsl = emit_spirv_glsl(&prog, &rep.mir);
+        let glsl = emit_spirv_glsl(&prog, &rep.mir.gpu_analysis());
         assert!(
             glsl.contains("const int lane__s1 = 0;") && glsl.contains("x = 7;"),
             "expected SPIR-V GLSL backend to preserve block statements:\n{}",
@@ -4485,7 +4468,7 @@ pub fn k_subword_subgroup_demo(
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl");
         assert!(
             wgsl.contains("enable subgroups;"),
             "expected `enable subgroups;` in WGSL:\n{}",
@@ -4522,11 +4505,11 @@ pub fn k_subword_subgroup_demo(
     fn std_ai_single_source_kernels_emit_valid_msl_cuda_and_wgsl() {
         let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let kpath = repo_root.join("std/ai/kernels.taut");
-        let prog = taut_syntax::load_program_with_imports(&kpath).expect("load std/ai/kernels.taut");
+        let prog = taut_pkg::load_program_with_imports(&kpath).expect("load std/ai/kernels.taut");
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "std/ai/kernels.taut verify failed: {:?}", rep.diagnostics);
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(msl.contains("kernel void k_q4_0_gemv(") && msl.contains("kernel void k_moe_topk_router("));
         assert!(msl.contains("kernel void k_q4_0_gemv_qkv(") && msl.contains("kernel void k_q8_0_gemv_qkv("));
         assert!(msl.contains("kernel void k_q4_0_gate_up_swiglu(") && msl.contains("kernel void k_q8_0_gate_up_swiglu("));
@@ -4534,7 +4517,7 @@ pub fn k_subword_subgroup_demo(
         assert!(msl.contains("kernel void k_q4_0_gemm_batch_mma(") && msl.contains("kernel void k_q4_1_gemm_batch_mma("));
         assert!(msl.contains("simdgroup_multiply_accumulate"));
 
-        let cuda = emit_cuda(&prog, &rep.mir);
+        let cuda = emit_cuda(&prog, &rep.mir.gpu_analysis());
         assert!(cuda.contains("extern \"C\" __global__ void k_q4_0_gemv("));
         assert!(cuda.contains("extern \"C\" __global__ void k_q4_0_gemv_qkv("));
         assert!(cuda.contains("extern \"C\" __global__ void k_q4_0_gate_up_swiglu("));
@@ -4554,7 +4537,7 @@ pub fn k_subword_subgroup_demo(
             "leaked Metal token in CUDA output"
         );
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl for std/ai/kernels.taut");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl for std/ai/kernels.taut");
         assert!(wgsl.contains("enable subgroups;"));
         assert!(wgsl.contains("fn k_q4_0_gemv(") && wgsl.contains("fn k_moe_topk_router("));
         assert!(wgsl.contains("fn k_rope_gqa_decode(") && wgsl.contains("fn k_q4_0_gemm_small_b("));
@@ -4564,12 +4547,12 @@ pub fn k_subword_subgroup_demo(
     fn browser_ai_llm_kernels_emit_naga_validated_zero_extension_wgsl() {
         let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let kpath = repo_root.join("examples/browser_ai/taut_llm_kernels.taut");
-        let prog = taut_syntax::load_program_with_imports(&kpath)
+        let prog = taut_pkg::load_program_with_imports(&kpath)
             .expect("load examples/browser_ai/taut_llm_kernels.taut");
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "taut_llm_kernels.taut verify failed: {:?}", rep.diagnostics);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl");
         assert!(
             !wgsl.contains("enable f16;") && !wgsl.contains("enable subgroups;"),
             "browser AI WGSL must require ZERO optional extensions for universal Chrome/Safari/Firefox support"
@@ -4585,12 +4568,12 @@ pub fn k_subword_subgroup_demo(
 
         // Single-source capability specialization: the EXACT same `.taut` emits hardware
         // SIMD-group / warp-shuffle reductions on Metal MSL & NVIDIA CUDA!
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(msl.contains("simd_sum("), "expected hardware simd_sum in Metal MSL output");
-        let cuda = emit_cuda(&prog, &rep.mir);
+        let cuda = emit_cuda(&prog, &rep.mir.gpu_analysis());
         assert!(cuda.contains("taut_simd_sum("), "expected hardware taut_simd_sum in CUDA output");
 
-        let mjs = emit_webgpu_host_mjs(&prog, &rep.mir).expect("emit webgpu host mjs");
+        let mjs = emit_webgpu_host_mjs(&prog, &rep.mir.gpu_analysis()).expect("emit webgpu host mjs");
         assert!(mjs.contains("beginBatch") && mjs.contains("k_q4_0_gemv") && mjs.contains("k_gqa_attn"));
     }
 
@@ -4630,9 +4613,9 @@ pub fn main() Int { 0 }
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl");
         assert!(wgsl.contains("+= 2") && wgsl.contains("bitcast<f32>(") && wgsl.contains("bitcast<u32>("), "wgsl={}", wgsl);
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(msl.contains("+= 2") && msl.contains("as_type<float>(") && msl.contains("as_type<uint>("), "msl={}", msl);
         let module = naga::front::wgsl::parse_str(&wgsl)
             .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
@@ -4692,7 +4675,7 @@ pub fn main() Int { 0 }
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl");
         assert!(
             wgsl.contains("var acc: array<f32, 4> = array<f32, 4>("),
             "missing WGSL stack array repeat:\n{}",
@@ -4717,7 +4700,7 @@ pub fn main() Int { 0 }
         .validate(&module)
         .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(
             msl.contains("float acc[4] = {"),
             "missing MSL stack array repeat:\n{}",
@@ -4734,7 +4717,7 @@ pub fn main() Int { 0 }
             msl
         );
 
-        let mjs = emit_webgpu_host_mjs(&prog, &rep.mir).expect("emit webgpu host mjs");
+        let mjs = emit_webgpu_host_mjs(&prog, &rep.mir.gpu_analysis()).expect("emit webgpu host mjs");
         assert!(mjs.contains("export const UNIFORM_LAYOUTS ="), "missing UNIFORM_LAYOUTS");
         assert!(mjs.contains("\"GemvParams\"") && mjs.contains("\"out_offset\":{\"offset\":12,\"size\":4,\"kind\":\"i32\"}"), "missing GemvParams layout:\n{}", mjs);
         assert!(mjs.contains("\"RopeParams\"") && mjs.contains("\"rope_theta\":{\"offset\":8,\"size\":4,\"kind\":\"f32\"}"), "missing RopeParams layout:\n{}", mjs);
@@ -4778,7 +4761,7 @@ pub fn main() Int { 0 }
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(msl.contains("kernel void k_scale_f32(") && msl.contains("device const float* x"), "missing MSL k_scale_f32:\n{}", msl);
         assert!(msl.contains("kernel void k_scale_f16(") && msl.contains("device const half* x") && msl.contains("device half* out"), "missing MSL k_scale_f16:\n{}", msl);
         assert!(msl.contains("kernel void k_vec_f32(") && msl.contains("kernel void k_vec_i32("), "missing MSL k_vec specializations:\n{}", msl);
@@ -4808,7 +4791,7 @@ pub fn main() Int { 0 }
         let wprog = taut_syntax::parse(wgsl_src).unwrap();
         let wrep = taut_verify::check_program(&wprog);
         assert!(wrep.ok, "wgsl verify failed: {:?}", wrep.diagnostics);
-        let wgsl = emit_wgsl(&wprog, &wrep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&wprog, &wrep.mir.gpu_analysis()).expect("emit wgsl");
         assert!(wgsl.contains("fn k_vec_f32(") && wgsl.contains("fn k_vec_i32("), "missing WGSL specializations:\n{}", wgsl);
         let module = naga::front::wgsl::parse_str(&wgsl)
             .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
@@ -4845,7 +4828,7 @@ pub fn main() Int { 0 }
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl");
         assert!(wgsl.contains("array<i32, 64>"), "missing WGSL i32 shared:\n{}", wgsl);
         assert!(wgsl.contains("array<u32, 64>"), "missing WGSL u32 shared:\n{}", wgsl);
         let module = naga::front::wgsl::parse_str(&wgsl)
@@ -4857,11 +4840,11 @@ pub fn main() Int { 0 }
         .validate(&module)
         .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(msl.contains("threadgroup int sh_i[64];"), "missing MSL int shared:\n{}", msl);
         assert!(msl.contains("threadgroup uint sh_u[64];"), "missing MSL uint shared:\n{}", msl);
 
-        let cuda = emit_cuda(&prog, &rep.mir);
+        let cuda = emit_cuda(&prog, &rep.mir.gpu_analysis());
         assert!(cuda.contains("__shared__ int sh_i[64];"), "missing CUDA int shared:\n{}", cuda);
         assert!(cuda.contains("__shared__ unsigned int sh_u[64];"), "missing CUDA uint shared:\n{}", cuda);
     }
@@ -4890,7 +4873,7 @@ pub fn main() Int { 0 }
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl");
         let module = naga::front::wgsl::parse_str(&wgsl)
             .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
         naga::valid::Validator::new(
@@ -4900,10 +4883,10 @@ pub fn main() Int { 0 }
         .validate(&module)
         .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(msl.contains("0.0f") && msl.contains("1.0f"), "expected MSL f32 literals:\n{}", msl);
 
-        let cuda = emit_cuda(&prog, &rep.mir);
+        let cuda = emit_cuda(&prog, &rep.mir.gpu_analysis());
         assert!(cuda.contains("0.0f") && cuda.contains("1.0f"), "expected CUDA f32 literals:\n{}", cuda);
     }
 
@@ -4931,7 +4914,7 @@ pub fn main() Int { 0 }
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify GPU OOP math failed: {:?}", rep.diagnostics);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl");
         let module = naga::front::wgsl::parse_str(&wgsl)
             .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
         naga::valid::Validator::new(
@@ -4946,14 +4929,14 @@ pub fn main() Int { 0 }
             wgsl
         );
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(
             msl.contains("rsqrt(") && msl.contains("fma(") && msl.contains("tanh(") && msl.contains("exp(") && msl.contains("pow("),
             "missing OOP math lowering in MSL:\n{}",
             msl
         );
 
-        let cuda = emit_cuda(&prog, &rep.mir);
+        let cuda = emit_cuda(&prog, &rep.mir.gpu_analysis());
         assert!(
             cuda.contains("fmaf(") && cuda.contains("expf(") && cuda.contains("rsqrtf(") && cuda.contains("__uint_as_float("),
             "missing OOP math lowering in CUDA:\n{}",
@@ -5008,7 +4991,7 @@ pub fn main() Int { 0 }
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify batch C GPU failed: {:?}", rep.diagnostics);
 
-        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl");
         let module = naga::front::wgsl::parse_str(&wgsl)
             .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
         naga::valid::Validator::new(
@@ -5031,7 +5014,7 @@ pub fn main() Int { 0 }
             nobias_body
         );
 
-        let msl = emit_msl(&prog, &rep.mir);
+        let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
         assert!(
             msl.contains("kernel void k_tile_f32_bias(")
                 && msl.contains("kernel void k_tile_i32_nobias(")
@@ -5041,7 +5024,7 @@ pub fn main() Int { 0 }
             msl
         );
 
-        let cuda = emit_cuda(&prog, &rep.mir);
+        let cuda = emit_cuda(&prog, &rep.mir.gpu_analysis());
         assert!(
             cuda.contains("void k_tile_f32_bias(") && cuda.contains("void k_tile_i32_nobias("),
             "missing const-specialized CUDA kernels:\n{}",

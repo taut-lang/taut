@@ -71,7 +71,10 @@ pub struct VerifiedMir {
     pub checkfree_verified_fns: BTreeSet<String>,
     /// Verified `@gpu.graph` pass DAGs, barrier schedules, VRAM aliasing, and kernel fusion plans.
     #[serde(default)]
-    pub gpu_graphs: Vec<crate::gpu_graph::GpuGraphPlan>,
+    pub gpu_graphs: Vec<taut_syntax::GpuGraphPlan>,
+    /// Pre-verified WebGPU dispatch contracts keyed by `@gpu.kernel` function name.
+    #[serde(default)]
+    pub kernel_dispatch_contracts: BTreeMap<String, Result<taut_syntax::GpuDispatchContract, String>>,
     /// Compact per-function verification summaries.
     #[serde(default)]
     pub fn_summaries: BTreeMap<String, MirFnSummary>,
@@ -87,6 +90,18 @@ impl VerifiedMir {
             stack_promotable_vars: self.stack_promotable_vars.clone(),
             arena_verified_fns: self.arena_verified_fns.clone(),
             fip_verified_fns: self.fip_verified_fns.clone(),
+        }
+    }
+
+    /// Projects verified GPU graph plans, precision diagnostics, and bounded kernel dispatch
+    /// contracts into a `taut_syntax::GpuProgramAnalysis` side-table, keeping `taut-gpu`
+    /// completely decoupled from `taut-verify`.
+    pub fn gpu_analysis(&self) -> taut_syntax::GpuProgramAnalysis {
+        taut_syntax::GpuProgramAnalysis {
+            gpu_graphs: self.gpu_graphs.clone(),
+            f64_shader_items: self.f64_shader_items.clone(),
+            bf16_shader_items: self.bf16_shader_items.clone(),
+            kernel_dispatch_contracts: self.kernel_dispatch_contracts.clone(),
         }
     }
 }

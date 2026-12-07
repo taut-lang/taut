@@ -3451,6 +3451,67 @@ mod registry_parity_tests {
             }
         }
 
+        // 1. Declarative BuiltinId / TargetSupport registry invariants (zero C symbols in root AST crate!)
+        let builtins_rs = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-syntax/src/builtins.rs"),
+        )
+        .unwrap();
+        assert!(
+            !builtins_rs.contains("\"taut_"),
+            "root AST crate `taut-syntax/src/builtins.rs` must NOT contain backend C symbol names!"
+        );
+        let mir_src = format!(
+            "{}\n{}",
+            std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-mir/src/eval.rs")
+            )
+            .unwrap(),
+            std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-mir/src/lib.rs")
+            )
+            .unwrap(),
+        );
+        let gpu_src = format!(
+            "{}\n{}",
+            std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-gpu/src/gpu_shader.rs")
+            )
+            .unwrap(),
+            std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-syntax/src/gpu_ir.rs")
+            )
+            .unwrap(),
+        );
+        let mut seen_decl_names = BTreeSet::new();
+        for (idx, decl) in taut_syntax::BUILTIN_DECLS.iter().enumerate() {
+            assert_eq!(
+                decl.id.0 as usize, idx,
+                "BuiltinId dense index mismatch for `{}`",
+                decl.name
+            );
+            assert!(
+                seen_decl_names.insert(decl.name),
+                "duplicate BuiltinDecl `{}`",
+                decl.name
+            );
+            let quoted_name = format!("\"{}\"", decl.name);
+            if decl.targets.contains(taut_syntax::TargetSupport::MIR_EVAL) {
+                assert!(
+                    mir_src.contains(&quoted_name),
+                    "Builtin `{}` declares TargetSupport::MIR_EVAL but is missing from taut-mir",
+                    decl.name
+                );
+            }
+            if decl.targets.contains(taut_syntax::TargetSupport::GPU) {
+                assert!(
+                    gpu_src.contains(&quoted_name),
+                    "Builtin `{}` declares TargetSupport::GPU but is missing from taut-gpu / gpu_ir",
+                    decl.name
+                );
+            }
+        }
+
+        // 2. Backend C-ABI syscall mappings must match declarative BuiltinDecl signatures & target support!
         let mut seen_names = BTreeSet::new();
         for spec in taut_lower::common::CORE_SYSCALLS {
             assert!(
@@ -3458,13 +3519,24 @@ mod registry_parity_tests {
                 "duplicate CORE_SYSCALLS entry `{}`",
                 spec.taut_name
             );
-            if !spec.taut_name.starts_with("__cell_") {
+            let decl_opt = if !spec.taut_name.starts_with("__cell_") {
                 let Some(bsig) = sigs.get(spec.taut_name) else {
                     panic!(
-                        "CORE_SYSCALLS builtin `{}` is missing from taut_verify::BUILTIN_SIGS",
+                        "CORE_SYSCALLS builtin `{}` is missing from taut_syntax::BUILTIN_DECLS",
                         spec.taut_name
                     );
                 };
+                assert!(
+                    spec.builtin_decl().is_some(),
+                    "CoreSyscallSpec::builtin_decl() failed for `{}`",
+                    spec.taut_name
+                );
+                assert!(
+                    bsig.targets.contains(taut_syntax::TargetSupport::HOST_JIT)
+                        && bsig.targets.contains(taut_syntax::TargetSupport::LLVM_AOT),
+                    "CORE_SYSCALLS builtin `{}` must declare HOST_JIT | LLVM_AOT support",
+                    spec.taut_name
+                );
                 // `mutex_new` / `chan_new` / `chan_bounded` append a compiler-synthesized `is_rc` flag in C ABI.
                 let expected_c_arity = if matches!(spec.taut_name, "mutex_new" | "chan_new" | "chan_bounded") {
                     bsig.arity + 1
@@ -3476,7 +3548,10 @@ mod registry_parity_tests {
                     "arity drift for builtin `{}`: lower={} vs expected_c={}",
                     spec.taut_name, spec.arity, expected_c_arity
                 );
-            }
+                Some(*bsig)
+            } else {
+                None
+            };
             if !spec.c_symbol.is_empty() {
                 let quoted = format!("\"{}\"", spec.c_symbol);
                 assert!(
@@ -3491,86 +3566,17 @@ mod registry_parity_tests {
                     spec.c_symbol,
                     spec.taut_name
                 );
-                // Pure portable data/math/text/bytes/bit builtins MUST also exist in Wasm32 runtime.
-                let is_portable_wasm_core = matches!(
-                    spec.taut_name,
-                    "byte_at"
-                        | "str_slice"
-                        | "byte_to_text"
-                        | "str_concat"
-                        | "int_to_float"
-                        | "float_to_int"
-                        | "float_to_text"
-                        | "float_fmt_fixed"
-                        | "int_fmt_radix"
-                        | "list_clear"
-                        | "list_extend"
-                        | "parse_float"
-                        | "float_is_nan"
-                        | "float_bits"
-                        | "f32_to_text"
-                        | "parse_f32"
-                        | "buf_new"
-                        | "buf_push_str"
-                        | "buf_push_slice"
-                        | "buf_push_bytes_range"
-                        | "buf_push_byte"
-                        | "buf_finish"
-                        | "clz"
-                        | "ctz"
-                        | "popcnt"
-                        | "bswap16"
-                        | "bswap32"
-                        | "bswap64"
-                        | "rotl64"
-                        | "rotr64"
-                        | "bytes_new"
-                        | "bytes_filled"
-                        | "bytes_len"
-                        | "bytes_get"
-                        | "bytes_set"
-                        | "bytes_push"
-                        | "bytes_read_u16_le"
-                        | "bytes_read_u16_be"
-                        | "bytes_read_u32_le"
-                        | "bytes_read_u32_be"
-                        | "bytes_read_u64_le"
-                        | "bytes_read_u64_be"
-                        | "bytes_write_u16_le"
-                        | "bytes_write_u16_be"
-                        | "bytes_write_u32_le"
-                        | "bytes_write_u32_be"
-                        | "bytes_write_u64_le"
-                        | "bytes_write_u64_be"
-                        | "bytes_push_u16_le"
-                        | "bytes_push_u16_be"
-                        | "bytes_push_u32_le"
-                        | "bytes_push_u32_be"
-                        | "bytes_push_u64_le"
-                        | "bytes_push_u64_be"
-                        | "bytes_slice"
-                        | "slice_len"
-                        | "slice_get"
-                        | "bytes_to_text"
-                        | "bytes_slice_to_text"
-                        | "bytes_eq_range"
-                        | "bytes_eq_text_range"
-                        | "bytes_copy_range"
-                        | "bytes_append"
-                        | "bytes_push_text"
-                        | "bytes_append_range"
-                        | "bytes_clear"
-                        | "list_slice"
-                        | "int_to_text"
-                        | "text_to_bytes"
-                );
-                if is_portable_wasm_core {
-                    assert!(
-                        wasm_c.contains(spec.c_symbol),
-                        "Portable core builtin `{}` ({}) is missing from taut_wasm32_rt.c!",
-                        spec.c_symbol,
-                        spec.taut_name
-                    );
+                if let Some(decl) = decl_opt {
+                    if decl.targets.contains(taut_syntax::TargetSupport::WASM32)
+                        && !spec.taut_name.starts_with("simd_")
+                    {
+                        assert!(
+                            wasm_c.contains(spec.c_symbol),
+                            "Builtin `{}` ({}) declares TargetSupport::WASM32 but is missing from taut_wasm32_rt.c!",
+                            spec.c_symbol,
+                            spec.taut_name
+                        );
+                    }
                 }
             }
         }

@@ -12,7 +12,7 @@ use taut_dist::run_distributed_qualification;
 use taut_dist::server::{serve_http, serve_http_with_options};
 use taut_dist::sync_kernel::UniversalSyncKernel;
 use taut_dist::worker::{http_rpc, run_external_worker};
-use taut_syntax::load_program_with_imports;
+use taut_pkg::load_program_with_imports;
 use taut_verify::{check_program, verify_runtime_trace};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;

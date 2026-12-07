@@ -4,7 +4,7 @@ use super::*;
 // AST Namespace & Selective-Import Rewriter (with Strict Span Visibility)
 // =========================================================================
 
-pub(super) fn record_qualified_span(vis: &mut FileVisibility, span: crate::span::Span, pkgs: Vec<u32>) {
+pub(super) fn record_qualified_span(vis: &mut FileVisibility, span: Span, pkgs: Vec<u32>) {
     if !pkgs.is_empty() {
         vis.qualified_spans.insert((span.start, span.end), pkgs);
     }
@@ -204,7 +204,7 @@ pub(super) fn rewrite_attrs(
                         span: attr.span,
                         notes: vec![],
                     });
-                } else if !crate::is_builtin_attr_name(&orig_name) {
+                } else if !taut_syntax::is_builtin_attr_name(&orig_name) {
                     let available: Vec<String> = dep_exp.pub_attrs.keys().cloned().collect();
                     let note = if available.is_empty() {
                         format!("module `{}` exports no attributes", ns)

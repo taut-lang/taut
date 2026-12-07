@@ -461,6 +461,7 @@ pub(crate) fn check_program_with_options(
         arena_verified_fns: ctx.arena_verified_fns,
         checkfree_verified_fns: ctx.checkfree_verified_fns,
         gpu_graphs: ctx.gpu_graphs,
+        kernel_dispatch_contracts: ctx.kernel_dispatch_contracts,
         bf16_shader_items: Some(ctx.bf16_shader_items),
         f64_shader_items,
         fn_summaries: ctx.fn_summaries,
@@ -1121,7 +1122,9 @@ pub(crate) struct ItemCheckDelta {
     pub semantic_binding_defs: Vec<ScopedBindingDef>,
     pub non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
     pub stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
-    pub gpu_graphs: Vec<crate::gpu_graph::GpuGraphPlan>,
+    pub gpu_graphs: Vec<taut_syntax::GpuGraphPlan>,
+    #[serde(default)]
+    pub kernel_dispatch_contracts: BTreeMap<String, Result<taut_syntax::GpuDispatchContract, String>>,
     pub bf16_shader_items: BTreeSet<String>,
     pub fn_summaries: BTreeMap<String, MirFnSummary>,
     pub proofs: Vec<ProofRecord>,
@@ -1202,7 +1205,8 @@ struct CheckerCtx {
     semantic_binding_defs: Vec<ScopedBindingDef>,
     non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
     stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
-    gpu_graphs: Vec<crate::gpu_graph::GpuGraphPlan>,
+    gpu_graphs: Vec<taut_syntax::GpuGraphPlan>,
+    kernel_dispatch_contracts: BTreeMap<String, Result<taut_syntax::GpuDispatchContract, String>>,
     bf16_shader_items: BTreeSet<String>,
     fn_summaries: BTreeMap<String, MirFnSummary>,
     proofs: Vec<ProofRecord>,
@@ -2178,6 +2182,7 @@ impl CheckerCtx {
             non_escaping_vars: BTreeMap::new(),
             stack_promotable_vars: BTreeMap::new(),
             gpu_graphs: Vec::new(),
+            kernel_dispatch_contracts: BTreeMap::new(),
             bf16_shader_items: BTreeSet::new(),
             fn_summaries: BTreeMap::new(),
             proofs: Vec::new(),
@@ -2260,6 +2265,7 @@ impl CheckerCtx {
             non_escaping_vars: BTreeMap::new(),
             stack_promotable_vars: BTreeMap::new(),
             gpu_graphs: Vec::new(),
+            kernel_dispatch_contracts: BTreeMap::new(),
             bf16_shader_items: BTreeSet::new(),
             fn_summaries: BTreeMap::new(),
             proofs: Vec::new(),
@@ -2289,6 +2295,7 @@ impl CheckerCtx {
             non_escaping_vars: std::mem::take(&mut self.non_escaping_vars),
             stack_promotable_vars: std::mem::take(&mut self.stack_promotable_vars),
             gpu_graphs: std::mem::take(&mut self.gpu_graphs),
+            kernel_dispatch_contracts: std::mem::take(&mut self.kernel_dispatch_contracts),
             bf16_shader_items: std::mem::take(&mut self.bf16_shader_items),
             fn_summaries: std::mem::take(&mut self.fn_summaries),
             proofs: std::mem::take(&mut self.proofs),
@@ -2316,6 +2323,7 @@ impl CheckerCtx {
         self.non_escaping_vars.extend(d.non_escaping_vars);
         self.stack_promotable_vars.extend(d.stack_promotable_vars);
         self.gpu_graphs.extend(d.gpu_graphs);
+        self.kernel_dispatch_contracts.extend(d.kernel_dispatch_contracts);
         self.bf16_shader_items.extend(d.bf16_shader_items);
         self.fn_summaries.extend(d.fn_summaries);
         self.proofs.extend(d.proofs);

@@ -1,5 +1,13 @@
 //! Unified Backend-Agnostic Typed SSA Lowered-IR (`taut_lower::ssa_ir`).
 //!
+//! > **ARCHITECTURE STATUS — FROZEN (Stage 3 Convergence)**
+//! > This module is preserved in frozen maintenance mode as a reference explicit-RC/layout
+//! > experiment. Do NOT add new language features or frontend lowering paths here; production
+//! > semantic resolution and lowering flow through `taut_syntax::VerifiedHir` -> `taut-mir` ->
+//! > `taut-lower::lower_interfaces` -> `taut-llvm` / `taut-codegen`. The three core parity cases
+//! > (control flow/casts, nested RC/COW/FIP reuse, and tuples/payload enums/`phase`) have been
+//! > migrated into the permanent production regression suite `crates/taut-codegen/tests/three_way_parity.rs`.
+//!
 //! Bridges `taut_mir::MirProgram`, [`crate::LayoutTable`], and [`crate::OwnershipPlan`] into a
 //! single typed SSA CFG with:
 //! - Canonical ABI tags, field indices, and Perceus `rc_mask` resolved once from [`crate::LayoutTable`]

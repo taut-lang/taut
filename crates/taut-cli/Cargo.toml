@@ -14,6 +14,7 @@ jit = ["dep:taut-codegen"]
 
 [dependencies]
 taut-syntax = { workspace = true }
+taut-pkg = { workspace = true }
 taut-verify = { workspace = true }
 taut-evolve = { workspace = true }
 taut-mir = { workspace = true }

@@ -1392,6 +1392,7 @@ dependencies = [
  "taut-llvm",
  "taut-lower",
  "taut-mir",
+ "taut-pkg",
  "taut-rt",
  "taut-syntax",
  "taut-verify",
@@ -1413,6 +1414,7 @@ dependencies = [
  "taut-llvm",
  "taut-lower",
  "taut-mir",
+ "taut-pkg",
  "taut-rt",
  "taut-syntax",
  "taut-verify",
@@ -1428,6 +1430,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "taut-pkg",
  "taut-syntax",
  "taut-verify",
  "taut-wasm-client",
@@ -1441,6 +1444,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "taut-pkg",
  "taut-syntax",
  "taut-verify",
 ]
@@ -1452,6 +1456,7 @@ dependencies = [
  "naga",
  "serde",
  "serde_json",
+ "taut-pkg",
  "taut-syntax",
  "taut-verify",
 ]
@@ -1474,6 +1479,7 @@ dependencies = [
  "taut-gpu",
  "taut-lower",
  "taut-mir",
+ "taut-pkg",
  "taut-rt",
  "taut-syntax",
  "taut-verify",
@@ -1497,6 +1503,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "taut-pkg"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "taut-syntax",
+]
+
+[[package]]
 name = "taut-prove"
 version = "0.4.0"
 dependencies = [
@@ -1504,6 +1520,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "taut-mir",
+ "taut-pkg",
  "taut-syntax",
 ]
 
@@ -1519,8 +1536,6 @@ name = "taut-syntax"
 version = "0.4.0"
 dependencies = [
  "serde",
- "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -1531,6 +1546,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "taut-mir",
+ "taut-pkg",
  "taut-prove",
  "taut-syntax",
 ]

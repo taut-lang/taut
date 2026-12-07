@@ -11,8 +11,8 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::collections::BTreeMap;
 use taut_mir::{eval_mir_fn_with_output, format_mir, lower_program_to_mir, verify_mir_program};
 use taut_syntax::{
-    Item, LayoutEngine, Program, eval_cfg_attrs, expand_comptime_and_macros, expand_derives,
-    format_taut_source, parse, parse_with_file_id, virtual_std::resolve_virtual_std_imports,
+    Item, LayoutEngine, Program, expand_program, format_taut_source, parse, parse_with_file_id,
+    virtual_std::resolve_virtual_std_imports,
 };
 use taut_verify::{
     Diagnostic, ModelCheckCaseResult, ProofTier, check_program, check_program_protocols,
@@ -234,12 +234,10 @@ fn parse_and_expand(source: &str, resp: &mut PlaygroundResponse) -> Option<Progr
         resp.error = Some(e);
         return None;
     }
-    eval_cfg_attrs(&mut prog);
-    if let Err(e) = expand_comptime_and_macros(&mut prog) {
+    if let Err(e) = expand_program(&mut prog) {
         resp.error = Some(format!("comptime/macro expansion error: {}", e));
         return None;
     }
-    expand_derives(&mut prog);
     Some(prog)
 }
 
