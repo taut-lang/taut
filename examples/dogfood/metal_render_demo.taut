@@ -25,21 +25,21 @@ pub fn main() Int {
     var pass = gpu.GpuQuadPass.begin()
     // 1. Coral-red left panel (x=10..110, y=10..118): RGB ~(230, 51, 51)
     pass.push_quad(
-        10.0 as Float32, 10.0 as Float32, 100.0 as Float32, 108.0 as Float32,
-        0.90 as Float32, 0.20 as Float32, 0.20 as Float32, 1.0 as Float32,
-        8.0 as Float32, 0.0 as Float32, 0.0 as Float32, 0.0 as Float32,
+        10.0f32, 10.0f32, 100.0f32, 108.0f32,
+        0.90f32, 0.20f32, 0.20f32, 1.0f32,
+        8.0f32, 0.0f32, 0.0f32, 0.0f32,
     )
     // 2. Emerald-green top-right tile (x=124..244, y=10..58): RGB ~(51, 204, 102)
     pass.push_quad(
-        124.0 as Float32, 10.0 as Float32, 120.0 as Float32, 48.0 as Float32,
-        0.20 as Float32, 0.80 as Float32, 0.40 as Float32, 1.0 as Float32,
-        8.0 as Float32, 0.0 as Float32, 0.0 as Float32, 0.0 as Float32,
+        124.0f32, 10.0f32, 120.0f32, 48.0f32,
+        0.20f32, 0.80f32, 0.40f32, 1.0f32,
+        8.0f32, 0.0f32, 0.0f32, 0.0f32,
     )
     // 3. Sky-blue bottom-right tile (x=124..244, y=68..118): RGB ~(51, 128, 242)
     pass.push_quad(
-        124.0 as Float32, 68.0 as Float32, 120.0 as Float32, 50.0 as Float32,
-        0.20 as Float32, 0.50 as Float32, 0.95 as Float32, 1.0 as Float32,
-        8.0 as Float32, 0.0 as Float32, 0.0 as Float32, 0.0 as Float32,
+        124.0f32, 68.0f32, 120.0f32, 50.0f32,
+        0.20f32, 0.50f32, 0.95f32, 1.0f32,
+        8.0f32, 0.0f32, 0.0f32, 0.0f32,
     )
 
     // Consumes `@linear GpuQuadPass` and executes instanced SDF render pass on Metal GPU!

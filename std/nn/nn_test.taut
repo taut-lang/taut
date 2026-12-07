@@ -29,13 +29,13 @@ requires blk.d_model == 4 && head.in_features == 4 && head.out_features == 2
 fn test_compile_time_verified_matrix_and_tensor_shapes() {
     // 1. Static `Matrix[R, C]` operator proofs (`@`, `+`, `-`, `*`, chained `(a @ b) @ c`)
     let a tensor.Matrix[2, 3] = tensor.tensor2d_from_data(2, 3, [
-            1.0 as Float32, 2.0 as Float32, 3.0 as Float32,
-            4.0 as Float32, 5.0 as Float32, 6.0 as Float32,
+            1.0f32, 2.0f32, 3.0f32,
+            4.0f32, 5.0f32, 6.0f32,
     ])
     let b tensor.Matrix[3, 2] = tensor.tensor2d_from_data(3, 2, [
-            7.0 as Float32, 8.0 as Float32,
-            9.0 as Float32, 10.0 as Float32,
-            11.0 as Float32, 12.0 as Float32,
+            7.0f32, 8.0f32,
+            9.0f32, 10.0f32,
+            11.0f32, 12.0f32,
     ])
     let c tensor.Matrix[2, 2] = verified_matmul_op(a, b)
     assert c.rows == 2 && c.cols == 2
@@ -43,8 +43,8 @@ fn test_compile_time_verified_matrix_and_tensor_shapes() {
     assert (c.data[3] as Int) == 154
 
     let d tensor.Matrix[2, 2] = tensor.tensor2d_from_data(2, 2, [
-            2.0 as Float32, 4.0 as Float32,
-            1.0 as Float32, 6.0 as Float32,
+            2.0f32, 4.0f32,
+            1.0f32, 6.0f32,
     ])
     let sum_m tensor.Matrix[2, 2] = c + d
     let diff_m tensor.Matrix[2, 2] = c - d
@@ -54,15 +54,15 @@ fn test_compile_time_verified_matrix_and_tensor_shapes() {
     assert (prod_m.data[1] as Int) == 16
 
     let m34 tensor.Matrix[3, 4] = tensor.tensor2d_from_data(3, 4, [
-            1.0 as Float32, 0.0 as Float32, 0.0 as Float32, 0.0 as Float32,
-            0.0 as Float32, 1.0 as Float32, 0.0 as Float32, 0.0 as Float32,
-            0.0 as Float32, 0.0 as Float32, 1.0 as Float32, 0.0 as Float32,
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
     ])
     let m42 tensor.Matrix[4, 2] = tensor.tensor2d_from_data(4, 2, [
-            7.0 as Float32, 8.0 as Float32,
-            9.0 as Float32, 10.0 as Float32,
-            11.0 as Float32, 12.0 as Float32,
-            0.0 as Float32, 0.0 as Float32,
+            7.0f32, 8.0f32,
+            9.0f32, 10.0f32,
+            11.0f32, 12.0f32,
+            0.0f32, 0.0f32,
     ])
     let ch tensor.Matrix[2, 2] = verified_chained_matmul_op(a, m34, m42)
     assert (ch.data[0] as Int) == 58

@@ -98,9 +98,9 @@ fn test_webview_ipc_and_state_machine_zero_leaks() {
         Err(_) => { assert false }
     }
     let q0 = scene.SceneQuad {
-        x = 0.0 as Float32, y = 0.0 as Float32, w = 100.0 as Float32, h = 100.0 as Float32,
-        r = 1.0 as Float32, g = 1.0 as Float32, b = 1.0 as Float32, a = 1.0 as Float32,
-        radius = 0.0 as Float32, border_w = 0.0 as Float32, br = 0.0 as Float32, bg = 0.0 as Float32,
+        x = 0.0f32, y = 0.0f32, w = 100.0f32, h = 100.0f32,
+        r = 1.0f32, g = 1.0f32, b = 1.0f32, a = 1.0f32,
+        radius = 0.0f32, border_w = 0.0f32, br = 0.0f32, bg = 0.0f32,
     }
     let clipped = scene.scene_clip_quads(scene.SceneGraph { width = 200, height = 200, quads = [q0] }, scene.ClipRect { x = 50.0, y = 50.0, w = 100.0, h = 100.0 })
     assert len(clipped.quads) == 1 && (clipped.quads[0].w as Float) == 50.0

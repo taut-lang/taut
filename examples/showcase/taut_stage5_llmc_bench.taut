@@ -90,7 +90,7 @@ fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
 }
 
 fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
-    var out List[Float32] = list_filled(n, 0.0 as Float32)
+    var out List[Float32] = list_filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
@@ -103,7 +103,7 @@ fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
 }
 
 fn synth_pos_f32(n Int, seed Int, lo Float, span Float) List[Float32] {
-    var out List[Float32] = list_filled(n, 0.0 as Float32)
+    var out List[Float32] = list_filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
@@ -222,7 +222,7 @@ fn main() Int {
     let g_rows = 128
     let g_vocab = 50257
     let g_logits = synth_f32(g_rows * g_vocab, 29, 2.0)
-    var g_tgts List[Float32] = list_filled(g_rows, 0.0 as Float32)
+    var g_tgts List[Float32] = list_filled(g_rows, 0.0)
     var gr = 0
     while gr < g_rows {
         g_tgts[gr] = (((gr * 389 + 7) % g_vocab) as Float) as Float32
@@ -236,13 +236,13 @@ fn main() Int {
     var p_gv0 = gpu.GpuGraphPlan.compile(msl_no_pad_ce, pln_no_pad_ce, "gpt2_xent_50257")
     p_gv0.bind_input(0, bgl); p_gv0.bind_input(1, bgt); p_gv0.bind_output(0, bgo0)
     let gv_ms0 = p_gv0.bench_ms(4, 25)
-    var gh0 List[Float32] = list_filled(g_rows * g_vocab, 0.0 as Float32)
+    var gh0 List[Float32] = list_filled(g_rows * g_vocab, 0.0)
     bgo0.read_into_f32(gh0)
 
     var p_gv1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "gpt2_xent_50257")
     p_gv1.bind_input(0, bgl); p_gv1.bind_input(1, bgt); p_gv1.bind_output(0, bgo1)
     let gv_ms1 = p_gv1.bench_ms(4, 25)
-    var gh1 List[Float32] = list_filled(g_rows * g_vocab, 0.0 as Float32)
+    var gh1 List[Float32] = list_filled(g_rows * g_vocab, 0.0)
     bgo1.read_into_f32(gh1)
     let gv_diff = max_diff_f32(gh0, gh1, g_rows * g_vocab)
     assert(gv_diff < 1.0e-5)
@@ -352,13 +352,13 @@ fn main() Int {
     var p_st0 = gpu.GpuGraphPlan.compile(msl_no_stream, pln_no_stream, "stream_add_64mb")
     p_st0.bind_input(0, bsa); p_st0.bind_input(1, bsb); p_st0.bind_output(0, bso0)
     let st_ms0 = p_st0.bench_ms(5, 30)
-    var sh0 List[Float32] = list_filled(n_st, 0.0 as Float32)
+    var sh0 List[Float32] = list_filled(n_st, 0.0)
     bso0.read_into_f32(sh0)
 
     var p_st1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "stream_add_64mb")
     p_st1.bind_input(0, bsa); p_st1.bind_input(1, bsb); p_st1.bind_output(0, bso1)
     let st_ms1 = p_st1.bench_ms(5, 30)
-    var sh1 List[Float32] = list_filled(n_st, 0.0 as Float32)
+    var sh1 List[Float32] = list_filled(n_st, 0.0)
     bso1.read_into_f32(sh1)
     let st_diff = max_diff_f32(sh0, sh1, 65536)
     assert(st_diff < 1.0e-6)
@@ -385,7 +385,7 @@ fn main() Int {
     var p_ddp = gpu.GpuGraphPlan.compile(msl_ddp4, pln_ddp4, "adamw_f32_4m")
     p_ddp.bind_input(0, b_ddp_p); p_ddp.bind_input(1, b_ddp_g); p_ddp.bind_input(2, b_ddp_m); p_ddp.bind_input(3, b_ddp_v)
     p_ddp.bench_ms(0, 1)
-    var h_ddp List[Float32] = list_filled(n_sr, 0.0 as Float32)
+    var h_ddp List[Float32] = list_filled(n_sr, 0.0)
     b_ddp_p.read_into_f32(h_ddp)
     let ddp_ms = p_ddp.bench_ms(5, 40)
 
@@ -397,7 +397,7 @@ fn main() Int {
     var p_z1 = gpu.GpuGraphPlan.compile(msl_z1_4, pln_z1_4, "adamw_f32_4m")
     p_z1.bind_input(0, b_z1_p); p_z1.bind_input(1, b_z1_g); p_z1.bind_input(2, b_z1_m); p_z1.bind_input(3, b_z1_v)
     p_z1.bench_ms(0, 1)
-    var h_z1 List[Float32] = list_filled(n_sr, 0.0 as Float32)
+    var h_z1 List[Float32] = list_filled(n_sr, 0.0)
     b_z1_p.read_into_f32(h_z1)
     let z1_ms = p_z1.bench_ms(5, 40)
 

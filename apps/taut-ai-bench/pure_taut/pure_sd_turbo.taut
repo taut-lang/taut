@@ -72,7 +72,7 @@ pure fn sd_ln(x Float) Float {
 
 /// Deterministic Box-Muller standard normal `[count]` tensor using splitmix64 PRNG.
 pure fn generate_gaussian_latents(count Int, seed Int, sigma Float) List[Float32] {
-    var out List[Float32] = list_filled(count, 0.0 as Float32)
+    var out List[Float32] = list_filled(count, 0.0)
     var st = (seed * 6364136223846793005 + 1442695040888963407) & 2147483647
     if st == 0 { st = 123456789 }
     let two_pi = 6.283185307179586
@@ -674,7 +674,7 @@ fn pure_unet_step(m PureSdTurbo, timestep Float, sigma Float, sigma_next Float) 
     let st = m.unet_st
 
     // Compute exact sinusoidal timestep embedding on CPU (320 floats, flip_sin_to_cos=true, freq_shift=0)
-    var tsin List[Float32] = list_filled(320, 0.0 as Float32)
+    var tsin List[Float32] = list_filled(320, 0.0)
     let log_max = sd_ln(10000.0)
     var ti = 0
     while ti < 160 {

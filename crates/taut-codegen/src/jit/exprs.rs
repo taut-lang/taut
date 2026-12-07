@@ -120,7 +120,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
     ) -> Result<Value, String> {
         match &expr.kind {
             ExprKind::Int(n) => Ok(self.builder.ins().iconst(types::I64, *n)),
-            ExprKind::Float(x) => Ok(self.builder.ins().iconst(types::I64, x.to_bits() as i64)),
+            ExprKind::Float(x) => Ok(self.emit_float_lit_for_expected(*x, expected_ty)),
             ExprKind::Bool(b) => Ok(self
                 .builder
                 .ins()
@@ -146,7 +146,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     for (fname, fexpr) in fields {
                         if let Some(cfl) = c_lay.fields.iter().find(|f| f.name == *fname) {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(fexpr, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(fexpr, Some(&cfl.ty), &mut temps)?;
                             if self.terminated {
                                 self.temp_rc_scopes.pop();
                                 return Ok(v);
@@ -184,7 +184,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             self.lower_expr_owned(fexpr, Some(&fl.ty))?
                         } else {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(fexpr, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(fexpr, Some(&fl.ty), &mut temps)?;
                             if !self.terminated {
                                 self.flush_temps(&temps);
                             }
@@ -212,7 +212,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 let (elem_ty, alen, stride, elem_is_rc) = self.array_layout(&arr_ty).unwrap();
                 if !elem_is_rc {
                     let mut temps = Vec::new();
-                    let val = self.lower_expr_borrowed(value, &mut temps)?;
+                    let val = self.lower_expr_borrowed_expected(value, Some(&elem_ty), &mut temps)?;
                     if self.terminated {
                         return Ok(val);
                     }
@@ -300,7 +300,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         self.temp_rc_scopes.push(vec![obj]);
                         for (idx, e) in elems.iter().enumerate() {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(e, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(e, Some(&elem_ty), &mut temps)?;
                             if self.terminated {
                                 self.temp_rc_scopes.pop();
                                 return Ok(v);
@@ -336,7 +336,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         self.lower_expr_owned(e, exp_elem_ty.as_ref())?
                     } else {
                         let mut temps = Vec::new();
-                        let v = self.lower_expr_borrowed(e, &mut temps)?;
+                        let v = self.lower_expr_borrowed_expected(e, exp_elem_ty.as_ref(), &mut temps)?;
                         if !self.terminated {
                             self.flush_temps(&temps);
                         }
@@ -587,15 +587,21 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     (Some(k), _) => Some(k),
                     (None, k) => k,
                 };
+                let eff_ty_opt: Option<TypeExpr> = match eff_sk {
+                    Some(ScalarKind::F32) => Some(named_ty("Float32")),
+                    Some(ScalarKind::F16) => Some(named_ty("Float16")),
+                    Some(ScalarKind::BF16) => Some(named_ty("BFloat16")),
+                    _ => None,
+                };
                 let float_op = self.is_float_expr(left) || self.is_float_expr(right);
                 let mut ltemps = Vec::new();
-                let l = self.lower_expr_borrowed(left, &mut ltemps)?;
+                let l = self.lower_expr_borrowed_expected(left, eff_ty_opt.as_ref(), &mut ltemps)?;
                 if self.terminated {
                     return Ok(l);
                 }
                 self.temp_rc_scopes.push(ltemps);
                 let mut rtemps = Vec::new();
-                let r = self.lower_expr_borrowed(right, &mut rtemps)?;
+                let r = self.lower_expr_borrowed_expected(right, eff_ty_opt.as_ref(), &mut rtemps)?;
                 let mut temps = self.temp_rc_scopes.pop().unwrap();
                 if self.terminated {
                     return Ok(r);
@@ -1562,9 +1568,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         return Ok(self.call_rt_2_vals(self.rt.list_push, xs, val));
                     }
                     if fname == "list_filled" && args.len() == 2 {
-                        let elem_is_rc = expected_ty
-                            .and_then(|t| self.list_elem_ty(t))
-                            .is_some_and(|et| self.type_is_rc(&et))
+                        let exp_elem_ty = expected_ty.and_then(|t| self.list_elem_ty(t));
+                        let elem_is_rc = exp_elem_ty
+                            .as_ref()
+                            .is_some_and(|et| self.type_is_rc(et))
                             || self.type_is_rc(&self.infer_expr_type(&args[1].value))
                             || self.expr_produces_rc(&args[1].value);
                         let mut ctemps = Vec::new();
@@ -1574,7 +1581,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         }
                         self.temp_rc_scopes.push(ctemps);
                         let mut itemps = Vec::new();
-                        let init_v = self.lower_expr_borrowed(&args[1].value, &mut itemps)?;
+                        let init_v = self.lower_expr_borrowed_expected(&args[1].value, exp_elem_ty.as_ref(), &mut itemps)?;
                         let ctemps = self.temp_rc_scopes.pop().unwrap();
                         if self.terminated {
                             return Ok(init_v);
@@ -1789,7 +1796,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             arg_vals.push(lv);
                         } else {
                             let mut atemps = Vec::new();
-                            let av = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                            let av = self.lower_expr_borrowed_expected(&a.value, pty, &mut atemps)?;
                             if self.terminated {
                                 self.temp_rc_scopes.pop();
                                 return Ok(av);

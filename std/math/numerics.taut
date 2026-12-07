@@ -180,14 +180,14 @@ pub pure fn matmul_f32_contract(
     if len(b) != k * n {
         return Err("matmul rhs length mismatch")
     }
-    var out List[Float32] = list_filled(m * n, 0.0 as Float32)
+    var out List[Float32] = list_filled(m * n, 0.0)
     var r = 0
     while r < m {
         var c = 0
         while c < n {
             match accum {
                 StrictFloat32 => {
-                    var acc Float32 = 0.0 as Float32
+                    var acc Float32 = 0.0
                     var t = 0
                     while t < k {
                         let prod Float32 = a[r * k + t] * b[t * n + c]

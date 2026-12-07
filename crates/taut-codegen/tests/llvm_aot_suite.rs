@@ -11574,5 +11574,127 @@ pub fn main() Int {
     );
 }
 
+#[test]
+fn round7_p1_bidirectional_f32_literals_if_match_record_list_binary_parity_zero_leaks() {
+    let src = r#"
+pub record Vec3 {
+    x Float32
+    y Float32
+    z Float32
+}
+
+pub pure fn add_f32(a Float32, b Float32) Float32 {
+    a + b
+}
+
+pub pure fn ret_lit_f32(flag Bool) Float32 {
+    if flag {
+        return 2.75
+    }
+    1.25
+}
+
+pub pure fn choose_if(flag Bool, v Float32) Float32 {
+    let a = if flag { v } else { 1.5 }
+    let b = if !flag { 1.5 } else { v }
+    a + b
+}
+
+pub pure fn choose_match(k Int, v Float32) Float32 {
+    let m = match k {
+        0 => v
+        _ => 3.25
+    }
+    m + 0.75
+}
+
+pub fn main() Int {
+    // 1. Typed var, assign, compound assign, left- & right-hand binary ops with unsuffixed literals
+    var acc Float32 = 0.0
+    acc = 1.5
+    acc += 2.5
+    assert acc == 4.0
+    let inv = 1.0 / acc
+    assert inv == 0.25
+    let scaled = acc * 0.5 + 1.0
+    assert scaled == 3.0
+
+    // 2. Direct call & return literal inference
+    assert add_f32(acc, 1.5) == 5.5
+    assert ret_lit_f32(true) == 2.75
+    assert ret_lit_f32(false) == 1.25
+
+    // 3. Unannotated `if-else` & `match` sibling narrow-float propagation
+    assert choose_if(true, 2.5) == 5.0
+    assert choose_if(false, 2.5) == 3.0
+    assert choose_match(0, 1.25) == 2.0
+    assert choose_match(1, 1.25) == 4.0
+
+    // 4. RecordLit with Float32 fields (including negative literal)
+    let v = Vec3 { x = 1.0, y = -2.5, z = 4.0 }
+    assert v.x + v.y + v.z == 2.5
+
+    // 5. `list_filled`, mixed `List[Float32]`, `Array[Float32, N]`, and `ArrayRepeat`
+    let filled List[Float32] = list_filled(4, 1.5)
+    assert filled[0] == 1.5 && filled[3] == 1.5
+    let mixed List[Float32] = [acc, 2.5, -0.5]
+    assert mixed[0] + mixed[1] + mixed[2] == 6.0
+    let arr Array[Float32, 3] = [1.0, acc, 3.0]
+    assert arr[0] + arr[1] + arr[2] == 8.0
+    let rep Array[Float32, 4] = [2.25; 4]
+    assert rep[0] + rep[3] == 4.5
+
+    200
+}
+"#;
+
+    let prog = taut_syntax::parse(src).expect("parse round7 P1");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify round7 P1 failed: {:?}", rep.diagnostics);
+
+    // 1. Shared-MIR evaluator
+    {
+        let mir_prog = taut_mir::lower_program_to_mir(&prog);
+        let (rv, _out) = taut_mir::eval_mir_fn_with_output(&mir_prog, "main", &[])
+            .expect("MIR eval round7 P1");
+        assert_eq!(rv, taut_mir::MirValue::Int(200), "MIR returned {:?}", rv);
+    }
+
+    // 2. Cranelift JIT + Perceus zero-leak verification
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round7 P1");
+        let ret = jit.call_0("main").expect("JIT main round7 P1");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 3. LLVM AOT -O2 + Perceus zero-leak verification
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let aot_bin = std::env::temp_dir().join(format!(
+        "taut_r7_p1_f32_parity_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT compile+run round7 P1");
+    let _ = fs::remove_file(&aot_bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 200") && out.contains("live_objects=0"),
+        "AOT round7 P1 test failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 
 

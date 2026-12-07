@@ -1709,7 +1709,7 @@ impl<'a> LlvmFnGen<'a> {
                             v
                         } else {
                             let mut temps = Vec::new();
-                            let v = self.lower_expr_borrowed(fexpr, &mut temps)?;
+                            let v = self.lower_expr_borrowed_expected(fexpr, Some(&fl.ty), &mut temps)?;
                             if self.terminated {
                                 return Ok(());
                             }

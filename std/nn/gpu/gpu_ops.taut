@@ -32,7 +32,7 @@ pub fn nn_matmul_kernel(
     if tid < total && out_d > 0 {
         let row = tid / out_d
         let col = tid % out_d
-        var acc Float32 = 0.0 as Float32
+        var acc Float32 = 0.0
         var k = 0
         while k < in_d {
             acc = acc + x[row * in_d + k] * w[k * out_d + col]
@@ -64,7 +64,7 @@ pub fn nn_relu_act(
     let tid = gpu_global_id_x()
     if tid < (total as Int) {
         let v = x[tid]
-        out[tid] = if v > (0.0 as Float32) { v } else { 0.0 as Float32 }
+        out[tid] = if v > 0.0f32 { v } else { 0.0 }
     }
 }
 
@@ -78,9 +78,9 @@ pub fn nn_linear_relu_graph(
     dims NnLinearDims,
     total UInt32,
 ) List[Float32] {
-    var mm List[Float32] = list_filled(16, 0.0 as Float32)
-    var biased List[Float32] = list_filled(16, 0.0 as Float32)
-    var out List[Float32] = list_filled(16, 0.0 as Float32)
+    var mm List[Float32] = list_filled(16, 0.0)
+    var biased List[Float32] = list_filled(16, 0.0)
+    var out List[Float32] = list_filled(16, 0.0)
     nn_matmul_kernel(x, w, mm, dims)
     nn_bias_add(mm, bias_exp, biased, total)
     nn_relu_act(biased, out, total)
@@ -154,7 +154,7 @@ pub fn metal_linear_forward(
     let ok1 = pipe_mm.dispatch4(buf_x, buf_w, buf_mm, buf_dims, total, 1, 1)
     let ok2 = pipe_post.dispatch4(buf_mm, buf_b, buf_out, buf_tot, total, 1, 1)
 
-    var out_f32 List[Float32] = list_filled(total, 0.0 as Float32)
+    var out_f32 List[Float32] = list_filled(total, 0.0)
     let rb = buf_out.read_into_f32(out_f32)
 
     buf_x.destroy()
@@ -219,7 +219,7 @@ pub fn metal_mlp2_forward_timed(
     let ok3 = pipe_mm.dispatch4(buf_h1, buf_w2, buf_mm2, buf_d2, tot2, 1, 1)
     let ok4 = pipe_bias.dispatch4(buf_mm2, buf_b2, buf_out, buf_t2, tot2, 1, 1)
 
-    var out_f32 List[Float32] = list_filled(tot2, 0.0 as Float32)
+    var out_f32 List[Float32] = list_filled(tot2, 0.0)
     let rb = buf_out.read_into_f32(out_f32)
     let elapsed_us = (time_now_ns() - t0) / 1000
 

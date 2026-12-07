@@ -31,7 +31,7 @@ fn gemm_fp16_mixed(
     let n = params[1] as Int
     let k = params[2] as Int
     if row < m && col < n {
-        var acc Float32 = 0.0 as Float32
+        var acc Float32 = 0.0
         var p = 0
         while p < k {
             let av = a[row * k + p] as Float32
@@ -93,7 +93,7 @@ fn main() Int {
     let ok = pipe.dispatch4(buf_a, buf_b, buf_out, buf_params, 4, 6, 1)
     assert ok
 
-    var out_f32 List[Float32] = list_filled(24, 0.0 as Float32)
+    var out_f32 List[Float32] = list_filled(24, 0.0)
     buf_out.read_into_f32(out_f32)
 
     // Verify exact FP16 * FP16 -> FP32 results: row r has [1,2,3,4] * 2*I_4 = [2, 4, 6, 8]!

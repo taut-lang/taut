@@ -14,9 +14,9 @@ pub fn layer(a tensor.Tensor2D, b tensor.Tensor2D, bias tensor.Tensor2D) tensor.
 }
 
 pub fn main() Int {
-    let a = tensor.tensor2d_from_data(2, 3, [1.0 as Float32, -2.0 as Float32, 0.5 as Float32, 4.0 as Float32, 1.0 as Float32, -1.0 as Float32])
-    let b = tensor.tensor2d_from_data(3, 2, [2.0 as Float32, -1.0 as Float32, 3.0 as Float32, 0.5 as Float32, 4.0 as Float32, 2.0 as Float32])
-    let bias = tensor.tensor2d_from_data(2, 2, [1.0 as Float32, 2.0 as Float32, 0.25 as Float32, 1.0 as Float32])
+    let a = tensor.tensor2d_from_data(2, 3, [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32])
+    let b = tensor.tensor2d_from_data(3, 2, [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32])
+    let bias = tensor.tensor2d_from_data(2, 2, [1.0f32, 2.0f32, 0.25f32, 1.0f32])
     let output = layer(a, b, bias)
     let backend = match runtime.gpu_last_linear_relu_trace() {
         Some(trace) => match trace.actual_backend {
@@ -31,7 +31,7 @@ pub fn main() Int {
         Ok(cpu) => {
             var i = 0
             var ok = true
-            let expected List[Float32] = [0.0 as Float32, 1.0 as Float32, 7.25 as Float32, 0.0 as Float32]
+            let expected List[Float32] = [0.0f32, 1.0f32, 7.25f32, 0.0f32]
             while i < 4 {
                 if output.data[i] != expected[i] || cpu.output.data[i] != expected[i] { ok = false }
                 i += 1

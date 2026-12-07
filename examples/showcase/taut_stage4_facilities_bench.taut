@@ -144,7 +144,7 @@ fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
 }
 
 fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
-    var out List[Float32] = list_filled(n, 0.0 as Float32)
+    var out List[Float32] = list_filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
@@ -157,7 +157,7 @@ fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
 }
 
 fn synth_pos_f32(n Int, seed Int, lo Float, span Float) List[Float32] {
-    var out List[Float32] = list_filled(n, 0.0 as Float32)
+    var out List[Float32] = list_filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
@@ -353,7 +353,7 @@ fn main() Int {
     p_ad0.bind_input(0, bap0); p_ad0.bind_input(1, bag0); p_ad0.bind_input(2, bam0); p_ad0.bind_input(3, bav0)
     p_ad0.bind_output(0, bao0)
     let ad_ms0 = p_ad0.bench_ms(5, 30)
-    var ah0 List[Float32] = list_filled(n_adam, 0.0 as Float32)
+    var ah0 List[Float32] = list_filled(n_adam, 0.0)
     bao0.read_into_f32(ah0)
 
     // Exact 1-step CPU verification + Zero-Copy In-Place Donation (`buffer_donation = true`)
@@ -364,7 +364,7 @@ fn main() Int {
     var p_ad1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "adamw_4m")
     p_ad1.bind_input(0, bap1_chk); p_ad1.bind_input(1, bag1); p_ad1.bind_input(2, bam1_chk); p_ad1.bind_input(3, bav1_chk)
     p_ad1.bench_ms(0, 1)
-    var ah1 List[Float32] = list_filled(n_adam, 0.0 as Float32)
+    var ah1 List[Float32] = list_filled(n_adam, 0.0)
     bap1_chk.read_into_f32(ah1)
     let ad_diff = max_diff_f32(ah0, ah1, 4096)
     // Verify against exact CPU FP64 AdamW formula on first 256 params
@@ -435,7 +435,7 @@ fn main() Int {
     let ce_rows = 256
     let ce_vocab = 32768
     let ce_logits = synth_f32(ce_rows * ce_vocab, 71, 2.0)
-    var ce_tgts List[Float32] = list_filled(ce_rows, 0.0 as Float32)
+    var ce_tgts List[Float32] = list_filled(ce_rows, 0.0)
     var cr = 0
     while cr < ce_rows {
         ce_tgts[cr] = (((cr * 137 + 19) % ce_vocab) as Float) as Float32
@@ -449,7 +449,7 @@ fn main() Int {
     var p_ce0 = gpu.GpuGraphPlan.compile(msl_no_ce, pln_no_ce, "xent_256x32k")
     p_ce0.bind_input(0, bcel0); p_ce0.bind_input(1, bcet); p_ce0.bind_output(0, bceo0)
     let ce_ms0 = p_ce0.bench_ms(4, 25)
-    var ceh0 List[Float32] = list_filled(ce_rows * ce_vocab, 0.0 as Float32)
+    var ceh0 List[Float32] = list_filled(ce_rows * ce_vocab, 0.0)
     bceo0.read_into_f32(ceh0)
 
     // Fused Online Monoid + In-Place Buffer Donation (0 KB probs scratch!)
@@ -457,7 +457,7 @@ fn main() Int {
     var p_ce1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "xent_256x32k")
     p_ce1.bind_input(0, bcel1_chk); p_ce1.bind_input(1, bcet)
     p_ce1.bench_ms(0, 1)
-    var ceh1 List[Float32] = list_filled(ce_rows * ce_vocab, 0.0 as Float32)
+    var ceh1 List[Float32] = list_filled(ce_rows * ce_vocab, 0.0)
     bcel1_chk.read_into_f32(ceh1)
     let ce_diff = max_diff_f32(ceh0, ceh1, 4 * ce_vocab)
     assert(ce_diff < 1.0e-5)
@@ -586,13 +586,13 @@ fn main() Int {
     var p_sc0 = gpu.GpuGraphPlan.compile(msl_no_nontf, pln_no_nontf, "ssm_scan_512x1024")
     p_sc0.bind_input(0, bsca); p_sc0.bind_input(1, bscb); p_sc0.bind_output(0, bsco0)
     let sc_ms0 = p_sc0.bench_ms(5, 40)
-    var sch0 List[Float32] = list_filled(512 * 1024, 0.0 as Float32)
+    var sch0 List[Float32] = list_filled(512 * 1024, 0.0)
     bsco0.read_into_f32(sch0)
 
     var p_sc1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "ssm_scan_512x1024")
     p_sc1.bind_input(0, bsca); p_sc1.bind_input(1, bscb); p_sc1.bind_output(0, bsco1)
     let sc_ms1 = p_sc1.bench_ms(5, 40)
-    var sch1 List[Float32] = list_filled(512 * 1024, 0.0 as Float32)
+    var sch1 List[Float32] = list_filled(512 * 1024, 0.0)
     bsco1.read_into_f32(sch1)
     // Verify against exact CPU FP64 recurrence on first 8 batch rows x full 1024 seq!
     var sc_cpu_err = 0.0

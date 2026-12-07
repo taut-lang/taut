@@ -23,7 +23,7 @@ import std.nn.safetensors
 import std.nn.gpu.transformer_mps
 
 pure fn abs_f32(v Float32) Float32 {
-    if v < (0.0 as Float32) { -v } else { v }
+    if v < 0.0 { -v } else { v }
 }
 
 fn main() Int {
@@ -68,7 +68,7 @@ fn main() Int {
     let mps_prefill = model_ver.forward_tokens(prompt)
 
     // Compare Apple MPS FP16 Prefill vs CPU FP32 ground truth
-    var max_err_cpu Float32 = 0.0 as Float32
+    var max_err_cpu Float32 = 0.0
     var ref_best_i = 0
     var ref_best_v = ref_logits[0]
     var i = 0
@@ -91,7 +91,7 @@ fn main() Int {
         step_logits = model_ver.forward_tokens([prompt[p]])
         p += 1
     }
-    var max_err_kv Float32 = 0.0 as Float32
+    var max_err_kv Float32 = 0.0
     var j = 0
     while j < cfg_ver.vocab_size {
         let e = abs_f32((step_logits[j] as Float32) - (mps_prefill[j] as Float32))
@@ -107,8 +107,8 @@ fn main() Int {
     io.println(msg_val)
     let msg_tok = "      Top-1 Next Token Match: CPU=" ++ text.int_to_text(ref_best_i) ++ ", MPS_Prefill=" ++ text.int_to_text(mps_prefill_tok) ++ ", MPS_KVDecode=" ++ text.int_to_text(mps_kv_tok)
     io.println(msg_tok)
-    assert max_err_cpu < (0.05 as Float32)
-    assert max_err_kv < (0.02 as Float32)
+    assert max_err_cpu < 0.05
+    assert max_err_kv < 0.02
     assert ref_best_i == mps_prefill_tok && mps_prefill_tok == mps_kv_tok
 
     // -------------------------------------------------------------------------

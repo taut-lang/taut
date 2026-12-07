@@ -124,8 +124,8 @@ requires cx < grid_w
 // =========================================================================
 
 pub pure fn mat4_identity() Mat4f {
-    let z = 0.0 as Float32
-    let o = 1.0 as Float32
+    let z = 0.0f32
+    let o = 1.0f32
     Mat4f {
         m00 = o, m01 = z, m02 = z, m03 = z,
         m10 = z, m11 = o, m12 = z, m13 = z,
@@ -135,8 +135,8 @@ pub pure fn mat4_identity() Mat4f {
 }
 
 pub pure fn mat4_translate(tx Float, ty Float, tz Float) Mat4f {
-    let z = 0.0 as Float32
-    let o = 1.0 as Float32
+    let z = 0.0f32
+    let o = 1.0f32
     Mat4f {
         m00 = o, m01 = z, m02 = z, m03 = z,
         m10 = z, m11 = o, m12 = z, m13 = z,
@@ -146,8 +146,8 @@ pub pure fn mat4_translate(tx Float, ty Float, tz Float) Mat4f {
 }
 
 pub pure fn mat4_scale(sx Float, sy Float, sz Float) Mat4f {
-    let z = 0.0 as Float32
-    let o = 1.0 as Float32
+    let z = 0.0f32
+    let o = 1.0f32
     Mat4f {
         m00 = sx as Float32, m01 = z, m02 = z, m03 = z,
         m10 = z, m11 = sy as Float32, m12 = z, m13 = z,
@@ -217,7 +217,7 @@ pub pure fn mat4_mul(a Mat4f, b Mat4f) Mat4f {
 pub pure fn mat4_perspective_focal(focal_len Float, aspect Float, near_z Float, far_z Float) Mat4f
 requires focal_len > 0.0 && aspect > 0.0 && near_z > 0.0 && far_z > near_z
 {
-    let z = 0.0 as Float32
+    let z = 0.0f32
     let inv_range = 1.0 / (near_z - far_z)
     Mat4f {
         m00 = (focal_len / aspect) as Float32, m01 = z, m02 = z, m03 = z,
@@ -241,7 +241,7 @@ pub pure fn mat4_transform_vec4(m Mat4f, v Vec4f) Vec4f {
 }
 
 pub pure fn quat_identity() Quatf {
-    Quatf { x = 0.0 as Float32, y = 0.0 as Float32, z = 0.0 as Float32, w = 1.0 as Float32 }
+    Quatf { x = 0.0f32, y = 0.0f32, z = 0.0f32, w = 1.0f32 }
 }
 
 pub pure fn quat_mul(a Quatf, b Quatf) Quatf {
