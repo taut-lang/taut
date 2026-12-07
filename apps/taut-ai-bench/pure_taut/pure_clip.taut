@@ -8,6 +8,7 @@
 import std.core.types
 import std.text.text
 import std.text.builder
+import std.ai.bpe
 import gpu_rt
 import formats.pure_safetensors
 
@@ -23,105 +24,29 @@ pub record ClipTokenizer {
     merge_buckets List[Int] // 131072-entry FNV-1a table -> idx + 1
 }
 
-pure fn clip_fnv1a(s Text) Int {
-    var h = 2166136261
-    let n = len(s)
-    var i = 0
-    while i < n {
-        h = ((h ^ s.byte_at(i)) * 16777619) & 2147483647
-        i += 1
-    }
-    h
-}
-
-pure fn clip_skip_ws(buf Bytes, n Int, p Int) Int {
-    var i = p
-    while i < n {
-        let b = buf[i] as Int
-        if b == 32 || b == 9 || b == 10 || b == 13 { i += 1 } else { break }
-    }
-    i
-}
-
-pure fn clip_parse_jstr(buf Bytes, n Int, p Int) (Text, Int) {
-    var i = clip_skip_ws(buf, n, p)
-    if i >= n || (buf[i] as Int) != 34 { return ("", i) }
-    i += 1
-    let h = builder.TextBuilder.new()
-    while i < n {
-        let b = buf[i] as Int
-        if b == 34 { return (h.finish(), i + 1) }
-        if b == 92 && i + 1 < n {
-            let nb = buf[i + 1] as Int
-            if nb == 117 && i + 5 < n {
-                // \uXXXX escape (handles ASCII/Latin-1 escapes if any)
-                var code = 0
-                var k = 0
-                while k < 4 {
-                    let hc = buf[i + 2 + k] as Int
-                    let d = if hc >= 48 && hc <= 57 { hc - 48 }
-                        else if hc >= 97 && hc <= 102 { hc - 87 }
-                        else if hc >= 65 && hc <= 70 { hc - 55 }
-                        else { 0 }
-                    code = code * 16 + d
-                    k += 1
-                }
-                if code < 128 {
-                    h.push_byte(code)
-                } else if code < 2048 {
-                    h.push_byte(192 | (code >> 6))
-                    h.push_byte(128 | (code & 63))
-                } else {
-                    h.push_byte(224 | (code >> 12))
-                    h.push_byte(128 | ((code >> 6) & 63))
-                    h.push_byte(128 | (code & 63))
-                }
-                i += 6
-            } else if nb == 110 { h.push_byte(10); i += 2 }
-            else if nb == 114 { h.push_byte(13); i += 2 }
-            else if nb == 116 { h.push_byte(9); i += 2 }
-            else { h.push_byte(nb); i += 2 }
-        } else {
-            h.push_byte(b)
-            i += 1
-        }
-    }
-    (h.finish(), i)
-}
-
-pure fn clip_parse_jint(buf Bytes, n Int, p Int) (Int, Int) {
-    var i = clip_skip_ws(buf, n, p)
-    var v = 0
-    while i < n {
-        let b = buf[i] as Int
-        if b >= 48 && b <= 57 { v = v * 10 + (b - 48); i += 1 } else { break }
-    }
-    (v, i)
-}
-
 pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipTokenizer {
     var vkeys List[Text] = []
     var vids List[Int] = []
     var vbuckets List[Int] = List.filled(CLIP_HASH_SIZE, 0)
 
     let vn = vocab_bytes.len()
-    var p = clip_skip_ws(vocab_bytes, vn, 0)
+    var p = bpe.json_bytes_skip_ws(vocab_bytes, vn, 0)
     if p < vn && (vocab_bytes[p] as Int) == 123 { p += 1 }
     while p < vn {
-        p = clip_skip_ws(vocab_bytes, vn, p)
+        p = bpe.json_bytes_skip_ws(vocab_bytes, vn, p)
         if p >= vn { break }
         let ch = vocab_bytes[p] as Int
         if ch == 125 { break }
         if ch == 44 { p += 1; continue }
-        let (key, p1) = clip_parse_jstr(vocab_bytes, vn, p)
-        p = clip_skip_ws(vocab_bytes, vn, p1)
+        let (key, p1) = bpe.json_bytes_parse_str(vocab_bytes, vn, p)
+        p = bpe.json_bytes_skip_ws(vocab_bytes, vn, p1)
         if p < vn && (vocab_bytes[p] as Int) == 58 { p += 1 }
-        let (tid, p2) = clip_parse_jint(vocab_bytes, vn, p)
+        let (tid, p2) = bpe.json_bytes_parse_int(vocab_bytes, vn, p)
         p = p2
         let idx = len(vkeys)
         vkeys = push(vkeys, key)
         vids = push(vids, tid)
-        var slot = clip_fnv1a(key) & CLIP_HASH_MASK
+        var slot = bpe.fnv1a_text(key) & CLIP_HASH_MASK
         var pr = 0
         while pr < 128 {
             if vbuckets[slot] == 0 {
@@ -161,7 +86,7 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
             let idx = len(mkeys)
             mkeys = push(mkeys, line)
             mranks = push(mranks, rank)
-            var slot = clip_fnv1a(line) & CLIP_HASH_MASK
+            var slot = bpe.fnv1a_text(line) & CLIP_HASH_MASK
             var pr = 0
             while pr < 128 {
                 if mbuckets[slot] == 0 {
@@ -186,7 +111,7 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
 }
 
 pure fn clip_vocab_lookup(tok ClipTokenizer, s Text) Int {
-    var slot = clip_fnv1a(s) & CLIP_HASH_MASK
+    var slot = bpe.fnv1a_text(s) & CLIP_HASH_MASK
     var pr = 0
     while pr < 128 {
         let e = tok.vocab_buckets[slot]
@@ -203,7 +128,7 @@ pure fn clip_vocab_lookup(tok ClipTokenizer, s Text) Int {
 
 pure fn clip_merge_rank(tok ClipTokenizer, a Text, b Text) Int {
     let pair = a ++ " " ++ b
-    var slot = clip_fnv1a(pair) & CLIP_HASH_MASK
+    var slot = bpe.fnv1a_text(pair) & CLIP_HASH_MASK
     var pr = 0
     while pr < 128 {
         let e = tok.merge_buckets[slot]
@@ -385,18 +310,9 @@ pub record PureClipModel {
     b_out      Int
 }
 
-fn read_file_via_mmap(path Text) Result[Bytes, Text] {
-    let h = gpu_rt.gpu_mmap_file(path)
-    if h == 0 { return Err("Failed to mmap file: " ++ path) }
-    let sz = gpu_rt.gpu_mmap_size(h)
-    let data = gpu_rt.gpu_mmap_read_bytes(h, 0, sz)
-    gpu_rt.gpu_buf_free(h)
-    Ok(data)
-}
-
 pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
-    let vocab_b = read_file_via_mmap(model_dir ++ "/tokenizer/vocab.json")?
-    let merges_b = read_file_via_mmap(model_dir ++ "/tokenizer/merges.txt")?
+    let vocab_b = gpu_rt.bench_read_file(model_dir ++ "/tokenizer/vocab.json")?
+    let merges_b = gpu_rt.bench_read_file(model_dir ++ "/tokenizer/merges.txt")?
     let tok = parse_clip_tokenizer(vocab_b, merges_b)
 
     let st_path = model_dir ++ "/text_encoder/model.fp16.safetensors"

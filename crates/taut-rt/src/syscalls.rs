@@ -7,48 +7,16 @@
 //! - NO file edit/workspace-guard/tool logic (written in `std/os/{path,fs}.taut` & `examples/agent/lib/tools.taut`)
 //! - NO OpenAI protocol or agent ReAct loop logic (written in `std/os/http.taut`, `examples/agent/lib/llm.taut` & `examples/agent/cli_agent.taut`)
 
-use crate::perceus::{
-    ObjHeader, RC_MASK_ALL, TAG_BYTES, TAG_LIST, fields_ptr, make_text, make_text_bytes,
-    read_text, read_text_bytes, taut_rc_alloc, taut_rc_set_rc_mask,
-};
+use crate::perceus::{make_text, read_text, read_text_bytes};
 use std::collections::BTreeMap;
-#[cfg(unix)]
+#[cfg(all(unix, target_pointer_width = "64"))]
 use std::ffi::{CString, c_char, c_int, c_long, c_void};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+use std::io::{BufRead, Write};
+#[cfg(not(all(unix, target_pointer_width = "64")))]
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::time::UNIX_EPOCH;
-
-static LAST_STDIN_EOF: AtomicBool = AtomicBool::new(false);
-static LAST_FILE_OK: AtomicBool = AtomicBool::new(true);
-static LAST_EXEC_EXIT_CODE: AtomicI64 = AtomicI64::new(0);
-static NEXT_FILE_HANDLE: AtomicI64 = AtomicI64::new(1);
-
-fn last_exec_stderr_slot() -> &'static Mutex<String> {
-    static SLOT: OnceLock<Mutex<String>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(String::new()))
-}
-
-fn file_table() -> &'static Mutex<BTreeMap<i64, File>> {
-    static TABLE: OnceLock<Mutex<BTreeMap<i64, File>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn make_bytes_from_slice(data: &[u8]) -> i64 {
-    let n = data.len();
-    let words = n.div_ceil(8).max(1);
-    let obj = taut_rc_alloc(TAG_BYTES, words as i64) as *mut ObjHeader;
-    unsafe {
-        (*obj).len = n as i64;
-        if n > 0 {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), fields_ptr(obj) as *mut u8, n);
-        }
-    }
-    obj as i64
-}
 
 struct SseStreamHandle {
     rx: mpsc::Receiver<String>,
@@ -57,83 +25,26 @@ struct SseStreamHandle {
 }
 
 static NEXT_SSE_HANDLE: AtomicI64 = AtomicI64::new(1);
-static NEXT_BUF_HANDLE: AtomicI64 = AtomicI64::new(1);
 
 fn sse_table() -> &'static Mutex<BTreeMap<i64, SseStreamHandle>> {
     static TABLE: OnceLock<Mutex<BTreeMap<i64, SseStreamHandle>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn buf_table() -> &'static Mutex<BTreeMap<i64, Vec<u8>>> {
-    static TABLE: OnceLock<Mutex<BTreeMap<i64, Vec<u8>>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
 // =========================================================================
-// 1b. O(n) Byte Buffer Primitives (4 — used by std/text/builder & std/encoding/json)
-// =========================================================================
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_buf_new() -> i64 {
-    let id = NEXT_BUF_HANDLE.fetch_add(1, Ordering::SeqCst);
-    buf_table().lock().unwrap().insert(id, Vec::with_capacity(64));
-    id
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_buf_push_str(handle: i64, s: i64) -> i64 {
-    let bytes = read_text_bytes(s);
-    if let Some(buf) = buf_table().lock().unwrap().get_mut(&handle) {
-        buf.extend_from_slice(bytes);
-        buf.len() as i64
-    } else {
-        0
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_buf_push_slice(handle: i64, s: i64, start: i64, end: i64) -> i64 {
-    let bytes = read_text_bytes(s);
-    let len = bytes.len();
-    let st = if start < 0 { 0 } else { (start as usize).min(len) };
-    let en = if end < 0 { 0 } else { (end as usize).min(len) };
-    if let Some(buf) = buf_table().lock().unwrap().get_mut(&handle) {
-        if en > st {
-            buf.extend_from_slice(&bytes[st..en]);
-        }
-        buf.len() as i64
-    } else {
-        0
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_buf_push_bytes_range(handle: i64, bytes_obj: i64, start: i64, end: i64) -> i64 {
-    taut_buf_push_slice(handle, bytes_obj, start, end)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_buf_push_byte(handle: i64, b: i64) -> i64 {
-    if let Some(buf) = buf_table().lock().unwrap().get_mut(&handle) {
-        buf.push((b & 0xFF) as u8);
-        buf.len() as i64
-    } else {
-        0
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_buf_finish(handle: i64) -> i64 {
-    let bytes = buf_table().lock().unwrap().remove(&handle).unwrap_or_default();
-    make_text_bytes(&bytes)
-}
-
-// =========================================================================
-// 1. Portable Byte / Text & IEEE-754 Float64 Primitives (11)
-//    Implemented once in `crates/taut-rt/c/taut_portable_core.c` (shared with AOT & Wasm32).
+// 1. Unified Portable Core (Text, Float64 & O(n) TautBuf)
+//    Implemented once in `crates/taut-rt/c/taut_portable_core.c`
+//    and shared bit-for-bit across JIT, Native AOT, Wasm32 & Freestanding.
 // =========================================================================
 
 unsafe extern "C" {
+    pub safe fn taut_buf_new() -> i64;
+    pub safe fn taut_buf_push_str(handle: i64, s: i64) -> i64;
+    pub safe fn taut_buf_push_slice(handle: i64, s: i64, start: i64, end: i64) -> i64;
+    pub safe fn taut_buf_push_bytes_range(handle: i64, bytes_obj: i64, start: i64, end: i64) -> i64;
+    pub safe fn taut_buf_push_byte(handle: i64, b: i64) -> i64;
+    pub safe fn taut_buf_finish(handle: i64) -> i64;
+
     pub safe fn taut_byte_at(s: i64, idx: i64) -> i64;
     pub safe fn taut_str_slice(s: i64, start: i64, end: i64) -> i64;
     pub safe fn taut_byte_to_text(b: i64) -> i64;
@@ -151,410 +62,43 @@ unsafe extern "C" {
 }
 
 // =========================================================================
-// 2. Minimal OS / I/O / Filesystem / Process Syscalls (10)
+// 2. Unified Cross-OS I/O, Filesystem & Process Syscalls (32)
+//    Implemented once in `crates/taut-rt/c/taut_os.c` (shared with LLVM AOT).
 // =========================================================================
 
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_write_stdout(s: i64) -> i64 {
-    let bytes = read_text_bytes(s);
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(bytes);
-    let _ = stdout.flush();
-    bytes.len() as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_write_stderr(s: i64) -> i64 {
-    let bytes = read_text_bytes(s);
-    let mut stderr = io::stderr().lock();
-    let _ = stderr.write_all(bytes);
-    let _ = stderr.flush();
-    bytes.len() as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_set_env(key: i64, val: i64) -> i64 {
-    let k = read_text(key);
-    if k.is_empty() || k.contains('=') || k.contains('\0') {
-        return 0;
-    }
-    let v = read_text(val);
-    if v.contains('\0') {
-        return 0;
-    }
-    unsafe {
-        std::env::set_var(&k, &v);
-    }
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_read_line() -> i64 {
-    let stdin = io::stdin();
-    let mut reader = stdin.lock();
-    let mut line = String::new();
-    match reader.read_line(&mut line) {
-        Ok(0) => {
-            LAST_STDIN_EOF.store(true, Ordering::SeqCst);
-            make_text("")
-        }
-        Ok(_) => {
-            LAST_STDIN_EOF.store(false, Ordering::SeqCst);
-            while line.ends_with('\n') || line.ends_with('\r') {
-                line.pop();
-            }
-            make_text(&line)
-        }
-        Err(_) => {
-            LAST_STDIN_EOF.store(true, Ordering::SeqCst);
-            make_text("")
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_is_eof() -> i64 {
-    if LAST_STDIN_EOF.load(Ordering::SeqCst) {
-        1
-    } else {
-        0
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_env(key: i64) -> i64 {
-    let k = read_text(key);
-    match std::env::var(&k) {
-        Ok(v) => make_text(&v),
-        Err(_) => make_text(""),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_cwd() -> i64 {
-    let cwd = std::env::current_dir()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| ".".into());
-    make_text(&cwd)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_read_file(path: i64) -> i64 {
-    let p = read_text(path);
-    match fs::read(&p) {
-        Ok(bytes) => {
-            LAST_FILE_OK.store(true, Ordering::SeqCst);
-            make_text_bytes(&bytes)
-        }
-        Err(e) => {
-            LAST_FILE_OK.store(false, Ordering::SeqCst);
-            make_text(&e.to_string())
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_file_ok() -> i64 {
-    if LAST_FILE_OK.load(Ordering::SeqCst) {
-        1
-    } else {
-        0
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_write_file(path: i64, content: i64) -> i64 {
-    let p = read_text(path);
-    let path_ref = Path::new(&p);
-    if let Some(parent) = path_ref.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
-        }
-    }
-    let bytes = read_text_bytes(content);
-    match fs::write(path_ref, bytes) {
-        Ok(()) => 1,
-        Err(_) => 0,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_exec(cmd: i64) -> i64 {
-    let command = read_text(cmd);
-    let output = Command::new("/bin/sh").arg("-c").arg(&command).output();
-    match output {
-        Ok(out) => {
-            let code = out.status.code().unwrap_or(-1) as i64;
-            LAST_EXEC_EXIT_CODE.store(code, Ordering::SeqCst);
-            let mut combined = Vec::with_capacity(out.stdout.len() + out.stderr.len() + 1);
-            combined.extend_from_slice(&out.stdout);
-            if !out.stderr.is_empty() {
-                if !combined.is_empty() && !combined.ends_with(b"\n") {
-                    combined.push(b'\n');
-                }
-                combined.extend_from_slice(&out.stderr);
-            }
-            make_text_bytes(&combined)
-        }
-        Err(e) => {
-            LAST_EXEC_EXIT_CODE.store(-1, Ordering::SeqCst);
-            make_text(&format!("exec error: {}", e))
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_exec_exit_code() -> i64 {
-    LAST_EXEC_EXIT_CODE.load(Ordering::SeqCst)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_exec_stderr() -> i64 {
-    let s = last_exec_stderr_slot().lock().unwrap().clone();
-    make_text(&s)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_exec_args(prog: i64, args_list: i64) -> i64 {
-    let prog_s = read_text(prog);
-    let mut argv: Vec<String> = Vec::new();
-    if args_list != 0 {
-        unsafe {
-            let hdr = args_list as *mut ObjHeader;
-            let n = (*hdr).len.max(0) as usize;
-            let fp = fields_ptr(hdr);
-            for i in 0..n {
-                argv.push(read_text(*fp.add(i)));
-            }
-        }
-    }
-    match Command::new(&prog_s).args(&argv).output() {
-        Ok(out) => {
-            let code = out.status.code().unwrap_or(-1) as i64;
-            LAST_EXEC_EXIT_CODE.store(code, Ordering::SeqCst);
-            *last_exec_stderr_slot().lock().unwrap() =
-                String::from_utf8_lossy(&out.stderr).to_string();
-            make_text_bytes(&out.stdout)
-        }
-        Err(e) => {
-            LAST_EXEC_EXIT_CODE.store(-1, Ordering::SeqCst);
-            *last_exec_stderr_slot().lock().unwrap() = format!("exec error: {}", e);
-            make_text("")
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_open(path: i64, mode: i64) -> i64 {
-    let p = read_text(path);
-    let m = read_text(mode);
-    let mut opts = OpenOptions::new();
-    match m.as_str() {
-        "r" | "rb" => {
-            opts.read(true);
-        }
-        "w" | "wb" => {
-            opts.write(true).create(true).truncate(true);
-        }
-        "a" | "ab" => {
-            opts.write(true).create(true).append(true);
-        }
-        "rw" | "r+" | "r+b" => {
-            opts.read(true).write(true);
-        }
-        "c" | "w+" | "w+b" => {
-            opts.read(true).write(true).create(true).truncate(true);
-        }
-        "rwc" => {
-            opts.read(true).write(true).create(true);
-        }
-        _ => return -1,
-    }
-    match opts.open(&p) {
-        Ok(f) => {
-            let id = NEXT_FILE_HANDLE.fetch_add(1, Ordering::SeqCst);
-            file_table().lock().unwrap().insert(id, f);
-            id
-        }
-        Err(_) => -1,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_read_bytes(fd: i64, max_bytes: i64) -> i64 {
-    let cap = max_bytes.clamp(0, 16 * 1024 * 1024) as usize;
-    if cap == 0 {
-        return make_bytes_from_slice(&[]);
-    }
-    let mut tbl = file_table().lock().unwrap();
-    let Some(f) = tbl.get_mut(&fd) else {
-        return make_bytes_from_slice(&[]);
-    };
-    let mut buf = vec![0u8; cap];
-    match f.read(&mut buf) {
-        Ok(n) => make_bytes_from_slice(&buf[..n]),
-        Err(_) => make_bytes_from_slice(&[]),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_write_bytes(fd: i64, data_obj: i64) -> i64 {
-    let data = read_text_bytes(data_obj);
-    let mut tbl = file_table().lock().unwrap();
-    let Some(f) = tbl.get_mut(&fd) else {
-        return -1;
-    };
-    match f.write(data) {
-        Ok(n) => n as i64,
-        Err(_) => -1,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_seek(fd: i64, offset: i64, whence: i64) -> i64 {
-    let pos = match whence {
-        0 => SeekFrom::Start(offset.max(0) as u64),
-        1 => SeekFrom::Current(offset),
-        2 => SeekFrom::End(offset),
-        _ => return -1,
-    };
-    let mut tbl = file_table().lock().unwrap();
-    let Some(f) = tbl.get_mut(&fd) else {
-        return -1;
-    };
-    match f.seek(pos) {
-        Ok(p) => p as i64,
-        Err(_) => -1,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_flush(fd: i64) -> i64 {
-    let mut tbl = file_table().lock().unwrap();
-    match tbl.get_mut(&fd) {
-        Some(f) => if f.flush().is_ok() { 1 } else { 0 },
-        None => 0,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_close(fd: i64) -> i64 {
-    if file_table().lock().unwrap().remove(&fd).is_some() {
-        1
-    } else {
-        0
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_read_file_bytes(path: i64) -> i64 {
-    let p = read_text(path);
-    match fs::read(&p) {
-        Ok(bytes) => {
-            LAST_FILE_OK.store(true, Ordering::SeqCst);
-            make_bytes_from_slice(&bytes)
-        }
-        Err(_) => {
-            LAST_FILE_OK.store(false, Ordering::SeqCst);
-            make_bytes_from_slice(&[])
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_write_file_bytes(path: i64, data_obj: i64) -> i64 {
-    let p = read_text(path);
-    let path_ref = Path::new(&p);
-    if let Some(parent) = path_ref.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
-        }
-    }
-    let data = read_text_bytes(data_obj);
-    match fs::write(path_ref, data) {
-        Ok(()) => {
-            LAST_FILE_OK.store(true, Ordering::SeqCst);
-            1
-        }
-        Err(_) => {
-            LAST_FILE_OK.store(false, Ordering::SeqCst);
-            0
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_exists(path: i64) -> i64 {
-    if Path::new(&read_text(path)).exists() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_is_dir(path: i64) -> i64 {
-    if Path::new(&read_text(path)).is_dir() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_is_file(path: i64) -> i64 {
-    if Path::new(&read_text(path)).is_file() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_file_size(path: i64) -> i64 {
-    fs::metadata(&read_text(path))
-        .map(|m| m.len() as i64)
-        .unwrap_or(-1)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_mtime_ms(path: i64) -> i64 {
-    fs::metadata(&read_text(path))
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(-1)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_mkdir_all(path: i64) -> i64 {
-    if fs::create_dir_all(&read_text(path)).is_ok() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_remove_file(path: i64) -> i64 {
-    if fs::remove_file(&read_text(path)).is_ok() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_remove_dir_all(path: i64) -> i64 {
-    if fs::remove_dir_all(&read_text(path)).is_ok() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_rename(src: i64, dst: i64) -> i64 {
-    if fs::rename(&read_text(src), &read_text(dst)).is_ok() { 1 } else { 0 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sys_fs_read_dir(path: i64) -> i64 {
-    let mut names: Vec<String> = Vec::new();
-    if let Ok(rd) = fs::read_dir(&read_text(path)) {
-        for entry in rd.flatten() {
-            if let Some(s) = entry.file_name().to_str() {
-                names.push(s.to_string());
-            }
-        }
-    }
-    names.sort();
-    let list = taut_rc_alloc(TAG_LIST, names.len() as i64);
-    taut_rc_set_rc_mask(list, RC_MASK_ALL as i64);
-    unsafe {
-        let fp = fields_ptr(list as *mut ObjHeader);
-        for (i, n) in names.iter().enumerate() {
-            *fp.add(i) = make_text(n);
-        }
-    }
-    list
+unsafe extern "C" {
+    pub safe fn taut_sys_write_stdout(s: i64) -> i64;
+    pub safe fn taut_sys_write_stderr(s: i64) -> i64;
+    pub safe fn taut_sys_set_env(key: i64, val: i64) -> i64;
+    pub safe fn taut_sys_read_line() -> i64;
+    pub safe fn taut_sys_is_eof() -> i64;
+    pub safe fn taut_sys_env(key: i64) -> i64;
+    pub safe fn taut_sys_cwd() -> i64;
+    pub safe fn taut_sys_read_file(path: i64) -> i64;
+    pub safe fn taut_sys_file_ok() -> i64;
+    pub safe fn taut_sys_write_file(path: i64, content: i64) -> i64;
+    pub safe fn taut_sys_exec(cmd: i64) -> i64;
+    pub safe fn taut_sys_exec_exit_code() -> i64;
+    pub safe fn taut_sys_exec_stderr() -> i64;
+    pub safe fn taut_sys_exec_args(prog: i64, args_list: i64) -> i64;
+    pub safe fn taut_sys_fs_open(path: i64, mode: i64) -> i64;
+    pub safe fn taut_sys_fs_read_bytes(fd: i64, max_bytes: i64) -> i64;
+    pub safe fn taut_sys_fs_write_bytes(fd: i64, data_obj: i64) -> i64;
+    pub safe fn taut_sys_fs_seek(fd: i64, offset: i64, whence: i64) -> i64;
+    pub safe fn taut_sys_fs_flush(fd: i64) -> i64;
+    pub safe fn taut_sys_fs_close(fd: i64) -> i64;
+    pub safe fn taut_sys_fs_read_file_bytes(path: i64) -> i64;
+    pub safe fn taut_sys_fs_write_file_bytes(path: i64, data_obj: i64) -> i64;
+    pub safe fn taut_sys_fs_exists(path: i64) -> i64;
+    pub safe fn taut_sys_fs_is_dir(path: i64) -> i64;
+    pub safe fn taut_sys_fs_is_file(path: i64) -> i64;
+    pub safe fn taut_sys_fs_file_size(path: i64) -> i64;
+    pub safe fn taut_sys_fs_mtime_ms(path: i64) -> i64;
+    pub safe fn taut_sys_fs_mkdir_all(path: i64) -> i64;
+    pub safe fn taut_sys_fs_remove_file(path: i64) -> i64;
+    pub safe fn taut_sys_fs_remove_dir_all(path: i64) -> i64;
+    pub safe fn taut_sys_fs_rename(src: i64, dst: i64) -> i64;
+    pub safe fn taut_sys_fs_read_dir(path: i64) -> i64;
 }
 
 // =========================================================================

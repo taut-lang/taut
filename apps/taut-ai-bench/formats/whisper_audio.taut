@@ -11,6 +11,7 @@
 import std.core.types
 import std.text.text
 import std.text.builder
+import std.ai.bpe
 import std.math
 import std.math.fft
 import pure_safetensors
@@ -490,96 +491,10 @@ pub record WhisperVocab {
     u2b         List[Int] // 324-entry GPT-2 Unicode codepoint -> raw byte (0..255, -1 if unmapped)
 }
 
-pure fn build_gpt2_unicode_to_byte() List[Int] {
-    var u2b List[Int] = List.filled(324, -1)
-    // Printable direct-mapped ranges: [33..126], [161..172], [174..255]
-    var b = 0
-    var next_u = 256
-    while b < 256 {
-        let direct = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)
-        if direct {
-            u2b[b] = b
-        } else {
-            if next_u < 324 {
-                u2b[next_u] = b
-            }
-            next_u += 1
-        }
-        b += 1
-    }
-    u2b
-}
-
-pure fn wv_skip_ws(buf Bytes, n Int, p Int) Int {
-    var i = p
-    while i < n {
-        let b = buf[i] as Int
-        if b == 32 || b == 9 || b == 10 || b == 13 { i += 1 } else { break }
-    }
-    i
-}
-
-pure fn hex_digit_val(hc Int) Int {
-    if hc >= 48 && hc <= 57 { hc - 48 }
-    else if hc >= 97 && hc <= 102 { hc - 87 }
-    else if hc >= 65 && hc <= 70 { hc - 55 }
-    else { 0 }
-}
-
-pure fn wv_parse_jstr(buf Bytes, n Int, p Int) (Text, Int) {
-    var i = wv_skip_ws(buf, n, p)
-    if i >= n || (buf[i] as Int) != 34 { return ("", i) }
-    i += 1
-    let h = builder.TextBuilder.new()
-    while i < n {
-        let b = buf[i] as Int
-        if b == 34 { return (h.finish(), i + 1) }
-        if b == 92 && i + 1 < n {
-            let nb = buf[i + 1] as Int
-            if nb == 117 && i + 5 < n {
-                let code = hex_digit_val(buf[i + 2] as Int) * 4096 +
-                           hex_digit_val(buf[i + 3] as Int) * 256 +
-                           hex_digit_val(buf[i + 4] as Int) * 16 +
-                           hex_digit_val(buf[i + 5] as Int)
-                if code < 128 {
-                    h.push_byte(code)
-                } else if code < 2048 {
-                    h.push_byte(192 | (code >> 6))
-                    h.push_byte(128 | (code & 63))
-                } else {
-                    h.push_byte(224 | (code >> 12))
-                    h.push_byte(128 | ((code >> 6) & 63))
-                    h.push_byte(128 | (code & 63))
-                }
-                i += 6
-            } else if nb == 110 { h.push_byte(10); i += 2 }
-            else if nb == 114 { h.push_byte(13); i += 2 }
-            else if nb == 116 { h.push_byte(9); i += 2 }
-            else if nb == 98  { h.push_byte(8); i += 2 }
-            else if nb == 102 { h.push_byte(12); i += 2 }
-            else { h.push_byte(nb); i += 2 }
-        } else {
-            h.push_byte(b)
-            i += 1
-        }
-    }
-    (h.finish(), i)
-}
-
-pure fn wv_parse_jint(buf Bytes, n Int, p Int) (Int, Int) {
-    var i = wv_skip_ws(buf, n, p)
-    var v = 0
-    while i < n {
-        let b = buf[i] as Int
-        if b >= 48 && b <= 57 { v = v * 10 + (b - 48); i += 1 } else { break }
-    }
-    (v, i)
-}
-
 /// Parses Whisper `vocab.json` (`{ "token": id, ... }`) into an O(1) `id -> token` decoder table.
 pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
     let n = vocab_bytes.len()
-    var p = wv_skip_ws(vocab_bytes, n, 0)
+    var p = bpe.json_bytes_skip_ws(vocab_bytes, n, 0)
     if p >= n || (vocab_bytes[p] as Int) != 123 {
         return Err("vocab.json does not start with '{'")
     }
@@ -587,15 +502,15 @@ pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
     var table List[Text] = List.filled(50258, "")
     var count = 0
     while p < n {
-        p = wv_skip_ws(vocab_bytes, n, p)
+        p = bpe.json_bytes_skip_ws(vocab_bytes, n, p)
         if p >= n { break }
         let ch = vocab_bytes[p] as Int
         if ch == 125 { break }
         if ch == 44 { p += 1; continue }
-        let (tok_str, p1) = wv_parse_jstr(vocab_bytes, n, p)
-        p = wv_skip_ws(vocab_bytes, n, p1)
+        let (tok_str, p1) = bpe.json_bytes_parse_str(vocab_bytes, n, p)
+        p = bpe.json_bytes_skip_ws(vocab_bytes, n, p1)
         if p < n && (vocab_bytes[p] as Int) == 58 { p += 1 }
-        let (tid, p2) = wv_parse_jint(vocab_bytes, n, p)
+        let (tid, p2) = bpe.json_bytes_parse_int(vocab_bytes, n, p)
         p = p2
         if tid >= 0 && tid < 50258 {
             table[tid] = tok_str
@@ -607,7 +522,7 @@ pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
     }
     Ok(WhisperVocab {
         id_to_token = table,
-        u2b = build_gpt2_unicode_to_byte(),
+        u2b = bpe.gpt2_unicode_to_byte_table(),
     })
 }
 

@@ -1,12 +1,20 @@
-/* ===== Taut Native Host Systems Core Extensions =====
+/* ===== Taut Unified Native Host Systems Core (C11) =====
+ * Single source of truth shared between:
+ *   1. Cranelift JIT (`crates/taut-rt/build.rs`, -DTAUT_INCLUDE_SYSTEMS_CORE)
+ *   2. Native LLVM AOT (`crates/taut-llvm`, embedded via `taut_rt::SYSTEMS_CORE_C_SRC`)
+ *   3. ASan/UBSan & TSan C harnesses (`test_rt_asan.c`, `test_rt_tsan.c`)
+ *
  * Composed after `crates/taut-rt/c/taut_portable_core.c` (with `TAUT_PORTABLE_SYSTEMS`),
  * which provides all bitops, F32 parse/format, Bytes, BytesSlice, and GPU scalar stubs.
  *
- * Only host-libc / libm-backed primitives remain here:
+ * Host-libc / libm-backed primitives:
  *   - Raw heap memory ops (`taut_raw_alloc`, `taut_raw_free`, `taut_raw_memcpy/memset/memcmp`)
  *   - C-string import (`taut_cstr_to_text`)
- *   - Host libm GPU math fallbacks (`taut_gpu_exp/sqrt/rsqrt/cos/sin/pow/tanh`)
+ *   - Host libm math & GPU math fallbacks (`taut_gpu_*`, `taut_math_*`)
  */
+
+#ifndef TAUT_SYSTEMS_CORE_INCLUDED
+#define TAUT_SYSTEMS_CORE_INCLUDED 1
 
 int64_t taut_raw_alloc(int64_t byte_size) {
     size_t bs = byte_size < 1 ? 1 : (size_t)byte_size;
@@ -68,3 +76,5 @@ int64_t taut_cstr_to_text(int64_t ptr) {
     const char* cs = (const char*)(uintptr_t)ptr;
     return taut_text_new(ptr, (int64_t)strlen(cs));
 }
+
+#endif /* TAUT_SYSTEMS_CORE_INCLUDED */

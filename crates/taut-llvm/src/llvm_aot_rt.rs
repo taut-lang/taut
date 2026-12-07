@@ -47,7 +47,7 @@ int main(void) {
 }
 "#;
 
-pub(crate) const TAUT_AOT_OS_C: &str = include_str!("../runtime/c/taut_aot_os.c");
+pub(crate) const TAUT_AOT_OS_C: &str = taut_rt::OS_C_SRC;
 
 pub(crate) const TAUT_AOT_HTTP_C: &str = include_str!("../runtime/c/taut_aot_http.c");
 

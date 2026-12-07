@@ -19,6 +19,7 @@
 import std.core.types
 import std.text.text
 import std.text.builder
+import std.ai.bpe
 
 // =========================================================================
 // 1. UTF-8 Codepoint Helpers & FNV-1a Hashing
@@ -42,27 +43,6 @@ pub pure fn utf8_count_codepoints(s Text) Int {
         cnt += 1
     }
     cnt
-}
-
-pure fn g2p_fnv1a_text(s Text) Int {
-    var h = 2166136261
-    let n = len(s)
-    var i = 0
-    while i < n {
-        h = ((h ^ s.byte_at(i)) * 16777619) & 2147483647
-        i += 1
-    }
-    h
-}
-
-pure fn g2p_fnv1a_bytes_slice(buf Bytes, off Int, slen Int) Int {
-    var h = 2166136261
-    var i = 0
-    while i < slen {
-        h = ((h ^ (buf[off + i] as Int)) * 16777619) & 2147483647
-        i += 1
-    }
-    h
 }
 
 pure fn bytes_slice_eq_text(buf Bytes, off Int, slen Int, s Text) Bool {
@@ -340,7 +320,7 @@ pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
                 let idx = len(keys)
                 keys = push(keys, vk)
                 ids = push(ids, vid)
-                var slot = g2p_fnv1a_text(vk) & VOCAB_HASH_MASK
+                var slot = bpe.fnv1a_text(vk) & VOCAB_HASH_MASK
                 var pr = 0
                 while pr < 64 {
                     if buckets[slot] == 0 {
@@ -364,7 +344,7 @@ pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
 }
 
 pub pure fn kokoro_vocab_lookup(vocab KokoroVocab, sym Text) Int {
-    var slot = g2p_fnv1a_text(sym) & VOCAB_HASH_MASK
+    var slot = bpe.fnv1a_text(sym) & VOCAB_HASH_MASK
     var pr = 0
     while pr < 64 {
         let e = vocab.buckets[slot]
@@ -457,7 +437,7 @@ pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
         if tab_pos > line_start && tab_pos + 1 < line_end {
             let kl = tab_pos - line_start
             let vl = line_end - (tab_pos + 1)
-            var slot = g2p_fnv1a_bytes_slice(tsv, line_start, kl) & mask
+            var slot = bpe.fnv1a_bytes(tsv, line_start, kl) & mask
             var pr = 0
             while pr < 128 {
                 if k_off[slot] < 0 {
@@ -488,7 +468,7 @@ pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
 
 pub pure fn lexicon_lookup_exact(lex KokoroLexicon, word Text) Option[Text] {
     if len(word) == 0 || lex.mask <= 0 { return None }
-    var slot = g2p_fnv1a_text(word) & lex.mask
+    var slot = bpe.fnv1a_text(word) & lex.mask
     var pr = 0
     while pr < 128 {
         let ko = lex.k_off[slot]

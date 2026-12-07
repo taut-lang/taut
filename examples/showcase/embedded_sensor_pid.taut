@@ -29,14 +29,12 @@ pub fn pid_step(setpoint Int, measured Int, integral Int, prev_err Int, kp Int, 
 @ffi.export
 pub fn crc16_step(crc Int, byte_val Int) Int {
     var c = crc ^ (byte_val & 255)
-    var b = 0
-    while b < 8 {
+    for _ in 0..8 {
         if (c & 1) != 0 {
             c = (c >> 1) ^ 40961
         } else {
             c = c >> 1
         }
-        b += 1
     }
     c & 65535
 }

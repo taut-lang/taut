@@ -18,7 +18,8 @@ void taut_jit_drop_channel(int64_t raw, int64_t is_rc) { (void)raw; (void)is_rc;
 int64_t taut_rt_has_host_error(void) { return 0; }
 #endif
 #include "taut_aot_core.c"
-#include "taut_systems_core.c"
+#include "../../../taut-rt/c/taut_systems_core.c"
+#include "../../../taut-rt/c/taut_os.c"
 
 #include <assert.h>
 

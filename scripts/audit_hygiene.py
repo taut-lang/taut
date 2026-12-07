@@ -277,6 +277,30 @@ def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
                 )
 
 
+def check_batch_d_single_source_rt_and_bpe(errors: list[str]) -> None:
+    """Enforce single-source C11 runtime files in `crates/taut-rt/c/` and zero duplicate
+    FNV-1a / GPT-2 BPE tables outside `std/`."""
+    for retired in ("taut_systems_core.c", "taut_aot_os.c", "taut_net.c"):
+        p = ROOT / "crates/taut-llvm/runtime/c" / retired
+        if p.exists():
+            errors.append(
+                f"[H11:single-source-rt] {p.relative_to(ROOT).as_posix()} should live only in crates/taut-rt/c/"
+            )
+    rx_fnv = re.compile(r"\b2166136261\b")
+    rx_gpt2 = re.compile(r"b\s*>=\s*161\s*&&\s*b\s*<=\s*172")
+    for p in iter_taut_files("packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
+        rel = p.relative_to(ROOT).as_posix()
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        if rx_fnv.search(txt):
+            errors.append(
+                f"[H11:duplicate-bpe] {rel}: duplicated FNV-1a constant `2166136261` outside std/; use `std.ai.bpe.fnv1a_text` / `fnv1a_bytes`"
+            )
+        if rx_gpt2.search(txt):
+            errors.append(
+                f"[H11:duplicate-bpe] {rel}: duplicated GPT-2 byte-level table outside std/ai/bpe.taut; use `std.ai.bpe.gpt2_*`"
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -289,6 +313,7 @@ def main() -> int:
     check_hardcoded_gguf_magic(errors)
     check_retired_batch_a_syntax(errors)
     check_batch_b_oop_and_firewall(errors)
+    check_batch_d_single_source_rt_and_bpe(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -298,7 +323,8 @@ def main() -> int:
         "  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, "
         "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
         "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
-        "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/)"
+        "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
+        "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/)"
     )
     return 0
 

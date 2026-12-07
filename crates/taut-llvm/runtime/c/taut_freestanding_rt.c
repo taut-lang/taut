@@ -9,6 +9,12 @@
 #  include "../../../taut-rt/c/taut_perceus_core.c"
 #endif
 
+#ifndef TAUT_PORTABLE_CORE_INCLUDED
+#  define TAUT_PORTABLE_BUF 1
+#  include "../../../taut-rt/c/taut_portable_core.c"
+#  undef TAUT_PORTABLE_BUF
+#endif
+
 void taut_rt_assert_fail(int64_t line) { (void)line; for (;;) {} }
 void taut_trace_push(int64_t f, int64_t fi, int64_t l) { (void)f; (void)fi; (void)l; }
 void taut_trace_pop(void) {}
@@ -24,31 +30,4 @@ int64_t taut_rt_print_float_part(int64_t bits) { (void)bits; return 0; }
 int64_t taut_rt_print_bool_part(int64_t v) { (void)v; return 0; }
 int64_t taut_rt_print_text_part(int64_t s) { (void)s; return 0; }
 
-/* Minimal bump-allocated byte buffer for fused multi-part string interpolation on freestanding. */
-typedef struct { uint8_t* data; uint64_t len; uint64_t cap; } TautFsBuf;
-int64_t taut_buf_new(void) {
-    TautFsBuf* b = (TautFsBuf*)tn_fs_alloc(sizeof(TautFsBuf));
-    b->cap = 128; b->len = 0; b->data = (uint8_t*)tn_fs_alloc(128);
-    return (int64_t)(uintptr_t)b;
-}
-int64_t taut_buf_push_str(int64_t h, int64_t s) {
-    if (h == 0 || s == 0) return 0;
-    TautFsBuf* b = (TautFsBuf*)(uintptr_t)h;
-    TautObj* hdr = (TautObj*)(uintptr_t)s;
-    uint64_t n = (uint64_t)hdr->len;
-    if (b->len + n > b->cap) {
-        uint64_t nc = b->cap * 2;
-        while (nc < b->len + n) nc *= 2;
-        uint8_t* nd = (uint8_t*)tn_fs_alloc((size_t)nc);
-        if (b->len > 0) taut_fs_memcpy(nd, b->data, (size_t)b->len);
-        b->data = nd; b->cap = nc;
-    }
-    if (n > 0) taut_fs_memcpy(b->data + b->len, hdr->fields, (size_t)n);
-    b->len += n;
-    return (int64_t)b->len;
-}
-int64_t taut_buf_finish(int64_t h) {
-    if (h == 0) return taut_text_new(0, 0);
-    TautFsBuf* b = (TautFsBuf*)(uintptr_t)h;
-    return taut_text_new((int64_t)(uintptr_t)b->data, (int64_t)b->len);
-}
+/* Freestanding `TautBuf` (`taut_buf_*`) lives in unified `crates/taut-rt/c/taut_portable_core.c`. */
