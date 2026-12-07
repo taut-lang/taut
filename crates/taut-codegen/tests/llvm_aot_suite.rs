@@ -1697,12 +1697,23 @@ pub fn main() Int {
     });
     assert!(!bb0_moves_b0, "let y = b must NOT move b$0 when arm 0 reads b.v");
 
-    // Enum match: still Unsupported -> Fail-Closed empty move nodes!
+    // Exhaustive enum match: lowered cleanly without Unsupported, and backward liveness MUST keep
+    // `b$0` live at `let y = b` (bb0) when arm A reads `b.v`!
     let f_en = ssa_mir.functions.iter().find(|f| f.name == "shadowed_rc_enum_match").unwrap();
-    assert!(taut_mir::has_unsupported_inst(f_en));
+    assert!(!taut_mir::has_unsupported_inst(f_en));
+    let en_bb0_moves_b0 = f_en.blocks[0].insts.iter().any(|inst| {
+        matches!(
+            inst,
+            taut_mir::MirInst::LoadLocal {
+                name,
+                is_last_use_move: true,
+                ..
+            } if name == "b$0"
+        )
+    });
     assert!(
-        f_en.last_use_move_nodes.is_empty(),
-        "shadowed_rc_enum_match must not emit last-use move nodes when MIR contains Unsupported"
+        !en_bb0_moves_b0,
+        "let y = b must NOT move b$0 when enum arm A reads b.v"
     );
 
     let pid = std::process::id();

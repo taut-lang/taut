@@ -555,12 +555,7 @@ fn eval_mir_fn_bounded_inout(
                         .ok_or_else(|| format!("undefined SSA value %{} in EnumTagEq", target.0))?;
                     let matched = match tv {
                         MirValue::Enum { variant: v, .. } => v == *variant,
-                        other => {
-                            return Err(format!(
-                                "EnumTagEq expects Enum value, got {:?}",
-                                other
-                            ));
-                        }
+                        _ => false,
                     };
                     vals.insert(*dst, MirValue::Bool(matched));
                 }

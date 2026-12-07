@@ -4073,83 +4073,6 @@ impl<'a> FnLowerer<'a> {
         out
     }
 
-    /// Binds an exhaustive final pattern arm directly without emitting a redundant tag branch.
-    fn lower_pattern_bind_exhaustive(&mut self, val: MirVal, pat: &Pattern) {
-        match pat {
-            Pattern::Wildcard(_) | Pattern::Int(..) | Pattern::Bool(..) | Pattern::Str(..) | Pattern::Range { .. } => {}
-            Pattern::Ident(name, _) => {
-                if !self.enum_variants.contains_key(name) && name != "_" {
-                    let ty = self.val_ty(val);
-                    let slot = self.alloc_local_slot(name, ty);
-                    if let Some(&spec) = self.val_int_specs.get(&val) {
-                        self.local_int_specs.insert(slot.clone(), spec);
-                    }
-                    if let Some(rn) = self.val_records.get(&val).cloned() {
-                        self.local_records.insert(slot.clone(), rn);
-                    }
-                    self.emit(MirInst::StoreLocal { name: slot, val });
-                }
-            }
-            Pattern::Variant { binding, .. } => {
-                if let Some(b) = binding {
-                    if b != "_" {
-                        let fv = self.fresh_val(MirType::Any);
-                        self.emit(MirInst::EnumFieldLoad {
-                            dst: fv,
-                            target: val,
-                            index: 0,
-                            ty: MirType::Any,
-                        });
-                        let slot = self.alloc_local_slot(b, MirType::Any);
-                        self.emit(MirInst::StoreLocal { name: slot, val: fv });
-                    }
-                }
-            }
-            Pattern::VariantMulti { patterns, .. } => {
-                for (i, sub) in patterns.iter().enumerate() {
-                    let fv = self.fresh_val(MirType::Any);
-                    self.emit(MirInst::EnumFieldLoad {
-                        dst: fv,
-                        target: val,
-                        index: i,
-                        ty: MirType::Any,
-                    });
-                    self.lower_pattern_bind_exhaustive(fv, sub);
-                }
-            }
-            Pattern::Tuple(elems, _) => {
-                for (i, sub) in elems.iter().enumerate() {
-                    let fv = self.fresh_val(MirType::Any);
-                    self.emit(MirInst::TupleLoad {
-                        dst: fv,
-                        target: val,
-                        index: i,
-                        ty: MirType::Any,
-                    });
-                    self.lower_pattern_bind_exhaustive(fv, sub);
-                }
-            }
-            Pattern::Record { fields, .. } => {
-                for (fname, sub) in fields {
-                    let fv = self.fresh_val(MirType::Any);
-                    self.emit(MirInst::FieldLoad {
-                        dst: fv,
-                        target: val,
-                        field: fname.clone(),
-                        ty: MirType::Any,
-                    });
-                    self.lower_pattern_bind_exhaustive(fv, sub);
-                }
-            }
-            Pattern::Bind { name, pat: inner, .. } => {
-                let ty = self.val_ty(val);
-                let slot = self.alloc_local_slot(name, ty);
-                self.emit(MirInst::StoreLocal { name: slot, val });
-                self.lower_pattern_bind_exhaustive(val, inner);
-            }
-        }
-    }
-
     fn lower_general_match(&mut self, sv: MirVal, arms: &[MatchArm]) -> Option<MirVal> {
         let merge_bb = self.new_block("gmatch_merge");
         let mut reaching_arms: Vec<(usize, Option<MirVal>)> = Vec::new();
@@ -4180,12 +4103,15 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                 }
-                if covered_bool_t && covered_bool_f {
+                let is_last_arm = arm_idx + 1 == arms.len();
+                if is_last_arm && covered_bool_t && covered_bool_f {
                     arm_completes_exhaustive = true;
-                } else if let Some(ref en) = covered_enum_name {
-                    let all_vs = self.all_variants_of_enum(en);
-                    if !all_vs.is_empty() && all_vs.is_subset(&covered_enum_variants) {
-                        arm_completes_exhaustive = true;
+                } else if is_last_arm {
+                    if let Some(ref en) = covered_enum_name {
+                        let all_vs = self.all_variants_of_enum(en);
+                        if !all_vs.is_empty() && all_vs.is_subset(&covered_enum_variants) {
+                            arm_completes_exhaustive = true;
+                        }
                     }
                 }
             }
@@ -4205,8 +4131,28 @@ impl<'a> FnLowerer<'a> {
                         // Irrefutable pattern: bind without branching to a fail block.
                         self.lower_pattern_test_and_bind(sv, pat, body_bb);
                     } else {
-                        // Exhaustive final variant arm: bind payload directly with zero redundant tag branch!
-                        self.lower_pattern_bind_exhaustive(sv, pat);
+                        // Exhaustive final variant arm: verify tag explicitly and trap via
+                        // `__mir_assert(false)` on mismatched dynamic values (zero `Unsupported`,
+                        // strictly fail-closed in `eval_mir_fn`, passes `verify_mir_program`).
+                        let trap_bb = self.new_block(format!("gmatch_trap_{}", arm_idx));
+                        self.lower_pattern_test_and_bind(sv, pat, trap_bb);
+                        let after_bind_bb = self.cur_bb;
+                        self.switch_to(trap_bb);
+                        let f_val = self.fresh_val(MirType::Bool);
+                        self.emit(MirInst::ConstBool {
+                            dst: f_val,
+                            val: false,
+                        });
+                        let u_val = self.fresh_val(MirType::Unit);
+                        self.emit(MirInst::Call {
+                            dst: u_val,
+                            callee: "__mir_assert".into(),
+                            args: vec![f_val],
+                            ty: MirType::Unit,
+                        });
+                        self.set_term(MirTerminator::Return(None));
+                        self.cur_bb = after_bind_bb;
+                        self.cur_terminated = false;
                     }
                 }
                 if let Some(g) = &arm.guard {
