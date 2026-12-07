@@ -2984,13 +2984,28 @@ impl CheckerCtx {
         }
     }
 
-    fn may_infer_pure_int_ensures(&self, f: &FnDecl) -> bool {
-        f.is_pure
-            && f.ensures.is_empty()
-            && f.type_params.is_empty()
-            && f.ret_ty
-                .as_ref()
-                .is_some_and(|rt| self.is_int_type_name(&rt.display_name()))
+    fn may_infer_pure_summary(&self, f: &FnDecl) -> bool {
+        if !f.is_pure || !f.ensures.is_empty() || !f.type_params.is_empty() {
+            return false;
+        }
+        if f.attrs.iter().any(|a| {
+            let n = a.name.as_str();
+            n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+        }) {
+            return false;
+        }
+        if f.params.iter().any(|p| p.name == "result") {
+            return false;
+        }
+        f.ret_ty.as_ref().is_some_and(|rt| {
+            let base = self.resolve_base_type(rt);
+            match base {
+                TypeExpr::Named { name, .. } => {
+                    self.is_int_type_name(&name) || name == "List" || name == "Text"
+                }
+                _ => false,
+            }
+        })
     }
 
     fn check_all(&mut self, program: &Program) {
@@ -3111,23 +3126,36 @@ impl CheckerCtx {
                 }
                 Item::Bitfield(bf) => self.check_bitfield_decl(bf),
                 Item::Const(c) => self.check_const_decl(c),
-                // Phase 1: non-generic integer-returning `pure fn`s without explicit `ensures`
-                // run sequentially so their interprocedurally inferred return intervals populate
-                // `all_fns`/`pure_fns` before Phase-2 callers inspect them.
-                Item::Fn(f) if self.may_infer_pure_int_ensures(f) => {
-                    self.check_fn(f);
-                }
                 _ => {}
             }
         }
 
-        // Phase 2: all remaining `Item::Fn` (including non-int/generic/ensures-annotated `pure fn`s)
+        // Phase 1: non-generic `pure fn`s without explicit `ensures` (and not `@verify.opaque`)
+        // run sequentially in bottom-up call-graph order so interprocedurally inferred interval,
+        // relational, branch-bound, and length summaries populate `all_fns`/`pure_fns` before
+        // Phase-1 callers and Phase-2 parallel workers inspect them.
+        let mut phase1_fns: Vec<&FnDecl> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Fn(f) if self.may_infer_pure_summary(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        if phase1_fns.len() > 1 {
+            phase1_fns = fn_check::sort_phase1_pure_fns_bottom_up(phase1_fns);
+        }
+        for f in phase1_fns {
+            self.check_fn(f);
+        }
+
+        // Phase 2: all remaining `Item::Fn` (including non-summarizable/generic/ensures-annotated `pure fn`s)
         // and `Item::Impl` items are 100% read-only on shared symbol tables -> run through
         // per-function early-cutoff cache + multi-core parallel workers!
         let mut phase2_items: Vec<&Item> = Vec::new();
         for item in &program.items {
             match item {
-                Item::Fn(f) if !self.may_infer_pure_int_ensures(f) => {
+                Item::Fn(f) if !self.may_infer_pure_summary(f) => {
                     phase2_items.push(item);
                 }
                 Item::Impl(_) => phase2_items.push(item),

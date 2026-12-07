@@ -11532,3 +11532,58 @@ pub pure fn wrong_dot_len(xs List[Int]) List[Int]
             dot_len_bad_rep.diagnostics
         );
     }
+
+    #[test]
+    fn e1_interprocedural_pure_relational_branch_and_length_summaries_zero_annotations() {
+        // Notice ZERO `ensures` annotations on `clamp_idx`, `abs_val`, `append_one`,
+        // `add_two`, or `add_one` (and `add_two` is declared BEFORE `add_one`!).
+        let src = r#"
+pub pure fn clamp_idx(x Int, lo Int, hi Int) Int
+    requires lo <= hi
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub pure fn abs_val(x Int) Int {
+    if x < 0 { -x } else { x }
+}
+
+pub pure fn append_one(xs List[Int], v Int) List[Int] {
+    push(xs, v)
+}
+
+pub pure fn add_two(x Int) Int {
+    add_one(x) + 1
+}
+
+pub pure fn add_one(x Int) Int {
+    x + 1
+}
+
+pub fn use_zero_annotation_summaries(xs List[Int], k Int, x Int) Int
+    requires len(xs) > 0
+    ensures result >= 0
+{
+    let idx = clamp_idx(k, 0, len(xs) - 1)
+    let v = xs[idx]
+    let ys = append_one(xs, v)
+    let last = ys[len(xs)]
+    let a = abs_val(last)
+    let b = add_two(a)
+    assert(b >= a + 2)
+    b
+}
+"#;
+        let prog = parse(src).expect("parse E1 zero-annotation summary program");
+        let rep = check_program(&prog);
+        assert!(
+            rep.ok,
+            "E1 zero-annotation interprocedural summaries failed: {:?}",
+            rep.diagnostics
+        );
+        assert!(
+            rep.proved_safe_indices.len() >= 2,
+            "expected BOTH `xs[idx]` (via clamp_idx) and `ys[len(xs)]` (via append_one) bounds checks proved safe, got: {:?}",
+            rep.proved_safe_indices
+        );
+    }

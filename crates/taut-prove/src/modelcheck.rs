@@ -34,6 +34,14 @@ pub struct ModelCheckCaseResult {
     pub passed: bool,
     pub verdict: ModelCheckVerdict,
     pub states_explored: usize,
+    #[serde(default)]
+    pub transitions_explored: usize,
+    #[serde(default)]
+    pub max_depth_reached: usize,
+    #[serde(default)]
+    pub dedup_hits: usize,
+    #[serde(default)]
+    pub deadlock_states: usize,
     pub violated_invariant: Option<String>,
     #[serde(default)]
     pub expected_invariant: Option<String>,
@@ -304,6 +312,10 @@ fn unknown_case_ext(
         passed: false,
         verdict: ModelCheckVerdict::Unknown,
         states_explored,
+        transitions_explored: 0,
+        max_depth_reached: 0,
+        dedup_hits: 0,
+        deadlock_states: 0,
         violated_invariant: None,
         expected_invariant,
         fault_traversed: if is_paired_fault { Some(false) } else { None },
@@ -823,6 +835,8 @@ struct ExecutableModelSpec {
     leads_to: Vec<(String, String)>,
     fairness: Vec<FairnessSpecItem>,
     max_states: usize,
+    max_depth: Option<usize>,
+    deadlock_free: bool,
     expect_violation: Option<String>,
     baseline: Option<String>,
     fault_action: Option<FairnessSpecItem>,
@@ -1017,6 +1031,8 @@ fn parse_model_check_attr(
     let mut leads_to: Vec<(String, String)> = Vec::new();
     let mut fairness: Vec<FairnessSpecItem> = Vec::new();
     let mut max_states: usize = 50_000;
+    let mut max_depth: Option<usize> = None;
+    let mut deadlock_free: bool = false;
     let mut expect_violation: Option<String> = None;
     let mut baseline: Option<String> = None;
     let mut fault_action: Option<FairnessSpecItem> = None;
@@ -1086,6 +1102,33 @@ fn parse_model_check_attr(
                     return Err((
                         arg.value.span,
                         "`max_states` must be a positive integer literal".into(),
+                    ));
+                }
+            }
+            "max_depth" => {
+                if let ExprKind::Int(n) = arg.value.kind {
+                    if n >= 1 {
+                        max_depth = Some(n as usize);
+                    } else {
+                        return Err((
+                            arg.value.span,
+                            format!("`max_depth` must be >= 1, got {}", n),
+                        ));
+                    }
+                } else {
+                    return Err((
+                        arg.value.span,
+                        "`max_depth` must be a positive integer literal".into(),
+                    ));
+                }
+            }
+            "deadlock_free" => {
+                if let ExprKind::Bool(b) = arg.value.kind {
+                    deadlock_free = b;
+                } else {
+                    return Err((
+                        arg.value.span,
+                        "`deadlock_free` must be a Bool literal (`true` or `false`)".into(),
                     ));
                 }
             }
@@ -1166,6 +1209,8 @@ fn parse_model_check_attr(
         leads_to,
         fairness,
         max_states,
+        max_depth,
+        deadlock_free,
         expect_violation,
         baseline,
         fault_action,
@@ -1531,6 +1576,7 @@ enum ViolatedPropKind {
     StateInv(String),
     ActionInv(String),
     Liveness,
+    Deadlock,
 }
 
 fn eval_matcher_on_event(
@@ -1771,6 +1817,18 @@ fn confirm_paired_fault_traversal(
                 )),
             ))
         }
+        ViolatedPropKind::Deadlock => {
+            if fault_action.is_some() {
+                return Ok((true, None));
+            }
+            Ok((
+                false,
+                Some(format!(
+                    "deadlock counterexample did not diverge from paired baseline `{}`",
+                    base_spec.case_name
+                )),
+            ))
+        }
     }
 }
 
@@ -1909,6 +1967,7 @@ fn explore_mir_state_machine(
     let mut state_ids: BTreeMap<taut_mir::MirValue, usize> = BTreeMap::new();
     state_ids.insert(init_state, 0);
     let mut parents: Vec<Option<(usize, String, taut_mir::MirValue)>> = vec![None];
+    let mut depths: Vec<usize> = vec![0];
     let mut edges: Vec<Vec<LabeledEdge>> = vec![Vec::new()];
     let mut actions: Vec<taut_mir::MirValue> = Vec::new();
     let mut action_ids: BTreeMap<taut_mir::MirValue, usize> = BTreeMap::new();
@@ -1917,7 +1976,12 @@ fn explore_mir_state_machine(
 
     let mut witnesses_hit: BTreeSet<String> = BTreeSet::new();
     let mut truncated = false;
+    let mut depth_truncated = false;
     let mut dropped_successors = 0usize;
+    let mut transitions_explored = 0usize;
+    let mut max_depth_reached = 0usize;
+    let mut dedup_hits = 0usize;
+    let mut deadlock_states = 0usize;
 
     let reconstruct_path =
         |target_id: usize,
@@ -2011,6 +2075,10 @@ fn explore_mir_state_machine(
                 passed,
                 verdict: ModelCheckVerdict::CounterexampleFound,
                 states_explored: explored,
+                transitions_explored: 0,
+                max_depth_reached: 0,
+                dedup_hits: 0,
+                deadlock_states: 0,
                 violated_invariant: Some(inv_name),
                 expected_invariant: exp_inv.clone(),
                 fault_traversed: Some(traversed),
@@ -2055,6 +2123,10 @@ fn explore_mir_state_machine(
             passed,
             verdict: ModelCheckVerdict::CounterexampleFound,
             states_explored: explored,
+            transitions_explored: 0,
+            max_depth_reached: 0,
+            dedup_hits: 0,
+            deadlock_states: 0,
             violated_invariant: Some(inv_name),
             expected_invariant: exp_inv.clone(),
             fault_traversed: None,
@@ -2069,6 +2141,10 @@ fn explore_mir_state_machine(
 
     while let Some(u) = queue.pop_front() {
         let state = states[u].clone();
+        let cur_depth = depths[u];
+        if cur_depth > max_depth_reached {
+            max_depth_reached = cur_depth;
+        }
 
         // 1. Check all single-state invariants & record `where` clauses
         for (inv_disp, inv_fn, inv_span) in &state_invs {
@@ -2170,6 +2246,7 @@ fn explore_mir_state_machine(
         };
 
         // 4. Execute the EXACT production `step(state, ev)` over shared MIR!
+        let mut enabled_from_u = 0usize;
         for ev in ev_list {
             let ev_expr = ev.format_taut_expr();
             let step_res = match taut_mir::eval_mir_fn(
@@ -2195,6 +2272,8 @@ fn explore_mir_state_machine(
                     mut fields,
                     ..
                 } if variant == "Ok" && fields.len() == 1 => {
+                    enabled_from_u += 1;
+                    transitions_explored += 1;
                     let next = fields.remove(0);
 
                     // Check all two-state action invariants `(prev, ev, next) -> Bool`
@@ -2251,8 +2330,16 @@ fn explore_mir_state_machine(
                     }
 
                     let v_id = if let Some(&existing) = state_ids.get(&next) {
+                        dedup_hits += 1;
                         existing
                     } else {
+                        if let Some(md) = spec.max_depth {
+                            if cur_depth + 1 > md {
+                                depth_truncated = true;
+                                dropped_successors += 1;
+                                continue;
+                            }
+                        }
                         if states.len() >= spec.max_states {
                             truncated = true;
                             dropped_successors += 1;
@@ -2262,6 +2349,7 @@ fn explore_mir_state_machine(
                         state_ids.insert(next.clone(), nid);
                         states.push(next);
                         parents.push(Some((u, ev_expr.clone(), ev.clone())));
+                        depths.push(cur_depth + 1);
                         edges.push(Vec::new());
                         queue.push_back(nid);
                         nid
@@ -2299,10 +2387,52 @@ fn explore_mir_state_machine(
                 }
             }
         }
+
+        if enabled_from_u == 0 {
+            deadlock_states += 1;
+            if spec.deadlock_free {
+                let (trace, ev_exprs, ev_vals, snaps) = reconstruct_path(u, &parents, &states);
+                let mut res = make_ce(
+                    "DeadlockFree".into(),
+                    &[],
+                    ViolatedPropKind::Deadlock,
+                    spec.span,
+                    trace,
+                    ev_exprs,
+                    ev_vals,
+                    Vec::new(),
+                    Vec::new(),
+                    snaps,
+                    states.len(),
+                );
+                res.transitions_explored = transitions_explored;
+                res.max_depth_reached = max_depth_reached;
+                res.dedup_hits = dedup_hits;
+                res.deadlock_states = deadlock_states;
+                return res;
+            }
+        }
+    }
+
+    if depth_truncated {
+        let mut res = mk_unknown(
+            states.len(),
+            spec.span,
+            format!(
+                "executable StateMachine depth budget exhausted at max_depth={} ({} unexplored successor edge(s) truncated); verdict is Unknown",
+                spec.max_depth.unwrap_or(0),
+                dropped_successors
+            ),
+        );
+        res.transitions_explored = transitions_explored;
+        res.max_depth_reached = max_depth_reached;
+        res.dedup_hits = dedup_hits;
+        res.deadlock_states = deadlock_states;
+        return res;
     }
 
     if truncated {
-        return mk_unknown(
+        let mut res = mk_unknown(
             states.len(),
             spec.span,
             format!(
@@ -2310,6 +2440,11 @@ fn explore_mir_state_machine(
                 spec.max_states, dropped_successors
             ),
         );
+        res.transitions_explored = transitions_explored;
+        res.max_depth_reached = max_depth_reached;
+        res.dedup_hits = dedup_hits;
+        res.deadlock_states = deadlock_states;
+        return res;
     }
 
     // 5. True Tarjan-SCC / Emerson-Lei Fair-Cycle Liveness Verification (`eventually` & `leads_to`)
@@ -2504,6 +2639,10 @@ fn explore_mir_state_machine(
                     passed: false,
                     verdict: ModelCheckVerdict::CounterexampleFound,
                     states_explored: states.len(),
+                    transitions_explored,
+                    max_depth_reached,
+                    dedup_hits,
+                    deadlock_states,
                     violated_invariant: Some(format!("witness::{}", w_fn)),
                     expected_invariant: None,
                     fault_traversed: None,
@@ -2543,6 +2682,10 @@ fn explore_mir_state_machine(
         passed,
         verdict: ModelCheckVerdict::ExhaustiveInModel,
         states_explored: states.len(),
+        transitions_explored,
+        max_depth_reached,
+        dedup_hits,
+        deadlock_states,
         violated_invariant: None,
         expected_invariant: exp_inv,
         fault_traversed: if is_paired_fault { Some(false) } else { None },
@@ -3331,8 +3474,16 @@ where
     let mut queue: VecDeque<(S, Vec<String>)> = VecDeque::new();
     visited.insert(init.clone());
     queue.push_back((init, vec!["Init".into()]));
+    let mut transitions_explored = 0usize;
+    let mut max_depth_reached = 0usize;
+    let mut dedup_hits = 0usize;
+    let mut deadlock_states = 0usize;
 
     while let Some((state, trace)) = queue.pop_front() {
+        let depth = trace.len().saturating_sub(1);
+        if depth > max_depth_reached {
+            max_depth_reached = depth;
+        }
         if let Some(violated) = invariant(&state) {
             return ModelCheckCaseResult {
                 protocol: protocol.into(),
@@ -3341,6 +3492,10 @@ where
                 passed: expect_violation,
                 verdict: ModelCheckVerdict::CounterexampleFound,
                 states_explored: visited.len(),
+                transitions_explored,
+                max_depth_reached,
+                dedup_hits,
+                deadlock_states,
                 violated_invariant: Some(violated),
                 expected_invariant: None,
                 fault_traversed: if expect_violation { Some(true) } else { None },
@@ -3352,11 +3507,18 @@ where
                 counterexample_states: Vec::new(),
             };
         }
-        for (label, nxt) in transitions(&state) {
+        let nexts = transitions(&state);
+        if nexts.is_empty() {
+            deadlock_states += 1;
+        }
+        for (label, nxt) in nexts {
+            transitions_explored += 1;
             if visited.insert(nxt.clone()) {
                 let mut t = trace.clone();
                 t.push(label);
                 queue.push_back((nxt, t));
+            } else {
+                dedup_hits += 1;
             }
         }
     }
@@ -3368,6 +3530,10 @@ where
         passed: !expect_violation,
         verdict: ModelCheckVerdict::ExhaustiveInModel,
         states_explored: visited.len(),
+        transitions_explored,
+        max_depth_reached,
+        dedup_hits,
+        deadlock_states,
         violated_invariant: None,
         expected_invariant: None,
         fault_traversed: if expect_violation { Some(false) } else { None },

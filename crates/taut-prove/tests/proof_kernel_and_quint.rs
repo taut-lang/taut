@@ -1,8 +1,9 @@
 use std::fs;
 use taut_prove::{
-    FarkasLinearLe, KERNEL_PROOF_FORMAT, KernelCmp, KernelProofBundle, KernelProofCert, KernelRule,
-    export_kernel_proof_bundle, export_program_quint_specs, export_quint_specs,
-    run_mir_hybrid_pass, verify_kernel_cert, verify_kernel_rule, verify_proof_certificates_dir,
+    FarkasLinearLe, KERNEL_PROOF_FORMAT, KernelBvOp, KernelCmp, KernelProofBundle, KernelProofCert,
+    KernelRule, ModelCheckVerdict, check_program_protocols, export_kernel_proof_bundle,
+    export_program_quint_specs, export_quint_specs, run_mir_hybrid_pass, verify_kernel_cert,
+    verify_kernel_rule, verify_proof_certificates_dir,
 };
 use taut_syntax::parse;
 
@@ -365,4 +366,267 @@ fn farkas_unsat_kernel_audits_linear_contradictions_fail_closed() {
     assert!(verify_kernel_rule(&bad_empty, None).is_err());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
+    // 1. Valid EUF Congruence Closure UNSAT:
+    //    a == b, c == e, f(a, c) == d, g(d) == h(b)  |-  g(f(b, e)) == h(a)
+    let valid_euf = KernelRule::EufUnsat {
+        equalities: vec![
+            ("a".into(), "b".into()),
+            ("c".into(), "e".into()),
+            ("f(a, c)".into(), "d".into()),
+            ("g(d)".into(), "h(b)".into()),
+        ],
+        diseq: ("g(f(b, e))".into(), "h(a)".into()),
+    };
+    assert!(
+        verify_kernel_rule(&valid_euf, None).is_ok(),
+        "valid EUF congruence closure proof must verify"
+    );
+
+    // Negative EUF: missing `c == e`, malformed term, empty equalities
+    let bad_euf_missing = KernelRule::EufUnsat {
+        equalities: vec![
+            ("a".into(), "b".into()),
+            ("f(a, c)".into(), "d".into()),
+        ],
+        diseq: ("f(b, e)".into(), "d".into()),
+    };
+    assert!(verify_kernel_rule(&bad_euf_missing, None).is_err());
+
+    let bad_euf_syntax = KernelRule::EufUnsat {
+        equalities: vec![("f(a".into(), "b".into())],
+        diseq: ("a".into(), "b".into()),
+    };
+    assert!(verify_kernel_rule(&bad_euf_syntax, None).is_err());
+
+    let bad_euf_empty = KernelRule::EufUnsat {
+        equalities: vec![],
+        diseq: ("a".into(), "a".into()),
+    };
+    assert!(verify_kernel_rule(&bad_euf_empty, None).is_err());
+
+    // 2. Valid BitVector Bounds UNSAT certificates (no-wrap Add, wrapping Add, BitAnd mask, Shr)
+    let bv_nowrap_add = KernelRule::BvBoundsUnsat {
+        bits: 8,
+        signed: false,
+        op: KernelBvOp::Add,
+        a_lo: 0,
+        a_hi: 100,
+        b_lo: 0,
+        b_hi: 155,
+        out_lo: 0,
+        out_hi: 255,
+        require_no_wrap: true,
+        forbid_lo: None,
+        forbid_hi: None,
+    };
+    assert!(verify_kernel_rule(&bv_nowrap_add, None).is_ok());
+
+    let bv_wrap_add = KernelRule::BvBoundsUnsat {
+        bits: 8,
+        signed: false,
+        op: KernelBvOp::Add,
+        a_lo: 200,
+        a_hi: 220,
+        b_lo: 100,
+        b_hi: 120,
+        out_lo: 44,
+        out_hi: 84,
+        require_no_wrap: false,
+        forbid_lo: Some(0),
+        forbid_hi: Some(43),
+    };
+    assert!(verify_kernel_rule(&bv_wrap_add, None).is_ok());
+
+    let bv_mask = KernelRule::BvBoundsUnsat {
+        bits: 32,
+        signed: false,
+        op: KernelBvOp::BitAnd,
+        a_lo: 0,
+        a_hi: 1_000_000,
+        b_lo: 0,
+        b_hi: 63,
+        out_lo: 0,
+        out_hi: 63,
+        require_no_wrap: true,
+        forbid_lo: Some(64),
+        forbid_hi: Some(1_000_000),
+    };
+    assert!(verify_kernel_rule(&bv_mask, None).is_ok());
+
+    let bv_shr = KernelRule::BvBoundsUnsat {
+        bits: 16,
+        signed: false,
+        op: KernelBvOp::Shr,
+        a_lo: 0,
+        a_hi: 1024,
+        b_lo: 4,
+        b_hi: 4,
+        out_lo: 0,
+        out_hi: 64,
+        require_no_wrap: true,
+        forbid_lo: Some(65),
+        forbid_hi: Some(65535),
+    };
+    assert!(verify_kernel_rule(&bv_shr, None).is_ok());
+
+    // Negative BV: wraparound rejected when `require_no_wrap = true`, overlapping forbid, bad shift
+    let bv_bad_wrap = KernelRule::BvBoundsUnsat {
+        bits: 8,
+        signed: false,
+        op: KernelBvOp::Add,
+        a_lo: 200,
+        a_hi: 220,
+        b_lo: 100,
+        b_hi: 120,
+        out_lo: 0,
+        out_hi: 255,
+        require_no_wrap: true,
+        forbid_lo: None,
+        forbid_hi: None,
+    };
+    assert!(verify_kernel_rule(&bv_bad_wrap, None).is_err());
+
+    let bv_bad_overlap = KernelRule::BvBoundsUnsat {
+        bits: 32,
+        signed: false,
+        op: KernelBvOp::BitAnd,
+        a_lo: 0,
+        a_hi: 100,
+        b_lo: 0,
+        b_hi: 63,
+        out_lo: 0,
+        out_hi: 63,
+        require_no_wrap: true,
+        forbid_lo: Some(60),
+        forbid_hi: Some(100),
+    };
+    assert!(verify_kernel_rule(&bv_bad_overlap, None).is_err());
+
+    let bv_bad_shift = KernelRule::BvBoundsUnsat {
+        bits: 8,
+        signed: false,
+        op: KernelBvOp::Shr,
+        a_lo: 0,
+        a_hi: 255,
+        b_lo: 8,
+        b_hi: 8,
+        out_lo: 0,
+        out_hi: 0,
+        require_no_wrap: true,
+        forbid_lo: None,
+        forbid_hi: None,
+    };
+    assert!(verify_kernel_rule(&bv_bad_shift, None).is_err());
+
+    // Wrap both EUF + BV into a signed KernelProofCert & verify tamper detection
+    let cert = KernelProofCert::new(
+        99,
+        "EUF congruence + BV non-wrap".into(),
+        "L0-Kernel".into(),
+        vec![valid_euf, bv_nowrap_add, bv_mask],
+    );
+    assert!(verify_kernel_cert(&cert, None).is_ok());
+}
+
+#[test]
+fn model_checker_reports_telemetry_detects_deadlock_and_truncates_max_depth() {
+    let src = r#"
+pub record Traffic {
+    phase Int
+}
+
+pub enum Ev {
+    Tick
+}
+
+pub pure fn init_ok() Traffic {
+    Traffic { phase = 0 }
+}
+
+pub pure fn all_evs() List[Ev] {
+    [Ev.Tick]
+}
+
+pub pure fn inv_phase(s Traffic) Bool {
+    s.phase >= 0 && s.phase <= 2
+}
+
+pub pure fn step_cycle(s Traffic, ev Ev) Result[Traffic, Text] {
+    let nxt = if s.phase < 2 { s.phase + 1 } else { 0 }
+    Ok(Traffic { phase = nxt })
+}
+
+pub pure fn step_deadlock(s Traffic, ev Ev) Result[Traffic, Text] {
+    if s.phase < 2 {
+        Ok(Traffic { phase = s.phase + 1 })
+    } else {
+        Err("stuck")
+    }
+}
+
+@verify.model_check(
+    name = "cycle_deadlock_free",
+    init = init_ok,
+    events = all_evs,
+    step = step_cycle,
+    invariants = [inv_phase],
+    deadlock_free = true
+)
+@verify.model_check(
+    name = "deadlock_detected",
+    init = init_ok,
+    events = all_evs,
+    step = step_deadlock,
+    invariants = [inv_phase],
+    deadlock_free = true,
+    expect_violation = "DeadlockFree"
+)
+@verify.model_check(
+    name = "depth_capped_unknown",
+    init = init_ok,
+    events = all_evs,
+    step = step_cycle,
+    invariants = [inv_phase],
+    max_depth = 1
+)
+pub fn check_anchor() {}
+"#;
+    let prog = parse(src).expect("parse modelcheck telemetry program");
+    let report = check_program_protocols(&prog);
+    let c_ok = report
+        .cases
+        .iter()
+        .find(|c| c.case_name == "cycle_deadlock_free")
+        .expect("missing cycle_deadlock_free");
+    assert!(c_ok.passed, "cycle_deadlock_free failed: {:?}", c_ok);
+    assert_eq!(c_ok.verdict, ModelCheckVerdict::ExhaustiveInModel);
+    assert_eq!(c_ok.states_explored, 3);
+    assert_eq!(c_ok.transitions_explored, 3);
+    assert_eq!(c_ok.max_depth_reached, 2);
+    assert_eq!(c_ok.dedup_hits, 1);
+    assert_eq!(c_ok.deadlock_states, 0);
+
+    let c_dl = report
+        .cases
+        .iter()
+        .find(|c| c.case_name == "deadlock_detected")
+        .expect("missing deadlock_detected");
+    assert!(c_dl.passed, "deadlock_detected should match expect_violation: {:?}", c_dl);
+    assert_eq!(c_dl.verdict, ModelCheckVerdict::CounterexampleFound);
+    assert_eq!(c_dl.violated_invariant.as_deref(), Some("DeadlockFree"));
+    assert_eq!(c_dl.deadlock_states, 1);
+    assert_eq!(c_dl.counterexample_events.len(), 2);
+
+    let c_depth = report
+        .cases
+        .iter()
+        .find(|c| c.case_name == "depth_capped_unknown")
+        .expect("missing depth_capped_unknown");
+    assert!(!c_depth.passed, "depth-truncated run must fail closed");
+    assert_eq!(c_depth.verdict, ModelCheckVerdict::Unknown);
+    assert_eq!(c_depth.max_depth_reached, 1);
 }

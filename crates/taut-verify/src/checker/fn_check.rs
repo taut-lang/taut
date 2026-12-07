@@ -2,6 +2,7 @@ use super::*;
 
 impl CheckerCtx {
     pub(super) fn check_fn(&mut self, f: &FnDecl) {
+        let diag_start = self.diagnostics.len();
         let named = graph_calls::named_graph_calls(f, |op| self.all_fns.get(op)
             .is_some_and(|d|d.is_pure && d.params.iter().all(|p|!p.is_inout)));
         if f.is_evolution_lens_fn() {
@@ -597,80 +598,109 @@ impl CheckerCtx {
             for ens in &f_canon.ensures {
                 self.check_ensures(&f_canon, ens, Some(ret_expr), &env, &smt_int_vars, &smt_premises, &var_types);
             }
-            // I4: Interprocedural Pure Return Summary Inference — automatically infer `[lo, hi]`
-            // return bounds for pure integer functions without explicit `ensures` so callers benefit!
-            if !saw_return && self.may_infer_pure_int_ensures(f) {
-                {
-                    {
-                        let abs = eval_abs_int_branch_sensitive(&env, ret_expr);
-                        let has_lo = abs.interval.min > (i64::MIN as i128) / 2
-                            && abs.interval.min <= i64::MAX as i128;
-                        let has_hi = abs.interval.max < (i64::MAX as i128) / 2
-                            && abs.interval.max >= i64::MIN as i128;
-                        if has_lo || has_hi {
-                            let res_id = Expr {
-                                kind: ExprKind::Ident("result".into()),
+            // I4 + E1: Interprocedural Pure Return Summary Inference — automatically infer
+            // `[lo, hi]` intervals, exact affine equalities, branch-relational bounds (min/max/abs/clamp),
+            // and List/Text length summaries for unannotated `pure fn`s so callers discharge
+            // bounds, refinement, and overflow proofs with ZERO annotations!
+            if !saw_return && self.diagnostics.len() == diag_start && self.may_infer_pure_summary(f) {
+                let mut inferred_ens = Vec::new();
+                let mut inferred_interval: Option<(i64, i64)> = None;
+
+                let is_int_ret = f
+                    .ret_ty
+                    .as_ref()
+                    .is_some_and(|rt| self.is_int_type_name(&self.resolve_base_type(rt).display_name()));
+
+                if is_int_ret {
+                    let abs = eval_abs_int_branch_sensitive(&env, ret_expr);
+                    let has_lo = abs.interval.min > (i64::MIN as i128) / 2
+                        && abs.interval.min <= i64::MAX as i128;
+                    let has_hi = abs.interval.max < (i64::MAX as i128) / 2
+                        && abs.interval.max >= i64::MIN as i128;
+                    if has_lo || has_hi {
+                        let res_id = Expr {
+                            kind: ExprKind::Ident("result".into()),
+                            span: f.span,
+                            id: Default::default(),
+                        };
+                        if has_lo {
+                            inferred_ens.push(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Ge,
+                                    left: Box::new(res_id.clone()),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Int(abs.interval.min as i64),
+                                        span: f.span,
+                                        id: Default::default(),
+                                    }),
+                                },
                                 span: f.span,
-                             id: Default::default() };
-                            let mut inferred_ens = Vec::new();
-                            if has_lo {
-                                inferred_ens.push(Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::Ge,
-                                        left: Box::new(res_id.clone()),
-                                        right: Box::new(Expr {
-                                            kind: ExprKind::Int(abs.interval.min as i64),
-                                            span: f.span,
-                                         id: Default::default() }),
-                                    },
-                                    span: f.span,
-                                 id: Default::default() });
+                                id: Default::default(),
+                            });
+                        }
+                        if has_hi {
+                            inferred_ens.push(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Le,
+                                    left: Box::new(res_id),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Int(abs.interval.max as i64),
+                                        span: f.span,
+                                        id: Default::default(),
+                                    }),
+                                },
+                                span: f.span,
+                                id: Default::default(),
+                            });
+                        }
+                        if has_lo && has_hi {
+                            inferred_interval =
+                                Some((abs.interval.min as i64, abs.interval.max as i64));
+                        }
+                    }
+                }
+
+                let rel_ens = self.infer_pure_relational_and_length_ensures(
+                    f,
+                    &f_canon,
+                    ret_expr,
+                    &env,
+                    &smt_int_vars,
+                    &smt_premises,
+                    inferred_interval.map(|(lo, _)| lo),
+                );
+                inferred_ens.extend(rel_ens);
+
+                if !inferred_ens.is_empty() {
+                    if let Some(af) = Arc::make_mut(&mut self.all_fns).get_mut(&f.name) {
+                        if af.span == f.span {
+                            af.ensures.extend(inferred_ens.clone());
+                        }
+                    }
+                    if let Some(ov) = Arc::make_mut(&mut self.fn_overloads).get_mut(&f.name) {
+                        for cand in ov.iter_mut() {
+                            if cand.span == f.span {
+                                cand.ensures.extend(inferred_ens.clone());
                             }
-                            if has_hi {
-                                inferred_ens.push(Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::Le,
-                                        left: Box::new(res_id),
-                                        right: Box::new(Expr {
-                                            kind: ExprKind::Int(abs.interval.max as i64),
-                                            span: f.span,
-                                         id: Default::default() }),
-                                    },
-                                    span: f.span,
-                                 id: Default::default() });
+                        }
+                    }
+                    // Drop `env` first so `Arc::strong_count == 1` and `Arc::make_mut` mutates in-place (zero clone!).
+                    drop(env);
+                    if let Some(pf) = Arc::make_mut(&mut self.pure_fns).get_mut(&f.name) {
+                        if pf.span == f.span {
+                            pf.ensures.extend(inferred_ens.clone());
+                        }
+                    }
+                    if let Some(pov) = Arc::make_mut(&mut self.pure_fn_overloads).get_mut(&f.name) {
+                        for cand in pov.iter_mut() {
+                            if cand.span == f.span {
+                                cand.ensures.extend(inferred_ens.clone());
                             }
-                            if let Some(af) = Arc::make_mut(&mut self.all_fns).get_mut(&f.name) {
-                                if af.span == f.span {
-                                    af.ensures.extend(inferred_ens.clone());
-                                }
-                            }
-                            if let Some(ov) = Arc::make_mut(&mut self.fn_overloads).get_mut(&f.name) {
-                                for cand in ov.iter_mut() {
-                                    if cand.span == f.span {
-                                        cand.ensures.extend(inferred_ens.clone());
-                                    }
-                                }
-                            }
-                            // Drop `env` first so `Arc::strong_count == 1` and `Arc::make_mut` mutates in-place (zero clone!).
-                            drop(env);
-                            if let Some(pf) = Arc::make_mut(&mut self.pure_fns).get_mut(&f.name) {
-                                if pf.span == f.span {
-                                    pf.ensures.extend(inferred_ens.clone());
-                                }
-                            }
-                            if let Some(pov) = Arc::make_mut(&mut self.pure_fn_overloads).get_mut(&f.name) {
-                                for cand in pov.iter_mut() {
-                                    if cand.span == f.span {
-                                        cand.ensures.extend(inferred_ens.clone());
-                                    }
-                                }
-                            }
-                            if has_lo && has_hi {
-                                if let Some(sum) = self.fn_summaries.get_mut(&f.name) {
-                                    sum.inferred_ret_interval =
-                                        Some((abs.interval.min as i64, abs.interval.max as i64));
-                                }
-                            }
+                        }
+                    }
+                    if let Some((lo, hi)) = inferred_interval {
+                        if let Some(sum) = self.fn_summaries.get_mut(&f.name) {
+                            sum.inferred_ret_interval = Some((lo, hi));
                         }
                     }
                 }
@@ -5446,4 +5476,629 @@ pub(super) fn builtin_required_io_cap(name: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+// =========================================================================
+// E1: Interprocedural Pure Function Summary Inference (Zero-Syntax)
+// =========================================================================
+
+fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(n) = &callee.kind {
+                out.insert(n.clone());
+            }
+            collect_direct_callees_expr(callee, out);
+            for a in args {
+                collect_direct_callees_expr(&a.value, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            collect_direct_callees_expr(left, out);
+            collect_direct_callees_expr(right, out);
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::GenericInst { expr: e, .. } => collect_direct_callees_expr(e, out),
+        ExprKind::Index { target, index } => {
+            collect_direct_callees_expr(target, out);
+            collect_direct_callees_expr(index, out);
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_direct_callees_expr(cond, out);
+            collect_direct_callees_block(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_direct_callees_expr(eb, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_direct_callees_expr(scrutinee, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_direct_callees_expr(g, out);
+                }
+                collect_direct_callees_expr(&arm.body, out);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            collect_direct_callees_block(b, out);
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            for e in es {
+                collect_direct_callees_expr(e, out);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_direct_callees_expr(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_direct_callees_block(b: &Block, out: &mut BTreeSet<String>) {
+    for s in &b.stmts {
+        match s {
+            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                collect_direct_callees_expr(value, out)
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_direct_callees_expr(target, out);
+                collect_direct_callees_expr(value, out);
+            }
+            Stmt::Return { value: Some(v), .. } | Stmt::Expr { expr: v, .. } => {
+                collect_direct_callees_expr(v, out)
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_direct_callees_expr(cond, out);
+                collect_direct_callees_block(body, out);
+            }
+            Stmt::For { iter, body, .. } => {
+                collect_direct_callees_expr(iter, out);
+                collect_direct_callees_block(body, out);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &b.tail {
+        collect_direct_callees_expr(t, out);
+    }
+}
+
+/// Topologically sorts Phase-1 unannotated `pure fn`s bottom-up (callees before callers)
+/// with deterministic source-order tie-breaking so transitive pure summaries compose cleanly.
+pub(super) fn sort_phase1_pure_fns_bottom_up<'a>(fns: Vec<&'a FnDecl>) -> Vec<&'a FnDecl> {
+    let n = fns.len();
+    let mut name_to_indices: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (idx, f) in fns.iter().enumerate() {
+        name_to_indices.entry(f.name.as_str()).or_default().push(idx);
+    }
+    let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (idx, f) in fns.iter().enumerate() {
+        let mut callees = BTreeSet::new();
+        collect_direct_callees_block(&f.body, &mut callees);
+        for cname in callees {
+            if let Some(targets) = name_to_indices.get(cname.as_str()) {
+                for &t in targets {
+                    if t != idx {
+                        deps[idx].push(t);
+                    }
+                }
+            }
+        }
+        deps[idx].sort_unstable();
+        deps[idx].dedup();
+    }
+    let mut visited = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = done
+    let mut order = Vec::with_capacity(n);
+    fn dfs(u: usize, deps: &[Vec<usize>], visited: &mut [u8], order: &mut Vec<usize>) {
+        if visited[u] != 0 {
+            return;
+        }
+        visited[u] = 1;
+        for &v in &deps[u] {
+            dfs(v, deps, visited, order);
+        }
+        visited[u] = 2;
+        order.push(u);
+    }
+    for i in 0..n {
+        dfs(i, &deps, &mut visited, &mut order);
+    }
+    order.into_iter().map(|i| fns[i]).collect()
+}
+
+fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
+    let tail = f.body.tail.as_ref()?;
+    let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+    let mut env_map: BTreeMap<String, Expr> = BTreeMap::new();
+    for stmt in &f.body.stmts {
+        match stmt {
+            Stmt::Let {
+                name,
+                is_mut: false,
+                value,
+                ..
+            } => {
+                if param_names.contains(name.as_str()) || env_map.contains_key(name) {
+                    return None;
+                }
+                let inlined_val = if env_map.is_empty() {
+                    value.clone()
+                } else {
+                    substitute_expr_idents(value, &env_map)
+                };
+                env_map.insert(name.clone(), inlined_val);
+            }
+            _ => return None,
+        }
+    }
+    if env_map.is_empty() {
+        Some((**tail).clone())
+    } else {
+        Some(substitute_expr_idents(tail, &env_map))
+    }
+}
+
+fn is_pure_param_affine_expr(
+    e: &Expr,
+    int_params: &BTreeSet<&str>,
+    seq_params: &BTreeSet<&str>,
+    depth: usize,
+) -> bool {
+    if depth > 12 {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Int(_) => true,
+        ExprKind::Ident(name) => int_params.contains(name.as_str()),
+        ExprKind::Unary {
+            op: UnOp::Neg,
+            expr: inner,
+        } => is_pure_param_affine_expr(inner, int_params, seq_params, depth + 1),
+        ExprKind::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+            left,
+            right,
+        } => {
+            is_pure_param_affine_expr(left, int_params, seq_params, depth + 1)
+                && is_pure_param_affine_expr(right, int_params, seq_params, depth + 1)
+        }
+        ExprKind::Call { callee, args } if args.len() == 1 => {
+            if let ExprKind::Ident(cname) = &callee.kind {
+                if cname == "len" {
+                    if let ExprKind::Ident(arg_n) = &args[0].value.kind {
+                        return seq_params.contains(arg_n.as_str());
+                    }
+                }
+            }
+            false
+        }
+        ExprKind::Call { callee, args } if args.is_empty() => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "len" {
+                    if let ExprKind::Ident(arg_n) = &target.kind {
+                        return seq_params.contains(arg_n.as_str());
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn expr_contains_branch(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If { .. } | ExprKind::Match { .. } => true,
+        ExprKind::Binary { left, right, .. } => {
+            expr_contains_branch(left) || expr_contains_branch(right)
+        }
+        ExprKind::Unary { expr: i, .. } => expr_contains_branch(i),
+        ExprKind::Block(b) => b.tail.as_deref().is_some_and(expr_contains_branch),
+        _ => false,
+    }
+}
+
+fn collect_ident_refs_in_expr(e: &Expr, out: &mut BTreeSet<String>) {
+    match &e.kind {
+        ExprKind::Ident(s) => {
+            out.insert(s.clone());
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_ident_refs_in_expr(left, out);
+            collect_ident_refs_in_expr(right, out);
+        }
+        ExprKind::Unary { expr: i, .. }
+        | ExprKind::Field { target: i, .. }
+        | ExprKind::Cast { expr: i, .. } => collect_ident_refs_in_expr(i, out),
+        ExprKind::Call { callee, args } => {
+            collect_ident_refs_in_expr(callee, out);
+            for a in args {
+                collect_ident_refs_in_expr(&a.value, out);
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_ident_refs_in_expr(cond, out);
+            if let Some(t) = &then_block.tail {
+                collect_ident_refs_in_expr(t, out);
+            }
+            if let Some(eb) = else_branch {
+                collect_ident_refs_in_expr(eb, out);
+            }
+        }
+        ExprKind::Block(b) => {
+            if let Some(t) = &b.tail {
+                collect_ident_refs_in_expr(t, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn mk_len_call_expr(target: Expr, sp: Span) -> Expr {
+    Expr {
+        kind: ExprKind::Call {
+            callee: Box::new(Expr {
+                kind: ExprKind::Ident("len".into()),
+                span: sp,
+                id: Default::default(),
+            }),
+            args: vec![CallArg {
+                name: None,
+                value: target,
+            }],
+        },
+        span: sp,
+        id: Default::default(),
+    }
+}
+
+impl CheckerCtx {
+    /// Silently verifies a candidate `ensures` predicate via L0 + Z3 SMT without emitting
+    /// any diagnostics or inflating proof records (100% sound-by-construction filter).
+    fn verify_candidate_ensures_silent(
+        &self,
+        f_canon: &FnDecl,
+        cand: &Expr,
+        tail_expr: &Expr,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) -> bool {
+        let ret_sym = "result".to_string();
+        let mut check_env = env.clone();
+        let abs = eval_abs_int_branch_sensitive(env, tail_expr);
+        check_env.ints.insert(ret_sym.clone(), abs);
+        if matches!(
+            check_env.check_predicate(cand, Some(&ret_sym)),
+            L0Result::Proved
+        ) {
+            return true;
+        }
+        let mut q = self.new_smt_query();
+        self.declare_query_vars(&mut q, smt_int_vars);
+        q.declare_int(ret_sym.clone());
+        for (p, s) in smt_premises {
+            let _ = q.add_premise_expr(p, s);
+        }
+        if q.add_binding_eq(&ret_sym, tail_expr, &BTreeMap::new()).is_err() {
+            if q.is_block_declared(&f_canon.body, &BTreeMap::new()) {
+                if let Ok(body_smt) = q.encode_block_with_default_fp(&f_canon.body, &BTreeMap::new(), None) {
+                    q.premises.push(format!("(= {} {})", ret_sym, body_smt));
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        if q.set_goal_expr(cand, &BTreeMap::new()).is_err() {
+            return false;
+        }
+        matches!(q.solve(), SmtOutcome::Proved)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn infer_pure_relational_and_length_ensures(
+        &self,
+        f: &FnDecl,
+        f_canon: &FnDecl,
+        ret_expr_canon: &Expr,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        inferred_lo: Option<i64>,
+    ) -> Vec<Expr> {
+        let mut out = Vec::new();
+        let sp = f.span;
+        let Some(ret_ty) = f.ret_ty.as_ref() else {
+            return out;
+        };
+        let base_ret = self.resolve_base_type(ret_ty);
+        let ret_name = match &base_ret {
+            TypeExpr::Named { name, .. } => name.as_str(),
+            _ => return out,
+        };
+
+        let mut int_params: BTreeSet<&str> = BTreeSet::new();
+        let mut seq_params: BTreeSet<&str> = BTreeSet::new();
+        for p in &f.params {
+            let pb = self.resolve_base_type(&p.ty);
+            if let TypeExpr::Named { name, .. } = pb {
+                if self.is_int_type_name(&name) {
+                    int_params.insert(p.name.as_str());
+                } else if name == "List" || name == "Text" {
+                    seq_params.insert(p.name.as_str());
+                }
+            }
+        }
+
+        let res_id = Expr {
+            kind: ExprKind::Ident("result".into()),
+            span: sp,
+            id: Default::default(),
+        };
+
+        // Case 1: Integer-returning pure functions
+        if self.is_int_type_name(ret_name) {
+            if let Some(inlined) = inline_simple_pure_tail(f) {
+                // 1a. Exact affine / length expression (`i + 1`, `a - b`, `len(xs)`, `2 * x + 1`)
+                if !matches!(inlined.kind, ExprKind::Int(_))
+                    && is_pure_param_affine_expr(&inlined, &int_params, &seq_params, 0)
+                {
+                    let eq_cand = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(res_id.clone()),
+                            right: Box::new(inlined),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    };
+                    if self.verify_candidate_ensures_silent(
+                        f_canon,
+                        &eq_cand,
+                        ret_expr_canon,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                    ) {
+                        out.push(eq_cand);
+                        return out;
+                    }
+                }
+            }
+
+            // 1b. Branching / piecewise relational bounds (`abs`, `min`, `max`, `clamp`, etc.)
+            if expr_contains_branch(ret_expr_canon) && f.params.len() <= 5 {
+                let mut referenced = BTreeSet::new();
+                collect_ident_refs_in_expr(ret_expr_canon, &mut referenced);
+                let mut candidates: Vec<Expr> = Vec::new();
+                if inferred_lo.is_none_or(|lo| lo < 0) {
+                    candidates.push(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(res_id.clone()),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(0),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    });
+                }
+                for p in &f.params {
+                    if !referenced.contains(&p.name) {
+                        continue;
+                    }
+                    if int_params.contains(p.name.as_str()) {
+                        let pid = Expr {
+                            kind: ExprKind::Ident(p.name.clone()),
+                            span: sp,
+                            id: Default::default(),
+                        };
+                        candidates.push(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Ge,
+                                left: Box::new(res_id.clone()),
+                                right: Box::new(pid.clone()),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        });
+                        candidates.push(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Le,
+                                left: Box::new(res_id.clone()),
+                                right: Box::new(pid),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        });
+                    } else if seq_params.contains(p.name.as_str()) {
+                        let plen = mk_len_call_expr(
+                            Expr {
+                                kind: ExprKind::Ident(p.name.clone()),
+                                span: sp,
+                                id: Default::default(),
+                            },
+                            sp,
+                        );
+                        candidates.push(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Le,
+                                left: Box::new(res_id.clone()),
+                                right: Box::new(plen),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        });
+                    }
+                }
+                for cand in candidates {
+                    if self.verify_candidate_ensures_silent(
+                        f_canon,
+                        &cand,
+                        ret_expr_canon,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                    ) {
+                        out.push(cand);
+                    }
+                }
+            }
+            return out;
+        }
+
+        // Case 2: Collection (`List[T]` / `Text`) length preservation & construction summaries
+        let Some(inlined) = inline_simple_pure_tail(f) else {
+            return out;
+        };
+        let res_len = mk_len_call_expr(res_id, sp);
+        if ret_name == "List" {
+            match &inlined.kind {
+                ExprKind::Ident(p) if seq_params.contains(p.as_str()) => {
+                    out.push(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(res_len),
+                            right: Box::new(mk_len_call_expr(
+                                Expr {
+                                    kind: ExprKind::Ident(p.clone()),
+                                    span: sp,
+                                    id: Default::default(),
+                                },
+                                sp,
+                            )),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    });
+                }
+                ExprKind::List(elems) => {
+                    out.push(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(res_len),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(elems.len() as i64),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    });
+                }
+                ExprKind::Call { callee, args } => {
+                    // `push(xs, v)` or `xs.push(v)` -> `len(result) == len(xs) + 1`
+                    let push_src = match &callee.kind {
+                        ExprKind::Ident(c) if c == "push" && args.len() == 2 => {
+                            if let ExprKind::Ident(p) = &args[0].value.kind {
+                                seq_params.contains(p.as_str()).then(|| p.clone())
+                            } else {
+                                None
+                            }
+                        }
+                        ExprKind::Field { target, field }
+                            if field == "push" && args.len() == 1 =>
+                        {
+                            if let ExprKind::Ident(p) = &target.kind {
+                                seq_params.contains(p.as_str()).then(|| p.clone())
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(src_p) = push_src {
+                        out.push(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(res_len),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Add,
+                                        left: Box::new(mk_len_call_expr(
+                                            Expr {
+                                                kind: ExprKind::Ident(src_p),
+                                                span: sp,
+                                                id: Default::default(),
+                                            },
+                                            sp,
+                                        )),
+                                        right: Box::new(Expr {
+                                            kind: ExprKind::Int(1),
+                                            span: sp,
+                                            id: Default::default(),
+                                        }),
+                                    },
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        } else if ret_name == "Text" {
+            match &inlined.kind {
+                ExprKind::Str(s) => {
+                    out.push(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(res_len),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(s.len() as i64),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    });
+                }
+                ExprKind::Ident(p) if seq_params.contains(p.as_str()) => {
+                    out.push(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(res_len),
+                            right: Box::new(mk_len_call_expr(
+                                Expr {
+                                    kind: ExprKind::Ident(p.clone()),
+                                    span: sp,
+                                    id: Default::default(),
+                                },
+                                sp,
+                            )),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        out
+    }
 }

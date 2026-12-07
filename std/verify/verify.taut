@@ -37,7 +37,8 @@ comptime fn _verify_valid_mc_key(k Text) Bool {
     if k == "machine" || k == "name" || k == "case" || k == "init" || k == "events" { return true }
     if k == "step" || k == "fault_step" || k == "invariants" || k == "witnesses" { return true }
     if k == "eventually" || k == "leads_to" || k == "weak_fair" || k == "wf" { return true }
-    if k == "strong_fair" || k == "sf" || k == "max_states" { return true }
+    if k == "strong_fair" || k == "sf" || k == "max_states" || k == "max_depth" { return true }
+    if k == "deadlock_free" { return true }
     if k == "expect_violation" || k == "baseline" || k == "fault_action" { return true }
     false
 }
