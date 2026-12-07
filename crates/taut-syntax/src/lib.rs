@@ -31,6 +31,7 @@ pub use literate::{
 pub use node_id::{
     NodeId, NodeProvenance, ProofKey, ProofSet, assign_node_ids, collect_item_node_ids,
     collect_program_node_spans, mark_expanded_expr_provenance, mark_expanded_items_provenance,
+    normalize_fn_node_ids,
 };
 pub use parser::{parse, parse_expr_str, parse_with_file_id, parse_with_recovery};
 pub use project::{

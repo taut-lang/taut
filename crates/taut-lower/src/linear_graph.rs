@@ -59,10 +59,13 @@ fn std_function(p: &Program, name: &str, file: &str, source: &str) -> bool {
             .get(f.span.file_id as usize)
             .is_some_and(|path| Path::new(path).ends_with(file))
         && parse_with_file_id(source, f.span.file_id).is_ok_and(|reference| {
+            let mut normalized_f = f.clone();
+            normalize_fn_node_ids(&mut normalized_f);
             reference.items.into_iter().any(|item| match item {
                 Item::Fn(mut decl) => {
                     strip_fn_type_module_prefixes(&mut decl);
-                    &decl == f
+                    normalize_fn_node_ids(&mut decl);
+                    decl == normalized_f
                 }
                 _ => false,
             })

@@ -607,6 +607,14 @@ pub fn assign_node_ids(program: &mut Program) {
     program.node_provenance = assigner.new_prov;
 }
 
+/// Deterministically renumbers `NodeId`s within a single `FnDecl` starting at `NodeId(1)`.
+/// Used when checking structural AST identity of a function parsed in isolation against a
+/// function loaded as part of a larger multi-file `Program`.
+pub fn normalize_fn_node_ids(f: &mut FnDecl) {
+    let mut assigner = NodeIdAssigner::new(BTreeMap::new());
+    assigner.visit_fn(f);
+}
+
 /// Tags every `Expr` and `Stmt::Assign` inside an expanded `Expr` with fresh provenance markers
 /// under `call_span` (used by macro / `comptime` expansion before final `assign_node_ids`).
 pub fn mark_expanded_expr_provenance(
