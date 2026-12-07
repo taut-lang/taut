@@ -132,6 +132,10 @@ console.log("  [OK] TautHighlight lossless across taut, python, shell");
 
 def verify_playground_wasm() -> None:
     print("4. Verifying all Playground presets in `site/playground/taut_playground.wasm`...")
+    wasm_path = ROOT / "site/playground/taut_playground.wasm"
+    if not wasm_path.is_file():
+        print("  [BUILD] `site/playground/taut_playground.wasm` not present (gitignored); building fresh...")
+        subprocess.run(["bash", str(ROOT / "scripts/build_wasm_playground.sh")], cwd=ROOT, check=True)
     subprocess.run(
         [
             "node",
@@ -196,6 +200,23 @@ if (!presets || presets.length < 8) throw new Error("Expected >= 8 TAUT_PRESETS"
 def verify_browser_ai_demo() -> None:
     print("5. Verifying 100% Taut-Compiled Browser AI Demo (`site/ai-demo/`)...")
     ai_dir = ROOT / "site/ai-demo"
+    if not (ai_dir / "taut_ai_engine.wasm").is_file():
+        print("  [BUILD] `site/ai-demo/taut_ai_engine.wasm` not present (gitignored); compiling fresh Wasm32 SIMD engine...")
+        subprocess.run(
+            [
+                str(TAUT_BIN),
+                "build",
+                "--target",
+                "wasm32",
+                "--opt",
+                "O3",
+                "-o",
+                str(ai_dir / "taut_ai_engine.wasm"),
+                "examples/browser_ai/taut_wasm_engine.taut",
+            ],
+            cwd=ROOT,
+            check=True,
+        )
     required_files = [
         "index.html",
         "ai-demo.js",

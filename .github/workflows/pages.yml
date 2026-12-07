@@ -40,12 +40,20 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: Install Z3, LLVM/Clang, LLD & Binaryen (wasm-opt)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3 clang llvm lld binaryen libsqlite3-dev libssl-dev libcurl4-openssl-dev
       - uses: Swatinem/rust-cache@v2
         with:
           key: pages-wasm-playground-ubuntu-latest
+      - name: Build release taut compiler & compile Browser AI Demo (Wasm32 + WGSL) fresh
+        run: |
+          cargo build --release --bin taut
+          bash scripts/build_site_ai_demo.sh
       - name: Auto-generate stdlib, syntax, CLI, error codes, ADRs, and benchmark charts
         run: python3 scripts/sync_site.py
-      - name: Rebuild taut_playground.wasm fresh from main
+      - name: Rebuild taut_playground.wasm fresh from main (wasm-release + wasm-opt -Oz)
         run: bash scripts/build_wasm_playground.sh
       - name: Verify Playground WASM presets & Taut AI Demo artifacts
         run: |

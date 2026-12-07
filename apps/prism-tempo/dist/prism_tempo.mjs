@@ -2,12 +2,27 @@
 
 const _enc = new TextEncoder();
 const _dec = new TextDecoder('utf-8');
+const _f64Buf = new ArrayBuffer(8);
+const _f64View = new Float64Array(_f64Buf);
+const _i64View = new BigInt64Array(_f64Buf);
+const _f32View = new Float32Array(_f64Buf);
+const _u32View = new Uint32Array(_f64Buf);
+function _f64ToBits(v) { _f64View[0] = Number(v); return _i64View[0]; }
+function _bitsToF64(b) { _i64View[0] = BigInt(b); return _f64View[0]; }
+function _f32ToBits(v) { _f32View[0] = Number(v); return BigInt(_u32View[0]); }
+function _bitsToF32(b) { _u32View[0] = Number(BigInt(b) & 0xFFFFFFFFn); return _f32View[0]; }
 
 export async function loadTautWasm(bytes, imports = {}) {
 const { instance } = await WebAssembly.instantiate(bytes, imports);
 const ex = instance.exports;
 function writeText(s) {
 const raw = _enc.encode(String(s));
+if (ex.taut_wasm_alloc_text_obj) {
+const h = ex.taut_wasm_alloc_text_obj(raw.length);
+const ptr = ex.taut_wasm_text_ptr(h);
+new Uint8Array(ex.memory.buffer, ptr, raw.length).set(raw);
+return h;
+}
 const ptr = ex.taut_wasm_alloc_bytes(raw.length);
 new Uint8Array(ex.memory.buffer, ptr, raw.length).set(raw);
 return ex.taut_wasm_text_from_mem(ptr, raw.length);
@@ -17,302 +32,96 @@ const ptr = ex.taut_wasm_text_ptr(handle);
 const len = ex.taut_wasm_text_len(handle);
 return _dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
 }
+function writeBytes(u8) {
+const src = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8);
+const h = ex.taut_wasm_alloc_bytes_obj(src.length);
+const ptr = ex.taut_wasm_text_ptr(h);
+new Uint8Array(ex.memory.buffer, ptr, src.length).set(src);
+return h;
+}
+function readBytes(handle) {
+const ptr = ex.taut_wasm_text_ptr(handle);
+const len = ex.taut_wasm_text_len(handle);
+return new Uint8Array(ex.memory.buffer, ptr, len).slice();
+}
+function writeF32List(arr) {
+const src = arr instanceof Float32Array ? arr : new Float32Array(arr);
+const h = ex.taut_wasm_alloc_f32_list(src.length);
+const ptr = ex.taut_wasm_text_ptr(h);
+new Float32Array(ex.memory.buffer, ptr, src.length).set(src);
+return h;
+}
+function readF32List(handle) {
+const ptr = ex.taut_wasm_text_ptr(handle);
+const len = ex.taut_wasm_text_len(handle);
+return new Float32Array(ex.memory.buffer, ptr, len).slice();
+}
+function writeI32List(arr) {
+const src = arr instanceof Int32Array ? arr : new Int32Array(arr);
+const alloc = ex.taut_wasm_alloc_i32_list || ex.taut_wasm_alloc_f32_list;
+const h = alloc(src.length);
+const ptr = ex.taut_wasm_text_ptr(h);
+new Int32Array(ex.memory.buffer, ptr, src.length).set(src);
+return h;
+}
+function readI32List(handle) {
+const ptr = ex.taut_wasm_text_ptr(handle);
+const len = ex.taut_wasm_text_len(handle);
+return new Int32Array(ex.memory.buffer, ptr, len).slice();
+}
+function writeU32List(arr) {
+const src = arr instanceof Uint32Array ? arr : new Uint32Array(arr);
+const alloc = ex.taut_wasm_alloc_i32_list || ex.taut_wasm_alloc_f32_list;
+const h = alloc(src.length);
+const ptr = ex.taut_wasm_text_ptr(h);
+new Uint32Array(ex.memory.buffer, ptr, src.length).set(src);
+return h;
+}
+function readU32List(handle) {
+const ptr = ex.taut_wasm_text_ptr(handle);
+const len = ex.taut_wasm_text_len(handle);
+return new Uint32Array(ex.memory.buffer, ptr, len).slice();
+}
 function freeHandle(handle) {
 if (handle && ex.taut_wasm_rc_dec) ex.taut_wasm_rc_dec(handle);
 }
+function boxHandle(handle) {
+return ex.taut_wasm_box_handle ? ex.taut_wasm_box_handle(handle) : handle;
+}
 function liveObjects() {
 return ex.taut_wasm_live_objects ? Number(ex.taut_wasm_live_objects()) : 0;
+}
+function heapBytes() {
+return ex.taut_wasm_heap_bytes ? Number(ex.taut_wasm_heap_bytes()) : ex.memory.buffer.byteLength;
+}
+function readStdout() {
+if (!ex.taut_wasm_stdout_ptr || !ex.taut_wasm_stdout_len) return '';
+const len = ex.taut_wasm_stdout_len();
+if (len <= 0) return '';
+const ptr = ex.taut_wasm_stdout_ptr();
+return _dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
+}
+function clearStdout() {
+if (ex.taut_wasm_stdout_clear) ex.taut_wasm_stdout_clear();
 }
 return {
 exports: ex,
 writeText,
 readText,
+writeBytes,
+readBytes,
+writeF32List,
+readF32List,
+writeI32List,
+readI32List,
+writeU32List,
+readU32List,
 freeHandle,
+boxHandle,
 liveObjects,
-    is_space_byte(b) {
-      try {
-        return (ex.is_space_byte(BigInt(b))) !== 0n;
-      } finally {}
-    },
-    is_digit_byte(b) {
-      try {
-        return (ex.is_digit_byte(BigInt(b))) !== 0n;
-      } finally {}
-    },
-    is_upper_byte(b) {
-      try {
-        return (ex.is_upper_byte(BigInt(b))) !== 0n;
-      } finally {}
-    },
-    is_lower_byte(b) {
-      try {
-        return (ex.is_lower_byte(BigInt(b))) !== 0n;
-      } finally {}
-    },
-    is_alpha_byte(b) {
-      try {
-        return (ex.is_alpha_byte(BigInt(b))) !== 0n;
-      } finally {}
-    },
-    is_alnum_byte(b) {
-      try {
-        return (ex.is_alnum_byte(BigInt(b))) !== 0n;
-      } finally {}
-    },
-    is_hex_byte(b) {
-      try {
-        return (ex.is_hex_byte(BigInt(b))) !== 0n;
-      } finally {}
-    },
-    abs_int(n) {
-      try {
-        const __r = ex.abs_int(BigInt(n));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    signum_int(n) {
-      try {
-        const __r = ex.signum_int(BigInt(n));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    clamp_int(x, lo, hi) {
-      try {
-        const __r = ex.clamp_int(BigInt(x), BigInt(lo), BigInt(hi));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    clamp_non_neg(n) {
-      try {
-        const __r = ex.clamp_non_neg(BigInt(n));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    min_int(a, b) {
-      try {
-        const __r = ex.min_int(BigInt(a), BigInt(b));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    max_int(a, b) {
-      try {
-        const __r = ex.max_int(BigInt(a), BigInt(b));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    div_exact(a, b) {
-      try {
-        const __r = ex.div_exact(BigInt(a), BigInt(b));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    parse_hex_digit_raw(b) {
-      try {
-        const __r = ex.parse_hex_digit_raw(BigInt(b));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    parse_hex_digit(b) {
-      try {
-        return ex.parse_hex_digit(BigInt(b));
-      } finally {}
-    },
-    hex_nibble(n) {
-      try {
-        const __ret = ex.hex_nibble(BigInt(n));
-        try { return readText(__ret); } finally { freeHandle(__ret); }
-      } finally {}
-    },
-    str_slice_checked(s, start, end) {
-      const __h_s = writeText(s);
-      try {
-        const __ret = ex.str_slice_checked(__h_s, BigInt(start), BigInt(end));
-        try { return readText(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__h_s);
-      }
-    },
-    int_to_text(n) {
-      try {
-        const __ret = ex.int_to_text(BigInt(n));
-        try { return readText(__ret); } finally { freeHandle(__ret); }
-      } finally {}
-    },
-    join_text(parts, sep) {
-      const __h_sep = writeText(sep);
-      try {
-        const __ret = ex.join_text(parts, __h_sep);
-        try { return readText(__ret); } finally { freeHandle(__ret); }
-      } finally {
-        freeHandle(__h_sep);
-      }
-    },
-    pt_abs(x) {
-      try {
-        return ex.pt_abs(x);
-      } finally {}
-    },
-    pt_min(a, b) {
-      try {
-        return ex.pt_min(a, b);
-      } finally {}
-    },
-    pt_max(a, b) {
-      try {
-        return ex.pt_max(a, b);
-      } finally {}
-    },
-    pt_clamp(x, lo, hi) {
-      try {
-        return ex.pt_clamp(x, lo, hi);
-      } finally {}
-    },
-    pt_sqrt(x) {
-      try {
-        return ex.pt_sqrt(x);
-      } finally {}
-    },
-    pt_wrap_angle(a) {
-      try {
-        return ex.pt_wrap_angle(a);
-      } finally {}
-    },
-    pt_sin(x) {
-      try {
-        return ex.pt_sin(x);
-      } finally {}
-    },
-    pt_cos(x) {
-      try {
-        return ex.pt_cos(x);
-      } finally {}
-    },
-    pt_atan_unit(z) {
-      try {
-        return ex.pt_atan_unit(z);
-      } finally {}
-    },
-    pt_atan2(y, x) {
-      try {
-        return ex.pt_atan2(y, x);
-      } finally {}
-    },
-    rng_next(seed) {
-      try {
-        return ex.rng_next(BigInt(seed));
-      } finally {}
-    },
-    weapon_max_ammo(w) {
-      try {
-        const __r = ex.weapon_max_ammo(BigInt(w));
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    weapon_name_en(w) {
-      try {
-        const __ret = ex.weapon_name_en(BigInt(w));
-        try { return readText(__ret); } finally { freeHandle(__ret); }
-      } finally {}
-    },
-    arena_title(a) {
-      try {
-        const __ret = ex.arena_title(BigInt(a));
-        try { return readText(__ret); } finally { freeHandle(__ret); }
-      } finally {}
-    },
-    box_contains_xz(cx, cz, sx, sz, px, pz, pad) {
-      try {
-        return (ex.box_contains_xz(cx, cz, sx, sz, px, pz, pad)) !== 0n;
-      } finally {}
-    },
-    slide_against_box(px, pz, rad, cx, cz, sx, sz) {
-      try {
-        return ex.slide_against_box(px, pz, rad, cx, cz, sx, sz);
-      } finally {}
-    },
-    resolve_world_xz(x, z, rad, half_w, half_d, obs, glass) {
-      try {
-        return ex.resolve_world_xz(x, z, rad, half_w, half_d, obs, glass);
-      } finally {}
-    },
-    point_hits_box3(px, py, pz, cx, cy, cz, sx, sy, sz, pad) {
-      try {
-        return (ex.point_hits_box3(px, py, pz, cx, cy, cz, sx, sy, sz, pad)) !== 0n;
-      } finally {}
-    },
-    segment_blocked_by_obs(ax, az, bx, bz, obs) {
-      try {
-        return (ex.segment_blocked_by_obs(ax, az, bx, bz, obs)) !== 0n;
-      } finally {}
-    },
-    make_enemy(id, kind, x, z) {
-      try {
-        return ex.make_enemy(BigInt(id), BigInt(kind), x, z);
-      } finally {}
-    },
-    make_pedestal_weapon(id, kind, x, y, z) {
-      try {
-        return ex.make_pedestal_weapon(BigInt(id), BigInt(kind), x, y, z);
-      } finally {}
-    },
-    build_arena_world(seed, arena, prev_score, prev_kills, prev_catches, prev_shattered, prev_sliced, relics) {
-      try {
-        return ex.build_arena_world(BigInt(seed), BigInt(arena), BigInt(prev_score), BigInt(prev_kills), BigInt(prev_catches), BigInt(prev_shattered), BigInt(prev_sliced), BigInt(relics));
-      } finally {}
-    },
-    prism_new_world(seed, start_arena) {
-      try {
-        return ex.prism_new_world(BigInt(seed), BigInt(start_arena));
-      } finally {}
-    },
-    prism_alive_enemies(enemies) {
-      try {
-        const __r = ex.prism_alive_enemies(enemies);
-        return (__r >= -9007199254740991n && __r <= 9007199254740991n) ? Number(__r) : __r;
-      } finally {}
-    },
-    spawn_shatter_burst(shards, seed, cx, cy, cz, mat, count) {
-      try {
-        return ex.spawn_shatter_burst(shards, BigInt(seed), cx, cy, cz, BigInt(mat), BigInt(count));
-      } finally {}
-    },
-    prism_pick_relic(w, choice) {
-      try {
-        return ex.prism_pick_relic(w, BigInt(choice));
-      } finally {}
-    },
-    prism_step(w, inp) {
-      try {
-        return ex.prism_step(w, inp);
-      } finally {}
-    },
-    prism_bot_input(w, dt) {
-      try {
-        return ex.prism_bot_input(w, dt);
-      } finally {}
-    },
-    push_box12(out, cx, cy, cz, sx, sy, sz, yaw, r, g, b, a, mat) {
-      try {
-        ex.push_box12(out, cx, cy, cz, sx, sy, sz, yaw, r, g, b, a, BigInt(mat));
-      } finally {}
-    },
-    prism_emit_scene_boxes(w) {
-      try {
-        return ex.prism_emit_scene_boxes(w);
-      } finally {}
-    },
-    f_q(v) {
-      try {
-        const __ret = ex.f_q(v);
-        try { return readText(__ret); } finally { freeHandle(__ret); }
-      } finally {}
-    },
-    prism_render_json(w) {
-      try {
-        const __ret = ex.prism_render_json(w);
-        try { return readText(__ret); } finally { freeHandle(__ret); }
-      } finally {}
-    },
+heapBytes,
+readStdout,
+clearStdout,
     wasm_init(seed, arena) {
       try {
         const __ret = ex.wasm_init(BigInt(seed), BigInt(arena));
