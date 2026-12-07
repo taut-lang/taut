@@ -55,16 +55,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libssl-dev libcurl4-openssl-dev
-      - name: Build release taut binaries (taut, taut-llm, taut-dist)
-        run: cargo build --release --bin taut --bin taut-llm --bin taut-dist
-      - name: Upload release binaries
+      - name: Build release taut compiler
+        run: cargo build --release --bin taut
+      - name: Upload release binary
         uses: actions/upload-artifact@v4
         with:
           name: taut-release-ubuntu-latest
-          path: |
-            target/release/taut
-            target/release/taut-llm
-            target/release/taut-dist
+          path: target/release/taut
           retention-days: 1
 
   gpu-and-targets-linux:
@@ -79,8 +76,8 @@ jobs:
         with:
           name: taut-release-ubuntu-latest
           path: target/release
-      - name: Mark binaries executable
-        run: chmod +x target/release/taut target/release/taut-llm target/release/taut-dist
+      - name: Mark binary executable
+        run: chmod +x target/release/taut
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
         with:
@@ -180,8 +177,8 @@ jobs:
         with:
           name: taut-release-ubuntu-latest
           path: target/release
-      - name: Mark binaries executable
-        run: chmod +x target/release/taut target/release/taut-llm target/release/taut-dist
+      - name: Mark binary executable
+        run: chmod +x target/release/taut
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
         with:
@@ -284,8 +281,8 @@ jobs:
         with:
           name: taut-release-ubuntu-latest
           path: target/release
-      - name: Mark binaries executable
-        run: chmod +x target/release/taut target/release/taut-llm target/release/taut-dist
+      - name: Mark binary executable
+        run: chmod +x target/release/taut
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
         with:
@@ -373,7 +370,54 @@ jobs:
       - name: Verify README examples, website AI/LLM/Python Cookbook, WASM Playground & Browser AI Demo
         run: python3 scripts/verify_site_and_examples.py
 
+  # On pull_request, consolidate macOS-15 verification into ONE runner job covering all
+  # macOS/Metal-exclusive paths (eliminating 4-way macOS runner queue contention while
+  # Ubuntu runs the complete platform-independent workspace/stdlib/bootstrap/site suite).
+  # Push to `main` and `workflow_dispatch` still run the full 4-job macOS mirror below.
+  macos-metal-pr:
+    if: github.event_name == 'pull_request'
+    name: macOS Metal, Runtime & Native Apps (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-build-macos-15
+      - name: Install Z3 & LLVM (macOS)
+        run: brew install z3 llvm
+      - name: Build release taut & run macOS runtime/kqueue/ASan/TSan unit tests
+        run: |
+          cargo build --release --bin taut
+          cargo test -p taut-rt -p taut-llvm --lib
+      - name: Restore Taut verification & build cache
+        uses: actions/cache@v4
+        with:
+          path: .taut-cache
+          key: taut-cache-macos-pr-${{ hashFiles('crates/**/*.rs', 'Cargo.toml', 'Cargo.lock') }}
+      - name: Verify macOS Metal shaders, Objective-C shims & Metal desktop/AI apps
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/gpu/differential.py
+          ./target/release/taut build tests/gpu/bounded_copy.taut -o "$RUNNER_TEMP/bounded" --emit-msl "$RUNNER_TEMP/bounded.metal"
+          clang -O2 -fobjc-arc tests/gpu/managed_metal.m std/gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
+          "$RUNNER_TEMP/managed" "$RUNNER_TEMP/bounded.metal" || test "$?" -eq 77
+          ./target/release/taut build tests/gpu/metal_qkv.taut -o "$RUNNER_TEMP/qkv" --emit-msl "$RUNNER_TEMP/qkv.metal"
+          python3 tests/gpu/dense_stages.py --metal
+          swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
+          python3 tests/gpu/check_mlp.py --expect auto
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o "$RUNNER_TEMP/webview_macos.o"
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c apps/prism-tempo/desktop/metal_3d_engine.m -o "$RUNNER_TEMP/metal_3d_engine.o"
+          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/prism_tempo_desktop" apps/prism-tempo/desktop/desktop_main.taut
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c std/gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
+          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_ai_studio" apps/taut-ai-studio/metal_server/main.taut
+          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/pure_taut_ai" apps/taut-ai-bench/pure_taut/main.taut
+
   rust-tests-macos:
+    if: github.event_name != 'pull_request'
     name: Cargo Workspace & Doc Tests (macos-15)
     runs-on: macos-15
     timeout-minutes: 25
@@ -395,6 +439,7 @@ jobs:
           cargo test --doc -p taut-rt
 
   build-release-macos:
+    if: github.event_name != 'pull_request'
     name: Build Release Binaries (macos-15)
     runs-on: macos-15
     timeout-minutes: 20
@@ -405,19 +450,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-build-macos-15
-      - name: Build release taut binaries (taut, taut-llm, taut-dist)
-        run: cargo build --release --bin taut --bin taut-llm --bin taut-dist
-      - name: Upload release binaries
+      - name: Build release taut compiler
+        run: cargo build --release --bin taut
+      - name: Upload release binary
         uses: actions/upload-artifact@v4
         with:
           name: taut-release-macos-15
-          path: |
-            target/release/taut
-            target/release/taut-llm
-            target/release/taut-dist
+          path: target/release/taut
           retention-days: 1
 
   metal-and-stdlib-macos:
+    if: github.event_name != 'pull_request'
     name: Metal Shaders, Stdlib, Benchmarks & Stage-3 Bootstrap (macos-15)
     needs: [build-release-macos]
     runs-on: macos-15
@@ -429,8 +472,8 @@ jobs:
         with:
           name: taut-release-macos-15
           path: target/release
-      - name: Mark binaries executable
-        run: chmod +x target/release/taut target/release/taut-llm target/release/taut-dist
+      - name: Mark binary executable
+        run: chmod +x target/release/taut
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
         with:
@@ -543,6 +586,7 @@ jobs:
           python3 editors/gdb_taut.py
 
   ecosystem-apps-and-site-macos:
+    if: github.event_name != 'pull_request'
     name: Ecosystem, Metal/Pure-Taut AI Apps, Polyglot, LSP & Site (macos-15)
     needs: [build-release-macos]
     runs-on: macos-15
@@ -556,8 +600,8 @@ jobs:
         with:
           name: taut-release-macos-15
           path: target/release
-      - name: Mark binaries executable
-        run: chmod +x target/release/taut target/release/taut-llm target/release/taut-dist
+      - name: Mark binary executable
+        run: chmod +x target/release/taut
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
         with:

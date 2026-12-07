@@ -25,7 +25,7 @@ pub record BpeTokenizer {
     eot_id      Int
 }
 
-pure fn fnv1a_bytes(buf Bytes, off Int, n Int) Int {
+pub pure fn fnv1a_bytes(buf Bytes, off Int, n Int) Int {
     var h = 2166136261
     for i in 0..n {
         h = ((h ^ (bytes_get(buf, off + i) as Int)) * 16777619) & 2147483647
@@ -229,6 +229,126 @@ pure fn cp_to_utf8_text(cp Int) Text {
         discard buf_push_byte(h, 128 | (cp & 63))
     }
     buf_finish(h)
+}
+
+/// Builds the canonical 324-entry GPT-2 Unicode codepoint (`0..324`) -> raw byte (`0..255` or `-1`) table.
+pub pure fn gpt2_unicode_to_byte_table() List[Int] {
+    var u2b List[Int] = list_filled(324, -1)
+    for cp in 0..324 {
+        u2b[cp] = gpt2_cp_to_byte(cp)
+    }
+    u2b
+}
+
+/// Builds the canonical 256-entry raw byte (`0..256`) -> UTF-8 GPT-2 BPE token text table.
+pub pure fn gpt2_byte_to_text_table() List[Text] {
+    var b2str List[Text] = list_filled(256, "")
+    for b in 0..256 {
+        b2str[b] = cp_to_utf8_text(gpt2_byte_to_cp(b))
+    }
+    b2str
+}
+
+/// Skips ASCII whitespace in a streaming JSON `Bytes` buffer (`tokenizer.json` / `vocab.json`).
+pub pure fn json_bytes_skip_ws(buf Bytes, n Int, p Int) Int {
+    var i = p
+    while i < n {
+        let b = bytes_get(buf, i) as Int
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+pure fn json_hex_val(c Int) Int {
+    match c {
+        48..=57 => c - 48
+        97..=102 => c - 87
+        65..=70 => c - 55
+        _ => 0
+    }
+}
+
+/// Parses a JSON string literal (including `\uXXXX` UTF-8 & standard escapes) directly from `Bytes`.
+pub pure fn json_bytes_parse_str(buf Bytes, n Int, p Int) (Text, Int) {
+    var i = json_bytes_skip_ws(buf, n, p)
+    if i >= n || (bytes_get(buf, i) as Int) != b'"' {
+        return ("", i)
+    }
+    i += 1
+    let h = buf_new()
+    while i < n {
+        let b = bytes_get(buf, i) as Int
+        if b == b'"' {
+            return (buf_finish(h), i + 1)
+        }
+        if b == b'\\' && i + 1 < n {
+            let nb = bytes_get(buf, i + 1) as Int
+            if nb == b'u' && i + 5 < n {
+                let code = json_hex_val(bytes_get(buf, i + 2) as Int) * 4096 +
+                json_hex_val(bytes_get(buf, i + 3) as Int) * 256 +
+                json_hex_val(bytes_get(buf, i + 4) as Int) * 16 +
+                json_hex_val(bytes_get(buf, i + 5) as Int)
+                if code < 128 {
+                    discard buf_push_byte(h, code)
+                } else if code < 2048 {
+                    discard buf_push_byte(h, 192 | (code >> 6))
+                    discard buf_push_byte(h, 128 | (code & 63))
+                } else {
+                    discard buf_push_byte(h, 224 | (code >> 12))
+                    discard buf_push_byte(h, 128 | ((code >> 6) & 63))
+                    discard buf_push_byte(h, 128 | (code & 63))
+                }
+                i += 6
+            } else if nb == b'n' {
+                discard buf_push_byte(h, 10)
+                i += 2
+            } else if nb == b'r' {
+                discard buf_push_byte(h, 13)
+                i += 2
+            } else if nb == b't' {
+                discard buf_push_byte(h, 9)
+                i += 2
+            } else if nb == b'b' {
+                discard buf_push_byte(h, 8)
+                i += 2
+            } else if nb == b'f' {
+                discard buf_push_byte(h, 12)
+                i += 2
+            } else {
+                discard buf_push_byte(h, nb)
+                i += 2
+            }
+        } else {
+            discard buf_push_byte(h, b)
+            i += 1
+        }
+    }
+    (buf_finish(h), i)
+}
+
+/// Parses a signed base-10 integer directly from a streaming JSON `Bytes` buffer.
+pub pure fn json_bytes_parse_int(buf Bytes, n Int, p Int) (Int, Int) {
+    var i = json_bytes_skip_ws(buf, n, p)
+    var neg = false
+    if i < n && (bytes_get(buf, i) as Int) == b'-' {
+        neg = true
+        i += 1
+    }
+    var v = 0
+    while i < n {
+        let b = bytes_get(buf, i) as Int
+        if b >= b'0' && b <= b'9' {
+            v = v * 10 + (b - 48)
+            i += 1
+        } else {
+            break
+        }
+    }
+    if neg { (0 - v, i) } else { (v, i) }
 }
 
 impl BpeTokenizer {

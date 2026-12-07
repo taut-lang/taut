@@ -289,17 +289,6 @@ pub record WhisperResult {
     total_ms   Float
 }
 
-fn whisper_read_file(path Text) Result[Bytes, Text] {
-    let h = gpu_rt.gpu_mmap_file(path)
-    if h == 0 {
-        return Err("Failed to open file: " ++ path)
-    }
-    let sz = gpu_rt.gpu_mmap_size(h)
-    let data = gpu_rt.gpu_mmap_read_bytes(h, 0, sz)
-    gpu_rt.gpu_buf_free(h)
-    Ok(data)
-}
-
 pure fn build_gpu_mel_trig_table() List[Float32] {
     var tbl List[Float32] = List.filled(1200, 0.0)
     let win = whisper_audio.build_whisper_hann_window()
@@ -318,7 +307,7 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
     let pipes = gpu_rt.ai_compile_pipelines()?
 
     // 1. Parse GPT-2 BPE vocab.json directly in Pure Taut
-    let vocab_bytes = whisper_read_file(model_dir ++ "/vocab.json")?
+    let vocab_bytes = gpu_rt.bench_read_file(model_dir ++ "/vocab.json")?
     let vocab = whisper_audio.parse_whisper_vocab(vocab_bytes)?
 
     // 2. Zero-copy mmap `model.safetensors`, parse header, and convert F32 -> FP16 on GPU in < 0.5 ms!
@@ -539,7 +528,7 @@ pub fn pure_whisper_transcribe(
     dump_mel_path Text,
 ) Result[WhisperResult, Text] {
     let t0 = gpu_rt.gpu_now_ms()
-    let raw_wav = whisper_read_file(wav_path)?
+    let raw_wav = gpu_rt.bench_read_file(wav_path)?
     let wav = whisper_audio.parse_wav_pcm16_mono(raw_wav)?
     let audio_sec = (wav.num_samples as Float) / 16000.0
     let ref_sig = whisper_audio.whisper_pad_and_reflect(wav.samples)
@@ -675,40 +664,6 @@ pure fn w_tokens_json(toks List[Int]) Text {
     tb.finish()
 }
 
-pure fn w_parse_pos_int(s Text, def_v Int) Int {
-    if len(s) == 0 { return def_v }
-    var v = 0
-    var i = 0
-    while i < len(s) {
-        let b = s.byte_at(i)
-        if b >= 48 && b <= 57 {
-            v = v * 10 + (b - 48)
-        } else {
-            return def_v
-        }
-        i += 1
-    }
-    if v > 0 { v } else { def_v }
-}
-
-pure fn w_median(xs List[Float]) Float {
-    let n = len(xs)
-    if n == 0 { return 0.0 }
-    var arr = xs
-    var i = 1
-    while i < n {
-        let key = arr[i]
-        var j = i - 1
-        while j >= 0 && arr[j] > key {
-            arr[j + 1] = arr[j]
-            j -= 1
-        }
-        arr[j + 1] = key
-        i += 1
-    }
-    arr[n / 2]
-}
-
 pub fn run_pure_whisper_bench() Int {
     let t_start = gpu_rt.gpu_now_ms()
     let model_env = env.Env.get("PURE_WHISPER_MODEL").unwrap_or("")
@@ -716,7 +671,7 @@ pub fn run_pure_whisper_bench() Int {
     let audio_env = env.Env.get("PURE_WHISPER_AUDIO").unwrap_or("")
     let audio_path = if len(audio_env) > 0 { audio_env } else { "/opt/homebrew/share/whisper-cpp/jfk.wav" }
     let dump_mel = env.Env.get("PURE_WHISPER_DUMP_MEL").unwrap_or("")
-    let runs = w_parse_pos_int(env.Env.get("PURE_WHISPER_RUNS").unwrap_or(""), 1)
+    let runs = gpu_rt.bench_parse_pos_int(env.Env.get("PURE_WHISPER_RUNS").unwrap_or(""), 1)
 
     let t_load0 = gpu_rt.gpu_now_ms()
     var m = match pure_whisper_load(model_dir) {
@@ -764,10 +719,10 @@ pub fn run_pure_whisper_bench() Int {
     }
 
     let rss = gpu_rt.gpu_rss_mb()
-    let warm_ms = if len(warm_totals) > 0 { w_median(warm_totals) } else { r0.total_ms }
-    let warm_enc_ms = if len(warm_enc) > 0 { w_median(warm_enc) } else { r0.encode_ms }
-    let warm_dec_ms = if len(warm_dec) > 0 { w_median(warm_dec) } else { r0.decode_ms }
-    let warm_wav_ms = if len(warm_wav) > 0 { w_median(warm_wav) } else { r0.wav_ms }
+    let warm_ms = if len(warm_totals) > 0 { gpu_rt.bench_median(warm_totals) } else { r0.total_ms }
+    let warm_enc_ms = if len(warm_enc) > 0 { gpu_rt.bench_median(warm_enc) } else { r0.encode_ms }
+    let warm_dec_ms = if len(warm_dec) > 0 { gpu_rt.bench_median(warm_dec) } else { r0.decode_ms }
+    let warm_wav_ms = if len(warm_wav) > 0 { gpu_rt.bench_median(warm_wav) } else { r0.wav_ms }
     let rtf = if last_r.audio_sec > 0.0 { (warm_ms / 1000.0) / last_r.audio_sec } else { 0.0 }
     let xrt = if warm_ms > 0.0 { (last_r.audio_sec * 1000.0) / warm_ms } else { 0.0 }
 

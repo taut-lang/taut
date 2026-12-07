@@ -296,4 +296,48 @@ pub fn ai_compile_pipelines() Result[AiPipelines, Text] {
     Ok(p)
 }
 
+/// Reads an entire binary file into `Bytes` via zero-copy GPU mmap HAL.
+pub fn bench_read_file(path Text) Result[Bytes, Text] {
+    let h = hal.gpu_mmap_file(path)
+    if h == 0 {
+        return Err("Failed to open file: " ++ path)
+    }
+    let sz = hal.gpu_mmap_size(h)
+    let data = hal.gpu_mmap_read_bytes(h, 0, sz)
+    hal.gpu_buf_free(h)
+    Ok(data)
+}
+
+/// Parses a strictly positive base-10 integer, returning `def_v` on empty/invalid input.
+pub pure fn bench_parse_pos_int(s Text, def_v Int) Int {
+    if len(s) == 0 { return def_v }
+    var v = 0
+    for i in 0..len(s) {
+        let b = s.byte_at(i)
+        if b >= 48 && b <= 57 {
+            v = v * 10 + (b - 48)
+        } else {
+            return def_v
+        }
+    }
+    if v > 0 { v } else { def_v }
+}
+
+/// Computes the median of a list of `Float` timings via insertion sort.
+pub pure fn bench_median(xs List[Float]) Float {
+    let n = len(xs)
+    if n == 0 { return 0.0 }
+    var arr = xs
+    for i in 1..n {
+        let key = arr[i]
+        var j = i - 1
+        while j >= 0 && arr[j] > key {
+            arr[j + 1] = arr[j]
+            j -= 1
+        }
+        arr[j + 1] = key
+    }
+    arr[n / 2]
+}
+
 

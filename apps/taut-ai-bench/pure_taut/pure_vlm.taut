@@ -355,22 +355,11 @@ pub record VlmResult {
     prof_decode_ms  Float
 }
 
-fn vlm_read_file(path Text) Result[Bytes, Text] {
-    let h = gpu_rt.gpu_mmap_file(path)
-    if h == 0 {
-        return Err("Failed to open file: " ++ path)
-    }
-    let sz = gpu_rt.gpu_mmap_size(h)
-    let data = gpu_rt.gpu_mmap_read_bytes(h, 0, sz)
-    gpu_rt.gpu_buf_free(h)
-    Ok(data)
-}
-
 pub fn pure_vlm_load(model_dir Text, use_mha Bool) Result[PureVlmModel, Text] {
     let pipes = gpu_rt.ai_compile_pipelines()?
 
     // 1. Parse HuggingFace `tokenizer.json` directly in Pure Taut
-    let tok_bytes = vlm_read_file(model_dir ++ "/tokenizer.json")?
+    let tok_bytes = gpu_rt.bench_read_file(model_dir ++ "/tokenizer.json")?
     let tok = vlm_io.parse_vlm_tokenizer(tok_bytes)?
 
     // 2. Zero-copy mmap `smolvlm2_500m_f16.safetensors` directly into Metal unified memory!
@@ -537,10 +526,10 @@ pub fn pure_vlm_generate(
     // 1. Load image (either controlled Stage A `pixel_values.f32` or 100% Pure-Taut PPM/BMP decode + resize)
     let use_f32_input = len(pixel_f32_path) > 0
     if use_f32_input {
-        let raw_f32 = vlm_read_file(pixel_f32_path)?
+        let raw_f32 = gpu_rt.bench_read_file(pixel_f32_path)?
         gpu_rt.gpu_buf_write_bytes(m.b_chw_f32, 0, raw_f32)
     } else {
-        let raw_img = vlm_read_file(img_path)?
+        let raw_img = gpu_rt.bench_read_file(img_path)?
         let dec_img = vlm_io.decode_image_rgb(raw_img)?
         let img512 = vlm_io.resize_rgb_bilinear(dec_img, vlm_io.VLM_IMG_SIZE, vlm_io.VLM_IMG_SIZE)
         gpu_rt.gpu_buf_write_bytes(m.b_rgb, 0, img512.rgb)
@@ -771,40 +760,6 @@ record VlmBenchMetric {
     prof_decode_ms  Float
 }
 
-pure fn vlm_parse_pos_int(s Text, def_v Int) Int {
-    if len(s) == 0 { return def_v }
-    var v = 0
-    var i = 0
-    while i < len(s) {
-        let b = s.byte_at(i)
-        if b >= 48 && b <= 57 {
-            v = v * 10 + (b - 48)
-        } else {
-            return def_v
-        }
-        i += 1
-    }
-    if v > 0 { v } else { def_v }
-}
-
-pure fn vlm_median(xs List[Float]) Float {
-    let n = len(xs)
-    if n == 0 { return 0.0 }
-    var arr = xs
-    var i = 1
-    while i < n {
-        let key = arr[i]
-        var j = i - 1
-        while j >= 0 && arr[j] > key {
-            arr[j + 1] = arr[j]
-            j -= 1
-        }
-        arr[j + 1] = key
-        i += 1
-    }
-    arr[n / 2]
-}
-
 pub fn run_pure_vlm_bench() Int {
     let model_env = env.Env.get("PURE_VLM_MODEL").unwrap_or("")
     let model_dir = if len(model_env) > 0 { model_env } else { "/tmp/models/smolvlm2-500m" }
@@ -813,8 +768,8 @@ pub fn run_pure_vlm_bench() Int {
     let pf32_path = env.Env.get("PURE_VLM_PIXEL_F32").unwrap_or("")
     let prompt_env = env.Env.get("PURE_VLM_PROMPT").unwrap_or("")
     let user_prompt = if len(prompt_env) > 0 { prompt_env } else { "Describe what you see in this image in detail." }
-    let max_toks = vlm_parse_pos_int(env.Env.get("PURE_VLM_MAX_TOKENS").unwrap_or(""), 64)
-    let runs = vlm_parse_pos_int(env.Env.get("PURE_VLM_RUNS").unwrap_or(""), 1)
+    let max_toks = gpu_rt.bench_parse_pos_int(env.Env.get("PURE_VLM_MAX_TOKENS").unwrap_or(""), 64)
+    let runs = gpu_rt.bench_parse_pos_int(env.Env.get("PURE_VLM_RUNS").unwrap_or(""), 1)
     let dump_dir = env.Env.get("PURE_VLM_DUMP_DIR").unwrap_or("")
     let do_profile = env.Env.get("PURE_VLM_PROFILE").unwrap_or("") == "1"
     let use_mha = env.Env.get("PURE_VLM_USE_MHA").unwrap_or("") == "1"
@@ -897,13 +852,13 @@ pub fn run_pure_vlm_bench() Int {
     }
 
     let phys_mb = gpu_rt.gpu_rss_mb()
-    let warm_img = vlm_median(img_list)
-    let warm_vis = vlm_median(vis_list)
-    let warm_pre = vlm_median(pre_list)
-    let warm_ttft = vlm_median(ttft_list)
-    let warm_dec = vlm_median(dec_list)
-    let warm_tps = vlm_median(tps_list)
-    let warm_tot = vlm_median(tot_list)
+    let warm_img = gpu_rt.bench_median(img_list)
+    let warm_vis = gpu_rt.bench_median(vis_list)
+    let warm_pre = gpu_rt.bench_median(pre_list)
+    let warm_ttft = gpu_rt.bench_median(ttft_list)
+    let warm_dec = gpu_rt.bench_median(dec_list)
+    let warm_tps = gpu_rt.bench_median(tps_list)
+    let warm_tot = gpu_rt.bench_median(tot_list)
 
     io.println("=== 100% PURE-TAUT SMOLVLM2-500M-VIDEO-INSTRUCT (FP16 METAL + TAUT @gpu.kernel MSL) ===")
     io.println("GPU: " ++ gpu_rt.gpu_device_name() ++ " | Vision: SigLIP 12L (512x512 -> 64 toks) | Decoder: SmolLM2-360M 32L GQA (15:5)")

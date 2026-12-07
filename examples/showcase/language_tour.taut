@@ -132,8 +132,8 @@ pub fn run_verified_tensor_pipeline() Int {
     let c tensor.Matrix[2, 2] = a @ b // Statically proved: Matrix[2, 3] @ Matrix[3, 2] -> Matrix[2, 2]!
 
     // TRY BREAKING IT #2: uncomment below -> E0440 compile-time shape mismatch (2x3 @ 4x2)!
-    // let bad Matrix[4, 2] = tensor2d_zeros(4, 2)
-    // let _ = a @ bad
+    // let bad tensor.Matrix[4, 2] = tensor.tensor2d_zeros(4, 2)
+    // discard a @ bad
 
     (c.data[0] as Int)
 }

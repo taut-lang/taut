@@ -3,10 +3,11 @@
  *   1. Cranelift JIT (`crates/taut-rt/build.rs`, compiled with `taut_perceus_core.c`)
  *   2. Native LLVM AOT (`crates/taut-llvm`, split via TAUT_PORTABLE_TEXT / TAUT_PORTABLE_SYSTEMS)
  *   3. Standalone Wasm32 (`crates/taut-llvm/runtime/c/taut_wasm32_rt.c`, -DTAUT_TARGET_WASM32)
- *   4. ASan/UBSan & TSan C harnesses (`test_rt_asan.c`, `test_rt_tsan.c`)
+ *   4. Bare-Metal Freestanding (`crates/taut-llvm/runtime/c/taut_freestanding_rt.c`, TAUT_PORTABLE_BUF)
+ *   5. ASan/UBSan & TSan C harnesses (`test_rt_asan.c`, `test_rt_tsan.c`)
  *
- * Eliminates cross-target duplication across Native AOT, Wasm32, and JIT while keeping
- * minimal AOT binaries compact (TAUT_PORTABLE_TEXT alone when systems ops are unused).
+ * Eliminates cross-target duplication across Native AOT, Wasm32, Freestanding, and JIT while keeping
+ * minimal AOT/MCU binaries compact (TAUT_PORTABLE_BUF / TAUT_PORTABLE_TEXT alone when systems ops are unused).
  */
 
 #ifndef TAUT_PORTABLE_CORE_INCLUDED
@@ -20,7 +21,7 @@
 /* =========================================================================
  * Section 1: Portable Text & IEEE-754 Float64 Core
  * ========================================================================= */
-#if (defined(TAUT_PORTABLE_TEXT) || (!defined(TAUT_PORTABLE_TEXT) && !defined(TAUT_PORTABLE_SYSTEMS))) \
+#if (defined(TAUT_PORTABLE_TEXT) || (!defined(TAUT_PORTABLE_TEXT) && !defined(TAUT_PORTABLE_SYSTEMS) && !defined(TAUT_PORTABLE_BUF))) \
     && !defined(TAUT_PORTABLE_TEXT_DEFINED)
 #define TAUT_PORTABLE_TEXT_DEFINED 1
 
@@ -443,9 +444,199 @@ int64_t taut_int_fmt_radix(int64_t n, int64_t radix, int64_t uppercase, int64_t 
 #endif /* TAUT_PORTABLE_TEXT */
 
 /* =========================================================================
+ * Section 1b: Unified O(n) Byte Buffer (`TautBuf`) across ALL 4 Targets
+ * ========================================================================= */
+#if (defined(TAUT_PORTABLE_BUF) || defined(TAUT_PORTABLE_TEXT) || (!defined(TAUT_PORTABLE_TEXT) && !defined(TAUT_PORTABLE_SYSTEMS) && !defined(TAUT_PORTABLE_BUF))) \
+    && !defined(TAUT_PORTABLE_BUF_DEFINED)
+#define TAUT_PORTABLE_BUF_DEFINED 1
+
+#if defined(TAUT_TARGET_FREESTANDING)
+typedef struct {
+    uint8_t* data;
+    uint64_t len;
+    uint64_t cap;
+} TautBuf;
+
+int64_t taut_buf_new(void) {
+    TautBuf* b = (TautBuf*)tn_fs_alloc(sizeof(TautBuf));
+    b->cap = 128;
+    b->len = 0;
+    b->data = (uint8_t*)tn_fs_alloc(128);
+    return (int64_t)(uintptr_t)b;
+}
+
+static void taut_buf_grow(TautBuf* b, size_t need) {
+    uint64_t nc = b->cap * 2;
+    while (nc < (uint64_t)need) nc *= 2;
+    uint8_t* nd = (uint8_t*)tn_fs_alloc((size_t)nc);
+    if (b->len > 0) TAUT_MEMCPY(nd, b->data, (size_t)b->len);
+    b->data = nd;
+    b->cap = nc;
+}
+
+int64_t taut_buf_finish(int64_t h) {
+    if (h == 0) return taut_text_new(0, 0);
+    TautBuf* b = (TautBuf*)(uintptr_t)h;
+    return taut_text_new((int64_t)(uintptr_t)b->data, (int64_t)b->len);
+}
+#elif defined(TAUT_TARGET_WASM32)
+typedef struct {
+    uint8_t* data;
+    uint32_t _pad0;
+    uint64_t len;
+    uint64_t cap;
+} TautBuf;
+
+static TautBuf* g_buf_fl = NULL;
+
+int64_t taut_buf_new(void) {
+    TautBuf* b;
+    if (g_buf_fl) {
+        b = g_buf_fl;
+        g_buf_fl = *(TautBuf**)b;
+    } else {
+        b = (TautBuf*)wasm_alloc(sizeof(TautBuf));
+    }
+    b->_pad0 = 0;
+    b->cap = 128;
+    b->len = 0;
+    b->data = (uint8_t*)wasm_big_alloc(128);
+    return (int64_t)(uintptr_t)b;
+}
+
+static void taut_buf_grow(TautBuf* b, size_t need) {
+    uint64_t old_cap = b->cap;
+    uint64_t nc = old_cap * 2;
+    while (nc < (uint64_t)need) nc *= 2;
+    uint8_t* nd = (uint8_t*)wasm_big_alloc((size_t)nc);
+    if (b->len > 0) TAUT_MEMCPY(nd, b->data, (size_t)b->len);
+    wasm_big_free(b->data, (size_t)old_cap);
+    b->data = nd;
+    b->cap = nc;
+}
+
+int64_t taut_buf_finish(int64_t h) {
+    if (h == 0) return taut_text_new(0, 0);
+    TautBuf* b = (TautBuf*)(uintptr_t)h;
+    int64_t res = taut_text_new((int64_t)(uintptr_t)b->data, (int64_t)b->len);
+    wasm_big_free(b->data, (size_t)b->cap);
+    *(TautBuf**)b = g_buf_fl;
+    g_buf_fl = b;
+    return res;
+}
+#else
+typedef struct {
+    uint8_t* data;
+    size_t len;
+    size_t cap;
+    uint8_t inline_buf[128];
+} TautBuf;
+
+#if defined(TAUT_THREAD_SAFE) && !defined(TAUT_LLI_MODE)
+static TAUT_TLS TautBuf* g_buf_cache = NULL;
+#else
+static TautBuf* g_buf_cache = NULL;
+#endif
+
+int64_t taut_buf_new(void) {
+    TautBuf* b;
+#if defined(TAUT_THREAD_SAFE) && defined(TAUT_LLI_MODE)
+    b = __atomic_exchange_n(&g_buf_cache, NULL, __ATOMIC_ACQ_REL);
+    if (!b) b = (TautBuf*)malloc(sizeof(TautBuf));
+#else
+    if (g_buf_cache) {
+        b = g_buf_cache;
+        g_buf_cache = NULL;
+    } else {
+        b = (TautBuf*)malloc(sizeof(TautBuf));
+    }
+#endif
+    b->data = b->inline_buf;
+    b->cap = sizeof(b->inline_buf);
+    b->len = 0;
+    return (int64_t)(uintptr_t)b;
+}
+
+TAUT_NOINLINE
+static void taut_buf_grow(TautBuf* b, size_t need) {
+    size_t nc = b->cap * 2;
+    while (nc < need) nc *= 2;
+    if (b->data == b->inline_buf) {
+        uint8_t* heap = (uint8_t*)malloc(nc);
+        if (b->len > 0) TAUT_MEMCPY(heap, b->inline_buf, b->len);
+        b->data = heap;
+    } else {
+        b->data = (uint8_t*)realloc(b->data, nc);
+    }
+    b->cap = nc;
+}
+
+int64_t taut_buf_finish(int64_t h) {
+    if (TAUT_UNLIKELY(h == 0)) return taut_text_new(0, 0);
+    TautBuf* b = (TautBuf*)(uintptr_t)h;
+    int64_t res = taut_text_new((int64_t)(uintptr_t)b->data, (int64_t)b->len);
+    if (b->data != b->inline_buf) free(b->data);
+#if defined(TAUT_THREAD_SAFE) && defined(TAUT_LLI_MODE)
+    TautBuf* prev = __atomic_exchange_n(&g_buf_cache, b, __ATOMIC_ACQ_REL);
+    if (prev) free(prev);
+#else
+    if (!g_buf_cache) {
+        g_buf_cache = b;
+    } else {
+        free(b);
+    }
+#endif
+    return res;
+}
+#endif
+
+int64_t taut_buf_push_str(int64_t h, int64_t s) {
+    if (TAUT_UNLIKELY(h == 0 || s == 0)) return 0;
+    TautBuf* b = (TautBuf*)(uintptr_t)h;
+    TautObj* hdr = (TautObj*)(uintptr_t)s;
+    size_t n = (size_t)hdr->len;
+    if (n > 0) {
+        if (TAUT_UNLIKELY(b->len + n > b->cap)) taut_buf_grow(b, (size_t)(b->len + n));
+        TAUT_MEMCPY(b->data + b->len, (const void*)hdr->fields, n);
+        b->len += n;
+    }
+    return (int64_t)b->len;
+}
+
+int64_t taut_buf_push_slice(int64_t h, int64_t s, int64_t start, int64_t end) {
+    if (TAUT_UNLIKELY(h == 0 || s == 0)) return 0;
+    TautBuf* b = (TautBuf*)(uintptr_t)h;
+    TautObj* hdr = (TautObj*)(uintptr_t)s;
+    int64_t slen = hdr->len;
+    int64_t st = start < 0 ? 0 : (start > slen ? slen : start);
+    int64_t en = end < 0 ? 0 : (end > slen ? slen : end);
+    if (en > st) {
+        size_t n = (size_t)(en - st);
+        if (TAUT_UNLIKELY(b->len + n > b->cap)) taut_buf_grow(b, (size_t)(b->len + n));
+        TAUT_MEMCPY(b->data + b->len, (const uint8_t*)hdr->fields + st, n);
+        b->len += n;
+    }
+    return (int64_t)b->len;
+}
+
+int64_t taut_buf_push_bytes_range(int64_t h, int64_t bytes_obj, int64_t start, int64_t end) {
+    return taut_buf_push_slice(h, bytes_obj, start, end);
+}
+
+int64_t taut_buf_push_byte(int64_t h, int64_t byte_val) {
+    if (TAUT_UNLIKELY(h == 0)) return 0;
+    TautBuf* b = (TautBuf*)(uintptr_t)h;
+    if (TAUT_UNLIKELY(b->len + 1 > b->cap)) taut_buf_grow(b, (size_t)(b->len + 1));
+    b->data[b->len++] = (uint8_t)(byte_val & 0xFF);
+    return (int64_t)b->len;
+}
+
+#endif /* TAUT_PORTABLE_BUF */
+
+/* =========================================================================
  * Section 2: Portable Bitops, Float32, Bytes, BytesSlice & GPU Scalar Stubs
  * ========================================================================= */
-#if (defined(TAUT_PORTABLE_SYSTEMS) || (!defined(TAUT_PORTABLE_TEXT) && !defined(TAUT_PORTABLE_SYSTEMS))) \
+#if (defined(TAUT_PORTABLE_SYSTEMS) || (!defined(TAUT_PORTABLE_TEXT) && !defined(TAUT_PORTABLE_SYSTEMS) && !defined(TAUT_PORTABLE_BUF))) \
     && !defined(TAUT_PORTABLE_SYSTEMS_DEFINED)
 #define TAUT_PORTABLE_SYSTEMS_DEFINED 1
 

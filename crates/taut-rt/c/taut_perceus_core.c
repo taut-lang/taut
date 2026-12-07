@@ -13,6 +13,23 @@
 #  define TAUT_PERCEUS_CORE_INCLUDED 1
 #endif
 
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(TAUT_TARGET_WASM32) && !defined(TAUT_TARGET_FREESTANDING)
+#  ifndef _GNU_SOURCE
+#    define _GNU_SOURCE 1
+#  endif
+#  ifndef _POSIX_C_SOURCE
+#    define _POSIX_C_SOURCE 200809L
+#  endif
+#endif
+
+#if defined(_WIN32) && defined(TAUT_INCLUDE_NET) && !defined(TAUT_TARGET_WASM32) && !defined(TAUT_TARGET_FREESTANDING)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
+#endif
+
 #if defined(TAUT_TARGET_WASM32) || defined(TAUT_TARGET_FREESTANDING)
 #  define TAUT_NO_LIBC 1
 #  include <stddef.h>
@@ -2486,4 +2503,16 @@ int64_t taut_async_wait_hint(int64_t frame) {
 
 #ifdef TAUT_INCLUDE_PORTABLE_CORE
 #  include "taut_portable_core.c"
+#endif
+
+#ifdef TAUT_INCLUDE_SYSTEMS_CORE
+#  include "taut_systems_core.c"
+#endif
+
+#ifdef TAUT_INCLUDE_OS
+#  include "taut_os.c"
+#endif
+
+#ifdef TAUT_INCLUDE_NET
+#  include "taut_net.c"
 #endif

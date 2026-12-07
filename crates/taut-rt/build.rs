@@ -3,19 +3,30 @@ fn main() {
         return;
     }
 
-    // 1. Unified C11 Perceus RC + Portable Core runtime (single source of truth shared with LLVM AOT & Wasm32).
+    // 1. Unified C11 Runtime Core (Perceus RC + Portable Core + Systems Core + OS + Net/Reactor)
+    //    Single source of truth shared with LLVM AOT, Wasm32, and Bare-Metal Freestanding.
     let perceus_core = "c/taut_perceus_core.c";
     let portable_core = "c/taut_portable_core.c";
-    println!("cargo:rerun-if-changed={perceus_core}");
-    println!("cargo:rerun-if-changed={portable_core}");
+    let systems_core = "c/taut_systems_core.c";
+    let os_core = "c/taut_os.c";
+    let net_core = "c/taut_net.c";
+    for src in [perceus_core, portable_core, systems_core, os_core, net_core] {
+        println!("cargo:rerun-if-changed={src}");
+    }
     let mut core_build = cc::Build::new();
     core_build
         .file(perceus_core)
         .define("TAUT_JIT_RUNTIME", None)
         .define("TAUT_THREAD_SAFE", None)
-        .define("TAUT_INCLUDE_PORTABLE_CORE", None);
+        .define("TAUT_INCLUDE_PORTABLE_CORE", None)
+        .define("TAUT_INCLUDE_SYSTEMS_CORE", None)
+        .define("TAUT_INCLUDE_OS", None)
+        .define("TAUT_INCLUDE_NET", None);
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         core_build.flag_if_supported("-std=c11");
+    }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rustc-link-lib=ws2_32");
     }
     core_build.compile("taut_perceus_core");
 

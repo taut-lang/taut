@@ -1,29 +1,70 @@
+/* ===== Taut Unified Cross-OS I/O, Filesystem & Process Runtime (C11) =====
+ * Single source of truth shared between:
+ *   1. Cranelift JIT (`crates/taut-rt/build.rs`, -DTAUT_INCLUDE_OS -DTAUT_THREAD_SAFE)
+ *   2. Native LLVM AOT (`crates/taut-llvm`, embedded via `taut_rt::OS_C_SRC`)
+ *   3. ASan/UBSan C harness (`test_rt_asan.c`)
+ */
+
+#ifndef TAUT_OS_INCLUDED
+#define TAUT_OS_INCLUDED 1
 
 #include <errno.h>
 #include <sys/stat.h>
 #if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
 #  include <direct.h>
 #  include <windows.h>
 #  define taut_os_getcwd(buf, sz) _getcwd((buf), (int)(sz))
 #  define taut_os_popen(cmd, m)   _popen((cmd), (m))
 #  define taut_os_pclose(fp)      _pclose(fp)
+#  ifndef S_ISDIR
+#    define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#  endif
+#  ifndef S_ISREG
+#    define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#  endif
+#  define TAUT_STAT_STRUCT struct _stat64
+#  define TAUT_STAT_FN(p, s) _stat64((p), (s))
 #else
 #  include <dirent.h>
+#  include <poll.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
 #  define taut_os_getcwd(buf, sz) getcwd((buf), (sz))
 #  define taut_os_popen(cmd, m)   popen((cmd), (m))
 #  define taut_os_pclose(fp)      pclose(fp)
+#  define TAUT_STAT_STRUCT struct stat
+#  define TAUT_STAT_FN(p, s) stat((p), (s))
 #endif
 
-static int g_stdin_eof = 0;
-static int g_file_ok = 1;
-static int64_t g_exec_exit_code = 0;
-static char* g_exec_stderr_buf = NULL;
-static size_t g_exec_stderr_len = 0;
+static TAUT_TLS int g_stdin_eof = 0;
+static TAUT_TLS int g_file_ok = 1;
+static TAUT_TLS int64_t g_exec_exit_code = 0;
+static TAUT_TLS char* g_exec_stderr_buf = NULL;
+static TAUT_TLS size_t g_exec_stderr_len = 0;
 
 #define TAUT_MAX_OPEN_FILES 1024
 static FILE* g_open_files[TAUT_MAX_OPEN_FILES];
+#ifdef TAUT_THREAD_SAFE
+static pthread_mutex_t g_open_files_mu = PTHREAD_MUTEX_INITIALIZER;
+#  define TAUT_OS_FILES_LOCK()   pthread_mutex_lock(&g_open_files_mu)
+#  define TAUT_OS_FILES_UNLOCK() pthread_mutex_unlock(&g_open_files_mu)
+#else
+#  define TAUT_OS_FILES_LOCK()   ((void)0)
+#  define TAUT_OS_FILES_UNLOCK() ((void)0)
+#endif
+
+static char* taut_os_strdup(const char* s) {
+    size_t n = strlen(s);
+    char* out = (char*)malloc(n + 1);
+    if (out) {
+        memcpy(out, s, n);
+        out[n] = '\0';
+    }
+    return out;
+}
 
 static int64_t taut_os_make_bytes(const uint8_t* data, size_t n) {
     int64_t words = ((int64_t)n + 7) / 8;
@@ -45,6 +86,53 @@ static char* taut_cstr_copy(int64_t s) {
     if (n > 0) memcpy(out, (const void*)hdr->fields, n);
     out[n] = '\0';
     return out;
+}
+
+static int taut_mkdir_one(const char* path) {
+#if defined(_WIN32)
+    return _mkdir(path);
+#else
+    return mkdir(path, 0755);
+#endif
+}
+
+static int taut_mkdir_p(const char* path) {
+    if (!path || !path[0]) return 0;
+    char* tmp = taut_os_strdup(path);
+    if (!tmp) return 0;
+    size_t len = strlen(tmp);
+    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) {
+        tmp[--len] = '\0';
+    }
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            char saved = *p;
+            *p = '\0';
+            if (!(len >= 2 && p == tmp + 2 && tmp[1] == ':')) {
+                if (taut_mkdir_one(tmp) != 0 && errno != EEXIST) {
+                    /* ignore if intermediate exists */
+                }
+            }
+            *p = saved;
+        }
+    }
+    int rc = taut_mkdir_one(tmp);
+    int ok = (rc == 0 || errno == EEXIST);
+    free(tmp);
+    return ok;
+}
+
+static void taut_ensure_parent_dirs(char* p) {
+    char* slash = NULL;
+    for (char* c = p; *c; c++) {
+        if (*c == '/' || *c == '\\') slash = c;
+    }
+    if (slash && slash != p) {
+        char saved = *slash;
+        *slash = '\0';
+        taut_mkdir_p(p);
+        *slash = saved;
+    }
 }
 
 int64_t taut_sys_write_stdout(int64_t s) {
@@ -129,6 +217,7 @@ int64_t taut_sys_file_ok(void) { return g_file_ok ? 1 : 0; }
 
 int64_t taut_sys_write_file(int64_t path, int64_t content) {
     char* p = taut_cstr_copy(path);
+    taut_ensure_parent_dirs(p);
     FILE* f = fopen(p, "wb");
     free(p);
     if (!f) {
@@ -194,6 +283,13 @@ int64_t taut_sys_write_stderr(int64_t s) {
 }
 
 int64_t taut_sys_set_env(int64_t key, int64_t val) {
+    if (key == 0) return 0;
+    TautObj* kh = (TautObj*)(uintptr_t)key;
+    if (kh->len <= 0 || memchr((const void*)kh->fields, 0, (size_t)kh->len) != NULL) return 0;
+    if (val != 0) {
+        TautObj* vh = (TautObj*)(uintptr_t)val;
+        if (vh->len > 0 && memchr((const void*)vh->fields, 0, (size_t)vh->len) != NULL) return 0;
+    }
     char* k = taut_cstr_copy(key);
     char* v = taut_cstr_copy(val);
     int ok = 0;
@@ -215,18 +311,37 @@ int64_t taut_sys_exec_stderr(void) {
 }
 
 #if !defined(_WIN32)
-static char* taut_read_fd_all(int fd, size_t* out_len) {
-    size_t cap = 4096, len = 0;
-    char* buf = (char*)malloc(cap);
-    for (;;) {
-        if (len == cap) { cap *= 2; buf = (char*)realloc(buf, cap); }
-        ssize_t n = read(fd, buf + len, cap - len);
-        if (n < 0) { if (errno == EINTR) continue; break; }
-        if (n == 0) break;
-        len += (size_t)n;
+static void taut_drain_pipes(int out_fd, int err_fd, char** out_buf, size_t* out_len, char** err_buf, size_t* err_len) {
+    size_t ocap = 4096, olen = 0;
+    size_t ecap = 4096, elen = 0;
+    char* ob = (char*)malloc(ocap);
+    char* eb = (char*)malloc(ecap);
+    struct pollfd pfds[2];
+    pfds[0].fd = out_fd; pfds[0].events = POLLIN;
+    pfds[1].fd = err_fd; pfds[1].events = POLLIN;
+    int open_cnt = 2;
+    while (open_cnt > 0) {
+        int r = poll(pfds, 2, -1);
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        for (int i = 0; i < 2; i++) {
+            if (pfds[i].fd < 0 || pfds[i].revents == 0) continue;
+            if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                char** bptr = (i == 0) ? &ob : &eb;
+                size_t* lptr = (i == 0) ? &olen : &elen;
+                size_t* cptr = (i == 0) ? &ocap : &ecap;
+                if (*lptr == *cptr) { *cptr *= 2; *bptr = (char*)realloc(*bptr, *cptr); }
+                ssize_t n = read(pfds[i].fd, *bptr + *lptr, *cptr - *lptr);
+                if (n > 0) {
+                    *lptr += (size_t)n;
+                } else if (n == 0 || (n < 0 && errno != EINTR)) {
+                    pfds[i].fd = -1;
+                    open_cnt--;
+                }
+            }
+        }
     }
-    *out_len = len;
-    return buf;
+    *out_buf = ob; *out_len = olen;
+    *err_buf = eb; *err_len = elen;
 }
 #endif
 
@@ -262,8 +377,8 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
     close(out_pipe[1]);
     close(err_pipe[1]);
     size_t out_len = 0;
-    char* out_buf = taut_read_fd_all(out_pipe[0], &out_len);
-    g_exec_stderr_buf = taut_read_fd_all(err_pipe[0], &g_exec_stderr_len);
+    char* out_buf = NULL;
+    taut_drain_pipes(out_pipe[0], err_pipe[0], &out_buf, &out_len, &g_exec_stderr_buf, &g_exec_stderr_len);
     close(out_pipe[0]);
     close(err_pipe[0]);
     int st = 0;
@@ -302,37 +417,6 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
 #endif
 }
 
-static int taut_mkdir_one(const char* path) {
-#if defined(_WIN32)
-    return _mkdir(path);
-#else
-    return mkdir(path, 0755);
-#endif
-}
-
-static int taut_mkdir_p(const char* path) {
-    if (!path || !path[0]) return 0;
-    char* tmp = strdup(path);
-    size_t len = strlen(tmp);
-    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) {
-        tmp[--len] = '\0';
-    }
-    for (char* p = tmp + 1; *p; p++) {
-        if (*p == '/' || *p == '\\') {
-            char saved = *p;
-            *p = '\0';
-            if (taut_mkdir_one(tmp) != 0 && errno != EEXIST) {
-                /* ignore if intermediate exists */
-            }
-            *p = saved;
-        }
-    }
-    int rc = taut_mkdir_one(tmp);
-    int ok = (rc == 0 || errno == EEXIST);
-    free(tmp);
-    return ok;
-}
-
 int64_t taut_sys_fs_open(int64_t path, int64_t mode) {
     char* p = taut_cstr_copy(path);
     char* m = taut_cstr_copy(mode);
@@ -351,58 +435,90 @@ int64_t taut_sys_fs_open(int64_t path, int64_t mode) {
     free(p);
     free(m);
     if (!fp) return -1;
+    TAUT_OS_FILES_LOCK();
     for (int i = 1; i < TAUT_MAX_OPEN_FILES; i++) {
         if (g_open_files[i] == NULL) {
             g_open_files[i] = fp;
+            TAUT_OS_FILES_UNLOCK();
             return (int64_t)i;
         }
     }
+    TAUT_OS_FILES_UNLOCK();
     fclose(fp);
     return -1;
 }
 
 int64_t taut_sys_fs_read_bytes(int64_t fd, int64_t max_bytes) {
-    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || !g_open_files[fd] || max_bytes <= 0) {
+    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || max_bytes <= 0) {
+        return taut_os_make_bytes(NULL, 0);
+    }
+    TAUT_OS_FILES_LOCK();
+    FILE* fp = g_open_files[fd];
+    if (!fp) {
+        TAUT_OS_FILES_UNLOCK();
         return taut_os_make_bytes(NULL, 0);
     }
     size_t cap = (size_t)(max_bytes > 16777216 ? 16777216 : max_bytes);
     uint8_t* buf = (uint8_t*)malloc(cap);
-    size_t n = fread(buf, 1, cap, g_open_files[fd]);
+    size_t n = fread(buf, 1, cap, fp);
+    TAUT_OS_FILES_UNLOCK();
     int64_t out = taut_os_make_bytes(buf, n);
     free(buf);
     return out;
 }
 
 int64_t taut_sys_fs_write_bytes(int64_t fd, int64_t data_obj) {
-    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || !g_open_files[fd] || data_obj == 0) return -1;
+    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || data_obj == 0) return -1;
     TautObj* hdr = (TautObj*)(uintptr_t)data_obj;
     if (hdr->len <= 0) return 0;
-    size_t n = fwrite((const void*)hdr->fields, 1, (size_t)hdr->len, g_open_files[fd]);
+    TAUT_OS_FILES_LOCK();
+    FILE* fp = g_open_files[fd];
+    if (!fp) {
+        TAUT_OS_FILES_UNLOCK();
+        return -1;
+    }
+    size_t n = fwrite((const void*)hdr->fields, 1, (size_t)hdr->len, fp);
+    TAUT_OS_FILES_UNLOCK();
     return (int64_t)n;
 }
 
 int64_t taut_sys_fs_seek(int64_t fd, int64_t offset, int64_t whence) {
-    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || !g_open_files[fd]) return -1;
+    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES) return -1;
     int w = (whence == 0) ? SEEK_SET : ((whence == 1) ? SEEK_CUR : ((whence == 2) ? SEEK_END : -1));
     if (w < 0) return -1;
+    TAUT_OS_FILES_LOCK();
+    FILE* fp = g_open_files[fd];
+    if (!fp) {
+        TAUT_OS_FILES_UNLOCK();
+        return -1;
+    }
 #if defined(_WIN32)
-    if (_fseeki64(g_open_files[fd], offset, w) != 0) return -1;
-    return (int64_t)_ftelli64(g_open_files[fd]);
+    int rc = _fseeki64(fp, offset, w);
+    int64_t pos = (rc == 0) ? (int64_t)_ftelli64(fp) : -1;
 #else
-    if (fseeko(g_open_files[fd], (off_t)offset, w) != 0) return -1;
-    return (int64_t)ftello(g_open_files[fd]);
+    int rc = fseeko(fp, (off_t)offset, w);
+    int64_t pos = (rc == 0) ? (int64_t)ftello(fp) : -1;
 #endif
+    TAUT_OS_FILES_UNLOCK();
+    return pos;
 }
 
 int64_t taut_sys_fs_flush(int64_t fd) {
-    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || !g_open_files[fd]) return 0;
-    return fflush(g_open_files[fd]) == 0 ? 1 : 0;
+    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES) return 0;
+    TAUT_OS_FILES_LOCK();
+    FILE* fp = g_open_files[fd];
+    int ok = (fp != NULL && fflush(fp) == 0) ? 1 : 0;
+    TAUT_OS_FILES_UNLOCK();
+    return ok;
 }
 
 int64_t taut_sys_fs_close(int64_t fd) {
-    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || !g_open_files[fd]) return 0;
+    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES) return 0;
+    TAUT_OS_FILES_LOCK();
     FILE* fp = g_open_files[fd];
     g_open_files[fd] = NULL;
+    TAUT_OS_FILES_UNLOCK();
+    if (!fp) return 0;
     return fclose(fp) == 0 ? 1 : 0;
 }
 
@@ -427,12 +543,7 @@ int64_t taut_sys_fs_read_file_bytes(int64_t path) {
 
 int64_t taut_sys_fs_write_file_bytes(int64_t path, int64_t data_obj) {
     char* p = taut_cstr_copy(path);
-    char* slash = strrchr(p, '/');
-    if (slash && slash != p) {
-        *slash = '\0';
-        taut_mkdir_p(p);
-        *slash = '/';
-    }
+    taut_ensure_parent_dirs(p);
     FILE* f = fopen(p, "wb");
     free(p);
     if (!f) { g_file_ok = 0; return 0; }
@@ -450,40 +561,40 @@ int64_t taut_sys_fs_write_file_bytes(int64_t path, int64_t data_obj) {
 
 int64_t taut_sys_fs_exists(int64_t path) {
     char* p = taut_cstr_copy(path);
-    struct stat st;
-    int ok = (stat(p, &st) == 0);
+    TAUT_STAT_STRUCT st;
+    int ok = (TAUT_STAT_FN(p, &st) == 0);
     free(p);
     return ok ? 1 : 0;
 }
 
 int64_t taut_sys_fs_is_dir(int64_t path) {
     char* p = taut_cstr_copy(path);
-    struct stat st;
-    int ok = (stat(p, &st) == 0 && S_ISDIR(st.st_mode));
+    TAUT_STAT_STRUCT st;
+    int ok = (TAUT_STAT_FN(p, &st) == 0 && S_ISDIR(st.st_mode));
     free(p);
     return ok ? 1 : 0;
 }
 
 int64_t taut_sys_fs_is_file(int64_t path) {
     char* p = taut_cstr_copy(path);
-    struct stat st;
-    int ok = (stat(p, &st) == 0 && S_ISREG(st.st_mode));
+    TAUT_STAT_STRUCT st;
+    int ok = (TAUT_STAT_FN(p, &st) == 0 && S_ISREG(st.st_mode));
     free(p);
     return ok ? 1 : 0;
 }
 
 int64_t taut_sys_fs_file_size(int64_t path) {
     char* p = taut_cstr_copy(path);
-    struct stat st;
-    int64_t sz = (stat(p, &st) == 0) ? (int64_t)st.st_size : -1;
+    TAUT_STAT_STRUCT st;
+    int64_t sz = (TAUT_STAT_FN(p, &st) == 0) ? (int64_t)st.st_size : -1;
     free(p);
     return sz;
 }
 
 int64_t taut_sys_fs_mtime_ms(int64_t path) {
     char* p = taut_cstr_copy(path);
-    struct stat st;
-    int64_t ms = (stat(p, &st) == 0) ? ((int64_t)st.st_mtime * 1000LL) : -1;
+    TAUT_STAT_STRUCT st;
+    int64_t ms = (TAUT_STAT_FN(p, &st) == 0) ? ((int64_t)st.st_mtime * 1000LL) : -1;
     free(p);
     return ms;
 }
@@ -522,7 +633,28 @@ static int taut_rm_rf(const char* path) {
     closedir(d);
     return (rmdir(path) == 0) && ok;
 #else
-    return _rmdir(path) == 0 || remove(path) == 0;
+    DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) return 0;
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileA(path) != 0;
+    size_t plen = strlen(path);
+    char* pat = (char*)malloc(plen + 4);
+    snprintf(pat, plen + 4, "%s\\*", path);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    free(pat);
+    int ok = 1;
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            size_t clen = plen + strlen(fd.cFileName) + 2;
+            char* child = (char*)malloc(clen);
+            snprintf(child, clen, "%s\\%s", path, fd.cFileName);
+            if (!taut_rm_rf(child)) ok = 0;
+            free(child);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    return (RemoveDirectoryA(path) != 0) && ok;
 #endif
 }
 
@@ -557,9 +689,24 @@ int64_t taut_sys_fs_read_dir(int64_t path) {
         while ((ent = readdir(d)) != NULL) {
             if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
             if (n == cap) { cap *= 2; names = (char**)realloc(names, sizeof(char*) * cap); }
-            names[n++] = strdup(ent->d_name);
+            names[n++] = taut_os_strdup(ent->d_name);
         }
         closedir(d);
+    }
+#else
+    size_t plen = strlen(p);
+    char* pat = (char*)malloc(plen + 4);
+    snprintf(pat, plen + 4, "%s\\*", p);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    free(pat);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            if (n == cap) { cap *= 2; names = (char**)realloc(names, sizeof(char*) * cap); }
+            names[n++] = taut_os_strdup(fd.cFileName);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
     }
 #endif
     free(p);
@@ -573,3 +720,5 @@ int64_t taut_sys_fs_read_dir(int64_t path) {
     free(names);
     return (int64_t)(uintptr_t)list;
 }
+
+#endif /* TAUT_OS_INCLUDED */

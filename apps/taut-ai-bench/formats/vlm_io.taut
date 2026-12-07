@@ -12,6 +12,7 @@
 import std.core.types
 import std.text.text
 import std.text.builder
+import std.ai.bpe
 
 // =========================================================================
 // 1. Pure-Taut RGB Image Container, PPM (P6) & BMP (24/32-bit) Decoders
@@ -285,123 +286,15 @@ pub record VlmTokenizer {
     merge_out      List[Int]  // merged token ID
 }
 
-pure fn vlm_fnv1a(s Text) Int {
-    var h = 2166136261
-    let n = len(s)
-    var i = 0
-    while i < n {
-        h = ((h ^ s.byte_at(i)) * 16777619) & 2147483647
-        i += 1
-    }
-    h
-}
-
 pure fn vlm_pair_hash(key Int) Int {
     var x = (key ^ (key >> 16)) * 73244475
     x = (x ^ (x >> 16)) & 2147483647
     x
 }
 
-pure fn vlm_build_gpt2_maps() (List[Int], List[Text]) {
-    var u2b List[Int] = List.filled(324, -1)
-    var b2str List[Text] = List.filled(256, "")
-    var b = 0
-    var next_u = 256
-    while b < 256 {
-        let direct = (b >= b'!' && b <= b'~') || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)
-        var cp = b
-        if direct {
-            cp = b
-        } else {
-            cp = next_u
-            next_u += 1
-        }
-        if cp < 324 {
-            u2b[cp] = b
-        }
-        let h = builder.TextBuilder.new()
-        if cp < 128 {
-            h.push_byte(cp)
-        } else {
-            h.push_byte(192 | (cp >> 6))
-            h.push_byte(128 | (cp & 63))
-        }
-        b2str[b] = h.finish()
-        b += 1
-    }
-    (u2b, b2str)
-}
-
-pure fn tj_skip_ws(buf Bytes, n Int, p Int) Int {
-    var i = p
-    while i < n {
-        let b = buf[i] as Int
-        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' { i += 1 } else { break }
-    }
-    i
-}
-
-pure fn tj_hex_val(c Int) Int {
-    if c >= b'0' && c <= b'9' { c - 48 }
-    else if c >= b'a' && c <= b'f' { c - 87 }
-    else if c >= b'A' && c <= b'F' { c - 55 }
-    else { 0 }
-}
-
-pure fn tj_parse_str(buf Bytes, n Int, p Int) (Text, Int) {
-    var i = tj_skip_ws(buf, n, p)
-    if i >= n || (buf[i] as Int) != 34 { return ("", i) }
-    i += 1
-    let h = builder.TextBuilder.new()
-    while i < n {
-        let b = buf[i] as Int
-        if b == b'"' { return (h.finish(), i + 1) }
-        if b == b'\\' && i + 1 < n {
-            let nb = buf[i + 1] as Int
-            if nb == 117 && i + 5 < n {
-                let code = tj_hex_val(buf[i + 2] as Int) * 4096 +
-                           tj_hex_val(buf[i + 3] as Int) * 256 +
-                           tj_hex_val(buf[i + 4] as Int) * 16 +
-                           tj_hex_val(buf[i + 5] as Int)
-                if code < 128 {
-                    h.push_byte(code)
-                } else if code < 2048 {
-                    h.push_byte(192 | (code >> 6))
-                    h.push_byte(128 | (code & 63))
-                } else {
-                    h.push_byte(224 | (code >> 12))
-                    h.push_byte(128 | ((code >> 6) & 63))
-                    h.push_byte(128 | (code & 63))
-                }
-                i += 6
-            } else if nb == 110 { h.push_byte(10); i += 2 }
-            else if nb == 114 { h.push_byte(13); i += 2 }
-            else if nb == 116 { h.push_byte(9); i += 2 }
-            else if nb == 98  { h.push_byte(8); i += 2 }
-            else if nb == 102 { h.push_byte(12); i += 2 }
-            else { h.push_byte(nb); i += 2 }
-        } else {
-            h.push_byte(b)
-            i += 1
-        }
-    }
-    (h.finish(), i)
-}
-
-pure fn tj_parse_int(buf Bytes, n Int, p Int) (Int, Int) {
-    var i = tj_skip_ws(buf, n, p)
-    var neg = false
-    if i < n && (buf[i] as Int) == 45 {
-        neg = true
-        i += 1
-    }
-    var v = 0
-    while i < n {
-        let b = buf[i] as Int
-        if b >= b'0' && b <= b'9' { v = v * 10 + (b - 48); i += 1 } else { break }
-    }
-    if neg { (0 - v, i) } else { (v, i) }
-}
+pure fn tj_skip_ws(buf Bytes, n Int, p Int) Int { bpe.json_bytes_skip_ws(buf, n, p) }
+pure fn tj_parse_str(buf Bytes, n Int, p Int) (Text, Int) { bpe.json_bytes_parse_str(buf, n, p) }
+pure fn tj_parse_int(buf Bytes, n Int, p Int) (Int, Int) { bpe.json_bytes_parse_int(buf, n, p) }
 
 pure fn tj_parse_bool(buf Bytes, n Int, p Int) (Bool, Int) {
     let i = tj_skip_ws(buf, n, p)
@@ -462,7 +355,7 @@ pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
 }
 
 pure fn tok_map_insert(inout buckets List[Int], id_to_token List[Text], piece Text, tid Int) {
-    var slot = vlm_fnv1a(piece) & VLM_TOK_HASH_MASK
+    var slot = bpe.fnv1a_text(piece) & VLM_TOK_HASH_MASK
     var probes = 0
     while probes < 128 {
         let e = buckets[slot]
@@ -479,7 +372,7 @@ pure fn tok_map_insert(inout buckets List[Int], id_to_token List[Text], piece Te
 }
 
 pure fn tok_map_lookup(buckets List[Int], id_to_token List[Text], piece Text) Int {
-    var slot = vlm_fnv1a(piece) & VLM_TOK_HASH_MASK
+    var slot = bpe.fnv1a_text(piece) & VLM_TOK_HASH_MASK
     var probes = 0
     while probes < 128 {
         let e = buckets[slot]
@@ -714,7 +607,8 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
         return Err("tokenizer.json contained zero vocab entries")
     }
 
-    let (u2b, b2str) = vlm_build_gpt2_maps()
+    let u2b = bpe.gpt2_unicode_to_byte_table()
+    let b2str = bpe.gpt2_byte_to_text_table()
     var byte_to_tok_id List[Int] = List.filled(256, -1)
     var bi = 0
     while bi < 256 {

@@ -331,7 +331,7 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
 }
 ```
 
-<!-- BEGIN AUTO-GENERATED:README_AI_DEMO -->Want to try a **100% Taut-written & Taut-compiled** quantized LLM engine (`75 KB` Wasm32 SIMD + `25 KB` WebGPU WGSL, 12 kernels, 452 proofs verified, zero ONNX/Transformers.js) running `Qwen2.5-0.5B` & `SmolLM2` GGUF models right in your browser? Open the **[Live AI Demo →](https://taut-lang.github.io/ai-demo/)**.<!-- END AUTO-GENERATED:README_AI_DEMO -->
+<!-- BEGIN AUTO-GENERATED:README_AI_DEMO -->Want to try a **100% Taut-written & Taut-compiled** quantized LLM engine (`74 KB` Wasm32 SIMD + `25 KB` WebGPU WGSL, 12 kernels, 425 proofs verified, zero ONNX/Transformers.js) running `Qwen2.5-0.5B` & `SmolLM2` GGUF models right in your browser? Open the **[Live AI Demo →](https://taut-lang.github.io/ai-demo/)**.<!-- END AUTO-GENERATED:README_AI_DEMO -->
 
 ---
 

@@ -10,6 +10,7 @@
 import std.core.types
 import std.text.text
 import std.encoding.compress
+import std.ai.bpe
 
 pub type ImageDim = Int where self >= 64 && self <= 512
 
@@ -38,14 +39,7 @@ pure fn ni_to_u8(x Float) Int {
 }
 
 pub pure fn prompt_hash_u32(prompt Text) Int {
-    var h = 2166136261
-    let n = len(prompt)
-    var i = 0
-    while i < n {
-        h = ((h ^ prompt.byte_at(i)) * 16777619) & 2147483647
-        i += 1
-    }
-    h
+    bpe.fnv1a_text(prompt)
 }
 
 // =========================================================================

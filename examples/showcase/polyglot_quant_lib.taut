@@ -38,12 +38,10 @@ pub fn fib_fast(n Int) Int {
     }
     var a = 0
     var b = 1
-    var i = 2
-    while i <= n {
+    for _ in 2..=n {
         let nxt = a + b
         a = b
         b = nxt
-        i += 1
     }
     b
 }
@@ -61,10 +59,8 @@ pub fn format_order(symbol Text, qty Int) Text {
 @ffi.export
 pub fn sum_int_list(xs List[Int]) Int {
     var acc = 0
-    var i = 0
-    while i < len(xs) {
-        acc += xs[i]
-        i += 1
+    for x in xs {
+        acc += x
     }
     acc
 }
@@ -72,10 +68,8 @@ pub fn sum_int_list(xs List[Int]) Int {
 @ffi.export
 pub fn scale_float_list(xs List[Float], factor Float) List[Float] {
     var out List[Float] = List.filled(len(xs), 0.0)
-    var i = 0
-    while i < len(xs) {
+    for i in 0..len(xs) {
         out[i] = xs[i] * factor
-        i += 1
     }
     out
 }

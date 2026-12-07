@@ -830,17 +830,6 @@ pub record KokoroSynthResult {
     profile       KokoroStageProfile
 }
 
-fn kokoro_read_file(path Text) Result[Bytes, Text] {
-    let h = gpu_rt.gpu_mmap_file(path)
-    if h == 0 {
-        return Err("Failed to open file: " ++ path)
-    }
-    let sz = gpu_rt.gpu_mmap_size(h)
-    let data = gpu_rt.gpu_mmap_read_bytes(h, 0, sz)
-    gpu_rt.gpu_buf_free(h)
-    Ok(data)
-}
-
 pub pure fn kokoro_round_dur(v Float) Int {
     if v <= 1.0 { return 1 }
     let fl = (v as Int)
@@ -892,9 +881,9 @@ pub fn pure_kokoro_load(model_dir Text) Result[PureKokoroModel, Text] {
     let pipes = gpu_rt.ai_compile_pipelines()?
 
     // Parse Kokoro IPA vocab (`config.json`) & zero-copy US English lexicon (`en_lexicon.tsv`)
-    let cfg_bytes = kokoro_read_file(model_dir ++ "/config.json")?
+    let cfg_bytes = gpu_rt.bench_read_file(model_dir ++ "/config.json")?
     let vocab = kokoro_g2p.parse_kokoro_vocab(cfg_bytes)?
-    let lex_bytes = kokoro_read_file(model_dir ++ "/en_lexicon.tsv")?
+    let lex_bytes = gpu_rt.bench_read_file(model_dir ++ "/en_lexicon.tsv")?
     let lex = kokoro_g2p.parse_kokoro_lexicon(lex_bytes)
 
     let st_path = model_dir ++ "/kokoro_v1_0.safetensors"
@@ -1478,42 +1467,8 @@ pub fn pure_kokoro_synthesize_ids(
 // 4. CLI / Benchmark Entrypoint (`PURE_BENCH_MODE=kokoro`)
 // =========================================================================
 
-pure fn k_parse_pos_int(s Text, def_v Int) Int {
-    if len(s) == 0 { return def_v }
-    var v = 0
-    var i = 0
-    while i < len(s) {
-        let b = s.byte_at(i)
-        if b >= 48 && b <= 57 {
-            v = v * 10 + (b - 48)
-        } else {
-            return def_v
-        }
-        i += 1
-    }
-    if v > 0 { v } else { def_v }
-}
-
-pure fn k_median(xs List[Float]) Float {
-    let n = len(xs)
-    if n == 0 { return 0.0 }
-    var arr = xs
-    var i = 1
-    while i < n {
-        let key = arr[i]
-        var j = i - 1
-        while j >= 0 && arr[j] > key {
-            arr[j + 1] = arr[j]
-            j -= 1
-        }
-        arr[j + 1] = key
-        i += 1
-    }
-    arr[n / 2]
-}
-
 fn read_i32_file(path Text) Result[List[Int32], Text] {
-    let raw = kokoro_read_file(path)?
+    let raw = gpu_rt.bench_read_file(path)?
     let n = raw.len() / 4
     var out List[Int32] = List.filled(n, 0 as Int32)
     var i = 0
@@ -1547,8 +1502,8 @@ pub fn run_pure_kokoro_bench() Int {
     let randn_override = env.Env.get("PURE_KOKORO_RANDN").unwrap_or("")
     let force_fp32 = env.Env.get("PURE_KOKORO_FP32_CONV").unwrap_or("") == "1"
     let do_profile = env.Env.get("PURE_KOKORO_PROFILE").unwrap_or("") == "1"
-    let runs = k_parse_pos_int(env.Env.get("PURE_KOKORO_RUNS").unwrap_or(""), 1)
-    let seed = k_parse_pos_int(env.Env.get("PURE_KOKORO_SEED").unwrap_or(""), 1234)
+    let runs = gpu_rt.bench_parse_pos_int(env.Env.get("PURE_KOKORO_RUNS").unwrap_or(""), 1)
+    let seed = gpu_rt.bench_parse_pos_int(env.Env.get("PURE_KOKORO_SEED").unwrap_or(""), 1234)
 
     let t_load0 = gpu_rt.gpu_now_ms()
     var model = match pure_kokoro_load(model_dir) {
@@ -1569,7 +1524,7 @@ pub fn run_pure_kokoro_bench() Int {
             Ok(x) => x
             Err(e) => { io.println("[pure-kokoro] " ++ e); pure_kokoro_free(model); return 1 }
         }
-        ref_s_bytes = match kokoro_read_file(parity_dir ++ "/ref_s.f32") {
+        ref_s_bytes = match gpu_rt.bench_read_file(parity_dir ++ "/ref_s.f32") {
             Ok(b) => b
             Err(e) => { io.println("[pure-kokoro] " ++ e); pure_kokoro_free(model); return 1 }
         }
@@ -1643,7 +1598,7 @@ pub fn run_pure_kokoro_bench() Int {
         r += 1
     }
 
-    let med_ms = k_median(warm_times)
+    let med_ms = gpu_rt.bench_median(warm_times)
     let phys_mb = gpu_rt.gpu_rss_mb()
     if ext_randn_buf > 0 { gpu_rt.gpu_buf_free(ext_randn_buf) }
     pure_kokoro_free(model)
