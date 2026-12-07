@@ -837,7 +837,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     } else {
                         last = self.lower_expr_owned(tail, expected_tail_ty)?;
                     }
-                } else if expected_tail_ty.is_some() {
+                } else if matches!(
+                    expected_tail_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)),
+                    Some(ScalarKind::F32 | ScalarKind::F16 | ScalarKind::BF16)
+                ) {
                     let mut temps = Vec::new();
                     let v = self.lower_expr_borrowed_expected(tail, expected_tail_ty, &mut temps)?;
                     if !self.terminated {
@@ -1108,15 +1111,24 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         return Ok(self.emit_float_lit_for_expected(-x, expected_ty));
                     }
                 }
-                ExprKind::If { .. }
-                | ExprKind::Match { .. }
-                | ExprKind::Block(_)
-                | ExprKind::Unsafe(_) => {
-                    let v = self.lower_expr_owned(expr, expected_ty)?;
-                    if self.expr_produces_rc(expr) {
-                        temps.push(v);
-                    }
-                    return Ok(v);
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                } => {
+                    return self.lower_if(
+                        cond,
+                        then_block,
+                        else_branch.as_deref(),
+                        false,
+                        expected_ty,
+                    );
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    return self.lower_match(scrutinee, arms, false, expected_ty);
+                }
+                ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
+                    return self.lower_block(blk, false, expected_ty);
                 }
                 _ => {}
             }

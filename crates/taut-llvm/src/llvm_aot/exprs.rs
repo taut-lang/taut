@@ -427,12 +427,24 @@ impl<'a> LlvmFnGen<'a> {
                         return Ok(self.emit_float_lit_for_expected(-x, expected_ty));
                     }
                 }
-                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Unsafe(_) => {
-                    let v = self.lower_expr_owned(expr, expected_ty)?;
-                    if self.expr_produces_rc(expr) {
-                        temps.push(v.clone());
-                    }
-                    return Ok(v);
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                } => {
+                    return self.lower_if(
+                        cond,
+                        then_block,
+                        else_branch.as_deref(),
+                        false,
+                        expected_ty,
+                    );
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    return self.lower_match(scrutinee, arms, false, expected_ty);
+                }
+                ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
+                    return self.lower_block(blk, false, expected_ty);
                 }
                 _ => {}
             }
@@ -1134,7 +1146,7 @@ impl<'a> LlvmFnGen<'a> {
                                 self.lower_expr_owned(&arm.body, expected_ty)?
                             } else {
                                 let mut atemps = Vec::new();
-                                let av = self.lower_expr_borrowed(&arm.body, &mut atemps)?;
+                                let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
                                 if !self.terminated {
                                     self.flush_temps(&atemps);
                                 }
@@ -1267,7 +1279,7 @@ impl<'a> LlvmFnGen<'a> {
                     self.lower_expr_owned(&arm.body, expected_ty)?
                 } else {
                     let mut atemps = Vec::new();
-                    let av = self.lower_expr_borrowed(&arm.body, &mut atemps)?;
+                    let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
                     if !self.terminated {
                         self.flush_temps(&atemps);
                     }
