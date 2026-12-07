@@ -13,8 +13,6 @@ int64_t taut_jit_lookup_drop(int64_t tag, int64_t* out_is_inout) {
     if (out_is_inout) *out_is_inout = 0;
     return 0;
 }
-void taut_jit_drop_mutex(int64_t raw) { (void)raw; }
-void taut_jit_drop_channel(int64_t raw, int64_t is_rc) { (void)raw; (void)is_rc; }
 int64_t taut_rt_has_host_error(void) { return 0; }
 #endif
 #include "taut_aot_core.c"

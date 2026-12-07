@@ -289,9 +289,11 @@ static inline int64_t taut_flat_pad_words(int64_t tag) {
 #ifdef TAUT_JIT_RUNTIME
 /* JIT Runtime Hooks implemented in Rust (`crates/taut-rt/src/perceus.rs`) */
 extern int64_t taut_jit_lookup_drop(int64_t tag, int64_t* out_is_inout);
-extern void taut_jit_drop_mutex(int64_t raw);
-extern void taut_jit_drop_channel(int64_t raw, int64_t is_rc);
 extern int64_t taut_rt_has_host_error(void);
+#ifdef TAUT_INCLUDE_SYNC
+void taut_drop_mutex_handle(int64_t raw);
+void taut_drop_channel_handle(int64_t raw, int is_rc);
+#endif
 
 static inline int64_t taut_total_live(void) { return TAUT_ATOMIC_LOAD64(&g_live); }
 static inline int taut_rc_is_unique_mt(TautObj* obj) { return TAUT_ATOMIC_LOAD64(&obj->rc) == 1; }
@@ -1375,11 +1377,13 @@ static void taut_rc_free_slow(TautObj* obj) {
         taut_weak_release_cb(obj->fields[0]);
     }
 #ifdef TAUT_JIT_RUNTIME
+#  ifdef TAUT_INCLUDE_SYNC
     if (obj->tag == 14) {
-        taut_jit_drop_mutex(obj->fields[0]);
+        taut_drop_mutex_handle(obj->fields[0]);
     } else if (obj->tag == 15) {
-        taut_jit_drop_channel(obj->fields[0], obj->fields[1] != 0 ? 1 : 0);
+        taut_drop_channel_handle(obj->fields[0], obj->fields[1] != 0);
     }
+#  endif
     TAUT_ATOMIC_SUB64(&g_live, 1);
     free(obj);
 #elif defined(TAUT_TARGET_WASM32)
@@ -2515,4 +2519,12 @@ int64_t taut_async_wait_hint(int64_t frame) {
 
 #ifdef TAUT_INCLUDE_NET
 #  include "taut_net.c"
+#endif
+
+#ifdef TAUT_INCLUDE_SYNC
+#  include "taut_sync.c"
+#endif
+
+#ifdef TAUT_INCLUDE_SIMD
+#  include "taut_simd_rt.c"
 #endif

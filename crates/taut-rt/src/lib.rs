@@ -6,7 +6,8 @@
 //! linking this host adapter crate.
 
 pub use taut_rt_src::{
-    NET_C_SRC, OS_C_SRC, PERCEUS_CORE_C_SRC, PORTABLE_CORE_C_SRC, SYSTEMS_CORE_C_SRC,
+    NET_C_SRC, OS_C_SRC, PERCEUS_CORE_C_SRC, PORTABLE_CORE_C_SRC, SIMD_RT_C_SRC, SYNC_C_SRC,
+    SYSTEMS_CORE_C_SRC,
 };
 
 pub mod perceus;

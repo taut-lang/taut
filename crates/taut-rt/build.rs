@@ -3,7 +3,7 @@ fn main() {
         return;
     }
 
-    // 1. Unified C11 Runtime Core (Perceus RC + Portable Core + Systems Core + OS + Net/Reactor)
+    // 1. Unified C11 Runtime Core (Perceus RC + Portable Core + Systems Core + OS + Net/Reactor + Sync/M:N + SIMD)
     //    Single source of truth living in `crates/taut-rt-src/c/`, shared with LLVM AOT, Wasm32,
     //    and Bare-Metal Freestanding.
     let perceus_core = "../taut-rt-src/c/taut_perceus_core.c";
@@ -11,7 +11,17 @@ fn main() {
     let systems_core = "../taut-rt-src/c/taut_systems_core.c";
     let os_core = "../taut-rt-src/c/taut_os.c";
     let net_core = "../taut-rt-src/c/taut_net.c";
-    for src in [perceus_core, portable_core, systems_core, os_core, net_core] {
+    let sync_core = "../taut-rt-src/c/taut_sync.c";
+    let simd_core = "../taut-rt-src/c/taut_simd_rt.c";
+    for src in [
+        perceus_core,
+        portable_core,
+        systems_core,
+        os_core,
+        net_core,
+        sync_core,
+        simd_core,
+    ] {
         println!("cargo:rerun-if-changed={src}");
     }
     let mut core_build = cc::Build::new();
@@ -22,7 +32,9 @@ fn main() {
         .define("TAUT_INCLUDE_PORTABLE_CORE", None)
         .define("TAUT_INCLUDE_SYSTEMS_CORE", None)
         .define("TAUT_INCLUDE_OS", None)
-        .define("TAUT_INCLUDE_NET", None);
+        .define("TAUT_INCLUDE_NET", None)
+        .define("TAUT_INCLUDE_SYNC", None)
+        .define("TAUT_INCLUDE_SIMD", None);
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         core_build.flag_if_supported("-std=c11");
     }

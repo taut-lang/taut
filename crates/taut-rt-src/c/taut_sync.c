@@ -1,5 +1,145 @@
 
-/* ===== Taut Cross-OS (POSIX + Win32) Multi-Threading, Atomics, Mutex & MPMC Channel ===== */
+/* ===== Taut Cross-OS (POSIX + Win32) Multi-Threading, Atomics, Mutex & MPMC Channel =====
+ * Single source of truth shared by Cranelift JIT (`crates/taut-rt/build.rs`, -DTAUT_JIT_RUNTIME
+ * -DTAUT_INCLUDE_SYNC) and Native LLVM AOT (`crates/taut-llvm`, `taut_rt_src::SYNC_C_SRC`).
+ */
+#if defined(_MSC_VER) && !defined(__clang__)
+#  include <intrin.h>
+#  define TAUT_ALIGNED_STRUCT(N) __declspec(align(N)) struct
+#  define TAUT_ALIGNED_VAR(N)    __declspec(align(N))
+#  define TAUT_CPU_PAUSE()       YieldProcessor()
+#  define TN_ATOM_RELAXED 0
+#  define TN_ATOM_ACQUIRE 1
+#  define TN_ATOM_RELEASE 2
+#  define TN_ATOM_ACQ_REL 3
+#  define TN_ATOM_SEQ_CST 4
+static __inline int64_t tn_atom_load_i64(volatile int64_t* p, int ord) {
+    (void)ord;
+    return (int64_t)_InterlockedCompareExchange64((volatile long long*)p, 0, 0);
+}
+static __inline void tn_atom_store_i64(volatile int64_t* p, int64_t v, int ord) {
+    (void)ord;
+    (void)_InterlockedExchange64((volatile long long*)p, (long long)v);
+}
+static __inline int64_t tn_atom_fetch_add_i64(volatile int64_t* p, int64_t d, int ord) {
+    (void)ord;
+    return (int64_t)_InterlockedExchangeAdd64((volatile long long*)p, (long long)d);
+}
+static __inline int64_t tn_atom_fetch_sub_i64(volatile int64_t* p, int64_t d, int ord) {
+    (void)ord;
+    return (int64_t)_InterlockedExchangeAdd64((volatile long long*)p, -(long long)d);
+}
+static __inline int64_t tn_atom_sub_fetch_i64(volatile int64_t* p, int64_t d, int ord) {
+    (void)ord;
+    return (int64_t)(_InterlockedExchangeAdd64((volatile long long*)p, -(long long)d) - (long long)d);
+}
+static __inline int64_t tn_atom_xchg_i64(volatile int64_t* p, int64_t v, int ord) {
+    (void)ord;
+    return (int64_t)_InterlockedExchange64((volatile long long*)p, (long long)v);
+}
+static __inline int tn_atom_cas_i64(volatile int64_t* p, int64_t* exp, int64_t des, int s_ord, int f_ord) {
+    (void)s_ord; (void)f_ord;
+    long long old = (long long)*exp;
+    long long prev = _InterlockedCompareExchange64((volatile long long*)p, (long long)des, old);
+    if (prev == old) return 1;
+    *exp = (int64_t)prev;
+    return 0;
+}
+static __inline uint64_t tn_atom_load_u64(volatile uint64_t* p, int ord) {
+    (void)ord;
+    return (uint64_t)_InterlockedCompareExchange64((volatile long long*)p, 0, 0);
+}
+static __inline uint64_t tn_atom_fetch_add_u64(volatile uint64_t* p, uint64_t d, int ord) {
+    (void)ord;
+    return (uint64_t)_InterlockedExchangeAdd64((volatile long long*)p, (long long)d);
+}
+static __inline int32_t tn_atom_load_i32(volatile int32_t* p, int ord) {
+    (void)ord;
+    return (int32_t)_InterlockedCompareExchange((volatile long*)p, 0, 0);
+}
+static __inline void tn_atom_store_i32(volatile int32_t* p, int32_t v, int ord) {
+    (void)ord;
+    (void)_InterlockedExchange((volatile long*)p, (long)v);
+}
+static __inline int32_t tn_atom_fetch_add_i32(volatile int32_t* p, int32_t d, int ord) {
+    (void)ord;
+    return (int32_t)_InterlockedExchangeAdd((volatile long*)p, (long)d);
+}
+static __inline int32_t tn_atom_sub_fetch_i32(volatile int32_t* p, int32_t d, int ord) {
+    (void)ord;
+    return (int32_t)(_InterlockedExchangeAdd((volatile long*)p, -(long)d) - (long)d);
+}
+static __inline int32_t tn_atom_xchg_i32(volatile int32_t* p, int32_t v, int ord) {
+    (void)ord;
+    return (int32_t)_InterlockedExchange((volatile long*)p, (long)v);
+}
+static __inline int tn_atom_cas_i32(volatile int32_t* p, int32_t* exp, int32_t des, int s_ord, int f_ord) {
+    (void)s_ord; (void)f_ord;
+    long old = (long)*exp;
+    long prev = _InterlockedCompareExchange((volatile long*)p, (long)des, old);
+    if (prev == old) return 1;
+    *exp = (int32_t)prev;
+    return 0;
+}
+static __inline void tn_atom_store_u32(volatile uint32_t* p, uint32_t v, int ord) {
+    (void)ord;
+    (void)_InterlockedExchange((volatile long*)p, (long)v);
+}
+static __inline void* tn_atom_load_ptr_raw(void* volatile* p, int ord) {
+    (void)ord;
+    return _InterlockedCompareExchangePointer(p, NULL, NULL);
+}
+static __inline void tn_atom_store_ptr_raw(void* volatile* p, void* v, int ord) {
+    (void)ord;
+    (void)_InterlockedExchangePointer(p, v);
+}
+#  define tn_atom_load_ptr(T, p, ord)    ((T*)tn_atom_load_ptr_raw((void* volatile*)(p), (ord)))
+#  define tn_atom_store_ptr(p, v, ord)   tn_atom_store_ptr_raw((void* volatile*)(p), (void*)(v), (ord))
+#else
+#  define TAUT_ALIGNED_STRUCT(N) struct __attribute__((aligned(N)))
+#  define TAUT_ALIGNED_VAR(N)    __attribute__((aligned(N)))
+#  if defined(__aarch64__)
+#    define TAUT_CPU_PAUSE()     __asm__ __volatile__("yield" ::: "memory")
+#  elif defined(__x86_64__)
+#    define TAUT_CPU_PAUSE()     __asm__ __volatile__("pause" ::: "memory")
+#  else
+#    define TAUT_CPU_PAUSE()     ((void)sched_yield())
+#  endif
+#  define TN_ATOM_RELAXED __ATOMIC_RELAXED
+#  define TN_ATOM_ACQUIRE __ATOMIC_ACQUIRE
+#  define TN_ATOM_RELEASE __ATOMIC_RELEASE
+#  define TN_ATOM_ACQ_REL __ATOMIC_ACQ_REL
+#  define TN_ATOM_SEQ_CST __ATOMIC_SEQ_CST
+#  define tn_atom_load_i64(p, ord)              __atomic_load_n((p), (ord))
+#  define tn_atom_store_i64(p, v, ord)          __atomic_store_n((p), (v), (ord))
+#  define tn_atom_fetch_add_i64(p, d, ord)      __atomic_fetch_add((p), (d), (ord))
+#  define tn_atom_fetch_sub_i64(p, d, ord)      __atomic_fetch_sub((p), (d), (ord))
+#  define tn_atom_sub_fetch_i64(p, d, ord)      __atomic_sub_fetch((p), (d), (ord))
+#  define tn_atom_xchg_i64(p, v, ord)           __atomic_exchange_n((p), (v), (ord))
+#  define tn_atom_cas_i64(p, e, d, so, fo)      __atomic_compare_exchange_n((p), (e), (d), 0, (so), (fo))
+#  define tn_atom_load_u64(p, ord)              __atomic_load_n((p), (ord))
+#  define tn_atom_fetch_add_u64(p, d, ord)      __atomic_fetch_add((p), (d), (ord))
+#  define tn_atom_load_i32(p, ord)              __atomic_load_n((p), (ord))
+#  define tn_atom_store_i32(p, v, ord)          __atomic_store_n((p), (v), (ord))
+#  define tn_atom_fetch_add_i32(p, d, ord)      __atomic_fetch_add((p), (d), (ord))
+#  define tn_atom_sub_fetch_i32(p, d, ord)      __atomic_sub_fetch((p), (d), (ord))
+#  define tn_atom_xchg_i32(p, v, ord)           __atomic_exchange_n((p), (v), (ord))
+#  define tn_atom_cas_i32(p, e, d, so, fo)      __atomic_compare_exchange_n((p), (e), (d), 0, (so), (fo))
+#  define tn_atom_store_u32(p, v, ord)          __atomic_store_n((p), (v), (ord))
+#  define tn_atom_load_ptr(T, p, ord)           __atomic_load_n((p), (ord))
+#  define tn_atom_store_ptr(p, v, ord)          __atomic_store_n((p), (v), (ord))
+#endif
+
+#ifdef TAUT_JIT_RUNTIME
+/* Host JIT context propagation hooks (`crates/taut-rt/src/systems.rs`):
+ * keeps the Cranelift JIT executable arena mapped and propagates the active `JitExecState`
+ * across OS threads (`taut_thread_spawn`) and M:N scheduler tasks (`taut_sched_spawn`). */
+extern void* taut_jit_capture_ctx(void);
+extern void* taut_jit_enter_ctx(void* ctx);
+extern void  taut_jit_leave_ctx(void* guard);
+extern void  taut_jit_drop_ctx(void* ctx);
+#endif
+
 #if defined(_WIN32)
 #  ifndef TAUT_WIN_PTHREAD_COMPAT
 #    define TAUT_WIN_PTHREAD_COMPAT 1
@@ -85,10 +225,17 @@ typedef struct {
     int64_t closure;
     int64_t result;
     pthread_t th;
+#ifdef TAUT_JIT_RUNTIME
+    void* jit_ctx;
+#endif
 } TautThreadRec;
 
 static void* taut_thread_trampoline(void* arg) {
     TautThreadRec* tr = (TautThreadRec*)arg;
+#ifdef TAUT_JIT_RUNTIME
+    void* jit_guard = taut_jit_enter_ctx(tr->jit_ctx);
+    tr->jit_ctx = NULL;
+#endif
     int64_t cl = tr->closure;
     int64_t fn_addr = ((TautObj*)(uintptr_t)cl)->fields[0];
     int64_t res = 0;
@@ -98,6 +245,9 @@ static void* taut_thread_trampoline(void* arg) {
     }
     taut_rc_dec(cl);
     tr->result = res;
+#ifdef TAUT_JIT_RUNTIME
+    taut_jit_leave_ctx(jit_guard);
+#endif
     return NULL;
 }
 
@@ -105,8 +255,19 @@ int64_t taut_thread_spawn(int64_t closure_ptr) {
     if (closure_ptr == 0) return 0;
     taut_rc_mark_shared(closure_ptr);
     TautThreadRec* tr = (TautThreadRec*)calloc(1, sizeof(TautThreadRec));
+    if (!tr) return 0;
     tr->closure = taut_rc_inc(closure_ptr);
-    pthread_create(&tr->th, NULL, taut_thread_trampoline, tr);
+#ifdef TAUT_JIT_RUNTIME
+    tr->jit_ctx = taut_jit_capture_ctx();
+#endif
+    if (pthread_create(&tr->th, NULL, taut_thread_trampoline, tr) != 0) {
+#ifdef TAUT_JIT_RUNTIME
+        taut_jit_drop_ctx(tr->jit_ctx);
+#endif
+        taut_rc_dec(tr->closure);
+        free(tr);
+        return 0;
+    }
     return (int64_t)(uintptr_t)tr;
 }
 
@@ -146,66 +307,66 @@ int64_t taut_thread_hw_concurrency(void) {
 
 static inline int taut_decode_ord(int64_t o) {
     switch (o) {
-        case 0: return __ATOMIC_RELAXED;
-        case 1: return __ATOMIC_ACQUIRE;
-        case 2: return __ATOMIC_RELEASE;
-        case 3: return __ATOMIC_ACQ_REL;
-        default: return __ATOMIC_SEQ_CST;
+        case 0: return TN_ATOM_RELAXED;
+        case 1: return TN_ATOM_ACQUIRE;
+        case 2: return TN_ATOM_RELEASE;
+        case 3: return TN_ATOM_ACQ_REL;
+        default: return TN_ATOM_SEQ_CST;
     }
 }
 static inline int taut_decode_load_ord(int64_t o) {
-    if (o == 0) return __ATOMIC_RELAXED;
-    if (o == 1 || o == 3) return __ATOMIC_ACQUIRE;
-    return __ATOMIC_SEQ_CST;
+    if (o == 0) return TN_ATOM_RELAXED;
+    if (o == 1 || o == 3) return TN_ATOM_ACQUIRE;
+    return TN_ATOM_SEQ_CST;
 }
 static inline int taut_decode_store_ord(int64_t o) {
-    if (o == 0) return __ATOMIC_RELAXED;
-    if (o == 2 || o == 3) return __ATOMIC_RELEASE;
-    return __ATOMIC_SEQ_CST;
+    if (o == 0) return TN_ATOM_RELAXED;
+    if (o == 2 || o == 3) return TN_ATOM_RELEASE;
+    return TN_ATOM_SEQ_CST;
 }
 
 int64_t taut_atomic_new(int64_t init_val) {
     TautObj* obj = taut_rc_alloc_raw(13, 1, 1);
-    __atomic_store_n(&obj->fields[0], init_val, __ATOMIC_SEQ_CST);
+    tn_atom_store_i64(&obj->fields[0], init_val, TN_ATOM_SEQ_CST);
     return (int64_t)(uintptr_t)obj;
 }
 
 int64_t taut_atomic_load(int64_t a, int64_t ord) {
     if (a == 0) return 0;
     TautObj* obj = (TautObj*)(uintptr_t)a;
-    return __atomic_load_n(&obj->fields[0], taut_decode_load_ord(ord));
+    return tn_atom_load_i64(&obj->fields[0], taut_decode_load_ord(ord));
 }
 
 int64_t taut_atomic_store(int64_t a, int64_t val, int64_t ord) {
     if (a == 0) return 0;
     TautObj* obj = (TautObj*)(uintptr_t)a;
-    __atomic_store_n(&obj->fields[0], val, taut_decode_store_ord(ord));
+    tn_atom_store_i64(&obj->fields[0], val, taut_decode_store_ord(ord));
     return 0;
 }
 
 int64_t taut_atomic_fetch_add(int64_t a, int64_t delta, int64_t ord) {
     if (a == 0) return 0;
     TautObj* obj = (TautObj*)(uintptr_t)a;
-    return __atomic_fetch_add(&obj->fields[0], delta, taut_decode_ord(ord));
+    return tn_atom_fetch_add_i64(&obj->fields[0], delta, taut_decode_ord(ord));
 }
 
 int64_t taut_atomic_fetch_sub(int64_t a, int64_t delta, int64_t ord) {
     if (a == 0) return 0;
     TautObj* obj = (TautObj*)(uintptr_t)a;
-    return __atomic_fetch_sub(&obj->fields[0], delta, taut_decode_ord(ord));
+    return tn_atom_fetch_sub_i64(&obj->fields[0], delta, taut_decode_ord(ord));
 }
 
 int64_t taut_atomic_cas(int64_t a, int64_t expected, int64_t desired, int64_t ord) {
     if (a == 0) return 0;
     TautObj* obj = (TautObj*)(uintptr_t)a;
     int64_t exp = expected;
-    return __atomic_compare_exchange_n(&obj->fields[0], &exp, desired, 0, taut_decode_ord(ord), taut_decode_load_ord(ord)) ? 1 : 0;
+    return tn_atom_cas_i64(&obj->fields[0], &exp, desired, taut_decode_ord(ord), taut_decode_load_ord(ord)) ? 1 : 0;
 }
 
 int64_t taut_atomic_swap(int64_t a, int64_t val, int64_t ord) {
     if (a == 0) return 0;
     TautObj* obj = (TautObj*)(uintptr_t)a;
-    return __atomic_exchange_n(&obj->fields[0], val, taut_decode_ord(ord));
+    return tn_atom_xchg_i64(&obj->fields[0], val, taut_decode_ord(ord));
 }
 
 void taut_drop_mutex_handle(int64_t raw) {
@@ -508,7 +669,7 @@ int64_t taut_chan_select2_timeout(int64_t ch_a_ptr, int64_t ch_b_ptr, int64_t ti
     TautChanInner* ca = (TautChanInner*)(uintptr_t)((TautObj*)(uintptr_t)ch_a_ptr)->fields[0];
     TautChanInner* cb = (TautChanInner*)(uintptr_t)((TautObj*)(uintptr_t)ch_b_ptr)->fields[0];
 
-    int prefer_b = (int)(__atomic_fetch_add(&g_chan_select_rr, 1, __ATOMIC_RELAXED) & 1u);
+    int prefer_b = (int)(tn_atom_fetch_add_u64(&g_chan_select_rr, 1, TN_ATOM_RELAXED) & 1u);
     int64_t v = 0;
     int sa = prefer_b ? taut_chan_pop_status(cb, &v) : taut_chan_pop_status(ca, &v);
     if (sa == 1) { if (out_val) *out_val = v; return prefer_b ? 2 : 1; }
@@ -600,7 +761,7 @@ int64_t taut_chan_select_n_timeout(const int64_t* chans, int64_t n, int64_t time
     if (out_val) *out_val = 0;
     if (!chans || n <= 0) return -1;
 
-    int64_t start = (int64_t)(__atomic_fetch_add(&g_chan_select_rr, 1, __ATOMIC_RELAXED) % (uint64_t)n);
+    int64_t start = (int64_t)(tn_atom_fetch_add_u64(&g_chan_select_rr, 1, TN_ATOM_RELAXED) % (uint64_t)n);
     int64_t v = 0;
     int all_closed = 1;
     for (int64_t k = 0; k < n; k++) {
@@ -746,18 +907,21 @@ int64_t taut_chan_select_n_timeout(const int64_t* chans, int64_t n, int64_t time
 #define TN_MAX_SPINNING 1
 
 /* 64-byte cache-line aligned per task: eliminates 3-way false sharing between main spawner, worker & joiner! */
-typedef struct __attribute__((aligned(64))) {
+typedef TAUT_ALIGNED_STRUCT(64) {
     int64_t closure;
     volatile int64_t result;
     volatile int32_t done;
     volatile int32_t refcount; /* 2 = runner + joiner */
+#ifdef TAUT_JIT_RUNTIME
+    void* jit_ctx;
+#endif
 } TautTask;
 
 /* Cache-line-isolated Lock-Free Monotonic SPMC FIFO Ring + Private Batch Cache!
  * Mathematically ABA-free & safe for adaptive batch-stealing: BOTH owner and thieves consume from `head` via CAS,
  * while ONLY the owner writes `ring[tail]` and monotonically advances `tail` (tail NEVER decreases)!
  * Producer caches `cached_head` in its own cache line so push NEVER touches contended `head` on the hot path! */
-typedef struct __attribute__((aligned(64))) {
+typedef TAUT_ALIGNED_STRUCT(64) {
     volatile int64_t head; /* monotonic consumer cursor (CAS by owner & thieves) */
     char _pad0[56];
     volatile int64_t tail; /* monotonic producer cursor (owner-only release store) */
@@ -784,31 +948,34 @@ volatile uint32_t taut_preempt_flag = 0;
 static TautWorker g_workers[TN_MAX_QUEUES];
 static int g_num_workers = 0;
 static int g_num_queues = 0;
-static volatile int g_sched_inited = 0;
-static volatile int g_workers_started = 0;
-static volatile int g_main_claimed = 0;
+static volatile int32_t g_sched_inited = 0;
+static volatile int32_t g_workers_started = 0;
+static volatile int32_t g_main_claimed = 0;
 static uint64_t g_main_stripe_seq = 0;
 static pthread_mutex_t g_sched_init_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_ext_push_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_sysmon_th;
-static volatile int64_t __attribute__((aligned(64))) g_sched_sleeping = 0;
-static volatile int64_t __attribute__((aligned(64))) g_sched_spinning = 0;
-static volatile int64_t __attribute__((aligned(64))) g_sched_preemptions = 0;
+static TAUT_ALIGNED_VAR(64) volatile int64_t g_sched_sleeping = 0;
+static TAUT_ALIGNED_VAR(64) volatile int64_t g_sched_spinning = 0;
+static TAUT_ALIGNED_VAR(64) volatile int64_t g_sched_preemptions = 0;
 
 /* Fast lock-free slab ring pool for TautTask (64B-aligned slots eliminate false sharing!) */
 #define TN_TASK_POOL_CAP 65536
 #define TN_TASK_POOL_MASK (TN_TASK_POOL_CAP - 1)
-static TautTask __attribute__((aligned(64))) g_task_pool[TN_TASK_POOL_CAP];
-static volatile uint64_t __attribute__((aligned(64))) g_task_pool_cursor = 0;
+static TAUT_ALIGNED_VAR(64) TautTask g_task_pool[TN_TASK_POOL_CAP];
+static TAUT_ALIGNED_VAR(64) volatile uint64_t g_task_pool_cursor = 0;
 static uint64_t g_main_task_cursor = 0;
 
 static inline TautTask* tn_task_alloc_main(void) {
     uint64_t idx = (g_main_task_cursor++) & 32767u;
     TautTask* slot = &g_task_pool[idx];
-    if (__builtin_expect(__atomic_load_n(&slot->refcount, __ATOMIC_ACQUIRE) == 0, 1)) {
+    if (TAUT_LIKELY(tn_atom_load_i32(&slot->refcount, TN_ATOM_ACQUIRE) == 0)) {
         slot->done = 0;
         slot->result = 0;
-        __atomic_store_n(&slot->refcount, 2, __ATOMIC_RELEASE);
+#ifdef TAUT_JIT_RUNTIME
+        slot->jit_ctx = NULL;
+#endif
+        tn_atom_store_i32(&slot->refcount, 2, TN_ATOM_RELEASE);
         return slot;
     }
     TautTask* heap_t = (TautTask*)calloc(1, sizeof(TautTask));
@@ -817,12 +984,15 @@ static inline TautTask* tn_task_alloc_main(void) {
 }
 
 static inline TautTask* tn_task_alloc(void) {
-    uint64_t idx = 32768u + (__atomic_fetch_add(&g_task_pool_cursor, 1, __ATOMIC_RELAXED) & 32767u);
+    uint64_t idx = 32768u + (tn_atom_fetch_add_u64(&g_task_pool_cursor, 1, TN_ATOM_RELAXED) & 32767u);
     TautTask* slot = &g_task_pool[idx];
     int32_t expected = 0;
-    if (__builtin_expect(__atomic_compare_exchange_n(&slot->refcount, &expected, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED), 1)) {
+    if (TAUT_LIKELY(tn_atom_cas_i32(&slot->refcount, &expected, 2, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED))) {
         slot->done = 0;
         slot->result = 0;
+#ifdef TAUT_JIT_RUNTIME
+        slot->jit_ctx = NULL;
+#endif
         return slot;
     }
     TautTask* heap_t = (TautTask*)calloc(1, sizeof(TautTask));
@@ -849,14 +1019,14 @@ static inline void tn_tls_set(int wid, int depth) {
 }
 
 static inline void tn_task_release(TautTask* t) {
-    if (__builtin_expect(__atomic_load_n(&t->refcount, __ATOMIC_ACQUIRE) == 1, 1)) {
-        __atomic_store_n(&t->refcount, 0, __ATOMIC_RELEASE);
+    if (TAUT_LIKELY(tn_atom_load_i32(&t->refcount, TN_ATOM_ACQUIRE) == 1)) {
+        tn_atom_store_i32(&t->refcount, 0, TN_ATOM_RELEASE);
         if (t < &g_task_pool[0] || t >= &g_task_pool[TN_TASK_POOL_CAP]) {
             free(t);
         }
         return;
     }
-    if (__atomic_sub_fetch(&t->refcount, 1, __ATOMIC_ACQ_REL) == 0) {
+    if (tn_atom_sub_fetch_i32(&t->refcount, 1, TN_ATOM_ACQ_REL) == 0) {
         if (t < &g_task_pool[0] || t >= &g_task_pool[TN_TASK_POOL_CAP]) {
             free(t);
         }
@@ -865,13 +1035,13 @@ static inline void tn_task_release(TautTask* t) {
 
 /* Monotonic SPMC FIFO Push (single owner: 1 store + 1 release store, ZERO CAS, ZERO read of contended head!) */
 static inline int tn_deque_push_owner(TautWorker* w, TautTask* t) {
-    int64_t b = __atomic_load_n(&w->tail, __ATOMIC_RELAXED);
-    if (__builtin_expect(b - w->cached_head >= TN_DEQUE_CAP - 64, 0)) {
-        w->cached_head = __atomic_load_n(&w->head, __ATOMIC_ACQUIRE);
+    int64_t b = tn_atom_load_i64(&w->tail, TN_ATOM_RELAXED);
+    if (TAUT_UNLIKELY(b - w->cached_head >= TN_DEQUE_CAP - 64)) {
+        w->cached_head = tn_atom_load_i64(&w->head, TN_ATOM_ACQUIRE);
         if (b - w->cached_head >= TN_DEQUE_CAP - 64) return 0;
     }
-    __atomic_store_n(&w->ring[b & TN_DEQUE_MASK], t, __ATOMIC_RELAXED);
-    __atomic_store_n(&w->tail, b + 1, __ATOMIC_RELEASE);
+    tn_atom_store_ptr(&w->ring[b & TN_DEQUE_MASK], t, TN_ATOM_RELAXED);
+    tn_atom_store_i64(&w->tail, b + 1, TN_ATOM_RELEASE);
     return 1;
 }
 
@@ -881,8 +1051,8 @@ static inline int tn_deque_push_owner(TautWorker* w, TautTask* t) {
  * - Small heavy tasks or tail (< 8): grabs 1 task at a time -> ZERO head-of-line blocking / stragglers! */
 static inline TautTask* tn_ring_take_batch(TautWorker* src, TautWorker* dst, int is_steal) {
     for (;;) {
-        int64_t top = __atomic_load_n(&src->head, __ATOMIC_ACQUIRE);
-        int64_t bot = __atomic_load_n(&src->tail, __ATOMIC_ACQUIRE);
+        int64_t top = tn_atom_load_i64(&src->head, TN_ATOM_ACQUIRE);
+        int64_t bot = tn_atom_load_i64(&src->tail, TN_ATOM_ACQUIRE);
         int64_t avail = bot - top;
         if (avail <= 0) return NULL;
         int64_t take = 1;
@@ -898,17 +1068,17 @@ static inline TautTask* tn_ring_take_batch(TautWorker* src, TautWorker* dst, int
         }
         TautTask* buf[TN_STEAL_BATCH];
         for (int64_t i = 0; i < take; i++) {
-            buf[i] = __atomic_load_n(&src->ring[(top + i) & TN_DEQUE_MASK], __ATOMIC_RELAXED);
+            buf[i] = tn_atom_load_ptr(TautTask, &src->ring[(top + i) & TN_DEQUE_MASK], TN_ATOM_RELAXED);
         }
-        if (__atomic_compare_exchange_n(&src->head, &top, top + take, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        if (tn_atom_cas_i64(&src->head, &top, top + take, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
             if (dst != NULL && take > 1) {
                 for (int64_t i = 1; i < take; i++) {
                     dst->priv[dst->priv_count++] = buf[i];
                 }
             }
             if (is_steal) {
-                if (dst != NULL) __atomic_fetch_add(&dst->local_steals, take, __ATOMIC_RELAXED);
-                else __atomic_fetch_add(&g_workers[g_num_workers + TN_INJ_SHARDS].local_steals, take, __ATOMIC_RELAXED);
+                if (dst != NULL) tn_atom_fetch_add_i64(&dst->local_steals, take, TN_ATOM_RELAXED);
+                else tn_atom_fetch_add_i64(&g_workers[g_num_workers + TN_INJ_SHARDS].local_steals, take, TN_ATOM_RELAXED);
             }
             return buf[0];
         }
@@ -918,17 +1088,17 @@ static inline TautTask* tn_ring_take_batch(TautWorker* src, TautWorker* dst, int
 }
 
 static inline TautTask* tn_deque_pop_owner(TautWorker* w) {
-    if (__builtin_expect(w->priv_count > 0, 1)) {
+    if (TAUT_LIKELY(w->priv_count > 0)) {
         return w->priv[--w->priv_count];
     }
-    if (__atomic_load_n(&w->head, __ATOMIC_RELAXED) >= __atomic_load_n(&w->tail, __ATOMIC_RELAXED)) {
+    if (tn_atom_load_i64(&w->head, TN_ATOM_RELAXED) >= tn_atom_load_i64(&w->tail, TN_ATOM_RELAXED)) {
         return NULL;
     }
     return tn_ring_take_batch(w, w, 0);
 }
 
 static inline TautTask* tn_deque_steal_batch(TautWorker* victim, TautWorker* thief) {
-    if (__atomic_load_n(&victim->head, __ATOMIC_RELAXED) >= __atomic_load_n(&victim->tail, __ATOMIC_RELAXED)) {
+    if (tn_atom_load_i64(&victim->head, TN_ATOM_RELAXED) >= tn_atom_load_i64(&victim->tail, TN_ATOM_RELAXED)) {
         return NULL;
     }
     return tn_ring_take_batch(victim, thief, 1);
@@ -936,7 +1106,7 @@ static inline TautTask* tn_deque_steal_batch(TautWorker* victim, TautWorker* thi
 
 static inline int tn_sched_any_work(void) {
     for (int i = 0; i < g_num_queues; i++) {
-        if (__atomic_load_n(&g_workers[i].head, __ATOMIC_ACQUIRE) < __atomic_load_n(&g_workers[i].tail, __ATOMIC_ACQUIRE)) {
+        if (tn_atom_load_i64(&g_workers[i].head, TN_ATOM_ACQUIRE) < tn_atom_load_i64(&g_workers[i].tail, TN_ATOM_ACQUIRE)) {
             return 1;
         }
     }
@@ -974,9 +1144,13 @@ static TautTask* tn_sched_find_work(int my_id) {
 
 static void tn_sched_run_task(TautTask* t, int wid) {
     if (wid >= 0 && wid < g_num_workers) {
-        __atomic_fetch_add(&g_workers[wid].task_epoch, 1, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_workers[wid].busy, 1, __ATOMIC_RELEASE);
+        tn_atom_fetch_add_u64(&g_workers[wid].task_epoch, 1, TN_ATOM_RELAXED);
+        tn_atom_store_i32(&g_workers[wid].busy, 1, TN_ATOM_RELEASE);
     }
+#ifdef TAUT_JIT_RUNTIME
+    void* jit_guard = taut_jit_enter_ctx(t->jit_ctx);
+    t->jit_ctx = NULL;
+#endif
     int64_t cl = t->closure;
     int64_t fn_addr = ((TautObj*)(uintptr_t)cl)->fields[0];
     int64_t res = 0;
@@ -986,15 +1160,18 @@ static void tn_sched_run_task(TautTask* t, int wid) {
         res = fn(cl);
     }
     taut_rc_dec(cl);
+#ifdef TAUT_JIT_RUNTIME
+    taut_jit_leave_ctx(jit_guard);
+#endif
     t->result = res;
-    __atomic_store_n(&t->done, 1, __ATOMIC_RELEASE);
+    tn_atom_store_i32(&t->done, 1, TN_ATOM_RELEASE);
     if (wid >= 0 && wid <= g_num_workers) {
-        __atomic_fetch_add(&g_workers[wid].local_completed, 1, __ATOMIC_RELAXED);
+        tn_atom_fetch_add_i64(&g_workers[wid].local_completed, 1, TN_ATOM_RELAXED);
         if (wid < g_num_workers) {
-            __atomic_store_n(&g_workers[wid].busy, 0, __ATOMIC_RELEASE);
+            tn_atom_store_i32(&g_workers[wid].busy, 0, TN_ATOM_RELEASE);
         }
     } else {
-        __atomic_fetch_add(&g_workers[g_num_workers + TN_INJ_SHARDS].local_completed, 1, __ATOMIC_RELAXED);
+        tn_atom_fetch_add_i64(&g_workers[g_num_workers + TN_INJ_SHARDS].local_completed, 1, TN_ATOM_RELAXED);
     }
     tn_task_release(t);
 }
@@ -1015,8 +1192,8 @@ static void* tn_sysmon_loop(void* arg) {
 #endif
         int need_preempt = 0;
         for (int i = 0; i < g_num_workers; i++) {
-            if (__atomic_load_n(&g_workers[i].busy, __ATOMIC_ACQUIRE)) {
-                uint64_t ep = __atomic_load_n(&g_workers[i].task_epoch, __ATOMIC_RELAXED);
+            if (tn_atom_load_i32(&g_workers[i].busy, TN_ATOM_ACQUIRE)) {
+                uint64_t ep = tn_atom_load_u64(&g_workers[i].task_epoch, TN_ATOM_RELAXED);
                 if (ep == g_workers[i].last_seen_epoch) {
                     need_preempt = 1;
                 } else {
@@ -1025,7 +1202,7 @@ static void* tn_sysmon_loop(void* arg) {
             }
         }
         if (need_preempt) {
-            __atomic_store_n(&taut_preempt_flag, 1, __ATOMIC_RELAXED);
+            tn_atom_store_u32(&taut_preempt_flag, 1, TN_ATOM_RELAXED);
         }
     }
     return NULL;
@@ -1050,9 +1227,9 @@ static inline uint64_t tn_fast_ticks(void) {
 }
 
 static inline void tn_wake_worker(TautWorker* w) {
-    if (__builtin_expect(__atomic_load_n(&w->sleeping, __ATOMIC_RELAXED) != 0, 0)) {
-        if (__atomic_exchange_n(&w->sleeping, 0, __ATOMIC_ACQ_REL) != 0) {
-            __atomic_fetch_sub(&g_sched_sleeping, 1, __ATOMIC_RELEASE);
+    if (TAUT_UNLIKELY(tn_atom_load_i32(&w->sleeping, TN_ATOM_RELAXED) != 0)) {
+        if (tn_atom_xchg_i32(&w->sleeping, 0, TN_ATOM_ACQ_REL) != 0) {
+            tn_atom_fetch_sub_i64(&g_sched_sleeping, 1, TN_ATOM_RELEASE);
             pthread_mutex_lock(&w->wake_mu);
             pthread_cond_signal(&w->wake_cv);
             pthread_mutex_unlock(&w->wake_mu);
@@ -1061,11 +1238,11 @@ static inline void tn_wake_worker(TautWorker* w) {
 }
 
 static inline void tn_wake_one_sleeper(void) {
-    if (__builtin_expect(__atomic_load_n(&g_sched_sleeping, __ATOMIC_ACQUIRE) > 0, 0)) {
+    if (TAUT_UNLIKELY(tn_atom_load_i64(&g_sched_sleeping, TN_ATOM_ACQUIRE) > 0)) {
         for (int i = 0; i < g_num_workers; i++) {
-            if (__atomic_load_n(&g_workers[i].sleeping, __ATOMIC_RELAXED)) {
-                if (__atomic_exchange_n(&g_workers[i].sleeping, 0, __ATOMIC_ACQ_REL) != 0) {
-                    __atomic_fetch_sub(&g_sched_sleeping, 1, __ATOMIC_RELEASE);
+            if (tn_atom_load_i32(&g_workers[i].sleeping, TN_ATOM_RELAXED)) {
+                if (tn_atom_xchg_i32(&g_workers[i].sleeping, 0, TN_ATOM_ACQ_REL) != 0) {
+                    tn_atom_fetch_sub_i64(&g_sched_sleeping, 1, TN_ATOM_RELEASE);
                     pthread_mutex_lock(&g_workers[i].wake_mu);
                     pthread_cond_signal(&g_workers[i].wake_cv);
                     pthread_mutex_unlock(&g_workers[i].wake_mu);
@@ -1082,9 +1259,9 @@ static void* tn_worker_loop(void* arg) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
     tn_tls_set(w->id, 0);
-    __atomic_fetch_add(&g_workers_started, 1, __ATOMIC_RELEASE);
-    /* ARM64 cntvct_el0 runs at 24 MHz (24,000 ticks = 1.0 ms); other arches use ns (1,000,000 = 1.0 ms) */
-#if defined(__aarch64__)
+    tn_atom_fetch_add_i32(&g_workers_started, 1, TN_ATOM_RELEASE);
+    /* ARM64 cntvct_el0 runs at 24 MHz (24,000 ticks = 1.0 ms); other arches/Win32 use ns (1,000,000 = 1.0 ms) */
+#if defined(__aarch64__) && !defined(_WIN32)
     const uint64_t idle_park_ticks = 24000ULL;
 #else
     const uint64_t idle_park_ticks = 1000000ULL;
@@ -1094,8 +1271,8 @@ static void* tn_worker_loop(void* arg) {
         if (!t) t = tn_sched_find_work(w->id);
         if (t) {
             /* Handoff wake: if no other worker is spinning and more work is waiting, wake 1 sleeper! */
-            if (__builtin_expect(__atomic_load_n(&g_sched_spinning, __ATOMIC_RELAXED) == 0 &&
-                                 __atomic_load_n(&g_sched_sleeping, __ATOMIC_RELAXED) > 0, 0)) {
+            if (TAUT_UNLIKELY(tn_atom_load_i64(&g_sched_spinning, TN_ATOM_RELAXED) == 0 &&
+                              tn_atom_load_i64(&g_sched_sleeping, TN_ATOM_RELAXED) > 0)) {
                 if (w->priv_count > 0 || tn_sched_any_work()) {
                     tn_wake_one_sleeper();
                 }
@@ -1103,12 +1280,12 @@ static void* tn_worker_loop(void* arg) {
             tn_sched_run_task(t, w->id);
             continue;
         }
-        /* Go-style nmspinning cap (<= TN_MAX_SPINNING=2 active spinners):
-         * Prevents 11 idle P-cores from pounding main()'s injection tail cache lines! */
+        /* Go-style nmspinning cap (<= TN_MAX_SPINNING active spinners):
+         * Prevents idle P-cores from pounding main()'s injection tail cache lines! */
         int is_spinner = 0;
-        int64_t cur_sp = __atomic_load_n(&g_sched_spinning, __ATOMIC_RELAXED);
+        int64_t cur_sp = tn_atom_load_i64(&g_sched_spinning, TN_ATOM_RELAXED);
         while (cur_sp < TN_MAX_SPINNING) {
-            if (__atomic_compare_exchange_n(&g_sched_spinning, &cur_sp, cur_sp + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            if (tn_atom_cas_i64(&g_sched_spinning, &cur_sp, cur_sp + 1, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
                 is_spinner = 1;
                 break;
             }
@@ -1119,23 +1296,19 @@ static void* tn_worker_loop(void* arg) {
             for (;;) {
                 t = tn_sched_find_work(w->id);
                 if (t) {
-                    int64_t rem = __atomic_sub_fetch(&g_sched_spinning, 1, __ATOMIC_ACQ_REL);
-                    if (rem == 0 && __atomic_load_n(&g_sched_sleeping, __ATOMIC_RELAXED) > 0 && tn_sched_any_work()) {
+                    int64_t rem = tn_atom_sub_fetch_i64(&g_sched_spinning, 1, TN_ATOM_ACQ_REL);
+                    if (rem == 0 && tn_atom_load_i64(&g_sched_sleeping, TN_ATOM_RELAXED) > 0 && tn_sched_any_work()) {
                         tn_wake_one_sleeper();
                     }
                     tn_sched_run_task(t, w->id);
                     break;
                 }
                 if ((tn_fast_ticks() - idle_start) >= idle_park_ticks) {
-                    __atomic_sub_fetch(&g_sched_spinning, 1, __ATOMIC_ACQ_REL);
+                    tn_atom_sub_fetch_i64(&g_sched_spinning, 1, TN_ATOM_ACQ_REL);
                     break;
                 }
                 for (uint32_t s = 0; s < backoff; s++) {
-#if defined(__aarch64__)
-                    __asm__ __volatile__("yield" ::: "memory");
-#elif defined(__x86_64__)
-                    __asm__ __volatile__("pause" ::: "memory");
-#endif
+                    TAUT_CPU_PAUSE();
                 }
                 if (backoff < 256u) backoff <<= 1;
             }
@@ -1143,20 +1316,20 @@ static void* tn_worker_loop(void* arg) {
         }
         /* Park cleanly in kernel sleep with Dekker SEQ_CST barrier (mathematically lost-wakeup-free!) */
         pthread_mutex_lock(&w->wake_mu);
-        __atomic_store_n(&w->sleeping, 1, __ATOMIC_SEQ_CST);
-        __atomic_fetch_add(&g_sched_sleeping, 1, __ATOMIC_SEQ_CST);
+        tn_atom_store_i32(&w->sleeping, 1, TN_ATOM_SEQ_CST);
+        tn_atom_fetch_add_i64(&g_sched_sleeping, 1, TN_ATOM_SEQ_CST);
         if (!tn_sched_any_work()) {
             pthread_cond_wait(&w->wake_cv, &w->wake_mu);
         }
-        if (__atomic_exchange_n(&w->sleeping, 0, __ATOMIC_ACQ_REL) != 0) {
-            __atomic_fetch_sub(&g_sched_sleeping, 1, __ATOMIC_RELEASE);
+        if (tn_atom_xchg_i32(&w->sleeping, 0, TN_ATOM_ACQ_REL) != 0) {
+            tn_atom_fetch_sub_i64(&g_sched_sleeping, 1, TN_ATOM_RELEASE);
         }
         pthread_mutex_unlock(&w->wake_mu);
     }
     return NULL;
 }
 
-__attribute__((noinline))
+TAUT_NOINLINE
 static void tn_sched_init_slow(void) {
     pthread_mutex_lock(&g_sched_init_mu);
     if (!g_sched_inited) {
@@ -1205,27 +1378,27 @@ static void tn_sched_init_slow(void) {
             pthread_create(&g_workers[i].th, NULL, tn_worker_loop, &g_workers[i]);
             pthread_detach(g_workers[i].th);
         }
-        while (__atomic_load_n(&g_workers_started, __ATOMIC_ACQUIRE) < g_num_workers) {
+        while (tn_atom_load_i32(&g_workers_started, TN_ATOM_ACQUIRE) < g_num_workers) {
             sched_yield();
         }
         pthread_create(&g_sysmon_th, NULL, tn_sysmon_loop, NULL);
         pthread_detach(g_sysmon_th);
-        __atomic_store_n(&g_sched_inited, 1, __ATOMIC_RELEASE);
+        tn_atom_store_i32(&g_sched_inited, 1, TN_ATOM_RELEASE);
     }
     pthread_mutex_unlock(&g_sched_init_mu);
 }
 
 static inline void tn_sched_ensure_init(void) {
-    if (__builtin_expect(__atomic_load_n(&g_sched_inited, __ATOMIC_ACQUIRE) == 0, 0)) {
+    if (TAUT_UNLIKELY(tn_atom_load_i32(&g_sched_inited, TN_ATOM_ACQUIRE) == 0)) {
         tn_sched_init_slow();
     }
 }
 
 static inline int tn_sched_get_or_claim_wid(void) {
     int wid = tn_tls_get_worker_id();
-    if (__builtin_expect(wid >= 0, 1)) return wid;
-    int exp = 0;
-    if (__atomic_compare_exchange_n(&g_main_claimed, &exp, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    if (TAUT_LIKELY(wid >= 0)) return wid;
+    int32_t exp = 0;
+    if (tn_atom_cas_i32(&g_main_claimed, &exp, 1, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
         tn_tls_set(g_num_workers, 0);
         return g_num_workers;
     }
@@ -1234,9 +1407,9 @@ static inline int tn_sched_get_or_claim_wid(void) {
 
 /* Called on LLVM loop back-edge slow path when `taut_preempt_flag != 0` */
 void taut_sched_preempt_point(void) {
-    if (!__atomic_load_n(&g_sched_inited, __ATOMIC_RELAXED)) return;
-    __atomic_store_n(&taut_preempt_flag, 0, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&g_sched_preemptions, 1, __ATOMIC_RELAXED);
+    if (!tn_atom_load_i32(&g_sched_inited, TN_ATOM_RELAXED)) return;
+    tn_atom_store_u32(&taut_preempt_flag, 0, TN_ATOM_RELAXED);
+    tn_atom_fetch_add_i64(&g_sched_preemptions, 1, TN_ATOM_RELAXED);
     int wid = tn_tls_get_worker_id();
     int depth = tn_tls_get_preempt_depth();
     if (depth < 4) {
@@ -1258,11 +1431,14 @@ int64_t taut_sched_spawn_owned(int64_t closure_ptr) {
     taut_rc_mark_shared(closure_ptr);
     tn_sched_ensure_init();
     int wid = tn_sched_get_or_claim_wid();
-    TautTask* t = __builtin_expect(wid == g_num_workers, 1) ? tn_task_alloc_main() : tn_task_alloc();
+    TautTask* t = TAUT_LIKELY(wid == g_num_workers) ? tn_task_alloc_main() : tn_task_alloc();
     t->closure = closure_ptr; /* Ownership moved directly: ZERO rc_inc + ZERO caller rc_dec! */
+#ifdef TAUT_JIT_RUNTIME
+    t->jit_ctx = taut_jit_capture_ctx();
+#endif
     int pushed = 0;
     uint64_t seq = 0;
-    if (__builtin_expect(wid == g_num_workers, 1)) {
+    if (TAUT_LIKELY(wid == g_num_workers)) {
         /* Stripe 16 consecutive tasks across 8 stealable injection shards so main()'s tail stays L1-exclusive! */
         seq = g_main_stripe_seq++;
         int shard = (int)((seq >> 4) & TN_INJ_MASK);
@@ -1274,13 +1450,13 @@ int64_t taut_sched_spawn_owned(int64_t closure_ptr) {
         pushed = tn_deque_push_owner(&g_workers[g_num_workers + TN_INJ_SHARDS], t);
         pthread_mutex_unlock(&g_ext_push_mu);
     }
-    if (__builtin_expect(!pushed, 0)) {
+    if (TAUT_UNLIKELY(!pushed)) {
         tn_sched_run_task(t, wid);
     } else {
-        int64_t slp = __atomic_load_n(&g_sched_sleeping, __ATOMIC_ACQUIRE);
-        if (__builtin_expect(slp >= g_num_workers ||
-                             (slp > 0 && ((seq & 63u) == 0) &&
-                              __atomic_load_n(&g_sched_spinning, __ATOMIC_ACQUIRE) == 0), 0)) {
+        int64_t slp = tn_atom_load_i64(&g_sched_sleeping, TN_ATOM_ACQUIRE);
+        if (TAUT_UNLIKELY(slp >= g_num_workers ||
+                          (slp > 0 && ((seq & 63u) == 0) &&
+                           tn_atom_load_i64(&g_sched_spinning, TN_ATOM_ACQUIRE) == 0))) {
             /* Zero-contention Go wakep(): instant wake when all workers sleep; otherwise sampled every 64th spawn,
              * while running workers perform parallel tree handoff wakes off main()'s hot path! */
             tn_wake_one_sleeper();
@@ -1297,24 +1473,18 @@ int64_t taut_sched_spawn(int64_t closure_ptr) {
 int64_t taut_sched_join(int64_t handle) {
     if (handle == 0) return 0;
     TautTask* t = (TautTask*)(uintptr_t)handle;
-    if (__builtin_expect(__atomic_load_n(&t->done, __ATOMIC_ACQUIRE) != 0, 1)) {
+    if (TAUT_LIKELY(tn_atom_load_i32(&t->done, TN_ATOM_ACQUIRE) != 0)) {
         int64_t res = t->result;
         tn_task_release(t);
         return res;
     }
     int wid = tn_sched_get_or_claim_wid();
-    while (!__atomic_load_n(&t->done, __ATOMIC_ACQUIRE)) {
+    while (!tn_atom_load_i32(&t->done, TN_ATOM_ACQUIRE)) {
         TautTask* help = tn_sched_find_work(wid);
         if (help) {
             tn_sched_run_task(help, wid);
         } else {
-#if defined(__aarch64__)
-            __asm__ __volatile__("yield" ::: "memory");
-#elif defined(__x86_64__)
-            __asm__ __volatile__("pause" ::: "memory");
-#else
-            sched_yield();
-#endif
+            TAUT_CPU_PAUSE();
         }
     }
     int64_t res = t->result;
@@ -1333,13 +1503,13 @@ int64_t taut_sched_workers(void) {
 }
 
 int64_t taut_sched_preemptions(void) {
-    return __atomic_load_n(&g_sched_preemptions, __ATOMIC_RELAXED);
+    return tn_atom_load_i64(&g_sched_preemptions, TN_ATOM_RELAXED);
 }
 
 int64_t taut_sched_steals(void) {
     int64_t sum = 0;
     for (int i = 0; i < g_num_queues; i++) {
-        sum += __atomic_load_n(&g_workers[i].local_steals, __ATOMIC_RELAXED);
+        sum += tn_atom_load_i64(&g_workers[i].local_steals, TN_ATOM_RELAXED);
     }
     return sum;
 }
@@ -1347,7 +1517,7 @@ int64_t taut_sched_steals(void) {
 int64_t taut_sched_tasks_completed(void) {
     int64_t sum = 0;
     for (int i = 0; i < g_num_queues; i++) {
-        sum += __atomic_load_n(&g_workers[i].local_completed, __ATOMIC_RELAXED);
+        sum += tn_atom_load_i64(&g_workers[i].local_completed, TN_ATOM_RELAXED);
     }
     return sum;
 }
