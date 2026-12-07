@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::Path;
-use taut_syntax::load_program_with_imports;
+use taut_pkg::load_program_with_imports;
 use taut_verify::{
     check_program, check_program_cached_on_disk, check_program_protocols,
     check_program_protocols_cached_on_disk,

@@ -22,7 +22,7 @@ cp "${SRC_WASM}" "${OUT_WASM}"
 
 if command -v wasm-opt >/dev/null 2>&1; then
   echo "Optimizing with wasm-opt -Oz..."
-  wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals -o "${OUT_WASM}.opt" "${OUT_WASM}"
+  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals -o "${OUT_WASM}.opt" "${OUT_WASM}"
   mv "${OUT_WASM}.opt" "${OUT_WASM}"
 fi
 

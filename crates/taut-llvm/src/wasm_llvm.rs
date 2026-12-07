@@ -620,9 +620,9 @@ pub pure fn state_snapshot_json(inout s CounterState) Text {
 pub fn main() Int { 0 }
 "#;
         fs::write(&src_path, src).unwrap();
-        let prog = taut_syntax::project::load_package(
+        let prog = taut_pkg::load_package(
             &src_path,
-            taut_syntax::project::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
         )
         .expect("load_package failed");
         let rep = taut_verify::check_program(&prog);
@@ -755,9 +755,9 @@ pub fn test_print(x Int) Int {
 pub fn main() Int { 0 }
 "#;
         fs::write(&src_path, src).unwrap();
-        let prog = taut_syntax::project::load_package(
+        let prog = taut_pkg::load_package(
             &src_path,
-            taut_syntax::project::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
         )
         .expect("load_package failed");
         let rep = taut_verify::check_program(&prog);

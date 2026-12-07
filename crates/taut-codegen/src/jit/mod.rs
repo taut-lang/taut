@@ -1216,7 +1216,7 @@ pub fn main() Int {
             .parent()
             .unwrap();
         let entry = repo_root.join("examples/systems_test.taut");
-        let prog = load_program_with_imports(&entry).unwrap();
+        let prog = taut_pkg::load_program_with_imports(&entry).unwrap();
 
         perceus::reset_stats();
         let jit = JitProgram::compile(&prog).unwrap();

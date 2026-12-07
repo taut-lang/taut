@@ -48,7 +48,10 @@ struct FnSigWasm {
 pub fn compile_program_to_wasm(program: &Program) -> Result<Vec<u8>, String> {
     let prepared = prepare_program_for_codegen_with(
         program,
-        crate::gpu_shader::inline_embedded_gpu_shaders,
+        |p| {
+            let ga = taut_verify::check_program(p).mir.gpu_analysis();
+            crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &ga)
+        },
     )?;
     let mut alias_bases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     for item in &prepared.program.items {

@@ -14,3 +14,6 @@ taut-rt.workspace = true
 taut-lower.workspace = true
 taut-verify.workspace = true
 taut-gpu.workspace = true
+
+[dev-dependencies]
+taut-pkg.workspace = true

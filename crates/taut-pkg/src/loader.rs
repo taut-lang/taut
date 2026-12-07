@@ -138,7 +138,7 @@ impl ProjectLoader {
             file_id: u32,
             path: PathBuf,
             is_test: bool,
-            imports: Vec<(String, Option<String>, ImportKind, crate::span::Span, bool)>,
+            imports: Vec<(String, Option<String>, ImportKind, Span, bool)>,
             items: Vec<Item>,
         }
         let mut parsed_files = Vec::new();
@@ -175,8 +175,8 @@ impl ProjectLoader {
                 fs::read_to_string(&canon)
                     .map_err(|e| format!("failed to read `{}`: {}", canon.display(), e))?
             };
-            let src = if crate::literate::is_markdown_path(&canon) {
-                crate::literate::extract_literate_taut(&raw_src)
+            let src = if taut_syntax::literate::is_markdown_path(&canon) {
+                taut_syntax::literate::extract_literate_taut(&raw_src)
             } else {
                 raw_src
             };

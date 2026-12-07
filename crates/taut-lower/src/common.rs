@@ -15,6 +15,13 @@ pub struct CoreSyscallSpec {
     pub ret_ty: &'static str,
 }
 
+impl CoreSyscallSpec {
+    /// Resolves this backend C-ABI mapping back to its declarative `taut_syntax::BuiltinDecl`.
+    pub fn builtin_decl(&self) -> Option<&'static taut_syntax::BuiltinDecl> {
+        taut_syntax::lookup_builtin_decl(self.taut_name)
+    }
+}
+
 pub fn is_consuming_cow_builtin(name: &str) -> bool {
     matches!(
         name,

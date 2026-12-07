@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(feature = "jit")]
 use taut_codegen::JitProgram;
-use taut_syntax::{Item, discover_test_packages, load_program_for_test};
+use taut_syntax::{Item};
+use taut_pkg::{discover_test_packages, load_program_for_test};
 
 pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
     let Some(file) = args.first() else {
@@ -44,9 +45,10 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
     #[cfg(feature = "jit")]
     {
     let mut jit_prog = prog.clone();
-    if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_mir(
+    let gpu_analysis = report.mir.gpu_analysis();
+    if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
         &mut jit_prog,
-        Some(&report.mir),
+        &gpu_analysis,
     ) {
         eprintln!("gpu shader inline error: {}", e);
         return ExitCode::from(1);
@@ -157,7 +159,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let root_str = target.unwrap_or_else(|| ".".to_string());
     let root_path = Path::new(&root_str);
     let packages: Vec<PathBuf> = if workspace_mode {
-        match taut_syntax::resolve_workspace_member_dirs(root_path) {
+        match taut_pkg::resolve_workspace_member_dirs(root_path) {
             Ok(ps) if !ps.is_empty() => ps,
             Ok(_) => {
                 eprintln!("No workspace members found under `{}`.", root_str);
@@ -254,10 +256,11 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         #[cfg(feature = "jit")]
         {
         let mut jit_prog = prog.clone();
-        if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_mir(
-        &mut jit_prog,
-        Some(&report.mir),
-    ) {
+        let gpu_analysis = report.mir.gpu_analysis();
+        if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
+            &mut jit_prog,
+            &gpu_analysis,
+        ) {
             eprintln!("FAIL `{}` gpu shader inline error: {}", pkg.display(), e);
             total_failed += selected.len();
             continue;

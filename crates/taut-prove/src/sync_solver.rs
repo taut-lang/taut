@@ -95,9 +95,9 @@ mod tests {
         let fake_path = repo_root.join("examples/dast_mini/__sync_solver_test_inline.taut");
         let mut overlays = BTreeMap::new();
         overlays.insert(fake_path.clone(), src.to_string());
-        taut_syntax::load_package_with_overlays(
+        taut_pkg::load_package_with_overlays(
             &fake_path,
-            taut_syntax::LoadMode::Production,
+            taut_pkg::LoadMode::Production,
             &BTreeMap::new(),
             &overlays,
         )

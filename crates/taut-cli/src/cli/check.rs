@@ -47,7 +47,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     }
     if workspace_mode {
         let start = Path::new(file_opt.unwrap_or("."));
-        let members = match taut_syntax::resolve_workspace_member_dirs(start) {
+        let members = match taut_pkg::resolve_workspace_member_dirs(start) {
             Ok(ms) => ms,
             Err(e) => {
                 eprintln!("error: {}", e);

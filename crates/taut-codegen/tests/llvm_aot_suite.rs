@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use taut_llvm::llvm_aot::*;
-use taut_syntax::*;
 
 static PERCEUS_TEST_LOCK: Mutex<()> = Mutex::new(());
 use taut_syntax::parse;
@@ -327,7 +326,7 @@ fn llvm_aot_systems_suite_simd_threads_tcp_zero_leaks() {
         .parent()
         .unwrap();
     let entry = repo_root.join("examples/systems_test.taut");
-    let prog = load_program_with_imports(&entry).unwrap();
+    let prog = taut_pkg::load_program_with_imports(&entry).unwrap();
 
     let pid = std::process::id();
     let bin = std::env::temp_dir().join(format!("taut_llvm_systems_suite_{}", pid));
@@ -664,9 +663,9 @@ fn llvm_aot_web_app_and_modules_demo_zero_leaks() {
     };
 
     // 1. Multi-package modules_demo/app (Go/glob/selective imports + comptime + typed macros)
-    let mod_prog = taut_syntax::load_package(
+    let mod_prog = taut_pkg::load_package(
         &repo_root.join("examples/modules_demo/app"),
-        taut_syntax::LoadMode::Production,
+        taut_pkg::LoadMode::Production,
     )
     .expect("modules_demo/app must load");
     let mod_bin = std::env::temp_dir().join(format!("taut_llvm_mod_{}", pid));
@@ -680,9 +679,9 @@ fn llvm_aot_web_app_and_modules_demo_zero_leaks() {
     );
 
     // 2. Metaprogramming Web Framework (examples/web_app: kqueue + HTTP/1.1 Keep-Alive + @get/@post + OpenAPI + JSON refinement)
-    let web_prog = taut_syntax::load_package(
+    let web_prog = taut_pkg::load_package(
         &repo_root.join("examples/web_app"),
-        taut_syntax::LoadMode::Production,
+        taut_pkg::LoadMode::Production,
     )
     .expect("examples/web_app must load");
     let web_bin = std::env::temp_dir().join(format!("taut_llvm_web_{}", pid));
@@ -702,7 +701,7 @@ fn llvm_aot_web_app_and_modules_demo_zero_leaks() {
 fn llvm_aot_advanced_verification_unchecked_indexing_ghost_erasure_and_zero_leaks() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let adv_path = repo_root.join("examples/refinements/advanced_verification.taut");
-    let prog = taut_syntax::load_program_with_imports(&adv_path)
+    let prog = taut_pkg::load_program_with_imports(&adv_path)
         .expect("advanced_verification.taut must load");
     let rep = taut_verify::check_program(&prog);
     assert!(
@@ -1001,7 +1000,7 @@ pub fn main() Int {{
     let tmp_tn = repo_root.join(format!("target/taut_sqlite_tls_test_{}.taut", pid));
     let _ = fs::create_dir_all(tmp_tn.parent().unwrap());
     fs::write(&tmp_tn, combined_src).unwrap();
-    let prog = taut_syntax::load_program_with_imports(&tmp_tn).unwrap();
+    let prog = taut_pkg::load_program_with_imports(&tmp_tn).unwrap();
     let _ = fs::remove_file(&tmp_tn);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "sqlite+tls test verify failed: {:?}", rep.diagnostics);
@@ -1032,7 +1031,7 @@ fn llvm_aot_dogfood_matching_engine_and_taut_docgen_zero_leaks() {
     let pid = std::process::id();
 
     // 1. Dogfood #1: Verified Limit-Order-Book Matching Engine + Const Range[LO,HI] + forall Array + @mem.fip + SQLite3
-    let me_prog = taut_syntax::load_program_with_imports(
+    let me_prog = taut_pkg::load_program_with_imports(
         &repo_root.join("examples/dogfood/matching_engine.taut"),
     )
     .expect("matching_engine.taut must load");
@@ -1056,7 +1055,7 @@ fn llvm_aot_dogfood_matching_engine_and_taut_docgen_zero_leaks() {
     );
 
     // 2. Dogfood #2: Self-hosting Taut API Documentation Generator (`taut_docgen.taut`)
-    let doc_prog = taut_syntax::load_program_with_imports(
+    let doc_prog = taut_pkg::load_program_with_imports(
         &repo_root.join("examples/dogfood/taut_docgen.taut"),
     )
     .expect("taut_docgen.taut must load");
@@ -1088,7 +1087,7 @@ fn cross_gpu_link_bundle_uses_strictly_relative_paths_and_copies_local_headers()
                 .canonicalize()
                 .unwrap();
             let srv_src = repo_root.join("examples/showcase/taut_llm_server.taut");
-            let prog = taut_syntax::load_program_with_imports(&srv_src).expect("load pure-taut cross-platform llm server");
+            let prog = taut_pkg::load_program_with_imports(&srv_src).expect("load pure-taut cross-platform llm server");
             let tmp_dir = std::env::temp_dir().join(format!("taut_bundle_test_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
             std::fs::create_dir_all(&tmp_dir).unwrap();
@@ -1187,7 +1186,7 @@ fn cross_gpu_link_bundle_uses_strictly_relative_paths_and_copies_local_headers()
             // Also verify a threaded (`TAUT_THREAD_SAFE` + `TAUT_USE_SYNC` + M:N scheduler) Windows program
             // (`mn_preempt_sched_demo.taut`) compiles and full-links cleanly under `zig cc -target x86_64-windows-gnu`!
             let sched_src = repo_root.join("examples/dogfood/mn_preempt_sched_demo.taut");
-            let sched_prog = taut_syntax::load_program_with_imports(&sched_src).expect("load sched demo");
+            let sched_prog = taut_pkg::load_program_with_imports(&sched_src).expect("load sched demo");
             let sched_target = taut_llvm::targets::resolve_target("windows-x86_64-cuda").expect("resolve win target");
             if !sched_target.is_host() {
                 let sched_out = tmp_dir.join("sched_win");
@@ -2762,7 +2761,7 @@ pub fn main() Int {
         .join("target")
         .join(format!("test_store_clear_live_{}.taut", pid));
     fs::write(&entry, src).expect("write store clear test");
-    let prog = taut_syntax::load_program_with_imports(&entry).expect("load store clear test");
+    let prog = taut_pkg::load_program_with_imports(&entry).expect("load store clear test");
     let _ = fs::remove_file(&entry);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
@@ -2936,7 +2935,7 @@ pub fn main() Int {
         .join("target")
         .join(format!("test_m2_perf_soundness_{}.taut", pid));
     fs::write(&entry, src).expect("write m2 test");
-    let prog = taut_syntax::load_program_with_imports(&entry).expect("load m2 test");
+    let prog = taut_pkg::load_program_with_imports(&entry).expect("load m2 test");
     let _ = fs::remove_file(&entry);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
@@ -3332,7 +3331,7 @@ pub fn main() Int {
         .join("target")
         .join(format!("test_p0_tg_matmul_ok_{}.taut", pid));
     fs::write(&entry_ok, ok_src).expect("write tg_matmul ok test");
-    let prog_ok = taut_syntax::load_program_with_imports(&entry_ok).expect("load tg_matmul ok test");
+    let prog_ok = taut_pkg::load_program_with_imports(&entry_ok).expect("load tg_matmul ok test");
     let _ = fs::remove_file(&entry_ok);
     let rep_ok = taut_verify::check_program(&prog_ok);
     assert!(rep_ok.ok, "tg_matmul ok verify failed: {:?}", rep_ok.diagnostics);
@@ -3480,7 +3479,7 @@ pub fn main() Int {
             .join("target")
             .join(format!("test_p0_tg_fail_{}_{}.taut", op_name, pid));
         fs::write(&entry, src).expect("write tg fail test");
-        let prog = taut_syntax::load_program_with_imports(&entry).expect("load tg fail test");
+        let prog = taut_pkg::load_program_with_imports(&entry).expect("load tg fail test");
         let _ = fs::remove_file(&entry);
         let rep = taut_verify::check_program(&prog);
         assert!(
@@ -3548,7 +3547,7 @@ pub fn main() Int {
         .join("target")
         .join(format!("test_p0_tg_stop_same_thread_{}.taut", pid));
     fs::write(&entry_st, stop_same_thread_src).expect("write same-thread stop test");
-    let prog_st = taut_syntax::load_program_with_imports(&entry_st).expect("load same-thread stop test");
+    let prog_st = taut_pkg::load_program_with_imports(&entry_st).expect("load same-thread stop test");
     let _ = fs::remove_file(&entry_st);
     let rep_st = taut_verify::check_program(&prog_st);
     assert!(rep_st.ok, "same-thread stop verify failed: {:?}", rep_st.diagnostics);
@@ -3627,7 +3626,7 @@ pub fn main() Int {
             .join("target")
             .join(format!("test_p0_tg_worker_{}_{}.taut", kind, pid));
         fs::write(&entry, src).expect("write worker fail test");
-        let prog = taut_syntax::load_program_with_imports(&entry).expect("load worker fail test");
+        let prog = taut_pkg::load_program_with_imports(&entry).expect("load worker fail test");
         let _ = fs::remove_file(&entry);
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "worker `{}` verify failed: {:?}", kind, rep.diagnostics);
@@ -6617,7 +6616,7 @@ pub fn main() Int {
         .join("target")
         .join(format!("test_stdlib_step8_{}.taut", pid));
     fs::write(&entry, src).expect("write step8 test");
-    let prog = taut_syntax::load_program_with_imports(&entry).expect("load step8 test");
+    let prog = taut_pkg::load_program_with_imports(&entry).expect("load step8 test");
     let _ = fs::remove_file(&entry);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "step8 verify failed: {:?}", rep.diagnostics);
@@ -6971,7 +6970,7 @@ pub fn main() Int {
         .join("target")
         .join(format!("test_phase3_{}.taut", pid));
     fs::write(&entry, src).expect("write phase3 test");
-    let prog = taut_syntax::load_program_with_imports(&entry).expect("load phase3 test");
+    let prog = taut_pkg::load_program_with_imports(&entry).expect("load phase3 test");
     let _ = fs::remove_file(&entry);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "phase3 verify failed: {:?}", rep.diagnostics);
@@ -7191,7 +7190,7 @@ pub fn main() Int {
         .join("target")
         .join(format!("test_step1_gp_{}.taut", pid));
     fs::write(&entry, src).expect("write step1 test");
-    let prog = taut_syntax::load_program_with_imports(&entry).expect("load step1 test");
+    let prog = taut_pkg::load_program_with_imports(&entry).expect("load step1 test");
     let _ = fs::remove_file(&entry);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "step1 verify failed: {:?}", rep.diagnostics);
@@ -7406,7 +7405,7 @@ pub fn main() Int {{
         .join("target")
         .join(format!("test_step2_os_{}.taut", pid));
     fs::write(&entry, &src).expect("write step2 test");
-    let prog = taut_syntax::load_program_with_imports(&entry).expect("load step2 test");
+    let prog = taut_pkg::load_program_with_imports(&entry).expect("load step2 test");
     let _ = fs::remove_file(&entry);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "step2 verify failed: {:?}", rep.diagnostics);
@@ -7798,7 +7797,7 @@ pub fn main() Int {
 "#;
     let tmp_file = root.join(format!("test_step5_drop_weak_{}.taut", std::process::id()));
     fs::write(&tmp_file, src).expect("write step5 source");
-    let prog = taut_syntax::load_program_with_imports(&tmp_file)
+    let prog = taut_pkg::load_program_with_imports(&tmp_file)
         .expect("parse+load step5 drop/weak");
     let _ = fs::remove_file(&tmp_file);
     let rep = taut_verify::check_program(&prog);
@@ -8108,7 +8107,7 @@ fn step7_incremental_package_build_cache() {
 
     // Helper to load, verify, build, and run
     let build_and_run = |expected_val: i64| -> BuildArtifact {
-        let prog = taut_syntax::load_package(&app_dir.join("main.taut"), taut_syntax::LoadMode::Production)
+        let prog = taut_pkg::load_package(&app_dir.join("main.taut"), taut_pkg::LoadMode::Production)
             .expect("load multi-pkg workspace");
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
@@ -8265,7 +8264,7 @@ pub fn main() Int {{
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
     let main_path = root.join(format!("test_raii_stdlib_{}.taut", std::process::id()));
     std::fs::write(&main_path, &src).unwrap();
-    let prog = taut_syntax::load_program_with_imports(&main_path)
+    let prog = taut_pkg::load_program_with_imports(&main_path)
         .expect("load_program_with_imports failed");
     let _ = std::fs::remove_file(&main_path);
     let report = taut_verify::check_program(&prog);
@@ -8419,7 +8418,7 @@ pub fn main() Int {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
     let main_path = root.join(format!("test_async_exec_{}.taut", std::process::id()));
     std::fs::write(&main_path, src).unwrap();
-    let prog = taut_syntax::load_program_with_imports(&main_path)
+    let prog = taut_pkg::load_program_with_imports(&main_path)
         .expect("load async executor test");
     let _ = std::fs::remove_file(&main_path);
     let rep = taut_verify::check_program(&prog);
@@ -8591,7 +8590,7 @@ pub fn main() Int {{
 
     let bin = dbg_ws.join("dbg_app");
     let run_dbg = |expected: i64| -> BuildArtifact {
-        let p = taut_syntax::load_package(&app_dir.join("main.taut"), taut_syntax::LoadMode::Production).unwrap();
+        let p = taut_pkg::load_package(&app_dir.join("main.taut"), taut_pkg::LoadMode::Production).unwrap();
         let r = taut_verify::check_program(&p);
         assert!(r.ok, "dbg verify failed: {:?}", r.diagnostics);
         let mut opts = BuildOptions {
@@ -8659,7 +8658,7 @@ fn step5_parallel_build_size_optimization_and_cache_gc() {
     )
     .unwrap();
 
-    let prog = taut_syntax::load_package(&app.join("main.taut"), taut_syntax::LoadMode::Production).unwrap();
+    let prog = taut_pkg::load_package(&app.join("main.taut"), taut_pkg::LoadMode::Production).unwrap();
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
@@ -8743,7 +8742,7 @@ fn lease_fence_mir_modelcheck_and_compiled_counterexample_replay() {
         .parent()
         .unwrap();
     let lease_path = repo_root.join("examples/protocols/lease_fence.taut");
-    let prog = taut_syntax::load_package(&lease_path, taut_syntax::LoadMode::Production)
+    let prog = taut_pkg::load_package(&lease_path, taut_pkg::LoadMode::Production)
         .expect("load lease_fence.taut");
 
     // 1. Full static verification + embedded `@verify.model_check` must pass!
@@ -8865,7 +8864,7 @@ pub fn main() Int {{
         std::process::id()
     ));
     fs::write(&replay_file, &replay_src).unwrap();
-    let replay_prog = taut_syntax::load_package(&replay_file, taut_syntax::LoadMode::Production)
+    let replay_prog = taut_pkg::load_package(&replay_file, taut_pkg::LoadMode::Production)
         .expect("load replay harness");
     let _ = fs::remove_file(&replay_file);
 
@@ -9028,7 +9027,7 @@ fn barrier_and_effect_budget_mir_modelcheck_and_compiled_replay() {
 
     // --- Part A: BarrierProtocol (245 distinct states, exact TLC match) ---
     let bar_path = repo_root.join("examples/protocols/barrier_protocol.taut");
-    let bar_prog = taut_syntax::load_package(&bar_path, taut_syntax::LoadMode::Production)
+    let bar_prog = taut_pkg::load_package(&bar_path, taut_pkg::LoadMode::Production)
         .expect("load barrier_protocol.taut");
     let bar_vrep = taut_verify::check_program(&bar_prog);
     assert!(
@@ -9098,7 +9097,7 @@ pub fn main() Int {{
         std::process::id()
     ));
     fs::write(&bar_tmp, &bar_replay_src).unwrap();
-    let bar_rprog = taut_syntax::load_package(&bar_tmp, taut_syntax::LoadMode::Production)
+    let bar_rprog = taut_pkg::load_package(&bar_tmp, taut_pkg::LoadMode::Production)
         .expect("load barrier replay");
     let _ = fs::remove_file(&bar_tmp);
     {
@@ -9124,7 +9123,7 @@ pub fn main() Int {{
 
     // --- Part B: EffectBudgetProtocol (1,846 distinct states, exact TLC match, mixed WF + SF!) ---
     let eb_path = repo_root.join("examples/protocols/effect_budget_protocol.taut");
-    let eb_prog = taut_syntax::load_package(&eb_path, taut_syntax::LoadMode::Production)
+    let eb_prog = taut_pkg::load_package(&eb_path, taut_pkg::LoadMode::Production)
         .expect("load effect_budget_protocol.taut");
     let eb_vrep = taut_verify::check_program(&eb_prog);
     assert!(
@@ -9246,7 +9245,7 @@ pub fn main() Int {{
         std::process::id()
     ));
     fs::write(&eb_tmp, &eb_replay_src).unwrap();
-    let eb_rprog = taut_syntax::load_package(&eb_tmp, taut_syntax::LoadMode::Production)
+    let eb_rprog = taut_pkg::load_package(&eb_tmp, taut_pkg::LoadMode::Production)
         .expect("load eb replay");
     let _ = fs::remove_file(&eb_tmp);
     {
@@ -9397,7 +9396,7 @@ pub fn main() Int {{
         std::process::id()
     ));
     fs::write(&tmp_path, &probe_src).unwrap();
-    let prog = taut_syntax::load_package(&tmp_path, taut_syntax::LoadMode::Production)
+    let prog = taut_pkg::load_package(&tmp_path, taut_pkg::LoadMode::Production)
         .expect("load ghost erasure probe");
     let _ = fs::remove_file(&tmp_path);
 
@@ -9535,7 +9534,7 @@ pub fn main() Int {{
         std::process::id()
     ));
     fs::write(&bad_tmp, &illegal_src).unwrap();
-    let bad_prog = taut_syntax::load_package(&bad_tmp, taut_syntax::LoadMode::Production)
+    let bad_prog = taut_pkg::load_package(&bad_tmp, taut_pkg::LoadMode::Production)
         .expect("load illegal ghost read");
     let _ = fs::remove_file(&bad_tmp);
     assert!(
@@ -9652,7 +9651,7 @@ pub fn main() Int {
         std::process::id()
     ));
     fs::write(&tmp_taut, src).unwrap();
-    let prog = taut_syntax::load_program_with_imports(&tmp_taut).expect("load pythonic nn prog");
+    let prog = taut_pkg::load_program_with_imports(&tmp_taut).expect("load pythonic nn prog");
     let _ = fs::remove_file(&tmp_taut);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "pythonic nn verify failed: {:?}", rep.diagnostics);
@@ -9690,7 +9689,7 @@ pub fn main() Int {
 
     // Negative control: verify BOTH `x @ w` mismatch AND `head(blk(seq))` layer mismatch fail statically with E0440!
     let bad_path = repo_root.join("examples/showcase/bad_nn_shape.taut");
-    let bad_prog = taut_syntax::load_program_with_imports(&bad_path).expect("load bad_nn_shape.taut");
+    let bad_prog = taut_pkg::load_program_with_imports(&bad_path).expect("load bad_nn_shape.taut");
     let bad_rep = taut_verify::check_program(&bad_prog);
     let e0440_count = bad_rep.diagnostics.iter().filter(|d| d.code == "E0440").count();
     assert!(
@@ -12019,7 +12018,7 @@ pub fn main() Int {
         .to_path_buf();
     let entry = root_dir.join("target").join(format!("test_r8b_oop_{}.taut", pid));
     fs::write(&entry, src).unwrap();
-    let prog = taut_syntax::load_program_with_imports(&entry).expect("load round8 batch B");
+    let prog = taut_pkg::load_program_with_imports(&entry).expect("load round8 batch B");
     let _ = fs::remove_file(&entry);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "verify round8 batch B failed: {:?}", rep.diagnostics);
@@ -12282,7 +12281,7 @@ pub fn main() Int {
         .to_path_buf();
     let entry = root_dir.join("target").join(format!("test_r8c_ortho_{}.taut", pid));
     fs::write(&entry, src).unwrap();
-    let prog = taut_syntax::load_program_with_imports(&entry).expect("load round8 batch C");
+    let prog = taut_pkg::load_program_with_imports(&entry).expect("load round8 batch C");
     let _ = fs::remove_file(&entry);
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "verify round8 batch C failed: {:?}", rep.diagnostics);
@@ -12294,7 +12293,7 @@ pub fn main() Int {
     );
     let mir_entry = root_dir.join("target").join(format!("test_r8c_ortho_mir_{}.taut", pid));
     fs::write(&mir_entry, &mir_src).unwrap();
-    let mir_prog = taut_syntax::load_program_with_imports(&mir_entry).expect("load round8 batch C MIR");
+    let mir_prog = taut_pkg::load_program_with_imports(&mir_entry).expect("load round8 batch C MIR");
     let _ = fs::remove_file(&mir_entry);
     let mir_rep = taut_verify::check_program(&mir_prog);
     assert!(mir_rep.ok, "verify round8 batch C MIR failed: {:?}", mir_rep.diagnostics);

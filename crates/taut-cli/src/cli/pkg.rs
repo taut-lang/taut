@@ -316,7 +316,7 @@ fn check_pkg_evolution_semver_gate(
     cur_dir: &Path,
     cur_ver: &str,
 ) -> Result<String, String> {
-    let prev_ver = taut_syntax::TautManifest::load_from_dir(prev_dir)
+    let prev_ver = taut_pkg::TautManifest::load_from_dir(prev_dir)
         .ok()
         .flatten()
         .map(|m| m.version)
@@ -415,7 +415,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 .windows(2)
                 .find(|w| w[0] == "--registry")
                 .map(|w| w[1].clone());
-            let Ok(Some(manifest)) = taut_syntax::TautManifest::load_from_dir(&dir) else {
+            let Ok(Some(manifest)) = taut_pkg::TautManifest::load_from_dir(&dir) else {
                 eprintln!("error: missing `{}`", dir.join("taut.toml").display());
                 return ExitCode::from(1);
             };
@@ -453,7 +453,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
             let (resolved_reg, auth_env) = manifest.resolve_registry(&raw_reg);
             let reg_spec = resolved_reg.to_string();
             if reg_spec.starts_with("http://") || reg_spec.starts_with("https://") {
-                let (digest, bundle_json) = match taut_syntax::pack_package_json(&dir, &pkg_name, &pkg_ver) {
+                let (digest, bundle_json) = match taut_pkg::pack_package_json(&dir, &pkg_name, &pkg_ver) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("error: failed to pack package: {}", e);
@@ -462,8 +462,8 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 };
                 let base = reg_spec.trim_end_matches('/');
                 let put_url = format!("{}/packages/{}/{}", base, pkg_name, pkg_ver);
-                let token = taut_syntax::resolve_auth_token(base, auth_env, false);
-                match taut_syntax::http_request_with_auth(
+                let token = taut_pkg::resolve_auth_token(base, auth_env, false);
+                match taut_pkg::http_request_with_auth(
                     "PUT",
                     &put_url,
                     Some(bundle_json.as_bytes()),
@@ -496,7 +496,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 }
             } else {
                 let reg = PathBuf::from(&reg_spec);
-                let digest = taut_syntax::hash_package_dir(&dir)
+                let digest = taut_pkg::hash_package_dir(&dir)
                     .unwrap_or_else(|_| fnv_hex_dir(&dir));
                 let pkg_dst = reg.join("packages").join(&pkg_name).join(&pkg_ver);
                 if let Err(e) = copy_pkg_tree(&dir, &pkg_dst) {
@@ -545,8 +545,8 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
             let entries: Vec<serde_json::Value> = if reg_spec.starts_with("http://") || reg_spec.starts_with("https://") {
                 let base = reg_spec.trim_end_matches('/');
                 let idx_url = format!("{}/index.json", base);
-                let token = taut_syntax::resolve_auth_token(base, None, false);
-                match taut_syntax::http_request_with_auth("GET", &idx_url, None, None, token.as_deref()) {
+                let token = taut_pkg::resolve_auth_token(base, None, false);
+                match taut_pkg::http_request_with_auth("GET", &idx_url, None, None, token.as_deref()) {
                     Ok((200, body)) => serde_json::from_slice(&body).unwrap_or_default(),
                     Ok((code, _)) => {
                         eprintln!("error: HTTP registry `{}` returned status {}", idx_url, code);
@@ -599,7 +599,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 eprintln!("usage: taut pkg login --registry <url-or-host> --token <token>");
                 return ExitCode::from(2);
             };
-            match taut_syntax::save_credential(&scope, &token) {
+            match taut_pkg::save_credential(&scope, &token) {
                 Ok(p) => {
                     println!("Saved credential for `{}` -> `{}` (mode 0600)", scope, p.display());
                     ExitCode::SUCCESS
@@ -620,7 +620,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 eprintln!("usage: taut pkg logout --registry <url-or-host>");
                 return ExitCode::from(2);
             };
-            match taut_syntax::remove_credential(&scope) {
+            match taut_pkg::remove_credential(&scope) {
                 Ok(true) => {
                     println!("Removed credential for `{}`", scope);
                     ExitCode::SUCCESS
@@ -679,7 +679,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                     .unwrap_or("."),
             );
             let targets: Vec<PathBuf> = if workspace_mode {
-                match taut_syntax::resolve_workspace_member_dirs(&dir) {
+                match taut_pkg::resolve_workspace_member_dirs(&dir) {
                     Ok(ms) => ms,
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -690,7 +690,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 vec![dir]
             };
             for tdir in targets {
-                match taut_syntax::generate_lockfile(&tdir) {
+                match taut_pkg::generate_lockfile(&tdir) {
                     Ok((content, count)) => {
                         let lock_path = tdir.join("taut.lock");
                         if let Err(e) = fs::write(&lock_path, content) {
@@ -720,7 +720,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                     .unwrap_or("."),
             );
             if let Some(ref pdir) = evolve_against {
-                let cur_ver = taut_syntax::TautManifest::load_from_dir(&dir)
+                let cur_ver = taut_pkg::TautManifest::load_from_dir(&dir)
                     .ok()
                     .flatten()
                     .map(|m| m.version)
@@ -740,7 +740,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 }
             }
             let targets: Vec<PathBuf> = if workspace_mode {
-                match taut_syntax::resolve_workspace_member_dirs(&dir) {
+                match taut_pkg::resolve_workspace_member_dirs(&dir) {
                     Ok(ms) => ms,
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -752,7 +752,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
             };
             let mut failed = false;
             for tdir in targets {
-                match taut_syntax::verify_lockfile(&tdir) {
+                match taut_pkg::verify_lockfile(&tdir) {
                     Ok(count) => {
                         println!(
                             "PASS: verified {} locked package(s) SHA-256 integrity in `{}`",
@@ -781,7 +781,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                     .unwrap_or("."),
             );
             let targets: Vec<PathBuf> = if workspace_mode {
-                match taut_syntax::resolve_workspace_member_dirs(&dir) {
+                match taut_pkg::resolve_workspace_member_dirs(&dir) {
                     Ok(ms) => ms,
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -792,7 +792,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 vec![dir]
             };
             for tdir in targets {
-                match taut_syntax::format_dep_tree(&tdir) {
+                match taut_pkg::format_dep_tree(&tdir) {
                     Ok(tree) => print!("{}", tree),
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -815,7 +815,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 .find(|w| w[0] == "--registry")
                 .map(|w| w[1].clone());
             let targets: Vec<PathBuf> = if workspace_mode {
-                match taut_syntax::resolve_workspace_member_dirs(&dir) {
+                match taut_pkg::resolve_workspace_member_dirs(&dir) {
                     Ok(ms) => ms,
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -826,7 +826,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 vec![dir]
             };
             for tdir in targets {
-                let synced = match taut_syntax::sync_dependencies_with_options(
+                let synced = match taut_pkg::sync_dependencies_with_options(
                     &tdir,
                     reg.as_deref(),
                     false,
@@ -837,7 +837,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                         return ExitCode::from(1);
                     }
                 };
-                match taut_syntax::generate_lockfile(&tdir) {
+                match taut_pkg::generate_lockfile(&tdir) {
                     Ok((content, count)) => {
                         let lock_path = tdir.join("taut.lock");
                         if let Err(e) = fs::write(&lock_path, content) {
@@ -869,7 +869,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                     .unwrap_or("."),
             );
             let targets: Vec<PathBuf> = if workspace_mode {
-                match taut_syntax::resolve_workspace_member_dirs(&dir) {
+                match taut_pkg::resolve_workspace_member_dirs(&dir) {
                     Ok(ms) => ms,
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -882,7 +882,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
             let mut all_ok = true;
             let mut json_reports = Vec::new();
             for tdir in targets {
-                match taut_syntax::audit_package(&tdir) {
+                match taut_pkg::audit_package(&tdir) {
                     Ok(rep) => {
                         if !rep.ok {
                             all_ok = false;
@@ -964,7 +964,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                     .unwrap_or("."),
             );
             let targets: Vec<PathBuf> = if workspace_mode {
-                match taut_syntax::resolve_workspace_member_dirs(&dir) {
+                match taut_pkg::resolve_workspace_member_dirs(&dir) {
                     Ok(ms) => ms,
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -984,7 +984,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 } else {
                     out_root.clone()
                 };
-                match taut_syntax::export_standalone_package_repo(&tdir, &dest) {
+                match taut_pkg::export_standalone_package_repo(&tdir, &dest) {
                     Ok((pkg_name, locked, digest)) => {
                         println!(
                             "Exported standalone repo `{}` (locked={}, sha256={}) -> `{}`",
@@ -1084,7 +1084,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 .map(|w| w[1].clone());
             let offline = args.iter().any(|a| a == "--offline");
             let targets: Vec<PathBuf> = if workspace_mode {
-                match taut_syntax::resolve_workspace_member_dirs(&dir) {
+                match taut_pkg::resolve_workspace_member_dirs(&dir) {
                     Ok(ms) => ms,
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -1095,7 +1095,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 vec![dir]
             };
             for tdir in targets {
-                match taut_syntax::sync_dependencies_with_options(&tdir, reg.as_deref(), offline) {
+                match taut_pkg::sync_dependencies_with_options(&tdir, reg.as_deref(), offline) {
                     Ok(synced) => {
                         println!(
                             "Synced {} dependency(ies) in `{}`{}",
@@ -1126,7 +1126,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 .windows(2)
                 .find(|w| w[0] == "--registry")
                 .map(|w| w[1].clone());
-            match taut_syntax::vendor_dependencies(&dir, reg.as_deref()) {
+            match taut_pkg::vendor_dependencies(&dir, reg.as_deref()) {
                 Ok(vendored) => {
                     println!("Vendored {} dependency(ies) into `{}`", vendored.len(), dir.join(".taut/deps").display());
                     for (name, p) in vendored {
@@ -1147,11 +1147,11 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 eprintln!("error: missing `{}`", toml_path.display());
                 return ExitCode::from(1);
             }
-            match taut_syntax::format_dep_tree(&dir) {
+            match taut_pkg::format_dep_tree(&dir) {
                 Ok(tree) => {
                     print!("{}", tree);
                     if dir.join("taut.lock").exists() {
-                        match taut_syntax::verify_lockfile(&dir) {
+                        match taut_pkg::verify_lockfile(&dir) {
                             Ok(count) => {
                                 println!("PASS: manifest & {} locked dependency(ies) verified in `{}`", count, dir.display());
                                 ExitCode::SUCCESS
@@ -1461,18 +1461,18 @@ mod pkg_registry_tests {
         let prev_cache = env::var("TAUT_CACHE_DIR").ok();
         unsafe { env::set_var("TAUT_CACHE_DIR", &cache_dir); }
 
-        let synced = taut_syntax::sync_all_dependencies(&app_dir, Some(&reg_url))
+        let synced = taut_pkg::sync_all_dependencies(&app_dir, Some(&reg_url))
             .expect("sync HTTP + git dependencies");
         assert_eq!(synced.len(), 2, "expected 2 synced deps: {:?}", synced);
 
         // Lock & verify lockfile
-        let (lock_txt, lock_cnt) = taut_syntax::generate_lockfile(&app_dir).expect("generate lockfile");
+        let (lock_txt, lock_cnt) = taut_pkg::generate_lockfile(&app_dir).expect("generate lockfile");
         assert_eq!(lock_cnt, 3, "consumer_app + reg_math + git_util");
         fs::write(app_dir.join("taut.lock"), &lock_txt).unwrap();
-        assert_eq!(taut_syntax::verify_lockfile(&app_dir).unwrap(), 3);
+        assert_eq!(taut_pkg::verify_lockfile(&app_dir).unwrap(), 3);
 
         // Load, formally verify, JIT, and verify exact result `10 + 100 == 110`!
-        let prog = taut_syntax::load_package(&app_dir.join("main.taut"), taut_syntax::LoadMode::Production)
+        let prog = taut_pkg::load_package(&app_dir.join("main.taut"), taut_pkg::LoadMode::Production)
             .expect("load consumer_app with remote deps");
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "consumer_app verify failed: {:?}", rep.diagnostics);
@@ -1488,7 +1488,7 @@ mod pkg_registry_tests {
             .join("math.taut");
         fs::write(&reg_cached_math, "pub pure fn add_hundred(x Int) Int { x + 9999 }\n").unwrap();
         assert!(
-            taut_syntax::verify_lockfile(&app_dir).is_err(),
+            taut_pkg::verify_lockfile(&app_dir).is_err(),
             "tampered registry package MUST fail lockfile SHA-256 verification"
         );
 
@@ -1654,7 +1654,7 @@ mod pkg_registry_tests {
         )
         .unwrap();
 
-        let synced = taut_syntax::sync_dependencies_with_options(&app_dir, None, false)
+        let synced = taut_pkg::sync_dependencies_with_options(&app_dir, None, false)
             .expect("transitive private sync failed");
         assert_eq!(synced.len(), 2, "expected pkg_b + transitive pkg_c: {:?}", synced);
         let c_synced_dir = synced.iter().find(|(n, _)| n == "pkg_c").unwrap().1.clone();
@@ -1669,13 +1669,13 @@ mod pkg_registry_tests {
         );
 
         // Lockfile captures full 3-package transitive graph!
-        let (lock_txt, lock_cnt) = taut_syntax::generate_lockfile(&app_dir).expect("lockfile");
+        let (lock_txt, lock_cnt) = taut_pkg::generate_lockfile(&app_dir).expect("lockfile");
         assert_eq!(lock_cnt, 3, "expected app + pkg_b + pkg_c in lockfile:\n{}", lock_txt);
         fs::write(app_dir.join("taut.lock"), &lock_txt).unwrap();
-        assert_eq!(taut_syntax::verify_lockfile(&app_dir).unwrap(), 3);
+        assert_eq!(taut_pkg::verify_lockfile(&app_dir).unwrap(), 3);
 
         // Compile & JIT -> must return 110 + 1 = 111 (proving 1.10.0 was loaded transitively!)
-        let prog = taut_syntax::load_package(&app_dir.join("main.taut"), taut_syntax::LoadMode::Production)
+        let prog = taut_pkg::load_package(&app_dir.join("main.taut"), taut_pkg::LoadMode::Production)
             .expect("load transitive app");
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
@@ -1683,10 +1683,10 @@ mod pkg_registry_tests {
         assert_eq!(jit.call_0("main").unwrap(), 111);
 
         // 5. Vendor + Offline sync works without network!
-        let vendored = taut_syntax::vendor_dependencies(&app_dir, None).expect("vendor deps");
+        let vendored = taut_pkg::vendor_dependencies(&app_dir, None).expect("vendor deps");
         assert_eq!(vendored.len(), 2);
         assert!(app_dir.join(".taut/deps/pkg_c/native_helper.c").is_file());
-        taut_syntax::sync_dependencies_with_options(&app_dir, None, true)
+        taut_pkg::sync_dependencies_with_options(&app_dir, None, true)
             .expect("offline sync must succeed with vendored deps");
 
         // 6. Diamond SemVer conflict (`pkg_b` needs `pkg_c ^1.0.0`, `app_conflict` needs `pkg_c ^2.0.0`) -> MUST fail fast!
@@ -1700,7 +1700,7 @@ mod pkg_registry_tests {
             ),
         )
         .unwrap();
-        let conflict_err = taut_syntax::sync_dependencies_with_options(&conflict_dir, None, false)
+        let conflict_err = taut_pkg::sync_dependencies_with_options(&conflict_dir, None, false)
             .expect_err("diamond SemVer conflict MUST error");
         assert!(
             conflict_err.contains("conflict"),
@@ -1721,7 +1721,7 @@ mod pkg_registry_tests {
             ),
         )
         .unwrap();
-        let patched_prog = taut_syntax::load_package(&app_dir.join("main.taut"), taut_syntax::LoadMode::Production)
+        let patched_prog = taut_pkg::load_package(&app_dir.join("main.taut"), taut_pkg::LoadMode::Production)
             .expect("load patched app");
         let patched_jit = taut_codegen::JitProgram::compile(&patched_prog).expect("JIT patched app");
         assert_eq!(patched_jit.call_0("main").unwrap(), 501, "[patch.pkg_c] must override transitive dep");

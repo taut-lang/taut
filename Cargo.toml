@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/taut-syntax",
+    "crates/taut-pkg",
     "crates/taut-prove",
     "crates/taut-verify",
     "crates/taut-evolve",
@@ -67,6 +68,7 @@ cranelift-jit = "0.125"
 cranelift-module = "0.125"
 cranelift-native = "0.125"
 taut-syntax = { path = "crates/taut-syntax" }
+taut-pkg = { path = "crates/taut-pkg" }
 taut-prove = { path = "crates/taut-prove" }
 taut-verify = { path = "crates/taut-verify" }
 taut-evolve = { path = "crates/taut-evolve" }
