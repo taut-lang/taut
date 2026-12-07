@@ -2272,7 +2272,7 @@ impl CheckerCtx {
                     if let TypeExpr::Fn { params, effects, .. } = self.resolve_base_type(&vty) {
                         if cur_fn.is_pure && !effects.is_empty() {
                             self.diagnostics.push(Diagnostic {
-                                code: "E0102".into(),
+                                code: "E0601".into(),
                                 message: format!(
                                     "pure function `{}` cannot invoke effectful function value `{}` (effects: {})",
                                     cur_fn.name,

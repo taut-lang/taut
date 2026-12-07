@@ -11173,7 +11173,7 @@ pub pure fn f(p Pair) Int {
             rep.diagnostics
         );
 
-        // 7. Negative control: pure fn invoking effectful `fn(Int) -> Int / io` -> E0102
+        // 7. Negative control: pure fn invoking effectful `fn(Int) Int / io` -> E0601
         let bad_pure_eff = r#"
 pub pure fn bad_pure(f fn(Int) Int / io, x Int) Int {
     f(x)
@@ -11181,8 +11181,8 @@ pub pure fn bad_pure(f fn(Int) Int / io, x Int) Int {
 "#;
         let rep = check_program(&parse(bad_pure_eff).expect("parse bad_pure_eff"));
         assert!(
-            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0102"),
-            "expected E0102 when pure fn calls effectful fn value: {:?}",
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0601"),
+            "expected E0601 when pure fn calls effectful fn value: {:?}",
             rep.diagnostics
         );
 
