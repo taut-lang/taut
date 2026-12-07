@@ -341,8 +341,75 @@ impl<'a> LlvmFnGen<'a> {
                 self.lower_match(scrutinee, arms, true, expected_ty.or(fallback.as_ref()))
             }
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, true, expected_ty),
+            ExprKind::Loop { label, body, .. } => {
+                let is_rc = self.expr_produces_rc(expr)
+                    || expected_ty.is_some_and(|t| {
+                        is_rc_type_expr(t, self.alias_bases, self.record_names, self.enum_names)
+                    });
+                self.lower_loop(label.as_deref(), body, true, is_rc, expected_ty)
+            }
             _ => self.lower_expr_fresh(expr, expected_ty),
         }
+    }
+
+    pub(super) fn lower_loop(
+        &mut self,
+        label: Option<&str>,
+        body: &Block,
+        want_value: bool,
+        res_is_rc: bool,
+        expected_ty: Option<&TypeExpr>,
+    ) -> Result<String, String> {
+        let res_slot = if want_value {
+            self.slot_id += 1;
+            let slot = format!("%loopres_{}", self.slot_id);
+            self.entry_allocas.push_str(&format!(
+                "  {} = alloca i64\n  store i64 0, ptr {}\n",
+                slot, slot
+            ));
+            Some(slot)
+        } else {
+            None
+        };
+        let hdr = self.fresh_lbl("lhdr");
+        let ex = self.fresh_lbl("lexit");
+        self.code.push_str(&format!("  br label %{}\n{}:\n", hdr, hdr));
+        self.loop_stack.push(LlvmLoopCtx {
+            label: label.map(String::from),
+            hdr_lbl: hdr.clone(),
+            exit_lbl: ex.clone(),
+            rc_scope_depth: self.rc_scopes.len(),
+            temp_scope_depth: self.temp_rc_scopes.len(),
+            res_slot: res_slot.clone(),
+            res_is_rc: want_value && res_is_rc,
+            res_expected: expected_ty.cloned(),
+        });
+        let _ = self.lower_block(body, false, None)?;
+        self.loop_stack.pop();
+        if !self.terminated {
+            if self.cur_fn_preemptible {
+                let pf = self.fresh_tmp();
+                let need = self.fresh_tmp();
+                let pslow = self.fresh_lbl("preempt_slow");
+                self.code.push_str(&format!(
+                    "  {} = load atomic i32, ptr @taut_preempt_flag monotonic, align 4\n  {} = icmp ne i32 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_sched_preempt_point()\n  br label %{}\n",
+                    pf, need, pf, need, pslow, hdr, pslow, hdr
+                ));
+            } else {
+                self.code.push_str(&format!("  br label %{}\n", hdr));
+            }
+        }
+        self.terminated = false;
+        self.code.push_str(&format!("{}:\n", ex));
+        Ok(match res_slot {
+            Some(slot) => {
+                let out = self.fresh_tmp();
+                self.code
+                    .push_str(&format!("  {} = load i64, ptr {}\n", out, slot));
+                out
+            }
+            None => "0".into(),
+        })
     }
 
     pub(super) fn lower_expr_discarded(&mut self, expr: &Expr) -> Result<String, String> {
@@ -354,6 +421,7 @@ impl<'a> LlvmFnGen<'a> {
             } => self.lower_if(cond, then_block, else_branch.as_deref(), false, None),
             ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, false, None),
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, false, None),
+            ExprKind::Loop { label, body, .. } => self.lower_loop(label.as_deref(), body, false, false, None),
             ExprKind::Call { callee, args }
                 if matches!(&callee.kind, ExprKind::Ident(fname) if self.opt_unboxed_fns.contains(fname)) =>
             {
@@ -771,6 +839,15 @@ impl<'a> LlvmFnGen<'a> {
                 }
                 Ok(v)
             }
+            ExprKind::Loop { label, body, .. } => {
+                let want_owned = self.expr_produces_rc(expr);
+                let inferred = want_owned.then(|| self.infer_expr_type(expr));
+                let v = self.lower_loop(label.as_deref(), body, true, want_owned, inferred.as_ref())?;
+                if want_owned && !self.terminated {
+                    temps.push(v.clone());
+                }
+                Ok(v)
+            }
             ExprKind::Call { callee, args }
                 if args.len() == 1
                     && matches!(
@@ -929,6 +1006,36 @@ impl<'a> LlvmFnGen<'a> {
                     "  {} = icmp eq i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n",
                     eq, val, n, eq, ok_l, fail_lbl, ok_l
                 ));
+                Ok(())
+            }
+            Pattern::Range { start, end, inclusive, .. } => {
+                let is_unsigned = matches!(
+                    &base,
+                    TypeExpr::Named { name, .. }
+                        if matches!(name.as_str(), "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte")
+                );
+                let ge_op = if is_unsigned { "uge" } else { "sge" };
+                let hi_op = match (is_unsigned, *inclusive) {
+                    (true, true) => "ule",
+                    (true, false) => "ult",
+                    (false, true) => "sle",
+                    (false, false) => "slt",
+                };
+                let c_lo = self.fresh_tmp();
+                let c_hi = self.fresh_tmp();
+                let ok = self.fresh_tmp();
+                let ok_l = self.fresh_lbl("pok");
+                self.code.push_str(&format!(
+                    "  {} = icmp {} i64 {}, {}\n  {} = icmp {} i64 {}, {}\n  {} = and i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n",
+                    c_lo, ge_op, val, start, c_hi, hi_op, val, end, ok, c_lo, c_hi, ok, ok_l, fail_lbl, ok_l
+                ));
+                Ok(())
+            }
+            Pattern::Bind { name, pat, .. } => {
+                self.emit_pattern_check(val, ty, pat, fail_lbl, bindings)?;
+                if name != "_" {
+                    bindings.push((name.clone(), val.to_string(), ty.clone()));
+                }
                 Ok(())
             }
             Pattern::Bool(b, _) => {

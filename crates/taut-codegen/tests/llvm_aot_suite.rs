@@ -12055,6 +12055,286 @@ pub fn main() Int {
     );
 }
 
+#[test]
+fn round8_batch_c_patterns_labels_from_supertraits_index_and_nested_mutation_3way() {
+    let src = r#"
+import std.core.ops
+
+record Boxed {
+    tag Text
+    val Int
+}
+
+impl Boxed {
+    pure fn origin(tag Text) Self {
+        Self { tag = tag, val = 0 }
+    }
+    pure fn with_val(self, v Int) Self {
+        Self { ..self, val = v }
+    }
+    fn bump(inout self, d Int) Int {
+        self.val += d
+        self.val
+    }
+}
+
+record IoError { code Int }
+record ParseError { msg Text }
+
+enum AppError {
+    Io(Int),
+    Parse(Text),
+}
+
+impl ops.From[IoError] for AppError {
+    pure fn from(e IoError) Self {
+        AppError.Io(e.code)
+    }
+}
+
+impl ops.From[ParseError] for AppError {
+    pure fn from(e ParseError) Self {
+        AppError.Parse(e.msg)
+    }
+}
+
+pure fn may_io(fail Bool) Result[Int, IoError] {
+    if fail { Err(IoError { code = 7 }) } else { Ok(10) }
+}
+
+pure fn may_parse(fail Bool) Result[Int, ParseError] {
+    if fail { Err(ParseError { msg = "bad" }) } else { Ok(20) }
+}
+
+pure fn combined_err(f1 Bool, f2 Bool) Result[Int, AppError] {
+    let a = may_io(f1)?
+    let b = may_parse(f2)?
+    Ok(a + b)
+}
+
+record Key { id Int }
+
+impl ops.Eq for Key {
+    pure fn eq(self, other Self) Bool {
+        self.id == other.id
+    }
+}
+
+impl ops.Ord for Key {
+    pure fn cmp(self, other Self) Int {
+        if self.id < other.id { -1 } else if self.id > other.id { 1 } else { 0 }
+    }
+}
+
+pure fn ord_eq_check[T ops.Ord](a T, b T) Bool {
+    a.eq(b) && a.cmp(b) == 0
+}
+
+record Grid {
+    cells List[Int]
+}
+
+impl ops.Index for Grid {
+    type Key = Int
+    type Output = Int
+    pure fn index(self, key Int) Int {
+        self.cells[key]
+    }
+}
+
+impl ops.IndexMut for Grid {
+    fn index_set(inout self, key Int, val Int) {
+        self.cells[key] = val
+    }
+}
+
+record Holder {
+    rows List[List[Int]]
+}
+
+pure fn classify_byte(b Int) Int {
+    match b {
+        b'0'..=b'9' => 1
+        b'a'..=b'z' => 2
+        -10..0 => 3
+        n @ 200..=210 => n - 190
+        _ => 0
+    }
+}
+
+pure fn test_match_bind_rc(b Boxed) Int {
+    match b {
+        whole @ Boxed { val, .. } if val > 5 => whole.val + whole.tag.len()
+        _ => -1
+    }
+}
+
+pure fn test_labeled_loops() Int {
+    // 1. Labeled `'outer: for` with `continue 'outer` and `break 'outer`
+    var sum = 0
+    'outer: for i in 0..5 {
+        for j in 0..5 {
+            if j == 2 { continue 'outer }
+            if i == 3 && j == 1 { break 'outer }
+            sum += i * 10 + j
+        }
+    }
+    // i=0: j=0(0), j=1(1) => 1
+    // i=1: j=0(10), j=1(11) => 21 (sum=22)
+    // i=2: j=0(20), j=1(21) => 41 (sum=63)
+    // i=3: j=0(30), j=1 -> break 'outer! (sum=93)
+
+    // 2. `loop { break val }` expression returning an RC Text + nested labeled `'find: loop`
+    var idx = 0
+    let found Text = 'find: loop {
+        var k = 0
+        while k < 4 {
+            if idx == 2 && k == 3 {
+                break 'find "hit"
+            }
+            k += 1
+        }
+        idx += 1
+        if idx > 5 {
+            break 'find "miss"
+        }
+    }
+    let found_score = if found == "hit" { 100 } else { -100 }
+    sum + found_score
+}
+
+pub fn main() Int {
+    // 1. Range & `@` patterns (scalars, bytes, negative, RC record)
+    if classify_byte(b'5' as Int) != 1 { return -1 }
+    if classify_byte(b'm' as Int) != 2 { return -2 }
+    if classify_byte(-5) != 3 { return -3 }
+    if classify_byte(205) != 15 { return -4 }
+    let orig = Boxed.origin("hi").with_val(10)
+    if test_match_bind_rc(orig) != 12 { return -5 }
+
+    // 2. Labeled loops & `loop { break val }` with RC Text
+    if test_labeled_loops() != 193 { return -6 }
+
+    // 3. `From[T]` / `.into()` / `?` auto error conversion + multiple `From` impls
+    let ok_v = match combined_err(false, false) { Ok(v) => v, Err(_) => -1 }
+    if ok_v != 30 { return -7 }
+    let e1_code = match combined_err(true, false) {
+        Err(AppError.Io(c)) => c
+        _ => -1
+    }
+    if e1_code != 7 { return -8 }
+    let e2_len = match combined_err(false, true) {
+        Err(AppError.Parse(m)) => m.len()
+        _ => -1
+    }
+    if e2_len != 3 { return -9 }
+    let converted AppError = IoError { code = 99 }.into()
+    let c_code = match converted { AppError.Io(c) => c, _ => -1 }
+    if c_code != 99 { return -10 }
+    let direct = AppError.from(ParseError { msg = "ok" })
+    let d_len = match direct { AppError.Parse(m) => m.len(), _ => -1 }
+    if d_len != 2 { return -11 }
+
+    // 4. Supertrait `Ord: Eq`
+    if !ord_eq_check(Key { id = 4 }, Key { id = 4 }) { return -12 }
+
+    // 5. `Index` + `IndexMut` (`grid[k]`, `grid[k] = v`, `grid[k] += v`)
+    var g = Grid { cells = [10, 20, 30] }
+    g[1] = 25
+    g[2] += 12
+    if g[0] != 10 || g[1] != 25 || g[2] != 42 { return -13 }
+
+    // 6. Nested in-place mutation (`xs[i].push`, `xs[i].pop`, `a[i][j] = v`, `a[i][j] += v`, `xs[i].field = v`, `xs[i].bump`, `s.rows[i].push`)
+    var mat List[List[Int]] = [[1, 2], [3, 4]]
+    mat[0].push(5)
+    let popped = mat[1].pop().unwrap_or(0)
+    mat[0][1] = 20
+    mat[0][2] += 10
+    if popped != 4 || mat[0].len() != 3 || mat[0][0] != 1 || mat[0][1] != 20 || mat[0][2] != 15 || mat[1].len() != 1 {
+        return -14
+    }
+
+    var boxes List[Boxed] = [Boxed.origin("a"), Boxed.origin("bb")]
+    boxes[0].val = 7
+    boxes[1].val += 9
+    let bumped = boxes[1].bump(3)
+    if boxes[0].val != 7 || boxes[1].val != 12 || bumped != 12 { return -15 }
+
+    var holder = Holder { rows = [[10], [20]] }
+    holder.rows[1].push(21)
+    if holder.rows[1].len() != 2 || holder.rows[1][1] != 21 { return -16 }
+
+    // Nested RC Text lists to prove Perceus RC balance (`live_objects=0`)
+    var words List[List[Text]] = [["alpha"], ["beta"]]
+    words[0].push("gamma")
+    words[1][0] = "delta"
+    if words[0].len() != 2 || words[0][1] != "gamma" || words[1][0] != "delta" { return -17 }
+
+    300
+}
+"#;
+    let pid = std::process::id();
+    let root_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let entry = root_dir.join("target").join(format!("test_r8c_ortho_{}.taut", pid));
+    fs::write(&entry, src).unwrap();
+    let prog = taut_syntax::load_program_with_imports(&entry).expect("load round8 batch C");
+    let _ = fs::remove_file(&entry);
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify round8 batch C failed: {:?}", rep.diagnostics);
+
+    // 1. Shared MIR interpreter (skip generic `ord_eq_check` check? Wait: MIR runs non-generic fns; test `main` directly!)
+    let mir_src = src.replace(
+        "pure fn ord_eq_check[T ops.Ord](a T, b T) Bool {\n    a.eq(b) && a.cmp(b) == 0\n}",
+        "pure fn ord_eq_check(a Key, b Key) Bool {\n    a.eq(b) && a.cmp(b) == 0\n}",
+    );
+    let mir_entry = root_dir.join("target").join(format!("test_r8c_ortho_mir_{}.taut", pid));
+    fs::write(&mir_entry, &mir_src).unwrap();
+    let mir_prog = taut_syntax::load_program_with_imports(&mir_entry).expect("load round8 batch C MIR");
+    let _ = fs::remove_file(&mir_entry);
+    let mir_rep = taut_verify::check_program(&mir_prog);
+    assert!(mir_rep.ok, "verify round8 batch C MIR failed: {:?}", mir_rep.diagnostics);
+    let mir_program = taut_mir::lower_program_to_mir(&mir_prog);
+    let mir_res = taut_mir::eval_mir_fn(&mir_program, "main", &[])
+        .expect("MIR eval round8 batch C failed");
+    assert_eq!(mir_res, taut_mir::MirValue::Int(300), "MIR returned {:?}", mir_res);
+
+    // 2. Cranelift JIT + Perceus zero-leak
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch C");
+        let ret = jit.call_0("main").expect("JIT main round8 batch C");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 300, "JIT returned wrong code {}", ret);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    // 3. LLVM AOT -O2 + Perceus zero-leak
+    let tmp = std::env::temp_dir();
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let aot_bin = tmp.join(format!("taut_r8c_ortho_aot_{}", pid));
+    let (_, run) = compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT round8 batch C");
+    let _ = fs::remove_file(&aot_bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 300") && out.contains("live_objects=0"),
+        "AOT round8 batch C failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+
 
 
 

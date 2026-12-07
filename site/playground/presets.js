@@ -511,7 +511,7 @@ pub fn main() Int {
     title: "Modern Ergonomics & Bytes",
     pillar: "Systems & Comptime",
     defaultAction: "run",
-    description: "Zero-import `@derive(Eq, Default, Display)`, immortal `.rodata` `const` lookup tables, record shorthand (`Record { tag, label }`), `let` & `match` record patterns (`Packet { tag = t, .. }`) & `..base` spread, `let ... else`, `??`, zero-import `Option`/`Result`/`List` combinators (`map`/`filter`/`and_then`/`fold`/`any`/`all`), `for (i, v) in xs.enumerate()` & `for` `invariant` contracts, bidirectional `Float32` literals, byte literals `b'A'`, `Bytes.{push,read}_u32_le`, open-ended slicing (`s[..5]`/`s[7..]`/`xs[1..]`), and `f\"{v:.2f}\"` live in-browser.",
+    description: "Zero-import `@derive(Eq, Default, Display)`, immortal `.rodata` `const` lookup tables, record shorthand (`Record { tag, label }`), `match` range (`b'0'..=b'9'`) & `@` binding patterns (`p @ Packet { tag = t, .. }`), labeled `'outer: loop { break 'outer val }`, nested in-place mutation (`mat[0].push(5)`, `mat[0][1] += 10`), `let ... else`, `??`, zero-import `Option`/`Result`/`List` combinators, `for (i, v) in xs.enumerate()` & `for` `invariant` contracts, bidirectional `Float32` literals, byte literals `b'A'`, `Bytes.{push,read}_u32_le`, open-ended slicing (`s[..5]`/`s[7..]`/`xs[1..]`), and `f\"{v:.2f}\"` live in-browser.",
     source: `// Modern Taut Ergonomics & Portable Systems Builtins (Zero Imports!)
 // Runs identically in Playground Shared-MIR, Cranelift JIT, LLVM AOT, and Wasm32!
 
@@ -550,10 +550,30 @@ pub fn main() Int {
     let Packet { tag = ptag, label = plabel } = updated
     assert ptag == 42 && plabel == "ok"
     let matched_bonus = match updated {
-        Packet { tag = t, .. } if t > 40 => t - 40
+        whole @ Packet { tag = t, .. } if t > 40 => whole.tag - 40
         _ => 0
     }
     assert matched_bonus == 2
+    // Range & \`@\` patterns + labeled \`'find: loop { break 'find val }\` + nested in-place mutation
+    let cls = match b'7' as Int {
+        b'0'..=b'9' => 1
+        n @ 100..=110 => n - 90
+        _ => 0
+    }
+    assert cls == 1
+    var mat List[List[Int]] = [[1, 2], [3, 4]]
+    mat[0].push(5)
+    mat[0][1] += 10
+    assert mat[0] == [1, 12, 5]
+    var row_i = 0
+    let hit = 'find: loop {
+        for j in 0..mat[row_i].len() {
+            if mat[row_i][j] == 12 { break 'find row_i * 10 + j }
+        }
+        row_i += 1
+        if row_i >= mat.len() { break 'find -1 }
+    }
+    assert hit == 1
     let opt Option[Text] = Some(plabel)
     let Some(picked) = opt else { return -1 }
     let as_res = opt.ok_or("missing")

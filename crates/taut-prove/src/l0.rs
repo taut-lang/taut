@@ -407,6 +407,12 @@ pub fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>) {
                 collect_pattern_bindings(p, out);
             }
         }
+        Pattern::Bind { name, pat, .. } => {
+            if name != "_" {
+                out.insert(name.clone());
+            }
+            collect_pattern_bindings(pat, out);
+        }
         _ => {}
     }
 }
@@ -1331,6 +1337,11 @@ impl L0Env {
                             || self.pure_fn_overloads.contains_key(fname)
                             || matches!(fname.as_str(), "len" | "is_finite" | "int_to_float" | "byte_at")
                     }
+                    ExprKind::Field { target, field }
+                        if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() =>
+                    {
+                        self.expr_is_side_effect_free(target)
+                    }
                     ExprKind::GenericInst { expr: inner, .. } => {
                         matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast")
                     }
@@ -1516,10 +1527,16 @@ impl L0Env {
             {
                 self.expr_is_known_int(left, self_var) && self.expr_is_known_int(right, self_var)
             }
-            ExprKind::Call { callee, .. } => matches!(
-                &callee.kind,
-                ExprKind::Ident(n) if matches!(n.as_str(), "len" | "byte_at" | "bytes_len" | "float_to_int")
-            ),
+            ExprKind::Call { callee, args } => {
+                matches!(
+                    &callee.kind,
+                    ExprKind::Ident(n) if matches!(n.as_str(), "len" | "byte_at" | "bytes_len" | "float_to_int")
+                ) || (args.is_empty()
+                    && matches!(
+                        &callee.kind,
+                        ExprKind::Field { field, .. } if matches!(field.as_str(), "len" | "byte_len")
+                    ))
+            }
             ExprKind::If { then_block, else_branch: Some(eb), .. } => {
                 then_block
                     .tail
@@ -2642,10 +2659,19 @@ impl L0Env {
                 }
             }
             ExprKind::Call { callee, args }
-                if matches!(&callee.kind, ExprKind::Ident(s) if s == "len") && args.len() == 1 =>
+                if (matches!(&callee.kind, ExprKind::Ident(s) if s == "len") && args.len() == 1)
+                    || (matches!(&callee.kind, ExprKind::Field { field, .. } if matches!(field.as_str(), "len" | "byte_len"))
+                        && args.is_empty()) =>
             {
-                if let ExprKind::List(elems) = &args[0].value.kind {
+                let target_expr = match &callee.kind {
+                    ExprKind::Field { target, .. } => target.as_ref(),
+                    _ => &args[0].value,
+                };
+                if let ExprKind::List(elems) = &target_expr.kind {
                     return AbsInt::exact(elems.len() as i128);
+                }
+                if let ExprKind::Str(s) = &target_expr.kind {
+                    return AbsInt::exact(s.len() as i128);
                 }
                 if let Some(k) = expr_var_name(expr, self_var) {
                     self.get_int(&k)
@@ -3708,6 +3734,15 @@ fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
         {
             let target = expr_var_name(&args[0].value, self_var)?;
             Some(format!("__len__{}", target.replace('.', "__")))
+        }
+        ExprKind::Call { callee, args } if args.is_empty() => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if matches!(field.as_str(), "len" | "byte_len") {
+                    let t = expr_var_name(target, self_var)?;
+                    return Some(format!("__len__{}", t.replace('.', "__")));
+                }
+            }
+            None
         }
         _ => None,
     }

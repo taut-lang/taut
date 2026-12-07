@@ -1349,10 +1349,14 @@ pub fn k_nhwc_f16_to_chw_f32(src List[Float16], inout dst List[Float32], p GpuPa
 }
 
 @gpu.kernel
-pub fn k_f32_to_f16(src List[Float32], inout dst List[Float16], p GpuParams) {
+@gpu.specialize(
+    k_f32_to_f16 = [Float32, Float16],
+    k_f16_to_f32 = [Float16, Float32],
+)
+pub fn k_cast_vec_impl[SrcT, DstT](src List[SrcT], inout dst List[DstT], p GpuParams) {
     let i = gpu_global_id_x()
     if i < (p.p0 as Int) {
-        dst[i] = src[i] as Float16
+        dst[i] = src[i] as DstT
     }
 }
 
@@ -2183,57 +2187,49 @@ pub fn k_adain_lrelu_f32(
 // 48a. Fused AdaIN1d + Snake1D (exact FP32) -> Zero-Padded Float16 `[T + 2*pad + 32, C]` for Hardware MMA Conv1d!
 //      `p0 = T, p1 = C, p2 = pad, p3 = T_pad_total`
 @gpu.kernel
-pub fn k_adain_snake_pad_f16(
+@gpu.specialize(
+    k_adain_snake_pad_f16 = [Float16, true],
+    k_adain_snake_f32 = [Float32, false],
+)
+pub fn k_adain_snake_impl[OutT, const HAS_PAD Bool](
     x List[Float32],
     stats List[Float32],
     gb List[Float32],
     alpha List[Float32],
-    inout out_pad List[Float16],
+    inout out List[OutT],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
     let t_len = p.p0 as Int
     let c_dim = p.p1 as Int
-    let pad = p.p2 as Int
-    let t_pad_tot = p.p3 as Int
-    if c_dim > 0 && idx < t_pad_tot * c_dim {
-        let tp = idx / c_dim
-        let c = idx - tp * c_dim
-        let t = tp - pad
-        if t >= 0 && t < t_len {
-            let norm = (x[t * c_dim + c] - stats[c]) * stats[c_dim + c]
+    if HAS_PAD {
+        let pad = p.p2 as Int
+        let t_pad_tot = p.p3 as Int
+        if c_dim > 0 && idx < t_pad_tot * c_dim {
+            let tp = idx / c_dim
+            let c = idx - tp * c_dim
+            let t = tp - pad
+            if t >= 0 && t < t_len {
+                let norm = (x[t * c_dim + c] - stats[c]) * stats[c_dim + c]
+                let xt = gpu_fma(norm, 1.0 + gb[c], gb[c_dim + c])
+                let a = alpha[c]
+                let sn = gpu_sin(a * xt)
+                let y = if a != 0.0 { xt + (sn * sn) / a } else { xt }
+                out[idx] = y as OutT
+            } else {
+                out[idx] = 0.0 as OutT
+            }
+        }
+    } else {
+        if c_dim > 0 && idx < t_len * c_dim {
+            let c = idx - (idx / c_dim) * c_dim
+            let norm = (x[idx] - stats[c]) * stats[c_dim + c]
             let xt = gpu_fma(norm, 1.0 + gb[c], gb[c_dim + c])
             let a = alpha[c]
             let sn = gpu_sin(a * xt)
             let y = if a != 0.0 { xt + (sn * sn) / a } else { xt }
-            out_pad[idx] = y as Float16
-        } else {
-            out_pad[idx] = 0.0 as Float16
+            out[idx] = y as OutT
         }
-    }
-}
-
-// 48b. Fused AdaIN1d + Snake1D in pure FP32 (for exact FP32 reference ablation!)
-//      `p0 = T, p1 = C`
-@gpu.kernel
-pub fn k_adain_snake_f32(
-    x List[Float32],
-    stats List[Float32],
-    gb List[Float32],
-    alpha List[Float32],
-    inout out List[Float32],
-    p GpuParams,
-) {
-    let idx = gpu_global_id_x()
-    let t_len = p.p0 as Int
-    let c_dim = p.p1 as Int
-    if c_dim > 0 && idx < t_len * c_dim {
-        let c = idx - (idx / c_dim) * c_dim
-        let norm = (x[idx] - stats[c]) * stats[c_dim + c]
-        let xt = gpu_fma(norm, 1.0 + gb[c], gb[c_dim + c])
-        let a = alpha[c]
-        let sn = gpu_sin(a * xt)
-        out[idx] = if a != 0.0 { xt + (sn * sn) / a } else { xt }
     }
 }
 
@@ -3077,12 +3073,15 @@ pub fn k_conv_transpose1d_tiled_f32(
 // PART E: Pure-Taut SmolVLM2-500M-Video-Instruct (`SigLIP ViT` + 4x4 PixelShuffle + `SmolLM2-360M` FP16)
 // =========================================================================
 
-// 48a. Raw RGB UInt8 `[H, W, 3]` -> Normalized SigLIP Patch Matrix `[grid*grid, 3*P*P]` FP16
-//      `(u8 * (2/255) - 1)` directly laid out as `[oc_k = c*P*P + kh*P + kw]` so patch Conv2d is ONE hardware MMA GEMM!
-//      `p0 = grid_side (32), p1 = patch_size (16)`
+// 48a/48b. Generic SigLIP Patch Matrix Builder (`@gpu.specialize` -> `k_vlm_rgb_to_patches_f16` & `k_vlm_chw_to_patches_f16`)
+//          `p0 = grid_side (32), p1 = patch_size (16)`
 @gpu.kernel
-pub fn k_vlm_rgb_to_patches_f16(
-    rgb List[UInt8],
+@gpu.specialize(
+    k_vlm_rgb_to_patches_f16 = [UInt8, true],
+    k_vlm_chw_to_patches_f16 = [Float32, false],
+)
+pub fn k_vlm_to_patches_impl[InT, const IS_RGB Bool](
+    src List[InT],
     inout out List[Float16],
     p GpuParams,
 ) {
@@ -3105,42 +3104,14 @@ pub fn k_vlm_rgb_to_patches_f16(
             let kw = rem - kh * patch_size
             let y = py * patch_size + kh
             let x = px * patch_size + kw
-            let px_v = rgb[(y * img_size + x) * 3 + c] as Float32
-            let norm = gpu_fma(px_v, 2.0f32 / 255.0f32, -1.0f32)
-            out[idx] = norm as Float16
-        }
-    }
-}
-
-// 48b. Pre-normalized CHW Float32 `[3, H, W]` -> Patch Matrix `[grid*grid, 3*P*P]` FP16 (Stage A exact parity path)
-//      `p0 = grid_side (32), p1 = patch_size (16)`
-@gpu.kernel
-pub fn k_vlm_chw_to_patches_f16(
-    chw List[Float32],
-    inout out List[Float16],
-    p GpuParams,
-) {
-    let idx = gpu_global_id_x()
-    let grid_side = p.p0 as Int
-    let patch_size = p.p1 as Int
-    if grid_side > 0 && patch_size > 0 {
-        let img_size = grid_side * patch_size
-        let img_area = img_size * img_size
-        let patch_area = patch_size * patch_size
-        let patch_dim = 3 * patch_area
-        let total = grid_side * grid_side * patch_dim
-        if idx < total {
-            let patch = idx / patch_dim
-            let k = idx - patch * patch_dim
-            let py = patch / grid_side
-            let px = patch - py * grid_side
-            let c = k / patch_area
-            let rem = k - c * patch_area
-            let kh = rem / patch_size
-            let kw = rem - kh * patch_size
-            let y = py * patch_size + kh
-            let x = px * patch_size + kw
-            out[idx] = chw[c * img_area + y * img_size + x] as Float16
+            if IS_RGB {
+                let px_v = src[(y * img_size + x) * 3 + c] as Float32
+                let norm = gpu_fma(px_v, 2.0f32 / 255.0f32, -1.0f32)
+                out[idx] = norm as Float16
+            } else {
+                let img_area = img_size * img_size
+                out[idx] = src[c * img_area + y * img_size + x] as Float16
+            }
         }
     }
 }
@@ -3433,14 +3404,7 @@ pub fn k_swiglu_f16_io(
     }
 }
 
-// 55. FP16 -> FP32 Copy Cast (for exact Stage A intermediate tensor parity verification)
-@gpu.kernel
-pub fn k_f16_to_f32(src List[Float16], inout dst List[Float32], p GpuParams) {
-    let i = gpu_global_id_x()
-    if i < (p.p0 as Int) {
-        dst[i] = src[i] as Float32
-    }
-}
+// (`k_f16_to_f32` is now specialized via `@gpu.specialize` on `k_cast_vec_impl[SrcT, DstT]` above.)
 
 // 56a. High-Bandwidth 128B-Coalesced 4x-Unrolled Packed-U32 FP16 GEMV (M=1 -> Float16, 4 rows/TG!)
 //      1 row/simdgroup -> 2x more TGs for latency hiding on N=960/2560 + half VGPRs + 512B in-flight/iter!

@@ -220,6 +220,12 @@ fn rewrite_attr_ids_in_expr(
         ExprKind::Unsafe(b) | ExprKind::Comptime(b) | ExprKind::Block(b) | ExprKind::QuoteExpr(b) => {
             rewrite_attr_ids_in_block(b, ns_attrs, direct_attrs);
         }
+        ExprKind::Loop { invariants, body, .. } => {
+            for inv in invariants {
+                rewrite_attr_ids_in_expr(inv, ns_attrs, direct_attrs);
+            }
+            rewrite_attr_ids_in_block(body, ns_attrs, direct_attrs);
+        }
         ExprKind::ComptimeIf { cond, then_block, else_branch }
         | ExprKind::If { cond, then_block, else_branch } => {
             rewrite_attr_ids_in_expr(cond, ns_attrs, direct_attrs);

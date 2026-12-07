@@ -413,6 +413,16 @@ impl MatchValue {
                 bindings.push((binding.clone(), ty.clone(), name.clone()));
             }
             (Self::Scalar { name, .. }, Pattern::Int(n, _)) => conditions.push(format!("({name} == {n})")),
+            (Self::Scalar { name, .. }, Pattern::Range { start, end, inclusive, .. }) => {
+                let op = if *inclusive { "<=" } else { "<" };
+                conditions.push(format!("(({name} >= {start}) && ({name} {op} {end}))"));
+            }
+            (Self::Scalar { name, ty }, Pattern::Bind { name: binding, pat: inner, .. }) => {
+                self.pattern(inner, conditions, bindings);
+                if binding != "_" {
+                    bindings.push((binding.clone(), ty.clone(), name.clone()));
+                }
+            }
             (Self::Scalar { name, .. }, Pattern::Bool(b, _)) => conditions.push(format!("({name} == {b})")),
             (Self::Tuple(values), Pattern::Tuple(patterns, _)) if values.len() == patterns.len() => {
                 for (value, pattern) in values.iter().zip(patterns) {
@@ -4947,6 +4957,94 @@ pub fn main() Int { 0 }
         assert!(
             cuda.contains("fmaf(") && cuda.contains("expf(") && cuda.contains("rsqrtf(") && cuda.contains("__uint_as_float("),
             "missing OOP math lowering in CUDA:\n{}",
+            cuda
+        );
+    }
+
+    #[test]
+    fn batch_c_gpu_const_generic_specialize_and_range_bind_patterns() {
+        // 1. Const-generic `@gpu.specialize` with type + Int + Bool parameters + dead-branch pruning
+        //    and `match` range (`0..=3`, `4..8`) & `@` binding (`k @ 8..=15`) patterns!
+        let src = r#"
+import std.nn.gpu
+
+@gpu.struct("std430")
+pub record TileParams {
+    count Int32
+    scale Float32
+}
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+@gpu.specialize(
+    k_tile_f32_bias = [Float32, 64, true],
+    k_tile_i32_nobias = [Int32, 32, false],
+)
+pub fn k_tile_impl[T, const TILE Int, const ADD_BIAS Bool](
+    inp List[T],
+    bias List[Float32],
+    inout out List[Float32],
+    p TileParams,
+) {
+    let i = gpu_global_id_x()
+    if i < (p.count as Int) {
+        let base = (inp[i] as Float32) * (TILE as Float32)
+        let bonus = match i & 15 {
+            0..=3 => 1.0f32
+            4..8 => 2.0f32
+            k @ 8..=15 => (k as Float32)
+            _ => 0.0f32
+        }
+        if ADD_BIAS {
+            out[i] = base + bonus + bias[i]
+        } else {
+            out[i] = base + bonus
+        }
+    }
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).expect("parse batch C GPU");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify batch C GPU failed: {:?}", rep.diagnostics);
+
+        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        assert!(
+            wgsl.contains("fn k_tile_f32_bias(") && wgsl.contains("fn k_tile_i32_nobias("),
+            "missing const-specialized WGSL kernels:\n{}",
+            wgsl
+        );
+        // Dead branch pruning: `k_tile_i32_nobias` must NOT reference `bias[`!
+        let nobias_start = wgsl.find("fn k_tile_i32_nobias(").unwrap();
+        let nobias_body = &wgsl[nobias_start..];
+        assert!(
+            !nobias_body.contains("bias["),
+            "dead branch `if ADD_BIAS` was not pruned in k_tile_i32_nobias:\n{}",
+            nobias_body
+        );
+
+        let msl = emit_msl(&prog, &rep.mir);
+        assert!(
+            msl.contains("kernel void k_tile_f32_bias(")
+                && msl.contains("kernel void k_tile_i32_nobias(")
+                && msl.contains("64")
+                && msl.contains("32"),
+            "missing const-specialized MSL kernels:\n{}",
+            msl
+        );
+
+        let cuda = emit_cuda(&prog, &rep.mir);
+        assert!(
+            cuda.contains("void k_tile_f32_bias(") && cuda.contains("void k_tile_i32_nobias("),
+            "missing const-specialized CUDA kernels:\n{}",
             cuda
         );
     }

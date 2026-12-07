@@ -175,10 +175,14 @@ fn program_calls_builtin(program: &Program, target: &str) -> bool {
 
 
 struct LoopCtx {
+    label: Option<String>,
     hdr_blk: ClifBlock,
     exit_blk: ClifBlock,
     rc_scope_depth: usize,
     temp_scope_depth: usize,
+    res_var: Option<Variable>,
+    res_is_rc: bool,
+    res_expected: Option<TypeExpr>,
 }
 
 struct SavedLexical {

@@ -166,6 +166,17 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
                         }
                     }
                 }
+            } else if let ExprKind::Field { target, field } = &callee.kind {
+                if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() {
+                    if let Some(lpath) = expr_simple_path(target) {
+                        if format!("__len__{}", lpath.replace('.', "__")) == old_name {
+                            expr.kind = ExprKind::Ident(new_name.to_string());
+                            return true;
+                        }
+                    }
+                } else if !rename_ident_in_expr_checked(callee, old_name, new_name) {
+                    return false;
+                }
             } else if !rename_ident_in_expr_checked(callee, old_name, new_name) {
                 return false;
             }
@@ -263,6 +274,14 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
             true
         }
         ExprKind::Block(blk) => rename_ident_in_block_checked(blk, old_name, new_name),
+        ExprKind::Loop { invariants, body, .. } => {
+            for inv in invariants {
+                if !rename_ident_in_expr_checked(inv, old_name, new_name) {
+                    return false;
+                }
+            }
+            rename_ident_in_block_checked(body, old_name, new_name)
+        }
         ExprKind::Match { scrutinee, arms } => {
             if !rename_ident_in_expr_checked(scrutinee, old_name, new_name) {
                 return false;
@@ -530,6 +549,7 @@ pub(super) fn pattern_is_irrefutable(pat: &Pattern) -> bool {
         Pattern::Wildcard(_) | Pattern::Ident(_, _) => true,
         Pattern::Tuple(pats, _) => pats.iter().all(pattern_is_irrefutable),
         Pattern::Record { fields, .. } => fields.iter().all(|(_, p)| pattern_is_irrefutable(p)),
+        Pattern::Bind { pat, .. } => pattern_is_irrefutable(pat),
         _ => false,
     }
 }
@@ -1300,6 +1320,10 @@ pub(super) fn collect_all_idents_pattern(pat: &Pattern, out: &mut BTreeSet<Strin
                 collect_all_idents_pattern(p, out);
             }
         }
+        Pattern::Bind { name, pat, .. } => {
+            out.insert(name.clone());
+            collect_all_idents_pattern(pat, out);
+        }
         _ => {}
     }
 }
@@ -1583,6 +1607,13 @@ pub(super) fn collect_expr_var_refs(
                 if let Some(lp) = expr_simple_path(&args[0].value) {
                     out.insert(format!("__len__{}", lp.replace('.', "__")));
                 }
+            } else if let ExprKind::Field { target, field } = &callee.kind {
+                if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() {
+                    if let Some(lp) = expr_simple_path(target) {
+                        out.insert(format!("__len__{}", lp.replace('.', "__")));
+                    }
+                }
+                collect_expr_var_refs(callee, subst, out);
             } else if !matches!(&callee.kind, ExprKind::Ident(_)) {
                 collect_expr_var_refs(callee, subst, out);
             }
@@ -3051,6 +3082,16 @@ impl CheckerCtx {
                     if matches!(&callee.kind, ExprKind::Ident(f) if f == "len")
                         && args.len() == 1
                         && matches!(&args[0].value.kind, ExprKind::Ident(v) if v == xs)
+                    {
+                        return false;
+                    }
+                    if args.is_empty()
+                        && matches!(
+                            &callee.kind,
+                            ExprKind::Field { target, field }
+                                if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
+                                    && matches!(&target.kind, ExprKind::Ident(v) if v == xs)
+                        )
                     {
                         return false;
                     }

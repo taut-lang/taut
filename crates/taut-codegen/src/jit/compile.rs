@@ -2770,6 +2770,13 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 named_ty("Any")
             }
             ExprKind::Block(blk) => self.infer_block_type_with(blk, extra_vars),
+            ExprKind::Loop { label, body, .. } => {
+                if let Some((v, lvars)) = Self::find_first_loop_break_val(body, label.as_deref(), 0, extra_vars, self) {
+                    self.infer_expr_type_with(v, &lvars)
+                } else {
+                    named_ty("Unit")
+                }
+            }
             _ => named_ty("Any"),
         }
     }
@@ -2817,6 +2824,12 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         self.bind_pattern_types_for_infer(&fty, fpat, out);
                     }
                 }
+            }
+            Pattern::Bind { name, pat, .. } => {
+                if name != "_" {
+                    out.insert(name.clone(), sty.clone());
+                }
+                self.bind_pattern_types_for_infer(sty, pat, out);
             }
             _ => {}
         }
@@ -2987,7 +3000,160 @@ impl<'a, 'b> FnLower<'a, 'b> {
             }
             ExprKind::Match { arms, .. } => arms.iter().any(|a| self.expr_produces_rc(&a.body)),
             ExprKind::Block(blk) => blk.tail.as_deref().is_some_and(|t| self.expr_produces_rc(t)),
+            ExprKind::Loop { label, body, .. } => {
+                Self::find_first_loop_break_val_simple(body, label.as_deref(), 0)
+                    .is_some_and(|v| self.expr_produces_rc(v))
+            }
             _ => false,
+        }
+    }
+
+    pub(super) fn find_first_loop_break_val_simple<'x>(
+        blk: &'x Block,
+        target_label: Option<&str>,
+        depth: usize,
+    ) -> Option<&'x Expr> {
+        for s in &blk.stmts {
+            match s {
+                Stmt::Break { label, value: Some(v), .. } => {
+                    let hits = match label {
+                        Some(l) => target_label == Some(l.as_str()),
+                        None => depth == 0,
+                    };
+                    if hits {
+                        return Some(v);
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    if let Some(v) = Self::find_first_loop_break_val_simple(body, target_label, depth + 1) {
+                        return Some(v);
+                    }
+                }
+                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
+                    if let Some(v) = Self::find_first_loop_break_val_simple(body, target_label, depth) {
+                        return Some(v);
+                    }
+                }
+                Stmt::Expr { expr, .. } => {
+                    if let Some(v) = Self::find_first_loop_break_val_expr_simple(expr, target_label, depth) {
+                        return Some(v);
+                    }
+                }
+                _ => {}
+            }
+        }
+        blk.tail
+            .as_deref()
+            .and_then(|t| Self::find_first_loop_break_val_expr_simple(t, target_label, depth))
+    }
+
+    fn find_first_loop_break_val_expr_simple<'x>(
+        expr: &'x Expr,
+        target_label: Option<&str>,
+        depth: usize,
+    ) -> Option<&'x Expr> {
+        match &expr.kind {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                Self::find_first_loop_break_val_simple(b, target_label, depth)
+            }
+            ExprKind::Loop { body, .. } => {
+                Self::find_first_loop_break_val_simple(body, target_label, depth + 1)
+            }
+            ExprKind::If { then_block, else_branch, .. } => {
+                Self::find_first_loop_break_val_simple(then_block, target_label, depth).or_else(|| {
+                    else_branch
+                        .as_deref()
+                        .and_then(|e| Self::find_first_loop_break_val_expr_simple(e, target_label, depth))
+                })
+            }
+            ExprKind::Match { arms, .. } => arms
+                .iter()
+                .find_map(|a| Self::find_first_loop_break_val_expr_simple(&a.body, target_label, depth)),
+            _ => None,
+        }
+    }
+
+    fn find_first_loop_break_val<'x>(
+        blk: &'x Block,
+        target_label: Option<&str>,
+        depth: usize,
+        extra_vars: &BTreeMap<String, TypeExpr>,
+        this: &Self,
+    ) -> Option<(&'x Expr, BTreeMap<String, TypeExpr>)> {
+        let mut local = extra_vars.clone();
+        for s in &blk.stmts {
+            match s {
+                Stmt::Let { name, ty, value, .. } => {
+                    let lt = ty.clone().unwrap_or_else(|| this.infer_expr_type_with(value, &local));
+                    local.insert(name.clone(), lt);
+                }
+                Stmt::Break { label, value: Some(v), .. } => {
+                    let hits = match label {
+                        Some(l) => target_label == Some(l.as_str()),
+                        None => depth == 0,
+                    };
+                    if hits {
+                        return Some((v, local));
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    if let Some(r) = Self::find_first_loop_break_val(body, target_label, depth + 1, &local, this) {
+                        return Some(r);
+                    }
+                }
+                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
+                    if let Some(r) = Self::find_first_loop_break_val(body, target_label, depth, &local, this) {
+                        return Some(r);
+                    }
+                }
+                Stmt::Expr { expr, .. } => {
+                    if let Some(r) = Self::find_first_loop_break_val_expr(expr, target_label, depth, &local, this) {
+                        return Some(r);
+                    }
+                }
+                _ => {}
+            }
+        }
+        blk.tail
+            .as_deref()
+            .and_then(|t| Self::find_first_loop_break_val_expr(t, target_label, depth, &local, this))
+    }
+
+    fn find_first_loop_break_val_expr<'x>(
+        expr: &'x Expr,
+        target_label: Option<&str>,
+        depth: usize,
+        extra_vars: &BTreeMap<String, TypeExpr>,
+        this: &Self,
+    ) -> Option<(&'x Expr, BTreeMap<String, TypeExpr>)> {
+        match &expr.kind {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                Self::find_first_loop_break_val(b, target_label, depth, extra_vars, this)
+            }
+            ExprKind::Loop { body, .. } => {
+                Self::find_first_loop_break_val(body, target_label, depth + 1, extra_vars, this)
+            }
+            ExprKind::If { then_block, else_branch, .. } => {
+                Self::find_first_loop_break_val(then_block, target_label, depth, extra_vars, this).or_else(|| {
+                    else_branch
+                        .as_deref()
+                        .and_then(|e| Self::find_first_loop_break_val_expr(e, target_label, depth, extra_vars, this))
+                })
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let st = this.infer_expr_type_with(scrutinee, extra_vars);
+                for a in arms {
+                    let mut av = extra_vars.clone();
+                    for p in &a.patterns {
+                        this.bind_pattern_types_for_infer(&st, p, &mut av);
+                    }
+                    if let Some(r) = Self::find_first_loop_break_val_expr(&a.body, target_label, depth, &av, this) {
+                        return Some(r);
+                    }
+                }
+                None
+            }
+            _ => None,
         }
     }
 
@@ -3004,6 +3170,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
             }
             ExprKind::Match { arms, .. } => arms.iter().any(|a| self.is_text_expr(&a.body)),
             ExprKind::Block(blk) => blk.tail.as_deref().is_some_and(|t| self.is_text_expr(t)),
+            ExprKind::Loop { label, body, .. } => {
+                Self::find_first_loop_break_val_simple(body, label.as_deref(), 0)
+                    .is_some_and(|v| self.is_text_expr(v))
+            }
             _ => false,
         }
     }
@@ -3027,6 +3197,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
             }
             ExprKind::Match { arms, .. } => arms.iter().any(|a| self.is_float_expr(&a.body)),
             ExprKind::Block(blk) => blk.tail.as_deref().is_some_and(|t| self.is_float_expr(t)),
+            ExprKind::Loop { label, body, .. } => {
+                Self::find_first_loop_break_val_simple(body, label.as_deref(), 0)
+                    .is_some_and(|v| self.is_float_expr(v))
+            }
             _ => false,
         }
     }

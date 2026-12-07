@@ -119,6 +119,7 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             block_contains_await(b)
         }
+        ExprKind::Loop { body, .. } => block_contains_await(body),
         ExprKind::Lambda { .. }
         | ExprKind::Int(_)
         | ExprKind::Float(_)
@@ -381,6 +382,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 });
             }
             Stmt::While {
+                label,
                 cond,
                 invariants,
                 decreases,
@@ -391,9 +393,12 @@ impl<'a> AsyncCfgBuilder<'a> {
                     // Synchronous loop — still check if it contains `return` so we lift it to CFG if needed!
                     if !block_contains_return(body) {
                         self.push_stmt(Stmt::While {
+                            label: label.clone(),
                             cond: rename_expr(cond, rename),
                             invariants: invariants.iter().map(|e| rename_expr(e, rename)).collect(),
-                            decreases: decreases.as_ref().map(|e| rename_expr(e, rename)),
+                            decreases: decreases
+                .as_deref()
+                .map(|e| Box::new(rename_expr(e, rename))),
                             body: rename_block(body, rename),
                             span: *span,
                         });
@@ -1224,19 +1229,24 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             span: *span,
         },
         Stmt::While {
+            label,
             cond,
             invariants,
             decreases,
             body,
             span,
         } => Stmt::While {
+            label: label.clone(),
             cond: rename_expr(cond, rename),
             invariants: invariants.iter().map(|e| rename_expr(e, rename)).collect(),
-            decreases: decreases.as_ref().map(|e| rename_expr(e, rename)),
+            decreases: decreases
+                .as_deref()
+                .map(|e| Box::new(rename_expr(e, rename))),
             body: rename_block(body, rename),
             span: *span,
         },
         Stmt::For {
+            label,
             binding,
             iter,
             step,
@@ -1253,11 +1263,14 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
                 ForBinding::Tuple(vs) => { for v in vs { fb.remove(v); } }
             }
             Stmt::For {
+                label: label.clone(),
                 binding: binding.clone(),
                 iter: li,
                 step: ls,
                 invariants: invariants.iter().map(|e| rename_expr(e, &fb)).collect(),
-                decreases: decreases.as_ref().map(|e| rename_expr(e, &fb)),
+                decreases: decreases
+                    .as_deref()
+                    .map(|e| Box::new(rename_expr(e, &fb))),
                 body: rename_block(body, &fb),
                 span: *span,
             }
@@ -1280,8 +1293,15 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             body: rename_block(body, rename),
             span: *span,
         },
-        Stmt::Break { span } => Stmt::Break { span: *span },
-        Stmt::Continue { span } => Stmt::Continue { span: *span },
+        Stmt::Break { label, value, span } => Stmt::Break {
+            label: label.clone(),
+            value: value.as_deref().map(|e| Box::new(rename_expr(e, rename))),
+            span: *span,
+        },
+        Stmt::Continue { label, span } => Stmt::Continue {
+            label: label.clone(),
+            span: *span,
+        },
     }
 }
 
@@ -1419,6 +1439,10 @@ fn remove_pat_names(pat: &Pattern, rename: &mut BTreeMap<String, String>) {
             for (_, p) in fields {
                 remove_pat_names(p, rename);
             }
+        }
+        Pattern::Bind { name, pat, .. } => {
+            rename.remove(name);
+            remove_pat_names(pat, rename);
         }
         _ => {}
     }

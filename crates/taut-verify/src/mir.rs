@@ -1652,6 +1652,12 @@ fn consume_linear_expr(
                                 arm_cons.remove(b);
                                 arm_locals.push(b.clone());
                             }
+                            Pattern::Bind { name: b, span, .. } if scrut_is_linear && b != "_" => {
+                                arm_tys.insert(b.clone(), sty.clone());
+                                arm_live.insert(b.clone(), (sty.clone(), *span));
+                                arm_cons.remove(b);
+                                arm_locals.push(b.clone());
+                            }
                             Pattern::Wildcard(span) if scrut_is_linear => {
                                 // Only flag wildcard discard if scrutinee is a direct linear type
                                 // (for Result[T]/Option[T], `_` may match Err/None after Ok/Some!)

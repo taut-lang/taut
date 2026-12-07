@@ -351,11 +351,13 @@ fn resolve_mir_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> MirT
     MirType::Any
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct LoopFrame {
+    label: Option<String>,
     hdr_bb: BlockId,
     exit_bb: BlockId,
     loop_info_idx: Option<usize>,
+    result_slot: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -387,6 +389,16 @@ struct FnLowerer<'a> {
     known_type_names: &'a BTreeSet<String>,
     /// Set of method names known to mutate `inout self` (both stdlib collections and user impls).
     inout_self_methods: &'a BTreeSet<String>,
+    /// `From[Src] for Dst`: `(dst_ty_name, src_ty_name) -> mir_fn_name`.
+    from_impls: &'a BTreeMap<(String, String), String>,
+    /// AST return types for functions and methods (for `?` `From` conversion and `.into()`).
+    fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
+    /// Enclosing `impl` target type name for `Self` substitution.
+    self_type_name: Option<String>,
+    /// Current function's AST return type (for `?` `From` conversion and `return x.into()`).
+    cur_fn_ret_ast: Option<TypeExpr>,
+    /// Current expected AST type (set during typed `let`, `return`, etc. for `.into()`).
+    pending_expected_ast: Option<TypeExpr>,
     next_val: u32,
     next_slot_id: u32,
     blocks: Vec<BasicBlock>,
@@ -398,9 +410,11 @@ struct FnLowerer<'a> {
     val_int_specs: BTreeMap<MirVal, (u8, bool)>,
     val_is_int_lit: BTreeSet<MirVal>,
     val_records: BTreeMap<MirVal, String>,
+    val_ast_types: BTreeMap<MirVal, TypeExpr>,
     local_types: BTreeMap<String, MirType>,
     local_int_specs: BTreeMap<String, (u8, bool)>,
     local_records: BTreeMap<String, String>,
+    local_ast_types: BTreeMap<String, TypeExpr>,
     var_map: BTreeMap<String, String>,
     used_slots: BTreeSet<String>,
     stack_promoted: BTreeSet<String>,
@@ -430,6 +444,10 @@ impl<'a> FnLowerer<'a> {
         enum_variants: &'a BTreeMap<String, (String, usize)>,
         known_type_names: &'a BTreeSet<String>,
         inout_self_methods: &'a BTreeSet<String>,
+        from_impls: &'a BTreeMap<(String, String), String>,
+        fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
+        self_type_name: Option<String>,
+        cur_fn_ret_ast: Option<TypeExpr>,
     ) -> Self {
         let stack_promoted = hints
             .stack_promotable_vars
@@ -460,6 +478,11 @@ impl<'a> FnLowerer<'a> {
             enum_variants,
             known_type_names,
             inout_self_methods,
+            from_impls,
+            fn_ret_ast,
+            self_type_name,
+            cur_fn_ret_ast,
+            pending_expected_ast: None,
             next_val: 0,
             next_slot_id: 0,
             blocks: vec![entry],
@@ -471,9 +494,11 @@ impl<'a> FnLowerer<'a> {
             val_int_specs: BTreeMap::new(),
             val_is_int_lit: BTreeSet::new(),
             val_records: BTreeMap::new(),
+            val_ast_types: BTreeMap::new(),
             local_types: BTreeMap::new(),
             local_int_specs: BTreeMap::new(),
             local_records: BTreeMap::new(),
+            local_ast_types: BTreeMap::new(),
             var_map: BTreeMap::new(),
             used_slots: BTreeSet::new(),
             stack_promoted,
@@ -580,6 +605,9 @@ impl<'a> FnLowerer<'a> {
         if let Some(rn) = self.local_records.get(&slot).cloned() {
             self.val_records.insert(d, rn);
         }
+        if let Some(at) = self.local_ast_types.get(&slot).cloned() {
+            self.val_ast_types.insert(d, at);
+        }
         if span_start > 0 {
             *self.seen_spans.entry(span_start).or_insert(0) += 1;
         }
@@ -599,25 +627,176 @@ impl<'a> FnLowerer<'a> {
         d
     }
 
+    fn resolve_self_ty(&self, ty: &TypeExpr) -> TypeExpr {
+        if let Some(sr) = &self.self_type_name {
+            match ty {
+                TypeExpr::Named { name, version, args, span } if name == "Self" => TypeExpr::Named {
+                    name: sr.clone(),
+                    version: version.clone(),
+                    args: args.iter().map(|a| self.resolve_self_ty(a)).collect(),
+                    span: *span,
+                },
+                TypeExpr::Named { name, version, args, span } => TypeExpr::Named {
+                    name: name.clone(),
+                    version: version.clone(),
+                    args: args.iter().map(|a| self.resolve_self_ty(a)).collect(),
+                    span: *span,
+                },
+                other => other.clone(),
+            }
+        } else {
+            ty.clone()
+        }
+    }
+
+    fn val_type_name(&self, v: MirVal) -> Option<String> {
+        if let Some(at) = self.val_ast_types.get(&v) {
+            let dn = at.display_name();
+            if dn != "Any" {
+                return Some(dn);
+            }
+        }
+        if let Some(rn) = self.val_records.get(&v) {
+            return Some(rn.clone());
+        }
+        match self.val_ty(v) {
+            MirType::Int => Some("Int".into()),
+            MirType::Float => Some("Float".into()),
+            MirType::Bool => Some("Bool".into()),
+            MirType::Text => Some("Text".into()),
+            _ => None,
+        }
+    }
+
+    fn lower_place_update_mir<'b>(
+        &mut self,
+        place: &Expr,
+        apply: Box<dyn FnOnce(&mut Self, MirVal) -> Option<(MirVal, Option<MirVal>)> + 'b>,
+    ) -> Option<Option<MirVal>> {
+        match &place.kind {
+            ExprKind::Ident(n) => {
+                let cur = self.record_load(n, place.span.start);
+                let (updated, ret) = apply(self, cur)?;
+                let slot = self.resolve_slot(n);
+                self.non_movable.insert(slot.clone());
+                if let Some(rn) = self.val_records.get(&updated).cloned() {
+                    self.local_records.insert(slot.clone(), rn);
+                }
+                self.emit(MirInst::StoreLocal {
+                    name: slot,
+                    val: updated,
+                });
+                Some(ret)
+            }
+            ExprKind::Field { target: obj, field } => {
+                let field_owned = field.clone();
+                self.lower_place_update_mir(
+                    obj,
+                    Box::new(move |this, cur_obj| {
+                        let rname = this.val_records.get(&cur_obj).cloned();
+                        let fty = rname
+                            .as_ref()
+                            .and_then(|rn| {
+                                this.record_field_types
+                                    .get(&(rn.clone(), field_owned.clone()))
+                                    .copied()
+                            })
+                            .unwrap_or(MirType::Any);
+                        let cur_f = this.fresh_val(fty);
+                        this.emit(MirInst::FieldLoad {
+                            dst: cur_f,
+                            target: cur_obj,
+                            field: field_owned.clone(),
+                            ty: fty,
+                        });
+                        let (updated_f, ret) = apply(this, cur_f)?;
+                        let updated_obj = this.fresh_val(MirType::Any);
+                        if let Some(rn) = rname {
+                            this.val_records.insert(updated_obj, rn);
+                        }
+                        this.emit(MirInst::FieldStore {
+                            dst: updated_obj,
+                            target: cur_obj,
+                            field: field_owned,
+                            val: updated_f,
+                        });
+                        Some((updated_obj, ret))
+                    }),
+                )
+            }
+            ExprKind::Index { target: arr, index } => {
+                let idx_clone = (**index).clone();
+                let safe = self.hints.proved_safe_indices.contains(&place.span.start);
+                self.lower_place_update_mir(
+                    arr,
+                    Box::new(move |this, cur_arr| {
+                        let idx = this.lower_expr(&idx_clone, None)?;
+                        let cur_elem = this.fresh_val(MirType::Any);
+                        this.emit(MirInst::LoadIndex {
+                            dst: cur_elem,
+                            target: cur_arr,
+                            index: idx,
+                            proved_in_bounds: safe,
+                        });
+                        let (updated_elem, ret) = apply(this, cur_elem)?;
+                        let tmp_slot = this.alloc_local_slot("__mir_rmw_idx", MirType::Any);
+                        this.emit(MirInst::StoreLocal {
+                            name: tmp_slot.clone(),
+                            val: cur_arr,
+                        });
+                        this.emit(MirInst::StoreIndex {
+                            target: tmp_slot.clone(),
+                            index: idx,
+                            val: updated_elem,
+                            proved_in_bounds: safe,
+                        });
+                        let updated_arr = this.fresh_val(MirType::Any);
+                        this.emit(MirInst::LoadLocal {
+                            dst: updated_arr,
+                            name: tmp_slot,
+                            ty: MirType::Any,
+                            is_last_use_move: false,
+                            span_start: 0,
+                        });
+                        Some((updated_arr, ret))
+                    }),
+                )
+            }
+            _ => {
+                let cur = self.lower_expr(place, None)?;
+                let (_, ret) = apply(self, cur)?;
+                Some(ret)
+            }
+        }
+    }
+
     fn lower_block(&mut self, blk: &Block) -> Option<MirVal> {
         let saved_vars = self.var_map.clone();
+        let saved_exp = self.pending_expected_ast.take();
         for stmt in &blk.stmts {
             if self.cur_terminated {
                 break;
             }
             match stmt {
                 Stmt::Let { name, ty, value, .. } => {
-                    let Some(mut v) = self.lower_expr(value, Some(name.as_str())) else {
+                    let prev_exp = self.pending_expected_ast.take();
+                    if let Some(t) = ty {
+                        self.pending_expected_ast = Some(self.resolve_self_ty(t));
+                    }
+                    let res = self.lower_expr(value, Some(name.as_str()));
+                    self.pending_expected_ast = prev_exp;
+                    let Some(mut v) = res else {
                         // Early `return` inside `let` RHS terminated control flow!
                         break;
                     };
                     if name != "_" {
-                        let mty = ty
+                        let resolved_ty = ty.as_ref().map(|t| self.resolve_self_ty(t));
+                        let mty = resolved_ty
                             .as_ref()
                             .map(|t| resolve_mir_type(t, self.aliases))
                             .filter(|&t| t != MirType::Any)
                             .unwrap_or_else(|| self.val_ty(v));
-                        let explicit_int_spec = ty
+                        let explicit_int_spec = resolved_ty
                             .as_ref()
                             .and_then(|t| resolve_int_cast_spec(t, self.aliases, self.refined_aliases));
                         if let Some(spec) = explicit_int_spec {
@@ -627,12 +806,15 @@ impl<'a> FnLowerer<'a> {
                         if let Some(spec) = explicit_int_spec.or_else(|| self.val_int_specs.get(&v).copied()) {
                             self.local_int_specs.insert(slot.clone(), spec);
                         }
-                        let rec_name = ty
+                        let rec_name = resolved_ty
                             .as_ref()
                             .and_then(|t| resolve_record_name_ty(t, self.aliases, self.known_records))
                             .or_else(|| self.val_records.get(&v).cloned());
                         if let Some(rn) = rec_name {
                             self.local_records.insert(slot.clone(), rn);
+                        }
+                        if let Some(at) = resolved_ty.or_else(|| self.val_ast_types.get(&v).cloned()) {
+                            self.local_ast_types.insert(slot.clone(), at);
                         }
                         self.emit(MirInst::StoreLocal { name: slot, val: v });
                     }
@@ -753,49 +935,186 @@ impl<'a> FnLowerer<'a> {
                                 });
                                 self.emit(MirInst::StoreLocal { name: slot, val: updated });
                             } else {
-                                if self.lower_expr(value, None).is_none() {
+                                let field_owned = field.clone();
+                                let op_val = *op;
+                                let span_start = span.start;
+                                let val_clone = value.clone();
+                                if self
+                                    .lower_place_update_mir(obj, Box::new(move |this, cur_obj| {
+                                        let rhs = this.lower_expr(&val_clone, None)?;
+                                        let rname = this.val_records.get(&cur_obj).cloned();
+                                        let field_ty = rname
+                                            .as_ref()
+                                            .and_then(|rn| {
+                                                this.record_field_types
+                                                    .get(&(rn.clone(), field_owned.clone()))
+                                                    .copied()
+                                            })
+                                            .unwrap_or(MirType::Any);
+                                        let field_int_spec = rname.as_ref().and_then(|rn| {
+                                            this.record_field_int_specs
+                                                .get(&(rn.clone(), field_owned.clone()))
+                                                .copied()
+                                        });
+                                        let mut new_fv = if op_val != AssignOp::Set {
+                                            let old_f = this.fresh_val(field_ty);
+                                            this.emit(MirInst::FieldLoad {
+                                                dst: old_f,
+                                                target: cur_obj,
+                                                field: field_owned.clone(),
+                                                ty: field_ty,
+                                            });
+                                            let bop = assign_op_name(op_val);
+                                            let ty = this.val_ty(old_f).unify(this.val_ty(rhs));
+                                            let d = this.fresh_val(ty);
+                                            let nsw = this.hints.proved_no_overflow.contains(&span_start);
+                                            this.emit(MirInst::BinOp {
+                                                dst: d,
+                                                op: bop.to_string(),
+                                                lhs: old_f,
+                                                rhs,
+                                                ty,
+                                                proved_no_overflow: nsw,
+                                            });
+                                            d
+                                        } else {
+                                            rhs
+                                        };
+                                        if let Some(spec) = field_int_spec {
+                                            new_fv = this.maybe_normalize_int(new_fv, spec);
+                                        }
+                                        let updated = this.fresh_val(MirType::Any);
+                                        if let Some(rn) = rname {
+                                            this.val_records.insert(updated, rn);
+                                        }
+                                        this.emit(MirInst::FieldStore {
+                                            dst: updated,
+                                            target: cur_obj,
+                                            field: field_owned,
+                                            val: new_fv,
+                                        });
+                                        Some((updated, None))
+                                    }))
+                                    .is_none()
+                                {
                                     break;
                                 }
-                                if self.lower_expr(obj, None).is_none() {
-                                    break;
-                                }
-                                let u = self.fresh_val(MirType::Any);
-                                self.emit(MirInst::Unsupported {
-                                    dst: u,
-                                    reason: "nested record field assignment not lowered in MIR Milestone 3".into(),
-                                });
                             }
                         }
                         ExprKind::Index { target: arr, index } => {
-                            let Some(v) = self.lower_expr(value, None) else {
-                                break;
-                            };
-                            let Some(idx) = self.lower_expr(index, None) else {
-                                break;
-                            };
-                            let aname = match &arr.kind {
-                                ExprKind::Ident(s) => self.resolve_slot(s),
-                                _ => {
-                                    if self.lower_expr(arr, None).is_none() {
+                            if let ExprKind::Ident(s) = &arr.kind {
+                                if *op == AssignOp::Set {
+                                    let Some(v) = self.lower_expr(value, None) else {
                                         break;
-                                    }
-                                    "<expr>".into()
+                                    };
+                                    let Some(idx) = self.lower_expr(index, None) else {
+                                        break;
+                                    };
+                                    let aname = self.resolve_slot(s);
+                                    let safe = self.hints.proved_safe_indices.contains(&target.span.start);
+                                    self.emit(MirInst::StoreIndex {
+                                        target: aname,
+                                        index: idx,
+                                        val: v,
+                                        proved_in_bounds: safe,
+                                    });
+                                } else {
+                                    let Some(rhs) = self.lower_expr(value, None) else {
+                                        break;
+                                    };
+                                    let Some(idx) = self.lower_expr(index, None) else {
+                                        break;
+                                    };
+                                    let aname = self.resolve_slot(s);
+                                    let cur_arr = self.record_load(s, arr.span.start);
+                                    let safe = self.hints.proved_safe_indices.contains(&target.span.start);
+                                    let old_v = self.fresh_val(MirType::Any);
+                                    self.emit(MirInst::LoadIndex {
+                                        dst: old_v,
+                                        target: cur_arr,
+                                        index: idx,
+                                        proved_in_bounds: safe,
+                                    });
+                                    let bop = assign_op_name(*op);
+                                    let ty = self.val_ty(old_v).unify(self.val_ty(rhs));
+                                    let d = self.fresh_val(ty);
+                                    let nsw = self.hints.proved_no_overflow.contains(&span.start);
+                                    self.emit(MirInst::BinOp {
+                                        dst: d,
+                                        op: bop.to_string(),
+                                        lhs: old_v,
+                                        rhs,
+                                        ty,
+                                        proved_no_overflow: nsw,
+                                    });
+                                    self.emit(MirInst::StoreIndex {
+                                        target: aname,
+                                        index: idx,
+                                        val: d,
+                                        proved_in_bounds: safe,
+                                    });
                                 }
-                            };
-                            if *op != AssignOp::Set {
-                                let u = self.fresh_val(MirType::Any);
-                                self.emit(MirInst::Unsupported {
-                                    dst: u,
-                                    reason: "compound index assignment not lowered in MIR Milestone 1".into(),
-                                });
+                            } else {
+                                let idx_clone = (**index).clone();
+                                let val_clone = value.clone();
+                                let op_val = *op;
+                                let span_start = span.start;
+                                let target_span_start = target.span.start;
+                                if self
+                                    .lower_place_update_mir(arr, Box::new(move |this, cur_arr| {
+                                        let idx = this.lower_expr(&idx_clone, None)?;
+                                        let rhs = this.lower_expr(&val_clone, None)?;
+                                        let safe = this.hints.proved_safe_indices.contains(&target_span_start);
+                                        let new_v = if op_val != AssignOp::Set {
+                                            let old_v = this.fresh_val(MirType::Any);
+                                            this.emit(MirInst::LoadIndex {
+                                                dst: old_v,
+                                                target: cur_arr,
+                                                index: idx,
+                                                proved_in_bounds: safe,
+                                            });
+                                            let bop = assign_op_name(op_val);
+                                            let ty = this.val_ty(old_v).unify(this.val_ty(rhs));
+                                            let d = this.fresh_val(ty);
+                                            let nsw = this.hints.proved_no_overflow.contains(&span_start);
+                                            this.emit(MirInst::BinOp {
+                                                dst: d,
+                                                op: bop.to_string(),
+                                                lhs: old_v,
+                                                rhs,
+                                                ty,
+                                                proved_no_overflow: nsw,
+                                            });
+                                            d
+                                        } else {
+                                            rhs
+                                        };
+                                        let tmp_slot = this.alloc_local_slot("__mir_rmw_arr", MirType::Any);
+                                        this.emit(MirInst::StoreLocal {
+                                            name: tmp_slot.clone(),
+                                            val: cur_arr,
+                                        });
+                                        this.emit(MirInst::StoreIndex {
+                                            target: tmp_slot.clone(),
+                                            index: idx,
+                                            val: new_v,
+                                            proved_in_bounds: safe,
+                                        });
+                                        let updated = this.fresh_val(MirType::Any);
+                                        this.emit(MirInst::LoadLocal {
+                                            dst: updated,
+                                            name: tmp_slot,
+                                            ty: MirType::Any,
+                                            is_last_use_move: false,
+                                            span_start: 0,
+                                        });
+                                        Some((updated, None))
+                                    }))
+                                    .is_none()
+                                {
+                                    break;
+                                }
                             }
-                            let safe = self.hints.proved_safe_indices.contains(&target.span.start);
-                            self.emit(MirInst::StoreIndex {
-                                target: aname,
-                                index: idx,
-                                val: v,
-                                proved_in_bounds: safe,
-                            });
                         }
                         _ => {
                             let _ = self.lower_expr(value, None);
@@ -811,16 +1130,20 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 Stmt::Return { value, .. } => {
+                    let prev_exp = self.pending_expected_ast.take();
+                    self.pending_expected_ast = self.cur_fn_ret_ast.clone();
                     let rv = match value {
                         Some(e) => match self.lower_expr(e, None) {
                             Some(v) => Some(v),
                             None => {
+                                self.pending_expected_ast = prev_exp;
                                 // `e` itself already executed an inner `return`!
                                 break;
                             }
                         },
                         None => None,
                     };
+                    self.pending_expected_ast = prev_exp;
                     self.set_term(MirTerminator::Return(rv));
                     break;
                 }
@@ -841,7 +1164,7 @@ impl<'a> FnLowerer<'a> {
                         ty: MirType::Unit,
                     });
                 }
-                Stmt::While { cond, invariants, decreases, body, .. } => {
+                Stmt::While { label, cond, invariants, decreases, body, .. } => {
                     for frame in &self.loop_stack {
                         if let Some(pidx) = frame.loop_info_idx {
                             self.loops[pidx].has_nested_loop = true;
@@ -866,7 +1189,7 @@ impl<'a> FnLowerer<'a> {
                         has_nested_loop: false,
                         cond_has_side_effect_or_exit: false,
                         invariants: invariants.clone(),
-                        decreases: decreases.clone(),
+                        decreases: decreases.as_deref().cloned(),
                     });
 
                     self.switch_to(hdr);
@@ -932,9 +1255,11 @@ impl<'a> FnLowerer<'a> {
                     self.switch_to(bdy);
                     let blocks_before_body = self.blocks.len();
                     self.loop_stack.push(LoopFrame {
+                        label: label.clone(),
                         hdr_bb: hdr,
                         exit_bb: exit,
                         loop_info_idx: Some(loop_info_idx),
+                        result_slot: None,
                     });
                     let _ = self.lower_block(body);
                     self.loop_stack.pop();
@@ -950,7 +1275,7 @@ impl<'a> FnLowerer<'a> {
                     }
                     self.switch_to(exit);
                 }
-                Stmt::For { binding, iter, step: step_expr, body, .. } => {
+                Stmt::For { label, binding, iter, step: step_expr, body, .. } => {
                     self.has_try_or_closure_or_loop_break = true;
                     for frame in &self.loop_stack {
                         if let Some(pidx) = frame.loop_info_idx {
@@ -1089,9 +1414,11 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                     self.loop_stack.push(LoopFrame {
+                        label: label.clone(),
                         hdr_bb: step,
                         exit_bb: exit,
                         loop_info_idx: None,
+                        result_slot: None,
                     });
                     let _ = self.lower_block(body);
                     self.loop_stack.pop();
@@ -1138,9 +1465,23 @@ impl<'a> FnLowerer<'a> {
                     self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });
                     self.switch_to(exit);
                 }
-                Stmt::Break { .. } => {
+                Stmt::Break { label, value, .. } => {
                     self.has_try_or_closure_or_loop_break = true;
-                    if let Some(frame) = self.loop_stack.last().copied() {
+                    let target = if let Some(lbl) = label {
+                        self.loop_stack.iter().rev().find(|f| f.label.as_deref() == Some(lbl.as_str())).cloned()
+                    } else {
+                        self.loop_stack.last().cloned()
+                    };
+                    if let Some(frame) = target {
+                        if let Some(vexpr) = value {
+                            if let Some(v) = self.lower_expr(vexpr, None) {
+                                if let Some(ref rslot) = frame.result_slot {
+                                    self.emit(MirInst::StoreLocal { name: rslot.clone(), val: v });
+                                }
+                            } else {
+                                break;
+                            }
+                        }
                         if let Some(idx) = frame.loop_info_idx {
                             self.loops[idx].has_break = true;
                         }
@@ -1156,9 +1497,14 @@ impl<'a> FnLowerer<'a> {
                         });
                     }
                 }
-                Stmt::Continue { .. } => {
+                Stmt::Continue { label, .. } => {
                     self.has_try_or_closure_or_loop_break = true;
-                    if let Some(frame) = self.loop_stack.last().copied() {
+                    let target = if let Some(lbl) = label {
+                        self.loop_stack.iter().rev().find(|f| f.label.as_deref() == Some(lbl.as_str())).cloned()
+                    } else {
+                        self.loop_stack.last().cloned()
+                    };
+                    if let Some(frame) = target {
                         if let Some(idx) = frame.loop_info_idx {
                             self.loops[idx].has_continue = true;
                         }
@@ -1196,10 +1542,13 @@ impl<'a> FnLowerer<'a> {
         let res = if self.cur_terminated {
             None
         } else {
-            match &blk.tail {
+            self.pending_expected_ast = saved_exp;
+            let r = match &blk.tail {
                 Some(t) => self.lower_expr(t, None),
                 None => Some(self.emit_unit()),
-            }
+            };
+            self.pending_expected_ast = None;
+            r
         };
         self.var_map = saved_vars;
         res
@@ -1495,20 +1844,34 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::RecordLit { name, fields, .. } => {
+                let eff_name = if name == "Self" {
+                    self.self_type_name.clone().unwrap_or_else(|| name.clone())
+                } else {
+                    name.clone()
+                };
                 let mut fvs = Vec::with_capacity(fields.len());
                 for (fnm, fex) in fields {
                     let mut fv = self.lower_expr(fex, None)?;
-                    if let Some(&spec) = self.record_field_int_specs.get(&(name.clone(), fnm.clone())) {
+                    if let Some(&spec) = self.record_field_int_specs.get(&(eff_name.clone(), fnm.clone())) {
                         fv = self.maybe_normalize_int(fv, spec);
                     }
                     fvs.push((fnm.clone(), fv));
                 }
                 let d = self.fresh_val(MirType::Any);
-                self.val_records.insert(d, name.clone());
+                self.val_records.insert(d, eff_name.clone());
+                self.val_ast_types.insert(
+                    d,
+                    TypeExpr::Named {
+                        name: eff_name.clone(),
+                        version: None,
+                        args: Vec::new(),
+                        span: expr.span,
+                    },
+                );
                 let stk = bind_name.is_some_and(|bn| self.stack_promoted.contains(bn));
                 self.emit(MirInst::AllocRecord {
                     dst: d,
-                    record: name.clone(),
+                    record: eff_name,
                     fields: fvs,
                     stack_promoted: stk,
                     reuse_from: None,
@@ -1516,20 +1879,34 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::RecordUpdate { name, base, fields, .. } => {
+                let eff_name = if name == "Self" {
+                    self.self_type_name.clone().unwrap_or_else(|| name.clone())
+                } else {
+                    name.clone()
+                };
                 let _bv = self.lower_expr(base, None)?;
                 let mut fvs = Vec::with_capacity(fields.len());
                 for (fnm, fex) in fields {
                     let mut fv = self.lower_expr(fex, None)?;
-                    if let Some(&spec) = self.record_field_int_specs.get(&(name.clone(), fnm.clone())) {
+                    if let Some(&spec) = self.record_field_int_specs.get(&(eff_name.clone(), fnm.clone())) {
                         fv = self.maybe_normalize_int(fv, spec);
                     }
                     fvs.push((fnm.clone(), fv));
                 }
                 let d = self.fresh_val(MirType::Any);
-                self.val_records.insert(d, name.clone());
+                self.val_records.insert(d, eff_name.clone());
+                self.val_ast_types.insert(
+                    d,
+                    TypeExpr::Named {
+                        name: eff_name.clone(),
+                        version: None,
+                        args: Vec::new(),
+                        span: expr.span,
+                    },
+                );
                 self.emit(MirInst::AllocRecord {
                     dst: d,
-                    record: name.clone(),
+                    record: eff_name,
                     fields: fvs,
                     stack_promoted: false,
                     reuse_from: None,
@@ -1584,6 +1961,37 @@ impl<'a> FnLowerer<'a> {
                                     fvs.push(self.lower_expr(&a.value, None)?);
                                 }
                                 let d = self.fresh_val(MirType::Any);
+                                if s == "Err" && fvs.len() == 1 {
+                                    if let Some(ety) = self.val_ast_types.get(&fvs[0]).cloned() {
+                                        self.val_ast_types.insert(
+                                            d,
+                                            TypeExpr::Named {
+                                                name: "Result".into(),
+                                                version: None,
+                                                args: vec![
+                                                    TypeExpr::Named {
+                                                        name: "Any".into(),
+                                                        version: None,
+                                                        args: Vec::new(),
+                                                        span: expr.span,
+                                                    },
+                                                    ety,
+                                                ],
+                                                span: expr.span,
+                                            },
+                                        );
+                                    }
+                                } else {
+                                    self.val_ast_types.insert(
+                                        d,
+                                        TypeExpr::Named {
+                                            name: enum_name.clone(),
+                                            version: None,
+                                            args: Vec::new(),
+                                            span: expr.span,
+                                        },
+                                    );
+                                }
                                 self.emit(MirInst::AllocEnum {
                                     dst: d,
                                     enum_name: enum_name.clone(),
@@ -1598,8 +2006,14 @@ impl<'a> FnLowerer<'a> {
                 // 2. Qualified enum constructor OR static type method (`Map.new()`, `Map[K, V].new()`, `Set[Int].from_list(...)`, `LeaseEvent.Takeover(w)`)
                 if let ExprKind::Field { target, field } = &callee.kind {
                     let static_ty_name = match &target.kind {
+                        ExprKind::Ident(tn) if tn == "Self" && self.self_type_name.is_some() => {
+                            self.self_type_name.clone()
+                        }
                         ExprKind::Ident(tn) if !self.var_map.contains_key(tn) && self.known_type_names.contains(tn) => Some(tn.clone()),
                         ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                            ExprKind::Ident(tn) if tn == "Self" && self.self_type_name.is_some() => {
+                                self.self_type_name.clone()
+                            }
                             ExprKind::Ident(tn) if !self.var_map.contains_key(tn) && self.known_type_names.contains(tn) => Some(tn.clone()),
                             _ => None,
                         },
@@ -1614,6 +2028,15 @@ impl<'a> FnLowerer<'a> {
                                     fvs.push(self.lower_expr(&a.value, None)?);
                                 }
                                 let d = self.fresh_val(MirType::Any);
+                                self.val_ast_types.insert(
+                                    d,
+                                    TypeExpr::Named {
+                                        name: enum_name.clone(),
+                                        version: None,
+                                        args: Vec::new(),
+                                        span: expr.span,
+                                    },
+                                );
                                 self.emit(MirInst::AllocEnum {
                                     dst: d,
                                     enum_name: enum_name.clone(),
@@ -1627,17 +2050,28 @@ impl<'a> FnLowerer<'a> {
                         for a in args {
                             avs.push(self.lower_expr(&a.value, None)?);
                         }
-                        let ret_ty = self.fn_ret_types.get(&qkey).copied().unwrap_or(MirType::Any);
+                        let mut eff_callee = qkey.clone();
+                        if field == "from" && avs.len() == 1 {
+                            if let Some(src_name) = self.val_type_name(avs[0]) {
+                                if let Some(ffn) = self.from_impls.get(&(tn.clone(), src_name)) {
+                                    eff_callee = ffn.clone();
+                                }
+                            }
+                        }
+                        let ret_ty = self.fn_ret_types.get(&eff_callee).copied().unwrap_or(MirType::Any);
                         let d = self.fresh_val(ret_ty);
-                        if let Some(&spec) = self.fn_ret_int_specs.get(&qkey) {
+                        if let Some(&spec) = self.fn_ret_int_specs.get(&eff_callee) {
                             self.val_int_specs.insert(d, spec);
                         }
-                        if let Some(rn) = self.fn_ret_records.get(&qkey).cloned() {
+                        if let Some(rn) = self.fn_ret_records.get(&eff_callee).cloned() {
                             self.val_records.insert(d, rn);
+                        }
+                        if let Some(at) = self.fn_ret_ast.get(&eff_callee).cloned() {
+                            self.val_ast_types.insert(d, at);
                         }
                         self.emit(MirInst::Call {
                             dst: d,
-                            callee: qkey,
+                            callee: eff_callee,
                             args: avs,
                             ty: ret_ty,
                         });
@@ -1648,6 +2082,114 @@ impl<'a> FnLowerer<'a> {
                     if let Some(comb_res) = self.try_lower_combinator_method(target, field, args, expr.span) {
                         return comb_res;
                     }
+                    // 3a. `.into()` via `From[Src] for Dst`
+                    if field == "into" && args.is_empty() {
+                        let recv = self.lower_expr(target, None)?;
+                        let recv_rec = self.val_records.get(&recv).cloned();
+                        let has_explicit_into = recv_rec
+                            .as_ref()
+                            .is_some_and(|rn| self.fn_ret_types.contains_key(&format!("{}.into", rn)));
+                        if !has_explicit_into {
+                            if let Some(src_name) = self.val_type_name(recv) {
+                                let from_fn_opt = self
+                                    .pending_expected_ast
+                                    .as_ref()
+                                    .and_then(|exp| {
+                                        let dname = exp.display_name();
+                                        self.from_impls.get(&(dname, src_name.clone())).cloned()
+                                    })
+                                    .or_else(|| {
+                                        let mut matches: Vec<String> = self
+                                            .from_impls
+                                            .iter()
+                                            .filter(|((_, s), _)| s == &src_name)
+                                            .map(|(_, f)| f.clone())
+                                            .collect();
+                                        matches.sort();
+                                        matches.dedup();
+                                        if matches.len() == 1 {
+                                            Some(matches.remove(0))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                if let Some(ffn) = from_fn_opt {
+                                    let ret_ty = self.fn_ret_types.get(&ffn).copied().unwrap_or(MirType::Any);
+                                    let d = self.fresh_val(ret_ty);
+                                    if let Some(rn) = self.fn_ret_records.get(&ffn).cloned() {
+                                        self.val_records.insert(d, rn);
+                                    }
+                                    if let Some(at) = self.fn_ret_ast.get(&ffn).cloned() {
+                                        self.val_ast_types.insert(d, at);
+                                    }
+                                    self.emit(MirInst::Call {
+                                        dst: d,
+                                        callee: ffn,
+                                        args: vec![recv],
+                                        ty: ret_ty,
+                                    });
+                                    return Some(d);
+                                }
+                            }
+                        }
+                    }
+                    let is_inout = self.inout_self_methods.contains(field);
+                    let needs_nested_rmw = is_inout
+                        && !matches!(&target.kind, ExprKind::Ident(_))
+                        && !matches!(&target.kind, ExprKind::Field { target: obj, .. } if matches!(&obj.kind, ExprKind::Ident(_)));
+                    if needs_nested_rmw {
+                        self.has_try_or_closure_or_loop_break = true;
+                        let field_owned = field.clone();
+                        let args_clone: Vec<Expr> = args.iter().map(|a| a.value.clone()).collect();
+                        let ret_opt = self.lower_place_update_mir(target, Box::new(move |this, cur_recv| {
+                            let mut avs = Vec::with_capacity(args_clone.len());
+                            for ae in &args_clone {
+                                avs.push(this.lower_expr(ae, None)?);
+                            }
+                            let tmp_slot = this.alloc_local_slot("__mir_rmw_recv", MirType::Any);
+                            this.emit(MirInst::StoreLocal {
+                                name: tmp_slot.clone(),
+                                val: cur_recv,
+                            });
+                            let recv_rec = this.val_records.get(&cur_recv).cloned();
+                            let qualified = recv_rec.as_ref().map(|rn| format!("{}.{}", rn, field_owned));
+                            let ret_ty = qualified
+                                .as_ref()
+                                .and_then(|q| this.fn_ret_types.get(q).copied())
+                                .unwrap_or(MirType::Any);
+                            let d = this.fresh_val(ret_ty);
+                            if let Some(q) = &qualified {
+                                if let Some(&spec) = this.fn_ret_int_specs.get(q) {
+                                    this.val_int_specs.insert(d, spec);
+                                }
+                                if let Some(rn) = this.fn_ret_records.get(q).cloned() {
+                                    this.val_records.insert(d, rn);
+                                }
+                                if let Some(at) = this.fn_ret_ast.get(q).cloned() {
+                                    this.val_ast_types.insert(d, at);
+                                }
+                            }
+                            this.emit(MirInst::MethodCall {
+                                dst: d,
+                                receiver: cur_recv,
+                                method: field_owned,
+                                args: avs,
+                                ty: ret_ty,
+                                inout_slot: Some(tmp_slot.clone()),
+                                inout_field: None,
+                            });
+                            let updated = this.fresh_val(MirType::Any);
+                            this.emit(MirInst::LoadLocal {
+                                dst: updated,
+                                name: tmp_slot,
+                                ty: MirType::Any,
+                                is_last_use_move: false,
+                                span_start: 0,
+                            });
+                            Some((updated, Some(d)))
+                        }))?;
+                        return Some(ret_opt.unwrap_or_else(|| self.emit_unit()));
+                    }
                     let recv = self.lower_expr(target, None)?;
                     let mut avs = Vec::with_capacity(args.len());
                     for a in args {
@@ -1655,7 +2197,6 @@ impl<'a> FnLowerer<'a> {
                     }
                     let mut inout_slot = None;
                     let mut inout_field = None;
-                    let is_inout = self.inout_self_methods.contains(field);
                     if is_inout {
                         self.has_try_or_closure_or_loop_break = true;
                         match &target.kind {
@@ -1687,6 +2228,9 @@ impl<'a> FnLowerer<'a> {
                         }
                         if let Some(rn) = self.fn_ret_records.get(q).cloned() {
                             self.val_records.insert(d, rn);
+                        }
+                        if let Some(at) = self.fn_ret_ast.get(q).cloned() {
+                            self.val_ast_types.insert(d, at);
                         }
                     }
                     self.emit(MirInst::MethodCall {
@@ -1781,6 +2325,9 @@ impl<'a> FnLowerer<'a> {
                     }
                     if let Some(rn) = self.fn_ret_records.get(&cname).cloned() {
                         self.val_records.insert(d, rn);
+                    }
+                    if let Some(at) = self.fn_ret_ast.get(&cname).cloned() {
+                        self.val_ast_types.insert(d, at);
                     }
                 }
                 self.emit(MirInst::Call {
@@ -2166,7 +2713,50 @@ impl<'a> FnLowerer<'a> {
                     else_args: Vec::new(),
                 });
                 self.switch_to(err_bb);
-                self.set_term(MirTerminator::Return(Some(v)));
+                let src_err_name = self.val_ast_types.get(&v).and_then(|t| match t {
+                    TypeExpr::Named { name, args, .. } if name == "Result" && args.len() >= 2 => {
+                        Some(args[1].display_name())
+                    }
+                    _ => None,
+                });
+                let dst_err_name = self.cur_fn_ret_ast.as_ref().and_then(|t| match t {
+                    TypeExpr::Named { name, args, .. } if name == "Result" && args.len() >= 2 => {
+                        Some(args[1].display_name())
+                    }
+                    _ => None,
+                });
+                let converted_err = match (src_err_name, dst_err_name) {
+                    (Some(se), Some(de)) if se != de => self
+                        .from_impls
+                        .get(&(de, se))
+                        .cloned()
+                        .map(|from_fn| {
+                            let raw_e = self.fresh_val(MirType::Any);
+                            self.emit(MirInst::EnumFieldLoad {
+                                dst: raw_e,
+                                target: v,
+                                index: 0,
+                                ty: MirType::Any,
+                            });
+                            let conv_e = self.fresh_val(MirType::Any);
+                            self.emit(MirInst::Call {
+                                dst: conv_e,
+                                callee: from_fn,
+                                args: vec![raw_e],
+                                ty: MirType::Any,
+                            });
+                            let wrapped = self.fresh_val(MirType::Any);
+                            self.emit(MirInst::AllocEnum {
+                                dst: wrapped,
+                                enum_name: "Result".into(),
+                                variant: "Err".into(),
+                                fields: vec![conv_e],
+                            });
+                            wrapped
+                        }),
+                    _ => None,
+                };
+                self.set_term(MirTerminator::Return(Some(converted_err.unwrap_or(v))));
                 self.switch_to(ok_bb);
                 let unwrapped = self.fresh_val(MirType::Any);
                 self.emit(MirInst::EnumFieldLoad {
@@ -2250,6 +2840,44 @@ impl<'a> FnLowerer<'a> {
                     reason: "macro call not modeled in MIR Milestone 1".into(),
                 });
                 Some(d)
+            }
+            ExprKind::Loop { label, body, .. } => {
+                self.has_try_or_closure_or_loop_break = true;
+                for frame in &self.loop_stack {
+                    if let Some(pidx) = frame.loop_info_idx {
+                        self.loops[pidx].has_nested_loop = true;
+                    }
+                }
+                let res_slot = self.alloc_local_slot("__loop_val", MirType::Any);
+                let unit_v = self.fresh_val(MirType::Unit);
+                self.emit(MirInst::ConstUnit { dst: unit_v });
+                self.emit(MirInst::StoreLocal { name: res_slot.clone(), val: unit_v });
+                let hdr = self.new_block("loop_hdr");
+                let exit = self.new_block("loop_exit");
+                self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });
+                self.switch_to(hdr);
+                self.loop_stack.push(LoopFrame {
+                    label: label.clone(),
+                    hdr_bb: hdr,
+                    exit_bb: exit,
+                    loop_info_idx: None,
+                    result_slot: Some(res_slot.clone()),
+                });
+                let _ = self.lower_block(body);
+                self.loop_stack.pop();
+                if !self.cur_terminated {
+                    self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });
+                }
+                self.switch_to(exit);
+                let out = self.fresh_val(MirType::Any);
+                self.emit(MirInst::LoadLocal {
+                    dst: out,
+                    name: res_slot,
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    span_start: expr.span.start,
+                });
+                Some(out)
             }
             ExprKind::UnitValue { .. }
             | ExprKind::QuoteExpr(_)
@@ -2557,6 +3185,62 @@ impl<'a> FnLowerer<'a> {
                     self.lower_pattern_test_and_bind(fv, sp, fail_bb);
                 }
             }
+            Pattern::Range { start, end, inclusive, .. } => {
+                let lo = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: lo, val: *start });
+                let hi = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: hi, val: *end });
+                let c_lo = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: c_lo,
+                    op: "Ge".into(),
+                    lhs: val,
+                    rhs: lo,
+                    ty: MirType::Bool,
+                    proved_no_overflow: false,
+                });
+                let c_hi = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: c_hi,
+                    op: if *inclusive { "Le" } else { "Lt" }.into(),
+                    lhs: val,
+                    rhs: hi,
+                    ty: MirType::Bool,
+                    proved_no_overflow: false,
+                });
+                let ok = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: ok,
+                    op: "And".into(),
+                    lhs: c_lo,
+                    rhs: c_hi,
+                    ty: MirType::Bool,
+                    proved_no_overflow: false,
+                });
+                let ok_bb = self.new_block("pat_rng_ok");
+                self.set_term(MirTerminator::Branch {
+                    cond: ok,
+                    then_bb: ok_bb,
+                    then_args: Vec::new(),
+                    else_bb: fail_bb,
+                    else_args: Vec::new(),
+                });
+                self.switch_to(ok_bb);
+            }
+            Pattern::Bind { name, pat, .. } => {
+                self.lower_pattern_test_and_bind(val, pat, fail_bb);
+                if name != "_" {
+                    let vty = self.val_types.get(&val).copied().unwrap_or(MirType::Any);
+                    let slot = self.alloc_local_slot(name, vty);
+                    if let Some(&spec) = self.val_int_specs.get(&val) {
+                        self.local_int_specs.insert(slot.clone(), spec);
+                    }
+                    if let Some(rn) = self.val_records.get(&val).cloned() {
+                        self.local_records.insert(slot.clone(), rn);
+                    }
+                    self.emit(MirInst::StoreLocal { name: slot, val });
+                }
+            }
         }
     }
 
@@ -2675,6 +3359,7 @@ impl<'a> FnLowerer<'a> {
                                 span: sp,
                             },
                             Stmt::For {
+                                label: None,
                                 binding: ForBinding::Ident(elem_n.clone()),
                                 iter: recv_ident.clone(),
                                 step: None,
@@ -2759,6 +3444,7 @@ impl<'a> FnLowerer<'a> {
                                 span: sp,
                             },
                             Stmt::For {
+                                label: None,
                                 binding: ForBinding::Ident(elem_n.clone()),
                                 iter: recv_ident.clone(),
                                 step: None,
@@ -3007,6 +3693,7 @@ impl<'a> FnLowerer<'a> {
                                 span: sp,
                             },
                             Stmt::For {
+                                label: None,
                                 binding: ForBinding::Ident(elem_n.clone()),
                                 iter: recv_ident,
                                 step: None,
@@ -3063,6 +3750,7 @@ impl<'a> FnLowerer<'a> {
                                 span: sp,
                             },
                             Stmt::For {
+                                label: None,
                                 binding: ForBinding::Ident(elem_n.clone()),
                                 iter: recv_ident,
                                 step: None,
@@ -3081,7 +3769,7 @@ impl<'a> FnLowerer<'a> {
                                                             value: Expr { kind: ExprKind::Bool(is_any), span: sp },
                                                             span: sp,
                                                         },
-                                                        Stmt::Break { span: sp },
+                                                        Stmt::Break { label: None, value: None, span: sp },
                                                     ],
                                                     tail: None,
                                                     span: sp,
@@ -3560,6 +4248,12 @@ fn collect_bound_slots_in_expr(
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             collect_bound_slots_in_block(var_map, b, out)
         }
+        ExprKind::Loop { invariants, body, .. } => {
+            for inv in invariants {
+                collect_bound_slots_in_expr(var_map, inv, out);
+            }
+            collect_bound_slots_in_block(var_map, body, out);
+        }
         ExprKind::Lambda { params, body, .. } => {
             let mut inner = var_map.clone();
             for p in params {
@@ -3780,6 +4474,8 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
     fn_ret_types.insert("print".into(), MirType::Unit);
     let mut fn_ret_int_specs: BTreeMap<String, (u8, bool)> = BTreeMap::new();
     let mut fn_ret_records: BTreeMap<String, String> = BTreeMap::new();
+    let mut fn_ret_ast: BTreeMap<String, TypeExpr> = BTreeMap::new();
+    let mut from_impls: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut fn_overloads: BTreeMap<String, Vec<(String, Vec<MirType>, Option<MirType>)>> =
         BTreeMap::new();
     let mut fn_variadic: BTreeMap<String, (usize, MirType)> = BTreeMap::new();
@@ -3819,6 +4515,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
                     .unwrap_or(MirType::Unit);
                 fn_ret_types.insert(mir_name.clone(), rt);
                 if let Some(ret_ast) = &f.ret_ty {
+                    fn_ret_ast.insert(mir_name.clone(), ret_ast.clone());
                     if let Some(spec) = resolve_int_cast_spec(ret_ast, &aliases, &refined_aliases) {
                         fn_ret_int_specs.insert(mir_name.clone(), spec);
                     }
@@ -3837,6 +4534,13 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
                     } else {
                         base_qname
                     };
+                    if let Some(TypeExpr::Named { name: iname, args: iargs, .. }) = &imp.interface {
+                        if iname == "From" && m.name == "from" {
+                            if let Some(src_ty) = iargs.first() {
+                                from_impls.insert((tname.clone(), src_ty.display_name()), qname.clone());
+                            }
+                        }
+                    }
                     let rt = m
                         .ret_ty
                         .as_ref()
@@ -3844,6 +4548,12 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
                         .unwrap_or(MirType::Unit);
                     fn_ret_types.insert(qname.clone(), rt);
                     if let Some(ret_ast) = &m.ret_ty {
+                        let eff_ret_ast = if ret_ast.display_name() == "Self" {
+                            imp.target_ty.clone()
+                        } else {
+                            ret_ast.clone()
+                        };
+                        fn_ret_ast.insert(qname.clone(), eff_ret_ast);
                         if let Some(spec) =
                             resolve_int_cast_spec(ret_ast, &aliases, &refined_aliases)
                         {
@@ -3905,6 +4615,19 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
 
     let mut functions = Vec::new();
     for (full_name, f, self_record_ty) in lower_fn_list {
+        let cur_ret_ast = f.ret_ty.as_ref().map(|rt| {
+            if rt.display_name() == "Self" {
+                if let Some(sr) = &self_record_ty {
+                    return TypeExpr::Named {
+                        name: sr.clone(),
+                        version: None,
+                        args: Vec::new(),
+                        span: Span::default(),
+                    };
+                }
+            }
+            rt.clone()
+        });
         let mut lowerer = FnLowerer::new(
             &full_name,
             hints,
@@ -3923,6 +4646,10 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             &enum_variants,
             &known_type_names,
             &inout_self_methods,
+            &from_impls,
+            &fn_ret_ast,
+            self_record_ty.clone(),
+            cur_ret_ast,
         );
         let mut param_types = Vec::with_capacity(f.params.len());
         for p in &f.params {
@@ -3934,6 +4661,21 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
                 if let Some(spec) = resolve_int_cast_spec(&p.ty, &aliases, &refined_aliases) {
                     lowerer.local_int_specs.insert(slot.clone(), spec);
                 }
+                let p_ast = if p.ty.display_name() == "Self" {
+                    if let Some(sr) = &self_record_ty {
+                        TypeExpr::Named {
+                            name: sr.clone(),
+                            version: None,
+                            args: Vec::new(),
+                            span: Span::default(),
+                        }
+                    } else {
+                        p.ty.clone()
+                    }
+                } else {
+                    p.ty.clone()
+                };
+                lowerer.local_ast_types.insert(slot.clone(), p_ast);
             }
             if p.name == "self" {
                 if let Some(sr) = &self_record_ty {
@@ -3955,6 +4697,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             .as_ref()
             .map(|t| resolve_mir_type(t, &aliases))
             .unwrap_or(MirType::Unit);
+        lowerer.pending_expected_ast = lowerer.cur_fn_ret_ast.clone();
         let tail = lowerer.lower_block(&f.body);
         if !lowerer.cur_terminated {
             let ret_v = if ret_mir_ty == MirType::Unit {

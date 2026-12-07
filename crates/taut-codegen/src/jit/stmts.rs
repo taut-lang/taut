@@ -722,24 +722,72 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     last = v;
                     break;
                 }
-                Stmt::Break { .. } => {
-                    let (exit_blk, rc_depth, temp_depth) = self
-                        .loop_stack
-                        .last()
-                        .map(|l| (l.exit_blk, l.rc_scope_depth, l.temp_scope_depth))
-                        .ok_or_else(|| "`break` used outside of `while` loop".to_string())?;
+                Stmt::Break { label, value, .. } => {
+                    let target = if let Some(lbl) = label {
+                        self.loop_stack
+                            .iter()
+                            .rev()
+                            .find(|l| l.label.as_deref() == Some(lbl.as_str()))
+                    } else {
+                        self.loop_stack.last()
+                    };
+                    let (exit_blk, rc_depth, temp_depth, res_var, res_is_rc, res_expected) = target
+                        .map(|l| {
+                            (
+                                l.exit_blk,
+                                l.rc_scope_depth,
+                                l.temp_scope_depth,
+                                l.res_var,
+                                l.res_is_rc,
+                                l.res_expected.clone(),
+                            )
+                        })
+                        .ok_or_else(|| "`break` used outside of loop".to_string())?;
+                    if let Some(vexpr) = value {
+                        if let Some(rv) = res_var {
+                            let val = if res_is_rc {
+                                self.lower_expr_owned(vexpr, res_expected.as_ref())?
+                            } else {
+                                let mut btemps = Vec::new();
+                                let v = self.lower_expr_borrowed_expected(
+                                    vexpr,
+                                    res_expected.as_ref(),
+                                    &mut btemps,
+                                )?;
+                                if !self.terminated {
+                                    self.flush_temps(&btemps);
+                                }
+                                v
+                            };
+                            if self.terminated {
+                                break;
+                            }
+                            self.builder.def_var(rv, val);
+                        } else {
+                            let _ = self.lower_expr_discarded(vexpr)?;
+                            if self.terminated {
+                                break;
+                            }
+                        }
+                    }
                     self.emit_cleanup_temp_scopes_from(temp_depth);
                     self.emit_cleanup_scopes_from(rc_depth, None);
                     self.builder.ins().jump(exit_blk, &[]);
                     self.terminated = true;
                     break;
                 }
-                Stmt::Continue { .. } => {
-                    let (hdr_blk, rc_depth, temp_depth) = self
-                        .loop_stack
-                        .last()
+                Stmt::Continue { label, .. } => {
+                    let target = if let Some(lbl) = label {
+                        self.loop_stack
+                            .iter()
+                            .rev()
+                            .find(|l| l.label.as_deref() == Some(lbl.as_str()))
+                    } else {
+                        self.loop_stack.last()
+                    };
+                    let (hdr_blk, rc_depth, temp_depth) = target
                         .map(|l| (l.hdr_blk, l.rc_scope_depth, l.temp_scope_depth))
-                        .ok_or_else(|| "`continue` used outside of `while` loop".to_string())?;
+                        .ok_or_else(|| "`continue` used outside of loop".to_string())?;
                     self.emit_cleanup_temp_scopes_from(temp_depth);
                     self.emit_cleanup_scopes_from(rc_depth, None);
                     self.builder.ins().jump(hdr_blk, &[]);
@@ -768,7 +816,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     self.builder.switch_to_block(cont_blk);
                     self.builder.seal_block(cont_blk);
                 }
-                Stmt::While { cond, body, .. } => {
+                Stmt::While { label, cond, body, .. } => {
                     let hdr = self.builder.create_block();
                     let loop_blk = self.builder.create_block();
                     let exit_blk = self.builder.create_block();
@@ -792,10 +840,14 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     self.builder.seal_block(loop_blk);
 
                     self.loop_stack.push(LoopCtx {
+                        label: label.clone(),
                         hdr_blk: hdr,
                         exit_blk,
                         rc_scope_depth: self.rc_scopes.len(),
                         temp_scope_depth: self.temp_rc_scopes.len(),
+                        res_var: None,
+                        res_is_rc: false,
+                        res_expected: None,
                     });
                     let _ = self.lower_block(body, false, None)?;
                     self.loop_stack.pop();
@@ -1042,8 +1094,60 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 self.lower_match(scrutinee, arms, true, expected_ty.or(fallback.as_ref()))
             }
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, true, expected_ty),
+            ExprKind::Loop { label, body, .. } => {
+                let is_rc = self.expr_produces_rc(expr)
+                    || expected_ty.is_some_and(|t| {
+                        is_rc_type_expr(t, self.alias_bases, self.record_names, self.enum_names)
+                    });
+                self.lower_loop(label.as_deref(), body, true, is_rc, expected_ty)
+            }
             _ => self.lower_expr_fresh(expr, expected_ty),
         }
+    }
+
+    pub(super) fn lower_loop(
+        &mut self,
+        label: Option<&str>,
+        body: &Block,
+        want_value: bool,
+        res_is_rc: bool,
+        expected_ty: Option<&TypeExpr>,
+    ) -> Result<Value, String> {
+        let res_var = if want_value {
+            let rv = self.builder.declare_var(types::I64);
+            let z = self.builder.ins().iconst(types::I64, 0);
+            self.builder.def_var(rv, z);
+            Some(rv)
+        } else {
+            None
+        };
+        let hdr = self.builder.create_block();
+        let exit_blk = self.builder.create_block();
+        self.builder.ins().jump(hdr, &[]);
+        self.builder.switch_to_block(hdr);
+        self.loop_stack.push(LoopCtx {
+            label: label.map(String::from),
+            hdr_blk: hdr,
+            exit_blk,
+            rc_scope_depth: self.rc_scopes.len(),
+            temp_scope_depth: self.temp_rc_scopes.len(),
+            res_var,
+            res_is_rc: want_value && res_is_rc,
+            res_expected: expected_ty.cloned(),
+        });
+        let _ = self.lower_block(body, false, None)?;
+        self.loop_stack.pop();
+        if !self.terminated {
+            self.builder.ins().jump(hdr, &[]);
+        }
+        self.terminated = false;
+        self.builder.seal_block(hdr);
+        self.builder.switch_to_block(exit_blk);
+        self.builder.seal_block(exit_blk);
+        Ok(match res_var {
+            Some(rv) => self.builder.use_var(rv),
+            None => self.builder.ins().iconst(types::I64, 0),
+        })
     }
 
     pub(super) fn lower_expr_discarded(&mut self, expr: &Expr) -> Result<Value, String> {
@@ -1055,6 +1159,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
             } => self.lower_if(cond, then_block, else_branch.as_deref(), false, None),
             ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, false, None),
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, false, None),
+            ExprKind::Loop { label, body, .. } => self.lower_loop(label.as_deref(), body, false, false, None),
             _ => {
                 let mut temps = Vec::new();
                 let v = self.lower_expr_borrowed(expr, &mut temps)?;
@@ -1283,6 +1388,15 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 }
                 Ok(v)
             }
+            ExprKind::Loop { label, body, .. } => {
+                let want_owned = self.expr_produces_rc(expr);
+                let inferred = want_owned.then(|| self.infer_expr_type(expr));
+                let v = self.lower_loop(label.as_deref(), body, true, want_owned, inferred.as_ref())?;
+                if want_owned && !self.terminated {
+                    temps.push(v);
+                }
+                Ok(v)
+            }
             ExprKind::Call { callee, args }
                 if args.len() == 1
                     && matches!(
@@ -1442,6 +1556,37 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 self.builder.ins().brif(eq, ok_b, &[], fail_b, &[]);
                 self.builder.switch_to_block(ok_b);
                 self.builder.seal_block(ok_b);
+                Ok(())
+            }
+            Pattern::Range { start, end, inclusive, .. } => {
+                let is_unsigned = matches!(
+                    &base,
+                    TypeExpr::Named { name, .. }
+                        if matches!(name.as_str(), "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte")
+                );
+                let lo = self.builder.ins().iconst(types::I64, *start);
+                let hi = self.builder.ins().iconst(types::I64, *end);
+                let ge_cc = if is_unsigned { IntCC::UnsignedGreaterThanOrEqual } else { IntCC::SignedGreaterThanOrEqual };
+                let hi_cc = match (is_unsigned, *inclusive) {
+                    (true, true) => IntCC::UnsignedLessThanOrEqual,
+                    (true, false) => IntCC::UnsignedLessThan,
+                    (false, true) => IntCC::SignedLessThanOrEqual,
+                    (false, false) => IntCC::SignedLessThan,
+                };
+                let c_lo = self.builder.ins().icmp(ge_cc, val, lo);
+                let c_hi = self.builder.ins().icmp(hi_cc, val, hi);
+                let ok = self.builder.ins().band(c_lo, c_hi);
+                let ok_b = self.builder.create_block();
+                self.builder.ins().brif(ok, ok_b, &[], fail_b, &[]);
+                self.builder.switch_to_block(ok_b);
+                self.builder.seal_block(ok_b);
+                Ok(())
+            }
+            Pattern::Bind { name, pat, .. } => {
+                self.emit_pattern_check(val, ty, pat, fail_b, bindings)?;
+                if name != "_" {
+                    bindings.push((name.clone(), val, ty.clone()));
+                }
                 Ok(())
             }
             Pattern::Bool(b, _) => {

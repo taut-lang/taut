@@ -8,6 +8,8 @@ pub enum TokenKind {
     Float(u64),
     Str(String),
     FStr(String),
+    /// Loop label such as `'outer` (stores the label name without leading `'`).
+    Label(String),
 
     // Core Keywords (36 pure, general-purpose keywords; domain/contract words are attributes or contextual!)
     Import,
@@ -786,6 +788,34 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                     kind,
                     span: mk_span(start, i, line, scol),
                 });
+            }
+            '\'' => {
+                let start = i;
+                let scol = col;
+                i += 1;
+                col += 1;
+                let name_start = i;
+                if i < bytes.len() && ((bytes[i] as char).is_ascii_alphabetic() || bytes[i] == b'_') {
+                    while i < bytes.len() {
+                        let c = bytes[i] as char;
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            i += 1;
+                            col += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let lbl = src[name_start..i].to_string();
+                    tokens.push(Token {
+                        kind: TokenKind::Label(lbl),
+                        span: mk_span(start, i, line, scol),
+                    });
+                } else {
+                    return Err(ParseError {
+                        message: "expected loop label identifier after `'` (for byte literals use `b'...'`)".into(),
+                        span: mk_span(start, i, line, scol),
+                    });
+                }
             }
             _ => {
                 let start = i;

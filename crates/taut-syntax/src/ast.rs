@@ -222,6 +222,8 @@ pub struct InterfaceDecl {
     pub type_param_bounds: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub type_param_where: BTreeMap<String, Expr>,
+    #[serde(default)]
+    pub supertraits: Vec<TypeExpr>,
     pub assoc_types: Vec<String>,
     pub methods: Vec<InterfaceMethodDecl>,
     pub span: Span,
@@ -713,27 +715,37 @@ pub enum Stmt {
         span: Span,
     },
     While {
+        #[serde(default)]
+        label: Option<String>,
         cond: Expr,
         invariants: Vec<Expr>,
-        decreases: Option<Expr>,
+        decreases: Option<Box<Expr>>,
         body: Block,
         span: Span,
     },
     For {
+        #[serde(default)]
+        label: Option<String>,
         binding: ForBinding,
         iter: Expr,
         step: Option<Box<Expr>>,
         #[serde(default)]
         invariants: Vec<Expr>,
         #[serde(default)]
-        decreases: Option<Expr>,
+        decreases: Option<Box<Expr>>,
         body: Block,
         span: Span,
     },
     Break {
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        value: Option<Box<Expr>>,
         span: Span,
     },
     Continue {
+        #[serde(default)]
+        label: Option<String>,
         span: Span,
     },
     Defer {
@@ -873,6 +885,13 @@ pub enum ExprKind {
         arms: Vec<MatchArm>,
     },
     Block(Block),
+    Loop {
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        invariants: Vec<Expr>,
+        body: Box<Block>,
+    },
     Await(Box<Expr>),
     Old(Box<Expr>),
     Quantifier {
@@ -926,6 +945,35 @@ pub enum Pattern {
         has_rest: bool,
         span: Span,
     },
+    Range {
+        start: i64,
+        end: i64,
+        inclusive: bool,
+        span: Span,
+    },
+    Bind {
+        name: String,
+        pat: Box<Pattern>,
+        span: Span,
+    },
+}
+
+impl Pattern {
+    pub fn span(&self) -> Span {
+        match self {
+            Pattern::Wildcard(s)
+            | Pattern::Int(_, s)
+            | Pattern::Bool(_, s)
+            | Pattern::Str(_, s)
+            | Pattern::Ident(_, s)
+            | Pattern::Tuple(_, s)
+            | Pattern::Variant { span: s, .. }
+            | Pattern::VariantMulti { span: s, .. }
+            | Pattern::Record { span: s, .. }
+            | Pattern::Range { span: s, .. }
+            | Pattern::Bind { span: s, .. } => *s,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -11331,3 +11331,204 @@ pub fn bad(x Int) Int {
             bad_ptr_rep.diagnostics
         );
     }
+
+    #[test]
+    fn round8_batch_c_patterns_labels_supertraits_from_index_and_dot_len_contracts() {
+        // 1. Range & `@` binding interval narrowing (proves nonzero divisor `100 / n`!) + UInt8 exhaustiveness
+        let ok_pat = parse(r#"
+pub pure fn safe_div_by_range(x Int) Int {
+    match x {
+        n @ 1..=10 => 100 / n
+        _ => 0
+    }
+}
+
+pub pure fn byte_half(b UInt8) Int {
+    match b {
+        0..=127 => 0
+        128..=255 => 1
+    }
+}
+"#).unwrap();
+        let ok_pat_rep = check_program(&ok_pat);
+        assert!(ok_pat_rep.ok, "range/@ narrowing & UInt8 exhaustiveness failed: {:?}", ok_pat_rep.diagnostics);
+
+        let bad_pat = parse(r#"
+pub pure fn byte_gap(b UInt8) Int {
+    match b {
+        0..=127 => 0
+        129..=255 => 1
+    }
+}
+"#).unwrap();
+        let bad_pat_rep = check_program(&bad_pat);
+        assert!(
+            !bad_pat_rep.ok && bad_pat_rep.diagnostics.iter().any(|d| d.code == "E0301" && d.message.contains("128")),
+            "missing UInt8 byte 128 must trigger E0301 mentioning 128: {:?}",
+            bad_pat_rep.diagnostics
+        );
+
+        // 2. Labeled loops: unknown label -> E0201; value break in while -> E0205
+        let bad_lbl = parse(r#"
+pub fn f() Int {
+    'outer: while true {
+        break 'missing
+    }
+    0
+}
+"#).unwrap();
+        let bad_lbl_rep = check_program(&bad_lbl);
+        assert!(
+            !bad_lbl_rep.ok && bad_lbl_rep.diagnostics.iter().any(|d| d.code == "E0201"),
+            "unknown break label must trigger E0201: {:?}",
+            bad_lbl_rep.diagnostics
+        );
+
+        let bad_val_br = parse(r#"
+pub fn f() Int {
+    while true {
+        break 42
+    }
+    0
+}
+"#).unwrap();
+        let bad_val_br_rep = check_program(&bad_val_br);
+        assert!(
+            !bad_val_br_rep.ok && bad_val_br_rep.diagnostics.iter().any(|d| d.code == "E0205"),
+            "value break in while must trigger E0205: {:?}",
+            bad_val_br_rep.diagnostics
+        );
+
+        // 3. Interface supertraits: missing supertrait -> E0501; generic `T Sub` can call Super method!
+        let ok_sup = parse(r#"
+interface Base { pure fn id(self) Int }
+interface Sub: Base { pure fn tag(self) Int }
+record Item { v Int }
+impl Base for Item { pure fn id(self) Int { self.v } }
+impl Sub for Item { pure fn tag(self) Int { self.v + 1 } }
+pub pure fn use_sub[T Sub](x T) Int { x.id() + x.tag() }
+"#).unwrap();
+        let ok_sup_rep = check_program(&ok_sup);
+        assert!(ok_sup_rep.ok, "supertrait impl & bound failed: {:?}", ok_sup_rep.diagnostics);
+
+        let bad_sup = parse(r#"
+interface Base { pure fn id(self) Int }
+interface Sub: Base { pure fn tag(self) Int }
+record Item { v Int }
+impl Sub for Item { pure fn tag(self) Int { self.v } }
+"#).unwrap();
+        let bad_sup_rep = check_program(&bad_sup);
+        assert!(
+            !bad_sup_rep.ok && bad_sup_rep.diagnostics.iter().any(|d| d.code == "E0501"),
+            "missing supertrait impl must trigger E0501: {:?}",
+            bad_sup_rep.diagnostics
+        );
+
+        // 4. `From[T]` + `?` negative control (no `From` impl -> E0205) & `.into()` negative control
+        let bad_try = parse(r#"
+record E1 { x Int }
+record E2 { y Int }
+pure fn inner() Result[Int, E1] { Err(E1 { x = 1 }) }
+pub pure fn outer() Result[Int, E2] {
+    let v = inner()?
+    Ok(v)
+}
+"#).unwrap();
+        let bad_try_rep = check_program(&bad_try);
+        assert!(
+            !bad_try_rep.ok && bad_try_rep.diagnostics.iter().any(|d| d.code == "E0205"),
+            "`?` without From impl must trigger E0205: {:?}",
+            bad_try_rep.diagnostics
+        );
+
+        // 5. Nested in-place mutation immutability check (E0203)
+        let bad_mut = parse(r#"
+record Pt { x Int }
+pub fn f() Int {
+    let xs List[List[Int]] = [[1]]
+    xs[0].push(2)
+    xs[0][0] = 9
+    let pts List[Pt] = [Pt { x = 1 }]
+    pts[0].x = 5
+    0
+}
+"#).unwrap();
+        let bad_mut_rep = check_program(&bad_mut);
+        assert!(
+            !bad_mut_rep.ok && bad_mut_rep.diagnostics.iter().filter(|d| d.code == "E0203").count() >= 3,
+            "immutable nested mutation must trigger >=3 E0203 diagnostics: {:?}",
+            bad_mut_rep.diagnostics
+        );
+
+        // 6. `.len()` in `where`, `requires`, `ensures`, `invariant`, and `while i < xs.len()` bounds elision!
+        let dot_len_ok = parse(r#"
+pub record NonEmpty {
+    items List[Int] where self.items.len() > 0
+}
+
+pub pure fn first_elem(xs List[Int]) Int
+    requires xs.len() > 0
+{
+    xs[0]
+}
+
+pub pure fn sum_list(xs List[Int]) Int {
+    var total = 0
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0 && i <= xs.len()
+    {
+        total += xs[i]
+        i += 1
+    }
+    total
+}
+
+pub pure fn copy_same_len(xs List[Int]) List[Int]
+    ensures result.len() == xs.len()
+{
+    var out List[Int] = []
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0 && i <= xs.len() && out.len() == i
+    {
+        out = push(out, xs[i])
+        i += 1
+    }
+    out
+}
+"#).unwrap();
+        let dot_len_rep = check_program(&dot_len_ok);
+        assert!(
+            dot_len_rep.ok,
+            "OOP `.len()` in contracts & while-bounds must verify cleanly: {:?}",
+            dot_len_rep.diagnostics
+        );
+        assert!(
+            !dot_len_rep.proved_safe_indices.is_empty(),
+            "expected bounds-check elision on `xs[0]` and `xs[i]` with `xs.len()`!"
+        );
+
+        let dot_len_bad = parse(r#"
+pub pure fn wrong_dot_len(xs List[Int]) List[Int]
+    ensures result.len() == xs.len() + 1
+{
+    var out List[Int] = []
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0 && i <= xs.len() && out.len() == i
+    {
+        out = push(out, xs[i])
+        i += 1
+    }
+    out
+}
+"#).unwrap();
+        let dot_len_bad_rep = check_program(&dot_len_bad);
+        assert!(
+            !dot_len_bad_rep.ok
+                && dot_len_bad_rep.diagnostics.iter().any(|d| d.code == "V1004" || d.code == "V1005"),
+            "false `result.len() == xs.len() + 1` postcondition MUST be rejected: {:?}",
+            dot_len_bad_rep.diagnostics
+        );
+    }

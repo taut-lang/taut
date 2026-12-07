@@ -36,13 +36,34 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    #[inline(never)]
+    fn eval_loop_env(
+        &mut self,
+        label: Option<&str>,
+        body: &Block,
+        env: &mut BTreeMap<String, CtVal>,
+    ) -> Result<CtVal, Flow> {
+        loop {
+            self.tick()?;
+            match self.eval_block_env(body, env) {
+                Ok(_) => {}
+                Err(Flow::Continue(None)) => {}
+                Err(Flow::Continue(Some(ref l))) if label == Some(l.as_str()) => {}
+                Err(Flow::Break(b)) if b.0.is_none() || b.0.as_deref() == label => {
+                    return Ok(b.1.unwrap_or(CtVal::Unit));
+                }
+                Err(other) => return Err(other),
+            }
+        }
+    }
+
     pub(super) fn eval_block(&mut self, blk: &Block) -> Result<CtVal, String> {
         let mut env = BTreeMap::new();
         match self.eval_block_env(blk, &mut env) {
             Ok(v) | Err(Flow::Return(v)) => Ok(v),
             Err(Flow::Err(e)) => Err(e),
-            Err(Flow::Break) => Err("`break` outside loop in comptime".into()),
-            Err(Flow::Continue) => Err("`continue` outside loop in comptime".into()),
+            Err(Flow::Break(..)) => Err("`break` outside loop in comptime".into()),
+            Err(Flow::Continue(..)) => Err("`continue` outside loop in comptime".into()),
         }
     }
 
@@ -51,7 +72,7 @@ impl<'a> Evaluator<'a> {
         match self.eval_expr_env(expr, &mut env) {
             Ok(v) | Err(Flow::Return(v)) => Ok(v),
             Err(Flow::Err(e)) => Err(e),
-            Err(Flow::Break | Flow::Continue) => Err("unexpected loop control in comptime expr".into()),
+            Err(Flow::Break(..) | Flow::Continue(..)) => Err("unexpected loop control in comptime expr".into()),
         }
     }
 
@@ -75,7 +96,7 @@ impl<'a> Evaluator<'a> {
         let res = match self.eval_block_env(&f.body, &mut env) {
             Ok(v) | Err(Flow::Return(v)) => Ok(v),
             Err(Flow::Err(e)) => Err(e),
-            Err(Flow::Break | Flow::Continue) => Err("unexpected loop control in comptime fn".into()),
+            Err(Flow::Break(..) | Flow::Continue(..)) => Err("unexpected loop control in comptime fn".into()),
         };
         self.depth -= 1;
         res
@@ -157,27 +178,35 @@ impl<'a> Evaluator<'a> {
                     };
                     return Err(Flow::Return(v));
                 }
-                Stmt::Break { .. } => return Err(Flow::Break),
-                Stmt::Continue { .. } => return Err(Flow::Continue),
+                Stmt::Break { label, value, .. } => {
+                    let v = match value {
+                        Some(e) => Some(self.eval_expr_env(e, env)?),
+                        None => None,
+                    };
+                    return Err(Flow::Break(Box::new((label.clone(), v))));
+                }
+                Stmt::Continue { label, .. } => return Err(Flow::Continue(label.clone())),
                 Stmt::Assert { cond, span } => {
                     let v = self.eval_expr_env(cond, env)?;
                     if !matches!(v, CtVal::Bool(true)) {
                         return Err(Flow::Err(format!("comptime assertion failed at {}", span)));
                     }
                 }
-                Stmt::While { cond, body, .. } => loop {
+                Stmt::While { label, cond, body, .. } => loop {
                     self.tick()?;
                     let c = self.eval_expr_env(cond, env)?;
                     if !matches!(c, CtVal::Bool(true)) {
                         break;
                     }
                     match self.eval_block_env(body, env) {
-                        Ok(_) | Err(Flow::Continue) => {}
-                        Err(Flow::Break) => break,
+                        Ok(_) => {}
+                        Err(Flow::Continue(None)) => {}
+                        Err(Flow::Continue(Some(ref l))) if label.as_deref() == Some(l.as_str()) => {}
+                        Err(Flow::Break(b)) if b.0.is_none() || b.0.as_deref() == label.as_deref() => break,
                         Err(other) => return Err(other),
                     }
                 },
-                Stmt::For { binding, iter, step, body, .. } => {
+                Stmt::For { label, binding, iter, step, body, .. } => {
                     let items: Vec<CtVal> = match &iter.kind {
                         ExprKind::Range { start, end } => {
                             let s = expect_int(&self.eval_expr_env(start, env)?)?;
@@ -231,8 +260,10 @@ impl<'a> Evaluator<'a> {
                             _ => {}
                         }
                         match self.eval_block_env(body, env) {
-                            Ok(_) | Err(Flow::Continue) => {}
-                            Err(Flow::Break) => break,
+                            Ok(_) => {}
+                            Err(Flow::Continue(None)) => {}
+                            Err(Flow::Continue(Some(ref l))) if label.as_deref() == Some(l.as_str()) => {}
+                            Err(Flow::Break(b)) if b.0.is_none() || b.0.as_deref() == label.as_deref() => break,
                             Err(other) => return Err(other),
                         }
                     }
@@ -481,6 +512,7 @@ impl<'a> Evaluator<'a> {
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
                 self.eval_block_env(b, env)
             }
+            ExprKind::Loop { label, body, .. } => self.eval_loop_env(label.as_deref(), body, env),
             ExprKind::Match { scrutinee, arms } => {
                 let sv = self.eval_expr_env(scrutinee, env)?;
                 for arm in arms {
@@ -2497,6 +2529,23 @@ pub(super) fn match_ct_pattern(pat: &Pattern, val: &CtVal, bindings: &mut BTreeM
                     .get(fname)
                     .is_some_and(|fv| match_ct_pattern(subpat, fv, bindings))
             })
+        }
+        (Pattern::Range { start, end, inclusive, .. }, CtVal::Int(v)) => {
+            if *inclusive {
+                *v >= *start && *v <= *end
+            } else {
+                *v >= *start && *v < *end
+            }
+        }
+        (Pattern::Bind { name, pat: inner, .. }, v) => {
+            if match_ct_pattern(inner, v, bindings) {
+                if name != "_" {
+                    bindings.insert(name.clone(), v.clone());
+                }
+                true
+            } else {
+                false
+            }
         }
         _ => false,
     }

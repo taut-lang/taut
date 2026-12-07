@@ -924,6 +924,12 @@ fn collect_pattern_bindings(pat: &Pattern, out: &mut Vec<String>) {
                 collect_pattern_bindings(p, out);
             }
         }
+        Pattern::Bind { name, pat, .. } => {
+            if name != "_" {
+                out.push(name.clone());
+            }
+            collect_pattern_bindings(pat, out);
+        }
         _ => {}
     }
 }
@@ -936,7 +942,8 @@ fn shader_pattern_supported(pattern: &Pattern, value: &Expr, alternatives: bool)
             && ps.iter().zip(xs).all(|(p, x)| shader_pattern_supported(p, x, alternatives)),
         (_, ExprKind::Tuple(_)) => false,
         (Pattern::Ident(_, _), _) => !alternatives,
-        (Pattern::Int(_, _) | Pattern::Bool(_, _), _) => true,
+        (Pattern::Bind { pat: inner, .. }, _) => !alternatives && shader_pattern_supported(inner, value, alternatives),
+        (Pattern::Int(_, _) | Pattern::Range { .. } | Pattern::Bool(_, _), _) => true,
         _ => false,
     }
 }
@@ -2368,8 +2375,9 @@ impl<'a> GpuDeviceInliner<'a> {
                     span: *span,
                 });
             }
-            Stmt::While { cond, invariants, decreases, body, span } => {
+            Stmt::While { label, cond, invariants, decreases, body, span } => {
                 out.push(Stmt::While {
+                    label: label.clone(),
                     cond: self.inline_expr(cond, depth),
                     invariants: invariants.clone(),
                     decreases: decreases.clone(),
@@ -2377,8 +2385,9 @@ impl<'a> GpuDeviceInliner<'a> {
                     span: *span,
                 });
             }
-            Stmt::For { binding, iter, step, invariants, decreases, body, span } => {
+            Stmt::For { label, binding, iter, step, invariants, decreases, body, span } => {
                 out.push(Stmt::For {
+                    label: label.clone(),
                     binding: binding.clone(),
                     iter: self.inline_expr(iter, depth),
                     step: step.as_deref().map(|e| Box::new(self.inline_expr(e, depth))),
@@ -2535,16 +2544,19 @@ impl<'a> GpuDeviceInliner<'a> {
                         span: *span,
                     });
                 }
-                Stmt::While { cond, invariants, decreases, body, span } => {
+                Stmt::While { label, cond, invariants, decreases, body, span } => {
                     stmts.push(Stmt::While {
+                        label: label.clone(),
                         cond: self.rename_expr(cond, prefix, &cur_env),
                         invariants: invariants.iter().map(|e| self.rename_expr(e, prefix, &cur_env)).collect(),
-                        decreases: decreases.as_ref().map(|e| self.rename_expr(e, prefix, &cur_env)),
+                        decreases: decreases
+                            .as_deref()
+                            .map(|e| Box::new(self.rename_expr(e, prefix, &cur_env))),
                         body: self.rename_block(body, prefix, &cur_env),
                         span: *span,
                     });
                 }
-                Stmt::For { binding, iter, step, invariants, decreases, body, span } => {
+                Stmt::For { label, binding, iter, step, invariants, decreases, body, span } => {
                     let ni = self.rename_expr(iter, prefix, &cur_env);
                     let ns = step.as_deref().map(|e| Box::new(self.rename_expr(e, prefix, &cur_env)));
                     let mut b_env = cur_env.clone();
@@ -2573,11 +2585,14 @@ impl<'a> GpuDeviceInliner<'a> {
                         ),
                     };
                     stmts.push(Stmt::For {
+                        label: label.clone(),
                         binding: new_binding,
                         iter: ni,
                         step: ns,
                         invariants: invariants.iter().map(|e| self.rename_expr(e, prefix, &b_env)).collect(),
-                        decreases: decreases.as_ref().map(|e| self.rename_expr(e, prefix, &b_env)),
+                        decreases: decreases
+                            .as_deref()
+                            .map(|e| Box::new(self.rename_expr(e, prefix, &b_env))),
                         body: self.rename_block(body, prefix, &b_env),
                         span: *span,
                     });
@@ -2902,8 +2917,9 @@ pub fn fold_gpu_target_capabilities(
                         }
                     }
                 }
-                Stmt::While { cond, invariants, decreases, body, span } => {
+                Stmt::While { label, cond, invariants, decreases, body, span } => {
                     out.push(Stmt::While {
+                        label: label.clone(),
                         cond: fold_expr(cond, has_sg, has_f16, is_wgsl),
                         invariants: invariants.clone(),
                         decreases: decreases.clone(),
@@ -2911,8 +2927,9 @@ pub fn fold_gpu_target_capabilities(
                         span: *span,
                     });
                 }
-                Stmt::For { binding, iter, step, invariants, decreases, body, span } => {
+                Stmt::For { label, binding, iter, step, invariants, decreases, body, span } => {
                     out.push(Stmt::For {
+                        label: label.clone(),
                         binding: binding.clone(),
                         iter: fold_expr(iter, has_sg, has_f16, is_wgsl),
                         step: step.as_deref().map(|e| Box::new(fold_expr(e, has_sg, has_f16, is_wgsl))),

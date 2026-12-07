@@ -1079,7 +1079,7 @@ impl Parser {
                     self.bump();
                     break;
                 }
-                let is_comptime = self.eat(&TokenKind::Comptime);
+                let is_comptime = self.eat(&TokenKind::Comptime) || self.eat(&TokenKind::Const);
                 let is_variadic = self.eat(&TokenKind::DotDotDot);
                 // Effect polymorphism parameter: `effect E` (ADR-0001 D04)
                 if !is_variadic && matches!(&self.peek().kind, TokenKind::Ident(s) if s == "effect") {
@@ -1138,6 +1138,13 @@ impl Parser {
         let start = self.expect(TokenKind::Interface)?.span;
         let (name, _) = self.expect_ident()?;
         let (type_params, type_param_bounds, type_param_where) = self.parse_type_params_with_bounds()?;
+        let mut supertraits = Vec::new();
+        if self.eat(&TokenKind::Colon) {
+            supertraits.push(self.parse_type_expr()?);
+            while self.eat(&TokenKind::Plus) {
+                supertraits.push(self.parse_type_expr()?);
+            }
+        }
         self.expect(TokenKind::LBrace)?;
         let mut assoc_types = Vec::new();
         let mut methods = Vec::new();
@@ -1153,6 +1160,7 @@ impl Parser {
                     type_params,
                     type_param_bounds,
                     type_param_where,
+                    supertraits,
                     assoc_types,
                     methods,
                     span: start.merge(end),
@@ -2057,6 +2065,9 @@ impl Parser {
             }
             if self.is_discard_stmt_start()
                 || self.is_phase_stmt_start()
+                || (matches!(self.peek().kind, TokenKind::Label(_))
+                    && self.peek_ahead_non_nl(1).kind == TokenKind::Colon
+                    && matches!(self.peek_ahead_non_nl(2).kind, TokenKind::While | TokenKind::For))
                 || matches!(
                     self.peek().kind,
                     TokenKind::Let
@@ -2462,7 +2473,8 @@ impl Parser {
                     span,
                 })
             }
-            TokenKind::For => self.parse_for_stmt(),
+            TokenKind::For => self.parse_for_stmt(None),
+            TokenKind::Label(_) => self.parse_labeled_stmt(),
             TokenKind::Return => {
                 let start = self.bump().span;
                 if matches!(
@@ -2495,111 +2507,9 @@ impl Parser {
                 let span = start.merge(body.span);
                 Ok(Stmt::Mutate { target, body, span })
             }
-            TokenKind::While => {
-                let start = self.bump().span;
-                if self.eat(&TokenKind::Let) {
-                    let pat = self.parse_pattern()?;
-                    self.expect(TokenKind::Eq)?;
-                    let scrutinee = self.parse_expr_no_struct_lit()?;
-                    let mut invariants = Vec::new();
-                    let mut decreases = None;
-                    loop {
-                        self.skip_newlines();
-                        if self.is_kw("invariant") {
-                            self.bump();
-                            invariants.push(self.parse_expr_no_struct_lit()?);
-                        } else if self.is_kw("decreases") {
-                            self.bump();
-                            decreases = Some(self.parse_expr_no_struct_lit()?);
-                        } else {
-                            break;
-                        }
-                    }
-                    let body = self.parse_block()?;
-                    let span = start.merge(body.span);
-                    let bspan = body.span;
-                    let match_expr = Expr {
-                        kind: ExprKind::Match {
-                            scrutinee: Box::new(scrutinee),
-                            arms: vec![
-                                MatchArm {
-                                    patterns: vec![pat],
-                                    guard: None,
-                                    body: Expr {
-                                        kind: ExprKind::Block(body),
-                                        span: bspan,
-                                    },
-                                    span: bspan,
-                                },
-                                MatchArm {
-                                    patterns: vec![Pattern::Wildcard(bspan)],
-                                    guard: None,
-                                    body: Expr {
-                                        kind: ExprKind::Block(Block {
-                                            stmts: vec![Stmt::Break { span: bspan }],
-                                            tail: None,
-                                            span: bspan,
-                                        }),
-                                        span: bspan,
-                                    },
-                                    span: bspan,
-                                },
-                            ],
-                        },
-                        span,
-                    };
-                    return Ok(Stmt::While {
-                        cond: Expr {
-                            kind: ExprKind::Bool(true),
-                            span: start,
-                        },
-                        invariants,
-                        decreases,
-                        body: Block {
-                            stmts: vec![Stmt::Expr {
-                                expr: match_expr,
-                                is_discard: false,
-                                span,
-                            }],
-                            tail: None,
-                            span,
-                        },
-                        span,
-                    });
-                }
-                let cond = self.parse_expr_no_struct_lit()?;
-                let mut invariants = Vec::new();
-                let mut decreases = None;
-                loop {
-                    self.skip_newlines();
-                    if self.is_kw("invariant") {
-                        self.bump();
-                        invariants.push(self.parse_expr_no_struct_lit()?);
-                    } else if self.is_kw("decreases") {
-                        self.bump();
-                        decreases = Some(self.parse_expr_no_struct_lit()?);
-                    } else {
-                        break;
-                    }
-                }
-                let body = self.parse_block()?;
-                let span = start.merge(body.span);
-                Ok(Stmt::While {
-                    cond,
-                    invariants,
-                    decreases,
-                    body,
-                    span,
-                })
-            }
-            TokenKind::Break => {
-                let span = self.bump().span;
-                Ok(Stmt::Break { span })
-            }
-            TokenKind::Continue => {
-                let span = self.bump().span;
-                Ok(Stmt::Continue { span })
-            }
+            TokenKind::While => self.parse_while_stmt(None),
+            TokenKind::Break => self.parse_break_stmt(),
+            TokenKind::Continue => self.parse_continue_stmt(),
             TokenKind::Defer => {
                 let start = self.bump().span;
                 self.skip_newlines();
@@ -3234,11 +3144,13 @@ impl Parser {
                 }
                 TokenKind::LParen => {
                     self.bump();
+                    let saved_no_struct = self.no_struct_lit;
+                    self.no_struct_lit = false;
                     let mut args = Vec::new();
-                    let end = loop {
+                    let end_res: Result<Span, ParseError> = (|| loop {
                         self.skip_newlines();
                         if self.peek().kind == TokenKind::RParen {
-                            break self.bump().span;
+                            break Ok(self.bump().span);
                         }
                         let is_named = matches!(self.peek().kind, TokenKind::Ident(_))
                             && self.peek_ahead_non_nl(1).kind == TokenKind::Eq;
@@ -3258,9 +3170,11 @@ impl Parser {
                             });
                         }
                         if !self.eat(&TokenKind::Comma) {
-                            break self.expect(TokenKind::RParen)?.span;
+                            break Ok(self.expect(TokenKind::RParen)?.span);
                         }
-                    };
+                    })();
+                    self.no_struct_lit = saved_no_struct;
+                    let end = end_res?;
                     let span = expr.span.merge(end);
                     expr = Expr {
                         kind: ExprKind::Call {
@@ -4002,7 +3916,17 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::Label(_) => self.parse_labeled_expr(),
+            TokenKind::Break => self.parse_break_expr(tok.span),
+            TokenKind::Continue => self.parse_continue_expr(tok.span),
             TokenKind::Ident(s) => {
+                // Contextual `loop [invariant ...] { ... }` expression
+                if s == "loop"
+                    && (self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
+                        || matches!(&self.peek_ahead_non_nl(1).kind, TokenKind::Ident(k) if k == "invariant"))
+                {
+                    return self.parse_loop_expr(None, tok.span);
+                }
                 // Contextual postcondition `old(expr)` (ordinary variable `old` remains a plain Ident!).
                 if s == "old" && self.peek_ahead_non_nl(1).kind == TokenKind::LParen {
                     self.bump();
@@ -4171,24 +4095,50 @@ impl Parser {
         }
     }
 
-    fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
-        self.skip_newlines();
+    fn parse_int_pat_bound(&mut self) -> Result<(i64, Span), ParseError> {
         let tok = self.peek().clone();
         match tok.kind {
             TokenKind::Int(n) => {
                 self.bump();
-                Ok(Pattern::Int(n, tok.span))
+                Ok((n, tok.span))
             }
             TokenKind::Minus => {
                 self.bump();
                 if let TokenKind::Int(n) = self.peek().kind {
                     let nspan = self.bump().span;
-                    Ok(Pattern::Int(-n, tok.span.merge(nspan)))
+                    Ok((n.wrapping_neg(), tok.span.merge(nspan)))
                 } else {
                     Err(ParseError {
                         message: "expected integer after `-` in pattern".into(),
                         span: self.peek().span,
                     })
+                }
+            }
+            _ => Err(ParseError {
+                message: format!("expected integer bound in range pattern, found {:?}", tok.kind),
+                span: tok.span,
+            }),
+        }
+    }
+
+    fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
+        self.skip_newlines();
+        let tok = self.peek().clone();
+        match tok.kind {
+            TokenKind::Int(_) | TokenKind::Minus => {
+                let (lo, lo_span) = self.parse_int_pat_bound()?;
+                if matches!(self.peek().kind, TokenKind::DotDotEq | TokenKind::DotDot) {
+                    let inclusive = self.peek().kind == TokenKind::DotDotEq;
+                    self.bump();
+                    let (hi, hi_span) = self.parse_int_pat_bound()?;
+                    Ok(Pattern::Range {
+                        start: lo,
+                        end: hi,
+                        inclusive,
+                        span: lo_span.merge(hi_span),
+                    })
+                } else {
+                    Ok(Pattern::Int(lo, lo_span))
                 }
             }
             TokenKind::True => {
@@ -4277,6 +4227,15 @@ impl Parser {
                         || full_name.chars().next().is_some_and(|c| c.is_uppercase()))
                 {
                     self.parse_record_pattern(full_name, tok.span)
+                } else if !full_name.contains('.') && self.peek().kind == TokenKind::At {
+                    self.bump();
+                    let sub = self.parse_pattern()?;
+                    let sp = tok.span.merge(sub.span());
+                    Ok(Pattern::Bind {
+                        name: full_name,
+                        pat: Box::new(sub),
+                        span: sp,
+                    })
                 } else if full_name.contains('.')
                     || full_name.chars().next().is_some_and(|c| c.is_uppercase())
                 {
@@ -4410,7 +4369,17 @@ impl Parser {
 
     fn collect_pat_bindings_ordered(pat: &Pattern, out: &mut Vec<String>) {
         match pat {
-            Pattern::Wildcard(_) | Pattern::Int(_, _) | Pattern::Bool(_, _) | Pattern::Str(_, _) => {}
+            Pattern::Wildcard(_)
+            | Pattern::Int(_, _)
+            | Pattern::Bool(_, _)
+            | Pattern::Str(_, _)
+            | Pattern::Range { .. } => {}
+            Pattern::Bind { name, pat, .. } => {
+                if name != "_" && !out.contains(name) {
+                    out.push(name.clone());
+                }
+                Self::collect_pat_bindings_ordered(pat, out);
+            }
             Pattern::Ident(s, _) => {
                 if s != "_" && !out.contains(s) {
                     out.push(s.clone());
@@ -4436,8 +4405,273 @@ impl Parser {
         }
     }
 
+    fn parse_break_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.bump().span;
+        let mut end = start;
+        let label = if let TokenKind::Label(l) = self.peek().kind.clone() {
+            end = self.bump().span;
+            Some(l)
+        } else {
+            None
+        };
+        let value = if !matches!(
+            self.peek().kind,
+            TokenKind::Newline
+                | TokenKind::Semi
+                | TokenKind::RBrace
+                | TokenKind::Eof
+                | TokenKind::Comma
+                | TokenKind::RParen
+                | TokenKind::RBracket
+        ) {
+            let v = self.parse_expr()?;
+            end = v.span;
+            Some(Box::new(v))
+        } else {
+            None
+        };
+        Ok(Stmt::Break {
+            label,
+            value,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_continue_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.bump().span;
+        let mut end = start;
+        let label = if let TokenKind::Label(l) = self.peek().kind.clone() {
+            end = self.bump().span;
+            Some(l)
+        } else {
+            None
+        };
+        Ok(Stmt::Continue {
+            label,
+            span: start.merge(end),
+        })
+    }
+
     #[inline(never)]
-    fn parse_for_stmt(&mut self) -> Result<Stmt, ParseError> {
+    fn parse_labeled_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let lbl = match &self.peek().kind {
+            TokenKind::Label(l) => l.clone(),
+            _ => unreachable!(),
+        };
+        let start = self.bump().span;
+        self.expect(TokenKind::Colon)?;
+        self.skip_newlines();
+        match &self.peek().kind {
+            TokenKind::While => self.parse_while_stmt(Some(lbl)),
+            TokenKind::For => self.parse_for_stmt(Some(lbl)),
+            TokenKind::Ident(s) if s == "loop" => {
+                let e = self.parse_loop_expr(Some(lbl), start)?;
+                let sp = e.span;
+                Ok(Stmt::Expr {
+                    expr: e,
+                    is_discard: false,
+                    span: sp,
+                })
+            }
+            other => Err(ParseError {
+                message: format!(
+                    "expected `while`, `for`, or `loop` after label `'{}`, found {:?}",
+                    lbl, other
+                ),
+                span: self.peek().span,
+            }),
+        }
+    }
+
+    #[inline(never)]
+    fn parse_labeled_expr(&mut self) -> Result<Expr, ParseError> {
+        let lbl = match &self.peek().kind {
+            TokenKind::Label(l) => l.clone(),
+            _ => unreachable!(),
+        };
+        let start = self.bump().span;
+        self.expect(TokenKind::Colon)?;
+        self.skip_newlines();
+        if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "loop") {
+            self.parse_loop_expr(Some(lbl), start)
+        } else {
+            Err(ParseError {
+                message: format!(
+                    "expected `loop` after label `'{} ` in expression position",
+                    lbl
+                ),
+                span: self.peek().span,
+            })
+        }
+    }
+
+    #[inline(never)]
+    fn parse_break_expr(&mut self, fallback: Span) -> Result<Expr, ParseError> {
+        let br = self.parse_break_stmt()?;
+        let sp = match &br {
+            Stmt::Break { span, .. } => *span,
+            _ => fallback,
+        };
+        Ok(Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![br],
+                tail: None,
+                span: sp,
+            }),
+            span: sp,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_continue_expr(&mut self, fallback: Span) -> Result<Expr, ParseError> {
+        let ct = self.parse_continue_stmt()?;
+        let sp = match &ct {
+            Stmt::Continue { span, .. } => *span,
+            _ => fallback,
+        };
+        Ok(Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![ct],
+                tail: None,
+                span: sp,
+            }),
+            span: sp,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_loop_expr(&mut self, label: Option<String>, start: Span) -> Result<Expr, ParseError> {
+        // Consume contextual `loop` identifier
+        self.bump();
+        let mut invariants = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.is_kw("invariant") {
+                self.bump();
+                invariants.push(self.parse_expr_no_struct_lit()?);
+            } else {
+                break;
+            }
+        }
+        let body = self.parse_block()?;
+        let span = start.merge(body.span);
+        Ok(Expr {
+            kind: ExprKind::Loop {
+                label,
+                invariants,
+                body: Box::new(body),
+            },
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_while_stmt(&mut self, label: Option<String>) -> Result<Stmt, ParseError> {
+        let start = self.bump().span;
+        if self.eat(&TokenKind::Let) {
+            let pat = self.parse_pattern()?;
+            self.expect(TokenKind::Eq)?;
+            let scrutinee = self.parse_expr_no_struct_lit()?;
+            let mut invariants = Vec::new();
+            let mut decreases = None;
+            loop {
+                self.skip_newlines();
+                if self.is_kw("invariant") {
+                    self.bump();
+                    invariants.push(self.parse_expr_no_struct_lit()?);
+                } else if self.is_kw("decreases") {
+                    self.bump();
+                    decreases = Some(Box::new(self.parse_expr_no_struct_lit()?));
+                } else {
+                    break;
+                }
+            }
+            let body = self.parse_block()?;
+            let span = start.merge(body.span);
+            let bspan = body.span;
+            let match_expr = Expr {
+                kind: ExprKind::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms: vec![
+                        MatchArm {
+                            patterns: vec![pat],
+                            guard: None,
+                            body: Expr {
+                                kind: ExprKind::Block(body),
+                                span: bspan,
+                            },
+                            span: bspan,
+                        },
+                        MatchArm {
+                            patterns: vec![Pattern::Wildcard(bspan)],
+                            guard: None,
+                            body: Expr {
+                                kind: ExprKind::Block(Block {
+                                    stmts: vec![Stmt::Break {
+                                        label: label.clone(),
+                                        value: None,
+                                        span: bspan,
+                                    }],
+                                    tail: None,
+                                    span: bspan,
+                                }),
+                                span: bspan,
+                            },
+                            span: bspan,
+                        },
+                    ],
+                },
+                span,
+            };
+            return Ok(Stmt::While {
+                label,
+                cond: Expr {
+                    kind: ExprKind::Bool(true),
+                    span: start,
+                },
+                invariants,
+                decreases,
+                body: Block {
+                    stmts: vec![Stmt::Expr {
+                        expr: match_expr,
+                        is_discard: false,
+                        span,
+                    }],
+                    tail: None,
+                    span,
+                },
+                span,
+            });
+        }
+        let cond = self.parse_expr_no_struct_lit()?;
+        let mut invariants = Vec::new();
+        let mut decreases = None;
+        loop {
+            self.skip_newlines();
+            if self.is_kw("invariant") {
+                self.bump();
+                invariants.push(self.parse_expr_no_struct_lit()?);
+            } else if self.is_kw("decreases") {
+                self.bump();
+                decreases = Some(Box::new(self.parse_expr_no_struct_lit()?));
+            } else {
+                break;
+            }
+        }
+        let body = self.parse_block()?;
+        let span = start.merge(body.span);
+        Ok(Stmt::While {
+            label,
+            cond,
+            invariants,
+            decreases,
+            body,
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_for_stmt(&mut self, label: Option<String>) -> Result<Stmt, ParseError> {
         let start = self.bump().span;
         let binding = if self.peek().kind == TokenKind::LParen {
             self.bump();
@@ -4477,7 +4711,7 @@ impl Parser {
                 invariants.push(self.parse_expr_no_struct_lit()?);
             } else if self.is_kw("decreases") {
                 self.bump();
-                decreases = Some(self.parse_expr_no_struct_lit()?);
+                decreases = Some(Box::new(self.parse_expr_no_struct_lit()?));
             } else {
                 break;
             }
@@ -4550,6 +4784,7 @@ impl Parser {
                                         span: tspan,
                                     };
                                     let for_stmt = Stmt::For {
+                                        label: label.clone(),
                                         binding: ForBinding::Ident(idx_name),
                                         iter: range_iter,
                                         step: None,
@@ -4591,6 +4826,7 @@ impl Parser {
             }
         }
         Ok(Stmt::For {
+            label,
             binding,
             iter,
             step,

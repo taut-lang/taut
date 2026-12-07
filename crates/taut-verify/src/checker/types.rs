@@ -583,6 +583,18 @@ impl CheckerCtx {
                         let inst = self.instantiate_method_from_args(&m, true, args, var_types);
                         return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
                     }
+                    if field == "into" && args.is_empty() {
+                        if let Some(exp) = expected {
+                            if self.has_from_impl(exp, &recv_ty) {
+                                return exp.clone();
+                            }
+                            if recv_ty.display_name() != "Any" && !self.types_compatible(exp, &recv_ty) {
+                                return recv_ty;
+                            }
+                        } else if let Some(dst) = self.unique_from_target_for_src(&recv_ty) {
+                            return dst;
+                        }
+                    }
                     if let Some(bty) = self.builtin_structural_method_ret(&recv_ty, field, args.len()) {
                         return bty;
                     }
@@ -936,8 +948,192 @@ impl CheckerCtx {
                     named_ty("Any")
                 }
             }
+            ExprKind::Loop { label, body, .. } => {
+                let mut found: Option<TypeExpr> = None;
+                let mut any_unit_break = false;
+                self.collect_loop_break_types(
+                    body,
+                    label.as_deref(),
+                    0,
+                    expected,
+                    var_types,
+                    &mut found,
+                    &mut any_unit_break,
+                );
+                if let Some(ty) = found {
+                    ty
+                } else if any_unit_break {
+                    named_ty("Unit")
+                } else {
+                    expected.cloned().unwrap_or_else(|| named_ty("Unit"))
+                }
+            }
             ExprKind::Await(inner) => self.infer_expr_type(inner, var_types),
             _ => named_ty("Any"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_loop_break_types(
+        &self,
+        blk: &Block,
+        target_label: Option<&str>,
+        inner_depth: usize,
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        found: &mut Option<TypeExpr>,
+        any_unit_break: &mut bool,
+    ) {
+        let mut local = var_types.clone();
+        for s in &blk.stmts {
+            match s {
+                Stmt::Let { name, ty, value, .. } => {
+                    let lt = ty
+                        .clone()
+                        .unwrap_or_else(|| self.infer_expr_type(value, &local));
+                    local.insert(name.clone(), lt);
+                }
+                Stmt::Break { label, value, .. } => {
+                    let targets_this = match label {
+                        Some(l) => target_label == Some(l.as_str()),
+                        None => inner_depth == 0,
+                    };
+                    if targets_this {
+                        if let Some(v) = value {
+                            let vt = self.infer_expr_type_expected(v, expected, &local);
+                            if vt.display_name() != "Any" && found.is_none() {
+                                *found = Some(vt);
+                            }
+                        } else {
+                            *any_unit_break = true;
+                        }
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    self.collect_loop_break_types(
+                        body,
+                        target_label,
+                        inner_depth + 1,
+                        expected,
+                        &local,
+                        found,
+                        any_unit_break,
+                    );
+                }
+                Stmt::Mutate { body, .. }
+                | Stmt::Phase { body, .. }
+                | Stmt::Defer { body, .. }
+                | Stmt::Ghost { body, .. } => {
+                    self.collect_loop_break_types(
+                        body,
+                        target_label,
+                        inner_depth,
+                        expected,
+                        &local,
+                        found,
+                        any_unit_break,
+                    );
+                }
+                Stmt::Expr { expr, .. } => {
+                    self.collect_loop_break_types_expr(
+                        expr,
+                        target_label,
+                        inner_depth,
+                        expected,
+                        &local,
+                        found,
+                        any_unit_break,
+                    );
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &blk.tail {
+            self.collect_loop_break_types_expr(
+                t,
+                target_label,
+                inner_depth,
+                expected,
+                &local,
+                found,
+                any_unit_break,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_loop_break_types_expr(
+        &self,
+        expr: &Expr,
+        target_label: Option<&str>,
+        inner_depth: usize,
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        found: &mut Option<TypeExpr>,
+        any_unit_break: &mut bool,
+    ) {
+        match &expr.kind {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                self.collect_loop_break_types(
+                    b,
+                    target_label,
+                    inner_depth,
+                    expected,
+                    var_types,
+                    found,
+                    any_unit_break,
+                );
+            }
+            ExprKind::Loop { body, .. } => {
+                self.collect_loop_break_types(
+                    body,
+                    target_label,
+                    inner_depth + 1,
+                    expected,
+                    var_types,
+                    found,
+                    any_unit_break,
+                );
+            }
+            ExprKind::If { then_block, else_branch, .. } => {
+                self.collect_loop_break_types(
+                    then_block,
+                    target_label,
+                    inner_depth,
+                    expected,
+                    var_types,
+                    found,
+                    any_unit_break,
+                );
+                if let Some(eb) = else_branch {
+                    self.collect_loop_break_types_expr(
+                        eb,
+                        target_label,
+                        inner_depth,
+                        expected,
+                        var_types,
+                        found,
+                        any_unit_break,
+                    );
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let st = self.infer_expr_type(scrutinee, var_types);
+                for arm in arms {
+                    let mut av = var_types.clone();
+                    self.bind_match_arm_types(&st, arm, &mut av);
+                    self.collect_loop_break_types_expr(
+                        &arm.body,
+                        target_label,
+                        inner_depth,
+                        expected,
+                        &av,
+                        found,
+                        any_unit_break,
+                    );
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1080,6 +1276,13 @@ impl CheckerCtx {
                         .unwrap_or_else(|| named_ty("Any"));
                     self.bind_pattern_types(&fty, sp, arm_vars);
                 }
+            }
+            Pattern::Range { .. } => {}
+            Pattern::Bind { name, pat, .. } => {
+                if name != "_" {
+                    arm_vars.insert(name.clone(), scrutinee_ty.clone());
+                }
+                self.bind_pattern_types(scrutinee_ty, pat, arm_vars);
             }
             _ => {}
         }
@@ -1227,6 +1430,28 @@ impl CheckerCtx {
                 has_rest: *has_rest,
                 span: *span,
             },
+            Pattern::Range { start, end, inclusive, span } => Pattern::Range {
+                start: *start,
+                end: *end,
+                inclusive: *inclusive,
+                span: *span,
+            },
+            Pattern::Bind { name, pat, span } => {
+                let new_name = if name == "_" {
+                    "_".to_string()
+                } else if let Some(existing) = arm_bound.get(name) {
+                    existing.clone()
+                } else {
+                    let m = self.alpha_bind_name(name, arm_map, used_names);
+                    arm_bound.insert(name.clone(), m.clone());
+                    m
+                };
+                Pattern::Bind {
+                    name: new_name,
+                    pat: Box::new(self.alpha_rename_pattern(pat, arm_map, arm_bound, used_names)),
+                    span: *span,
+                }
+            }
         }
     }
 
@@ -1323,24 +1548,27 @@ impl CheckerCtx {
                     }
                 }
                 Stmt::While {
+                    label,
                     cond,
                     invariants,
                     decreases,
                     body,
                     span,
                 } => Stmt::While {
+                    label: label.clone(),
                     cond: self.alpha_rename_expr(cond, &local_map, old_map, used_names),
                     invariants: invariants
                         .iter()
                         .map(|e| self.alpha_rename_expr(e, &local_map, old_map, used_names))
                         .collect(),
                     decreases: decreases
-                        .as_ref()
-                        .map(|e| self.alpha_rename_expr(e, &local_map, old_map, used_names)),
+                        .as_deref()
+                        .map(|e| Box::new(self.alpha_rename_expr(e, &local_map, old_map, used_names))),
                     body: self.alpha_rename_block(body, &local_map, old_map, used_names),
                     span: *span,
                 },
                 Stmt::For {
+                    label,
                     binding,
                     iter,
                     step,
@@ -1369,9 +1597,10 @@ impl CheckerCtx {
                         .map(|e| self.alpha_rename_expr(e, &body_map, old_map, used_names))
                         .collect();
                     let new_decreases = decreases
-                        .as_ref()
-                        .map(|e| self.alpha_rename_expr(e, &body_map, old_map, used_names));
+                        .as_deref()
+                        .map(|e| Box::new(self.alpha_rename_expr(e, &body_map, old_map, used_names)));
                     Stmt::For {
+                        label: label.clone(),
                         binding: new_binding,
                         iter: new_iter,
                         step: new_step,
@@ -1381,8 +1610,15 @@ impl CheckerCtx {
                         span: *span,
                     }
                 }
-                Stmt::Break { span } => Stmt::Break { span: *span },
-                Stmt::Continue { span } => Stmt::Continue { span: *span },
+                Stmt::Break { label, value, span } => Stmt::Break {
+                    label: label.clone(),
+                    value: value.as_deref().map(|e| Box::new(self.alpha_rename_expr(e, &local_map, old_map, used_names))),
+                    span: *span,
+                },
+                Stmt::Continue { label, span } => Stmt::Continue {
+                    label: label.clone(),
+                    span: *span,
+                },
                 Stmt::Defer { body, span } => Stmt::Defer {
                     body: self.alpha_rename_block(body, &local_map, old_map, used_names),
                     span: *span,
@@ -1638,6 +1874,14 @@ impl CheckerCtx {
             ExprKind::Block(b) => {
                 ExprKind::Block(self.alpha_rename_block(b, env_map, old_map, used_names))
             }
+            ExprKind::Loop { label, invariants, body } => ExprKind::Loop {
+                label: label.clone(),
+                invariants: invariants
+                    .iter()
+                    .map(|e| self.alpha_rename_expr(e, env_map, old_map, used_names))
+                    .collect(),
+                body: Box::new(self.alpha_rename_block(body, env_map, old_map, used_names)),
+            },
             ExprKind::Await(inner) => {
                 ExprKind::Await(Box::new(self.alpha_rename_expr(inner, env_map, old_map, used_names)))
             }

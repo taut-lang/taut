@@ -222,13 +222,14 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 type_params,
                 type_param_bounds,
                 type_param_where,
+                supertraits,
                 assoc_types,
                 methods,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "iface:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
-                    is_pub, is_pub_pkg, name, attrs, type_params, type_param_bounds, type_param_where, assoc_types, methods
+                    "iface:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, name, attrs, type_params, type_param_bounds, type_param_where, supertraits, assoc_types, methods
                 ));
             }
             Item::Fn(f) => {
@@ -714,6 +715,8 @@ fn collect_refs_pat(pat: &Pattern, out: &mut BTreeSet<String>) {
                 collect_refs_pat(p, out);
             }
         }
+        Pattern::Range { .. } => {}
+        Pattern::Bind { pat, .. } => collect_refs_pat(pat, out),
     }
 }
 
@@ -870,6 +873,12 @@ fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             collect_refs_block(b, out);
         }
+        ExprKind::Loop { invariants, body, .. } => {
+            for inv in invariants {
+                collect_refs_expr(inv, out);
+            }
+            collect_refs_block(body, out);
+        }
         ExprKind::Lambda { params, ret_ty, body } => {
             for p in params {
                 if let Some(t) = &p.ty {
@@ -974,6 +983,9 @@ fn collect_refs_item(item: &Item, out: &mut BTreeSet<String>) {
             }
         }
         Item::Interface(iface) => {
+            for sup in &iface.supertraits {
+                collect_refs_type(sup, out);
+            }
             for m in &iface.methods {
                 collect_refs_params(&m.params, out);
                 if let Some(r) = &m.ret_ty {

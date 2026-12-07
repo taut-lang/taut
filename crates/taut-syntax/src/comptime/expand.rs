@@ -804,32 +804,347 @@ pub(super) fn expand_expr_macro(
     Err(format!("unknown macro `{}!` at {}", name, span))
 }
 
-fn expr_to_spec_type(expr: &Expr) -> Result<TypeExpr, String> {
+#[derive(Clone, Debug)]
+enum SpecArg {
+    Type(TypeExpr),
+    Int(i64),
+    Bool(bool),
+}
+
+fn expr_to_spec_arg(expr: &Expr) -> Result<SpecArg, String> {
     match &expr.kind {
-        ExprKind::Ident(name) => Ok(TypeExpr::Named {
+        ExprKind::Int(n) => Ok(SpecArg::Int(*n)),
+        ExprKind::Unary {
+            op: UnOp::Neg,
+            expr: inner,
+        } => {
+            if let ExprKind::Int(n) = &inner.kind {
+                Ok(SpecArg::Int(n.wrapping_neg()))
+            } else {
+                Err(format!(
+                    "@gpu.specialize const integer argument must be an integer literal at {}",
+                    expr.span
+                ))
+            }
+        }
+        ExprKind::Bool(b) => Ok(SpecArg::Bool(*b)),
+        ExprKind::Ident(name) => Ok(SpecArg::Type(TypeExpr::Named {
             name: name.clone(),
             version: None,
             args: Vec::new(),
             span: expr.span,
-        }),
+        })),
         ExprKind::Str(s) => parse_type_str(s, expr.span.file_id)
+            .map(SpecArg::Type)
             .map_err(|e| format!("invalid type `{}` in @gpu.specialize: {}", s, e)),
         ExprKind::GenericInst { expr: inner, type_args } => {
             if let ExprKind::Ident(name) = &inner.kind {
-                Ok(TypeExpr::Named {
+                Ok(SpecArg::Type(TypeExpr::Named {
                     name: name.clone(),
                     version: None,
                     args: type_args.clone(),
                     span: expr.span,
-                })
+                }))
             } else {
                 Err(format!("unsupported generic type in @gpu.specialize at {}", expr.span))
             }
         }
         _ => Err(format!(
-            "@gpu.specialize expects type names (e.g. `k_f16 = Float16` or `k_f16 = [Float16, Float32]`) at {}",
+            "@gpu.specialize expects type names or Int/Bool const values (e.g. `k_f16 = [Float16, 128, true]`) at {}",
             expr.span
         )),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SpecConstVal {
+    Int(i64),
+    Bool(bool),
+}
+
+fn fold_spec_expr(expr: &mut Expr) {
+    let sp = expr.span;
+    let replacement = match &expr.kind {
+        ExprKind::Unary { op, expr: inner } => match (op, &inner.kind) {
+            (UnOp::Neg, ExprKind::Int(n)) => Some(ExprKind::Int(n.wrapping_neg())),
+            (UnOp::Not, ExprKind::Bool(b)) => Some(ExprKind::Bool(!*b)),
+            _ => None,
+        },
+        ExprKind::Binary { op, left, right } => match (&left.kind, &right.kind) {
+            (ExprKind::Int(a), ExprKind::Int(b)) => match op {
+                BinOp::Add => Some(ExprKind::Int(a.wrapping_add(*b))),
+                BinOp::Sub => Some(ExprKind::Int(a.wrapping_sub(*b))),
+                BinOp::Mul => Some(ExprKind::Int(a.wrapping_mul(*b))),
+                BinOp::Div if *b != 0 => Some(ExprKind::Int(a.wrapping_div(*b))),
+                BinOp::Mod if *b != 0 => Some(ExprKind::Int(a.wrapping_rem(*b))),
+                BinOp::BitAnd => Some(ExprKind::Int(a & b)),
+                BinOp::BitOr => Some(ExprKind::Int(a | b)),
+                BinOp::BitXor => Some(ExprKind::Int(a ^ b)),
+                BinOp::Shl => Some(ExprKind::Int(a.wrapping_shl(*b as u32))),
+                BinOp::Shr => Some(ExprKind::Int(a.wrapping_shr(*b as u32))),
+                BinOp::Eq => Some(ExprKind::Bool(a == b)),
+                BinOp::Ne => Some(ExprKind::Bool(a != b)),
+                BinOp::Lt => Some(ExprKind::Bool(a < b)),
+                BinOp::Le => Some(ExprKind::Bool(a <= b)),
+                BinOp::Gt => Some(ExprKind::Bool(a > b)),
+                BinOp::Ge => Some(ExprKind::Bool(a >= b)),
+                _ => None,
+            },
+            (ExprKind::Bool(a), ExprKind::Bool(b)) => match op {
+                BinOp::And => Some(ExprKind::Bool(*a && *b)),
+                BinOp::Or => Some(ExprKind::Bool(*a || *b)),
+                BinOp::Eq => Some(ExprKind::Bool(a == b)),
+                BinOp::Ne => Some(ExprKind::Bool(a != b)),
+                _ => None,
+            },
+            _ => None,
+        },
+        ExprKind::If { cond, then_block, else_branch }
+        | ExprKind::ComptimeIf { cond, then_block, else_branch } => match &cond.kind {
+            ExprKind::Bool(true) => {
+                if then_block.stmts.is_empty() {
+                    if let Some(tail) = &then_block.tail {
+                        Some(tail.kind.clone())
+                    } else {
+                        Some(ExprKind::Block(Block {
+                            stmts: Vec::new(),
+                            tail: None,
+                            span: sp,
+                        }))
+                    }
+                } else {
+                    Some(ExprKind::Block(then_block.clone()))
+                }
+            }
+            ExprKind::Bool(false) => {
+                if let Some(eb) = else_branch {
+                    match &eb.kind {
+                        ExprKind::Block(b) if b.stmts.is_empty() => {
+                            if let Some(tail) = &b.tail {
+                                Some(tail.kind.clone())
+                            } else {
+                                Some(ExprKind::Block(Block {
+                                    stmts: Vec::new(),
+                                    tail: None,
+                                    span: sp,
+                                }))
+                            }
+                        }
+                        _ => Some(eb.kind.clone()),
+                    }
+                } else {
+                    Some(ExprKind::Block(Block {
+                        stmts: Vec::new(),
+                        tail: None,
+                        span: sp,
+                    }))
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(kind) = replacement {
+        expr.kind = kind;
+    }
+}
+
+fn subst_spec_in_block(
+    blk: &mut Block,
+    subst: &BTreeMap<String, TypeExpr>,
+    csubst: &BTreeMap<String, SpecConstVal>,
+) {
+    let old_stmts = std::mem::take(&mut blk.stmts);
+    let mut new_stmts = Vec::with_capacity(old_stmts.len());
+    for mut st in old_stmts {
+        subst_spec_in_stmt(&mut st, subst, csubst);
+        // Drop empty no-op blocks left behind by folded dead `if false { ... }` statements
+        if let Stmt::Expr { expr, .. } = &st {
+            if let ExprKind::Block(b) = &expr.kind {
+                if b.stmts.is_empty() && b.tail.is_none() {
+                    continue;
+                }
+            }
+        }
+        new_stmts.push(st);
+    }
+    blk.stmts = new_stmts;
+    if let Some(t) = &mut blk.tail {
+        subst_spec_in_expr(t, subst, csubst);
+    }
+}
+
+fn subst_spec_in_stmt(
+    stmt: &mut Stmt,
+    subst: &BTreeMap<String, TypeExpr>,
+    csubst: &BTreeMap<String, SpecConstVal>,
+) {
+    match stmt {
+        Stmt::Let { ty, value, .. } => {
+            if let Some(t) = ty {
+                subst_type_in_type_expr(t, subst);
+            }
+            subst_spec_in_expr(value, subst, csubst);
+        }
+        Stmt::LetTuple { value, .. } => subst_spec_in_expr(value, subst, csubst),
+        Stmt::Assign { target, value, .. } => {
+            subst_spec_in_expr(target, subst, csubst);
+            subst_spec_in_expr(value, subst, csubst);
+        }
+        Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => {
+            subst_spec_in_expr(expr, subst, csubst)
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                subst_spec_in_expr(v, subst, csubst);
+            }
+        }
+        Stmt::While { cond, invariants, decreases, body, .. } => {
+            subst_spec_in_expr(cond, subst, csubst);
+            for inv in invariants {
+                subst_spec_in_expr(inv, subst, csubst);
+            }
+            if let Some(d) = decreases {
+                subst_spec_in_expr(d, subst, csubst);
+            }
+            subst_spec_in_block(body, subst, csubst);
+        }
+        Stmt::For { iter, step, body, .. } => {
+            subst_spec_in_expr(iter, subst, csubst);
+            if let Some(s) = step {
+                subst_spec_in_expr(s, subst, csubst);
+            }
+            subst_spec_in_block(body, subst, csubst);
+        }
+        Stmt::Defer { body, .. }
+        | Stmt::Ghost { body, .. }
+        | Stmt::Mutate { body, .. }
+        | Stmt::Phase { body, .. } => subst_spec_in_block(body, subst, csubst),
+        Stmt::Break { value: Some(v), .. } => subst_spec_in_expr(v, subst, csubst),
+        Stmt::Break { value: None, .. } | Stmt::Continue { .. } => {}
+    }
+}
+
+fn subst_spec_in_expr(
+    expr: &mut Expr,
+    subst: &BTreeMap<String, TypeExpr>,
+    csubst: &BTreeMap<String, SpecConstVal>,
+) {
+    match &mut expr.kind {
+        ExprKind::Ident(name) => {
+            if let Some(&cv) = csubst.get(name) {
+                expr.kind = match cv {
+                    SpecConstVal::Int(n) => ExprKind::Int(n),
+                    SpecConstVal::Bool(b) => ExprKind::Bool(b),
+                };
+                return;
+            }
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range { start: left, end: right }
+        | ExprKind::Index { target: left, index: right } => {
+            subst_spec_in_expr(left, subst, csubst);
+            subst_spec_in_expr(right, subst, csubst);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. } => subst_spec_in_expr(inner, subst, csubst),
+        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+            subst_spec_in_expr(inner, subst, csubst);
+            subst_type_in_type_expr(ty, subst);
+        }
+        ExprKind::GenericInst { expr: inner, type_args } => {
+            subst_spec_in_expr(inner, subst, csubst);
+            for t in type_args {
+                subst_type_in_type_expr(t, subst);
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            subst_spec_in_expr(callee, subst, csubst);
+            for a in args {
+                subst_spec_in_expr(&mut a.value, subst, csubst);
+            }
+        }
+        ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::List(args) => {
+            for a in args {
+                subst_spec_in_expr(a, subst, csubst);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                subst_spec_in_expr(v, subst, csubst);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            subst_spec_in_expr(base, subst, csubst);
+            for (_, v) in fields {
+                subst_spec_in_expr(v, subst, csubst);
+            }
+        }
+        ExprKind::Lambda { params, ret_ty, body } => {
+            for p in params {
+                if let Some(t) = &mut p.ty {
+                    subst_type_in_type_expr(t, subst);
+                }
+            }
+            if let Some(r) = ret_ty {
+                subst_type_in_type_expr(r, subst);
+            }
+            subst_spec_in_expr(body, subst, csubst);
+        }
+        ExprKind::If { cond, then_block, else_branch }
+        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
+            subst_spec_in_expr(cond, subst, csubst);
+            // Only substitute the live branch when `cond` already folded to a constant Bool,
+            // so dead branches referencing incompatible specialized types never fail later passes!
+            match &cond.kind {
+                ExprKind::Bool(true) => {
+                    subst_spec_in_block(then_block, subst, csubst);
+                }
+                ExprKind::Bool(false) => {
+                    if let Some(eb) = else_branch {
+                        subst_spec_in_expr(eb, subst, csubst);
+                    }
+                }
+                _ => {
+                    subst_spec_in_block(then_block, subst, csubst);
+                    if let Some(eb) = else_branch {
+                        subst_spec_in_expr(eb, subst, csubst);
+                    }
+                }
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            subst_spec_in_expr(scrutinee, subst, csubst);
+            for arm in arms {
+                if let Some(g) = &mut arm.guard {
+                    subst_spec_in_expr(g, subst, csubst);
+                }
+                subst_spec_in_expr(&mut arm.body, subst, csubst);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            subst_spec_in_block(b, subst, csubst);
+        }
+        ExprKind::Loop { invariants, body, .. } => {
+            for inv in invariants {
+                subst_spec_in_expr(inv, subst, csubst);
+            }
+            subst_spec_in_block(body, subst, csubst);
+        }
+        ExprKind::ComptimeFor { iter, body, .. } => {
+            subst_spec_in_expr(iter, subst, csubst);
+            subst_spec_in_block(body, subst, csubst);
+        }
+        ExprKind::Quantifier { body, .. } => subst_spec_in_expr(body, subst, csubst),
+        _ => {}
+    }
+    if !csubst.is_empty() {
+        fold_spec_expr(expr);
     }
 }
 
@@ -870,146 +1185,6 @@ fn subst_type_in_type_expr(ty: &mut TypeExpr, subst: &BTreeMap<String, TypeExpr>
     }
 }
 
-fn subst_type_in_block(blk: &mut Block, subst: &BTreeMap<String, TypeExpr>) {
-    for st in &mut blk.stmts {
-        subst_type_in_stmt(st, subst);
-    }
-    if let Some(t) = &mut blk.tail {
-        subst_type_in_expr(t, subst);
-    }
-}
-
-fn subst_type_in_stmt(stmt: &mut Stmt, subst: &BTreeMap<String, TypeExpr>) {
-    match stmt {
-        Stmt::Let { ty, value, .. } => {
-            if let Some(t) = ty {
-                subst_type_in_type_expr(t, subst);
-            }
-            subst_type_in_expr(value, subst);
-        }
-        Stmt::LetTuple { value, .. } => subst_type_in_expr(value, subst),
-        Stmt::Assign { target, value, .. } => {
-            subst_type_in_expr(target, subst);
-            subst_type_in_expr(value, subst);
-        }
-        Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => subst_type_in_expr(expr, subst),
-        Stmt::Return { value, .. } => {
-            if let Some(v) = value {
-                subst_type_in_expr(v, subst);
-            }
-        }
-        Stmt::While { cond, invariants, decreases, body, .. } => {
-            subst_type_in_expr(cond, subst);
-            for inv in invariants {
-                subst_type_in_expr(inv, subst);
-            }
-            if let Some(d) = decreases {
-                subst_type_in_expr(d, subst);
-            }
-            subst_type_in_block(body, subst);
-        }
-        Stmt::For { iter, step, body, .. } => {
-            subst_type_in_expr(iter, subst);
-            if let Some(s) = step {
-                subst_type_in_expr(s, subst);
-            }
-            subst_type_in_block(body, subst);
-        }
-        Stmt::Defer { body, .. }
-        | Stmt::Ghost { body, .. }
-        | Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. } => subst_type_in_block(body, subst),
-        Stmt::Break { .. } | Stmt::Continue { .. } => {}
-    }
-}
-
-fn subst_type_in_expr(expr: &mut Expr, subst: &BTreeMap<String, TypeExpr>) {
-    match &mut expr.kind {
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Range { start: left, end: right }
-        | ExprKind::Index { target: left, index: right } => {
-            subst_type_in_expr(left, subst);
-            subst_type_in_expr(right, subst);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. } => subst_type_in_expr(inner, subst),
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
-            subst_type_in_expr(inner, subst);
-            subst_type_in_type_expr(ty, subst);
-        }
-        ExprKind::GenericInst { expr: inner, type_args } => {
-            subst_type_in_expr(inner, subst);
-            for t in type_args {
-                subst_type_in_type_expr(t, subst);
-            }
-        }
-        ExprKind::Call { callee, args } => {
-            subst_type_in_expr(callee, subst);
-            for a in args {
-                subst_type_in_expr(&mut a.value, subst);
-            }
-        }
-        ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::List(args) => {
-            for a in args {
-                subst_type_in_expr(a, subst);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                subst_type_in_expr(v, subst);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            subst_type_in_expr(base, subst);
-            for (_, v) in fields {
-                subst_type_in_expr(v, subst);
-            }
-        }
-        ExprKind::Lambda { params, ret_ty, body } => {
-            for p in params {
-                if let Some(t) = &mut p.ty {
-                    subst_type_in_type_expr(t, subst);
-                }
-            }
-            if let Some(r) = ret_ty {
-                subst_type_in_type_expr(r, subst);
-            }
-            subst_type_in_expr(body, subst);
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            subst_type_in_expr(cond, subst);
-            subst_type_in_block(then_block, subst);
-            if let Some(eb) = else_branch {
-                subst_type_in_expr(eb, subst);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            subst_type_in_expr(scrutinee, subst);
-            for arm in arms {
-                if let Some(g) = &mut arm.guard {
-                    subst_type_in_expr(g, subst);
-                }
-                subst_type_in_expr(&mut arm.body, subst);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-            subst_type_in_block(b, subst);
-        }
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            subst_type_in_expr(iter, subst);
-            subst_type_in_block(body, subst);
-        }
-        ExprKind::Quantifier { body, .. } => subst_type_in_expr(body, subst),
-        _ => {}
-    }
-}
-
 fn expand_gpu_specializations(program: &mut Program) -> Result<(), String> {
     let has_spec = program.items.iter().any(|it| {
         matches!(it, Item::Fn(f) if f.attrs.iter().any(|a| a.name == "gpu.specialize"))
@@ -1042,34 +1217,46 @@ fn expand_gpu_specializations(program: &mut Program) -> Result<(), String> {
                         f.name, arg.value.span
                     ));
                 };
-                let concrete_tys: Vec<TypeExpr> = match &arg.value.kind {
+                let spec_args: Vec<SpecArg> = match &arg.value.kind {
                     ExprKind::List(es) => {
                         let mut v = Vec::with_capacity(es.len());
                         for e in es {
-                            v.push(expr_to_spec_type(e)?);
+                            v.push(expr_to_spec_arg(e)?);
                         }
                         v
                     }
-                    _ => vec![expr_to_spec_type(&arg.value)?],
+                    _ => vec![expr_to_spec_arg(&arg.value)?],
                 };
-                if concrete_tys.len() != f.type_params.len() {
+                if spec_args.len() != f.type_params.len() {
                     return Err(format!(
-                        "@gpu.specialize `{}` on `{}` supplies {} type arg(s), expected {} ({:?}) at {}",
+                        "@gpu.specialize `{}` on `{}` supplies {} arg(s), expected {} ({:?}) at {}",
                         spec_name,
                         f.name,
-                        concrete_tys.len(),
+                        spec_args.len(),
                         f.type_params.len(),
                         f.type_params,
                         arg.value.span
                     ));
                 }
                 let mut subst = BTreeMap::new();
-                for (tp, ct) in f.type_params.iter().zip(concrete_tys.into_iter()) {
-                    subst.insert(tp.clone(), ct);
+                let mut csubst = BTreeMap::new();
+                for (tp, sa) in f.type_params.iter().zip(spec_args.into_iter()) {
+                    match sa {
+                        SpecArg::Type(ct) => {
+                            subst.insert(tp.clone(), ct);
+                        }
+                        SpecArg::Int(n) => {
+                            csubst.insert(tp.clone(), SpecConstVal::Int(n));
+                        }
+                        SpecArg::Bool(b) => {
+                            csubst.insert(tp.clone(), SpecConstVal::Bool(b));
+                        }
+                    }
                 }
                 let mut spec = f.clone();
                 spec.name = spec_name.clone();
                 spec.type_params.clear();
+                spec.type_param_bounds.clear();
                 spec.attrs.retain(|a| a.name != "gpu.specialize");
                 for p in &mut spec.params {
                     subst_type_in_type_expr(&mut p.ty, &subst);
@@ -1078,12 +1265,12 @@ fn expand_gpu_specializations(program: &mut Program) -> Result<(), String> {
                     subst_type_in_type_expr(rt, &subst);
                 }
                 for req in &mut spec.requires {
-                    subst_type_in_expr(req, &subst);
+                    subst_spec_in_expr(req, &subst, &csubst);
                 }
                 for ens in &mut spec.ensures {
-                    subst_type_in_expr(ens, &subst);
+                    subst_spec_in_expr(ens, &subst, &csubst);
                 }
-                subst_type_in_block(&mut spec.body, &subst);
+                subst_spec_in_block(&mut spec.body, &subst, &csubst);
                 new_items.push(Item::Fn(spec));
             }
         }
@@ -1126,6 +1313,7 @@ fn expand_record_updates(program: &mut Program) {
     fn desugar_expr(
         expr: &mut Expr,
         rec_by_name: &BTreeMap<String, RecFieldInfo>,
+        self_rec: Option<&str>,
         counter: &mut usize,
     ) {
         let sp = expr.span;
@@ -1141,14 +1329,19 @@ fn expand_record_updates(program: &mut Program) {
                 else {
                     unreachable!()
                 };
-                desugar_expr(&mut base, rec_by_name, counter);
+                let eff_name = if name == "Self" {
+                    self_rec.map(|s| s.to_string()).unwrap_or(name)
+                } else {
+                    name
+                };
+                desugar_expr(&mut base, rec_by_name, self_rec, counter);
                 for (_, v) in &mut fields {
-                    desugar_expr(v, rec_by_name, counter);
+                    desugar_expr(v, rec_by_name, self_rec, counter);
                 }
                 let tmp = format!("__rec_upd_{}", *counter);
                 *counter += 1;
                 let base_span = base.span;
-                let info_opt = rec_by_name.get(&name);
+                let info_opt = rec_by_name.get(&eff_name);
                 let mut all_fields = fields;
                 let tmp_ty = if let Some(info) = info_opt {
                     let provided: BTreeSet<String> =
@@ -1174,7 +1367,7 @@ fn expand_record_updates(program: &mut Program) {
                         None
                     } else {
                         Some(TypeExpr::Named {
-                            name: name.clone(),
+                            name: eff_name.clone(),
                             args: Vec::new(),
                             version: version.clone(),
                             span: sp,
@@ -1193,7 +1386,7 @@ fn expand_record_updates(program: &mut Program) {
                     }],
                     tail: Some(Box::new(Expr {
                         kind: ExprKind::RecordLit {
-                            name,
+                            name: eff_name,
                             version,
                             fields: all_fields,
                         },
@@ -1204,8 +1397,8 @@ fn expand_record_updates(program: &mut Program) {
             }
             ExprKind::Binary { left, right, .. }
             | ExprKind::Range { start: left, end: right } => {
-                desugar_expr(left, rec_by_name, counter);
-                desugar_expr(right, rec_by_name, counter);
+                desugar_expr(left, rec_by_name, self_rec, counter);
+                desugar_expr(right, rec_by_name, self_rec, counter);
             }
             ExprKind::Unary { expr: inner, .. }
             | ExprKind::Old(inner)
@@ -1217,57 +1410,63 @@ fn expand_record_updates(program: &mut Program) {
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::TryCast { expr: inner, .. }
             | ExprKind::GenericInst { expr: inner, .. } => {
-                desugar_expr(inner, rec_by_name, counter);
+                desugar_expr(inner, rec_by_name, self_rec, counter);
             }
             ExprKind::Index { target, index } => {
-                desugar_expr(target, rec_by_name, counter);
-                desugar_expr(index, rec_by_name, counter);
+                desugar_expr(target, rec_by_name, self_rec, counter);
+                desugar_expr(index, rec_by_name, self_rec, counter);
             }
             ExprKind::Call { callee, args } => {
-                desugar_expr(callee, rec_by_name, counter);
+                desugar_expr(callee, rec_by_name, self_rec, counter);
                 for a in args {
-                    desugar_expr(&mut a.value, rec_by_name, counter);
+                    desugar_expr(&mut a.value, rec_by_name, self_rec, counter);
                 }
             }
             ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::List(args) => {
                 for a in args {
-                    desugar_expr(a, rec_by_name, counter);
+                    desugar_expr(a, rec_by_name, self_rec, counter);
                 }
             }
             ExprKind::RecordLit { fields, .. } => {
                 for (_, v) in fields {
-                    desugar_expr(v, rec_by_name, counter);
+                    desugar_expr(v, rec_by_name, self_rec, counter);
                 }
             }
             ExprKind::Lambda { body, .. } => {
-                desugar_expr(body, rec_by_name, counter);
+                desugar_expr(body, rec_by_name, self_rec, counter);
             }
             ExprKind::If { cond, then_block, else_branch }
             | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-                desugar_expr(cond, rec_by_name, counter);
-                desugar_block(then_block, rec_by_name, counter);
+                desugar_expr(cond, rec_by_name, self_rec, counter);
+                desugar_block(then_block, rec_by_name, self_rec, counter);
                 if let Some(eb) = else_branch {
-                    desugar_expr(eb, rec_by_name, counter);
+                    desugar_expr(eb, rec_by_name, self_rec, counter);
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                desugar_expr(scrutinee, rec_by_name, counter);
+                desugar_expr(scrutinee, rec_by_name, self_rec, counter);
                 for arm in arms {
                     if let Some(g) = &mut arm.guard {
-                        desugar_expr(g, rec_by_name, counter);
+                        desugar_expr(g, rec_by_name, self_rec, counter);
                     }
-                    desugar_expr(&mut arm.body, rec_by_name, counter);
+                    desugar_expr(&mut arm.body, rec_by_name, self_rec, counter);
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-                desugar_block(b, rec_by_name, counter);
+                desugar_block(b, rec_by_name, self_rec, counter);
+            }
+            ExprKind::Loop { invariants, body, .. } => {
+                for inv in invariants {
+                    desugar_expr(inv, rec_by_name, self_rec, counter);
+                }
+                desugar_block(body, rec_by_name, self_rec, counter);
             }
             ExprKind::ComptimeFor { iter, body, .. } => {
-                desugar_expr(iter, rec_by_name, counter);
-                desugar_block(body, rec_by_name, counter);
+                desugar_expr(iter, rec_by_name, self_rec, counter);
+                desugar_block(body, rec_by_name, self_rec, counter);
             }
             ExprKind::Quantifier { body, .. } => {
-                desugar_expr(body, rec_by_name, counter);
+                desugar_expr(body, rec_by_name, self_rec, counter);
             }
             _ => {}
         }
@@ -1276,95 +1475,104 @@ fn expand_record_updates(program: &mut Program) {
     fn desugar_block(
         blk: &mut Block,
         rec_by_name: &BTreeMap<String, RecFieldInfo>,
+        self_rec: Option<&str>,
         counter: &mut usize,
     ) {
         for stmt in &mut blk.stmts {
             match stmt {
                 Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
-                    desugar_expr(value, rec_by_name, counter);
+                    desugar_expr(value, rec_by_name, self_rec, counter);
                 }
                 Stmt::Assign { target, value, .. } => {
-                    desugar_expr(target, rec_by_name, counter);
-                    desugar_expr(value, rec_by_name, counter);
+                    desugar_expr(target, rec_by_name, self_rec, counter);
+                    desugar_expr(value, rec_by_name, self_rec, counter);
                 }
                 Stmt::Return { value: Some(v), .. } => {
-                    desugar_expr(v, rec_by_name, counter);
+                    desugar_expr(v, rec_by_name, self_rec, counter);
+                }
+                Stmt::Break { value: Some(v), .. } => {
+                    desugar_expr(v, rec_by_name, self_rec, counter);
                 }
                 Stmt::Assert { cond, .. } => {
-                    desugar_expr(cond, rec_by_name, counter);
+                    desugar_expr(cond, rec_by_name, self_rec, counter);
                 }
                 Stmt::Expr { expr, .. } => {
-                    desugar_expr(expr, rec_by_name, counter);
+                    desugar_expr(expr, rec_by_name, self_rec, counter);
                 }
                 Stmt::Mutate { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Phase { body, .. }
                 | Stmt::Ghost { body, .. } => {
-                    desugar_block(body, rec_by_name, counter);
+                    desugar_block(body, rec_by_name, self_rec, counter);
                 }
                 Stmt::While { cond, invariants, decreases, body, .. } => {
-                    desugar_expr(cond, rec_by_name, counter);
+                    desugar_expr(cond, rec_by_name, self_rec, counter);
                     for inv in invariants {
-                        desugar_expr(inv, rec_by_name, counter);
+                        desugar_expr(inv, rec_by_name, self_rec, counter);
                     }
                     if let Some(d) = decreases {
-                        desugar_expr(d, rec_by_name, counter);
+                        desugar_expr(d, rec_by_name, self_rec, counter);
                     }
-                    desugar_block(body, rec_by_name, counter);
+                    desugar_block(body, rec_by_name, self_rec, counter);
                 }
                 Stmt::For { iter, step, body, .. } => {
-                    desugar_expr(iter, rec_by_name, counter);
+                    desugar_expr(iter, rec_by_name, self_rec, counter);
                     if let Some(st) = step {
-                        desugar_expr(st, rec_by_name, counter);
+                        desugar_expr(st, rec_by_name, self_rec, counter);
                     }
-                    desugar_block(body, rec_by_name, counter);
+                    desugar_block(body, rec_by_name, self_rec, counter);
                 }
                 Stmt::Return { value: None, .. }
-                | Stmt::Break { .. }
+                | Stmt::Break { value: None, .. }
                 | Stmt::Continue { .. } => {}
             }
         }
         if let Some(tail) = &mut blk.tail {
-            desugar_expr(tail, rec_by_name, counter);
+            desugar_expr(tail, rec_by_name, self_rec, counter);
         }
     }
 
     fn desugar_fn(
         f: &mut FnDecl,
         rec_by_name: &BTreeMap<String, RecFieldInfo>,
+        self_rec: Option<&str>,
         counter: &mut usize,
     ) {
         for p in &mut f.params {
             if let Some(d) = &mut p.default {
-                desugar_expr(d, rec_by_name, counter);
+                desugar_expr(d, rec_by_name, self_rec, counter);
             }
             if let Some(pr) = &mut p.predicate {
-                desugar_expr(pr, rec_by_name, counter);
+                desugar_expr(pr, rec_by_name, self_rec, counter);
             }
         }
         for r in &mut f.requires {
-            desugar_expr(r, rec_by_name, counter);
+            desugar_expr(r, rec_by_name, self_rec, counter);
         }
         for e in &mut f.ensures {
-            desugar_expr(e, rec_by_name, counter);
+            desugar_expr(e, rec_by_name, self_rec, counter);
         }
-        desugar_block(&mut f.body, rec_by_name, counter);
+        desugar_block(&mut f.body, rec_by_name, self_rec, counter);
     }
 
     let mut counter = 0usize;
     for item in &mut program.items {
         match item {
-            Item::Fn(f) => desugar_fn(f, &rec_by_name, &mut counter),
+            Item::Fn(f) => desugar_fn(f, &rec_by_name, None, &mut counter),
             Item::Impl(imp) => {
+                let sname = match &imp.target_ty {
+                    TypeExpr::Named { name, .. } => Some(name.as_str()),
+                    _ => None,
+                };
                 for m in &mut imp.methods {
-                    desugar_fn(m, &rec_by_name, &mut counter);
+                    desugar_fn(m, &rec_by_name, sname, &mut counter);
                 }
             }
-            Item::Const(c) => desugar_expr(&mut c.value, &rec_by_name, &mut counter),
+            Item::Const(c) => desugar_expr(&mut c.value, &rec_by_name, None, &mut counter),
             Item::Record(r) => {
                 for f in &mut r.fields {
                     if let Some(d) = &mut f.default {
-                        desugar_expr(d, &rec_by_name, &mut counter);
+                        desugar_expr(d, &rec_by_name, None, &mut counter);
                     }
                 }
             }

@@ -470,7 +470,11 @@ impl CheckerCtx {
                 match &inner_ty {
                     TypeExpr::Named { name, args, .. } if name == "Result" => match &fn_ret {
                         Some(TypeExpr::Named { name: rn, args: rargs, .. }) if rn == "Result" => {
-                            if args.len() >= 2 && rargs.len() >= 2 && !self.types_compatible(&rargs[1], &args[1]) {
+                            if args.len() >= 2
+                                && rargs.len() >= 2
+                                && !self.types_compatible(&rargs[1], &args[1])
+                                && !self.has_from_impl(&rargs[1], &args[1])
+                            {
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0205".into(),
                                     message: format!(
@@ -1398,6 +1402,94 @@ impl CheckerCtx {
                         }
                     }
                     self.push_semantic_scope(arm_scope_span, arm_scope_vars);
+                    // Narrow L0 intervals & Z3 facts for integer/range/`@` binding patterns!
+                    if !arm.patterns.is_empty() {
+                        let pat_interval = |p: &Pattern| -> Option<(i128, i128)> {
+                            fn inner(p: &Pattern) -> Option<(i128, i128)> {
+                                match p {
+                                    Pattern::Int(n, _) => Some((*n as i128, *n as i128)),
+                                    Pattern::Range { start, end, inclusive, .. } => {
+                                        let hi = if *inclusive { *end as i128 } else { (*end as i128) - 1 };
+                                        let lo = *start as i128;
+                                        if lo <= hi { Some((lo, hi)) } else { None }
+                                    }
+                                    Pattern::Bind { pat, .. } => inner(pat),
+                                    _ => None,
+                                }
+                            }
+                            inner(p)
+                        };
+                        let mut hull: Option<(i128, i128)> = None;
+                        let mut all_int_ranges = true;
+                        for p in &arm.patterns {
+                            if let Some((lo, hi)) = pat_interval(p) {
+                                hull = Some(match hull {
+                                    None => (lo, hi),
+                                    Some((a, b)) => (a.min(lo), b.max(hi)),
+                                });
+                            } else {
+                                all_int_ranges = false;
+                            }
+                            // Direct `name @ pat` binding narrowing
+                            if let Pattern::Bind { name, pat, span } = p {
+                                if name != "_" {
+                                    if let Some((lo, hi)) = pat_interval(pat) {
+                                        let iv = taut_prove::l0::AbsInt::top().refine_interval(taut_prove::l0::Interval { min: lo, max: hi });
+                                        arm_env.ints.insert(name.clone(), iv);
+                                        arm_smt_vars.insert(name.clone());
+                                        if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
+                                            let ge = Expr {
+                                                kind: ExprKind::Binary {
+                                                    op: BinOp::Ge,
+                                                    left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span }),
+                                                    right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: *span }),
+                                                },
+                                                span: *span,
+                                            };
+                                            let le = Expr {
+                                                kind: ExprKind::Binary {
+                                                    op: BinOp::Le,
+                                                    left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span }),
+                                                    right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: *span }),
+                                                },
+                                                span: *span,
+                                            };
+                                            arm_premises.push((ge, BTreeMap::new()));
+                                            arm_premises.push((le, BTreeMap::new()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if all_int_ranges {
+                            if let (Some((lo, hi)), ExprKind::Ident(sname)) = (hull, &scrutinee.kind) {
+                                let iv = taut_prove::l0::AbsInt::top().refine_interval(taut_prove::l0::Interval { min: lo, max: hi });
+                                arm_env.ints.insert(sname.clone(), iv);
+                                arm_smt_vars.insert(sname.clone());
+                                if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
+                                    let sp = arm.span;
+                                    let ge = Expr {
+                                        kind: ExprKind::Binary {
+                                            op: BinOp::Ge,
+                                            left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp }),
+                                            right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: sp }),
+                                        },
+                                        span: sp,
+                                    };
+                                    let le = Expr {
+                                        kind: ExprKind::Binary {
+                                            op: BinOp::Le,
+                                            left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp }),
+                                            right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: sp }),
+                                        },
+                                        span: sp,
+                                    };
+                                    arm_premises.push((ge, BTreeMap::new()));
+                                    arm_premises.push((le, BTreeMap::new()));
+                                }
+                            }
+                        }
+                    }
                     if let Some(g) = &arm.guard {
                         let mut guard_muts = BTreeSet::new();
                         self.collect_mutated_targets_in_expr(g, &arm_vars, &mut guard_muts);
@@ -1497,6 +1589,67 @@ impl CheckerCtx {
                     &mut m,
                     saw_return,
                 );
+            }
+            ExprKind::Loop { label, invariants, body } => {
+                for inv in invariants {
+                    self.check_predicate_obligation(
+                        inv,
+                        None,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        &format!("loop invariant (base case) in `{}`", cur_fn.name),
+                        "E0431",
+                        "E0431",
+                        inv.span,
+                    );
+                }
+                let mut mutated = BTreeSet::new();
+                self.collect_mutated_targets_in_block(body, var_types, &mut mutated);
+                self.widen_mutated_targets(&mutated, env, smt_int_vars, smt_premises, var_types);
+                let mut b_env = env.clone();
+                let mut b_smt_vars = smt_int_vars.clone();
+                let mut b_premises = smt_premises.clone();
+                for inv in invariants {
+                    b_env.assume_expr(inv, None);
+                    if self.expr_smt_encodable(inv) {
+                        b_premises.push((inv.clone(), BTreeMap::new()));
+                    }
+                }
+                let mut b_vars = var_types.clone();
+                let mut b_mut = mutable_vars.clone();
+                let mut m = active_mutate.clone();
+                let mut b_sr = false;
+                self.loop_stack.push((label.clone(), true));
+                if let Some(btail) = self.check_block(
+                    body,
+                    cur_fn,
+                    &mut b_env,
+                    &mut b_smt_vars,
+                    &mut b_premises,
+                    &mut b_vars,
+                    &mut b_mut,
+                    &mut m,
+                    &mut b_sr,
+                ) {
+                    self.check_unused_must_use_expr(&btail, &cur_fn.name, &b_vars, btail.span);
+                }
+                self.loop_stack.pop();
+                if !block_always_diverges(body) {
+                    for inv in invariants {
+                        self.check_predicate_obligation(
+                            inv,
+                            None,
+                            &b_env,
+                            &b_smt_vars,
+                            &b_premises,
+                            &format!("loop invariant (inductive step) in `{}`", cur_fn.name),
+                            "E0432",
+                            "E0432",
+                            inv.span,
+                        );
+                    }
+                }
             }
             ExprKind::Ident(name) => {
                 if !self.cur_shadowed_consts.contains(name) {
@@ -1855,7 +2008,9 @@ impl CheckerCtx {
                                     Err(diag) => self.diagnostics.push(diag),
                                 }
                                 lambdas_checked = true;
-                            } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some() {
+                            } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some()
+                                || (field == "into" && args.is_empty() && self.has_any_from_impl_for_src(&recv_ty))
+                            {
                                 lambdas_checked = true;
                             } else if recv_ty.display_name() != "Any" {
                                 self.diagnostics.push(Diagnostic {
@@ -1947,7 +2102,9 @@ impl CheckerCtx {
                                 Err(diag) => self.diagnostics.push(diag),
                             }
                             lambdas_checked = true;
-                        } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some() {
+                        } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some()
+                            || (field == "into" && args.is_empty() && self.has_any_from_impl_for_src(&recv_ty))
+                        {
                             lambdas_checked = true;
                         } else if recv_ty.display_name() != "Any" {
                             self.diagnostics.push(Diagnostic {
@@ -2246,7 +2403,9 @@ impl CheckerCtx {
                                 Err(diag) => self.diagnostics.push(diag),
                             }
                             lambdas_checked = true;
-                        } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some() {
+                        } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some()
+                            || (field == "into" && args.is_empty() && self.has_any_from_impl_for_src(&recv_ty))
+                        {
                             lambdas_checked = true;
                         } else if recv_ty.display_name() != "Any" {
                             self.diagnostics.push(Diagnostic {
@@ -2955,6 +3114,7 @@ impl CheckerCtx {
         match pat {
             Pattern::Wildcard(_) => true,
             Pattern::Ident(s, _) => s != "None" && !self.enum_variants.contains_key(s),
+            Pattern::Bind { pat, .. } => self.pat_is_wildcard_for_exhaustiveness(pat),
             _ => false,
         }
     }
@@ -2996,7 +3156,11 @@ impl CheckerCtx {
             let mut sub_rows = Vec::with_capacity(rows.len());
             for row in rows {
                 let mut nr = Vec::with_capacity(k + row.len().saturating_sub(1));
-                match &row[0] {
+                let mut head_p = &row[0];
+                while let Pattern::Bind { pat, .. } = head_p {
+                    head_p = pat;
+                }
+                match head_p {
                     Pattern::Tuple(ps, _) if ps.len() == k => {
                         nr.extend(ps.iter().cloned());
                     }
@@ -3040,7 +3204,10 @@ impl CheckerCtx {
 
                 let mut sub_rows = Vec::new();
                 for row in rows {
-                    let p0 = &row[0];
+                    let mut p0 = &row[0];
+                    while let Pattern::Bind { pat, .. } = p0 {
+                        p0 = pat;
+                    }
                     if self.pat_is_wildcard_for_exhaustiveness(p0) {
                         let mut nr = vec![wild.clone(); arity];
                         nr.extend(row[1..].iter().cloned());
@@ -3112,7 +3279,72 @@ impl CheckerCtx {
             return missing;
         }
 
-        // Case 3: Infinite domain (Int, Text, Float, Record, etc.) — default matrix of wildcard rows.
+        // Case 3: Bounded integer domain coverage via integer + range patterns (e.g. UInt8 `0..=127 | 128..=255`).
+        if tail_tys.is_empty() {
+            if let TypeExpr::Named { name, .. } = &head_ty {
+                let dom_bounds: Option<(i128, i128)> = match name.as_str() {
+                    "UInt8" | "Byte" => Some((0, 255)),
+                    "Int8" => Some((-128, 127)),
+                    "UInt16" => Some((0, 65535)),
+                    "Int16" => Some((-32768, 32767)),
+                    "UInt32" => Some((0, u32::MAX as i128)),
+                    "Int32" => Some((i32::MIN as i128, i32::MAX as i128)),
+                    "Int" | "Int64" | "ISize" => Some((i64::MIN as i128, i64::MAX as i128)),
+                    _ => None,
+                };
+                if let Some((dom_lo, dom_hi)) = dom_bounds {
+                    let mut ivs: Vec<(i128, i128)> = Vec::new();
+                    for row in rows {
+                        let mut p0 = &row[0];
+                        while let Pattern::Bind { pat, .. } = p0 {
+                            p0 = pat;
+                        }
+                        if self.pat_is_wildcard_for_exhaustiveness(p0) {
+                            ivs.push((dom_lo, dom_hi));
+                        } else if let Pattern::Int(n, _) = p0 {
+                            ivs.push((*n as i128, *n as i128));
+                        } else if let Pattern::Range { start, end, inclusive, .. } = p0 {
+                            let lo = *start as i128;
+                            let hi = if *inclusive { *end as i128 } else { (*end as i128) - 1 };
+                            if lo <= hi {
+                                ivs.push((lo, hi));
+                            }
+                        }
+                    }
+                    ivs.sort_unstable();
+                    let mut cov_end: Option<i128> = None;
+                    for (lo, hi) in ivs {
+                        let clo = lo.max(dom_lo);
+                        let chi = hi.min(dom_hi);
+                        if clo > chi {
+                            continue;
+                        }
+                        match cov_end {
+                            None => {
+                                if clo == dom_lo {
+                                    cov_end = Some(chi);
+                                }
+                            }
+                            Some(cur) => {
+                                if clo <= cur + 1 {
+                                    cov_end = Some(cur.max(chi));
+                                }
+                            }
+                        }
+                    }
+                    if cov_end == Some(dom_hi) {
+                        return Vec::new();
+                    }
+                    let witness = match cov_end {
+                        None => dom_lo,
+                        Some(cur) => cur + 1,
+                    };
+                    return vec![vec![witness.to_string()]];
+                }
+            }
+        }
+
+        // Case 4: Infinite domain (Int, Text, Float, Record, etc.) — default matrix of wildcard rows.
         let head_rec_name = match &head_ty {
             TypeExpr::Named { name, .. } if self.records.contains_key(name) => Some(name.as_str()),
             _ => None,
@@ -3120,9 +3352,13 @@ impl CheckerCtx {
         let default_rows: Vec<Vec<Pattern>> = rows
             .iter()
             .filter(|r| {
-                self.pat_is_wildcard_for_exhaustiveness(&r[0])
+                let mut p0 = &r[0];
+                while let Pattern::Bind { pat, .. } = p0 {
+                    p0 = pat;
+                }
+                self.pat_is_wildcard_for_exhaustiveness(p0)
                     || matches!(
-                        (&r[0], head_rec_name),
+                        (p0, head_rec_name),
                         (Pattern::Record { name, fields, .. }, Some(rn))
                             if (name == rn || name.rsplit('.').next() == Some(rn))
                                 && fields.iter().all(|(_, p)| self.pat_is_wildcard_for_exhaustiveness(p))
@@ -3162,6 +3398,34 @@ impl CheckerCtx {
                         self.validate_single_pattern(e, p);
                     }
                 }
+            }
+            Pattern::Range { start, end, inclusive, span } => {
+                let base_name = base.display_name();
+                let ok_int = base_name == "Any"
+                    || self.cur_type_params.contains(&base_name)
+                    || matches!(
+                        base_name.as_str(),
+                        "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte" | "AnyInt"
+                    );
+                if !ok_int {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0205".into(),
+                        message: format!(
+                            "range pattern `{}..{}{}` requires an integer scrutinee, found `{}`",
+                            start,
+                            if *inclusive { "=" } else { "" },
+                            end,
+                            base_name
+                        ),
+                        span: *span,
+                        notes: vec![],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+            Pattern::Bind { pat, .. } => {
+                self.validate_single_pattern(ty, pat);
             }
             Pattern::Record { name, fields, has_rest, span } => {
                 let rec_lookup = if self.records.contains_key(name) {
@@ -3266,7 +3530,24 @@ impl CheckerCtx {
         span: Span,
     ) {
         let base = self.resolve_base_type(scrutinee_ty);
-        if !self.type_has_finite_structure(&base) {
+        let has_range_pat = arms.iter().any(|a| {
+            a.patterns.iter().any(|p| {
+                let mut cur = p;
+                while let Pattern::Bind { pat, .. } = cur {
+                    cur = pat;
+                }
+                matches!(cur, Pattern::Range { .. })
+            })
+        });
+        let is_bounded_int = matches!(
+            &base,
+            TypeExpr::Named { name, .. }
+                if matches!(
+                    name.as_str(),
+                    "UInt8" | "Byte" | "Int8" | "UInt16" | "Int16" | "UInt32" | "Int32" | "Int" | "Int64" | "ISize"
+                )
+        );
+        if !self.type_has_finite_structure(&base) && !(has_range_pat && is_bounded_int) {
             return;
         }
 
@@ -4206,14 +4487,7 @@ impl CheckerCtx {
         if has_self {
             if let Some(r_expr) = recv {
                 if mdecl.params[0].is_inout {
-                    let root_var = match &r_expr.kind {
-                        ExprKind::Ident(v) => Some(v.as_str()),
-                        ExprKind::Field { target, .. } => match &target.kind {
-                            ExprKind::Ident(v) => Some(v.as_str()),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
+                    let root_var = super::fn_check::expr_root_ident(r_expr);
                     if let Some(v) = root_var {
                         if !mutable_vars.contains(v) && var_types.contains_key(v) {
                             self.diagnostics.push(Diagnostic {

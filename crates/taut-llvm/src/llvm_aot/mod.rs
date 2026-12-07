@@ -458,10 +458,14 @@ use analysis::*;
 use c_abi::*;
 
 struct LlvmLoopCtx {
+    label: Option<String>,
     hdr_lbl: String,
     exit_lbl: String,
     rc_scope_depth: usize,
     temp_scope_depth: usize,
+    res_slot: Option<String>,
+    res_is_rc: bool,
+    res_expected: Option<TypeExpr>,
 }
 
 struct LlvmSavedLexical {

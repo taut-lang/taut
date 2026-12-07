@@ -296,9 +296,21 @@ fn eval_mir_fn_bounded(
     output: &mut Vec<String>,
     bufs: &mut Vec<Vec<u8>>,
 ) -> Result<MirValue, String> {
+    let (rv, _) = eval_mir_fn_bounded_out(prog, fn_name, args, steps_left, output, bufs)?;
+    Ok(rv)
+}
+
+fn eval_mir_fn_bounded_out(
+    prog: &MirProgram,
+    fn_name: &str,
+    args: &[MirValue],
+    steps_left: &mut usize,
+    output: &mut Vec<String>,
+    bufs: &mut Vec<Vec<u8>>,
+) -> Result<(MirValue, Option<MirValue>), String> {
     // Handle built-in & canonical stdlib static constructors before looking up MIR functions
     if let Some(res) = try_eval_builtin_call(fn_name, args, output, bufs)? {
-        return Ok(res);
+        return Ok((res, None));
     }
 
     let f: &MirFunction = prog
@@ -435,6 +447,10 @@ fn eval_mir_fn_bounded(
                                 .ok_or_else(|| format!("map key `{}` not found", key.format_taut_expr()))?;
                             vals.insert(*dst, v);
                         }
+                        (t @ MirValue::Record { .. }, key) => {
+                            let (rv, _) = eval_method_call(prog, t, "index", &[key], steps_left, output, bufs)?;
+                            vals.insert(*dst, rv);
+                        }
                         (t, i) => {
                             return Err(format!("unsupported LoadIndex on ({:?})[{:?}]", t, i));
                         }
@@ -470,6 +486,13 @@ fn eval_mir_fn_bounded(
                         (MirValue::Map(mut m), key) => {
                             m.insert(key, nv);
                             locals.insert(target.clone(), MirValue::Map(m));
+                        }
+                        (t @ MirValue::Record { .. }, key) => {
+                            let (_, updated) =
+                                eval_method_call(prog, t, "index_set", &[key, nv], steps_left, output, bufs)?;
+                            if let Some(new_r) = updated {
+                                locals.insert(target.clone(), new_r);
+                            }
                         }
                         (t, i) => {
                             return Err(format!("unsupported StoreIndex on ({:?})[{:?}]", t, i));
@@ -737,12 +760,25 @@ fn eval_mir_fn_bounded(
                 cur_bb = ti;
             }
             MirTerminator::Return(Some(v)) => {
-                return vals
+                let rv = vals
                     .get(v)
                     .cloned()
-                    .ok_or_else(|| format!("undefined return value %{}", v.0));
+                    .ok_or_else(|| format!("undefined return value %{}", v.0))?;
+                let self_out = f
+                    .params
+                    .first()
+                    .filter(|(n, _)| n == "self")
+                    .and_then(|(n, _)| locals.get(n).cloned());
+                return Ok((rv, self_out));
             }
-            MirTerminator::Return(None) => return Ok(MirValue::Unit),
+            MirTerminator::Return(None) => {
+                let self_out = f
+                    .params
+                    .first()
+                    .filter(|(n, _)| n == "self")
+                    .and_then(|(n, _)| locals.get(n).cloned());
+                return Ok((MirValue::Unit, self_out));
+            }
             MirTerminator::Unreachable => {
                 return Err(format!("executed unreachable block bb{} in `{}`", cur_bb, fn_name));
             }
@@ -1906,8 +1942,7 @@ fn eval_method_call(
             let mut full_args = Vec::with_capacity(args.len() + 1);
             full_args.push(recv);
             full_args.extend(args.iter().cloned());
-            let rv = eval_mir_fn_bounded(prog, &qname, &full_args, steps_left, output, bufs)?;
-            Ok((rv, None))
+            eval_mir_fn_bounded_out(prog, &qname, &full_args, steps_left, output, bufs)
         }
         MirValue::Enum { ref enum_name, ref variant, ref fields } => {
             if enum_name == "Option" {
@@ -1985,8 +2020,7 @@ fn eval_method_call(
             let mut full_args = Vec::with_capacity(args.len() + 1);
             full_args.push(recv);
             full_args.extend(args.iter().cloned());
-            let rv = eval_mir_fn_bounded(prog, &qname, &full_args, steps_left, output, bufs)?;
-            Ok((rv, None))
+            eval_mir_fn_bounded_out(prog, &qname, &full_args, steps_left, output, bufs)
         }
         MirValue::Int(n) => match method {
             "display" | "to_text" if args.is_empty() => Ok((MirValue::Text(n.to_string()), None)),
