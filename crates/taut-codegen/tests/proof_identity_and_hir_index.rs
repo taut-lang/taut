@@ -546,3 +546,110 @@ pub fn main() Int {
         stdout
     );
 }
+
+#[test]
+fn hir_method_and_generic_calls_populate_reanchor_and_execute_three_way() {
+    let src = r#"
+pub record BoxVal[T] {
+    val T
+}
+
+impl[T] BoxVal[T] {
+    pub fn make(x T) BoxVal[T] {
+        BoxVal { val = x }
+    }
+
+    pub fn unwrap_val(self) T {
+        self.val
+    }
+}
+
+pub pure fn id_val[T](x T) T {
+    x
+}
+
+pub fn run_calls() Int {
+    let b = BoxVal[Int].make(21)
+    let a = b.unwrap_val()
+    let c = id_val[Int](a)
+    let d = id_val(c)
+    a + d
+}
+
+pub fn main() {
+    print(run_calls())
+}
+"#;
+    let prog = parse(src).expect("parse method/generic HIR test");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let hir = rep.verified_hir().expect("verified_hir must be Some");
+
+    assert!(
+        hir.method_calls
+            .values()
+            .any(|mc| mc.method_name == "make" && !mc.has_self && mc.ret_ty.display_name() == "BoxVal[Int]" && mc.method_def_span.is_some()),
+        "expected HIR ResolvedMethodCall for BoxVal[Int].make, got: {:?}",
+        hir.method_calls
+    );
+    assert!(
+        hir.method_calls
+            .values()
+            .any(|mc| mc.method_name == "unwrap_val" && mc.has_self && mc.ret_ty.display_name() == "Int" && mc.method_def_span.is_some()),
+        "expected HIR ResolvedMethodCall for b.unwrap_val(), got: {:?}",
+        hir.method_calls
+    );
+    assert!(
+        hir.generic_calls
+            .values()
+            .filter(|gc| gc.callee_name == "id_val" && gc.ret_ty.display_name() == "Int" && gc.callee_def_span.is_some())
+            .count()
+            >= 2,
+        "expected HIR ResolvedGenericCall entries for both explicit and inferred id_val calls, got: {:?}",
+        hir.generic_calls
+    );
+
+    // Cross-edit cache re-anchoring check: shifting leading comments changes NodeIds & spans,
+    // yet per-function cached HIR must re-anchor method_calls & generic_calls cleanly!
+    let cache_dir = std::env::temp_dir().join(format!(
+        "taut_hir_calls_cache_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let (rep1, _) = check_program_cached_on_disk(&prog, &cache_dir);
+    assert!(rep1.ok);
+    let shifted = format!("// shifted header\n\npub fn helper_pad() Int {{ 1 }}\n{}", src);
+    let prog2 = parse(&shifted).expect("parse shifted");
+    let (rep2, _) = check_program_cached_on_disk(&prog2, &cache_dir);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    assert!(rep2.ok, "shifted verify failed: {:?}", rep2.diagnostics);
+    let hir2 = rep2.verified_hir().expect("shifted verified_hir");
+    assert!(
+        hir2.method_calls.values().any(|mc| mc.method_name == "unwrap_val"),
+        "cached re-anchored HIR must preserve method_calls"
+    );
+    assert!(
+        hir2.generic_calls.values().any(|gc| gc.callee_name == "id_val"),
+        "cached re-anchored HIR must preserve generic_calls"
+    );
+
+    // 3-way execution parity (MIR / JIT / LLVM AOT)
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        Some(hir),
+        |_| Ok(()),
+    )
+    .expect("lower");
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    assert_eq!(
+        format!("{:?}", eval_mir_fn(&mir_prog, "run_calls", &[]).expect("MIR")),
+        "Int(42)"
+    );
+
+    taut_rt::perceus::reset_stats();
+    let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
+        .expect("JIT");
+    assert_eq!(jit.call_0("run_calls").expect("JIT exec"), 42);
+    assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+}

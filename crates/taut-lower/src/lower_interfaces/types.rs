@@ -650,7 +650,29 @@ impl LowerCtx {
                     _ => named_ty("Any"),
                 }
             }
-            ExprKind::Call { callee, args } => match &callee.kind {
+            ExprKind::Call { callee, args } => {
+                // Single-source-of-truth Typed HIR lookup for resolved method & generic calls.
+                // Guarded so synthetic lowered calls (`__cell_get`, `__make_closure`, etc.) and
+                // partially unresolved `Any` types fall through to local structural inference.
+                let is_synthetic_callee = matches!(
+                    &callee.kind,
+                    ExprKind::Ident(n) if n.starts_with("__") || n == "refine_cast"
+                );
+                if !is_synthetic_callee && expr.id.is_valid() {
+                    if let Some(mc) = self.hir.method_calls.get(&expr.id).cloned() {
+                        let inst_ret = self.instantiate_hir_ty(&mc.ret_ty);
+                        if !Self::ty_contains_any(&inst_ret) {
+                            return inst_ret;
+                        }
+                    }
+                    if let Some(gc) = self.hir.generic_calls.get(&expr.id).cloned() {
+                        let inst_ret = self.instantiate_hir_ty(&gc.ret_ty);
+                        if !Self::ty_contains_any(&inst_ret) {
+                            return inst_ret;
+                        }
+                    }
+                }
+                match &callee.kind {
                 ExprKind::Ident(fname) => {
                     if fname == "__cell_get" && args.len() == 1 {
                         if let TypeExpr::Named { name, args: ca, .. } =
@@ -1443,7 +1465,8 @@ impl LowerCtx {
                         named_ty("Any")
                     }
                 }
-            },
+                }
+            }
             ExprKind::If { then_block, else_branch, .. } => {
                 let mut local = var_types.clone();
                 let t = self.infer_block_ty(then_block, &mut local);
@@ -2483,6 +2506,22 @@ impl LowerCtx {
         self.cur_fn_name = prev_fn_name;
         self.active_type_subst = prev_subst;
         out
+    }
+
+    /// Returns true if `ty` is `Any` or contains a nested `Any` placeholder.
+    pub(super) fn ty_contains_any(ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Named { name, args, .. } => {
+                name == "Any" || args.iter().any(Self::ty_contains_any)
+            }
+            TypeExpr::Dyn { args, .. } => args.iter().any(Self::ty_contains_any),
+            TypeExpr::Tuple(es, _) => es.iter().any(Self::ty_contains_any),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().any(Self::ty_contains_any)
+                    || ret.as_ref().is_some_and(|r| Self::ty_contains_any(r))
+            }
+            TypeExpr::Array { elem, .. } => Self::ty_contains_any(elem),
+        }
     }
 
     /// Instantiates a `VerifiedHir` type through the active monomorphization substitution and

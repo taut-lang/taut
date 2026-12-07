@@ -1,6 +1,102 @@
 use super::*;
 
 impl CheckerCtx {
+    fn record_hir_method_call(
+        &mut self,
+        expr: &Expr,
+        receiver_ty: TypeExpr,
+        method_name: &str,
+        has_self: bool,
+        inst: &FnDecl,
+        type_args: Vec<TypeExpr>,
+        def_span: Span,
+    ) {
+        if !expr.id.is_valid() {
+            return;
+        }
+        let mut self_sub = BTreeMap::new();
+        self_sub.insert("Self".to_string(), receiver_ty.clone());
+        let ret_ty = inst
+            .ret_ty
+            .as_ref()
+            .map(|rt| subst_type_expr(rt, &self_sub))
+            .unwrap_or_else(|| named_ty("Unit"));
+        self.hir.method_calls.insert(
+            expr.id,
+            ResolvedMethodCall {
+                node_id: expr.id,
+                span: expr.span,
+                receiver_ty,
+                method_name: method_name.to_string(),
+                has_self,
+                ret_ty,
+                type_args,
+                method_def_span: Some(def_span),
+            },
+        );
+    }
+
+    fn record_hir_generic_call(
+        &mut self,
+        expr: &Expr,
+        callee_name: &str,
+        inst: &FnDecl,
+        type_args: Vec<TypeExpr>,
+        def_span: Span,
+    ) {
+        if !expr.id.is_valid() {
+            return;
+        }
+        let ret_ty = inst.ret_ty.clone().unwrap_or_else(|| named_ty("Unit"));
+        self.hir.generic_calls.insert(
+            expr.id,
+            ResolvedGenericCall {
+                node_id: expr.id,
+                span: expr.span,
+                callee_name: callee_name.to_string(),
+                type_args,
+                ret_ty,
+                callee_def_span: Some(def_span),
+            },
+        );
+    }
+
+    fn record_hir_direct_fn_call(
+        &mut self,
+        expr: &Expr,
+        fdecl: &FnDecl,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        if !expr.id.is_valid() {
+            return;
+        }
+        let inst = if fdecl.type_params.is_empty() {
+            fdecl.clone()
+        } else {
+            self.instantiate_method_from_args(fdecl, false, args, var_types)
+        };
+        let mut type_args = Vec::new();
+        if !fdecl.type_params.is_empty() {
+            let mut subst = BTreeMap::new();
+            let resolved_slots = resolve_call_args_best_effort(&fdecl.params, args);
+            for (p, opt_ra) in fdecl.params.iter().zip(resolved_slots.iter()) {
+                let Some(ra) = opt_ra else { continue; };
+                if !matches!(ra.arg.value.kind, ExprKind::Lambda { .. }) {
+                    let aty = self.infer_expr_type(&ra.arg.value, var_types);
+                    self.unify_type_pattern(&p.ty, &aty, &fdecl.type_params, &mut subst);
+                }
+            }
+            self.expand_assoc_projections(&mut subst);
+            for tp in &fdecl.type_params {
+                if let Some(ty) = subst.get(tp) {
+                    type_args.push(ty.clone());
+                }
+            }
+        }
+        self.record_hir_generic_call(expr, &fdecl.name, &inst, type_args, fdecl.span);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_expr(
         &mut self,
@@ -1815,6 +1911,15 @@ impl CheckerCtx {
                                         }
                                         let inst = self.instantiate_assoc_method_from_args(&inst0, args, var_types);
                                         self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                        self.record_hir_method_call(
+                                            expr,
+                                            inst_ty.clone(),
+                                            field,
+                                            false,
+                                            &inst,
+                                            type_args.clone(),
+                                            inst0.span,
+                                        );
                                         self.check_method_call_contract(
                                             &format!("{}.{}", inst_ty.display_name(), field),
                                             &inst,
@@ -1876,6 +1981,15 @@ impl CheckerCtx {
                                 Ok(mdecl) => {
                                     let inst = self.instantiate_assoc_method_from_args(&mdecl, args, var_types);
                                     self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                    self.record_hir_method_call(
+                                        expr,
+                                        named_ty(tname),
+                                        field,
+                                        false,
+                                        &inst,
+                                        Vec::new(),
+                                        mdecl.span,
+                                    );
                                     self.check_method_call_contract(
                                         &format!("{}.{}", tname, field),
                                         &inst,
@@ -1970,6 +2084,15 @@ impl CheckerCtx {
                                 Ok(mdecl) => {
                                     let inst = self.instantiate_method_from_args(&mdecl, true, args, var_types);
                                     self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                    self.record_hir_method_call(
+                                        expr,
+                                        recv_ty.clone(),
+                                        field,
+                                        true,
+                                        &inst,
+                                        Vec::new(),
+                                        mdecl.span,
+                                    );
                                     self.check_method_call_contract(
                                         &format!("{}.{}", recv_ty.display_name(), field),
                                         &inst,
@@ -2007,6 +2130,15 @@ impl CheckerCtx {
                                     Ok(cm) => {
                                         let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
                                         self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                        self.record_hir_method_call(
+                                            expr,
+                                            raw_fty.clone(),
+                                            "call",
+                                            true,
+                                            &inst,
+                                            Vec::new(),
+                                            cm.span,
+                                        );
                                         self.check_method_call_contract(
                                             &format!("{}.call", raw_fty.display_name()),
                                             &inst,
@@ -2064,6 +2196,15 @@ impl CheckerCtx {
                             Ok(mdecl) => {
                                 let inst = self.instantiate_method_from_args(&mdecl, true, args, var_types);
                                 self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                self.record_hir_method_call(
+                                    expr,
+                                    recv_ty.clone(),
+                                    field,
+                                    true,
+                                    &inst,
+                                    Vec::new(),
+                                    mdecl.span,
+                                );
                                 self.check_method_call_contract(
                                     &format!("{}.{}", recv_ty.display_name(), field),
                                     &inst,
@@ -2101,6 +2242,15 @@ impl CheckerCtx {
                                 Ok(cm) => {
                                     let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
                                     self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                    self.record_hir_method_call(
+                                        expr,
+                                        raw_fty.clone(),
+                                        "call",
+                                        true,
+                                        &inst,
+                                        Vec::new(),
+                                        cm.span,
+                                    );
                                     self.check_method_call_contract(
                                         &format!("{}.call", raw_fty.display_name()),
                                         &inst,
@@ -2239,6 +2389,13 @@ impl CheckerCtx {
                                     inst_fn.ret_ty = Some(subst_type_expr(rt, &tsubst));
                                 }
                                 self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst_fn.clone());
+                                self.record_hir_generic_call(
+                                    expr,
+                                    &fdecl.name,
+                                    &inst_fn,
+                                    type_args.clone(),
+                                    fdecl.span,
+                                );
                                 self.check_method_call_contract(
                                     fname,
                                     &inst_fn,
@@ -2278,6 +2435,15 @@ impl CheckerCtx {
                                 Ok(inst0) => {
                                     let inst = self.instantiate_assoc_method_from_args(&inst0, args, var_types);
                                     self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                    self.record_hir_method_call(
+                                        expr,
+                                        inst_ty.clone(),
+                                        "new",
+                                        false,
+                                        &inst,
+                                        type_args.clone(),
+                                        inst0.span,
+                                    );
                                     self.check_method_call_contract(
                                         &format!("{}.new", inst_ty.display_name()),
                                         &inst,
@@ -2339,6 +2505,15 @@ impl CheckerCtx {
                                         pre.type_params.retain(|tp| !tsubst.contains_key(tp));
                                         let inst = self.instantiate_assoc_method_from_args(&pre, args, var_types);
                                         self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                        self.record_hir_method_call(
+                                            expr,
+                                            named_ty(tname),
+                                            field,
+                                            false,
+                                            &inst,
+                                            type_args.clone(),
+                                            mdecl.span,
+                                        );
                                         self.check_method_call_contract(
                                             &format!("{}.{}", tname, field),
                                             &inst,
@@ -2412,6 +2587,15 @@ impl CheckerCtx {
                                     pre.type_params.retain(|tp| !tsubst.contains_key(tp));
                                     let inst = self.instantiate_method_from_args(&pre, true, args, var_types);
                                     self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                    self.record_hir_method_call(
+                                        expr,
+                                        recv_ty.clone(),
+                                        field,
+                                        true,
+                                        &inst,
+                                        type_args.clone(),
+                                        mdecl.span,
+                                    );
                                     self.check_method_call_contract(
                                         &format!("{}.{}", recv_ty.display_name(), field),
                                         &inst,
@@ -2483,6 +2667,15 @@ impl CheckerCtx {
                             Ok(cm) => {
                                 let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
                                 self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                self.record_hir_method_call(
+                                    expr,
+                                    vty.clone(),
+                                    "call",
+                                    true,
+                                    &inst,
+                                    Vec::new(),
+                                    cm.span,
+                                );
                                 self.check_method_call_contract(
                                     &format!("{}.call", vty.display_name()),
                                     &inst,
@@ -2505,6 +2698,7 @@ impl CheckerCtx {
                         match res {
                             Ok(fdecl) => {
                                 self.cur_resolved_calls.insert((expr.span.start, expr.span.end), fdecl.clone());
+                                self.record_hir_direct_fn_call(expr, &fdecl, args, var_types);
                                 self.check_direct_fn_call(
                                     fname,
                                     &fdecl,
@@ -2540,6 +2734,7 @@ impl CheckerCtx {
                     match res {
                         Ok(fdecl) => {
                             self.cur_resolved_calls.insert((expr.span.start, expr.span.end), fdecl.clone());
+                            self.record_hir_direct_fn_call(expr, &fdecl, args, var_types);
                             if is_overloaded {
                                 if fdecl.is_async && !cur_fn.is_async {
                                     self.diagnostics.push(Diagnostic {
@@ -2947,6 +3142,15 @@ impl CheckerCtx {
                             Ok(mdecl) => {
                                 let inst = self.instantiate_assoc_method_from_args(&mdecl, args, var_types);
                                 self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                                self.record_hir_method_call(
+                                    expr,
+                                    named_ty(fname),
+                                    "new",
+                                    false,
+                                    &inst,
+                                    Vec::new(),
+                                    mdecl.span,
+                                );
                                 self.check_method_call_contract(
                                     &format!("{}.new", fname),
                                     &inst,
@@ -3053,6 +3257,15 @@ impl CheckerCtx {
                         Ok(cm) => {
                             let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
                             self.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
+                            self.record_hir_method_call(
+                                expr,
+                                raw_cty.clone(),
+                                "call",
+                                true,
+                                &inst,
+                                Vec::new(),
+                                cm.span,
+                            );
                             self.check_method_call_contract(
                                 &format!("{}.call", raw_cty.display_name()),
                                 &inst,

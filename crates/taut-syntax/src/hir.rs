@@ -113,6 +113,46 @@ pub struct ResolvedIndexAssignOp {
     pub writeback: IndexWritebackStrategy,
 }
 
+/// Authoritative HIR record for a resolved method, associated method, constructor (`T(...)`),
+/// or callable-object (`f(...)` via `call`) call expression.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedMethodCall {
+    pub node_id: NodeId,
+    pub span: Span,
+    /// Receiver or owner type (e.g. `Box[Int]`, `Grid`, `T`).
+    pub receiver_ty: TypeExpr,
+    /// Resolved method name (e.g. `"push"`, `"new"`, `"call"`).
+    pub method_name: String,
+    /// True for instance method calls (`x.foo(...)`), false for associated calls (`T.new(...)`).
+    pub has_self: bool,
+    /// Resolved return type (after substituting call-site type arguments; may still contain
+    /// enclosing generic function type parameters until monomorphized).
+    pub ret_ty: TypeExpr,
+    /// Explicit or inferred type arguments at this call site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_args: Vec<TypeExpr>,
+    /// Definition span of the resolved method declaration (for LSP go-to-definition).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method_def_span: Option<Span>,
+}
+
+/// Authoritative HIR record for a resolved direct or generic function call (`foo(...)`, `id[Int](x)`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedGenericCall {
+    pub node_id: NodeId,
+    pub span: Span,
+    /// Canonical resolved function name (including overloaded / package-mangled name).
+    pub callee_name: String,
+    /// Explicit or inferred type arguments at this call site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_args: Vec<TypeExpr>,
+    /// Resolved return type at this call site.
+    pub ret_ty: TypeExpr,
+    /// Definition span of the resolved function declaration (for LSP go-to-definition).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callee_def_span: Option<Span>,
+}
+
 /// Verified runtime erasure plan for `ghost` record fields and specification-only functions.
 /// Populated by `taut-verify` (via `taut-prove::ghost`) and consumed by `taut-lower` without
 /// coupling lowering to verification.
@@ -294,6 +334,12 @@ pub struct VerifiedHir {
     /// `Stmt::Assign` `NodeId` -> resolved indexed assignment / writeback operation.
     #[serde(default)]
     pub index_assigns: BTreeMap<NodeId, ResolvedIndexAssignOp>,
+    /// `ExprKind::Call` `NodeId` -> resolved method / associated / callable-object call.
+    #[serde(default)]
+    pub method_calls: BTreeMap<NodeId, ResolvedMethodCall>,
+    /// `ExprKind::Call` `NodeId` -> resolved direct / generic function call.
+    #[serde(default)]
+    pub generic_calls: BTreeMap<NodeId, ResolvedGenericCall>,
     /// Verified ghost field & spec-fn erasure plan (`Some` iff ghost non-interference passed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_plan: Option<GhostErasurePlan>,
@@ -303,12 +349,16 @@ impl VerifiedHir {
     pub fn is_empty(&self) -> bool {
         self.index_ops.is_empty()
             && self.index_assigns.is_empty()
+            && self.method_calls.is_empty()
+            && self.generic_calls.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
 
     pub fn extend_from(&mut self, other: VerifiedHir) {
         self.index_ops.extend(other.index_ops);
         self.index_assigns.extend(other.index_assigns);
+        self.method_calls.extend(other.method_calls);
+        self.generic_calls.extend(other.generic_calls);
         if other.ghost_plan.is_some() {
             self.ghost_plan = other.ghost_plan;
         }
@@ -335,6 +385,24 @@ impl VerifiedHir {
                     nv.stmt_id = nk;
                     nv.target_node_id = nt;
                     out.index_assigns.insert(nk, nv);
+                }
+            }
+        }
+        for (k, v) in &self.method_calls {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.method_calls.insert(nk, nv);
+                }
+            }
+        }
+        for (k, v) in &self.generic_calls {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.generic_calls.insert(nk, nv);
                 }
             }
         }
@@ -369,6 +437,26 @@ impl VerifiedHir {
             nv.target_node_id = nt;
             out.index_assigns.insert(nk, nv);
         }
+        for (k, v) in &self.method_calls {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.method_calls.insert(nk, nv);
+        }
+        for (k, v) in &self.generic_calls {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.generic_calls.insert(nk, nv);
+        }
         Some(out)
     }
 
@@ -398,6 +486,38 @@ impl VerifiedHir {
                     && byte_offset <= op.span.end
             })
             .min_by_key(|op| op.span.end.saturating_sub(op.span.start))
+    }
+
+    /// Look up the tightest `ResolvedMethodCall` covering `(file_id, byte_offset)` (for LSP).
+    pub fn lookup_method_call_at(
+        &self,
+        file_id: u32,
+        byte_offset: usize,
+    ) -> Option<&ResolvedMethodCall> {
+        self.method_calls
+            .values()
+            .filter(|mc| {
+                mc.span.file_id == file_id
+                    && mc.span.start <= byte_offset
+                    && byte_offset <= mc.span.end
+            })
+            .min_by_key(|mc| mc.span.end.saturating_sub(mc.span.start))
+    }
+
+    /// Look up the tightest `ResolvedGenericCall` covering `(file_id, byte_offset)` (for LSP).
+    pub fn lookup_generic_call_at(
+        &self,
+        file_id: u32,
+        byte_offset: usize,
+    ) -> Option<&ResolvedGenericCall> {
+        self.generic_calls
+            .values()
+            .filter(|gc| {
+                gc.span.file_id == file_id
+                    && gc.span.start <= byte_offset
+                    && byte_offset <= gc.span.end
+            })
+            .min_by_key(|gc| gc.span.end.saturating_sub(gc.span.start))
     }
 }
 

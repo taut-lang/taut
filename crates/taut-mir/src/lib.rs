@@ -366,6 +366,7 @@ struct LoopFrame {
     exit_bb: BlockId,
     loop_info_idx: Option<usize>,
     result_slot: Option<String>,
+    defer_depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -416,6 +417,7 @@ struct FnLowerer<'a> {
     blocks: Vec<BasicBlock>,
     loops: Vec<MirLoopInfo>,
     loop_stack: Vec<LoopFrame>,
+    defer_scopes: Vec<Vec<(BTreeMap<String, String>, Block)>>,
     cur_bb: usize,
     cur_terminated: bool,
     val_types: BTreeMap<MirVal, MirType>,
@@ -504,6 +506,7 @@ impl<'a> FnLowerer<'a> {
             blocks: vec![entry],
             loops: Vec::new(),
             loop_stack: Vec::new(),
+            defer_scopes: Vec::new(),
             cur_bb: 0,
             cur_terminated: false,
             val_types: BTreeMap::new(),
@@ -790,9 +793,35 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
+    fn run_defer_blocks(&mut self, items: Vec<(BTreeMap<String, String>, Block)>) {
+        if items.is_empty() || self.cur_terminated {
+            return;
+        }
+        let saved_vars = self.var_map.clone();
+        for (vmap, blk) in items {
+            if self.cur_terminated {
+                break;
+            }
+            self.var_map = vmap;
+            let _ = self.lower_block(&blk);
+        }
+        self.var_map = saved_vars;
+    }
+
+    fn collect_defers_from_depth(&self, min_depth: usize) -> Vec<(BTreeMap<String, String>, Block)> {
+        let mut out = Vec::new();
+        for scope in self.defer_scopes.iter().skip(min_depth).rev() {
+            for item in scope.iter().rev() {
+                out.push(item.clone());
+            }
+        }
+        out
+    }
+
     fn lower_block(&mut self, blk: &Block) -> Option<MirVal> {
         let saved_vars = self.var_map.clone();
         let saved_exp = self.pending_expected_ast.take();
+        self.defer_scopes.push(Vec::new());
         for stmt in &blk.stmts {
             if self.cur_terminated {
                 break;
@@ -1188,6 +1217,8 @@ impl<'a> FnLowerer<'a> {
                         None => None,
                     };
                     self.pending_expected_ast = prev_exp;
+                    let defers = self.collect_defers_from_depth(0);
+                    self.run_defer_blocks(defers);
                     self.set_term(MirTerminator::Return(rv));
                     break;
                 }
@@ -1304,6 +1335,7 @@ impl<'a> FnLowerer<'a> {
                         exit_bb: exit,
                         loop_info_idx: Some(loop_info_idx),
                         result_slot: None,
+                        defer_depth: self.defer_scopes.len(),
                     });
                     let _ = self.lower_block(body);
                     self.loop_stack.pop();
@@ -1463,6 +1495,7 @@ impl<'a> FnLowerer<'a> {
                         exit_bb: exit,
                         loop_info_idx: None,
                         result_slot: None,
+                        defer_depth: self.defer_scopes.len(),
                     });
                     let _ = self.lower_block(body);
                     self.loop_stack.pop();
@@ -1529,6 +1562,8 @@ impl<'a> FnLowerer<'a> {
                         if let Some(idx) = frame.loop_info_idx {
                             self.loops[idx].has_break = true;
                         }
+                        let defers = self.collect_defers_from_depth(frame.defer_depth);
+                        self.run_defer_blocks(defers);
                         self.set_term(MirTerminator::Jump {
                             target: frame.exit_bb,
                             args: Vec::new(),
@@ -1552,6 +1587,8 @@ impl<'a> FnLowerer<'a> {
                         if let Some(idx) = frame.loop_info_idx {
                             self.loops[idx].has_continue = true;
                         }
+                        let defers = self.collect_defers_from_depth(frame.defer_depth);
+                        self.run_defer_blocks(defers);
                         self.set_term(MirTerminator::Jump {
                             target: frame.hdr_bb,
                             args: Vec::new(),
@@ -1571,13 +1608,8 @@ impl<'a> FnLowerer<'a> {
                 }
                 Stmt::Defer { body, .. } => {
                     collect_bound_slots_in_block(&self.var_map, body, &mut self.non_movable);
-                    let _ = self.lower_block(body);
-                    if !self.cur_terminated {
-                        let u = self.fresh_val(MirType::Any);
-                        self.emit(MirInst::Unsupported {
-                            dst: u,
-                            reason: "`defer` statement not lowered in MIR Milestone 1".into(),
-                        });
+                    if let Some(scope) = self.defer_scopes.last_mut() {
+                        scope.push((self.var_map.clone(), body.clone()));
                     }
                 }
                 Stmt::Ghost { .. } => {}
@@ -1594,6 +1626,11 @@ impl<'a> FnLowerer<'a> {
             self.pending_expected_ast = None;
             r
         };
+        let mut scope_defers = self.defer_scopes.pop().unwrap_or_default();
+        if !self.cur_terminated && !scope_defers.is_empty() {
+            scope_defers.reverse();
+            self.run_defer_blocks(scope_defers);
+        }
         self.var_map = saved_vars;
         res
     }
@@ -2735,12 +2772,16 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::Range { start, end } => {
-                let _ = self.lower_expr(start, None)?;
-                let _ = self.lower_expr(end, None)?;
+                let sv = self.lower_expr(start, None)?;
+                let ev = self.lower_expr(end, None)?;
                 let d = self.fresh_val(MirType::Any);
-                self.emit(MirInst::Unsupported {
+                self.val_records.insert(d, "Range".into());
+                self.emit(MirInst::AllocRecord {
                     dst: d,
-                    reason: "range expression not lowered in MIR Milestone 1".into(),
+                    record: "Range".into(),
+                    fields: vec![("start".into(), sv), ("end".into(), ev)],
+                    stack_promoted: false,
+                    reuse_from: None,
                 });
                 Some(d)
             }
@@ -2927,6 +2968,7 @@ impl<'a> FnLowerer<'a> {
                     exit_bb: exit,
                     loop_info_idx: None,
                     result_slot: Some(res_slot.clone()),
+                    defer_depth: self.defer_scopes.len(),
                 });
                 let _ = self.lower_block(body);
                 self.loop_stack.pop();
@@ -2990,6 +3032,63 @@ impl<'a> FnLowerer<'a> {
                 });
                 return Some(d);
             }
+            if dst_name == "Bool" {
+                let z = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: z, val: 0 });
+                let d = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: d,
+                    op: "Ne".into(),
+                    lhs: v,
+                    rhs: z,
+                    ty: MirType::Bool,
+                    proved_no_overflow: true,
+                });
+                return Some(d);
+            }
+        } else if src_ty == MirType::Bool {
+            if dst_name == "Bool" {
+                return Some(v);
+            }
+            if let Some((bits, signed)) =
+                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+            {
+                let t_bb = self.new_block("b2i_true");
+                let f_bb = self.new_block("b2i_false");
+                let m_bb = self.new_block("b2i_merge");
+                let m_val = self.add_block_param(m_bb, MirType::Int);
+                self.set_term(MirTerminator::Branch {
+                    cond: v,
+                    then_bb: t_bb,
+                    then_args: Vec::new(),
+                    else_bb: f_bb,
+                    else_args: Vec::new(),
+                });
+                self.switch_to(t_bb);
+                let one = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: one, val: 1 });
+                self.set_term(MirTerminator::Jump {
+                    target: m_bb,
+                    args: vec![one],
+                });
+                self.switch_to(f_bb);
+                let zero = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: zero, val: 0 });
+                self.set_term(MirTerminator::Jump {
+                    target: m_bb,
+                    args: vec![zero],
+                });
+                self.switch_to(m_bb);
+                let d = self.fresh_val(MirType::Int);
+                self.val_int_specs.insert(d, (bits, signed));
+                self.emit(MirInst::CastInt {
+                    dst: d,
+                    operand: m_val,
+                    bits,
+                    signed,
+                });
+                return Some(d);
+            }
         } else if src_ty == MirType::Float {
             if matches!(dst_name.as_str(), "Float" | "Float64") {
                 return Some(v);
@@ -3024,7 +3123,42 @@ impl<'a> FnLowerer<'a> {
                 });
                 return Some(d);
             }
+            if dst_name == "Bool" {
+                let z = self.fresh_val(MirType::Float);
+                self.emit(MirInst::ConstFloat { dst: z, val: 0.0 });
+                let d = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: d,
+                    op: "Ne".into(),
+                    lhs: v,
+                    rhs: z,
+                    ty: MirType::Bool,
+                    proved_no_overflow: true,
+                });
+                return Some(d);
+            }
         } else if src_ty == MirType::Any {
+            if dst_name == "Bool" {
+                let tmp = self.fresh_val(MirType::Int);
+                self.emit(MirInst::Call {
+                    dst: tmp,
+                    callee: "__mir_to_int".into(),
+                    args: vec![v],
+                    ty: MirType::Int,
+                });
+                let z = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: z, val: 0 });
+                let d = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: d,
+                    op: "Ne".into(),
+                    lhs: tmp,
+                    rhs: z,
+                    ty: MirType::Bool,
+                    proved_no_overflow: true,
+                });
+                return Some(d);
+            }
             if let Some((bits, signed)) =
                 resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
             {
@@ -3872,15 +4006,190 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
+    fn enum_variant_head(&self, pat: &Pattern) -> Option<(String, String)> {
+        match pat {
+            Pattern::Variant { name, .. } => {
+                let short = name.rsplit('.').next().unwrap_or(name);
+                if matches!(short, "Some" | "None") {
+                    Some(("Option".into(), short.into()))
+                } else if matches!(short, "Ok" | "Err") {
+                    Some(("Result".into(), short.into()))
+                } else {
+                    self.enum_variants
+                        .get(name)
+                        .or_else(|| self.enum_variants.get(short))
+                        .map(|(en, _)| (en.clone(), short.into()))
+                }
+            }
+            Pattern::VariantMulti { name, patterns, .. } => {
+                if !patterns.iter().all(|p| self.is_irrefutable_pattern(p)) {
+                    return None;
+                }
+                let short = name.rsplit('.').next().unwrap_or(name);
+                if matches!(short, "Some" | "None") {
+                    Some(("Option".into(), short.into()))
+                } else if matches!(short, "Ok" | "Err") {
+                    Some(("Result".into(), short.into()))
+                } else {
+                    self.enum_variants
+                        .get(name)
+                        .or_else(|| self.enum_variants.get(short))
+                        .map(|(en, _)| (en.clone(), short.into()))
+                }
+            }
+            Pattern::Ident(name, _) => {
+                if matches!(name.as_str(), "None") {
+                    Some(("Option".into(), "None".into()))
+                } else {
+                    self.enum_variants
+                        .get(name)
+                        .filter(|(_, arity)| *arity == 0)
+                        .map(|(en, _)| (en.clone(), name.clone()))
+                }
+            }
+            Pattern::Bind { pat, .. } => self.enum_variant_head(pat),
+            _ => None,
+        }
+    }
+
+    fn all_variants_of_enum(&self, enum_name: &str) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        if enum_name == "Option" {
+            out.insert("Some".into());
+            out.insert("None".into());
+            return out;
+        }
+        if enum_name == "Result" {
+            out.insert("Ok".into());
+            out.insert("Err".into());
+            return out;
+        }
+        for (k, (en, _)) in self.enum_variants {
+            if en == enum_name {
+                let short = k.rsplit('.').next().unwrap_or(k);
+                out.insert(short.to_string());
+            }
+        }
+        out
+    }
+
+    /// Binds an exhaustive final pattern arm directly without emitting a redundant tag branch.
+    fn lower_pattern_bind_exhaustive(&mut self, val: MirVal, pat: &Pattern) {
+        match pat {
+            Pattern::Wildcard(_) | Pattern::Int(..) | Pattern::Bool(..) | Pattern::Str(..) | Pattern::Range { .. } => {}
+            Pattern::Ident(name, _) => {
+                if !self.enum_variants.contains_key(name) && name != "_" {
+                    let ty = self.val_ty(val);
+                    let slot = self.alloc_local_slot(name, ty);
+                    if let Some(&spec) = self.val_int_specs.get(&val) {
+                        self.local_int_specs.insert(slot.clone(), spec);
+                    }
+                    if let Some(rn) = self.val_records.get(&val).cloned() {
+                        self.local_records.insert(slot.clone(), rn);
+                    }
+                    self.emit(MirInst::StoreLocal { name: slot, val });
+                }
+            }
+            Pattern::Variant { binding, .. } => {
+                if let Some(b) = binding {
+                    if b != "_" {
+                        let fv = self.fresh_val(MirType::Any);
+                        self.emit(MirInst::EnumFieldLoad {
+                            dst: fv,
+                            target: val,
+                            index: 0,
+                            ty: MirType::Any,
+                        });
+                        let slot = self.alloc_local_slot(b, MirType::Any);
+                        self.emit(MirInst::StoreLocal { name: slot, val: fv });
+                    }
+                }
+            }
+            Pattern::VariantMulti { patterns, .. } => {
+                for (i, sub) in patterns.iter().enumerate() {
+                    let fv = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::EnumFieldLoad {
+                        dst: fv,
+                        target: val,
+                        index: i,
+                        ty: MirType::Any,
+                    });
+                    self.lower_pattern_bind_exhaustive(fv, sub);
+                }
+            }
+            Pattern::Tuple(elems, _) => {
+                for (i, sub) in elems.iter().enumerate() {
+                    let fv = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::TupleLoad {
+                        dst: fv,
+                        target: val,
+                        index: i,
+                        ty: MirType::Any,
+                    });
+                    self.lower_pattern_bind_exhaustive(fv, sub);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for (fname, sub) in fields {
+                    let fv = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::FieldLoad {
+                        dst: fv,
+                        target: val,
+                        field: fname.clone(),
+                        ty: MirType::Any,
+                    });
+                    self.lower_pattern_bind_exhaustive(fv, sub);
+                }
+            }
+            Pattern::Bind { name, pat: inner, .. } => {
+                let ty = self.val_ty(val);
+                let slot = self.alloc_local_slot(name, ty);
+                self.emit(MirInst::StoreLocal { name: slot, val });
+                self.lower_pattern_bind_exhaustive(val, inner);
+            }
+        }
+    }
+
     fn lower_general_match(&mut self, sv: MirVal, arms: &[MatchArm]) -> Option<MirVal> {
         let merge_bb = self.new_block("gmatch_merge");
         let mut reaching_arms: Vec<(usize, Option<MirVal>)> = Vec::new();
         let mut exhaustive = false;
+        let mut covered_bool_t = false;
+        let mut covered_bool_f = false;
+        let mut covered_enum_name: Option<String> = None;
+        let mut covered_enum_variants: BTreeSet<String> = BTreeSet::new();
 
         for (arm_idx, arm) in arms.iter().enumerate() {
             let arm_irrefutable = arm.guard.is_none()
                 && arm.patterns.iter().any(|p| self.is_irrefutable_pattern(p));
-            let next_arm_bb = if arm_irrefutable {
+            let mut arm_completes_exhaustive = arm_irrefutable;
+            if !arm_completes_exhaustive && arm.guard.is_none() {
+                for p in &arm.patterns {
+                    match p {
+                        Pattern::Bool(true, _) => covered_bool_t = true,
+                        Pattern::Bool(false, _) => covered_bool_f = true,
+                        _ => {
+                            if let Some((en, vname)) = self.enum_variant_head(p) {
+                                if covered_enum_name.is_none() {
+                                    covered_enum_name = Some(en.clone());
+                                }
+                                if covered_enum_name.as_deref() == Some(en.as_str()) {
+                                    covered_enum_variants.insert(vname);
+                                }
+                            }
+                        }
+                    }
+                }
+                if covered_bool_t && covered_bool_f {
+                    arm_completes_exhaustive = true;
+                } else if let Some(ref en) = covered_enum_name {
+                    let all_vs = self.all_variants_of_enum(en);
+                    if !all_vs.is_empty() && all_vs.is_subset(&covered_enum_variants) {
+                        arm_completes_exhaustive = true;
+                    }
+                }
+            }
+            let next_arm_bb = if arm_completes_exhaustive {
                 None
             } else {
                 Some(self.new_block(format!("gmatch_next_{}", arm_idx)))
@@ -3892,9 +4201,12 @@ impl<'a> FnLowerer<'a> {
                 if let Some(pat) = arm.patterns.first() {
                     if let Some(fail_bb) = next_arm_bb {
                         self.lower_pattern_test_and_bind(sv, pat, fail_bb);
-                    } else {
+                    } else if arm_irrefutable {
                         // Irrefutable pattern: bind without branching to a fail block.
                         self.lower_pattern_test_and_bind(sv, pat, body_bb);
+                    } else {
+                        // Exhaustive final variant arm: bind payload directly with zero redundant tag branch!
+                        self.lower_pattern_bind_exhaustive(sv, pat);
                     }
                 }
                 if let Some(g) = &arm.guard {
@@ -5644,6 +5956,16 @@ pub fn shadowed_rc_with_enum_match(t Tag) Int {
     }
 }
 
+pub fn shadowed_rc_with_unsafe(flag Int) Int {
+    let b = Box { v = 10 }
+    {
+        let b = Box { v = 20 }
+        let y = b
+        let z = unsafe { flag + 1 }
+        b.v + y.v + z
+    }
+}
+
 pub fn shadowed_without_match(a Int) Int {
     let x = a
     {
@@ -5681,16 +6003,43 @@ pub fn shadowed_without_match(a Int) Int {
             txt
         );
 
-        // 2. Enum match: Unsupported + Fail-Closed empty move/reuse hints!
+        // 2. Exhaustive user enum match: lowered cleanly WITHOUT Unsupported, AND `let y = b` MUST NOT move `b$0`!
         let f_enum = mir
             .functions
             .iter()
             .find(|f| f.name == "shadowed_rc_with_enum_match")
             .unwrap();
-        assert!(has_unsupported_inst(f_enum));
         assert!(
-            f_enum.last_use_move_nodes.is_empty() && f_enum.fbip_reuse_pairs.is_empty(),
-            "shadowed_rc_with_enum_match must NOT mark move/reuse when MIR contains Unsupported:\n{}",
+            !has_unsupported_inst(f_enum),
+            "exhaustive Tag enum match should lower without Unsupported:\n{}",
+            txt
+        );
+        let enum_bb0_moves_b0 = f_enum.blocks[0].insts.iter().any(|inst| {
+            matches!(
+                inst,
+                MirInst::LoadLocal {
+                    name,
+                    is_last_use_move: true,
+                    ..
+                } if name == "b$0"
+            )
+        });
+        assert!(
+            !enum_bb0_moves_b0,
+            "let y = b MUST NOT move b$0 when enum arm A reads b.v:\n{}",
+            txt
+        );
+
+        // 2b. Unlowered `unsafe` block: Unsupported + Fail-Closed empty move/reuse hints!
+        let f_uns = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "shadowed_rc_with_unsafe")
+            .unwrap();
+        assert!(has_unsupported_inst(f_uns));
+        assert!(
+            f_uns.last_use_move_nodes.is_empty() && f_uns.fbip_reuse_pairs.is_empty(),
+            "shadowed_rc_with_unsafe must NOT mark move/reuse when MIR contains Unsupported:\n{}",
             txt
         );
 
@@ -5706,6 +6055,89 @@ pub fn shadowed_without_match(a Int) Int {
             "shadowed_without_match should still get last-use move:\n{}",
             txt
         );
+    }
+
+    #[test]
+    fn mir_lowers_defer_lifo_payload_enum_match_range_and_bool_casts_without_unsupported() {
+        let src = r#"
+pub enum Shape {
+    Unit
+    Circle(Int)
+    Rect(Int, Int)
+}
+
+pub fn area(s Shape) Int {
+    match s {
+        Unit => 0
+        Circle(r) => r * r * 3
+        Rect(w, h) => w * h
+    }
+}
+
+pub fn defer_lifo_and_early_return(early Bool) Int {
+    var log = 0
+    {
+        defer { log = log * 10 + 1 }
+        defer { log = log * 10 + 2 }
+        if early {
+            return log
+        }
+        log = 9
+    }
+    log
+}
+
+pub fn defer_loop_break() Int {
+    var acc = 0
+    var i = 0
+    while i < 5 {
+        defer { acc += 10 }
+        if i == 2 {
+            break
+        }
+        acc += 1
+        i += 1
+    }
+    acc
+}
+
+pub fn casts_and_range() Int {
+    let r = 3..9
+    let b1 = (true as Int) + (false as Int)
+    let b2 = if (42 as Bool) && !(0 as Bool) { 10 } else { 0 }
+    r.start + r.end + b1 + b2
+}
+
+pub fn main() Int {
+    let a = area(Unit) + area(Circle(2)) + area(Rect(4, 5))
+    let d_norm = defer_lifo_and_early_return(false)
+    let d_brk = defer_loop_break()
+    let cr = casts_and_range()
+    a * 10000 + d_norm * 10 + d_brk + cr
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&mir).expect("MIR with defer, payload enum match, range, bool casts must verify");
+        for f in &mir.functions {
+            assert!(
+                !has_unsupported_inst(f),
+                "unexpected MirInst::Unsupported in {}:\n{}",
+                f.name,
+                format_mir(&mir)
+            );
+        }
+        // a = 0 + 12 + 20 = 32
+        // d_norm: log=9, then defer2 (92), then defer1 (921) => 921
+        // d_brk: i=0 (+1, defer +10 => 11), i=1 (+1, defer +10 => 22), i=2 (break runs defer +10 => 32) => 32
+        // cr: 3 + 9 + 1 + 10 = 23
+        // total = 32*10000 + 921*10 + 32 + 23 = 329265
+        let val = eval_mir_fn(&mir, "main", &[]).expect("MIR eval must succeed");
+        assert_eq!(val, MirValue::Int(329265));
+        // Also check early return returns value evaluated BEFORE defer runs (standard Go/Zig/Taut semantics: 0)
+        let early_val = eval_mir_fn(&mir, "defer_lifo_and_early_return", &[MirValue::Bool(true)])
+            .expect("MIR eval early return");
+        assert_eq!(early_val, MirValue::Int(0));
     }
 
     #[test]

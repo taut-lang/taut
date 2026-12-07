@@ -262,7 +262,60 @@ impl LspServer {
                         return json!({ "contents": { "kind": "markdown", "value": md } });
                     }
                 }
-                // 2. Receiver type member (`ctx.json_raw`, `b.doubled`, `wrap(21).describe`, `HttpResponse.text`)
+                // 2. HIR-driven authoritative method call hover (`x.foo(...)`, `Box[Int].new(...)`)
+                if let (Some(an), Some(rep)) = (analyzed, report) {
+                    let cursor_off = line_col_to_offset(&doc.text, line as usize, ch as usize);
+                    let fid = an.active_file_id;
+                    if let Some(mc) = rep
+                        .semantic
+                        .hir
+                        .lookup_method_call_at(fid, cursor_off)
+                        .or_else(|| rep.semantic.hir.lookup_method_call_at(0, cursor_off))
+                    {
+                        if mc.method_name == tok.word {
+                            let rty_str = mc.receiver_ty.display_name();
+                            if let Some(mut md) = format_member_hover(prog, &rty_str, &mc.method_name, report) {
+                                if !mc.type_args.is_empty() || mc.ret_ty.display_name() != "Any" {
+                                    let ta_str = if mc.type_args.is_empty() {
+                                        String::new()
+                                    } else {
+                                        let parts: Vec<String> =
+                                            mc.type_args.iter().map(|t| t.display_name()).collect();
+                                        format!("[{}]", parts.join(", "))
+                                    };
+                                    md.push_str(&format!(
+                                        "\n\nResolved call via Typed HIR: `{}.{}{} -> {}`",
+                                        rty_str,
+                                        mc.method_name,
+                                        ta_str,
+                                        mc.ret_ty.display_name()
+                                    ));
+                                }
+                                return json!({ "contents": { "kind": "markdown", "value": md } });
+                            }
+                            let ta_str = if mc.type_args.is_empty() {
+                                String::new()
+                            } else {
+                                let parts: Vec<String> =
+                                    mc.type_args.iter().map(|t| t.display_name()).collect();
+                                format!("[{}]", parts.join(", "))
+                            };
+                            return json!({
+                                "contents": {
+                                    "kind": "markdown",
+                                    "value": format!(
+                                        "```taut\n{}.{}{} -> {}\n```\n\nResolved method call via Typed HIR.",
+                                        rty_str,
+                                        mc.method_name,
+                                        ta_str,
+                                        mc.ret_ty.display_name()
+                                    )
+                                }
+                            });
+                        }
+                    }
+                }
+                // 3. Receiver type member (`ctx.json_raw`, `b.doubled`, `wrap(21).describe`, `HttpResponse.text`)
                 let recv_ty = tok
                     .dot_offset
                     .and_then(|doff| Self::semantic_receiver_type_before_dot(analyzed, &doc.text, doff))
@@ -293,6 +346,33 @@ impl LspServer {
                     }
                 }
             } else {
+                // HIR-driven authoritative generic/direct call hover (`id[Int](x)`, overloaded `foo(...)`)
+                if let (Some(an), Some(rep)) = (analyzed, report) {
+                    let cursor_off = line_col_to_offset(&doc.text, line as usize, ch as usize);
+                    let fid = an.active_file_id;
+                    if let Some(gc) = rep
+                        .semantic
+                        .hir
+                        .lookup_generic_call_at(fid, cursor_off)
+                        .or_else(|| rep.semantic.hir.lookup_generic_call_at(0, cursor_off))
+                    {
+                        let matches_name = gc.callee_name == tok.word
+                            || gc.callee_name.ends_with(&format!("__{}", tok.word));
+                        if matches_name && !gc.type_args.is_empty() {
+                            if let Some(mut md) = format_item_hover(prog, &layout, report, &gc.callee_name) {
+                                let parts: Vec<String> =
+                                    gc.type_args.iter().map(|t| t.display_name()).collect();
+                                md.push_str(&format!(
+                                    "\n\nInstantiated via Typed HIR: `{}[{}] -> {}`",
+                                    gc.callee_name,
+                                    parts.join(", "),
+                                    gc.ret_ty.display_name()
+                                ));
+                                return json!({ "contents": { "kind": "markdown", "value": md } });
+                            }
+                        }
+                    }
+                }
                 // Unqualified symbol: only match top-level items (never unrelated impl methods)
                 if let Some(md) = format_item_hover(prog, &layout, report, &tok.word) {
                     return json!({ "contents": { "kind": "markdown", "value": md } });
@@ -472,7 +552,30 @@ impl LspServer {
             return Value::Null;
         }
 
-        let found_span = if tok.dot_offset.is_some() || tok.qual_prefix.is_some() {
+        let cursor_off = line_col_to_offset(&doc.text, line as usize, ch as usize);
+        let active_fid = analyzed.active_file_id;
+        let hir_def_span = analyzed.report.as_ref().and_then(|rep| {
+            if tok.dot_offset.is_some() || tok.qual_prefix.is_some() {
+                rep.semantic
+                    .hir
+                    .lookup_method_call_at(active_fid, cursor_off)
+                    .or_else(|| rep.semantic.hir.lookup_method_call_at(0, cursor_off))
+                    .filter(|mc| mc.method_name == tok.word)
+                    .and_then(|mc| mc.method_def_span)
+            } else {
+                rep.semantic
+                    .hir
+                    .lookup_generic_call_at(active_fid, cursor_off)
+                    .or_else(|| rep.semantic.hir.lookup_generic_call_at(0, cursor_off))
+                    .filter(|gc| {
+                        gc.callee_name == tok.word
+                            || gc.callee_name.ends_with(&format!("__{}", tok.word))
+                    })
+                    .and_then(|gc| gc.callee_def_span)
+            }
+        });
+
+        let found_span = hir_def_span.or_else(|| if tok.dot_offset.is_some() || tok.qual_prefix.is_some() {
             let recv_ty = tok
                 .dot_offset
                 .and_then(|doff| Self::semantic_receiver_type_before_dot(Some(analyzed), &doc.text, doff))
@@ -497,7 +600,7 @@ impl LspServer {
             Self::semantic_binding_def(Some(analyzed), &doc.text, line, ch, &tok.word)
                 .map(|d| d.def_span)
                 .or_else(|| find_top_level_item_span(prog, &tok.word))
-        };
+        });
 
         if let Some(span) = found_span {
             let target_uri = span_file_uri(prog, span, &uri);
