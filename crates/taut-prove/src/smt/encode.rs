@@ -587,6 +587,11 @@ pub(super) fn collect_smt_idents_pat(pat: &Pattern, out: &mut BTreeSet<String>) 
                 collect_smt_idents_pat(p, out);
             }
         }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                collect_smt_idents_pat(p, out);
+            }
+        }
         _ => {}
     }
 }

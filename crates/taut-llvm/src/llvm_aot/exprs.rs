@@ -945,6 +945,55 @@ impl<'a> LlvmFnGen<'a> {
                 }
                 Ok(())
             }
+            Pattern::Record { name, fields, .. } => {
+                let rname = match &base {
+                    TypeExpr::Named { name: sn, .. } if self.records.contains_key(sn) => sn.as_str(),
+                    _ => name.rsplit('.').next().unwrap_or(name.as_str()),
+                };
+                let rec = self
+                    .records
+                    .get(rname)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown record `{}` in LLVM match pattern", name))?;
+                if let Some(cl) = &rec.c_layout {
+                    let data_ptr = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n",
+                        data_ptr, val
+                    ));
+                    for (fname, sp) in fields {
+                        if matches!(sp, Pattern::Wildcard(_)) {
+                            continue;
+                        }
+                        let cfl = cl
+                            .fields
+                            .iter()
+                            .find(|f| &f.name == fname)
+                            .ok_or_else(|| format!("unknown field `{}` on c-struct `{}`", fname, rname))?;
+                        let fv = self.emit_mem_load(&data_ptr, cfl.byte_offset as i64, &cfl.ty, false)?;
+                        self.emit_pattern_check(&fv, &cfl.ty, sp, fail_lbl, bindings)?;
+                    }
+                } else {
+                    for (fname, sp) in fields {
+                        if matches!(sp, Pattern::Wildcard(_)) {
+                            continue;
+                        }
+                        let (idx, fl) = rec
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, f)| &f.name == fname)
+                            .ok_or_else(|| format!("unknown field `{}` on record `{}`", fname, rname))?;
+                        let fv = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = call i64 @__tn_slot_get(i64 {}, i64 {})\n",
+                            fv, val, idx
+                        ));
+                        self.emit_pattern_check(&fv, &fl.ty, sp, fail_lbl, bindings)?;
+                    }
+                }
+                Ok(())
+            }
             Pattern::Variant { name, binding, .. } => {
                 let t = *self
                     .enum_tags

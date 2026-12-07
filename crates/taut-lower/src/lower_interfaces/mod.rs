@@ -158,9 +158,10 @@ fn subst_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
             es.iter().map(|e| subst_type(e, subst)).collect(),
             *span,
         ),
-        TypeExpr::Fn { params, ret, span } => TypeExpr::Fn {
+        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
             params: params.iter().map(|p| subst_type(p, subst)).collect(),
             ret: ret.as_ref().map(|r| Box::new(subst_type(r, subst))),
+            effects: effects.clone(),
             span: *span,
         },
         TypeExpr::Array { elem, len, span } => TypeExpr::Array {
@@ -392,12 +393,16 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     binding,
                     iter,
                     step,
+                    invariants,
+                    decreases,
                     body,
                     span,
                 } => Stmt::For {
                     binding: binding.clone(),
                     iter: subst_expr_types(iter, subst),
                     step: step.as_deref().map(|e| Box::new(subst_expr_types(e, subst))),
+                    invariants: invariants.iter().map(|e| subst_expr_types(e, subst)).collect(),
+                    decreases: decreases.as_ref().map(|e| subst_expr_types(e, subst)),
                     body: subst_block_types(body, subst),
                     span: *span,
                 },
@@ -908,6 +913,7 @@ where
                                     name: mangled.clone(),
                                     type_params: imp.type_params.clone(),
                                     type_param_bounds: imp.type_param_bounds.clone(),
+                                    type_param_where: imp.type_param_where.clone(),
                                     params: im.params.clone(),
                                     ret_ty: im.ret_ty.clone(),
                                     requires: im.requires.clone(),

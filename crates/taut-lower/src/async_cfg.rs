@@ -1240,6 +1240,8 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             binding,
             iter,
             step,
+            invariants,
+            decreases,
             body,
             span,
         } => {
@@ -1254,6 +1256,8 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
                 binding: binding.clone(),
                 iter: li,
                 step: ls,
+                invariants: invariants.iter().map(|e| rename_expr(e, &fb)).collect(),
+                decreases: decreases.as_ref().map(|e| rename_expr(e, &fb)),
                 body: rename_block(body, &fb),
                 span: *span,
             }
@@ -1408,6 +1412,11 @@ fn remove_pat_names(pat: &Pattern, rename: &mut BTreeMap<String, String>) {
         Pattern::Variant { binding: Some(b), .. } => { rename.remove(b); }
         Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
             for p in patterns {
+                remove_pat_names(p, rename);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
                 remove_pat_names(p, rename);
             }
         }

@@ -402,6 +402,11 @@ pub fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>) {
                 collect_pattern_bindings(p, out);
             }
         }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                collect_pattern_bindings(p, out);
+            }
+        }
         _ => {}
     }
 }

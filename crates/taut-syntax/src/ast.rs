@@ -174,6 +174,8 @@ pub struct InterfaceDecl {
     pub type_params: Vec<String>,
     #[serde(default)]
     pub type_param_bounds: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub type_param_where: BTreeMap<String, Expr>,
     pub assoc_types: Vec<String>,
     pub methods: Vec<InterfaceMethodDecl>,
     pub span: Span,
@@ -188,6 +190,8 @@ pub struct InterfaceMethodDecl {
     pub type_params: Vec<String>,
     #[serde(default)]
     pub type_param_bounds: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub type_param_where: BTreeMap<String, Expr>,
     pub params: Vec<ParamDecl>,
     pub ret_ty: Option<TypeExpr>,
     pub requires: Vec<Expr>,
@@ -202,6 +206,8 @@ pub struct ImplDecl {
     pub type_params: Vec<String>,
     #[serde(default)]
     pub type_param_bounds: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub type_param_where: BTreeMap<String, Expr>,
     /// `None` for inherent `impl Target { ... }`, `Some(Iface)` for `impl Iface for Target { ... }`.
     pub interface: Option<TypeExpr>,
     pub target_ty: TypeExpr,
@@ -221,6 +227,8 @@ pub struct TypeAliasDecl {
     #[serde(default)]
     pub type_param_defaults: BTreeMap<String, TypeExpr>,
     #[serde(default)]
+    pub type_param_where: BTreeMap<String, Expr>,
+    #[serde(default)]
     pub variadic_param: Option<String>,
     pub base: TypeExpr,
     pub predicate: Option<Expr>,
@@ -237,6 +245,8 @@ pub struct RecordDecl {
     pub type_param_bounds: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub type_param_defaults: BTreeMap<String, TypeExpr>,
+    #[serde(default)]
+    pub type_param_where: BTreeMap<String, Expr>,
     pub fields: Vec<FieldDecl>,
     pub where_clauses: Vec<Expr>,
     pub span: Span,
@@ -264,6 +274,8 @@ pub struct EnumDecl {
     pub type_param_bounds: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub type_param_defaults: BTreeMap<String, TypeExpr>,
+    #[serde(default)]
+    pub type_param_where: BTreeMap<String, Expr>,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
 }
@@ -293,6 +305,8 @@ pub struct FnDecl {
     pub type_params: Vec<String>,
     #[serde(default)]
     pub type_param_bounds: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub type_param_where: BTreeMap<String, Expr>,
     pub params: Vec<ParamDecl>,
     pub ret_ty: Option<TypeExpr>,
     pub requires: Vec<Expr>,
@@ -475,6 +489,8 @@ pub enum TypeExpr {
     Fn {
         params: Vec<TypeExpr>,
         ret: Option<Box<TypeExpr>>,
+        #[serde(default)]
+        effects: Vec<String>,
         span: Span,
     },
     Array {
@@ -555,12 +571,17 @@ impl TypeExpr {
                 let parts: Vec<_> = elems.iter().map(|e| e.display_name()).collect();
                 format!("({})", parts.join(", "))
             }
-            TypeExpr::Fn { params, ret, .. } => {
+            TypeExpr::Fn { params, ret, effects, .. } => {
                 let parts: Vec<_> = params.iter().map(|e| e.display_name()).collect();
-                match ret {
+                let mut out = match ret {
                     Some(r) => format!("fn({}) {}", parts.join(", "), r.display_name()),
                     None => format!("fn({})", parts.join(", ")),
+                };
+                if !effects.is_empty() {
+                    out.push_str(" / ");
+                    out.push_str(&effects.join(", "));
                 }
+                out
             }
             TypeExpr::Array { elem, len, .. } => {
                 format!("Array[{}, {}]", elem.display_name(), len)
@@ -640,6 +661,10 @@ pub enum Stmt {
         binding: ForBinding,
         iter: Expr,
         step: Option<Box<Expr>>,
+        #[serde(default)]
+        invariants: Vec<Expr>,
+        #[serde(default)]
+        decreases: Option<Expr>,
         body: Block,
         span: Span,
     },
@@ -833,6 +858,12 @@ pub enum Pattern {
         span: Span,
     },
     Tuple(Vec<Pattern>, Span),
+    Record {
+        name: String,
+        fields: Vec<(String, Pattern)>,
+        has_rest: bool,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1387,9 +1418,10 @@ pub fn instantiate_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) 
         TypeExpr::Tuple(es, span) => {
             TypeExpr::Tuple(es.iter().map(|e| instantiate_type_expr(e, subst)).collect(), *span)
         }
-        TypeExpr::Fn { params, ret, span } => TypeExpr::Fn {
+        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
             params: params.iter().map(|p| instantiate_type_expr(p, subst)).collect(),
             ret: ret.as_ref().map(|r| Box::new(instantiate_type_expr(r, subst))),
+            effects: effects.clone(),
             span: *span,
         },
         TypeExpr::Array { elem, len, span } => TypeExpr::Array {

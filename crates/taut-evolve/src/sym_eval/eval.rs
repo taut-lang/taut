@@ -1129,6 +1129,26 @@ impl<'a> LensEval<'a> {
                 }
                 Ok(Some((conjoin(&conds), binds)))
             }
+            Pattern::Record { fields, .. } => {
+                let SymVal::Record { fields: rec_fields, .. } = sv else {
+                    return Err("record pattern matched against non-record value".into());
+                };
+                let mut conds = Vec::new();
+                let mut binds = BTreeMap::new();
+                for (fname, subp) in fields {
+                    let Some(subv) = rec_fields.get(fname) else {
+                        return Err(format!("missing record field `{}` in symbolic match", fname));
+                    };
+                    let Some((sc, sb)) = self.match_pattern(subp, subv, defs)? else {
+                        return Ok(None);
+                    };
+                    if sc != "true" {
+                        conds.push(sc);
+                    }
+                    binds.extend(sb);
+                }
+                Ok(Some((conjoin(&conds), binds)))
+            }
         }
     }
 

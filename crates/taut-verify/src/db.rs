@@ -78,6 +78,7 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
         name,
         type_params,
         type_param_bounds,
+        type_param_where,
         params,
         ret_ty,
         requires,
@@ -86,7 +87,7 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
         span: _,
     } = f;
     out.push_str(&format!(
-        "fn:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+        "fn:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
         is_pub,
         is_pure,
         is_async,
@@ -98,6 +99,7 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
         attrs,
         type_params,
         type_param_bounds,
+        type_param_where,
         params,
         ret_ty,
         requires,
@@ -141,6 +143,7 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 name,
                 type_params,
                 type_param_bounds,
+                type_param_where,
                 type_param_defaults,
                 variadic_param,
                 base,
@@ -148,12 +151,13 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "ta:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    "ta:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
                     is_pub,
                     name,
                     attrs,
                     type_params,
                     type_param_bounds,
+                    type_param_where,
                     type_param_defaults,
                     variadic_param,
                     base,
@@ -166,18 +170,20 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 name,
                 type_params,
                 type_param_bounds,
+                type_param_where,
                 type_param_defaults,
                 fields,
                 where_clauses,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "rec:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    "rec:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
                     is_pub,
                     name,
                     attrs,
                     type_params,
                     type_param_bounds,
+                    type_param_where,
                     type_param_defaults,
                     fields,
                     where_clauses
@@ -189,13 +195,14 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 name,
                 type_params,
                 type_param_bounds,
+                type_param_where,
                 type_param_defaults,
                 variants,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "enum:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
-                    is_pub, name, attrs, type_params, type_param_bounds, type_param_defaults, variants
+                    "enum:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    is_pub, name, attrs, type_params, type_param_bounds, type_param_where, type_param_defaults, variants
                 ));
             }
             Item::Interface(taut_syntax::InterfaceDecl {
@@ -204,13 +211,14 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 name,
                 type_params,
                 type_param_bounds,
+                type_param_where,
                 assoc_types,
                 methods,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "iface:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
-                    is_pub, name, attrs, type_params, type_param_bounds, assoc_types, methods
+                    "iface:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    is_pub, name, attrs, type_params, type_param_bounds, type_param_where, assoc_types, methods
                 ));
             }
             Item::Fn(f) => {
@@ -287,6 +295,7 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 attrs,
                 type_params,
                 type_param_bounds,
+                type_param_where,
                 interface,
                 target_ty,
                 assoc_bindings,
@@ -294,8 +303,8 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "impl:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
-                    attrs, type_params, type_param_bounds, interface, target_ty, assoc_bindings
+                    "impl:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    attrs, type_params, type_param_bounds, type_param_where, interface, target_ty, assoc_bindings
                 ));
                 for m in methods {
                     sig_buf.push_str("  impl_m:");
@@ -684,6 +693,12 @@ fn collect_refs_pat(pat: &Pattern, out: &mut BTreeSet<String>) {
                 collect_refs_pat(p, out);
             }
         }
+        Pattern::Record { name, fields, .. } => {
+            insert_sym_and_short(name, out);
+            for (_, p) in fields {
+                collect_refs_pat(p, out);
+            }
+        }
     }
 }
 
@@ -725,8 +740,17 @@ fn collect_refs_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
             }
             collect_refs_block(body, out);
         }
-        Stmt::For { iter, body, .. } => {
+        Stmt::For { iter, step, invariants, decreases, body, .. } => {
             collect_refs_expr(iter, out);
+            if let Some(s) = step {
+                collect_refs_expr(s, out);
+            }
+            for inv in invariants {
+                collect_refs_expr(inv, out);
+            }
+            if let Some(d) = decreases {
+                collect_refs_expr(d, out);
+            }
             collect_refs_block(body, out);
         }
         Stmt::Mutate { body, .. }
@@ -1009,7 +1033,7 @@ pub(crate) fn compute_fn_env_index(
         match item {
             Item::Fn(f) => {
                 let sig = format!(
-                    "fn_sig:{} pub={} pure={} async={} ghost={} fid={} tp={:?} tpb={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?}\n",
+                    "fn_sig:{} pub={} pure={} async={} ghost={} fid={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?}\n",
                     f.name,
                     f.is_pub,
                     f.is_pure,
@@ -1018,6 +1042,7 @@ pub(crate) fn compute_fn_env_index(
                     f.span.file_id,
                     f.type_params,
                     f.type_param_bounds,
+                    f.type_param_where,
                     f.params,
                     f.ret_ty,
                     f.requires,
@@ -1074,11 +1099,12 @@ pub(crate) fn compute_fn_env_index(
             }
             Item::Impl(imp) => {
                 let hdr = format!(
-                    "impl_hdr:iface={:?} target={:?} tp={:?} tpb={:?} assoc={:?} attrs={:?} fid={}\n",
+                    "impl_hdr:iface={:?} target={:?} tp={:?} tpb={:?} tpw={:?} assoc={:?} attrs={:?} fid={}\n",
                     imp.interface,
                     imp.target_ty,
                     imp.type_params,
                     imp.type_param_bounds,
+                    imp.type_param_where,
                     imp.assoc_bindings,
                     imp.attrs,
                     imp.span.file_id

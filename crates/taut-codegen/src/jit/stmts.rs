@@ -1381,6 +1381,48 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 }
                 Ok(())
             }
+            Pattern::Record { name, fields, .. } => {
+                let rname = match &base {
+                    TypeExpr::Named { name: sn, .. } if self.records.contains_key(sn) => sn.as_str(),
+                    _ => name.rsplit('.').next().unwrap_or(name.as_str()),
+                };
+                let rec = self
+                    .records
+                    .get(rname)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown record `{}` in JIT match pattern", name))?;
+                if let Some(cl) = &rec.c_layout {
+                    let base_ptr = self.call_rt_1(self.rt.cstruct_data_ptr, val);
+                    for (fname, sp) in fields {
+                        if matches!(sp, Pattern::Wildcard(_)) {
+                            continue;
+                        }
+                        let cfl = cl
+                            .fields
+                            .iter()
+                            .find(|f| &f.name == fname)
+                            .ok_or_else(|| format!("unknown field `{}` on c-struct `{}`", fname, rname))?;
+                        let fv = self.emit_mem_load(base_ptr, cfl.byte_offset as i32, &cfl.ty, false)?;
+                        self.emit_pattern_check(fv, &cfl.ty, sp, fail_b, bindings)?;
+                    }
+                } else {
+                    for (fname, sp) in fields {
+                        if matches!(sp, Pattern::Wildcard(_)) {
+                            continue;
+                        }
+                        let (idx, fl) = rec
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, f)| &f.name == fname)
+                            .ok_or_else(|| format!("unknown field `{}` on record `{}`", fname, rname))?;
+                        let idx_v = self.builder.ins().iconst(types::I64, idx as i64);
+                        let fv = self.call_rt_2_vals(self.rt.rc_get_field, val, idx_v);
+                        self.emit_pattern_check(fv, &fl.ty, sp, fail_b, bindings)?;
+                    }
+                }
+                Ok(())
+            }
             Pattern::Variant { name, binding, .. } => {
                 let tag = *self
                     .enum_tags

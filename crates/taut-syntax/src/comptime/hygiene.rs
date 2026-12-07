@@ -133,6 +133,11 @@ pub(super) fn hygienize_pattern(
                 hygienize_pattern(p, param_set, renames, hyg_id);
             }
         }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                hygienize_pattern(p, param_set, renames, hyg_id);
+            }
+        }
         _ => {}
     }
 }

@@ -1192,6 +1192,9 @@ pub(super) fn pattern_mentions_name(pat: &Pattern, name: &str) -> bool {
         Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
             patterns.iter().any(|p| pattern_mentions_name(p, name))
         }
+        Pattern::Record { fields, .. } => {
+            fields.iter().any(|(_, p)| pattern_mentions_name(p, name))
+        }
         _ => false,
     }
 }
@@ -1756,6 +1759,9 @@ pub(super) fn pattern_binds_name(pat: &Pattern, name: &str) -> bool {
         Pattern::Variant { binding: Some(b), .. } => b == name,
         Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
             patterns.iter().any(|p| pattern_binds_name(p, name))
+        }
+        Pattern::Record { fields, .. } => {
+            fields.iter().any(|(_, p)| pattern_binds_name(p, name))
         }
         _ => false,
     }

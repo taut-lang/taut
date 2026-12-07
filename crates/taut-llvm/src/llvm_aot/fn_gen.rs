@@ -3758,6 +3758,7 @@ impl<'a> LlvmFnGen<'a> {
                                     return TypeExpr::Fn {
                                         params: meta.param_tys.iter().skip(1).cloned().collect(),
                                         ret: meta.ret_ty.clone().map(Box::new),
+                                        effects: Vec::new(),
                                         span: expr.span,
                                     };
                                 }
@@ -3986,6 +3987,23 @@ impl<'a> LlvmFnGen<'a> {
                 for (i, sp) in patterns.iter().enumerate() {
                     let pty = ptys.get(i).cloned().unwrap_or_else(|| named_ty("Any"));
                     self.bind_pattern_types_for_infer(&pty, sp, out);
+                }
+            }
+            Pattern::Record { name, fields, .. } => {
+                let rname = match &base {
+                    TypeExpr::Named { name: sn, .. } if self.records.contains_key(sn) => sn.as_str(),
+                    _ => name.rsplit('.').next().unwrap_or(name.as_str()),
+                };
+                if let Some(rec) = self.records.get(rname) {
+                    for (fname, fpat) in fields {
+                        let fty = rec
+                            .fields
+                            .iter()
+                            .find(|f| &f.name == fname)
+                            .map(|f| f.ty.clone())
+                            .unwrap_or_else(|| named_ty("Any"));
+                        self.bind_pattern_types_for_infer(&fty, fpat, out);
+                    }
                 }
             }
             _ => {}

@@ -10956,3 +10956,248 @@ pub pure fn bad_shl_claim(x Int) Int
             "SOUNDNESS VIOLATION: unconstrained `x << 2` must NOT prove `x * 4` without upper bound!"
         );
     }
+
+    #[test]
+    fn round7_p0_combinators_for_contracts_record_match_where_effects_dup_impl_and_record_update_ensures() {
+        // 1. Positive suite: zero-import combinators, `for` invariant/decreases, `.enumerate()`,
+        //    `match` record pattern, `RecordUpdate` `..base` ensures, `type_param_where`,
+        //    `TypeExpr::Fn` effects, and comptime `TextBuilder`.
+        let pos_src = r#"
+pub record Point {
+    x Int
+    y Int
+}
+
+pub record Packet {
+    tag Int
+    label Text
+    size Int
+}
+
+pub pure fn with_x(p Point, nx Int) Point
+    ensures result.x == nx && result.y == p.y
+{
+    Point { x = nx, ..p }
+}
+
+pub pure fn sum_upto(n Int) Int
+    requires n >= 0 && n <= 100
+    ensures result >= 0
+{
+    var acc = 0
+    for i in 0..n
+        invariant acc >= 0 && acc >= i
+        decreases n - i
+    {
+        acc = acc + 1
+    }
+    acc
+}
+
+pub pure fn enum_sum(xs List[Int]) Int {
+    var total = 0
+    for (i, x) in xs.enumerate() {
+        total = total + i + x
+    }
+    total
+}
+
+pub pure fn classify_packet(p Packet) Int {
+    match p {
+        Packet { tag = 42, size, .. } => size * 2
+        Packet { tag = 1, label = "ok", size } => size
+        Packet { tag, .. } => tag
+    }
+}
+
+pub pure fn combinators_zero_import(xs List[Int], opt Option[Int], res Result[Int, Text]) Int {
+    let ys = xs.filter(|x| x > 0).map(|x| x * 2)
+    let total = ys.fold(0, |a, b| a + b)
+    let has_big = ys.any(|x| x > 10)
+    let all_pos = ys.all(|x| x > 0)
+    let ov = opt
+        .filter(|x| x > 0)
+        .map(|x| x + 1)
+        .and_then(|x| Some(x * 2))
+        .or_else(|| Some(5))
+        .unwrap_or_else(|| 0)
+    let rv = res
+        .map(|x| x + 10)
+        .map_err(|e| e ++ "!")
+        .and_then(|x| Ok(x * 2))
+        .or_else(|_| Ok(3))
+        .unwrap_or_else(|_| 0)
+    if has_big && all_pos { total + ov + rv } else { ov + rv }
+}
+
+pub pure fn positive_dim[N Int where N > 0]() Int
+    ensures result > 0
+{
+    N
+}
+
+pub record SizedVec[N Int where N > 0] {
+    data List[Int]
+}
+
+pub fn use_valid_const_where(v SizedVec[4]) Int {
+    positive_dim[4]() + len(v.data)
+}
+
+pub fn run_effectful(f fn(Int) Int / io[Stdio], x Int) Int / io[Stdio] {
+    f(x)
+}
+
+comptime {
+    var tb = TextBuilder.new()
+    tb.push("pub pure fn ct_generated_magic() Int { ")
+    tb.push_line("777 }")
+    if tb.len() > 0 && !tb.is_empty() {
+        tb.finish()
+    } else {
+        ""
+    }
+}
+
+pub pure fn call_ct_generated() Int {
+    ct_generated_magic()
+}
+"#;
+        let mut pos_prog = parse(pos_src).expect("parse round7 positive");
+        taut_syntax::expand_comptime_and_macros(&mut pos_prog).expect("expand comptime TextBuilder");
+        let pos_rep = check_program(&pos_prog);
+        assert!(
+            pos_rep.ok,
+            "round7 P0 positive suite failed: {:?}",
+            pos_rep.diagnostics
+        );
+        // Verify `TypeExpr::Fn` actually retained `/ io[Stdio]` in AST!
+        let run_eff_fn = pos_prog
+            .items
+            .iter()
+            .find_map(|it| match it {
+                taut_syntax::Item::Fn(f) if f.name == "run_effectful" => Some(f),
+                _ => None,
+            })
+            .expect("run_effectful present");
+        match &run_eff_fn.params[0].ty {
+            taut_syntax::TypeExpr::Fn { effects, .. } => {
+                assert_eq!(
+                    effects,
+                    &vec!["io[Stdio]".to_string()],
+                    "TypeExpr::Fn must retain effect annotations"
+                );
+            }
+            other => panic!("expected TypeExpr::Fn, got {:?}", other),
+        }
+
+        // 2. Negative control: `for` invariant base-case failure -> E0431
+        let bad_for_base = r#"
+pub pure fn bad_base(n Int) Int requires n >= 0 {
+    var acc = -1
+    for i in 0..n invariant acc >= 0 {
+        acc = acc + 1
+    }
+    acc
+}
+"#;
+        let rep = check_program(&parse(bad_for_base).expect("parse bad_for_base"));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0431"),
+            "expected E0431 for broken `for` invariant base case: {:?}",
+            rep.diagnostics
+        );
+
+        // 3. Negative control: `for` invariant inductive-step failure -> E0432
+        let bad_for_step = r#"
+pub pure fn bad_step(n Int) Int requires n >= 0 {
+    var acc = 0
+    for i in 0..n invariant acc >= 0 {
+        acc = acc - 1
+    }
+    acc
+}
+"#;
+        let rep = check_program(&parse(bad_for_step).expect("parse bad_for_step"));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0432"),
+            "expected E0432 for broken `for` invariant inductive step: {:?}",
+            rep.diagnostics
+        );
+
+        // 4. Negative control: `for` decreases non-decreasing -> E0433
+        let bad_for_dec = r#"
+pub pure fn bad_dec(n Int) Int requires n >= 0 {
+    var acc = 0
+    for i in 0..n decreases i {
+        acc = acc + 1
+    }
+    acc
+}
+"#;
+        let rep = check_program(&parse(bad_for_dec).expect("parse bad_for_dec"));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0433"),
+            "expected E0433 for non-decreasing `for` decreases measure: {:?}",
+            rep.diagnostics
+        );
+
+        // 5. Negative control: duplicate interface `impl` -> E0507
+        let dup_impl = r#"
+pub interface Greet { fn hi(self) Int }
+pub record User { id Int }
+impl Greet for User { fn hi(self) Int { self.id } }
+impl Greet for User { fn hi(self) Int { self.id + 1 } }
+"#;
+        let rep = check_program(&parse(dup_impl).expect("parse dup_impl"));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0507"),
+            "expected E0507 for duplicate interface impl: {:?}",
+            rep.diagnostics
+        );
+
+        // 6. Negative control: `match` record pattern unknown field & omitted field without `..` -> E0204
+        let bad_rec_pat = r#"
+pub record Pair { a Int, b Int }
+pub pure fn f(p Pair) Int {
+    match p {
+        Pair { a, nope } => a
+        Pair { a } => a
+    }
+}
+"#;
+        let rep = check_program(&parse(bad_rec_pat).expect("parse bad_rec_pat"));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().filter(|d| d.code == "E0204").count() >= 2,
+            "expected >=2 E0204 diagnostics for unknown & omitted record pattern fields: {:?}",
+            rep.diagnostics
+        );
+
+        // 7. Negative control: pure fn invoking effectful `fn(Int) -> Int / io` -> E0102
+        let bad_pure_eff = r#"
+pub pure fn bad_pure(f fn(Int) Int / io, x Int) Int {
+    f(x)
+}
+"#;
+        let rep = check_program(&parse(bad_pure_eff).expect("parse bad_pure_eff"));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0102"),
+            "expected E0102 when pure fn calls effectful fn value: {:?}",
+            rep.diagnostics
+        );
+
+        // 8. Negative control: `type_param_where` violation on fn & record -> E0505
+        let bad_where = r#"
+pub pure fn pos_dim[N Int where N > 0]() Int { N }
+pub record NonEmpty[N Int where N > 0] { x Int }
+pub fn main(v NonEmpty[0]) Int {
+    pos_dim[0]() + v.x
+}
+"#;
+        let rep = check_program(&parse(bad_where).expect("parse bad_where"));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().filter(|d| d.code == "E0505").count() >= 2,
+            "expected >=2 E0505 diagnostics for violated inline type_param_where: {:?}",
+            rep.diagnostics
+        );
+    }

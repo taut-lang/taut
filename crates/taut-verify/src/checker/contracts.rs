@@ -1,6 +1,57 @@
 use super::*;
 
 impl CheckerCtx {
+    /// Unwraps a record literal, `RecordUpdate`, or record-update desugared block
+    /// `{ let tmp = base; Rec { f = tmp.f, ... } }` back into `(record_name, substituted_fields)`
+    /// so L0 & SMT `ensures` / `let` / `assign` checks see all `result.field == base.field` equalities.
+    pub(super) fn unwrap_record_lit_or_update(&self, te: &Expr) -> Option<(String, Vec<(String, Expr)>)> {
+        match &te.kind {
+            ExprKind::RecordLit { name, fields, .. } => Some((name.clone(), fields.clone())),
+            ExprKind::RecordUpdate { name, base, fields, .. } => {
+                let mut out = fields.clone();
+                if let Some(rec) = self.records.get(name) {
+                    let overridden: BTreeSet<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+                    for fd in &rec.fields {
+                        if !overridden.contains(fd.name.as_str()) {
+                            out.push((
+                                fd.name.clone(),
+                                Expr {
+                                    kind: ExprKind::Field {
+                                        target: base.clone(),
+                                        field: fd.name.clone(),
+                                    },
+                                    span: te.span,
+                                },
+                            ));
+                        }
+                    }
+                }
+                Some((name.clone(), out))
+            }
+            ExprKind::Block(blk) if blk.stmts.len() == 1 => {
+                if let (
+                    Stmt::Let { name: tmp, value: base, is_mut: false, .. },
+                    Some(tail),
+                ) = (&blk.stmts[0], blk.tail.as_deref())
+                {
+                    if expr_simple_path(base).is_some() {
+                        if let ExprKind::RecordLit { name: rname, fields, .. } = &tail.kind {
+                            let mut smap = BTreeMap::new();
+                            smap.insert(tmp.clone(), base.clone());
+                            let sub_fields = fields
+                                .iter()
+                                .map(|(fnm, fexpr)| (fnm.clone(), substitute_expr_idents(fexpr, &smap)))
+                                .collect();
+                            return Some((rname.clone(), sub_fields));
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn check_ensures(
         &mut self,
         f: &FnDecl,
@@ -55,8 +106,8 @@ impl CheckerCtx {
                     check_env.floats.insert(ret_sym.clone(), (lo, hi));
                 }
             }
-            if let ExprKind::RecordLit { fields, .. } = &te.kind {
-                for (fname, fexpr) in fields {
+            if let Some((_, fields)) = self.unwrap_record_lit_or_update(te) {
+                for (fname, fexpr) in &fields {
                     let rf = format!("{}.{}", ret_sym, fname);
                     check_env.set_int(rf.clone(), env.eval_abs_int(fexpr, None));
                     if let Some(fp) = expr_simple_path(fexpr) {
@@ -169,9 +220,9 @@ impl CheckerCtx {
             let _ = q.add_premise_expr(p, s);
         }
         if let Some(te) = tail_expr {
-            if let ExprKind::RecordLit { name: rname, fields, .. } = &te.kind {
-                let rec_decl = self.records.get(rname).cloned();
-                for (fname, fexpr) in fields {
+            if let Some((rname, fields)) = self.unwrap_record_lit_or_update(te) {
+                let rec_decl = self.records.get(&rname).cloned();
+                for (fname, fexpr) in &fields {
                     let rf_smt = format!("{}__{}", ret_sym, fname);
                     let fty = rec_decl
                         .as_ref()

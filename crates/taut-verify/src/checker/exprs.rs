@@ -1352,6 +1352,7 @@ impl CheckerCtx {
                     saw_return,
                 );
                 let st = self.infer_expr_type(scrutinee, var_types);
+                self.validate_match_patterns(&st, arms);
                 self.check_match_exhaustiveness(&st, arms, cur_fn, expr.span);
                 // Running fallthrough state across match arms so side effects from a failed
                 // earlier arm guard (`pat1 if { x = 2; false } => ...`) are soundly merged
@@ -2040,6 +2041,15 @@ impl CheckerCtx {
                                         }
                                     }
                                 }
+                                if !fdecl.type_param_where.is_empty() {
+                                    self.check_type_param_where_clauses(
+                                        fname,
+                                        &fdecl.type_params,
+                                        &fdecl.type_param_where,
+                                        &tsubst,
+                                        expr.span,
+                                    );
+                                }
                                 let mut inst_fn = fdecl.clone();
                                 for p in &mut inst_fn.params {
                                     p.ty = subst_type_expr(&p.ty, &tsubst);
@@ -2259,7 +2269,21 @@ impl CheckerCtx {
             }
             ExprKind::Ident(fname) => {
                 if let Some(vty) = var_types.get(fname).cloned() {
-                    if let TypeExpr::Fn { params, .. } = self.resolve_base_type(&vty) {
+                    if let TypeExpr::Fn { params, effects, .. } = self.resolve_base_type(&vty) {
+                        if cur_fn.is_pure && !effects.is_empty() {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0102".into(),
+                                message: format!(
+                                    "pure function `{}` cannot invoke effectful function value `{}` (effects: {})",
+                                    cur_fn.name,
+                                    fname,
+                                    effects.join(", ")
+                                ),
+                                span: expr.span,
+                                notes: vec!["remove `pure` or accept an effect-free function parameter".into()],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
                         self.check_indirect_fn_call(
                             fname,
                             &params,
@@ -2757,6 +2781,35 @@ impl CheckerCtx {
                     });
                 }
             }
+            ExprKind::Index { target, index }
+                if matches!(&target.kind, ExprKind::Ident(fname) if !var_types.contains_key(fname) && self.all_fns.contains_key(fname)) =>
+            {
+                if let ExprKind::Ident(fname) = &target.kind {
+                    if let Some(fdecl) = self.all_fns.get(fname).cloned() {
+                        let const_int = match &index.kind {
+                            ExprKind::Int(n) => Some(*n),
+                            ExprKind::Unary { op: UnOp::Neg, expr: inner } => match &inner.kind {
+                                ExprKind::Int(n) => Some(-*n),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let (Some(n), Some(tp0)) = (const_int, fdecl.type_params.first()) {
+                            let mut tsubst = BTreeMap::new();
+                            tsubst.insert(tp0.clone(), named_ty(&n.to_string()));
+                            if !fdecl.type_param_where.is_empty() {
+                                self.check_type_param_where_clauses(
+                                    fname,
+                                    &fdecl.type_params,
+                                    &fdecl.type_param_where,
+                                    &tsubst,
+                                    expr.span,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             _ => {
                 self.check_expr(
                     callee,
@@ -3033,9 +3086,21 @@ impl CheckerCtx {
         }
 
         // Case 3: Infinite domain (Int, Text, Float, Record, etc.) — default matrix of wildcard rows.
+        let head_rec_name = match &head_ty {
+            TypeExpr::Named { name, .. } if self.records.contains_key(name) => Some(name.as_str()),
+            _ => None,
+        };
         let default_rows: Vec<Vec<Pattern>> = rows
             .iter()
-            .filter(|r| self.pat_is_wildcard_for_exhaustiveness(&r[0]))
+            .filter(|r| {
+                self.pat_is_wildcard_for_exhaustiveness(&r[0])
+                    || matches!(
+                        (&r[0], head_rec_name),
+                        (Pattern::Record { name, fields, .. }, Some(rn))
+                            if (name == rn || name.rsplit('.').next() == Some(rn))
+                                && fields.iter().all(|(_, p)| self.pat_is_wildcard_for_exhaustiveness(p))
+                    )
+            })
             .map(|r| r[1..].to_vec())
             .collect();
         let sub_missing =
@@ -3049,6 +3114,121 @@ impl CheckerCtx {
                 out
             })
             .collect()
+    }
+
+    #[inline(never)]
+    pub(super) fn validate_match_patterns(&mut self, scrutinee_ty: &TypeExpr, arms: &[MatchArm]) {
+        for arm in arms {
+            for pat in &arm.patterns {
+                self.validate_single_pattern(scrutinee_ty, pat);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn validate_single_pattern(&mut self, ty: &TypeExpr, pat: &Pattern) {
+        let base = self.resolve_base_type(ty);
+        match pat {
+            Pattern::Tuple(ps, _) => {
+                if let TypeExpr::Tuple(es, _) = base {
+                    for (p, e) in ps.iter().zip(es.iter()) {
+                        self.validate_single_pattern(e, p);
+                    }
+                }
+            }
+            Pattern::Record { name, fields, has_rest, span } => {
+                let rec_lookup = if self.records.contains_key(name) {
+                    Some(name.clone())
+                } else {
+                    let short = name.rsplit('.').next().unwrap_or(name);
+                    if self.records.contains_key(short) {
+                        Some(short.to_string())
+                    } else {
+                        None
+                    }
+                };
+                let (scrut_name, scrut_args) = match &base {
+                    TypeExpr::Named { name: sn, args, .. } => (sn.clone(), args.clone()),
+                    _ => (base.display_name(), Vec::new()),
+                };
+                if scrut_name != "Any" && !self.cur_type_params.contains(&scrut_name) {
+                    let short_pat = name.rsplit('.').next().unwrap_or(name);
+                    let short_scrut = scrut_name.rsplit('.').next().unwrap_or(&scrut_name);
+                    if short_pat != short_scrut {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0205".into(),
+                            message: format!(
+                                "record pattern `{}` does not match scrutinee type `{}`",
+                                name,
+                                base.display_name()
+                            ),
+                            span: *span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                        return;
+                    }
+                }
+                let Some(rkey) = rec_lookup else {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0204".into(),
+                        message: format!("unknown record `{}` in match pattern", name),
+                        span: *span,
+                        notes: vec![],
+                        counterexample: BTreeMap::new(),
+                    });
+                    return;
+                };
+                let Some(rec) = self.records.get(&rkey).cloned() else {
+                    return;
+                };
+                let mut tsubst = BTreeMap::new();
+                for (tp, ta) in rec.type_params.iter().zip(scrut_args.iter()) {
+                    tsubst.insert(tp.clone(), ta.clone());
+                }
+                let mut seen = BTreeSet::new();
+                for (fname, fpat) in fields {
+                    seen.insert(fname.clone());
+                    if let Some(fd) = rec.fields.iter().find(|f| &f.name == fname) {
+                        let fty = subst_type_expr(&fd.ty, &tsubst);
+                        self.validate_single_pattern(&fty, fpat);
+                    } else {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0204".into(),
+                            message: format!(
+                                "record `{}` has no field `{}` in match pattern",
+                                rec.name, fname
+                            ),
+                            span: *span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                if !*has_rest {
+                    let missing: Vec<&str> = rec
+                        .fields
+                        .iter()
+                        .filter(|f| !seen.contains(&f.name))
+                        .map(|f| f.name.as_str())
+                        .collect();
+                    if !missing.is_empty() {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0204".into(),
+                            message: format!(
+                                "record pattern `{}` omits field(s) {}; list them or add `..`",
+                                rec.name,
+                                missing.join(", ")
+                            ),
+                            span: *span,
+                            notes: vec![format!("use `{} {{ {}, .. }}` to ignore omitted fields", rec.name, fields.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "))],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn check_match_exhaustiveness(
@@ -4171,6 +4351,15 @@ impl CheckerCtx {
                     }
                 }
             }
+            if !fdecl.type_param_where.is_empty() {
+                self.check_type_param_where_clauses(
+                    fname,
+                    &fdecl.type_params,
+                    &fdecl.type_param_where,
+                    &inferred_tp,
+                    span,
+                );
+            }
         }
         let mut inout_vars_seen = BTreeSet::new();
         let mut param_arg_map: BTreeMap<String, Expr> = BTreeMap::new();
@@ -4712,6 +4901,7 @@ impl CheckerCtx {
             name: "<lambda>".into(),
             type_params: vec![],
             type_param_bounds: BTreeMap::new(),
+            type_param_where: BTreeMap::new(),
             params: vec![],
             ret_ty: effective_ret.clone(),
             requires: vec![],

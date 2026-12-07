@@ -563,6 +563,7 @@ impl LowerCtx {
                     step,
                     body,
                     span,
+                    ..
                 } => {
                     let id = self.fresh_id();
                     let sp = *span;
@@ -1607,6 +1608,7 @@ impl LowerCtx {
             name: cname.clone(),
             type_params: vec![],
             type_param_bounds: BTreeMap::new(),
+            type_param_where: BTreeMap::new(),
             params: full_params,
             ret_ty: inferred_ret,
             requires: vec![],

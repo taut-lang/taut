@@ -1094,6 +1094,15 @@ impl<'a> Evaluator<'a> {
                 self.bufs.push(Vec::new());
                 return Ok(Some(CtVal::Int(self.bufs.len() as i64)));
             }
+            "builder_new" if vals.is_empty() => {
+                self.bufs.push(Vec::new());
+                let mut flds = BTreeMap::new();
+                flds.insert("handle".into(), CtVal::Int(self.bufs.len() as i64));
+                return Ok(Some(CtVal::Record {
+                    name: "TextBuilder".into(),
+                    fields: flds,
+                }));
+            }
             "buf_push_str" if vals.len() == 2 => {
                 let h = expect_int(&vals[0])?;
                 let s = expect_text(&vals[1])?;
@@ -2023,9 +2032,18 @@ impl<'a> Evaluator<'a> {
             }
         }
 
-        // 2. Method calls on `Text` / `List` (e.g. `s.len()`, `s.contains(...)`, `xs.len()`)
+        // 2. Method calls on `Text` / `List` / `TextBuilder` (e.g. `TextBuilder.new()`, `tb.push(s)`, `s.len()`)
         if let ExprKind::Field { target, field } = &callee.kind {
             if let ExprKind::Ident(ename) = &target.kind {
+                if ename == "TextBuilder" && field == "new" && args.is_empty() {
+                    self.bufs.push(Vec::new());
+                    let mut flds = BTreeMap::new();
+                    flds.insert("handle".into(), CtVal::Int(self.bufs.len() as i64));
+                    return Ok(CtVal::Record {
+                        name: "TextBuilder".into(),
+                        fields: flds,
+                    });
+                }
                 if let Some(ed) = self.ctx.enums.get(ename) {
                     if ed.variants.iter().any(|v| v.name == *field) {
                         let mut vals = Vec::new();
@@ -2081,6 +2099,64 @@ impl<'a> Evaluator<'a> {
                 (CtVal::Float(x), "display") if vals.is_empty() => return Ok(CtVal::Text(format!("{}", x))),
                 (CtVal::Bool(b), "display") if vals.is_empty() => {
                     return Ok(CtVal::Text(if *b { "true" } else { "false" }.to_string()));
+                }
+                (CtVal::Record { name, fields }, "push")
+                    if name == "TextBuilder" && vals.len() == 1 =>
+                {
+                    if let Some(CtVal::Int(h)) = fields.get("handle") {
+                        let s = expect_text(&vals[0])?;
+                        if *h >= 1 && (*h as usize) <= self.bufs.len() {
+                            self.bufs[(*h - 1) as usize].extend_from_slice(s.as_bytes());
+                        }
+                    }
+                    return Ok(CtVal::Unit);
+                }
+                (CtVal::Record { name, fields }, "push_line")
+                    if name == "TextBuilder" && vals.len() == 1 =>
+                {
+                    if let Some(CtVal::Int(h)) = fields.get("handle") {
+                        let s = expect_text(&vals[0])?;
+                        if *h >= 1 && (*h as usize) <= self.bufs.len() {
+                            let b = &mut self.bufs[(*h - 1) as usize];
+                            b.extend_from_slice(s.as_bytes());
+                            b.push(b'\n');
+                        }
+                    }
+                    return Ok(CtVal::Unit);
+                }
+                (CtVal::Record { name, fields }, "len")
+                    if name == "TextBuilder" && vals.is_empty() =>
+                {
+                    let n = match fields.get("handle") {
+                        Some(CtVal::Int(h)) if *h >= 1 && (*h as usize) <= self.bufs.len() => {
+                            self.bufs[(*h - 1) as usize].len() as i64
+                        }
+                        _ => 0,
+                    };
+                    return Ok(CtVal::Int(n));
+                }
+                (CtVal::Record { name, fields }, "is_empty")
+                    if name == "TextBuilder" && vals.is_empty() =>
+                {
+                    let emp = match fields.get("handle") {
+                        Some(CtVal::Int(h)) if *h >= 1 && (*h as usize) <= self.bufs.len() => {
+                            self.bufs[(*h - 1) as usize].is_empty()
+                        }
+                        _ => true,
+                    };
+                    return Ok(CtVal::Bool(emp));
+                }
+                (CtVal::Record { name, fields }, "finish")
+                    if name == "TextBuilder" && vals.is_empty() =>
+                {
+                    let s = match fields.get("handle") {
+                        Some(CtVal::Int(h)) if *h >= 1 && (*h as usize) <= self.bufs.len() => {
+                            let raw = std::mem::take(&mut self.bufs[(*h - 1) as usize]);
+                            String::from_utf8_lossy(&raw).into_owned()
+                        }
+                        _ => String::new(),
+                    };
+                    return Ok(CtVal::Text(s));
                 }
                 _ => {}
             }
@@ -2328,6 +2404,21 @@ pub(super) fn match_ct_pattern(pat: &Pattern, val: &CtVal, bindings: &mut BTreeM
                     .iter()
                     .zip(payload.iter())
                     .all(|(p, v)| match_ct_pattern(p, v, bindings))
+        }
+        (
+            Pattern::Record { name, fields: pfields, .. },
+            CtVal::Record { name: rname, fields: rfields },
+        ) => {
+            let leaf = name.rsplit('.').next().unwrap_or(name);
+            let rleaf = rname.rsplit('.').next().unwrap_or(rname);
+            if leaf != rleaf {
+                return false;
+            }
+            pfields.iter().all(|(fname, subpat)| {
+                rfields
+                    .get(fname)
+                    .is_some_and(|fv| match_ct_pattern(subpat, fv, bindings))
+            })
         }
         _ => false,
     }

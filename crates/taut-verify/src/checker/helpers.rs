@@ -529,6 +529,7 @@ pub(super) fn pattern_is_irrefutable(pat: &Pattern) -> bool {
     match pat {
         Pattern::Wildcard(_) | Pattern::Ident(_, _) => true,
         Pattern::Tuple(pats, _) => pats.iter().all(pattern_is_irrefutable),
+        Pattern::Record { fields, .. } => fields.iter().all(|(_, p)| pattern_is_irrefutable(p)),
         _ => false,
     }
 }
@@ -1291,6 +1292,11 @@ pub(super) fn collect_all_idents_pattern(pat: &Pattern, out: &mut BTreeSet<Strin
         }
         Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
             for p in patterns {
+                collect_all_idents_pattern(p, out);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
                 collect_all_idents_pattern(p, out);
             }
         }

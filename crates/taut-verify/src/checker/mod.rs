@@ -1215,9 +1215,10 @@ fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExp
             es.iter().map(|e| subst_type_expr(e, subst)).collect(),
             *span,
         ),
-        TypeExpr::Fn { params, ret, span } => TypeExpr::Fn {
+        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
             params: params.iter().map(|p| subst_type_expr(p, subst)).collect(),
             ret: ret.as_ref().map(|r| Box::new(subst_type_expr(r, subst))),
+            effects: effects.clone(),
             span: *span,
         },
         TypeExpr::Array { elem, len, span } => TypeExpr::Array {
@@ -1271,6 +1272,7 @@ fn iface_method_to_fn_decl_with_assoc(
         name: m.name.clone(),
         type_params: m.type_params.clone(),
         type_param_bounds: m.type_param_bounds.clone(),
+        type_param_where: m.type_param_where.clone(),
         params: m.params.clone(),
         ret_ty: m.ret_ty.clone(),
         requires: m.requires.clone(),
@@ -1441,6 +1443,7 @@ impl CheckerCtx {
         }
 
         // Second pass: index all `impl` blocks (inherent and interface impls, including default methods)
+        let mut seen_interface_impls: BTreeMap<(String, String), Span> = BTreeMap::new();
         for item in &program.items {
             if let Item::Impl(imp) = item {
                 let tname = type_head_name(&imp.target_ty);
@@ -1452,6 +1455,23 @@ impl CheckerCtx {
                 }
                 if let Some(iface_ty) = &imp.interface {
                     let iname = type_head_name(iface_ty);
+                    let dup_key = (iface_ty.display_name(), imp.target_ty.display_name());
+                    if seen_interface_impls.contains_key(&dup_key) {
+                        init_diagnostics.push(Diagnostic {
+                            code: "E0507".into(),
+                            message: format!(
+                                "duplicate implementation of interface `{}` for `{}`",
+                                dup_key.0, dup_key.1
+                            ),
+                            span: imp.span,
+                            notes: vec![
+                                "each `(Interface, Target)` pair may have at most one implementation in scope".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    } else {
+                        seen_interface_impls.insert(dup_key, imp.span);
+                    }
                     interface_impls.insert((iname.clone(), tname.clone()), imp.clone());
                     let mut provided = BTreeSet::new();
                     for m in &imp.methods {
@@ -3020,6 +3040,7 @@ impl CheckerCtx {
             name: name.into(),
             type_params: Vec::new(),
             type_param_bounds: BTreeMap::new(),
+            type_param_where: BTreeMap::new(),
             params,
             ret_ty,
             requires: Vec::new(),
@@ -3029,6 +3050,12 @@ impl CheckerCtx {
                 tail: None,
                 span: Span::default(),
             },
+            span: Span::default(),
+        };
+        let mk_fn_ty = |ps: Vec<TypeExpr>, r: TypeExpr| TypeExpr::Fn {
+            params: ps,
+            ret: Some(Box::new(r)),
+            effects: Vec::new(),
             span: Span::default(),
         };
         match type_name {
@@ -3054,6 +3081,55 @@ impl CheckerCtx {
                         vec![mk_param("self", self_ty.clone(), true), mk_param("other", self_ty, false)],
                         None,
                     )),
+                    "map" => {
+                        let mut f = mk_fn(
+                            "map",
+                            vec![
+                                mk_param("self", self_ty, false),
+                                mk_param("f", mk_fn_ty(vec![elem], named_ty("U")), false),
+                            ],
+                            Some(generic_ty("List", vec![named_ty("U")])),
+                        );
+                        f.type_params = vec!["U".into()];
+                        Some(f)
+                    }
+                    "filter" => Some(mk_fn(
+                        "filter",
+                        vec![
+                            mk_param("self", self_ty.clone(), false),
+                            mk_param("pred", mk_fn_ty(vec![elem], named_ty("Bool")), false),
+                        ],
+                        Some(self_ty),
+                    )),
+                    "fold" => {
+                        let mut f = mk_fn(
+                            "fold",
+                            vec![
+                                mk_param("self", self_ty, false),
+                                mk_param("init", named_ty("U"), false),
+                                mk_param("f", mk_fn_ty(vec![named_ty("U"), elem], named_ty("U")), false),
+                            ],
+                            Some(named_ty("U")),
+                        );
+                        f.type_params = vec!["U".into()];
+                        Some(f)
+                    }
+                    "any" => Some(mk_fn(
+                        "any",
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("pred", mk_fn_ty(vec![elem], named_ty("Bool")), false),
+                        ],
+                        Some(named_ty("Bool")),
+                    )),
+                    "all" => Some(mk_fn(
+                        "all",
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("pred", mk_fn_ty(vec![elem], named_ty("Bool")), false),
+                        ],
+                        Some(named_ty("Bool")),
+                    )),
                     _ => None,
                 }
             }
@@ -3067,6 +3143,54 @@ impl CheckerCtx {
                         "unwrap_or",
                         vec![mk_param("self", self_ty, false), mk_param("fallback", inner.clone(), false)],
                         Some(inner),
+                    )),
+                    "unwrap_or_else" => Some(mk_fn(
+                        "unwrap_or_else",
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("f", mk_fn_ty(vec![], inner.clone()), false),
+                        ],
+                        Some(inner),
+                    )),
+                    "map" => {
+                        let mut f = mk_fn(
+                            "map",
+                            vec![
+                                mk_param("self", self_ty, false),
+                                mk_param("f", mk_fn_ty(vec![inner], named_ty("U")), false),
+                            ],
+                            Some(generic_ty("Option", vec![named_ty("U")])),
+                        );
+                        f.type_params = vec!["U".into()];
+                        Some(f)
+                    }
+                    "and_then" => {
+                        let mut f = mk_fn(
+                            "and_then",
+                            vec![
+                                mk_param("self", self_ty, false),
+                                mk_param("f", mk_fn_ty(vec![inner], generic_ty("Option", vec![named_ty("U")])), false),
+                            ],
+                            Some(generic_ty("Option", vec![named_ty("U")])),
+                        );
+                        f.type_params = vec!["U".into()];
+                        Some(f)
+                    }
+                    "filter" => Some(mk_fn(
+                        "filter",
+                        vec![
+                            mk_param("self", self_ty.clone(), false),
+                            mk_param("pred", mk_fn_ty(vec![inner], named_ty("Bool")), false),
+                        ],
+                        Some(self_ty),
+                    )),
+                    "or_else" => Some(mk_fn(
+                        "or_else",
+                        vec![
+                            mk_param("self", self_ty.clone(), false),
+                            mk_param("f", mk_fn_ty(vec![], self_ty.clone()), false),
+                        ],
+                        Some(self_ty),
                     )),
                     "ok_or" => {
                         let mut f = mk_fn(
@@ -3092,6 +3216,62 @@ impl CheckerCtx {
                         vec![mk_param("self", self_ty, false), mk_param("fallback", ok_ty.clone(), false)],
                         Some(ok_ty),
                     )),
+                    "unwrap_or_else" => Some(mk_fn(
+                        "unwrap_or_else",
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("f", mk_fn_ty(vec![err_ty], ok_ty.clone()), false),
+                        ],
+                        Some(ok_ty),
+                    )),
+                    "map" => {
+                        let mut f = mk_fn(
+                            "map",
+                            vec![
+                                mk_param("self", self_ty, false),
+                                mk_param("f", mk_fn_ty(vec![ok_ty], named_ty("U")), false),
+                            ],
+                            Some(generic_ty("Result", vec![named_ty("U"), err_ty])),
+                        );
+                        f.type_params = vec!["U".into()];
+                        Some(f)
+                    }
+                    "map_err" => {
+                        let mut f = mk_fn(
+                            "map_err",
+                            vec![
+                                mk_param("self", self_ty, false),
+                                mk_param("f", mk_fn_ty(vec![err_ty], named_ty("E2")), false),
+                            ],
+                            Some(generic_ty("Result", vec![ok_ty, named_ty("E2")])),
+                        );
+                        f.type_params = vec!["E2".into()];
+                        Some(f)
+                    }
+                    "and_then" => {
+                        let mut f = mk_fn(
+                            "and_then",
+                            vec![
+                                mk_param("self", self_ty, false),
+                                mk_param("f", mk_fn_ty(vec![ok_ty], generic_ty("Result", vec![named_ty("U"), err_ty.clone()])), false),
+                            ],
+                            Some(generic_ty("Result", vec![named_ty("U"), err_ty])),
+                        );
+                        f.type_params = vec!["U".into()];
+                        Some(f)
+                    }
+                    "or_else" => {
+                        let mut f = mk_fn(
+                            "or_else",
+                            vec![
+                                mk_param("self", self_ty, false),
+                                mk_param("f", mk_fn_ty(vec![err_ty], generic_ty("Result", vec![ok_ty.clone(), named_ty("E2")])), false),
+                            ],
+                            Some(generic_ty("Result", vec![ok_ty, named_ty("E2")])),
+                        );
+                        f.type_params = vec!["E2".into()];
+                        Some(f)
+                    }
                     "ok" => Some(mk_fn("ok", vec![mk_param("self", self_ty, false)], Some(generic_ty("Option", vec![ok_ty])))),
                     "err" => Some(mk_fn("err", vec![mk_param("self", self_ty, false)], Some(generic_ty("Option", vec![err_ty])))),
                     _ => None,
@@ -3841,6 +4021,65 @@ impl CheckerCtx {
             || matches!(name, "Bool" | "Text" | "DType" | "Shape")
     }
 
+    #[inline(never)]
+    pub(super) fn check_type_param_where_clauses(
+        &mut self,
+        item_name: &str,
+        type_params: &[String],
+        type_param_where: &BTreeMap<String, Expr>,
+        subst: &BTreeMap<String, TypeExpr>,
+        span: Span,
+    ) {
+        if type_param_where.is_empty() {
+            return;
+        }
+        let mut const_env = L0Env::default();
+        for tp in type_params {
+            if let Some(ta) = subst.get(tp) {
+                if let Ok(v) = ta.display_name().parse::<i128>() {
+                    const_env.set_int(tp.clone(), AbsInt::exact(v));
+                }
+            }
+        }
+        for (tp, pred) in type_param_where {
+            let Some(ta) = subst.get(tp) else {
+                continue;
+            };
+            let ta_name = ta.display_name();
+            let Ok(_v) = ta_name.parse::<i64>() else {
+                continue;
+            };
+            match const_env.eval_const_bool(pred, Some(tp)) {
+                Some(true) => {
+                    self.proofs.push(ProofRecord {
+                        obligation: format!(
+                            "const/type parameter `{}` of `{}` satisfies `where` predicate",
+                            tp, item_name
+                        ),
+                        tier: ProofTier::L0Fast,
+                        span,
+                    });
+                }
+                Some(false) => {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0505".into(),
+                        message: format!(
+                            "const/type argument `{}` does not satisfy `where` predicate for parameter `{}` of `{}`",
+                            ta_name, tp, item_name
+                        ),
+                        span,
+                        notes: vec![format!(
+                            "ensure `{}` satisfies the inline `where` constraint on `{}`",
+                            ta_name, item_name
+                        )],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+                None => {}
+            }
+        }
+    }
+
     fn check_type_bounds(&mut self, ty: &TypeExpr, span: Span) {
         match ty {
             TypeExpr::Named { name, args, span: ty_span, .. } => {
@@ -3855,7 +4094,9 @@ impl CheckerCtx {
                     }
                 }
                 if let Some(rec) = self.records.get(name).cloned() {
+                    let mut rec_subst = BTreeMap::new();
                     for (tp, ta) in rec.type_params.iter().zip(args.iter()) {
+                        rec_subst.insert(tp.clone(), ta.clone());
                         let ta_name = ta.display_name();
                         if ta_name != "Any"
                             && !self.cur_type_params.contains(&ta_name)
@@ -3888,9 +4129,20 @@ impl CheckerCtx {
                             }
                         }
                     }
+                    if !rec.type_param_where.is_empty() {
+                        self.check_type_param_where_clauses(
+                            name,
+                            &rec.type_params,
+                            &rec.type_param_where,
+                            &rec_subst,
+                            span,
+                        );
+                    }
                 }
                 if let Some(en) = self.enums.get(name).cloned() {
+                    let mut en_subst = BTreeMap::new();
                     for (tp, ta) in en.type_params.iter().zip(args.iter()) {
+                        en_subst.insert(tp.clone(), ta.clone());
                         let ta_name = ta.display_name();
                         if ta_name != "Any"
                             && !self.cur_type_params.contains(&ta_name)
@@ -3923,9 +4175,20 @@ impl CheckerCtx {
                             }
                         }
                     }
+                    if !en.type_param_where.is_empty() {
+                        self.check_type_param_where_clauses(
+                            name,
+                            &en.type_params,
+                            &en.type_param_where,
+                            &en_subst,
+                            span,
+                        );
+                    }
                 }
                 if let Some(alias) = self.type_aliases.get(name).cloned() {
-                    if !alias.type_params.is_empty() && !alias.type_param_bounds.is_empty() {
+                    if !alias.type_params.is_empty()
+                        && (!alias.type_param_bounds.is_empty() || !alias.type_param_where.is_empty())
+                    {
                         let (bindings, _) = resolve_type_args(
                             &alias.type_params,
                             &alias.type_param_defaults,
@@ -3970,6 +4233,15 @@ impl CheckerCtx {
                                     }
                                 }
                             }
+                        }
+                        if !alias.type_param_where.is_empty() {
+                            self.check_type_param_where_clauses(
+                                name,
+                                &alias.type_params,
+                                &alias.type_param_where,
+                                &bindings,
+                                span,
+                            );
                         }
                     }
                 }
