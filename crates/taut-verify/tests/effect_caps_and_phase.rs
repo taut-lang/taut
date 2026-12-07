@@ -172,7 +172,7 @@ impl MiniStore {
 pub fn bad_remove_in_phase() Int {
     var st = MiniStore { items = [1, 2, 3] }
     phase(st) {
-        let _ = st.remove(0)
+        discard st.remove(0)
     }
     0
 }

@@ -374,7 +374,7 @@ pub fn shlo_llama3_gqa_int8mxu_unrolled(
     let inv_sqrt_dh = float_to_text(1.0 / (gpu_sqrt((dh as Float) as Float32) as Float))
 
     let out = buf_new()
-    let _ = buf_push_str(out, f"""
+    discard buf_push_str(out, f"""
 module @taut_tpu_llama3_gqa_int8mxu {{
   func.func public @main(
     %x0: tensor<{s}x{ds}xbf16>,
@@ -395,7 +395,7 @@ module @taut_tpu_llama3_gqa_int8mxu {{
 
 """)
         if mode != 16 {
-            let _ = buf_push_str(out, f"""
+            discard buf_push_str(out, f"""
     %c_qeps = stablehlo.constant dense<1.0e-6> : tensor<{s}xf32>
     %c_inv127 = stablehlo.constant dense<0.00787401575> : tensor<{s}xf32>
     %c_127 = stablehlo.constant dense<127.0> : tensor<{s}xf32>
@@ -410,7 +410,7 @@ module @taut_tpu_llama3_gqa_int8mxu {{
                 let xin_f32 = if l == 0 { "%x0_f32" } else { f"%xf_L{l - 1}" }
                 let xout_f32 = f"%xf_L{l}"
 
-                let _ = buf_push_str(out, f"""
+                discard buf_push_str(out, f"""
     %{p}_n1s = stablehlo.slice %n1_all [{li}:{l1}, 0:{ds}] : (tensor<{ls}x{ds}xbf16>) -> tensor<1x{ds}xbf16>
     %{p}_n1 = stablehlo.reshape %{p}_n1s : (tensor<1x{ds}xbf16>) -> tensor<{ds}xbf16>
     %{p}_qkvs = stablehlo.slice %wqkv_all [{li}:{l1}, 0:{wdks}, 0:{qkv_s}] : (tensor<{ls}x{wdks}x{qkv_s}x{wt}>) -> tensor<1x{wdks}x{qkv_s}x{wt}>
@@ -419,8 +419,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %{p}_wor = stablehlo.reshape %{p}_wos : (tensor<1x{wdks}x{ds}x{wt}>) -> tensor<{wdks}x{ds}x{wt}>
 
 """)
-                    let _ = buf_push_str(out, shlo_emit_rmsnorm_int8_proj(f"{p}_qkv", xin_f32, f"%p_n1", f"%p_qkvr", s, d, qkv_dim, mode, f"%p_qkvf"))
-                    let _ = buf_push_str(out, f"""
+                    discard buf_push_str(out, shlo_emit_rmsnorm_int8_proj(f"{p}_qkv", xin_f32, f"%p_n1", f"%p_qkvr", s, d, qkv_dim, mode, f"%p_qkvf"))
+                    discard buf_push_str(out, f"""
     %{p}_qkvb = stablehlo.convert %{p}_qkvf : (tensor<{s}x{qkv_s}xf32>) -> tensor<{s}x{qkv_s}xbf16>
     %{p}_qb = stablehlo.slice %{p}_qkvb [0:{s}, 0:{q_end}] : (tensor<{s}x{qkv_s}xbf16>) -> tensor<{s}x{ds}xbf16>
     %{p}_kb = stablehlo.slice %{p}_qkvb [0:{s}, {q_end}:{k_end}] : (tensor<{s}x{qkv_s}xbf16>) -> tensor<{s}x{kv_s}xbf16>
@@ -443,8 +443,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %{p}_ctxf = stablehlo.reshape %{p}_ctx4t : (tensor<{s}x{nkvs}x{grps}x{dhs}xf32>) -> tensor<{s}x{ds}xf32>
 
 """)
-                        let _ = buf_push_str(out, shlo_emit_int8_proj(f"{p}_wo", f"%p_ctxf", f"%p_wor", s, d, d, mode, f"%p_ao"))
-                        let _ = buf_push_str(out, f"""
+                        discard buf_push_str(out, shlo_emit_int8_proj(f"{p}_wo", f"%p_ctxf", f"%p_wor", s, d, d, mode, f"%p_ao"))
+                        discard buf_push_str(out, f"""
     %{p}_h1 = stablehlo.add {xin_f32}, %{p}_ao : tensor<{s}x{ds}xf32>
     %{p}_n2s = stablehlo.slice %n2_all [{li}:{l1}, 0:{ds}] : (tensor<{ls}x{ds}xbf16>) -> tensor<1x{ds}xbf16>
     %{p}_n2 = stablehlo.reshape %{p}_n2s : (tensor<1x{ds}xbf16>) -> tensor<{ds}xbf16>
@@ -454,8 +454,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %{p}_wdr = stablehlo.reshape %{p}_wds : (tensor<1x{wfks}x{ds}x{wt}>) -> tensor<{wfks}x{ds}x{wt}>
 
 """)
-                            let _ = buf_push_str(out, shlo_emit_rmsnorm_int8_proj(f"{p}_gu", f"%p_h1", f"%p_n2", f"%p_gur", s, d, dff * 2, mode, f"%p_guf"))
-                            let _ = buf_push_str(out, f"""
+                            discard buf_push_str(out, shlo_emit_rmsnorm_int8_proj(f"{p}_gu", f"%p_h1", f"%p_n2", f"%p_gur", s, d, dff * 2, mode, f"%p_guf"))
+                            discard buf_push_str(out, f"""
     %{p}_gate = stablehlo.slice %{p}_guf [0:{s}, 0:{fs}] : (tensor<{s}x{f2s}xf32>) -> tensor<{s}x{fs}xf32>
     %{p}_up = stablehlo.slice %{p}_guf [0:{s}, {fs}:{f2s}] : (tensor<{s}x{f2s}xf32>) -> tensor<{s}x{fs}xf32>
     %{p}_ng = stablehlo.negate %{p}_gate : tensor<{s}x{fs}xf32>
@@ -465,14 +465,14 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %{p}_act = stablehlo.multiply %{p}_silu, %{p}_up : tensor<{s}x{fs}xf32>
 
 """)
-                                let _ = buf_push_str(out, shlo_emit_int8_proj(f"{p}_wd", f"%p_act", f"%p_wdr", s, dff, d, mode, f"%p_down"))
-                                let _ = buf_push_str(out, f"""
+                                discard buf_push_str(out, shlo_emit_int8_proj(f"{p}_wd", f"%p_act", f"%p_wdr", s, dff, d, mode, f"%p_down"))
+                                discard buf_push_str(out, f"""
     {xout_f32} = stablehlo.add %{p}_h1, %{p}_down : tensor<{s}x{ds}xf32>
 
 """)
                                 }
                                 let last_xf = f"%xf_L{n_layers - 1}"
-                                let _ = buf_push_str(out, f"""
+                                discard buf_push_str(out, f"""
     %x_final = stablehlo.convert {last_xf} : (tensor<{s}x{ds}xf32>) -> tensor<{s}x{ds}xbf16>
     return %x_final : tensor<{s}x{ds}xbf16>
   }}
@@ -525,7 +525,7 @@ module @taut_tpu_llama3_gqa_int8mxu {{
                                     let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
 
                                     let out = buf_new()
-                                    let _ = buf_push_str(out, f"""
+                                    discard buf_push_str(out, f"""
 module @taut_tpu_llama3_fused_unrolled {{
   func.func public @main(
     %x0: tensor<{s}x{ds}xbf16>,
@@ -553,21 +553,21 @@ module @taut_tpu_llama3_fused_unrolled {{
                                             let xout = f"%x_L{l}"
 
                                             // Slice static layer weights (ZERO while loop barrier!)
-                                            let _ = buf_push_str(out, f"""
+                                            discard buf_push_str(out, f"""
     %{p}_n1s = stablehlo.slice %n1_all [{li}:{l1}, 0:{ds}] : (tensor<{ls}x{ds}xbf16>) -> tensor<1x{ds}xbf16>
     %{p}_n1 = stablehlo.reshape %{p}_n1s : (tensor<1x{ds}xbf16>) -> tensor<{ds}xbf16>
     %{p}_qkvs = stablehlo.slice %wqkv_all [{li}:{l1}, 0:{ds}, 0:{qkv_cs}] : (tensor<{ls}x{ds}x{qkv_cs}x{wt}>) -> tensor<1x{ds}x{qkv_cs}x{wt}>
     %{p}_qkvr = stablehlo.reshape %{p}_qkvs : (tensor<1x{ds}x{qkv_cs}x{wt}>) -> tensor<{ds}x{qkv_cs}x{wt}>
 
 """)
-                                                let _ = buf_push_str(out, shlo_emit_unpack_2d(f"{p}_qkv", f"%p_qkvr", d, d * 3, quant_bits, f"%p_wqkv"))
-                                                let _ = buf_push_str(out, f"""
+                                                discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_qkv", f"%p_qkvr", d, d * 3, quant_bits, f"%p_wqkv"))
+                                                discard buf_push_str(out, f"""
     %{p}_wos = stablehlo.slice %wo_all [{li}:{l1}, 0:{ds}, 0:{wo_cs}] : (tensor<{ls}x{ds}x{wo_cs}x{wt}>) -> tensor<1x{ds}x{wo_cs}x{wt}>
     %{p}_wor = stablehlo.reshape %{p}_wos : (tensor<1x{ds}x{wo_cs}x{wt}>) -> tensor<{ds}x{wo_cs}x{wt}>
 
 """)
-                                                    let _ = buf_push_str(out, shlo_emit_unpack_2d(f"{p}_wo", f"%p_wor", d, d, quant_bits, f"%p_wo"))
-                                                    let _ = buf_push_str(out, f"""
+                                                    discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_wo", f"%p_wor", d, d, quant_bits, f"%p_wo"))
+                                                    discard buf_push_str(out, f"""
     %{p}_xf = stablehlo.convert {xin} : (tensor<{s}x{ds}xbf16>) -> tensor<{s}x{ds}xf32>
     %{p}_xsq = stablehlo.multiply %{p}_xf, %{p}_xf : tensor<{s}x{ds}xf32>
     %{p}_ss1 = stablehlo.reduce(%{p}_xsq init: %c0) applies stablehlo.add across dimensions = [1] : (tensor<{s}x{ds}xf32>, tensor<f32>) -> tensor<{s}xf32>
@@ -605,14 +605,14 @@ module @taut_tpu_llama3_fused_unrolled {{
     %{p}_gur = stablehlo.reshape %{p}_gus : (tensor<1x{ds}x{gu_cs}x{wt}>) -> tensor<{ds}x{gu_cs}x{wt}>
 
 """)
-                                                        let _ = buf_push_str(out, shlo_emit_unpack_2d(f"{p}_gu", f"%p_gur", d, dff * 2, quant_bits, f"%p_wgu"))
-                                                        let _ = buf_push_str(out, f"""
+                                                        discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_gu", f"%p_gur", d, dff * 2, quant_bits, f"%p_wgu"))
+                                                        discard buf_push_str(out, f"""
     %{p}_wds = stablehlo.slice %wd_all [{li}:{l1}, 0:{fs}, 0:{wd_cs}] : (tensor<{ls}x{fs}x{wd_cs}x{wt}>) -> tensor<1x{fs}x{wd_cs}x{wt}>
     %{p}_wdr = stablehlo.reshape %{p}_wds : (tensor<1x{fs}x{wd_cs}x{wt}>) -> tensor<{fs}x{wd_cs}x{wt}>
 
 """)
-                                                            let _ = buf_push_str(out, shlo_emit_unpack_2d(f"{p}_wd", f"%p_wdr", dff, d, quant_bits, f"%p_wd"))
-                                                            let _ = buf_push_str(out, f"""
+                                                            discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_wd", f"%p_wdr", dff, d, quant_bits, f"%p_wd"))
+                                                            discard buf_push_str(out, f"""
     %{p}_h1sq = stablehlo.multiply %{p}_h1, %{p}_h1 : tensor<{s}x{ds}xf32>
     %{p}_ss2 = stablehlo.reduce(%{p}_h1sq init: %c0) applies stablehlo.add across dimensions = [1] : (tensor<{s}x{ds}xf32>, tensor<f32>) -> tensor<{s}xf32>
     %{p}_m2 = stablehlo.multiply %{p}_ss2, %c_inv_d : tensor<{s}xf32>
@@ -640,7 +640,7 @@ module @taut_tpu_llama3_fused_unrolled {{
 """)
                                                             }
                                                             let last_x = f"%x_L{n_layers - 1}"
-                                                            let _ = buf_push_str(out, f"    return {last_x} : tensor<{s}x{ds}xbf16>\n  }}\n}}\n")
+                                                            discard buf_push_str(out, f"    return {last_x} : tensor<{s}x{ds}xbf16>\n  }}\n}}\n")
                                                             buf_finish(out)
                                                         }
 

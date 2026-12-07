@@ -739,6 +739,19 @@ impl Parser {
             | TokenKind::Unsafe
             | TokenKind::Comptime
             | TokenKind::Fn => Ok(vec![Item::Fn(self.parse_fn(attrs, is_pub)?)]),
+            TokenKind::Ident(ref s)
+                if s == "ghost"
+                    && matches!(
+                        self.peek_ahead_non_nl(1).kind,
+                        TokenKind::Pure
+                            | TokenKind::Async
+                            | TokenKind::Unsafe
+                            | TokenKind::Comptime
+                            | TokenKind::Fn
+                    ) =>
+            {
+                Ok(vec![Item::Fn(self.parse_fn(attrs, is_pub)?)])
+            }
             _ => Err(ParseError {
                 message: format!("unexpected token at top-level: {:?}", self.peek().kind),
                 span: self.peek().span,
@@ -864,64 +877,89 @@ impl Parser {
         attrs: Vec<Attr>,
         is_pub: bool,
     ) -> Result<Item, ParseError> {
-        let Some(bf_attr) = attrs.iter().find(|a| a.name == "bitfield").cloned() else {
-            return Ok(Item::Record(self.parse_record(attrs, is_pub)?));
-        };
-        let backing_ty = match bf_attr.args.first().map(|a| &a.value) {
-            Some(Expr {
-                kind: ExprKind::Ident(ty_name) | ExprKind::Str(ty_name),
-                span,
-            }) => TypeExpr::Named {
-                name: ty_name.clone(),
-                version: None,
-                args: Vec::new(),
-                span: *span,
-            },
-            _ => {
-                return Err(ParseError {
-                    message: "`@bitfield(...)` requires an integer backing type argument, e.g. `@bitfield(UInt16)`".into(),
-                    span: bf_attr.span,
-                });
-            }
-        };
-        let rec = self.parse_record(attrs, is_pub)?;
-        let mut fields = Vec::with_capacity(rec.fields.len());
-        for f in &rec.fields {
-            let Some(bits_attr) = f.attrs.iter().find(|a| a.name == "bits") else {
-                return Err(ParseError {
-                    message: format!(
-                        "`@bitfield` record field `{}` requires `@bits(N)` width attribute (1..=64)",
-                        f.name
-                    ),
-                    span: f.span,
-                });
-            };
-            let bits = match bits_attr.args.first().map(|a| &a.value.kind) {
-                Some(ExprKind::Int(n)) if *n > 0 && *n <= 64 => *n as u32,
-                _ => {
-                    return Err(ParseError {
-                        message: format!(
-                            "`@bits(...)` on field `{}` expects an integer width in 1..=64",
-                            f.name
-                        ),
-                        span: bits_attr.span,
-                    });
-                }
-            };
-            fields.push(BitfieldFieldDecl {
-                name: f.name.clone(),
-                bits,
-                span: f.span,
+        if let Some(bf_attr) = attrs.iter().find(|a| a.name == "bitfield") {
+            return Err(ParseError {
+                message: "`@bitfield(...)` has been replaced by C-style `: N` bit-width fields on `record` (use `@ffi.repr(UInt16)` for register-packed bitfields or `@ffi.repr(C)` for mixed structs)".into(),
+                span: bf_attr.span,
             });
         }
-        Ok(Item::Bitfield(BitfieldDecl {
-            attrs: rec.attrs,
-            is_pub: rec.is_pub,
-            name: rec.name,
-            backing_ty,
-            fields,
-            span: rec.span,
-        }))
+        let rec = self.parse_record(attrs, is_pub)?;
+        for f in &rec.fields {
+            if let Some(ba) = f.attrs.iter().find(|a| a.name == "bits") {
+                return Err(ParseError {
+                    message: format!(
+                        "`@bits(...)` on field `{}` has been replaced by C-style `field Type : N` syntax",
+                        f.name
+                    ),
+                    span: ba.span,
+                });
+            }
+            if let Some(bw) = f.bit_width {
+                if matches!(&f.ty, TypeExpr::Named { name, .. } if name == "Bool") && bw != 1 {
+                    return Err(ParseError {
+                        message: format!(
+                            "`Bool` bitfield `{}` must have width `: 1` (got `: {}`)",
+                            f.name, bw
+                        ),
+                        span: f.span,
+                    });
+                }
+            }
+        }
+        let explicit_int_repr = crate::layout::explicit_int_repr_attr(&rec.attrs);
+        let has_any_bf = rec.fields.iter().any(|f| !f.is_ghost && f.bit_width.is_some());
+        let all_bf = !rec.fields.is_empty()
+            && rec.fields.iter().all(|f| !f.is_ghost && f.bit_width.is_some());
+        if explicit_int_repr.is_some() || (all_bf && !crate::layout::has_repr_c(&rec.attrs)) {
+            if !has_any_bf || !all_bf {
+                return Err(ParseError {
+                    message: format!(
+                        "register-packed bitfield record `{}` with `@ffi.repr(...)` requires `: N` bit-width on every field",
+                        rec.name
+                    ),
+                    span: rec.span,
+                });
+            }
+            let total_bits: u32 = rec.fields.iter().filter_map(|f| f.bit_width).sum();
+            let backing_ty = explicit_int_repr.unwrap_or_else(|| {
+                let bname = if total_bits <= 8 {
+                    "UInt8"
+                } else if total_bits <= 16 {
+                    "UInt16"
+                } else if total_bits <= 32 {
+                    "UInt32"
+                } else {
+                    "UInt64"
+                };
+                TypeExpr::Named {
+                    name: bname.into(),
+                    version: None,
+                    args: Vec::new(),
+                    span: rec.span,
+                }
+            });
+            let fields = rec
+                .fields
+                .into_iter()
+                .map(|f| BitfieldFieldDecl {
+                    name: f.name,
+                    ty: Some(f.ty),
+                    bits: f.bit_width.unwrap(),
+                    predicate: f.predicate,
+                    default: f.default,
+                    span: f.span,
+                })
+                .collect();
+            return Ok(Item::Bitfield(BitfieldDecl {
+                attrs: rec.attrs,
+                is_pub: rec.is_pub,
+                name: rec.name,
+                backing_ty,
+                fields,
+                span: rec.span,
+            }));
+        }
+        Ok(Item::Record(rec))
     }
 
     fn parse_union(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<UnionDecl, ParseError> {
@@ -1303,31 +1341,81 @@ impl Parser {
         attrs: Vec<Attr>,
         allow_ghost: bool,
     ) -> Result<FieldDecl, ParseError> {
-        let is_ghost = allow_ghost && attrs.iter().any(|a| a.name == "ghost");
-        let (name, start) = self.expect_ident()?;
+        if let Some(ga) = attrs.iter().find(|a| a.name == "ghost") {
+            return Err(ParseError {
+                message: "`@ghost` has been replaced by the `ghost` keyword (write `ghost field Type`)".into(),
+                span: ga.span,
+            });
+        }
+        let mut is_ghost = false;
+        let ghost_start = if allow_ghost
+            && matches!(&self.peek().kind, TokenKind::Ident(s) if s == "ghost")
+            && matches!(self.peek_ahead_non_nl(1).kind, TokenKind::Ident(_))
+            && matches!(
+                self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                Some(
+                    TokenKind::Ident(_)
+                        | TokenKind::LParen
+                        | TokenKind::LBracket
+                        | TokenKind::Fn
+                        | TokenKind::Dyn
+                )
+            )
+        {
+            is_ghost = true;
+            Some(self.bump().span)
+        } else {
+            None
+        };
+        let (name, nstart) = self.expect_ident()?;
+        let start = ghost_start.unwrap_or(nstart);
         let ty = self.parse_type_expr()?;
-        let predicate = if self.peek().kind == TokenKind::Where {
-            self.bump();
-            Some(self.parse_expr()?)
+        let mut bit_end = start;
+        let bit_width = if self.peek().kind == TokenKind::Colon {
+            let cspan = self.bump().span;
+            match self.peek().kind {
+                TokenKind::Int(n) if n > 0 && n <= 64 => {
+                    bit_end = self.bump().span;
+                    Some(n as u32)
+                }
+                _ => {
+                    return Err(ParseError {
+                        message: format!(
+                            "bitfield width on field `{}` expects an integer in 1..=64",
+                            name
+                        ),
+                        span: cspan,
+                    });
+                }
+            }
         } else {
             None
         };
-        let default = if self.peek().kind == TokenKind::Eq {
-            self.bump();
-            Some(self.parse_expr()?)
-        } else {
-            None
-        };
+        // Accept `where <pred>` and `= <default>` in either order
+        let mut predicate = None;
+        let mut default = None;
+        for _ in 0..2 {
+            if predicate.is_none() && self.peek().kind == TokenKind::Where {
+                self.bump();
+                predicate = Some(self.parse_expr()?);
+            } else if default.is_none() && self.peek().kind == TokenKind::Eq {
+                self.bump();
+                default = Some(self.parse_expr()?);
+            } else {
+                break;
+            }
+        }
         let end = default
             .as_ref()
             .map(|e| e.span)
             .or_else(|| predicate.as_ref().map(|e| e.span))
-            .unwrap_or(start);
+            .unwrap_or(bit_end);
         Ok(FieldDecl {
             attrs,
             is_ghost,
             name,
             ty,
+            bit_width,
             predicate,
             default,
             span: start.merge(end),
@@ -1395,6 +1483,7 @@ impl Parser {
                         is_ghost: false,
                         name: format!("_{}", idx),
                         ty,
+                        bit_width: None,
                         predicate: None,
                         default: None,
                         span: fstart,
@@ -1425,13 +1514,19 @@ impl Parser {
 
     fn parse_fn(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<FnDecl, ParseError> {
         let start = self.peek().span;
+        if let Some(ga) = attrs.iter().find(|a| a.name == "ghost") {
+            return Err(ParseError {
+                message: "`@ghost` has been replaced by the `ghost` keyword (write `ghost pure fn ...`)".into(),
+                span: ga.span,
+            });
+        }
         let is_lemma = attrs.iter().any(|a| a.name == "verify.lemma");
         let mut is_pure = is_lemma;
         let mut is_async = false;
         let is_test = attrs.iter().any(|a| a.name == "test");
         let mut is_unsafe = false;
         let mut is_comptime = false;
-        let is_ghost = attrs.iter().any(|a| a.name == "ghost") || is_lemma;
+        let mut is_ghost = is_lemma;
         loop {
             self.skip_newlines();
             match &self.peek().kind {
@@ -1451,6 +1546,10 @@ impl Parser {
                     self.bump();
                     is_comptime = true;
                 }
+                TokenKind::Ident(s) if s == "ghost" => {
+                    self.bump();
+                    is_ghost = true;
+                }
                 _ => break,
             }
         }
@@ -1469,31 +1568,17 @@ impl Parser {
         } else {
             None
         };
-        let mut attrs = attrs;
+        let mut effects = Vec::new();
         if self.eat(&TokenKind::Slash) {
-            let eff_start = self.peek().span;
-            let mut eff_args = Vec::new();
             loop {
-                let (ename, espan) = self.expect_ident()?;
+                let (ename, _) = self.expect_ident()?;
                 if ename == "io" && self.eat(&TokenKind::LBracket) {
                     if self.eat(&TokenKind::RBracket) {
-                        eff_args.push(AttrArg {
-                            key: None,
-                            value: Expr {
-                                kind: ExprKind::Str("io[]".into()),
-                                span: espan,
-                            },
-                        });
+                        effects.push("io[]".into());
                     } else {
                         loop {
-                            let (cap, cspan) = self.expect_ident()?;
-                            eff_args.push(AttrArg {
-                                key: None,
-                                value: Expr {
-                                    kind: ExprKind::Str(format!("io[{}]", cap)),
-                                    span: cspan,
-                                },
-                            });
+                            let (cap, _) = self.expect_ident()?;
+                            effects.push(format!("io[{}]", cap));
                             if !self.eat(&TokenKind::Comma) {
                                 self.expect(TokenKind::RBracket)?;
                                 break;
@@ -1501,24 +1586,12 @@ impl Parser {
                         }
                     }
                 } else {
-                    eff_args.push(AttrArg {
-                        key: None,
-                        value: Expr {
-                            kind: ExprKind::Str(ename),
-                            span: espan,
-                        },
-                    });
+                    effects.push(ename);
                 }
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
             }
-            attrs.push(Attr {
-                name: "__effects".into(),
-                source_name: None,
-                args: eff_args,
-                span: eff_start,
-            });
         }
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
@@ -1551,6 +1624,7 @@ impl Parser {
             type_param_where,
             params,
             ret_ty,
+            effects,
             requires,
             ensures,
             body,
@@ -1915,17 +1989,13 @@ impl Parser {
             {
                 let start = self.bump().span;
                 self.skip_newlines();
-                let body = if self.peek().kind == TokenKind::LBrace {
-                    self.parse_block()?
-                } else {
-                    let st = self.parse_stmt()?;
-                    let sspan = start.merge(self.peek().span);
-                    Block {
-                        stmts: vec![st],
-                        tail: None,
-                        span: sspan,
-                    }
-                };
+                if self.peek().kind != TokenKind::LBrace {
+                    return Err(ParseError {
+                        message: "single-statement `ghost let` / `ghost assert` is deprecated; use a `ghost { ... }` block".into(),
+                        span: start,
+                    });
+                }
+                let body = self.parse_block()?;
                 let span = start.merge(body.span);
                 stmts.push(Stmt::Ghost { body, span });
                 self.eat_sep();
@@ -2003,6 +2073,12 @@ impl Parser {
                 };
                 let value = self.parse_expr()?;
                 let span = expr.span.merge(value.span);
+                if op == AssignOp::Set && matches!(&expr.kind, ExprKind::Ident(s) if s == "_") {
+                    return Err(ParseError {
+                        message: "standalone `_ = <expr>` is deprecated; use `discard <expr>` instead".into(),
+                        span,
+                    });
+                }
                 stmts.push(Stmt::Assign {
                     target: expr,
                     op,
@@ -2175,6 +2251,9 @@ impl Parser {
                 | TokenKind::Comptime
                 | TokenKind::Await
                 | TokenKind::LBrace
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::Minus
                 | TokenKind::Bang
                 | TokenKind::Tilde
         )
@@ -2308,7 +2387,7 @@ impl Parser {
                     self.pos = after_kw;
                     return self.parse_let_else(start, is_mut);
                 }
-                let (name, _) = self.expect_ident()?;
+                let (name, nspan) = self.expect_ident()?;
                 let ty = if self.peek().kind != TokenKind::Eq {
                     Some(self.parse_type_expr()?)
                 } else {
@@ -2321,6 +2400,12 @@ impl Parser {
                     return self.parse_let_else(start, is_mut);
                 }
                 let span = start.merge(value.span);
+                if name == "_" {
+                    return Err(ParseError {
+                        message: "standalone `let _ = <expr>` is deprecated; use `discard <expr>` instead".into(),
+                        span: start.merge(nspan),
+                    });
+                }
                 Ok(Stmt::Let {
                     name,
                     ty,

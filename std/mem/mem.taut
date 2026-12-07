@@ -11,6 +11,12 @@ pub attr arena(...args Any)
 @builtin_attr("mem.fip")
 pub attr fip(...args Any)
 
+@builtin_attr("mem.borrow")
+pub attr borrow()
+
+@builtin_attr("mem.consume")
+pub attr consume()
+
 comptime fn _mem_contains(xs List[Text], target Text) Bool {
     for x in xs {
         if x == target { return true }

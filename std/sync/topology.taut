@@ -14,6 +14,9 @@ pub attr subscriber(...args Any)
 pub attr client(...args Any)
 pub attr channel(...args Any)
 
+@builtin_attr("sync.preemptible")
+pub attr preemptible()
+
 comptime fn _sync_named(entry AttrInfo, key Text) Text {
     let ks = entry.named_keys
     let vs = entry.named_vals
@@ -252,15 +255,15 @@ pub comptime fn verify_sync_topology() {
 
     if err_count == 0 && (len(part_json) > 0 || len(stream_json) > 0 || len(view_json) > 0 || len(sub_json) > 0) {
         let mh = buf_new()
-        let _ = buf_push_str(mh, "{\"partitioned_entities\":[")
-        let _ = buf_push_str(mh, join(part_json, ","))
-        let _ = buf_push_str(mh, "],\"streams\":[")
-        let _ = buf_push_str(mh, join(stream_json, ","))
-        let _ = buf_push_str(mh, "],\"views\":[")
-        let _ = buf_push_str(mh, join(view_json, ","))
-        let _ = buf_push_str(mh, "],\"subscribers\":[")
-        let _ = buf_push_str(mh, join(sub_json, ","))
-        let _ = buf_push_str(mh, "]}")
+        discard buf_push_str(mh, "{\"partitioned_entities\":[")
+        discard buf_push_str(mh, join(part_json, ","))
+        discard buf_push_str(mh, "],\"streams\":[")
+        discard buf_push_str(mh, join(stream_json, ","))
+        discard buf_push_str(mh, "],\"views\":[")
+        discard buf_push_str(mh, join(view_json, ","))
+        discard buf_push_str(mh, "],\"subscribers\":[")
+        discard buf_push_str(mh, join(sub_json, ","))
+        discard buf_push_str(mh, "]}")
         comptime_emit_artifact("sync.manifest", buf_finish(mh))
     }
 }

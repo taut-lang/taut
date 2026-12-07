@@ -135,7 +135,7 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/math/sqrt.taut">sqrt</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/encoding encoding base64 base64_decode base64_decode_text base64_encode base64_encode_text base64_url_decode base64_url_encode base64_url_encode_no_pad compress adler32 crc32 crc32_range deflate_compress deflate_decompress deflate_decompress_from gzip_compress gzip_decompress zlib_compress zlib_decompress zlib_store csv csv_encode csv_encode_row csv_parse dotenv dotenv_lookup dotenv_parse lookup parse json FromJson JsonDeserializer JsonEntry JsonError JsonParsed JsonSchema JsonSerializer JsonValue ToJson append array as_bool as_float as_int as_str at begin_record begin_seq begin_variant codepoint_to_utf8 derive_from_json_impl derive_json_schema_impl derive_to_json_impl display serde Deserialize Deserializer SerdeError Serialize Serializer derive_deserialize_impl derive_serialize_impl serde_err toml TomlDeserializer TomlDoc TomlFrame TomlSerializer emit_bool emit_bytes emit_float emit_int emit_null emit_text end_record end_seq end_variant expect_bool expect_bytes expect_float expect_int expect_text finish from_toml_string get_bool url QueryPair query_encode query_parse url_decode url_encode wire WireDeserializer WireSerializer is_next_null new next_field next_seq_elem">
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/encoding encoding base64 base64_decode base64_decode_text base64_encode base64_encode_text base64_url_decode base64_url_encode base64_url_encode_no_pad compress adler32 crc32 crc32_range deflate_compress deflate_decompress deflate_decompress_from gzip_compress gzip_decompress zlib_compress zlib_decompress zlib_store csv csv_encode csv_encode_row csv_parse dotenv dotenv_lookup dotenv_parse lookup parse json FromJson JsonDeserializer JsonEntry JsonError JsonParsed JsonSchema JsonSerializer JsonValue ToJson append array as_bool as_float as_int as_str at begin_record begin_seq begin_variant codepoint_to_utf8 derive_from_json_impl derive_json_schema_impl derive_to_json_impl display serde Deserialize Deserializer SerdeError Serialize Serializer derive_deserialize_impl derive_serialize_impl rename serde_err skip skip_if_none tag toml TomlDeserializer TomlDoc TomlFrame TomlSerializer emit_bool emit_bytes emit_float emit_int emit_null emit_text end_record end_seq end_variant expect_bool expect_bytes expect_float expect_int expect_text finish from_toml_string get_bool url QueryPair query_encode query_parse url_decode url_encode wire WireDeserializer WireSerializer is_next_null new next_field next_seq_elem">
             <div class="stdlib-head">
               <span class="language-token">std/encoding</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/encoding">9 modules &rarr;</a>
@@ -231,13 +231,13 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/evolve/evolve.taut">evolve</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="verify" data-search="std/mem mem arena fip no_heap verify_mem_contracts">
+          <article class="stdlib-card" data-filter-item data-category="verify" data-search="std/mem mem arena borrow consume fip no_heap verify_mem_contracts">
             <div class="stdlib-head">
               <span class="language-token">std/mem</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/mem">1 module &rarr;</a>
             </div>
             <h3>Memory &amp; Reuse Contracts</h3>
-            <p class="stdlib-summary">Importable <code>@mem.no_heap</code>, <code>@mem.arena</code>, and <code>@mem.fip</code> static allocation and Functional-In-Place reuse contracts.</p>
+            <p class="stdlib-summary">Importable <code>@mem.no_heap</code>, <code>@mem.arena</code>, <code>@mem.fip</code>, <code>@mem.borrow</code>, and <code>@mem.consume</code> static allocation, reuse, and linear-resource contracts.</p>
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/mem/mem.taut">mem</a>
             </div>
@@ -248,7 +248,7 @@
               <a href="https://github.com/taut-lang/taut/tree/main/std/ffi">1 module &rarr;</a>
             </div>
             <h3>C-ABI Layout &amp; Linkage</h3>
-            <p class="stdlib-summary">Importable <code>@ffi.repr(C)</code>, <code>@ffi.packed</code>, <code>@ffi.align</code>, <code>@ffi.export</code>, <code>@ffi.link</code>, and <code>@ffi.c_src</code>.</p>
+            <p class="stdlib-summary">Importable <code>@ffi.repr(C|UIntN)</code>, <code>@ffi.packed</code>, <code>@ffi.align</code>, <code>@ffi.export</code>, <code>@ffi.link</code>, and <code>@ffi.c_src</code>.</p>
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/ffi/ffi.taut">ffi</a>
             </div>
@@ -373,7 +373,7 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/db/sqlite.taut">sqlite</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="systems" data-search="std/sync sync sched join preemptions spawn steals tasks_completed workers yield_now ChannelStream ORDER_ACQUIRE ORDER_ACQ_REL ORDER_RELAXED ORDER_RELEASE ORDER_SEQ_CST SelectReady TaskScope Thread async_stream_collect cancel cancel_and_join cas channel_stream close fetch_add fetch_sub get hw_concurrency is_cancelled join_all len load topology DigestRefBlobArchetype FencedIncrementalArchetype SnapshotReplaceArchetype SyncArchetype VolatilePrefixDeltaArchetype archetype_name axis channel client partition reconciled requires_epoch_fence stream subscriber supports_bounded_reset verify_sync_topology view">
+          <article class="stdlib-card" data-filter-item data-category="systems" data-search="std/sync sync sched join preemptions spawn steals tasks_completed workers yield_now ChannelStream ORDER_ACQUIRE ORDER_ACQ_REL ORDER_RELAXED ORDER_RELEASE ORDER_SEQ_CST SelectReady TaskScope Thread async_stream_collect cancel cancel_and_join cas channel_stream close fetch_add fetch_sub get hw_concurrency is_cancelled join_all len load topology DigestRefBlobArchetype FencedIncrementalArchetype SnapshotReplaceArchetype SyncArchetype VolatilePrefixDeltaArchetype archetype_name axis channel client partition preemptible reconciled requires_epoch_fence stream subscriber supports_bounded_reset verify_sync_topology view">
             <div class="stdlib-head">
               <span class="language-token">std/sync</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/sync">3 modules &rarr;</a>

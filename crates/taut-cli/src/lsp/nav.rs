@@ -570,18 +570,16 @@ impl LspServer {
                 // Always suggest core unprefixed language attributes (no import required)
                 for (attr, detail) in [
                     ("test", "Unit test function discovered by `taut test`"),
-                    ("ghost", "Proof-only field or function erased before codegen"),
-                    ("bitfield(UInt16)", "Bit-packed record backed by unsigned integer (`@bits(N)` on fields)"),
-                    ("bits(1)", "Bit-width of a field inside a `@bitfield(...)` record"),
+                    ("bench", "Benchmark function discovered by `taut bench`"),
                     ("must_use", "Require callers to consume or explicitly `discard` return value"),
                     ("linear", "Must-consume linear resource handle (compile-time leak/use-after-free check)"),
-                    ("derive(Eq, Hash, ToJson, FromJson)", "Compile-time interface derivation"),
+                    ("derive(Eq, Hash, Serialize, Deserialize)", "Compile-time interface derivation"),
                     ("derive_impl(Trait)", "Register a pure-Taut compile-time trait derive generator"),
                     ("comptime.check", "Register a pure-Taut compile-time static verification hook"),
                     ("cfg(os = \"macos\")", "Conditional compilation attribute"),
                     ("inline(always)", "Inline optimization hint"),
                     ("cold", "Cold-path optimization hint"),
-                    ("redact", "Mark field as redacted for logging/debug derives"),
+                    ("doc(\"...\")", "Documentation / JSON Schema description metadata"),
                 ] {
                     let key = attr.split('(').next().unwrap_or(attr);
                     if seen.insert(key.to_string()) {
@@ -781,7 +779,7 @@ impl LspServer {
 
         for kw in [
             "fn", "pure", "comptime", "macro", "quote", "record", "enum", "interface", "impl",
-            "type", "const", "union", "bitfield", "import", "as", "pub", "unsafe", "defer", "test",
+            "type", "const", "union", "import", "as", "pub", "unsafe", "defer", "test",
             "where", "requires", "ensures", "invariant", "decreases", "match", "if", "else",
             "while", "for", "in", "break", "continue", "return", "let", "var", "assert", "mutate",
             "inout", "dyn", "async", "await", "extern", "true", "false",

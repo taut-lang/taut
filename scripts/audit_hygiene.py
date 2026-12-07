@@ -156,6 +156,10 @@ def check_stale_docs(errors: list[str]) -> None:
         ("stale generic-where caveat", re.compile(r"consumes an inline where predicate without storing it", re.I)),
         ("stale fn-type-effect caveat", re.compile(r"discards its effect names from the function-type AST", re.I)),
         ("stale duplicate-impl caveat", re.compile(r"duplicate implementation can pass checking", re.I)),
+        ("stale @c.struct doc reference", re.compile(r"@c\.struct\b")),
+        ("phantom prefix move doc claim", re.compile(r"accepts prefix <code>move</code>", re.I)),
+        ("legacy @ghost doc reference", re.compile(r"@ghost\b")),
+        ("legacy @bitfield doc reference", re.compile(r"@bitfield\b")),
         ("legacy tenon-lang GitHub URL", re.compile(r"github\.com/[^/]+/tenon-lang", re.I)),
         ("stale keyword count (40/41 keywords)", re.compile(r"\b(?:40|41)[- ]keywords?\b", re.I)),
     ]
@@ -217,6 +221,19 @@ def check_hardcoded_gguf_magic(errors: list[str]) -> None:
             )
 
 
+def check_retired_batch_a_syntax(errors: list[str]) -> None:
+    rx_attr = re.compile(r"@(?:ghost|bitfield|bits)\b")
+    rx_let = re.compile(r"(?:^|[\{;]\s*)let\s+_\s*=", re.M)
+    rx_asg = re.compile(r"(?:^|[\{;]\s*)_\s*=(?![=>])", re.M)
+    for p in iter_taut_files("std", "packages", "apps", "examples", "benchmarks"):
+        rel = p.relative_to(ROOT).as_posix()
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        if rx_attr.search(txt):
+            errors.append(f"[H9:retired-syntax] {rel}: retired @ghost/@bitfield/@bits attribute")
+        if rx_let.search(txt) or rx_asg.search(txt):
+            errors.append(f"[H9:retired-syntax] {rel}: retired standalone `let _ =` / `_ =`; use `discard`")
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -227,6 +244,7 @@ def main() -> int:
     check_legacy_list_pop_shrink(errors)
     check_redundant_float32_literal_casts(errors)
     check_hardcoded_gguf_magic(errors)
+    check_retired_batch_a_syntax(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -235,7 +253,8 @@ def main() -> int:
     print(
         "  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, "
         "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
-        "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic)"
+        "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
+        "0 retired @ghost/@bitfield/@bits/let _ =)"
     )
     return 0
 

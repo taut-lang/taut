@@ -38,16 +38,16 @@ pub record CacheAligned {
 }
 
 // First-class zero-alloc bitfield (lives in a UInt16 register!)
-@bitfield(UInt16)
+@ffi.repr(UInt16)
 pub record TcpFlags {
-    @bits(1) fin UInt16
-    @bits(1) syn UInt16
-    @bits(1) rst UInt16
-    @bits(1) psh UInt16
-    @bits(1) ack UInt16
-    @bits(1) urg UInt16
-    @bits(6) reserved UInt16
-    @bits(4) data_off UInt16
+    fin      UInt16 : 1
+    syn      UInt16 : 1
+    rst      UInt16 : 1
+    psh      UInt16 : 1
+    ack      UInt16 : 1
+    urg      UInt16 : 1
+    reserved UInt16 : 6
+    data_off UInt16 : 4
 }
 
 // Untagged C union for IEEE-754 bit reinterpretation

@@ -341,9 +341,15 @@ pub(super) fn attribute_hover(name: &str) -> Option<String> {
         "lock.lattice" => "```taut\n@lock.lattice\n```\n\nDeclares an enum whose variant order defines a deadlock-free lock acquisition lattice.",
         "lock.acquires" => "```taut\n@lock.acquires(LockA, LockB)\n```\n\nDeclares the sequence of locks acquired by a function, verified against `@lock.lattice`.",
         "test" => "```taut\n@test\nfn my_test() { ... }\n```\n\nMarks a test function discovered and executed by `taut test`.",
-        "ghost" => "```taut\n@ghost\n```\n\nMarks a proof-only field or function that is statically verified and erased before codegen.",
-        "bitfield" => "```taut\n@bitfield(UInt16)\npub record Flags { @bits(1) syn UInt16 }\n```\n\nDeclares a bit-packed record backed by an unsigned integer type.",
+        "bench" => "```taut\n@bench\nfn my_bench() { ... }\n```\n\nMarks a benchmark function discovered and executed by `taut bench`.",
         "must_use" => "```taut\n@must_use\n```\n\nRequires callers to consume or explicitly `discard` the return value (`E0215`).",
+        "mem.borrow" => "```taut\n@mem.borrow\n```\n\nMarks a method/function that borrows a `@linear` resource without consuming it.",
+        "mem.consume" => "```taut\n@mem.consume\n```\n\nMarks a function that consumes a `@linear` resource.",
+        "sync.preemptible" => "```taut\n@sync.preemptible\n```\n\nInjects cooperative M:N preemption yield checks on function entry and loop backedges.",
+        "serde.rename" => "```taut\n@serde.rename(\"wire_name\")\n```\n\nOverrides a record field's wire name in `Serialize`/`Deserialize`/`ToJson`/`FromJson`.",
+        "serde.skip" => "```taut\n@serde.skip\n```\n\nSkips a field during serialization and populates its default on deserialization.",
+        "serde.skip_if_none" => "```taut\n@serde.skip_if_none\n```\n\nOmits an `Option[T]` field when `None`.",
+        "serde.tag" => "```taut\n@serde.tag(\"kind\")\n```\n\nOverrides the enum discriminant tag key (default `\"type\"`).",
         _ => return None,
     };
     Some(desc.to_string())
@@ -425,7 +431,7 @@ pub(super) fn item_completion_info(item: &Item) -> Option<(String, u32, String)>
         Item::Bitfield(b) => Some((
             b.name.clone(),
             22,
-            format!("@bitfield({}) record {}", b.backing_ty.display_name(), b.name),
+            format!("@ffi.repr({}) record {}", b.backing_ty.display_name(), b.name),
         )),
         Item::Enum(e) => Some((e.name.clone(), 13, format!("enum {}", e.name))),
         Item::Interface(i) => Some((i.name.clone(), 8, format!("interface {}", i.name))),
@@ -761,13 +767,18 @@ fn format_union_hover(u: &UnionDecl, layout: &LayoutEngine) -> String {
 }
 
 fn format_bitfield_hover(b: &BitfieldDecl, layout: &LayoutEngine) -> String {
-    let mut out = format!("```taut\n@bitfield({})\n", b.backing_ty.display_name());
+    let mut out = format!("```taut\n@ffi.repr({})\n", b.backing_ty.display_name());
     if b.is_pub {
         out.push_str("pub ");
     }
     out.push_str(&format!("record {} {{\n", b.name));
     for f in &b.fields {
-        out.push_str(&format!("    @bits({}) {} {}\n", f.bits, f.name, b.backing_ty.display_name()));
+        let fty = f
+            .ty
+            .as_ref()
+            .map(|t| t.display_name())
+            .unwrap_or_else(|| b.backing_ty.display_name());
+        out.push_str(&format!("    {} {} : {}\n", f.name, fty, f.bits));
     }
     out.push_str("}\n```");
     if let Some(bl) = layout.bitfield_layout(&b.name) {
@@ -1021,7 +1032,7 @@ pub(super) fn builtin_hover(word: &str) -> Option<String> {
         "offset_of" => "`offset_of(T, \"field\") USize`: Compile-time byte offset of field in `@ffi.repr(C)`/`@ffi.packed` record.",
         "refine_cast" => "`refine_cast[T](x)`: Subtype-dependent refinement cast — returns `T` (zero-cost) when `S <: T` is proved, `Result[T, Text]` when `S ∩ T ≠ ∅`, or compile error `E0416` when disjoint.",
         "is_subtype" => "`is_subtype[S, T]() Bool`: Compile-time predicate (in `comptime if`) testing whether refinement type `S` statically implies `T`.",
-        "ghost" => "`@ghost` / `ghost { ... }`: Statically verified proof fields, functions, and blocks erased completely before codegen (zero runtime overhead).",
+        "ghost" => "`ghost`: Statically verified proof modifier on record fields (`ghost x Int`), functions (`ghost pure fn`), and blocks (`ghost { ... }`), erased completely before codegen (zero runtime overhead).",
         "lemma" => "`@verify.lemma pure fn name(...) requires ... ensures ... { ... }`: Zero-overhead proof lemma whose `ensures` facts are injected into callers.",
         "old" => "`old(expr)`: Refers to the pre-state value of an `inout` parameter or field inside `ensures` postconditions.",
         "decreases" => "`decreases expr`: Loop termination variant proved `>= 0` and strictly decreasing on every `while` iteration (`E0433`).",

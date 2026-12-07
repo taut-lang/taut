@@ -1,11 +1,11 @@
 // Benchmark 08: 20M @ffi.packed + bitfield binary network frame encode/decode
 import std.ffi
 
-@bitfield(UInt16)
+@ffi.repr(UInt16)
 pub record FrameCtrl {
-    @bits(4) ver UInt16
-    @bits(4) kind UInt16
-    @bits(8) flags UInt16
+    ver   UInt16 : 4
+    kind  UInt16 : 4
+    flags UInt16 : 8
 }
 
 @ffi.packed

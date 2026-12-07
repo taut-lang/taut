@@ -500,6 +500,15 @@ impl LowerCtx {
                     }
                     if let Some(bf) = self.bitfields.get(&rname) {
                         if bf.fields.iter().any(|f| f.name == *field) {
+                            if let Some(bfd) = self
+                                .bitfield_decls
+                                .get(&rname)
+                                .and_then(|d| d.fields.iter().find(|f| f.name == *field))
+                            {
+                                if let Some(fty) = &bfd.ty {
+                                    return fty.clone();
+                                }
+                            }
                             return named_ty(bf.backing.canonical_name());
                         }
                     }

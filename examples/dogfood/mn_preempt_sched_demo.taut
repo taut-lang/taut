@@ -3,6 +3,7 @@
 
 import std.core.types
 import std.os.io
+import std.sync
 import std.sync.sched
 import std.text.text
 import std.ffi
@@ -32,7 +33,7 @@ fn make_heap_packet(seed Int) HeapPacket {
     HeapPacket { id = seed, payload = xs }
 }
 
-@preemptible
+@sync.preemptible
 fn cpu_hog_work(iters Int) Int {
     var acc = 7
     var i = 0

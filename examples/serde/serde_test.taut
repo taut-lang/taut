@@ -5,7 +5,7 @@
 //     2. Compact little-endian binary Wire (`std.encoding.wire`: `wire_encode` / `wire_decode`)
 //     3. Streaming TOML (`std.encoding.toml`: `to_toml_string` / `from_toml_string`)
 //   Tests generic records (`Page[T]`), nested records, `Option[T]`, `List[T]`, `Bytes`,
-//   unit & payload enums (`@tag("kind")`), `@rename`, `@skip`, `@skip_if_none`, defaults,
+//   unit & payload enums (`@serde.tag("kind")`), `@serde.rename`, `@serde.skip`, `@serde.skip_if_none`, defaults,
 //   out-of-order fields, unknown field skipping, refinement validation, and `live == 0`!
 
 import std.core.types
@@ -23,7 +23,7 @@ pub record Endpoint {
     port Port
 }
 
-@tag("kind")
+@serde.tag("kind")
 @derive(Eq, Serialize, Deserialize)
 pub enum Shape {
     Empty
@@ -33,13 +33,13 @@ pub enum Shape {
 
 @derive(Eq, Serialize, Deserialize)
 pub record ServiceConfig {
-    @rename("service_name")
+    @serde.rename("service_name")
     name     Text
     endpoint Endpoint
     retries  Int = 3
-    @skip_if_none
+    @serde.skip_if_none
     note     Option[Text] = None
-    @skip
+    @serde.skip
     cached   Int = 99
     tags     List[Text]
     weight   Float

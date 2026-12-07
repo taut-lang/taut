@@ -78,13 +78,13 @@ pub fn main() Int {
   },
   {
     id: "state-machine",
-    title: "Code-as-Verification + @ghost",
+    title: "Code-as-Verification + ghost",
     pillar: "Code-as-Verification",
     defaultAction: "modelcheck",
-    description: "Executable `impl StateMachine` with `@ghost` history field, exhaustive Shared-MIR BFS, paired negative control (`fault_traversed`), and zero runtime overhead.",
-    source: `// Pillar 2: Code-as-Verification (impl StateMachine + @verify.model_check + @ghost)
+    description: "Executable `impl StateMachine` with `ghost` history field, exhaustive Shared-MIR BFS, paired negative control (`fault_traversed`), and zero runtime overhead.",
+    source: `// Pillar 2: Code-as-Verification (impl StateMachine + @verify.model_check + ghost)
 // The EXACT SAME step MIR runs in production AND in the exhaustive model checker.
-// @ghost ever_revoked Bool exists only for proof invariants and is ERASED in Cranelift & LLVM!
+// ghost ever_revoked Bool exists only for proof invariants and is ERASED in Cranelift & LLVM!
 
 import std.verify
 
@@ -101,7 +101,7 @@ pub record Lease {
     owner Int
     epoch Int
     allow_reopen_bug Bool
-    @ghost ever_revoked Bool
+    ghost ever_revoked Bool
 }
 
 pub pure fn init_safe() Lease {
@@ -170,15 +170,15 @@ pub pure fn verify_lease_reopen_bug_caught() Bool { true }
     title: "Ghost Non-Interference (E0703)",
     pillar: "Code-as-Verification",
     defaultAction: "check",
-    description: "Compile-time non-interference rejects any production branch or write depending on a `@ghost` field before runtime layout erasure.",
+    description: "Compile-time non-interference rejects any production branch or write depending on a `ghost` field before runtime layout erasure.",
     source: `// Ghost Non-Interference (E0703):
-// @ghost fields are erased from runtime structs (notice the Ghost Erasure panel!).
-// Therefore production code may UPDATE @ghost fields, but may NEVER branch on or return them.
+// ghost fields are erased from runtime structs (notice the Ghost Erasure panel!).
+// Therefore production code may UPDATE ghost fields, but may NEVER branch on or return them.
 // Click Check to see E0703 reject bad_branch, then fix it to return l.balance!
 
 pub record Ledger {
     balance Int
-    @ghost ever_overdrawn Bool
+    ghost ever_overdrawn Bool
 }
 
 // Valid: production update can maintain ghost history
@@ -330,7 +330,7 @@ pub record FencedLease {
     w1_epoch     Int
     w2_epoch     Int
     stale_commit Bool
-    @ghost ever_fenced Bool
+    ghost ever_fenced Bool
 }
 
 pub pure fn init_fence() FencedLease {
@@ -431,7 +431,7 @@ pub fn main() Int {
     defaultAction: "run",
     description: "Everyday Taut requires ZERO proof annotations: clean records, enums, exhaustive `match`, `mutate`, and collections.",
     source: `// Progressive Formalism: Zero Extra Syntax for Everyday Code
-// Write ordinary, readable code — add \`where\`, \`@ghost\`, or \`@verify.model_check\` only where invariants matter.
+// Write ordinary, readable code — add \`where\`, \`ghost\`, or \`@verify.model_check\` only where invariants matter.
 
 pub enum OrderEvent {
     AddItem(Int)

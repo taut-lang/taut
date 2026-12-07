@@ -523,9 +523,9 @@ pub pure fn bad_pure() Text {
 pub fn bad_checks(v JsonVal) Int {
     let x = 10
     x = 20
-    let _ = slice_len(10, 3)
-    let _ = unknown_fn(1)
-    let _ Int = "not_an_int"
+    discard slice_len(10, 3)
+    discard unknown_fn(1)
+    let _x Int = "not_an_int"
     match v {
         JNull => 0
         JInt(n) => n
@@ -576,11 +576,11 @@ pub pure fn bad_no_heap(a Text, b Text) JsonValue {
 }
 
 pub fn bad_uses(opt Option[Int]) Int {
-    let _ = SliceRange { start = 8, end = 3 }
-    let _ = SliceRange { start = 0 }
-    let _ = hex_nibble(20)
-    let _ = truncate_output("hello", 10)
-    let _ = hex_nibble(1, 2)
+    discard SliceRange { start = 8, end = 3 }
+    discard SliceRange { start = 0 }
+    discard hex_nibble(20)
+    discard truncate_output("hello", 10)
+    discard hex_nibble(1, 2)
     match opt {
         Some(v) => v
     }
@@ -679,8 +679,8 @@ pub fn run_static[T Scorer](s T) Int { s.score(1) }
 
 pub fn bad_uses(f dyn Factory) Int {
     let n = NoImpl { v = 1 }
-    let _ = run_static(n)
-    let _ dyn Scorer = n
+    discard run_static(n)
+    let _s dyn Scorer = n
     0
 }
 "#).unwrap();
@@ -940,7 +940,7 @@ pub pure fn ok_all() Int {
     f += 2.5
     f *= 2.0
     f /= 4.0
-    let _ = f < 3.0 && -f < 0.0
+    discard f < 3.0 && -f < 0.0
 
     let base = 10
     let y = apply_fn(5, |x| x + base)
@@ -966,7 +966,7 @@ pub pure fn ok_all() Int {
     let t = (10, "hi", 2.0)
     let (a, b, _) = t
     let msg = f"{b}:{a}:{t.0}"
-    let _ = len(msg)
+    discard len(msg)
 
     let tr Tree[Int] = Node(Leaf(1), 2, Leaf(3))
     let tv = match tr {
@@ -1028,7 +1028,7 @@ pub fn bad_nested_match(o Option[Result[Int, Text]]) Int {
 pub fn bad_eq_and_tuple() Int {
     let a = NoEq { x = 1 }
     let b = NoEq { x = 2 }
-    let _ = a == b
+    discard a == b
     let t = (1, 2)
     t.2
 }
@@ -1070,12 +1070,12 @@ pub record PackedHdr {
     seq  UInt32
 }
 
-@bitfield(UInt8)
+@ffi.repr(UInt8)
 pub record Flags {
-    @bits(1) read UInt8
-    @bits(1) write UInt8
-    @bits(1) exec UInt8
-    @bits(5) pad UInt8
+    read  UInt8 : 1
+    write UInt8 : 1
+    exec  UInt8 : 1
+    pad   UInt8 : 5
 }
 
 pub union FloatBits {
@@ -1144,10 +1144,10 @@ pub record CPoint {
     x Int32
 }
 
-@bitfield(UInt8)
+@ffi.repr(UInt8)
 pub record TooWide {
-    @bits(5) lo UInt8
-    @bits(4) hi UInt8
+    lo UInt8 : 5
+    hi UInt8 : 4
 }
 
 pub union RawU {
@@ -1440,7 +1440,7 @@ pub type Range2to4 = Int where self >= 2 && self <= 4
 pub pure fn ok_casts(x Range3to5) Int {
     let w1 Range2to6 = x as Range2to6
     let w2 = refine_cast[Range2to6](x)
-    let _ Range2to6 = w2
+    let _w Range2to6 = w2
     let n1 Result[Range2to4, Text] = refine_cast[Range2to4](x)
     let n2 Result[Range2to4, Text] = x as? Range2to4
     let sub = comptime if is_subtype[Range3to5, Range2to6]() { 1 } else { 0 }
@@ -1473,8 +1473,8 @@ pub pure fn bad_casts(x Range3to5) Int {
     let b Range10to20 = x as Range10to20
     let c = x as? Range10to20
     let d = refine_cast[Range10to20](x)
-    let _ = c
-    let _ = d
+    discard c
+    discard d
     a + b
 }
 "#)
@@ -1540,7 +1540,7 @@ pub record Pair { a Int  b Int }
 @mem.fip
 pub pure fn bad_fip_alloc(x Int) Pair {
     let xs = [x, x]
-    let _ = xs
+    discard xs
     Pair { a = x, b = x }
 }
 "#)
@@ -1563,7 +1563,7 @@ pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
 
 pub pure fn widen_range(x Range[3, 5]) Range[2, 6] {
     let w = refine_cast[Range[2, 6]](x)
-    let _ Range[2, 6] = w
+    let _w Range[2, 6] = w
     w
 }
 
@@ -1630,7 +1630,7 @@ pub pure fn use_hof(x Range[1, 10]) Range[2, 20] {
 pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
 
 pub pure fn bad_disjoint(x Range[3, 5]) Int {
-    let _ = refine_cast[Range[10, 20]](x)
+    discard refine_cast[Range[10, 20]](x)
     0
 }
 
@@ -1648,7 +1648,7 @@ pub fn bad_quant_loop(n Int where self >= 1) Int {
 }
 
 pub pure fn apply_refined(x Range[1, 10], f fn(Range[1, 10]) Range[2, 20]) Range[2, 20] {
-    let _ = f(0)
+    discard f(0)
     f(x)
 }
 
@@ -1806,7 +1806,7 @@ pub fn apply_eff[T, U, effect E](x T, f fn(T) U / E) U / E {
 }
 
 pub fn log_val(x Int) Int / io {
-    let _ = print(x)
+    discard print(x)
     x
 }
 
@@ -1824,7 +1824,7 @@ pub fn impure_caller(v Int) Int / io {
         // Negative control: calling `/ io` inside `pure fn` MUST fail with E0610
         let eff_bad = r#"
 pub fn log_val(x Int) Int / io {
-    let _ = print(x)
+    discard print(x)
     x
 }
 
@@ -1957,12 +1957,14 @@ pub pure fn unsafe_kernel(xs List[Int], i Int, x Int, y Int) Int {
         // 3. `@linear` / `@must_use` resource tokens: positive (consumed) vs negative (dropped / double-consumed -> E0821)
         let lin_ok = parse(
             r#"
+import std.mem
+
 @linear
 pub record TxToken {
     id Int
 }
 
-@consume
+@mem.consume
 pub fn commit(t TxToken) Int {
     t.id
 }
@@ -2001,12 +2003,14 @@ pub fn leak_tx() Int {
 
         let lin_double = parse(
             r#"
+import std.mem
+
 @linear
 pub record TxToken {
     id Int
 }
 
-@consume
+@mem.consume
 pub fn commit(t TxToken) Int { t.id }
 
 pub fn double_tx() Int {
@@ -2145,9 +2149,11 @@ pub pure fn use_domain_names(protocol Int, view Int, bounds Int, output Int, str
         let kw_rep = check_program(&kw_prog);
         assert!(kw_rep.ok, "contextual keywords failed: {:?}", kw_rep.diagnostics);
 
-        // 2. `@linear` borrow (`inout self` / `@borrow`) vs consume (by-value) + `Result[LinearT, E]` in `match`
+        // 2. `@linear` borrow (`inout self` / `@mem.borrow`) vs consume (by-value) + `Result[LinearT, E]` in `match`
         let lin_borrow_ok = parse(
             r#"
+import std.mem
+
 @linear
 pub record RenderPass {
     draws Int
@@ -2163,7 +2169,7 @@ impl RenderPass {
     }
 }
 
-@borrow
+@mem.borrow
 pub fn inspect_pass(p RenderPass) Int {
     p.draws
 }
@@ -3027,8 +3033,8 @@ pub pure fn make_flag() Flag
 pub pure fn tensor_fill_and_discard(n Int where self >= 1, factor Float) Int
     ensures result == n
 {
-    let _ = factor
-    let _ = n
+    discard factor
+    discard n
     let out List[Float32] = list_filled(n, 0.0 as Float32)
     var i = 0
     while i < n invariant len(out) == n {
@@ -4213,7 +4219,7 @@ pub fn bad_caller_discard_inout_result() Int
     ensures result == 1
 {
     var a = 5
-    let _ = sneaky_inout_result(a)
+    discard sneaky_inout_result(a)
     9
 }
 "#;
@@ -4271,7 +4277,7 @@ pub fn bad_dup_old_discard(inout x Int) Int
     ensures result == 999
 {
     x = 10
-    let _ = inc(x)
+    discard inc(x)
     0
 }
 "#;
@@ -4912,7 +4918,7 @@ pub fn short_circuit_or_side_effect(flag Bool, x Int) Int
     ensures result >= 10 && result <= 11
 {
     var side = 0
-    let _ = flag || {
+    discard flag || {
         side = 1
         x > 0
     }
@@ -4966,7 +4972,7 @@ pub fn short_circuit_or_exact(flag Bool, x Int) Int
     ensures !flag => result == 11
 {
     var side = 0
-    let _ = flag || {
+    discard flag || {
         side = 1
         x > 0
     }
@@ -5011,7 +5017,7 @@ pub fn bug_short_circuit_side_effect(a Int, b Int) Int
     ensures result == 0
 {
     var side = 0
-    let _ = (a > 0) && {
+    discard (a > 0) && {
         side = 1
         b > 0
     }
@@ -5338,7 +5344,7 @@ pub fn implies_exact(flag Bool, x Int) Int
     ensures flag => result == 11
 {
     var side = 0
-    let _ = flag => {
+    discard flag => {
         side = 1
         x > 0
     }
@@ -6204,7 +6210,7 @@ pub fn countdown_mutating_cond(n Int) Int
         invariant i >= -1
         decreases i + 1
     {
-        let _ = i
+        discard i
     }
     i
 }
@@ -7043,12 +7049,12 @@ pub fn caller_impure_unsupported(x Int) Int
     #[test]
     fn gpu_barriers_use_conversion_and_guard_exit_semantics() {
         let cases = [
-            ("let n = 16777216 + gpu_local_id_x(); let d = ((n as Float32) as Int) - n; if d == 0 { let _ = gpu_barrier() }", "E0842"),
-            ("var x = 0; match 0 { _ if { x = gpu_local_id_x(); false } => {} _ => { if x == 0 { let _ = gpu_barrier() } } }", "E0842"),
-            ("match 0 { _ if { if gpu_local_id_x() == 0 { return }; false } => {} _ => { let _ = gpu_barrier() } }", "E0842"),
+            ("let n = 16777216 + gpu_local_id_x(); let d = ((n as Float32) as Int) - n; if d == 0 { discard gpu_barrier() }", "E0842"),
+            ("var x = 0; match 0 { _ if { x = gpu_local_id_x(); false } => {} _ => { if x == 0 { discard gpu_barrier() } } }", "E0842"),
+            ("match 0 { _ if { if gpu_local_id_x() == 0 { return }; false } => {} _ => { discard gpu_barrier() } }", "E0842"),
             ("var x = gpu_global_id_x(); match 0 { _ if { x = 0; false } => {} _ => { out[x] = 1.0 as Float32 } }", "E0843"),
-            ("var x = 0; x += { x = gpu_local_id_x(); 0 }; if x == 0 { let _ = gpu_barrier() }", "E0842"),
-            ("var x = 0; while { x = gpu_local_id_x(); false } { x = 0 }; if x == 0 { let _ = gpu_barrier() }", "E0842"),
+            ("var x = 0; x += { x = gpu_local_id_x(); 0 }; if x == 0 { discard gpu_barrier() }", "E0842"),
+            ("var x = 0; while { x = gpu_local_id_x(); false } { x = 0 }; if x == 0 { discard gpu_barrier() }", "E0842"),
             ("match (1, 2) { 1 => {} _ => {} }", "E0844"),
             ("let pair = (1, 2); let x = match pair { v => v.1 }; out[gpu_global_id_x()] = x as Float32", "E0844"),
         ];
@@ -7104,7 +7110,7 @@ pub fn ok_2d_and_tiled(a List[Float32], inout c List[Float32], m UInt32, n UInt3
     let row = gpu_group_id_y() * 4 + ly
     let col = gpu_group_id_x() * 4 + lx
     tile[ly * 4 + lx] = a[row * (n as Int) + col]
-    let _ = gpu_barrier()
+    discard gpu_barrier()
     if row < (m as Int) && col < (n as Int) {
         c[row * (n as Int) + col] = tile[ly * 4 + lx]
     }
@@ -7116,12 +7122,12 @@ pub fn ok_uniform_return_and_group_barrier(inout out List[Float32], n UInt32) {
         return
     }
     if gpu_group_id_x() == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
     var x = gpu_global_id_x()
     x = 0
     if x == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
     var lane = gpu_local_id_x() as Int
     if (n as Int) == 0 {
@@ -7130,12 +7136,12 @@ pub fn ok_uniform_return_and_group_barrier(inout out List[Float32], n UInt32) {
         lane = 0
     }
     if lane == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
     let i = gpu_global_id_x()
     {
         let i = 0
-        let _ = i
+        discard i
     }
     out[i] = 1.0 as Float32
 }
@@ -7281,7 +7287,7 @@ pub fn bad_shadow_outer_zero(x List[Float32], inout out List[Float32]) {
     let i = 0
     {
         let i = gpu_global_id_x()
-        let _ = i
+        discard i
     }
     out[i] = x[0]
 }
@@ -7295,7 +7301,7 @@ import std.nn.gpu
 pub fn bad_nested_block_write(inout out List[Float32]) {
     let idx Int = {
         let x = 0
-        let _ = {
+        discard {
             let unused = gpu_global_id_x() as Int
             unused
         }
@@ -7315,7 +7321,7 @@ pub fn bad_nested_block_write_direct(inout out List[Float32]) {
         let x = 0
         {
             let unused = gpu_global_id_x() as Int
-            let _ = unused
+            discard unused
         }
         x
     }
@@ -7361,7 +7367,7 @@ pub fn bad_else_if(inout out List[Float32], n UInt32) {
     if (n as Int) == 0 {
         out[i] = 0.0 as Float32
     } else if i < (n as Int) {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
         out[i] = 1.0 as Float32
     }
 }
@@ -7376,7 +7382,7 @@ pub fn bad_match(inout out List[Float32]) {
     let i = gpu_global_id_x()
     match i {
         0 => {
-            let _ = gpu_barrier()
+            discard gpu_barrier()
         }
         _ => {}
     }
@@ -7392,7 +7398,7 @@ import std.nn.gpu
 pub fn bad_nested(inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
     let v Float32 = if i < (n as Int) {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
         1.0 as Float32
     } else {
         0.0 as Float32
@@ -7411,7 +7417,7 @@ pub fn bad_early_ret(inout out List[Float32], n UInt32) {
     if i >= (n as Int) {
         return
     }
-    let _ = gpu_barrier()
+    discard gpu_barrier()
     out[i] = 1.0 as Float32
 }
 "#,
@@ -7425,7 +7431,7 @@ pub fn bad_loop_break(inout out List[Float32]) {
     let i = gpu_global_id_x()
     var k = 0
     while k < 4 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
         if i == k {
             break
         }
@@ -7444,7 +7450,7 @@ pub fn bad_loop_ret(inout out List[Float32]) {
     let i = gpu_global_id_x()
     var k = 0
     while k < 4 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
         if i == k {
             return
         }
@@ -7465,7 +7471,7 @@ pub fn bad_two_backedge_loop(inout out List[Float32]) {
     var next_limit = 2
     var i = 0
     while i < limit {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
         limit = next_limit
         next_limit = lane + 1
         i += 1
@@ -7488,7 +7494,7 @@ pub fn bad_four_hop_loop(inout out List[Float32]) {
     var k = 0
     while k < 8 {
         if a > 0 {
-            let _ = gpu_barrier()
+            discard gpu_barrier()
         }
         a = b
         b = c
@@ -7511,7 +7517,7 @@ pub fn bad_continue_backedge(inout out List[Float32]) {
     var k = 0
     while k < 4 {
         if x > 0 {
-            let _ = gpu_barrier()
+            discard gpu_barrier()
         }
         if k == 1 {
             x = lane
@@ -7535,7 +7541,7 @@ pub fn bad_shared_mem_taint(inout out List[Float32]) {
     let lane = gpu_local_id_x()
     tile[0] = lane as Float32
     if tile[0] > (0.0 as Float32) {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
     out[gpu_global_id_x()] = tile[0]
 }
@@ -7550,7 +7556,7 @@ pure fn mystery(x Int) Int { x + 1 }
 @gpu.kernel
 pub fn bad_helper_cond_barrier(inout out List[Float32]) {
     if mystery(0) > 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
     out[gpu_global_id_x()] = 1.0 as Float32
 }
@@ -7569,7 +7575,7 @@ pub fn shadow_scope(flag UInt32) {
         let lane = 0
     }
     if lane == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7583,10 +7589,10 @@ pub fn shadow_block_scope() {
     let lane = gpu_local_id_x() as Int
     {
         let lane = 0
-        let _ = lane
+        discard lane
     }
     if lane == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7600,12 +7606,12 @@ pub fn shadow_then_assign_else(flag UInt32) {
     var lane = gpu_local_id_x() as Int
     if flag == (0 as UInt32) {
         let lane = 0
-        let _ = lane
+        discard lane
     } else {
         lane = 0
     }
     if lane == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7618,10 +7624,10 @@ import std.nn.gpu
 pub fn shadow_for_scope() {
     let lane = gpu_local_id_x() as Int
     for lane in 0..4 {
-        let _ = lane
+        discard lane
     }
     if lane == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7634,10 +7640,10 @@ import std.nn.gpu
 pub fn shadow_match_scope(flag UInt32) {
     let lane = gpu_local_id_x() as Int
     match flag as Int {
-        lane => { let _ = lane }
+        lane => { discard lane }
     }
     if lane == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7656,7 +7662,7 @@ pub fn divergent_const_assign() {
         x = 2
     }
     if x == 1 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7673,7 +7679,7 @@ pub fn block_expr_reads_outer_lane() {
         x
     }
     if v == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7688,12 +7694,12 @@ pub fn bad_nested_block_barrier() {
         let x = gpu_local_id_x() as Int
         {
             let unused = 0
-            let _ = unused
+            discard unused
         }
         x
     }
     if v == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7706,14 +7712,14 @@ import std.nn.gpu
 pub fn bad_nested_block_let_barrier() {
     let v Int = {
         let x = gpu_local_id_x() as Int
-        let _ = {
+        discard {
             let unused = 0
             unused
         }
         x
     }
     if v == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7727,7 +7733,7 @@ pub fn bad_opaque_sub_barrier(a List[Float32]) {
     let lane = gpu_local_id_x() as Int
     let d = a[lane] - a[lane + 1]
     if d == (0.0 as Float32) {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7739,8 +7745,8 @@ import std.nn.gpu
 @gpu.kernel
 pub fn bad_short_circuit_barrier() {
     let lane = gpu_local_id_x() as Int
-    let _ = (lane == 0) && {
-        let _ = gpu_barrier()
+    discard (lane == 0) && {
+        discard gpu_barrier()
         true
     }
 }
@@ -7754,12 +7760,12 @@ import std.nn.gpu
 pub fn bad_short_circuit_mutation() {
     let lane = gpu_local_id_x() as Int
     var x = 0
-    let _ = (lane == 0) && {
+    discard (lane == 0) && {
         x = 1
         true
     }
     if x == 1 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
 }
 "#,
@@ -7792,7 +7798,7 @@ pub fn ok_shadow_block_expr(inout out List[Float32]) {
         lane
     }
     if v == 0 {
-        let _ = gpu_barrier()
+        discard gpu_barrier()
     }
     out[gpu_global_id_x()] = lane as Float32
 }
@@ -8378,7 +8384,7 @@ pub fn use_legacy(r LegacyNamedGhost) Int {
 pub record Ledger {
     settled Bool
     hold Int
-    @ghost ever_settled Bool
+    ghost ever_settled Bool
 }
 pub pure fn inv_no_reopen(s Ledger) Bool {
     if s.ever_settled { s.settled && s.hold == 0 } else { true }
@@ -8428,7 +8434,7 @@ import std.verify
 pub record Ledger {
     settled Bool
     hold Int
-    @ghost ever_settled Bool
+    ghost ever_settled Bool
 }
 pub pure fn inv_no_reopen(s Ledger) Bool {
     if s.ever_settled { s.settled && s.hold == 0 } else { true }
@@ -8532,7 +8538,7 @@ pub fn main() Int {
                 "impure side-effecting call inside ghost field update",
                 r#"
 pub fn impure_side_effect() Bool {
-    let _ = print(1)
+    discard print(1)
     true
 }
 pub fn bad_impure_ghost_write(s Ledger) Ledger {
@@ -8597,7 +8603,7 @@ pub enum Rej { Already }
 pub record Hist {
     settled Bool
     hold Int
-    @ghost ever_settled Bool
+    ghost ever_settled Bool
 }
 pub pure fn init_h() Hist { Hist { settled = false, hold = 20, ever_settled = false } }
 pub pure fn safe_evs(s Hist) List[Ev] { [Settle] }
@@ -8624,7 +8630,7 @@ impl StateMachine for Hist {
         let ghost_bad_guard = parse(r#"
 pub record Hist {
     settled Bool
-    @ghost ever_settled Bool
+    ghost ever_settled Bool
 }
 pub pure fn leak_guard(s Hist) Hist {
     if !s.ever_settled { Hist { settled = true, ever_settled = true } } else { s }
@@ -8640,7 +8646,7 @@ pub pure fn leak_guard(s Hist) Hist {
         let ghost_bad_write = parse(r#"
 pub record Hist {
     settled Bool
-    @ghost ever_settled Bool
+    ghost ever_settled Bool
 }
 pub pure fn leak_write(s Hist) Hist {
     Hist { settled = s.ever_settled, ever_settled = true }
@@ -8728,7 +8734,7 @@ pub pure fn chain(x Matrix[4, 8], w1 Matrix[8, 6], w2 Matrix[6, 2]) Matrix[4, 2]
     let mid Matrix[4, 6] = x @ w1
     let direct Matrix[4, 2] = (x @ w1) @ w2
     let via_mid Matrix[4, 2] = mid @ w2
-    let _ = direct
+    discard direct
     via_mid
 }
 
@@ -9373,7 +9379,7 @@ pub fn helper_discard_tail(b Buf, d dyn Flusher) Unit {
     discard b.reserve(8)
     discard b.flush()
     discard d.flush()
-    let _ = fallible(false)
+    discard fallible(false)
     unsafe {
         discard mock_sys_call(1)
     }
@@ -10258,7 +10264,7 @@ pub record Holder {
 }
 pub fn bad_send(h Holder) Int {
     let t = thread_spawn(|| {
-        let _ = h
+        discard h
         1
     })
     thread_join(t)
@@ -10278,7 +10284,7 @@ pub record PtrBox {
 }
 pub fn bad_ptr_send(b PtrBox) Int {
     let h = task_spawn(|| {
-        let _ = b
+        discard b
         1
     })
     task_join(h)
@@ -10299,10 +10305,10 @@ pub fn main() Int {
     let base = 40
     let h = task_spawn(|| {
         atomic_fetch_add(a, base, 4)
-        let _ = chan_try_send(ch, 2)
+        discard chan_try_send(ch, 2)
         1
     })
-    let _ = task_join(h)
+    discard task_join(h)
     atomic_load(a, 4)
 }
 "#;
@@ -10347,7 +10353,7 @@ impl AsyncScope {
 pub fn bad_async_send(c Cell[Int]) {
     var s = AsyncScope { id = 0 }
     s.spawn_async(|| {
-        let _ = c
+        discard c
         1
     })
 }

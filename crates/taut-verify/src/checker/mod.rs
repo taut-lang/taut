@@ -1275,6 +1275,7 @@ fn iface_method_to_fn_decl_with_assoc(
         type_param_where: m.type_param_where.clone(),
         params: m.params.clone(),
         ret_ty: m.ret_ty.clone(),
+        effects: Vec::new(),
         requires: m.requires.clone(),
         ensures: m.ensures.clone(),
         body: m.default_body.clone().unwrap_or(Block {
@@ -2278,6 +2279,7 @@ impl CheckerCtx {
                         self.cur_file_id = r.span.file_id;
                     }
                     self.check_gpu_struct_decl(r);
+                    self.check_record_bitfields(r);
                     let prev_tp = self.cur_type_params.clone();
                     let prev_bounds = self.cur_type_param_bounds.clone();
                     for tp in &r.type_params {
@@ -2722,6 +2724,89 @@ impl CheckerCtx {
         }
     }
 
+    fn check_record_bitfields(&mut self, rec: &RecordDecl) {
+        let mut bf_count = 0usize;
+        for f in &rec.fields {
+            let Some(bw) = f.bit_width else {
+                continue;
+            };
+            bf_count += 1;
+            let base = self.resolve_base_type(&f.ty);
+            if matches!(&base, TypeExpr::Named { name, .. } if name == "Bool") {
+                if bw != 1 {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0610".into(),
+                        message: format!(
+                            "bitfield `{}.{}` of type `Bool` must have width `: 1` (got `: {}`)",
+                            rec.name, f.name, bw
+                        ),
+                        span: f.span,
+                        notes: vec![],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+                continue;
+            }
+            let max_bits = match &base {
+                TypeExpr::Named { name, .. } => {
+                    if name == "Int" {
+                        Some(64u32)
+                    } else {
+                        ScalarKind::from_name(name)
+                            .filter(|k| k.is_int())
+                            .map(|k| k.bit_width())
+                    }
+                }
+                _ => None,
+            };
+            let Some(type_bits) = max_bits else {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0610".into(),
+                    message: format!(
+                        "bitfield `{}.{}` type `{}` must be `Bool` or an integer type",
+                        rec.name,
+                        f.name,
+                        f.ty.display_name()
+                    ),
+                    span: f.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+                continue;
+            };
+            if bw == 0 || bw > type_bits {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0610".into(),
+                    message: format!(
+                        "bitfield `{}.{}` width `: {}` must be in 1..={} for type `{}`",
+                        rec.name,
+                        f.name,
+                        bw,
+                        type_bits,
+                        f.ty.display_name()
+                    ),
+                    span: f.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+        if bf_count > 0 {
+            if let Some(plan) = self.layout.mixed_bitfield_plan(&rec.name) {
+                self.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "mixed bitfield layout for `{}` ({} bitfields packed into {} storage unit(s))",
+                        rec.name,
+                        plan.slots.len(),
+                        plan.words.len()
+                    ),
+                    tier: ProofTier::L0Fast,
+                    span: rec.span,
+                });
+            }
+        }
+    }
+
     fn check_bitfield_decl(&mut self, bf: &BitfieldDecl) {
         let backing = self.resolve_base_type(&bf.backing_ty);
         let sk = match &backing {
@@ -2742,6 +2827,71 @@ impl CheckerCtx {
             });
             return;
         };
+        for f in &bf.fields {
+            if let Some(fty) = &f.ty {
+                let base = self.resolve_base_type(fty);
+                if matches!(&base, TypeExpr::Named { name, .. } if name == "Bool") {
+                    if f.bits != 1 {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0610".into(),
+                            message: format!(
+                                "bitfield `{}.{}` of type `Bool` must have width `: 1` (got `: {}`)",
+                                bf.name, f.name, f.bits
+                            ),
+                            span: f.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                } else {
+                    let type_bits = match &base {
+                        TypeExpr::Named { name, .. } => {
+                            if name == "Int" {
+                                Some(64u32)
+                            } else {
+                                ScalarKind::from_name(name)
+                                    .filter(|k| k.is_int())
+                                    .map(|k| k.bit_width())
+                            }
+                        }
+                        _ => None,
+                    };
+                    match type_bits {
+                        None => {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0610".into(),
+                                message: format!(
+                                    "bitfield `{}.{}` type `{}` must be `Bool` or an integer type",
+                                    bf.name,
+                                    f.name,
+                                    fty.display_name()
+                                ),
+                                span: f.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        Some(tb) if f.bits == 0 || f.bits > tb => {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0610".into(),
+                                message: format!(
+                                    "bitfield `{}.{}` width `: {}` must be in 1..={} for type `{}`",
+                                    bf.name,
+                                    f.name,
+                                    f.bits,
+                                    tb,
+                                    fty.display_name()
+                                ),
+                                span: f.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let total_bits: u32 = bf.fields.iter().map(|f| f.bits).sum();
         if total_bits > sk.bit_width() {
             self.diagnostics.push(Diagnostic {
@@ -3043,6 +3193,7 @@ impl CheckerCtx {
             type_param_where: BTreeMap::new(),
             params,
             ret_ty,
+            effects: Vec::new(),
             requires: Vec::new(),
             ensures: Vec::new(),
             body: Block {

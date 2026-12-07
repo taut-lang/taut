@@ -9,16 +9,28 @@
 //   - Any custom format implementing `Serializer` / `Deserializer`!
 //
 // Field & type attributes honored at compile time via `TypeInfo` / `FieldInfo` reflection:
-//   - `@rename("wire_name")` — override field key name on the wire
-//   - `@skip`                — omit field from serialization and populate default on deserialize
-//   - `@skip_if_none`        — omit `Option[T]` field when `None`
-//   - `@tag("kind")`         — override enum discriminant tag key (default `"type"`)
+//   - `@serde.rename("wire_name")` — override field key name on the wire
+//   - `@serde.skip`                — omit field from serialization and populate default on deserialize
+//   - `@serde.skip_if_none`        — omit `Option[T]` field when `None`
+//   - `@serde.tag("kind")`         — override enum discriminant tag key (default `"type"`)
 //   - Field defaults (`x Int = 42`), refinement aliases (`Positive`), field invariants,
 //     and record `where` clauses are checked automatically on deserialize!
 
 import std.core.types
 import std.core.ops
 import std.text.text
+
+@builtin_attr("serde.rename")
+pub attr rename(name Text)
+
+@builtin_attr("serde.skip")
+pub attr skip()
+
+@builtin_attr("serde.skip_if_none")
+pub attr skip_if_none()
+
+@builtin_attr("serde.tag")
+pub attr tag(key Text)
 
 /// Error returned by any `Deserializer` or derived `Deserialize` implementation.
 @derive(Eq, Display)
@@ -94,7 +106,7 @@ comptime {
         "ISize", "USize", "Byte",
     ]
     for ty in int_tys {
-        let _ = buf_push_str(h, f"""
+        discard buf_push_str(h, f"""
 impl Serialize for {ty} {{
     pub pure fn serialize[S Serializer](self, inout s S) {{
         s.emit_int(self as Int)
@@ -112,7 +124,7 @@ impl Deserialize for {ty} {{
         }
         let float_tys = ["Float32", "Float64"]
         for ty in float_tys {
-            let _ = buf_push_str(h, f"""
+            discard buf_push_str(h, f"""
 impl Serialize for {ty} {{
     pub pure fn serialize[S Serializer](self, inout s S) {{
         s.emit_float(self as Float)
@@ -226,7 +238,7 @@ impl Deserialize for {ty} {{
 
         impl[T Deserialize] Deserialize for List[T] {
             pub pure fn deserialize[D Deserializer](inout d D) Result[List[T], SerdeError] {
-                let _ = d.begin_seq()?
+                discard d.begin_seq()?
                 var out List[T] = []
                 while d.next_seq_elem()? {
                     out = push(out, T.deserialize(d)?)
@@ -262,11 +274,11 @@ impl Deserialize for {ty} {{
             for i in 0..len(info.type_params) {
                 let tp = info.type_params[i]
                 if i > 0 {
-                    let _ = buf_push_str(bh, ", ")
-                    let _ = buf_push_str(th, ", ")
+                    discard buf_push_str(bh, ", ")
+                    discard buf_push_str(th, ", ")
                 }
-                let _ = buf_push_str(bh, f"{tp} {trait_name}")
-                let _ = buf_push_str(th, tp)
+                discard buf_push_str(bh, f"{tp} {trait_name}")
+                discard buf_push_str(th, tp)
             }
             let bounds = buf_finish(bh)
             let targs = buf_finish(th)
@@ -288,67 +300,67 @@ impl Deserialize for {ty} {{
                 let h = buf_new()
                 var active_count = 0
                 for i in 0..len(info.fields) {
-                    if !has_attr(info.fields[i], "skip") {
+                    if !has_attr(info.fields[i], "serde.skip") {
                         active_count += 1
                     }
                 }
-                let _ = buf_push_str(h, f"{hdr} {{\n")
-                let _ = buf_push_str(h, "    pub pure fn serialize[S Serializer](self, inout s S) {\n")
-                let _ = buf_push_str(h, f"        s.begin_record({_serde_quote_str(info.name)}, {active_count})\n")
+                discard buf_push_str(h, f"{hdr} {{\n")
+                discard buf_push_str(h, "    pub pure fn serialize[S Serializer](self, inout s S) {\n")
+                discard buf_push_str(h, f"        s.begin_record({_serde_quote_str(info.name)}, {active_count})\n")
                 for i in 0..len(info.fields) {
                     let f = info.fields[i]
-                    if !has_attr(f, "skip") {
-                        let ren = attr_arg(f, "rename")
+                    if !has_attr(f, "serde.skip") {
+                        let ren = attr_arg(f, "serde.rename")
                         let key = if len(ren) > 0 { ren } else { f.name }
                         let qk = _serde_quote_str(key)
                         let parts = type_generic_parts(_serde_resolve_base(f.ty))
-                        if has_attr(f, "skip_if_none") && parts.head == "Option" && len(parts.args) == 1 {
-                            let _ = buf_push_str(h, f"        match self.{f.name} {{\n")
-                            let _ = buf_push_str(h, f"            Some(__sv_{i}) => {{\n")
-                            let _ = buf_push_str(h, f"                s.record_field({qk})\n")
-                            let _ = buf_push_str(h, f"                __sv_{i}.serialize(s)\n")
-                            let _ = buf_push_str(h, "            }\n")
-                            let _ = buf_push_str(h, "            None => {}\n")
-                            let _ = buf_push_str(h, "        }\n")
+                        if has_attr(f, "serde.skip_if_none") && parts.head == "Option" && len(parts.args) == 1 {
+                            discard buf_push_str(h, f"        match self.{f.name} {{\n")
+                            discard buf_push_str(h, f"            Some(__sv_{i}) => {{\n")
+                            discard buf_push_str(h, f"                s.record_field({qk})\n")
+                            discard buf_push_str(h, f"                __sv_{i}.serialize(s)\n")
+                            discard buf_push_str(h, "            }\n")
+                            discard buf_push_str(h, "            None => {}\n")
+                            discard buf_push_str(h, "        }\n")
                         } else {
-                            let _ = buf_push_str(h, f"        s.record_field({qk})\n")
-                            let _ = buf_push_str(h, f"        self.{f.name}.serialize(s)\n")
+                            discard buf_push_str(h, f"        s.record_field({qk})\n")
+                            discard buf_push_str(h, f"        self.{f.name}.serialize(s)\n")
                         }
                     }
                 }
-                let _ = buf_push_str(h, "        s.end_record()\n")
-                let _ = buf_push_str(h, "    }\n")
-                let _ = buf_push_str(h, "}\n")
+                discard buf_push_str(h, "        s.end_record()\n")
+                discard buf_push_str(h, "    }\n")
+                discard buf_push_str(h, "}\n")
                 return buf_finish(h)
             }
             if info.kind == "Enum" {
-                let tag_arg = attr_arg(info, "tag")
+                let tag_arg = attr_arg(info, "serde.tag")
                 let tag_key = if len(tag_arg) > 0 { tag_arg } else { "type" }
                 let qtag = _serde_quote_str(tag_key)
                 let qen = _serde_quote_str(info.name)
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n")
-                let _ = buf_push_str(h, "    pub pure fn serialize[S Serializer](self, inout s S) {\n")
-                let _ = buf_push_str(h, "        match self {\n")
+                discard buf_push_str(h, f"{hdr} {{\n")
+                discard buf_push_str(h, "    pub pure fn serialize[S Serializer](self, inout s S) {\n")
+                discard buf_push_str(h, "        match self {\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     let qv = _serde_quote_str(v.name)
                     if v.payload_count == 0 {
-                        let _ = buf_push_str(h, f"            {info.name}.{v.name} => {{\n")
-                        let _ = buf_push_str(h, f"                s.begin_variant({qen}, {qv}, {qtag}, false)\n")
-                        let _ = buf_push_str(h, "                s.end_variant(false)\n")
-                        let _ = buf_push_str(h, "            }\n")
+                        discard buf_push_str(h, f"            {info.name}.{v.name} => {{\n")
+                        discard buf_push_str(h, f"                s.begin_variant({qen}, {qv}, {qtag}, false)\n")
+                        discard buf_push_str(h, "                s.end_variant(false)\n")
+                        discard buf_push_str(h, "            }\n")
                     } else {
-                        let _ = buf_push_str(h, f"            {info.name}.{v.name}(__p_{vi}) => {{\n")
-                        let _ = buf_push_str(h, f"                s.begin_variant({qen}, {qv}, {qtag}, true)\n")
-                        let _ = buf_push_str(h, f"                __p_{vi}.serialize(s)\n")
-                        let _ = buf_push_str(h, "                s.end_variant(true)\n")
-                        let _ = buf_push_str(h, "            }\n")
+                        discard buf_push_str(h, f"            {info.name}.{v.name}(__p_{vi}) => {{\n")
+                        discard buf_push_str(h, f"                s.begin_variant({qen}, {qv}, {qtag}, true)\n")
+                        discard buf_push_str(h, f"                __p_{vi}.serialize(s)\n")
+                        discard buf_push_str(h, "                s.end_variant(true)\n")
+                        discard buf_push_str(h, "            }\n")
                     }
                 }
-                let _ = buf_push_str(h, "        }\n")
-                let _ = buf_push_str(h, "    }\n")
-                let _ = buf_push_str(h, "}\n")
+                discard buf_push_str(h, "        }\n")
+                discard buf_push_str(h, "    }\n")
+                discard buf_push_str(h, "}\n")
                 return buf_finish(h)
             }
             ""
@@ -360,9 +372,9 @@ impl Deserialize for {ty} {{
             let sty = _serde_self_ty(info)
             if info.kind == "Record" {
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n")
-                let _ = buf_push_str(h, f"    pub pure fn deserialize[D Deserializer](inout d D) Result[{sty}, SerdeError] {{\n")
-                let _ = buf_push_str(h, "        let _ = d.begin_record()?\n")
+                discard buf_push_str(h, f"{hdr} {{\n")
+                discard buf_push_str(h, f"    pub pure fn deserialize[D Deserializer](inout d D) Result[{sty}, SerdeError] {{\n")
+                discard buf_push_str(h, "        discard d.begin_record()?\n")
 
                 var froms List[Text] = []
                 var tos List[Text] = []
@@ -375,70 +387,70 @@ impl Deserialize for {ty} {{
                 // Declare accumulator slots (`Option[BaseTy] = None`) — requires zero `Default` bound on `T`!
                 for i in 0..len(info.fields) {
                     let f = info.fields[i]
-                    if !has_attr(f, "skip") {
+                    if !has_attr(f, "serde.skip") {
                         let base = _serde_resolve_base(f.ty)
                         let parts = type_generic_parts(base)
                         if parts.head == "Option" && len(parts.args) == 1 {
                             let inner_base = _serde_resolve_base(parts.args[0])
-                            let _ = buf_push_str(h, f"        var __f_{f.name} Option[{inner_base}] = None\n")
+                            discard buf_push_str(h, f"        var __f_{f.name} Option[{inner_base}] = None\n")
                         } else {
-                            let _ = buf_push_str(h, f"        var __f_{f.name} Option[{base}] = None\n")
+                            discard buf_push_str(h, f"        var __f_{f.name} Option[{base}] = None\n")
                         }
                     }
                 }
 
                 // Streaming field dispatch loop (supports arbitrary field order & skips unknown fields!)
-                let _ = buf_push_str(h, "        while let Some(__key) = d.next_field()? {\n")
+                discard buf_push_str(h, "        while let Some(__key) = d.next_field()? {\n")
 
                 var first_branch = true
                 for i in 0..len(info.fields) {
                     let f = info.fields[i]
-                    if !has_attr(f, "skip") {
-                        let ren = attr_arg(f, "rename")
+                    if !has_attr(f, "serde.skip") {
+                        let ren = attr_arg(f, "serde.rename")
                         let key = if len(ren) > 0 { ren } else { f.name }
                         let qk = _serde_quote_str(key)
                         let base = _serde_resolve_base(f.ty)
                         let parts = type_generic_parts(base)
                         let kw = if first_branch { "if" } else { "} else if" }
                         first_branch = false
-                        let _ = buf_push_str(h, f"            {kw} __key == {qk} {{\n")
+                        discard buf_push_str(h, f"            {kw} __key == {qk} {{\n")
                         if parts.head == "Option" && len(parts.args) == 1 {
                             let inner_base = _serde_resolve_base(parts.args[0])
-                            let _ = buf_push_str(h, f"                __f_{f.name} = Option[{inner_base}].deserialize(d)?\n")
+                            discard buf_push_str(h, f"                __f_{f.name} = Option[{inner_base}].deserialize(d)?\n")
                         } else {
-                            let _ = buf_push_str(h, f"                __f_{f.name} = Some({base}.deserialize(d)?)\n")
+                            discard buf_push_str(h, f"                __f_{f.name} = Some({base}.deserialize(d)?)\n")
                         }
                     }
                 }
                 if !first_branch {
-                    let _ = buf_push_str(h, "            } else {\n")
-                    let _ = buf_push_str(h, "                let _ = d.skip_value()?\n")
-                    let _ = buf_push_str(h, "            }\n")
+                    discard buf_push_str(h, "            } else {\n")
+                    discard buf_push_str(h, "                discard d.skip_value()?\n")
+                    discard buf_push_str(h, "            }\n")
                 } else {
-                    let _ = buf_push_str(h, "            let _ = d.skip_value()?\n")
+                    discard buf_push_str(h, "            discard d.skip_value()?\n")
                 }
-                let _ = buf_push_str(h, "        }\n")
+                discard buf_push_str(h, "        }\n")
 
                 // Unwrap fields, populate defaults, and enforce compile-time-reflected refinement guards!
                 let lf = buf_new()
                 for i in 0..len(info.fields) {
                     let f = info.fields[i]
                     let vname = f"__v_{f.name}"
-                    let ren = attr_arg(f, "rename")
+                    let ren = attr_arg(f, "serde.rename")
                     let key = if len(ren) > 0 { ren } else { f.name }
                     let base = _serde_resolve_base(f.ty)
                     let parts = type_generic_parts(base)
                     let is_opt = parts.head == "Option" && len(parts.args) == 1
-                    if has_attr(f, "skip") {
+                    if has_attr(f, "serde.skip") {
                         if f.has_default {
-                            let _ = buf_push_str(h, f"        let {vname} = {f.default_src}\n")
+                            discard buf_push_str(h, f"        let {vname} = {f.default_src}\n")
                         } else if is_opt {
-                            let _ = buf_push_str(h, f"        let {vname} {f.ty} = None\n")
+                            discard buf_push_str(h, f"        let {vname} {f.ty} = None\n")
                         } else {
-                            let _ = buf_push_str(h, f"        let {vname} = {f.ty}.default()\n")
+                            discard buf_push_str(h, f"        let {vname} = {f.ty}.default()\n")
                         }
                     } else if is_opt {
-                        let _ = buf_push_str(h, f"        let {vname} = __f_{f.name}\n")
+                        discard buf_push_str(h, f"        let {vname} = __f_{f.name}\n")
                     } else {
                         let none_arm = if f.has_default {
                             f.default_src
@@ -446,31 +458,31 @@ impl Deserialize for {ty} {{
                             let emsg = _serde_quote_str(f"missing required field `{key}` in `{info.name}`")
                             f"{{ return Err(SerdeError {{ pos = 0, message = {emsg} }}) }}"
                         }
-                        let _ = buf_push_str(h, f"        let {vname} = match __f_{f.name} {{\n")
-                        let _ = buf_push_str(h, "            Some(__val) => __val\n")
-                        let _ = buf_push_str(h, f"            None => {none_arm}\n")
-                        let _ = buf_push_str(h, "        }\n")
+                        discard buf_push_str(h, f"        let {vname} = match __f_{f.name} {{\n")
+                        discard buf_push_str(h, "            Some(__val) => __val\n")
+                        discard buf_push_str(h, f"            None => {none_arm}\n")
+                        discard buf_push_str(h, "        }\n")
                     }
                     if len(f.alias_refinement) > 0 {
                         let pred = subst_ident_src(f.alias_refinement, "self", vname)
                         let emsg = _serde_quote_str(f"field `{key}` violates refinement `{f.ty}`")
-                        let _ = buf_push_str(h, f"        if !({pred}) {{\n")
-                        let _ = buf_push_str(h, f"            return Err(SerdeError {{ pos = 0, message = {emsg} }})\n")
-                        let _ = buf_push_str(h, "        }\n")
+                        discard buf_push_str(h, f"        if !({pred}) {{\n")
+                        discard buf_push_str(h, f"            return Err(SerdeError {{ pos = 0, message = {emsg} }})\n")
+                        discard buf_push_str(h, "        }\n")
                     }
                     if len(f.field_refinement) > 0 {
                         let f1 = push(froms, "self")
                         let t1 = push(tos, vname)
                         let pred = subst_ident_map_src(f.field_refinement, f1, t1)
                         let emsg = _serde_quote_str(f"field `{key}` violates invariant on `{info.name}`")
-                        let _ = buf_push_str(h, f"        if !({pred}) {{\n")
-                        let _ = buf_push_str(h, f"            return Err(SerdeError {{ pos = 0, message = {emsg} }})\n")
-                        let _ = buf_push_str(h, "        }\n")
+                        discard buf_push_str(h, f"        if !({pred}) {{\n")
+                        discard buf_push_str(h, f"            return Err(SerdeError {{ pos = 0, message = {emsg} }})\n")
+                        discard buf_push_str(h, "        }\n")
                     }
                     if i > 0 {
-                        let _ = buf_push_str(lf, ", ")
+                        discard buf_push_str(lf, ", ")
                     }
-                    let _ = buf_push_str(lf, f"{f.name} = {vname}")
+                    discard buf_push_str(lf, f"{f.name} = {vname}")
                 }
                 for wi in 0..len(info.where_clauses) {
                     let wc = info.where_clauses[wi]
@@ -478,52 +490,52 @@ impl Deserialize for {ty} {{
                     let t2 = push(tos, "__self")
                     let pred = subst_ident_map_src(wc, f2, t2)
                     let emsg = _serde_quote_str(f"record invariant violated for `{info.name}`")
-                    let _ = buf_push_str(h, f"        if !({pred}) {{\n")
-                    let _ = buf_push_str(h, f"            return Err(SerdeError {{ pos = 0, message = {emsg} }})\n")
-                    let _ = buf_push_str(h, "        }\n")
+                    discard buf_push_str(h, f"        if !({pred}) {{\n")
+                    discard buf_push_str(h, f"            return Err(SerdeError {{ pos = 0, message = {emsg} }})\n")
+                    discard buf_push_str(h, "        }\n")
                 }
                 let lit_fields = buf_finish(lf)
-                let _ = buf_push_str(h, f"        Ok({info.name} {{ {lit_fields} }})\n")
-                let _ = buf_push_str(h, "    }\n")
-                let _ = buf_push_str(h, "}\n")
+                discard buf_push_str(h, f"        Ok({info.name} {{ {lit_fields} }})\n")
+                discard buf_push_str(h, "    }\n")
+                discard buf_push_str(h, "}\n")
                 return buf_finish(h)
             }
             if info.kind == "Enum" {
-                let tag_arg = attr_arg(info, "tag")
+                let tag_arg = attr_arg(info, "serde.tag")
                 let tag_key = if len(tag_arg) > 0 { tag_arg } else { "type" }
                 let qtag = _serde_quote_str(tag_key)
                 let h = buf_new()
-                let _ = buf_push_str(h, f"{hdr} {{\n")
-                let _ = buf_push_str(h, f"    pub pure fn deserialize[D Deserializer](inout d D) Result[{sty}, SerdeError] {{\n")
-                let _ = buf_push_str(h, f"        let (__tag, __has_payload) = d.begin_variant({qtag})?\n")
+                discard buf_push_str(h, f"{hdr} {{\n")
+                discard buf_push_str(h, f"    pub pure fn deserialize[D Deserializer](inout d D) Result[{sty}, SerdeError] {{\n")
+                discard buf_push_str(h, f"        let (__tag, __has_payload) = d.begin_variant({qtag})?\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     let qv = _serde_quote_str(v.name)
                     if v.payload_count == 0 {
-                        let _ = buf_push_str(h, f"        if __tag == {qv} {{\n")
-                        let _ = buf_push_str(h, "            if __has_payload {\n")
-                        let _ = buf_push_str(h, "                let _ = d.skip_value()?\n")
-                        let _ = buf_push_str(h, "            }\n")
-                        let _ = buf_push_str(h, "            let _ = d.end_variant(__has_payload)?\n")
-                        let _ = buf_push_str(h, f"            return Ok({info.name}.{v.name})\n")
-                        let _ = buf_push_str(h, "        }\n")
+                        discard buf_push_str(h, f"        if __tag == {qv} {{\n")
+                        discard buf_push_str(h, "            if __has_payload {\n")
+                        discard buf_push_str(h, "                discard d.skip_value()?\n")
+                        discard buf_push_str(h, "            }\n")
+                        discard buf_push_str(h, "            discard d.end_variant(__has_payload)?\n")
+                        discard buf_push_str(h, f"            return Ok({info.name}.{v.name})\n")
+                        discard buf_push_str(h, "        }\n")
                     } else {
                         let pty = _serde_resolve_base(v.payload_types[0])
                         let miss_msg = _serde_quote_str(f"missing payload for variant `{info.name}.{v.name}`")
-                        let _ = buf_push_str(h, f"        if __tag == {qv} {{\n")
-                        let _ = buf_push_str(h, "            if !__has_payload {\n")
-                        let _ = buf_push_str(h, f"                return Err(SerdeError {{ pos = 0, message = {miss_msg} }})\n")
-                        let _ = buf_push_str(h, "            }\n")
-                        let _ = buf_push_str(h, f"            let __pv_{vi} = {pty}.deserialize(d)?\n")
-                        let _ = buf_push_str(h, "            let _ = d.end_variant(true)?\n")
-                        let _ = buf_push_str(h, f"            return Ok({info.name}.{v.name}(__pv_{vi}))\n")
-                        let _ = buf_push_str(h, "        }\n")
+                        discard buf_push_str(h, f"        if __tag == {qv} {{\n")
+                        discard buf_push_str(h, "            if !__has_payload {\n")
+                        discard buf_push_str(h, f"                return Err(SerdeError {{ pos = 0, message = {miss_msg} }})\n")
+                        discard buf_push_str(h, "            }\n")
+                        discard buf_push_str(h, f"            let __pv_{vi} = {pty}.deserialize(d)?\n")
+                        discard buf_push_str(h, "            discard d.end_variant(true)?\n")
+                        discard buf_push_str(h, f"            return Ok({info.name}.{v.name}(__pv_{vi}))\n")
+                        discard buf_push_str(h, "        }\n")
                     }
                 }
                 let unk_msg = _serde_quote_str(f"unknown enum tag for `{info.name}`")
-                let _ = buf_push_str(h, f"        Err(SerdeError {{ pos = 0, message = {unk_msg} }})\n")
-                let _ = buf_push_str(h, "    }\n")
-                let _ = buf_push_str(h, "}\n")
+                discard buf_push_str(h, f"        Err(SerdeError {{ pos = 0, message = {unk_msg} }})\n")
+                discard buf_push_str(h, "    }\n")
+                discard buf_push_str(h, "}\n")
                 return buf_finish(h)
             }
             ""

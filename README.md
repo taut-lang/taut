@@ -126,7 +126,7 @@ pub enum LeaseReject { Disabled }
 pub record Lease {
     owner Int
     epoch Int
-    @ghost ever_revoked Bool   // proof-only: 0 bytes in Cranelift & LLVM binaries
+    ghost ever_revoked Bool    // proof-only: 0 bytes in Cranelift & LLVM binaries
 }
 
 impl ops.StateMachine for Lease {
@@ -386,11 +386,11 @@ pub fn main() Int {
 
 ### Progressive Formal Verification (Zero-Annotation Safety First, Pay Only for What You Prove)
 - **Zero-Annotation Automatic Safety + Tier L0/L1 Contracts**: Automatically proves forward/countdown/offset bounds elision, `nsw` overflow-free arithmetic, and non-zero divisors on ordinary code (`0.00%` annotations), audited in-process by a zero-dependency minimal-TCB **`FarkasUnsat` proof kernel** + Fail-Closed **Z3 / cvc5** SMT solving with standalone `.smt2` proof certificate replay (`taut verify-proofs`) and sanitized counterexample-to-test synthesis (`--emit-repro-test`).
-- **Executable Model Checking & Quint/TLA+ Export**: Exhaustive Shared-MIR BFS safety, **Tarjan-SCC temporal liveness** (`leads_to`, `weak_fair`, `strong_fair`), non-vacuous negative controls (`fault_traversed = true`), `@ghost` proof-only fields (`E0703` non-interference + 0-byte runtime erasure), and **TLA+ & Quint (`.qnt`) export** (`--export-tla`, `--export-quint`, `--replay`) via `impl StateMachine` + `@verify.model_check`. Verified 1:1 against TLC 2.19 on the 1,846-state industrial [`EffectBudgetProtocol`](examples/protocols/effect_budget_protocol.taut).
+- **Executable Model Checking & Quint/TLA+ Export**: Exhaustive Shared-MIR BFS safety, **Tarjan-SCC temporal liveness** (`leads_to`, `weak_fair`, `strong_fair`), non-vacuous negative controls (`fault_traversed = true`), unified `ghost` proof-only fields/functions/blocks (`E0703` non-interference + 0-byte runtime erasure), and **TLA+ & Quint (`.qnt`) export** (`--export-tla`, `--export-quint`, `--replay`) via `impl StateMachine` + `@verify.model_check`. Verified 1:1 against TLC 2.19 on the 1,846-state industrial [`EffectBudgetProtocol`](examples/protocols/effect_budget_protocol.taut).
 - **Effects, Concurrency & Schema Safety**: Fine-grained capability effects (`io[Cap]`), lexical `phase(store)` blocks, static deadlock freedom via `@lock.lattice` + `@lock.acquires`; SMT-verified lossless bidirectional schema migrations (`@evolve.schema` + `@evolve.migration` + expand/contract SQL) and SemVer evolution gate (`taut pkg verify`).
 
 ### Zero-GC Systems, Compilers & Self-Hosting
-- **Memory, Layout & First-Class SIMD**: Deterministic Perceus RC with compile-time Functional-In-Place reuse (`@mem.fip`), escape-analyzed stack promotion & `@ffi.packed` SROA, `@mem.no_heap`, `@mem.arena`, Generational `Store`/`Handle` & flat-POD `CyclicGraph`, `@ffi.repr(C)` / `@bitfield(UInt16)` / `union`, and first-class hardware SIMD (`Float32x4`/`Float32x8`/`Float64x4`/`Int32x4`/`Int64x4`/`UInt8x16` + 16B bitmask probes) across **LLVM AOT, Cranelift JIT, and Wasm32 `v128`**.
+- **Memory, Layout & First-Class SIMD**: Deterministic Perceus RC with compile-time Functional-In-Place reuse (`@mem.fip`), escape-analyzed stack promotion & `@ffi.packed` SROA, `@mem.no_heap`, `@mem.arena`, Generational `Store`/`Handle` & flat-POD `CyclicGraph`, `@ffi.repr(C|UIntN)` + C-style `field Type : N` bitfields / `union`, and first-class hardware SIMD (`Float32x4`/`Float32x8`/`Float64x4`/`Int32x4`/`Int64x4`/`UInt8x16` + 16B bitmask probes) across **LLVM AOT, Cranelift JIT, and Wasm32 `v128`**.
 - **Multiple Backends & Shared Global Cache**: Fast **Cranelift JIT** (`taut run`), optimizing **LLVM 22 AOT** (`taut build --opt O3`), **WebAssembly** (`taut build-wasm`), **Go-style unified global cache** (`taut cache dir|status|gc|clean`) with detached zero-latency background GC, plus a **Stage-3 → Stage-4 bit-exact self-hosting compiler bootstrap (0% Rust)**.
 <!-- BEGIN AUTO-GENERATED:README_PERF -->
 - **Zero-Annotation Automatic Safety + C-Class Performance ([`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md) · [Issue #86](https://github.com/taut-lang/taut/issues/86))**: Geometric mean **0.91× C (`clang -O3`)**, **0.90× Rust (`-O3`)**, and **0.52× Go (1.94× faster than Go)** across **all 16 CPU, stdlib container (`0.81× C`), and zero-GC cyclic-graph workloads** on Apple M4 Max with **32.8–51.7 KB** native binaries (median `33.9 KB`), `live_objects = 0`, and **1,599 automatic safety proofs at `0.00%` annotations** (592 bounds checks elided, 909 `nsw` overflow-free ops, plus 811 in-process `FarkasUnsat` kernel-audited stdlib bounds).

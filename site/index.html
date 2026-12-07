@@ -596,7 +596,7 @@ pure fn remaining(used Percent) Percent { 100 - used }</code></pre>
               <h3>Executable Model Checking</h3>
               <p>Exhaustively verify concurrency, crashes, <code>WF</code>/<code>SF</code> liveness, and erased <code>ghost</code> history on production MIR.</p>
             </div>
-            <pre class="ladder-snippet"><code data-lang="taut" data-taut="no_run">pub record Ledger { balance Int, @ghost ever_settled Bool } // 0 B runtime, E0703
+            <pre class="ladder-snippet"><code data-lang="taut" data-taut="no_run">pub record Ledger { balance Int, ghost ever_settled Bool } // 0 B runtime, E0703
 pub pure fn safe_inv(l Ledger) Bool { l.balance &gt;= 0 }</code></pre>
           </article>
 

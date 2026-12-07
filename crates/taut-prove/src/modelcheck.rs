@@ -1242,6 +1242,7 @@ fn synthesize_record_where_helpers(program: &Program, target_records: &BTreeSet<
                         args: Vec::new(),
                         span: wexpr.span,
                     }),
+                    effects: Vec::new(),
                     requires: Vec::new(),
                     ensures: Vec::new(),
                     body: Block {
@@ -2726,7 +2727,7 @@ pub fn render_program_quint_specs(program: &Program) -> Vec<(String, String, Str
                     for f in &rec.fields {
                         let q_ty = taut_type_to_quint(&f.ty);
                         if f.is_ghost {
-                            qnt.push_str(&format!("  // @ghost verification variable\n"));
+                            qnt.push_str(&format!("  // ghost verification variable\n"));
                         }
                         qnt.push_str(&format!("  var {}: {}\n", f.name, q_ty));
                         fields.push(f);

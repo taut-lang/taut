@@ -259,6 +259,8 @@ pub struct FieldDecl {
     pub is_ghost: bool,
     pub name: String,
     pub ty: TypeExpr,
+    #[serde(default)]
+    pub bit_width: Option<u32>,
     pub predicate: Option<Expr>,
     pub default: Option<Expr>,
     pub span: Span,
@@ -309,6 +311,8 @@ pub struct FnDecl {
     pub type_param_where: BTreeMap<String, Expr>,
     pub params: Vec<ParamDecl>,
     pub ret_ty: Option<TypeExpr>,
+    #[serde(default)]
+    pub effects: Vec<String>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub body: Block,
@@ -353,17 +357,7 @@ impl FnDecl {
 
     /// Returns declared effect names from trailing `/ E, io[Fs, Net], async` clause on the function signature.
     pub fn declared_effects(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for a in &self.attrs {
-            if a.name == "__effects" {
-                for arg in &a.args {
-                    if let ExprKind::Str(s) | ExprKind::Ident(s) = &arg.value.kind {
-                        out.push(s.clone());
-                    }
-                }
-            }
-        }
-        out
+        self.effects.clone()
     }
 
     /// Returns the explicit capability set when the function declares `/ io[Cap1, Cap2]` or `/ io[]`.
@@ -409,7 +403,13 @@ pub struct ExternFnDecl {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BitfieldFieldDecl {
     pub name: String,
+    #[serde(default)]
+    pub ty: Option<TypeExpr>,
     pub bits: u32,
+    #[serde(default)]
+    pub predicate: Option<Expr>,
+    #[serde(default)]
+    pub default: Option<Expr>,
     pub span: Span,
 }
 

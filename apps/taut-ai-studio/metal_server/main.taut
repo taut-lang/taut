@@ -99,9 +99,9 @@ record MetalModelCard {
     id       Text
     object   Text
     owned_by Text
-    @rename("type")
+    @serde.rename("type")
     kind     Text
-    @skip_if_none
+    @serde.skip_if_none
     available Option[Bool]
 }
 

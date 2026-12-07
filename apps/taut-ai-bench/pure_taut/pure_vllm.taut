@@ -355,7 +355,7 @@ record VllmCompChoice {
 
 @derive(Serialize)
 record VllmChatDelta {
-    @skip_if_none
+    @serde.skip_if_none
     content Option[Text] = None
 }
 

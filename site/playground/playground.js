@@ -284,7 +284,7 @@
         </div>
         <div class="callout callout-info">
           <strong>Tip</strong>
-          <p>Switch to the <em>Code-as-Verification + @ghost</em> or <em>Lock Lattice &amp; Fenced Lease + TLA+</em> preset to export executable Quint (<code>.qnt</code>) specifications.</p>
+          <p>Switch to the <em>Code-as-Verification + ghost</em> or <em>Lock Lattice &amp; Fenced Lease + TLA+</em> preset to export executable Quint (<code>.qnt</code>) specifications.</p>
         </div>`;
         return;
       }

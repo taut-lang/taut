@@ -50,7 +50,7 @@ pub record ImageGenItem {
 
 @derive(Serialize)
 record StudioSseDelta {
-    @skip_if_none
+    @serde.skip_if_none
     content Option[Text] = None
 }
 

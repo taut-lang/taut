@@ -696,7 +696,7 @@ pub fn main() Percent { 150 }
         let good = r#"
 pub record Ledger {
     balance Int
-    @ghost ever_overdrawn Bool
+    ghost ever_overdrawn Bool
 }
 
 pub pure fn deposit(l Ledger, amount Int) Ledger {
@@ -717,7 +717,7 @@ pub pure fn deposit(l Ledger, amount Int) Ledger {
         let leaky = r#"
 pub record Ledger {
     balance Int
-    @ghost ever_overdrawn Bool
+    ghost ever_overdrawn Bool
 }
 
 pub pure fn bad_branch(l Ledger) Int {
@@ -754,7 +754,7 @@ pub record Lease {
     owner Int
     epoch Int
     allow_reopen_bug Bool
-    @ghost ever_revoked Bool
+    ghost ever_revoked Bool
 }
 
 pub pure fn init_safe() Lease {
@@ -907,9 +907,9 @@ pub record Packet {
 
 comptime fn build_tag(prefix Text, n Int) Text {
     let h = buf_new()
-    let _ = buf_push_str(h, prefix)
-    let _ = buf_push_byte(h, 45)
-    let _ = buf_push_str(h, int_to_text(bswap16(n)))
+    discard buf_push_str(h, prefix)
+    discard buf_push_byte(h, 45)
+    discard buf_push_str(h, int_to_text(bswap16(n)))
     buf_finish(h)
 }
 
@@ -931,7 +931,7 @@ pub fn main() Text {
         acc += i
     }
     let hb = buf_new()
-    let _ = buf_push_str(hb, f"{tag}|v32={v32}|v16={v16}|b0={b0}|slen={slice_len(sl)}|f={f}|f32={f32s}|acc={acc}|p={p.display()}|eq={p.eq(d)}")
+    discard buf_push_str(hb, f"{tag}|v32={v32}|v16={v16}|b0={b0}|slen={slice_len(sl)}|f={f}|f32={f32s}|acc={acc}|p={p.display()}|eq={p.eq(d)}")
     buf_finish(hb)
 }
 "#;

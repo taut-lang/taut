@@ -15,6 +15,7 @@ import std.text.text
 import std.text.builder
 import std.collections.map
 import std.collections.set
+import std.encoding.serde
 import std.encoding.json
 import std.encoding.dotenv
 import std.os.io
@@ -28,15 +29,15 @@ pub record FilePatchReq {
     path        path.SafeRelPath
     @doc("Line number (1-based)")
     line_no     types.Positive
-    @rename("new_text")
+    @serde.rename("new_text")
     @doc("Replacement content")
     replacement Text
-    @skip_if_none
+    @serde.skip_if_none
     note        Option[Text] = None
 }
 
 @derive(ToJson, FromJson)
-@tag("type")
+@serde.tag("type")
 pub enum AgentEvent {
     Ping
     Message(Text)

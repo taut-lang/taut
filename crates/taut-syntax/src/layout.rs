@@ -329,6 +329,35 @@ pub struct BitfieldFieldLayout {
     pub bit_offset: u32,
     pub bit_width: u32,
     pub mask: u64,
+    pub is_bool: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackedBitfieldSlot {
+    pub field_name: String,
+    pub field_ty: TypeExpr,
+    pub storage_field: String,
+    pub storage_ty: ScalarKind,
+    pub byte_offset: usize,
+    pub bit_offset: u32,
+    pub bit_width: u32,
+    pub mask: u64,
+    pub is_bool: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedStorageWord {
+    pub storage_field: String,
+    pub storage_ty: ScalarKind,
+    pub byte_offset: usize,
+    pub used_bits: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MixedBitfieldPlan {
+    pub record_name: String,
+    pub words: Vec<PackedStorageWord>,
+    pub slots: Vec<PackedBitfieldSlot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -349,6 +378,26 @@ pub fn has_repr_c(attrs: &[Attr]) -> bool {
             false
         }
     })
+}
+
+pub fn explicit_int_repr_attr(attrs: &[Attr]) -> Option<TypeExpr> {
+    for a in attrs {
+        if a.name == "ffi.repr" {
+            for arg in &a.args {
+                if let ExprKind::Ident(s) | ExprKind::Str(s) = &arg.value.kind {
+                    if ScalarKind::from_name(s).is_some_and(|k| k.is_int()) {
+                        return Some(TypeExpr::Named {
+                            name: s.clone(),
+                            version: None,
+                            args: Vec::new(),
+                            span: arg.value.span,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn has_packed_attr(attrs: &[Attr]) -> bool {
@@ -584,11 +633,17 @@ impl LayoutEngine {
             } else {
                 (1u64 << f.bits) - 1
             };
+            let is_bool = f
+                .ty
+                .as_ref()
+                .map(|t| self.resolve_alias(t))
+                .is_some_and(|t| matches!(t, TypeExpr::Named { name, .. } if name == "Bool"));
             fields.push(BitfieldFieldLayout {
                 name: f.name.clone(),
                 bit_offset: offset,
                 bit_width: f.bits,
                 mask,
+                is_bool,
             });
             offset += f.bits;
         }
@@ -653,6 +708,117 @@ impl LayoutEngine {
         }
     }
 
+    pub fn mixed_bitfield_plan(&self, name: &str) -> Option<MixedBitfieldPlan> {
+        let rec = self.records.get(name)?;
+        if !rec.fields.iter().any(|f| !f.is_ghost && f.bit_width.is_some()) {
+            return None;
+        }
+        let is_packed = has_packed_attr(&rec.attrs);
+        let gpu_mode = gpu_struct_mode(&rec.attrs);
+        let is_c_repr = has_repr_c(&rec.attrs)
+            || is_packed
+            || explicit_align_attr(&rec.attrs).is_some()
+            || gpu_mode.is_some();
+
+        let mut offset = 0usize;
+        let mut words: Vec<PackedStorageWord> = Vec::new();
+        let mut slots: Vec<PackedBitfieldSlot> = Vec::new();
+        // Active open bitfield storage unit: (word_idx, unit_kind, bit_cursor)
+        let mut open_unit: Option<(usize, ScalarKind, u32)> = None;
+
+        for f in &rec.fields {
+            if f.is_ghost {
+                continue;
+            }
+            if let Some(bw) = f.bit_width {
+                let rty = self.resolve_alias(&f.ty);
+                let is_bool = matches!(&rty, TypeExpr::Named { name, .. } if name == "Bool");
+                let unit_ty = if is_bool {
+                    if let Some((_, cur_k, cur_bits)) = open_unit {
+                        if cur_bits + bw <= cur_k.bit_width() {
+                            cur_k
+                        } else {
+                            ScalarKind::U8
+                        }
+                    } else {
+                        ScalarKind::U8
+                    }
+                } else if let TypeExpr::Named { name: tn, .. } = &rty {
+                    match ScalarKind::from_name(tn) {
+                        Some(ScalarKind::I8 | ScalarKind::U8) => ScalarKind::U8,
+                        Some(ScalarKind::I16 | ScalarKind::U16) => ScalarKind::U16,
+                        Some(ScalarKind::I32 | ScalarKind::U32) => ScalarKind::U32,
+                        _ => ScalarKind::U64,
+                    }
+                } else {
+                    ScalarKind::U64
+                };
+                let can_pack = match open_unit {
+                    Some((_, cur_k, cur_bits)) => {
+                        cur_k == unit_ty && cur_bits + bw <= cur_k.bit_width()
+                    }
+                    None => false,
+                };
+                let (widx, bit_off, byte_off, sname) = if can_pack {
+                    let (wi, _, cb) = open_unit.unwrap();
+                    let w = &mut words[wi];
+                    w.used_bits = cb + bw;
+                    open_unit = Some((wi, unit_ty, cb + bw));
+                    (wi, cb, w.byte_offset, w.storage_field.clone())
+                } else {
+                    let (usize_b, ualign) = if is_c_repr {
+                        (unit_ty.byte_size(), unit_ty.align())
+                    } else {
+                        (8, 8)
+                    };
+                    let eff_align = if is_packed { 1 } else { ualign.max(1) };
+                    offset = align_up(offset, eff_align);
+                    let wi = words.len();
+                    let sname = format!("__bf_{}", wi);
+                    words.push(PackedStorageWord {
+                        storage_field: sname.clone(),
+                        storage_ty: unit_ty,
+                        byte_offset: offset,
+                        used_bits: bw,
+                    });
+                    let bo = offset;
+                    offset += usize_b;
+                    open_unit = Some((wi, unit_ty, bw));
+                    (wi, 0, bo, sname)
+                };
+                let _ = widx;
+                let mask = if bw >= 64 { u64::MAX } else { (1u64 << bw) - 1 };
+                slots.push(PackedBitfieldSlot {
+                    field_name: f.name.clone(),
+                    field_ty: f.ty.clone(),
+                    storage_field: sname,
+                    storage_ty: unit_ty,
+                    byte_offset: byte_off,
+                    bit_offset: bit_off,
+                    bit_width: bw,
+                    mask,
+                    is_bool,
+                });
+            } else {
+                open_unit = None;
+                let (fsize, falign) = if is_c_repr {
+                    self.size_and_align_depth(&f.ty, 1)
+                } else {
+                    (8, 8)
+                };
+                let eff_align = if is_packed { 1 } else { falign.max(1) };
+                offset = align_up(offset, eff_align);
+                offset += fsize;
+            }
+        }
+
+        Some(MixedBitfieldPlan {
+            record_name: rec.name.clone(),
+            words,
+            slots,
+        })
+    }
+
     pub fn struct_layout(&self, name: &str) -> Option<StructByteLayout> {
         self.struct_layout_depth(name, 0)
     }
@@ -671,27 +837,84 @@ impl LayoutEngine {
         let mut max_align = if gpu_mode.as_deref() == Some("std140") { 16 } else { 1 };
         let mut fields = Vec::with_capacity(rec.fields.len());
 
-        for f in &rec.fields {
-            if f.is_ghost {
-                continue;
+        if let Some(plan) = self.mixed_bitfield_plan(name) {
+            let mut emitted_words = std::collections::BTreeSet::new();
+            for f in &rec.fields {
+                if f.is_ghost {
+                    continue;
+                }
+                if f.bit_width.is_some() {
+                    if let Some(slot) = plan.slots.iter().find(|s| s.field_name == f.name) {
+                        if emitted_words.insert(slot.storage_field.clone()) {
+                            let (wsize, walign) = if is_c_repr {
+                                (slot.storage_ty.byte_size(), slot.storage_ty.align())
+                            } else {
+                                (8, 8)
+                            };
+                            let eff_align = if is_packed { 1 } else { walign.max(1) };
+                            offset = align_up(offset, eff_align);
+                            fields.push(FieldByteLayout {
+                                name: slot.storage_field.clone(),
+                                ty: TypeExpr::Named {
+                                    name: slot.storage_ty.canonical_name().to_string(),
+                                    version: None,
+                                    args: Vec::new(),
+                                    span: f.span,
+                                },
+                                byte_offset: offset,
+                                byte_size: wsize,
+                                align: eff_align,
+                            });
+                            offset += wsize;
+                            if eff_align > max_align {
+                                max_align = eff_align;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let (fsize, falign) = if is_c_repr {
+                    self.size_and_align_depth(&f.ty, depth + 1)
+                } else {
+                    (8, 8)
+                };
+                let eff_align = if is_packed { 1 } else { falign.max(1) };
+                offset = align_up(offset, eff_align);
+                fields.push(FieldByteLayout {
+                    name: f.name.clone(),
+                    ty: f.ty.clone(),
+                    byte_offset: offset,
+                    byte_size: fsize,
+                    align: eff_align,
+                });
+                offset += fsize;
+                if eff_align > max_align {
+                    max_align = eff_align;
+                }
             }
-            let (fsize, falign) = if is_c_repr {
-                self.size_and_align_depth(&f.ty, depth + 1)
-            } else {
-                (8, 8)
-            };
-            let eff_align = if is_packed { 1 } else { falign.max(1) };
-            offset = align_up(offset, eff_align);
-            fields.push(FieldByteLayout {
-                name: f.name.clone(),
-                ty: f.ty.clone(),
-                byte_offset: offset,
-                byte_size: fsize,
-                align: eff_align,
-            });
-            offset += fsize;
-            if eff_align > max_align {
-                max_align = eff_align;
+        } else {
+            for f in &rec.fields {
+                if f.is_ghost {
+                    continue;
+                }
+                let (fsize, falign) = if is_c_repr {
+                    self.size_and_align_depth(&f.ty, depth + 1)
+                } else {
+                    (8, 8)
+                };
+                let eff_align = if is_packed { 1 } else { falign.max(1) };
+                offset = align_up(offset, eff_align);
+                fields.push(FieldByteLayout {
+                    name: f.name.clone(),
+                    ty: f.ty.clone(),
+                    byte_offset: offset,
+                    byte_size: fsize,
+                    align: eff_align,
+                });
+                offset += fsize;
+                if eff_align > max_align {
+                    max_align = eff_align;
+                }
             }
         }
 
@@ -770,11 +993,22 @@ impl LayoutEngine {
 
     pub fn offset_of(&self, type_name: &str, field_name: &str) -> Option<usize> {
         if let Some(sl) = self.struct_layout(type_name) {
-            return sl
+            if let Some(off) = sl
                 .fields
                 .iter()
                 .find(|f| f.name == field_name)
-                .map(|f| f.byte_offset);
+                .map(|f| f.byte_offset)
+            {
+                return Some(off);
+            }
+            if let Some(plan) = self.mixed_bitfield_plan(type_name) {
+                return plan
+                    .slots
+                    .iter()
+                    .find(|s| s.field_name == field_name)
+                    .map(|s| s.byte_offset);
+            }
+            return None;
         }
         if let Some(ul) = self.union_layout(type_name) {
             return ul

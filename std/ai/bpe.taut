@@ -181,10 +181,10 @@ pub pure fn gpt2_encode_bytes(s Text) Text {
     for i in 0..n {
         let cp = gpt2_byte_to_cp(byte_at(s, i) & 255)
         if cp < 128 {
-            let _ = buf_push_byte(h, cp)
+            discard buf_push_byte(h, cp)
         } else {
-            let _ = buf_push_byte(h, 192 | ((cp >> 6) & 31))
-            let _ = buf_push_byte(h, 128 | (cp & 63))
+            discard buf_push_byte(h, 192 | ((cp >> 6) & 31))
+            discard buf_push_byte(h, 128 | (cp & 63))
         }
     }
     buf_finish(h)
@@ -199,21 +199,21 @@ pub pure fn gpt2_decode_piece(piece Text) Text {
         let b0 = byte_at(piece, i)
         if b0 < 128 {
             let mapped = gpt2_cp_to_byte(b0)
-            let _ = buf_push_byte(h, if mapped >= 0 { mapped } else { b0 })
+            discard buf_push_byte(h, if mapped >= 0 { mapped } else { b0 })
             i += 1
         } else if (b0 & 224) == 192 && i + 1 < n {
             let b1 = byte_at(piece, i + 1)
             let cp = ((b0 & 31) << 6) | (b1 & 63)
             let mapped = gpt2_cp_to_byte(cp)
             if mapped >= 0 {
-                let _ = buf_push_byte(h, mapped)
+                discard buf_push_byte(h, mapped)
             } else {
-                let _ = buf_push_byte(h, b0)
-                let _ = buf_push_byte(h, b1)
+                discard buf_push_byte(h, b0)
+                discard buf_push_byte(h, b1)
             }
             i += 2
         } else {
-            let _ = buf_push_byte(h, b0)
+            discard buf_push_byte(h, b0)
             i += 1
         }
     }
@@ -223,10 +223,10 @@ pub pure fn gpt2_decode_piece(piece Text) Text {
 pure fn cp_to_utf8_text(cp Int) Text {
     let h = buf_new()
     if cp < 128 {
-        let _ = buf_push_byte(h, cp)
+        discard buf_push_byte(h, cp)
     } else {
-        let _ = buf_push_byte(h, 192 | ((cp >> 6) & 31))
-        let _ = buf_push_byte(h, 128 | (cp & 63))
+        discard buf_push_byte(h, 192 | ((cp >> 6) & 31))
+        discard buf_push_byte(h, 128 | (cp & 63))
     }
     buf_finish(h)
 }
@@ -267,8 +267,8 @@ impl BpeTokenizer {
         let ids = encode_ids(self, text)
         let hb = buf_new()
         for i in 0..len(ids) {
-            if i > 0 { let _ = buf_push_byte(hb, 44) }
-            let _ = buf_push_str(hb, f"{ids[i]}")
+            if i > 0 { discard buf_push_byte(hb, 44) }
+            discard buf_push_str(hb, f"{ids[i]}")
         }
         buf_finish(hb)
     }

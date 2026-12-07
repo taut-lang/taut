@@ -788,20 +788,20 @@ pub pure fn widen_val(x Range[3, 5]) Range[2, 6] {
         let prog = taut_syntax::parse(r#"
 pub fn test_short_circuit_and() Int {
     var x = 0
-    let _ = false && { x = 1; true }
+    discard false && { x = 1; true }
     x
 }
 
 pub fn test_short_circuit_or() Int {
     var x = 0
-    let _ = true || { x = 1; false }
+    discard true || { x = 1; false }
     x
 }
 
 pub fn test_short_circuit_rhs_runs_when_needed() Int {
     var x = 0
-    let _ = true && { x = 7; true }
-    let _ = false || { x += 3; true }
+    discard true && { x = 7; true }
+    discard false || { x += 3; true }
     x
 }
 

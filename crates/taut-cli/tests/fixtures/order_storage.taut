@@ -2,17 +2,17 @@
 // the verified expansion DDL, and a fresh on-disk SQLite path.
 fn exercise(path Text, ddl Text) Result[Int, Text] {
     let db = sqlite.sqlite_open(path)?
-    let _ = db.exec("CREATE TABLE [order](id INTEGER PRIMARY KEY, amount INTEGER NOT NULL)")?
-    let _ = db.exec("INSERT INTO [order] VALUES (1, 0)")?
-    let _ = db.exec(ddl)?
+    discard db.exec("CREATE TABLE [order](id INTEGER PRIMARY KEY, amount INTEGER NOT NULL)")?
+    discard db.exec("INSERT INTO [order] VALUES (1, 0)")?
+    discard db.exec(ddl)?
     let old = db.query_int("SELECT amount FROM [order] WHERE id=1")?
     if !(old >= 0) { return Err("invalid persisted old") }
     let (v2, saved) = up(OldOrder { amount = old })
     let residual = match saved { Some(a) => a.original_amount None => { return Err("missing archive") } }
-    let _ = db.exec("BEGIN")?
-    let _ = db.exec("UPDATE [order] SET amount=" ++ text.int_to_text(v2.amount) ++ ",note='vip' WHERE id=1")?
-    let _ = db.exec("INSERT INTO order_evolution_archive(entity_id,payload) VALUES (1," ++ text.int_to_text(residual) ++ ")")?
-    let _ = db.exec("COMMIT")?
+    discard db.exec("BEGIN")?
+    discard db.exec("UPDATE [order] SET amount=" ++ text.int_to_text(v2.amount) ++ ",note='vip' WHERE id=1")?
+    discard db.exec("INSERT INTO order_evolution_archive(entity_id,payload) VALUES (1," ++ text.int_to_text(residual) ++ ")")?
+    discard db.exec("COMMIT")?
     db.close()
 
     let rollback = sqlite.sqlite_open(path)?
@@ -21,12 +21,12 @@ fn exercise(path Text, ddl Text) Result[Int, Text] {
     let original = rollback.query_int("SELECT CAST(payload AS INTEGER) FROM order_evolution_archive WHERE entity_id=1")?
     if !(original == 0 && current > 0) { return Err("invalid persisted original") }
     let v1 = down(NewOrder { amount = current, note = Some(note) }, Some(LegacyZero { original_amount = original }))
-    let _ = rollback.exec("UPDATE [order] SET amount=" ++ text.int_to_text(v1.amount) ++ " WHERE id=1")?
+    discard rollback.exec("UPDATE [order] SET amount=" ++ text.int_to_text(v1.amount) ++ " WHERE id=1")?
     assert v1.amount == 0
     rollback.close()
 
     let writer = sqlite.sqlite_open(path)?
-    let _ = writer.exec("UPDATE [order] SET amount=5 WHERE id=1")?
+    discard writer.exec("UPDATE [order] SET amount=5 WHERE id=1")?
     writer.close()
 
     let again = sqlite.sqlite_open(path)?
@@ -38,14 +38,14 @@ fn exercise(path Text, ddl Text) Result[Int, Text] {
     let memo = match merged.note { Some(s) => s None => { return Err("missing retained note") } }
     assert memo == "vip"
     assert merged.amount == 5
-    let _ = again.exec("BEGIN")?
+    discard again.exec("BEGIN")?
     // memo was checked above and is exactly the literal vip.
-    let _ = again.exec("UPDATE [order] SET amount=" ++ text.int_to_text(merged.amount) ++ ",note='" ++ memo ++ "' WHERE id=1")?
+    discard again.exec("UPDATE [order] SET amount=" ++ text.int_to_text(merged.amount) ++ ",note='" ++ memo ++ "' WHERE id=1")?
     match next {
-        None => { let _ = again.exec("DELETE FROM order_evolution_archive WHERE entity_id=1")? }
+        None => { discard again.exec("DELETE FROM order_evolution_archive WHERE entity_id=1")? }
         Some(_) => { return Err("stale residual archive") }
     }
-    let _ = again.exec("COMMIT")?
+    discard again.exec("COMMIT")?
     again.close()
 
     let reader = sqlite.sqlite_open(path)?
