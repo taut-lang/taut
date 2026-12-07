@@ -257,7 +257,7 @@ def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
         r"ptr_(?:is_null|of|add|read|write)|mut_ptr_of|null_ptr|volatile_(?:read|write)|"
         r"thread_(?:spawn|join|sleep_ms|hw_concurrency)|task_(?:spawn|join|yield)|sched_[a-z0-9_]+)\s*\("
     )
-    for p in iter_taut_files("std", "packages", "apps", "examples", "benchmarks", exclude_prefixes=("examples/bootstrap/",)):
+    for p in iter_taut_files("std", "packages", "apps", "examples", "benchmarks", "tests", exclude_prefixes=("examples/bootstrap/",)):
         rel = p.relative_to(ROOT).as_posix()
         txt = strip_line_comments(p.read_text(encoding="utf-8"))
         txt_ns = re.sub(r'"(?:\\.|[^"\\])*"', '""', txt)
