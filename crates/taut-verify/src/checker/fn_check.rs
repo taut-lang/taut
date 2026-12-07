@@ -1827,7 +1827,7 @@ impl CheckerCtx {
                         };
                     let pre_list_filled_n: Option<AbsInt> = match &value.kind {
                         ExprKind::Call { callee, args }
-                            if matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "list_filled" || fnm == "bytes_filled")
+                            if (is_list_filled_callee(callee) || is_bytes_filled_callee(callee))
                                 && args.len() == 2 =>
                         {
                             Some(env.eval_abs_int(&args[0].value, None))
@@ -2719,7 +2719,9 @@ impl CheckerCtx {
                                             }) {
                                             match &new_val_expr.kind {
                                                 ExprKind::Call { callee, args } => {
-                                                    if let ExprKind::Ident(cn) = &callee.kind {
+                                                    if is_list_filled_callee(callee) && args.len() == 2 {
+                                                        FieldListLenOp::Filled(args[0].value.clone())
+                                                    } else if let ExprKind::Ident(cn) = &callee.kind {
                                                         if cn == "push"
                                                             && args.len() == 2
                                                             && expr_simple_path(&args[0].value).as_deref() == Some(fkey.as_str())
@@ -2730,8 +2732,6 @@ impl CheckerCtx {
                                                             && expr_simple_path(&args[0].value).as_deref() == Some(fkey.as_str())
                                                         {
                                                             FieldListLenOp::PopSame
-                                                        } else if cn == "list_filled" && args.len() == 2 {
-                                                            FieldListLenOp::Filled(args[0].value.clone())
                                                         } else if let Some(ref crs) = assign_call_ret_sym {
                                                             let src_lk = format!("__len__{}", crs);
                                                             let src_abs = env.get_int(&src_lk);
@@ -2739,6 +2739,10 @@ impl CheckerCtx {
                                                         } else {
                                                             FieldListLenOp::None
                                                         }
+                                                    } else if let Some(ref crs) = assign_call_ret_sym {
+                                                        let src_lk = format!("__len__{}", crs);
+                                                        let src_abs = env.get_int(&src_lk);
+                                                        FieldListLenOp::CopyFrom(src_lk, src_abs)
                                                     } else {
                                                         FieldListLenOp::None
                                                     }

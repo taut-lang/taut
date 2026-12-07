@@ -9,13 +9,13 @@ import tensor_nn
 pure fn t_push_u64_le(inout b Bytes, v Int) {
     var i = 0
     while i < 8 {
-        b = bytes_push(b, (v >> (i * 8)) & 255)
+        b.push((v >> (i * 8)) & 255)
         i += 1
     }
 }
 
 pure fn t_push_raw(inout b Bytes, s Text) {
-    b = bytes_push_text(b, s)
+    b.push_text(s)
 }
 
 @test
@@ -71,7 +71,7 @@ fn test_arena_bump_align_mark_rewind() {
 @test
 fn test_varbuilder_hierarchical_pp_over_safetensors() {
     let hdr_json = "{\"blocks.0.attn.q_proj.weight\":{\"dtype\":\"F16\",\"shape\":[512,512],\"data_offsets\":[0,524288]},\"blocks.0.attn.q_proj.bias\":{\"dtype\":\"F16\",\"shape\":[512],\"data_offsets\":[524288,525312]}}"
-    var b = bytes_new(0)
+    var b = Bytes.new(0)
     t_push_u64_le(b, len(hdr_json))
     t_push_raw(b, hdr_json)
 

@@ -13,6 +13,7 @@ import std.text.text
 import std.os.io
 import core
 import std.ffi
+import std.os.env
 
 @ffi.c_src("metal_3d_engine.m")
 @ffi.link(framework = "Cocoa")
@@ -59,17 +60,17 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     // Top-left Glassmorphism Telemetry Panel
     let title = "PRISM TEMPO · 棱镜节拍   [" ++ core.arena_title(w.arena) ++ "]"
     let ts_pct = ((w.time_scale * 100.0 + 0.5) as Int)
-    let stats = "SCORE " ++ text.int_to_text(w.player.score) ++ "   COMBO x" ++ text.int_to_text(w.player.combo) ++
-        "   HOSTILES " ++ text.int_to_text(core.prism_alive_enemies(w.enemies)) ++
-        "   TIME " ++ text.int_to_text(ts_pct) ++ "%"
+    let stats = "SCORE " ++ text.from_int(w.player.score) ++ "   COMBO x" ++ text.from_int(w.player.combo) ++
+        "   HOSTILES " ++ text.from_int(core.prism_alive_enemies(w.enemies)) ++
+        "   TIME " ++ text.from_int(ts_pct) ++ "%"
     let mode_lbl = if bot_on { "AUTO-DEMO [TAB]" } else { "MANUAL FPS [WASD+MOUSE]" }
     let sub = gpu_name ++ "  |  " ++ mode_lbl
     unsafe {
         p3d_hud_begin()
         p3d_hud_rect(22, 20, 410, 96, 12, 18, 30, 195, 12, 1)
-        p3d_hud_text(text_cstr_ptr(title), 36, 30, 15, 1, 240, 246, 255)
-        p3d_hud_text(text_cstr_ptr(stats), 36, 56, 13, 0, 130, 232, 255)
-        p3d_hud_text(text_cstr_ptr(sub), 36, 82, 11, 0, 168, 186, 210)
+        p3d_hud_text(title.as_cstr_ptr(), 36, 30, 15, 1, 240, 246, 255)
+        p3d_hud_text(stats.as_cstr_ptr(), 36, 56, 13, 0, 130, 232, 255)
+        p3d_hud_text(sub.as_cstr_ptr(), 36, 82, 11, 0, 168, 186, 210)
     }
 
     // Time-Scale Live Gauge Bar (top-center)
@@ -94,11 +95,11 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     }
 
     // Bottom-left Health & Shield Panel
-    let hp_txt = "VITALS  HP " ++ text.int_to_text(w.player.hp) ++ "/" ++ text.int_to_text(w.player.max_hp) ++
-        "   SHIELD " ++ text.int_to_text(w.player.shield)
+    let hp_txt = "VITALS  HP " ++ text.from_int(w.player.hp) ++ "/" ++ text.from_int(w.player.max_hp) ++
+        "   SHIELD " ++ text.from_int(w.player.shield)
     unsafe {
         p3d_hud_rect(22, 636, 270, 62, 12, 18, 30, 195, 12, 1)
-        p3d_hud_text(text_cstr_ptr(hp_txt), 36, 646, 13, 1, 244, 248, 255)
+        p3d_hud_text(hp_txt.as_cstr_ptr(), 36, 646, 13, 1, 244, 248, 255)
     }
     var hi = 0
     while hi < w.player.max_hp {
@@ -111,39 +112,39 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     }
 
     // Bottom-right Weapon & Ammo Panel
-    let w_txt = core.weapon_name_en(w.player.weapon) ++ "   AMMO " ++ text.int_to_text(w.player.ammo)
+    let w_txt = core.weapon_name_en(w.player.weapon) ++ "   AMMO " ++ text.from_int(w.player.ammo)
     let hint = "LMB Fire | RMB/E Throw-Catch | Shift Dash | R Reset"
     unsafe {
         p3d_hud_rect(958, 636, 300, 62, 12, 18, 30, 195, 12, 1)
-        p3d_hud_text(text_cstr_ptr(w_txt), 974, 646, 15, 1, 250, 252, 255)
-        p3d_hud_text(text_cstr_ptr(hint), 974, 672, 10, 0, 170, 190, 214)
+        p3d_hud_text(w_txt.as_cstr_ptr(), 974, 646, 15, 1, 250, 252, 255)
+        p3d_hud_text(hint.as_cstr_ptr(), 974, 672, 10, 0, 170, 190, 214)
     }
 
     // Event Banner (shatter / catch / slice / relic pick)
     if len(w.flash_msg) > 0 {
         unsafe {
             p3d_hud_rect(430, 118, 420, 42, 18, 24, 38, 210, 10, 1)
-            p3d_hud_text(text_cstr_ptr(w.flash_msg), 456, 130, 16, 1, 255, 226, 98)
+            p3d_hud_text(w.flash_msg.as_cstr_ptr(), 456, 130, 16, 1, 255, 226, 98)
         }
     }
     if w.phase == core.PHASE_RELIC {
         unsafe {
             p3d_hud_rect(320, 260, 640, 160, 12, 18, 30, 232, 14, 2)
-            p3d_hud_text(text_cstr_ptr("ARENA CLEARED — CHOOSE CHRONO RELIC (PRESS 1 / 2 / 3)"), 360, 282, 16, 1, 130, 236, 255)
-            p3d_hud_text(text_cstr_ptr("[1] PRISM EDGE (+1 Max HP, Full Heal)   [2] GLASS AEGIS (+1 Shield)   [3] CHRONO BURST (+500 Score)"), 345, 332, 13, 0, 235, 242, 252)
+            p3d_hud_text("ARENA CLEARED — CHOOSE CHRONO RELIC (PRESS 1 / 2 / 3)".as_cstr_ptr(), 360, 282, 16, 1, 130, 236, 255)
+            p3d_hud_text("[1] PRISM EDGE (+1 Max HP, Full Heal)   [2] GLASS AEGIS (+1 Shield)   [3] CHRONO BURST (+500 Score)".as_cstr_ptr(), 345, 332, 13, 0, 235, 242, 252)
         }
     }
 }
 
 pub fn main() Int {
-    let smoke_png = sys_env("PRISM_SMOKE_PNG")
+    let smoke_png = env.Env.get("PRISM_SMOKE_PNG").unwrap_or("")
     let headless = len(smoke_png) > 0
-    let ok = unsafe { p3d_open(text_cstr_ptr("Prism Tempo · 棱镜节拍 (Taut Metal 3D)"), 1280, 720, if headless { 1 } else { 0 }) }
+    let ok = unsafe { p3d_open("Prism Tempo · 棱镜节拍 (Taut Metal 3D)".as_cstr_ptr(), 1280, 720, if headless { 1 } else { 0 }) }
     if ok == 0 {
         io.println("Failed to open Apple Silicon Metal 3D renderer")
         return 1
     }
-    let gpu_name = unsafe { cstr_to_text(p3d_gpu_name()) }
+    let gpu_name = unsafe { Text.from_cstr(p3d_gpu_name()) }
     io.println("Prism Tempo 3D booted on " ++ gpu_name)
 
     var w = core.prism_new_world(202604, 1)
@@ -165,20 +166,20 @@ pub fn main() Int {
         draw_hud(w, true, gpu_name)
         let saved = unsafe {
             p3d_save_png(
-                list_data_ptr(boxes), nbox,
+                boxes.as_ptr(), nbox,
                 w.player.x, 1.58, w.player.z,
                 w.player.yaw, w.player.pitch,
                 w.time_scale, w.player.flash, w.player.recoil,
                 w.player.weapon,
-                text_cstr_ptr(smoke_png),
+                smoke_png.as_cstr_ptr(),
             )
         }
         io.println("Saved 1280x720 Metal 3D frame to " ++ smoke_png ++
-            " (boxes=" ++ text.int_to_text(nbox) ++
-            ", shattered=" ++ text.int_to_text(w.player.shattered) ++
-            ", shards=" ++ text.int_to_text(len(w.shards)) ++
-            ", bullets=" ++ text.int_to_text(len(w.bullets)) ++
-            ", saved=" ++ text.int_to_text(saved) ++ ")")
+            " (boxes=" ++ text.from_int(nbox) ++
+            ", shattered=" ++ text.from_int(w.player.shattered) ++
+            ", shards=" ++ text.from_int(len(w.shards)) ++
+            ", bullets=" ++ text.from_int(len(w.bullets)) ++
+            ", saved=" ++ text.from_int(saved) ++ ")")
         return if saved != 0 { 0 } else { 1 }
     }
 
@@ -218,7 +219,7 @@ pub fn main() Int {
         draw_hud(w, bot_on, gpu_name)
         unsafe {
             p3d_present(
-                list_data_ptr(boxes), nbox,
+                boxes.as_ptr(), nbox,
                 w.player.x, 1.58, w.player.z,
                 w.player.yaw, w.player.pitch,
                 w.time_scale, w.player.flash, w.player.recoil,

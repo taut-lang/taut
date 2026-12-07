@@ -39,44 +39,44 @@ pub pure fn endpoint_create_order() ApiEnvelope {
 /// Pure-Taut compile-time OpenAPI 3.1 catalog built from generic `fns_with_attr(attr_id(api_endpoint))`!
 pub comptime fn build_openapi_31_catalog() Text {
     let eps = fns_with_attr(attr_id(api_endpoint))
-    let b = buf_new()
-    buf_push_str(b, "pub pure fn service_openapi_31_json() Text {\n    \"{\\\"openapi\\\":\\\"3.1.0\\\",\\\"info\\\":{\\\"title\\\":\\\"taut-web\\\",\\\"version\\\":\\\"0.1.0\\\"},\\\"paths\\\":{")
+    let b = builder.TextBuilder.new()
+    b.push("pub pure fn service_openapi_31_json() Text {\n    \"{\\\"openapi\\\":\\\"3.1.0\\\",\\\"info\\\":{\\\"title\\\":\\\"taut-web\\\",\\\"version\\\":\\\"0.1.0\\\"},\\\"paths\\\":{")
     var i = 0
     while i < len(eps) {
         let ep = eps[i]
         if i > 0 {
-            buf_push_str(b, ",")
+            b.push(",")
         }
-        buf_push_str(b, "\\\"")
-        buf_push_str(b, ep.arg)
-        buf_push_str(b, "\\\":{\\\"operationId\\\":\\\"")
-        buf_push_str(b, ep.name)
-        buf_push_str(b, "\\\",\\\"response\\\":\\\"")
-        buf_push_str(b, ep.ret_ty)
-        buf_push_str(b, "\\\"}")
+        b.push("\\\"")
+        b.push(ep.arg)
+        b.push("\\\":{\\\"operationId\\\":\\\"")
+        b.push(ep.name)
+        b.push("\\\",\\\"response\\\":\\\"")
+        b.push(ep.ret_ty)
+        b.push("\\\"}")
         i += 1
     }
-    buf_push_str(b, "}}\"\n}\n")
-    buf_finish(b)
+    b.push("}}\"\n}\n")
+    b.finish()
 }
 
 /// Pure-Taut compile-time zero-overhead static route dispatcher generated from `@api_endpoint`.
 pub comptime fn build_static_endpoint_dispatcher() Text {
     let eps = fns_with_attr(attr_id(api_endpoint))
-    let b = buf_new()
-    buf_push_str(b, "pub pure fn dispatch_api_endpoint(method_path Text) Option[ApiEnvelope] {\n")
+    let b = builder.TextBuilder.new()
+    b.push("pub pure fn dispatch_api_endpoint(method_path Text) Option[ApiEnvelope] {\n")
     var i = 0
     while i < len(eps) {
         let ep = eps[i]
-        buf_push_str(b, "    if method_path == \"")
-        buf_push_str(b, ep.arg)
-        buf_push_str(b, "\" { return Some(")
-        buf_push_str(b, ep.name)
-        buf_push_str(b, "()) }\n")
+        b.push("    if method_path == \"")
+        b.push(ep.arg)
+        b.push("\" { return Some(")
+        b.push(ep.name)
+        b.push("()) }\n")
         i += 1
     }
-    buf_push_str(b, "    None\n}\n")
-    buf_finish(b)
+    b.push("    None\n}\n")
+    b.finish()
 }
 
 build_openapi_31_catalog!()
@@ -152,7 +152,7 @@ ensures len(result.params) == len(keys)
             if j > 0 { b.push(" AND ") }
             b.push(keys[j])
             b.push(" = $")
-            b.push(text.int_to_text(j + 1))
+            b.push(text.from_int(j + 1))
             j += 1
         }
     }

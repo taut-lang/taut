@@ -430,7 +430,7 @@ pure fn verify_expr_div(e S2Expr, env List[S2Interval], depth Int) Option[Text] 
             if b.op == "/" || b.op == "%" {
                 let riv = eval_expr_iv(b.right, env, depth - 1)
                 if riv.lo <= 0 && riv.hi >= 0 {
-                    return Some("E0401: unproved division by zero (divisor interval [" ++ text.int_to_text(riv.lo) ++ ".." ++ text.int_to_text(riv.hi) ++ "] contains 0)")
+                    return Some("E0401: unproved division by zero (divisor interval [" ++ text.from_int(riv.lo) ++ ".." ++ text.from_int(riv.hi) ++ "] contains 0)")
                 }
             }
             None
@@ -530,13 +530,13 @@ record IrGen {
 }
 
 pure fn ir_fresh_reg(inout g IrGen) Text {
-    let r = "%t" ++ text.int_to_text(g.reg_seq)
+    let r = "%t" ++ text.from_int(g.reg_seq)
     g.reg_seq = g.reg_seq + 1
     r
 }
 
 pure fn ir_fresh_lbl(inout g IrGen, prefix Text) Text {
-    let l = prefix ++ "_" ++ text.int_to_text(g.lbl_seq)
+    let l = prefix ++ "_" ++ text.from_int(g.lbl_seq)
     g.lbl_seq = g.lbl_seq + 1
     l
 }
@@ -553,7 +553,7 @@ pure fn ir_has_local(g IrGen, name Text) Bool {
 pure fn ir_emit_expr(inout g IrGen, e S2Expr, depth Int) Text {
     if depth <= 0 { return "0" }
     match e {
-        EInt(v) => text.int_to_text(v)
+        EInt(v) => text.from_int(v)
         EVar(nm) => {
             let dst = ir_fresh_reg(g)
             g.tb.push_str("  " ++ dst ++ " = load i64, ptr %var_" ++ nm ++ ", align 8\n")
@@ -709,7 +709,7 @@ pub fn main() Int {
         Ok(ll) => {
             sys_write_file("/tmp/taut_stage2_out.ll", ll)
             io.println("=== Taut Stage-2 Self-Hosting Pure-Taut Compiler (0% Rust) ===")
-            io.println("Verified & emitted LLVM IR (" ++ text.int_to_text(len(ll)) ++ " bytes) -> /tmp/taut_stage2_out.ll")
+            io.println("Verified & emitted LLVM IR (" ++ text.from_int(len(ll)) ++ " bytes) -> /tmp/taut_stage2_out.ll")
             0
         }
         Err(e) => {

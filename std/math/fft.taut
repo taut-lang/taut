@@ -121,7 +121,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
         return Ok([])
     }
     if !math.is_pow2(n) {
-        return Err("fft_radix2 requires power-of-2 length; got " ++ text.int_to_text(n))
+        return Err("fft_radix2 requires power-of-2 length; got " ++ text.from_int(n))
     }
     var buf = xs
     // Bit-reversal permutation

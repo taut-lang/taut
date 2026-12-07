@@ -11,6 +11,7 @@ import std.core.types
 import std.text.text
 import std.os.io
 import std.gpu.metal.gpu
+import std.time.time
 
 @gpu.struct("std430")
 pub record GemmDims {
@@ -84,9 +85,9 @@ pub fn gemm_mlp_graph(
     dims GemmDims,
     total UInt32,
 ) List[Float32] {
-    var mm List[Float32] = list_filled(65536, 0.0 as Float32)
-    var biased List[Float32] = list_filled(65536, 0.0 as Float32)
-    var out List[Float32] = list_filled(65536, 0.0 as Float32)
+    var mm List[Float32] = List.filled(65536, 0.0 as Float32)
+    var biased List[Float32] = List.filled(65536, 0.0 as Float32)
+    var out List[Float32] = List.filled(65536, 0.0 as Float32)
     tiled_gemm_16x16(a, b, mm, dims)
     add_bias_gemm(mm, bias, biased, total)
     relu_gemm(biased, out, total)
@@ -94,11 +95,11 @@ pub fn gemm_mlp_graph(
 }
 
 pure fn pack_u32_le(v0 Int, v1 Int, v2 Int, v3 Int) Bytes {
-    var bs = bytes_filled(16, 0)
-    bs = bytes_write_u32_le(bs, 0, v0)
-    bs = bytes_write_u32_le(bs, 4, v1)
-    bs = bytes_write_u32_le(bs, 8, v2)
-    bs = bytes_write_u32_le(bs, 12, v3)
+    var bs = Bytes.filled(16, 0)
+    bs.write_u32_le(0, v0)
+    bs.write_u32_le(4, v1)
+    bs.write_u32_le(8, v2)
+    bs.write_u32_le(12, v3)
     bs
 }
 
@@ -109,7 +110,7 @@ pure fn cpu_matmul_bias_relu(
     n Int where self > 0,
 ) List[Float32] {
     let total = n * n
-    var out List[Float32] = list_filled(total, 0.0 as Float32)
+    var out List[Float32] = List.filled(total, 0.0 as Float32)
     var r = 0
     while r < n {
         var c = 0
@@ -138,7 +139,7 @@ pure fn cpu_matmul_bias_relu(
 
 pure fn fmt_ms_x10(ns Int) Text {
     let tenths = ns / 100000
-    text.int_to_text(tenths / 10) ++ "." ++ text.int_to_text(tenths % 10) ++ " ms"
+    text.from_int(tenths / 10) ++ "." ++ text.from_int(tenths % 10) ++ " ms"
 }
 
 pub fn main() Int {
@@ -151,21 +152,21 @@ pub fn main() Int {
     let total = n * n // 65,536 elements
     let nbytes = total * 4
 
-    var a List[Float32] = list_filled(total, 0.0 as Float32)
-    var b List[Float32] = list_filled(total, 0.0 as Float32)
-    var bias List[Float32] = list_filled(total, 0.0 as Float32)
+    var a List[Float32] = List.filled(total, 0.0 as Float32)
+    var b List[Float32] = List.filled(total, 0.0 as Float32)
+    var bias List[Float32] = List.filled(total, 0.0 as Float32)
     var i = 0
     while i < total {
-        a[i] = (int_to_float((i % 13) - 6) * 0.125) as Float32
-        b[i] = (int_to_float(((i * 3) % 11) - 5) * 0.125) as Float32
-        bias[i] = (int_to_float((i % 5) - 2) * 0.5) as Float32
+        a[i] = ((((i % 13) - 6) as Float) * 0.125) as Float32
+        b[i] = (((((i * 3) % 11) - 5) as Float) * 0.125) as Float32
+        bias[i] = ((((i % 5) - 2) as Float) * 0.5) as Float32
         i += 1
     }
 
     // 1. Verified Taut CPU Reference Timing
-    let t_cpu0 = time_now_ns()
+    let t_cpu0 = time.monotonic_ns()
     let cpu_out = cpu_matmul_bias_relu(a, b, bias, n)
-    let cpu_ns = time_now_ns() - t_cpu0
+    let cpu_ns = time.monotonic_ns() - t_cpu0
 
     // 2. Apple Silicon Metal 16x16 Shared-Memory Tiled GEMM + AST-Fused Bias+ReLU
     var pipe_mm = gpu.GpuComputePipeline.compile_msl(msl_src, "tiled_gemm_16x16")
@@ -184,16 +185,16 @@ pub fn main() Int {
 
     // Timed 10 iterations on Metal GPU!
     let iters = 10
-    let t_gpu0 = time_now_ns()
+    let t_gpu0 = time.monotonic_ns()
     var r = 0
     while r < iters {
         pipe_mm.dispatch_tiled4(buf_a, buf_b, buf_mm, buf_dims, 16, 16, 1, 16, 16, 1)
         pipe_fused.dispatch4(buf_mm, buf_bias, buf_out, buf_total, total, 1, 1)
         r += 1
     }
-    let gpu_avg_ns = (time_now_ns() - t_gpu0) / iters
+    let gpu_avg_ns = (time.monotonic_ns() - t_gpu0) / iters
 
-    var gpu_out List[Float32] = list_filled(total, 0.0 as Float32)
+    var gpu_out List[Float32] = List.filled(total, 0.0 as Float32)
     buf_out.read_into_f32(gpu_out)
 
     buf_a.destroy()
@@ -213,7 +214,7 @@ pub fn main() Int {
     while k < total {
         let diff = (cpu_out[k] as Float) - (gpu_out[k] as Float)
         let ad = if diff < 0.0 { 0.0 - diff } else { diff }
-        let scaled = float_to_int(ad * 10000.0)
+        let scaled = ((ad * 10000.0) as Int)
         if scaled > max_err_x10000 { max_err_x10000 = scaled }
         if ad > 0.005 { mismatches += 1 }
         k += 1
@@ -225,10 +226,10 @@ pub fn main() Int {
 
     io.println("=== Taut I1 Zero-Glue GPU Benchmark: 256x256 Tiled GEMM + AST-Fused Bias+ReLU ===")
     io.println("GPU Device       : " ++ gpu.gpu_device_name())
-    io.println("Embedded MSL     : " ++ text.int_to_text(len(msl_src)) ++ " bytes (0 --emit-msl, 0 --c-src!)")
+    io.println("Embedded MSL     : " ++ text.from_int(len(msl_src)) ++ " bytes (0 --emit-msl, 0 --c-src!)")
     io.println("Taut CPU (-O3)  : " ++ fmt_ms_x10(cpu_ns))
-    io.println("Metal Tiled GPU  : " ++ fmt_ms_x10(gpu_avg_ns) ++ " avg (" ++ text.int_to_text(gflops_x10 / 10) ++ "." ++ text.int_to_text(gflops_x10 % 10) ++ " GFLOPS incl. host sync)")
-    io.println("Speedup          : " ++ text.int_to_text(speedup_x10 / 10) ++ "." ++ text.int_to_text(speedup_x10 % 10) ++ "x faster on Metal GPU")
-    io.println("Parity Check     : " ++ text.int_to_text(total - mismatches) ++ "/" ++ text.int_to_text(total) ++ " elements match (max_err=" ++ text.int_to_text(max_err_x10000) ++ "e-4)")
+    io.println("Metal Tiled GPU  : " ++ fmt_ms_x10(gpu_avg_ns) ++ " avg (" ++ text.from_int(gflops_x10 / 10) ++ "." ++ text.from_int(gflops_x10 % 10) ++ " GFLOPS incl. host sync)")
+    io.println("Speedup          : " ++ text.from_int(speedup_x10 / 10) ++ "." ++ text.from_int(speedup_x10 % 10) ++ "x faster on Metal GPU")
+    io.println("Parity Check     : " ++ text.from_int(total - mismatches) ++ "/" ++ text.from_int(total) ++ " elements match (max_err=" ++ text.from_int(max_err_x10000) ++ "e-4)")
     if mismatches == 0 { 0 } else { 1 }
 }

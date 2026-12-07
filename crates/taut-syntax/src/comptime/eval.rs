@@ -1090,6 +1090,11 @@ impl<'a> Evaluator<'a> {
             "math_pow" | "gpu_pow" if vals.len() == 2 => {
                 return Ok(Some(CtVal::Float(expect_float(&vals[0])?.powf(expect_float(&vals[1])?))));
             }
+            "math_fma" | "gpu_fma" if vals.len() == 3 => {
+                return Ok(Some(CtVal::Float(
+                    expect_float(&vals[0])?.mul_add(expect_float(&vals[1])?, expect_float(&vals[2])?),
+                )));
+            }
             "buf_new" if vals.is_empty() => {
                 self.bufs.push(Vec::new());
                 return Ok(Some(CtVal::Int(self.bufs.len() as i64)));
@@ -2034,6 +2039,20 @@ impl<'a> Evaluator<'a> {
 
         // 2. Method calls on `Text` / `List` / `TextBuilder` (e.g. `TextBuilder.new()`, `tb.push(s)`, `s.len()`)
         if let ExprKind::Field { target, field } = &callee.kind {
+            if matches!(
+                &target.kind,
+                ExprKind::Field { field: tf, .. } if tf == "TextBuilder"
+            ) && field == "new"
+                && args.is_empty()
+            {
+                self.bufs.push(Vec::new());
+                let mut flds = BTreeMap::new();
+                flds.insert("handle".into(), CtVal::Int(self.bufs.len() as i64));
+                return Ok(CtVal::Record {
+                    name: "TextBuilder".into(),
+                    fields: flds,
+                });
+            }
             if let ExprKind::Ident(ename) = &target.kind {
                 if ename == "TextBuilder" && field == "new" && args.is_empty() {
                     self.bufs.push(Vec::new());
@@ -2043,6 +2062,45 @@ impl<'a> Evaluator<'a> {
                         name: "TextBuilder".into(),
                         fields: flds,
                     });
+                }
+                if ename == "Text" && args.len() == 1 {
+                    match field.as_str() {
+                        "from_int" => {
+                            let n = expect_int(&self.eval_expr_env(&args[0].value, env)?)?;
+                            return Ok(CtVal::Text(n.to_string()));
+                        }
+                        "from_float" | "from_f32" => {
+                            let x = expect_float(&self.eval_expr_env(&args[0].value, env)?)?;
+                            return Ok(CtVal::Text(format!("{}", x)));
+                        }
+                        "from_byte" => {
+                            let b = expect_int(&self.eval_expr_env(&args[0].value, env)?)?;
+                            let ch = char::from((b & 0xFF) as u8);
+                            return Ok(CtVal::Text(ch.to_string()));
+                        }
+                        _ => {}
+                    }
+                }
+                if ename == "List" && field == "filled" && args.len() == 2 {
+                    let n = expect_int(&self.eval_expr_env(&args[0].value, env)?)?.max(0) as usize;
+                    let v = self.eval_expr_env(&args[1].value, env)?;
+                    return Ok(CtVal::List(vec![v; n]));
+                }
+                if (ename == "Float" || ename == "Float64" || ename == "Float32")
+                    && field == "parse_lossy"
+                    && args.len() == 1
+                {
+                    let s = expect_text(&self.eval_expr_env(&args[0].value, env)?)?;
+                    let v = s.trim().parse::<f64>().unwrap_or(f64::NAN);
+                    return Ok(CtVal::Float(v));
+                }
+                if (ename == "Float" || ename == "Float64") && field == "from_bits" && args.len() == 1 {
+                    let b = expect_int(&self.eval_expr_env(&args[0].value, env)?)?;
+                    return Ok(CtVal::Float(f64::from_bits(b as u64)));
+                }
+                if ename == "Float32" && field == "from_bits" && args.len() == 1 {
+                    let b = expect_int(&self.eval_expr_env(&args[0].value, env)?)?;
+                    return Ok(CtVal::Float(f32::from_bits(b as u32) as f64));
                 }
                 if let Some(ed) = self.ctx.enums.get(ename) {
                     if ed.variants.iter().any(|v| v.name == *field) {
@@ -2095,12 +2153,32 @@ impl<'a> Evaluator<'a> {
                 }
                 (CtVal::Text(s), "trim") => return Ok(CtVal::Text(s.trim().to_string())),
                 (CtVal::Text(s), "display") if vals.is_empty() => return Ok(CtVal::Text(s.clone())),
-                (CtVal::Int(n), "display") if vals.is_empty() => return Ok(CtVal::Text(n.to_string())),
-                (CtVal::Float(x), "display") if vals.is_empty() => return Ok(CtVal::Text(format!("{}", x))),
-                (CtVal::Bool(b), "display") if vals.is_empty() => {
+                (CtVal::Int(n), "display" | "to_text") if vals.is_empty() => return Ok(CtVal::Text(n.to_string())),
+                (CtVal::Float(x), "display" | "to_text") if vals.is_empty() => return Ok(CtVal::Text(format!("{}", x))),
+                (CtVal::Bool(b), "display" | "to_text") if vals.is_empty() => {
                     return Ok(CtVal::Text(if *b { "true" } else { "false" }.to_string()));
                 }
-                (CtVal::Record { name, fields }, "push")
+                (CtVal::Text(s), "byte_at") if vals.len() == 1 => {
+                    let idx = expect_int(&vals[0])?;
+                    let b = if idx >= 0 && (idx as usize) < s.len() {
+                        s.as_bytes()[idx as usize] as i64
+                    } else {
+                        0
+                    };
+                    return Ok(CtVal::Int(b));
+                }
+                (CtVal::Record { name, fields }, "push_byte")
+                    if name == "TextBuilder" && vals.len() == 1 =>
+                {
+                    if let Some(CtVal::Int(h)) = fields.get("handle") {
+                        let bv = expect_int(&vals[0])?;
+                        if *h >= 1 && (*h as usize) <= self.bufs.len() {
+                            self.bufs[(*h - 1) as usize].push((bv & 0xFF) as u8);
+                        }
+                    }
+                    return Ok(CtVal::Unit);
+                }
+                (CtVal::Record { name, fields }, "push" | "push_str")
                     if name == "TextBuilder" && vals.len() == 1 =>
                 {
                     if let Some(CtVal::Int(h)) = fields.get("handle") {

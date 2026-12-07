@@ -93,7 +93,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
 
     // 8. PostgreSQL v3.0 `SSLRequest` wire packet encoding & SCRAM-SHA-256 auth handshake
     let ssl_pkt = postgres.pg_encode_ssl_request()
-    assert ssl_pkt.len() == 8 && (bytes_get(ssl_pkt, 3) as Int) == 8 && (bytes_get(ssl_pkt, 4) as Int) == 4
+    assert ssl_pkt.len() == 8 && (ssl_pkt[3] as Int) == 8 && (ssl_pkt[4] as Int) == 4
     let scram_c1 = postgres.pg_scram_client_first("postgres", "rOprNGfwEbeRWgbNEkqO")
     assert scram_c1.contains("n=postgres") && scram_c1.contains("r=rOprNGfwEbeRWgbNEkqO")
     let c1_bare = "n=postgres,r=rOprNGfwEbeRWgbNEkqO"
@@ -189,8 +189,8 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     match tls.tls_encode_alpn_wire(["h2", "http/1.1"]) {
         Ok(wire) => {
             assert wire.len() == 12
-            assert (bytes_get(wire, 0) as Int) == 2 && (bytes_get(wire, 1) as Int) == 104
-            assert (bytes_get(wire, 3) as Int) == 8 && (bytes_get(wire, 4) as Int) == 104
+            assert (wire[0] as Int) == 2 && (wire[1] as Int) == 104
+            assert (wire[3] as Int) == 8 && (wire[4] as Int) == 104
         }
         Err(_) => { assert false }
     }
@@ -239,7 +239,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
         }
         Err(_) => { assert false }
     }
-    let ping_bytes = http2.h2_encode_ping(false, text_to_bytes("12345678"))
+    let ping_bytes = http2.h2_encode_ping(false, "12345678".to_bytes())
     match http2.h2_decode_frame(ping_bytes, 0) {
         Ok(pf) => {
             match http2.h2_conn_process_frame(srv, pf) {
@@ -263,7 +263,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
         ])
         cli_hpack = he.table
         let hf_bytes = http2.h2_encode_frame(http2.H2_FRAME_HEADERS, http2.H2_FLAG_END_HEADERS, sid, he.block)
-        let df_bytes = http2.h2_encode_frame(http2.H2_FRAME_DATA, http2.H2_FLAG_END_STREAM, sid, text_to_bytes("ping"))
+        let df_bytes = http2.h2_encode_frame(http2.H2_FRAME_DATA, http2.H2_FLAG_END_STREAM, sid, "ping".to_bytes())
         match http2.h2_decode_frame(hf_bytes, 0) {
             Ok(hf) => {
                 match http2.h2_conn_process_frame(srv, hf) {
@@ -286,7 +286,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
             Err(_) => { assert false }
         }
         let resp_hdrs = [http2.H2Header { name = ":status", value = "200" }]
-        match http2.h2_conn_encode_response(srv, sid, resp_hdrs, text_to_bytes("ok")) {
+        match http2.h2_conn_encode_response(srv, sid, resp_hdrs, "ok".to_bytes()) {
             Ok(r3) => {
                 srv = r3.conn
                 assert r3.outbound_frames.len() > 18

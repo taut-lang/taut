@@ -199,7 +199,50 @@ pub struct CheckReport {
     pub kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
 }
 
-use crate::checker_builtins::{BUILTIN_SIGS, is_unsafe_builtin, lookup_builtin};
+use crate::checker_builtins::{
+    BUILTIN_SIGS, is_firewalled_std_intrinsic, is_unsafe_builtin, lookup_builtin,
+    std_intrinsic_replacement_hint,
+};
+
+pub(super) fn is_list_filled_callee(callee: &Expr) -> bool {
+    match &callee.kind {
+        ExprKind::Ident(fnm) => fnm == "list_filled",
+        ExprKind::Field { target, field } if field == "filled" => match &target.kind {
+            ExprKind::Ident(tn) => tn == "List",
+            ExprKind::GenericInst { expr, .. } => {
+                matches!(&expr.kind, ExprKind::Ident(tn) if tn == "List")
+            }
+            _ => false,
+        },
+        ExprKind::GenericInst { expr, .. } => match &expr.kind {
+            ExprKind::Field { target, field } if field == "filled" => {
+                matches!(&target.kind, ExprKind::Ident(tn) if tn == "List")
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub(super) fn is_bytes_filled_callee(callee: &Expr) -> bool {
+    match &callee.kind {
+        ExprKind::Ident(fnm) => fnm == "bytes_filled",
+        ExprKind::Field { target, field } if field == "filled" => {
+            matches!(&target.kind, ExprKind::Ident(tn) if tn == "Bytes")
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn is_bytes_new_callee(callee: &Expr) -> bool {
+    match &callee.kind {
+        ExprKind::Ident(fnm) => fnm == "bytes_new",
+        ExprKind::Field { target, field } if field == "new" => {
+            matches!(&target.kind, ExprKind::Ident(tn) if tn == "Bytes")
+        }
+        _ => false,
+    }
+}
 
 fn named_ty(name: &str) -> TypeExpr {
     TypeExpr::Named {
@@ -1108,6 +1151,8 @@ struct CheckerCtx {
     cur_closure_mutated_vars: BTreeSet<String>,
     cur_file_id: u32,
     file_packages: Arc<Vec<u32>>,
+    file_pkg_roots: Arc<Vec<u32>>,
+    source_files: Arc<Vec<String>>,
     test_file_ids: Arc<BTreeSet<u32>>,
     file_visibility: Arc<Vec<FileVisibility>>,
     proved_safe_indices: BTreeSet<usize>,
@@ -1263,6 +1308,7 @@ fn iface_method_to_fn_decl_with_assoc(
     let f = FnDecl {
         attrs: m.attrs.clone(),
         is_pub: true,
+        is_pub_pkg: false,
         is_pure: m.is_pure,
         is_async: m.is_async,
         is_test: false,
@@ -1815,6 +1861,8 @@ impl CheckerCtx {
             cur_closure_mutated_vars: BTreeSet::new(),
             cur_file_id: 0,
             file_packages: Arc::new(program.file_packages.clone()),
+            file_pkg_roots: Arc::new(program.file_pkg_roots.clone()),
+            source_files: Arc::new(program.source_files.clone()),
             test_file_ids: Arc::new(program.test_file_ids.iter().copied().collect()),
             file_visibility: Arc::new(program.file_visibility.clone()),
             proved_safe_indices: BTreeSet::new(),
@@ -1890,6 +1938,8 @@ impl CheckerCtx {
             cur_closure_mutated_vars: BTreeSet::new(),
             cur_file_id: 0,
             file_packages: Arc::clone(&self.file_packages),
+            file_pkg_roots: Arc::clone(&self.file_pkg_roots),
+            source_files: Arc::clone(&self.source_files),
             test_file_ids: Arc::clone(&self.test_file_ids),
             file_visibility: Arc::clone(&self.file_visibility),
             proved_safe_indices: BTreeSet::new(),
@@ -2003,6 +2053,15 @@ impl CheckerCtx {
         let pa = self.file_packages.get(file_a as usize).copied().unwrap_or(0);
         let pb = self.file_packages.get(file_b as usize).copied().unwrap_or(0);
         pa != 0 && pa == pb
+    }
+
+    fn same_pkg_root(&self, file_a: u32, file_b: u32) -> bool {
+        if file_a == 0 || file_b == 0 || file_a == file_b {
+            return true;
+        }
+        let ra = self.file_pkg_roots.get(file_a as usize).copied().unwrap_or(0);
+        let rb = self.file_pkg_roots.get(file_b as usize).copied().unwrap_or(0);
+        ra != 0 && ra == rb
     }
 
     fn lookup_type_def_file_id(&self, name: &str) -> Option<u32> {
@@ -2426,35 +2485,38 @@ impl CheckerCtx {
                 std::thread::scope(|s| {
                     for _ in 0..n_threads {
                         let next_ref = &next_idx;
-                        s.spawn(move || {
-                            let mut worker = base_ctx.fork_worker();
-                            loop {
-                                let mi = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                if mi >= misses_ref.len() {
-                                    break;
-                                }
-                                let (_, ref key_opt, item) = misses_ref[mi];
-                                let t0 = if trace_timing { Some(std::time::Instant::now()) } else { None };
-                                match item {
-                                    Item::Fn(f) => worker.check_fn(f),
-                                    Item::Impl(imp) => worker.check_impl(imp),
-                                    _ => {}
-                                }
-                                if let Some(start) = t0 {
-                                    let ms = start.elapsed().as_secs_f64() * 1000.0;
-                                    if ms >= 100.0 {
-                                        let label = match item {
-                                            Item::Fn(f) => f.name.clone(),
-                                            Item::Impl(imp) => format!("impl {}", imp.target_ty.display_name()),
-                                            _ => "item".into(),
-                                        };
-                                        eprintln!("[taut-timing] {:<40} {:8.1}ms", label, ms);
+                        std::thread::Builder::new()
+                            .stack_size(16 * 1024 * 1024)
+                            .spawn_scoped(s, move || {
+                                let mut worker = base_ctx.fork_worker();
+                                loop {
+                                    let mi = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if mi >= misses_ref.len() {
+                                        break;
                                     }
+                                    let (_, ref key_opt, item) = misses_ref[mi];
+                                    let t0 = if trace_timing { Some(std::time::Instant::now()) } else { None };
+                                    match item {
+                                        Item::Fn(f) => worker.check_fn(f),
+                                        Item::Impl(imp) => worker.check_impl(imp),
+                                        _ => {}
+                                    }
+                                    if let Some(start) = t0 {
+                                        let ms = start.elapsed().as_secs_f64() * 1000.0;
+                                        if ms >= 100.0 {
+                                            let label = match item {
+                                                Item::Fn(f) => f.name.clone(),
+                                                Item::Impl(imp) => format!("impl {}", imp.target_ty.display_name()),
+                                                _ => "item".into(),
+                                            };
+                                            eprintln!("[taut-timing] {:<40} {:8.1}ms", label, ms);
+                                        }
+                                    }
+                                    let delta = worker.take_delta();
+                                    *out_ref[mi].lock().unwrap() = Some((key_opt.clone(), delta));
                                 }
-                                let delta = worker.take_delta();
-                                *out_ref[mi].lock().unwrap() = Some((key_opt.clone(), delta));
-                            }
-                        });
+                            })
+                            .expect("spawn verifier worker");
                     }
                 });
                 for (mi, (orig_idx, _, _)) in misses.iter().enumerate() {
@@ -3162,6 +3224,7 @@ impl CheckerCtx {
         }
     }
 
+    #[inline(never)]
     fn builtin_core_container_method(
         &self,
         type_name: &str,
@@ -3178,9 +3241,16 @@ impl CheckerCtx {
             default: None,
             span: Span::default(),
         };
+        let no_heap_attr = || Attr {
+            name: "mem.no_heap".into(),
+            source_name: None,
+            args: Vec::new(),
+            span: Span::default(),
+        };
         let mk_fn = |name: &str, params: Vec<ParamDecl>, ret_ty: Option<TypeExpr>| FnDecl {
             attrs: Vec::new(),
             is_pub: true,
+            is_pub_pkg: false,
             is_pure: true,
             is_async: false,
             is_test: false,
@@ -3203,6 +3273,22 @@ impl CheckerCtx {
             },
             span: Span::default(),
         };
+        let mk_nh_fn = |name: &str, params: Vec<ParamDecl>, ret_ty: Option<TypeExpr>| {
+            let mut f = mk_fn(name, params, ret_ty);
+            f.attrs.push(no_heap_attr());
+            f
+        };
+        let mk_impure_fn = |name: &str, params: Vec<ParamDecl>, ret_ty: Option<TypeExpr>| {
+            let mut f = mk_fn(name, params, ret_ty);
+            f.is_pure = false;
+            f
+        };
+        let mk_unsafe_nh_fn = |name: &str, params: Vec<ParamDecl>, ret_ty: Option<TypeExpr>| {
+            let mut f = mk_nh_fn(name, params, ret_ty);
+            f.is_pure = false;
+            f.is_unsafe = true;
+            f
+        };
         let mk_fn_ty = |ps: Vec<TypeExpr>, r: TypeExpr| TypeExpr::Fn {
             params: ps,
             ret: Some(Box::new(r)),
@@ -3214,8 +3300,13 @@ impl CheckerCtx {
                 let elem = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
                 let self_ty = generic_ty("List", vec![elem.clone()]);
                 match method_name {
-                    "len" => Some(mk_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
-                    "is_empty" => Some(mk_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "len" => Some(mk_nh_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_empty" => Some(mk_nh_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "as_ptr" => Some(mk_nh_fn(
+                        "as_ptr",
+                        vec![mk_param("self", self_ty, false)],
+                        Some(generic_ty("Ptr", vec![named_ty("UInt8")])),
+                    )),
                     "push" => Some(mk_fn(
                         "push",
                         vec![mk_param("self", self_ty, true), mk_param("item", elem, false)],
@@ -3288,9 +3379,9 @@ impl CheckerCtx {
                 let inner = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
                 let self_ty = generic_ty("Option", vec![inner.clone()]);
                 match method_name {
-                    "is_some" => Some(mk_fn("is_some", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
-                    "is_none" => Some(mk_fn("is_none", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
-                    "unwrap_or" => Some(mk_fn(
+                    "is_some" => Some(mk_nh_fn("is_some", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "is_none" => Some(mk_nh_fn("is_none", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "unwrap_or" => Some(mk_nh_fn(
                         "unwrap_or",
                         vec![mk_param("self", self_ty, false), mk_param("fallback", inner.clone(), false)],
                         Some(inner),
@@ -3360,9 +3451,9 @@ impl CheckerCtx {
                 let err_ty = type_args.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
                 let self_ty = generic_ty("Result", vec![ok_ty.clone(), err_ty.clone()]);
                 match method_name {
-                    "is_ok" => Some(mk_fn("is_ok", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
-                    "is_err" => Some(mk_fn("is_err", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
-                    "unwrap_or" => Some(mk_fn(
+                    "is_ok" => Some(mk_nh_fn("is_ok", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "is_err" => Some(mk_nh_fn("is_err", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "unwrap_or" => Some(mk_nh_fn(
                         "unwrap_or",
                         vec![mk_param("self", self_ty, false), mk_param("fallback", ok_ty.clone(), false)],
                         Some(ok_ty),
@@ -3431,8 +3522,18 @@ impl CheckerCtx {
             "Bytes" => {
                 let self_ty = named_ty("Bytes");
                 match method_name {
-                    "len" => Some(mk_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
-                    "is_empty" => Some(mk_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "len" => Some(mk_nh_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_empty" => Some(mk_nh_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "as_ptr" => Some(mk_nh_fn(
+                        "as_ptr",
+                        vec![mk_param("self", self_ty, false)],
+                        Some(generic_ty("Ptr", vec![named_ty("UInt8")])),
+                    )),
+                    "get" => Some(mk_nh_fn(
+                        "get",
+                        vec![mk_param("self", self_ty, false), mk_param("idx", named_ty("AnyInt"), false)],
+                        Some(named_ty("UInt8")),
+                    )),
                     "push"
                     | "push_u16_le"
                     | "push_u16_be"
@@ -3444,17 +3545,17 @@ impl CheckerCtx {
                         vec![mk_param("self", self_ty, true), mk_param("val", named_ty("AnyInt"), false)],
                         None,
                     )),
-                    "read_u16_le" | "read_u16_be" => Some(mk_fn(
+                    "read_u16_le" | "read_u16_be" => Some(mk_nh_fn(
                         method_name,
                         vec![mk_param("self", self_ty, false), mk_param("off", named_ty("AnyInt"), false)],
                         Some(named_ty("UInt16")),
                     )),
-                    "read_u32_le" | "read_u32_be" => Some(mk_fn(
+                    "read_u32_le" | "read_u32_be" => Some(mk_nh_fn(
                         method_name,
                         vec![mk_param("self", self_ty, false), mk_param("off", named_ty("AnyInt"), false)],
                         Some(named_ty("UInt32")),
                     )),
-                    "read_u64_le" | "read_u64_be" => Some(mk_fn(
+                    "read_u64_le" | "read_u64_be" => Some(mk_nh_fn(
                         method_name,
                         vec![mk_param("self", self_ty, false), mk_param("off", named_ty("AnyInt"), false)],
                         Some(named_ty("UInt64")),
@@ -3488,6 +3589,17 @@ impl CheckerCtx {
                         ],
                         None,
                     )),
+                    "copy_range" => Some(mk_fn(
+                        "copy_range",
+                        vec![
+                            mk_param("self", self_ty.clone(), true),
+                            mk_param("dst_off", named_ty("AnyInt"), false),
+                            mk_param("src", self_ty, false),
+                            mk_param("src_off", named_ty("AnyInt"), false),
+                            mk_param("count", named_ty("AnyInt"), false),
+                        ],
+                        None,
+                    )),
                     "push_text" | "append_text" => Some(mk_fn(
                         method_name,
                         vec![mk_param("self", self_ty, true), mk_param("s", named_ty("Text"), false)],
@@ -3495,25 +3607,553 @@ impl CheckerCtx {
                     )),
                     "clear" => Some(mk_fn("clear", vec![mk_param("self", self_ty, true)], None)),
                     "to_text" => Some(mk_fn("to_text", vec![mk_param("self", self_ty, false)], Some(named_ty("Text")))),
+                    "slice_to_text" => Some(mk_fn(
+                        "slice_to_text",
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("start", named_ty("AnyInt"), false),
+                            mk_param("end", named_ty("AnyInt"), false),
+                        ],
+                        Some(named_ty("Text")),
+                    )),
+                    "eq_range" => Some(mk_nh_fn(
+                        "eq_range",
+                        vec![
+                            mk_param("self", self_ty.clone(), false),
+                            mk_param("off", named_ty("AnyInt"), false),
+                            mk_param("other", self_ty, false),
+                            mk_param("other_off", named_ty("AnyInt"), false),
+                            mk_param("count", named_ty("AnyInt"), false),
+                        ],
+                        Some(named_ty("Bool")),
+                    )),
+                    "eq_text_range" => Some(mk_nh_fn(
+                        "eq_text_range",
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("off", named_ty("AnyInt"), false),
+                            mk_param("count", named_ty("AnyInt"), false),
+                            mk_param("s", named_ty("Text"), false),
+                        ],
+                        Some(named_ty("Bool")),
+                    )),
                     _ => None,
                 }
             }
             "Text" => {
                 let self_ty = named_ty("Text");
                 match method_name {
-                    "len" => Some(mk_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
-                    "is_empty" => Some(mk_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
-                    "byte_at" => Some(mk_fn(
+                    "len" => Some(mk_nh_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_empty" => Some(mk_nh_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "byte_at" => Some(mk_nh_fn(
                         "byte_at",
                         vec![mk_param("self", self_ty, false), mk_param("idx", named_ty("AnyInt"), false)],
                         Some(named_ty("Int")),
                     )),
                     "to_bytes" => Some(mk_fn("to_bytes", vec![mk_param("self", self_ty, false)], Some(named_ty("Bytes")))),
+                    "as_cstr_ptr" => Some(mk_nh_fn(
+                        "as_cstr_ptr",
+                        vec![mk_param("self", self_ty, false)],
+                        Some(generic_ty("Ptr", vec![named_ty("UInt8")])),
+                    )),
+                    _ => None,
+                }
+            }
+            "Bool" => {
+                let self_ty = named_ty("Bool");
+                match method_name {
+                    "to_text" => Some(mk_fn("to_text", vec![mk_param("self", self_ty, false)], Some(named_ty("Text")))),
+                    _ => None,
+                }
+            }
+            "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte" => {
+                let self_ty = named_ty(type_name);
+                match method_name {
+                    "to_text" => Some(mk_fn("to_text", vec![mk_param("self", self_ty, false)], Some(named_ty("Text")))),
+                    "clz" | "ctz" | "popcnt" => Some(mk_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false)],
+                        Some(named_ty("Int")),
+                    )),
+                    "bswap" => {
+                        let bswap_ret = match type_name {
+                            "UInt16" | "Int16" => named_ty("UInt16"),
+                            "UInt32" | "Int32" => named_ty("UInt32"),
+                            _ => named_ty("UInt64"),
+                        };
+                        Some(mk_nh_fn("bswap", vec![mk_param("self", self_ty, false)], Some(bswap_ret)))
+                    }
+                    "rotl" | "rotr" => Some(mk_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false), mk_param("k", named_ty("AnyInt"), false)],
+                        Some(named_ty("UInt64")),
+                    )),
+                    "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub" => {
+                        Some(mk_nh_fn(
+                            method_name,
+                            vec![mk_param("self", self_ty.clone(), false), mk_param("rhs", named_ty("AnyInt"), false)],
+                            Some(self_ty),
+                        ))
+                    }
+                    _ => None,
+                }
+            }
+            "Float" | "Float64" => {
+                let self_ty = named_ty("Float");
+                match method_name {
+                    "to_text" => Some(mk_fn("to_text", vec![mk_param("self", self_ty, false)], Some(named_ty("Text")))),
+                    "to_bits" => Some(mk_nh_fn("to_bits", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_nan" | "is_finite" => Some(mk_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false)],
+                        Some(named_ty("Bool")),
+                    )),
+                    "abs" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tanh" => Some(mk_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty.clone(), false)],
+                        Some(self_ty),
+                    )),
+                    "pow" => Some(mk_nh_fn(
+                        "pow",
+                        vec![mk_param("self", self_ty.clone(), false), mk_param("y", self_ty.clone(), false)],
+                        Some(self_ty),
+                    )),
+                    "fma" => Some(mk_nh_fn(
+                        "fma",
+                        vec![
+                            mk_param("self", self_ty.clone(), false),
+                            mk_param("b", self_ty.clone(), false),
+                            mk_param("c", self_ty.clone(), false),
+                        ],
+                        Some(self_ty),
+                    )),
+                    _ => None,
+                }
+            }
+            "Float32" => {
+                let self_ty = named_ty("Float32");
+                match method_name {
+                    "to_text" => Some(mk_fn("to_text", vec![mk_param("self", self_ty, false)], Some(named_ty("Text")))),
+                    "to_bits" => Some(mk_nh_fn("to_bits", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_nan" | "is_finite" => Some(mk_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false)],
+                        Some(named_ty("Bool")),
+                    )),
+                    "abs" | "sqrt" | "rsqrt" | "exp" | "ln" | "sin" | "cos" | "tanh" => Some(mk_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty.clone(), false)],
+                        Some(self_ty),
+                    )),
+                    "pow" => Some(mk_nh_fn(
+                        "pow",
+                        vec![mk_param("self", self_ty.clone(), false), mk_param("y", self_ty.clone(), false)],
+                        Some(self_ty),
+                    )),
+                    "fma" => Some(mk_nh_fn(
+                        "fma",
+                        vec![
+                            mk_param("self", self_ty.clone(), false),
+                            mk_param("b", self_ty.clone(), false),
+                            mk_param("c", self_ty.clone(), false),
+                        ],
+                        Some(self_ty),
+                    )),
+                    _ => None,
+                }
+            }
+            "Ptr" | "MutPtr" => {
+                let inner = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let self_ty = generic_ty(type_name, vec![inner.clone()]);
+                match method_name {
+                    "is_null" => Some(mk_nh_fn("is_null", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    "add" => Some(mk_unsafe_nh_fn(
+                        "add",
+                        vec![mk_param("self", self_ty.clone(), false), mk_param("n", named_ty("AnyInt"), false)],
+                        Some(self_ty),
+                    )),
+                    "read" | "read_volatile" => Some(mk_unsafe_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false)],
+                        Some(inner),
+                    )),
+                    "write" | "write_volatile" if type_name == "MutPtr" => Some(mk_unsafe_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false), mk_param("val", inner, false)],
+                        None,
+                    )),
+                    _ => None,
+                }
+            }
+            "AtomicInt" => {
+                let self_ty = named_ty("AtomicInt");
+                match method_name {
+                    "load" => Some(mk_impure_fn(
+                        "load",
+                        vec![mk_param("self", self_ty, false), mk_param("ord", named_ty("AnyInt"), false)],
+                        Some(named_ty("Int")),
+                    )),
+                    "store" => Some(mk_impure_fn(
+                        "store",
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("val", named_ty("AnyInt"), false),
+                            mk_param("ord", named_ty("AnyInt"), false),
+                        ],
+                        None,
+                    )),
+                    "fetch_add" | "fetch_sub" | "swap" => Some(mk_impure_fn(
+                        method_name,
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("val", named_ty("AnyInt"), false),
+                            mk_param("ord", named_ty("AnyInt"), false),
+                        ],
+                        Some(named_ty("Int")),
+                    )),
+                    "cas" => Some(mk_impure_fn(
+                        "cas",
+                        vec![
+                            mk_param("self", self_ty, false),
+                            mk_param("expected", named_ty("AnyInt"), false),
+                            mk_param("desired", named_ty("AnyInt"), false),
+                            mk_param("ord", named_ty("AnyInt"), false),
+                        ],
+                        Some(named_ty("Bool")),
+                    )),
+                    _ => None,
+                }
+            }
+            "Mutex" => {
+                let inner = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let self_ty = generic_ty("Mutex", vec![inner.clone()]);
+                match method_name {
+                    "lock" | "unlock" => Some(mk_impure_fn(method_name, vec![mk_param("self", self_ty, false)], None)),
+                    "get" => Some(mk_impure_fn("get", vec![mk_param("self", self_ty, false)], Some(inner))),
+                    "set" => Some(mk_impure_fn(
+                        "set",
+                        vec![mk_param("self", self_ty, false), mk_param("val", inner, false)],
+                        None,
+                    )),
+                    _ => None,
+                }
+            }
+            "Channel" => {
+                let inner = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let self_ty = generic_ty("Channel", vec![inner.clone()]);
+                match method_name {
+                    "send" | "try_send" => Some(mk_impure_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false), mk_param("val", inner, false)],
+                        Some(named_ty("Bool")),
+                    )),
+                    "recv" | "try_recv" => Some(mk_impure_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false)],
+                        Some(generic_ty("Option", vec![inner])),
+                    )),
+                    "close" => Some(mk_impure_fn("close", vec![mk_param("self", self_ty, false)], None)),
+                    _ => None,
+                }
+            }
+            "Weak" => {
+                let inner = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                let self_ty = generic_ty("Weak", vec![inner.clone()]);
+                match method_name {
+                    "upgrade" => Some(mk_impure_fn(
+                        "upgrade",
+                        vec![mk_param("self", self_ty, false)],
+                        Some(generic_ty("Option", vec![inner])),
+                    )),
+                    "is_alive" => Some(mk_impure_fn(
+                        "is_alive",
+                        vec![mk_param("self", self_ty, false)],
+                        Some(named_ty("Bool")),
+                    )),
                     _ => None,
                 }
             }
             _ => None,
         }
+    }
+
+    #[inline(never)]
+    fn builtin_core_assoc_method(&self, type_name: &str, method_name: &str) -> Vec<FnDecl> {
+        let mk_param = |name: &str, ty: TypeExpr| ParamDecl {
+            is_inout: false,
+            is_comptime: false,
+            is_variadic: false,
+            name: name.into(),
+            ty,
+            predicate: None,
+            default: None,
+            span: Span::default(),
+        };
+        let no_heap_attr = || Attr {
+            name: "mem.no_heap".into(),
+            source_name: None,
+            args: Vec::new(),
+            span: Span::default(),
+        };
+        let mk_fn = |name: &str,
+                     tps: Vec<&str>,
+                     params: Vec<ParamDecl>,
+                     ret_ty: TypeExpr,
+                     is_pure: bool,
+                     is_unsafe: bool,
+                     no_heap: bool| FnDecl {
+            attrs: if no_heap { vec![no_heap_attr()] } else { Vec::new() },
+            is_pub: true,
+            is_pub_pkg: false,
+            is_pure,
+            is_async: false,
+            is_test: false,
+            is_unsafe,
+            is_comptime: false,
+            is_ghost: false,
+            name: name.into(),
+            type_params: tps.into_iter().map(String::from).collect(),
+            type_param_bounds: BTreeMap::new(),
+            type_param_where: BTreeMap::new(),
+            params,
+            ret_ty: Some(ret_ty),
+            effects: Vec::new(),
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            body: Block {
+                stmts: Vec::new(),
+                tail: None,
+                span: Span::default(),
+            },
+            span: Span::default(),
+        };
+        match (type_name, method_name) {
+            ("List", "filled") => vec![mk_fn(
+                "filled",
+                vec!["T"],
+                vec![mk_param("n", named_ty("AnyInt")), mk_param("val", named_ty("T"))],
+                generic_ty("List", vec![named_ty("T")]),
+                true,
+                false,
+                false,
+            )],
+            ("Bytes", "new") => vec![
+                mk_fn("new", vec![], vec![], named_ty("Bytes"), true, false, false),
+                mk_fn(
+                    "new",
+                    vec![],
+                    vec![mk_param("cap", named_ty("AnyInt"))],
+                    named_ty("Bytes"),
+                    true,
+                    false,
+                    false,
+                ),
+            ],
+            ("Bytes", "filled") => vec![mk_fn(
+                "filled",
+                vec![],
+                vec![mk_param("n", named_ty("AnyInt")), mk_param("byte", named_ty("AnyInt"))],
+                named_ty("Bytes"),
+                true,
+                false,
+                false,
+            )],
+            ("Bytes", "from_text") => vec![mk_fn(
+                "from_text",
+                vec![],
+                vec![mk_param("s", named_ty("Text"))],
+                named_ty("Bytes"),
+                true,
+                false,
+                false,
+            )],
+            ("Text", "from_int") => vec![mk_fn(
+                "from_int",
+                vec![],
+                vec![mk_param("n", named_ty("AnyInt"))],
+                named_ty("Text"),
+                true,
+                false,
+                false,
+            )],
+            ("Text", "from_float") => vec![mk_fn(
+                "from_float",
+                vec![],
+                vec![mk_param("x", named_ty("Float"))],
+                named_ty("Text"),
+                true,
+                false,
+                false,
+            )],
+            ("Text", "from_f32") => vec![mk_fn(
+                "from_f32",
+                vec![],
+                vec![mk_param("x", named_ty("Float32"))],
+                named_ty("Text"),
+                true,
+                false,
+                false,
+            )],
+            ("Text", "from_byte") => vec![mk_fn(
+                "from_byte",
+                vec![],
+                vec![mk_param("b", named_ty("AnyInt"))],
+                named_ty("Text"),
+                true,
+                false,
+                false,
+            )],
+            ("Text", "from_cstr") => vec![mk_fn(
+                "from_cstr",
+                vec![],
+                vec![mk_param("ptr", named_ty("Any"))],
+                named_ty("Text"),
+                false,
+                true,
+                false,
+            )],
+            ("Float" | "Float64", "from_bits") => vec![mk_fn(
+                "from_bits",
+                vec![],
+                vec![mk_param("bits", named_ty("AnyInt"))],
+                named_ty("Float"),
+                true,
+                false,
+                true,
+            )],
+            ("Float" | "Float64", "parse_lossy") => vec![mk_fn(
+                "parse_lossy",
+                vec![],
+                vec![mk_param("s", named_ty("Text"))],
+                named_ty("Float"),
+                true,
+                false,
+                true,
+            )],
+            ("Float32", "from_bits") => vec![mk_fn(
+                "from_bits",
+                vec![],
+                vec![mk_param("bits", named_ty("AnyInt"))],
+                named_ty("Float32"),
+                true,
+                false,
+                true,
+            )],
+            ("Float32", "parse_lossy") => vec![mk_fn(
+                "parse_lossy",
+                vec![],
+                vec![mk_param("s", named_ty("Text"))],
+                named_ty("Float32"),
+                true,
+                false,
+                true,
+            )],
+            ("Ptr", "null") => vec![mk_fn(
+                "null",
+                vec!["T"],
+                vec![],
+                generic_ty("Ptr", vec![named_ty("T")]),
+                true,
+                false,
+                true,
+            )],
+            ("Ptr", "of") => vec![mk_fn(
+                "of",
+                vec!["T"],
+                vec![mk_param("val", named_ty("T"))],
+                generic_ty("Ptr", vec![named_ty("T")]),
+                true,
+                false,
+                true,
+            )],
+            ("MutPtr", "null") => vec![mk_fn(
+                "null",
+                vec!["T"],
+                vec![],
+                generic_ty("MutPtr", vec![named_ty("T")]),
+                true,
+                false,
+                true,
+            )],
+            ("MutPtr", "of") => vec![mk_fn(
+                "of",
+                vec!["T"],
+                vec![mk_param("val", named_ty("T"))],
+                generic_ty("MutPtr", vec![named_ty("T")]),
+                true,
+                false,
+                true,
+            )],
+            ("AtomicInt", "new") => vec![mk_fn(
+                "new",
+                vec![],
+                vec![mk_param("val", named_ty("AnyInt"))],
+                named_ty("AtomicInt"),
+                false,
+                false,
+                false,
+            )],
+            ("Mutex", "new") => vec![mk_fn(
+                "new",
+                vec!["T"],
+                vec![mk_param("val", named_ty("T"))],
+                generic_ty("Mutex", vec![named_ty("T")]),
+                false,
+                false,
+                false,
+            )],
+            ("Channel", "new") => vec![mk_fn(
+                "new",
+                vec!["T"],
+                vec![],
+                generic_ty("Channel", vec![named_ty("T")]),
+                false,
+                false,
+                false,
+            )],
+            ("Channel", "bounded") => vec![mk_fn(
+                "bounded",
+                vec!["T"],
+                vec![mk_param("cap", named_ty("AnyInt"))],
+                generic_ty("Channel", vec![named_ty("T")]),
+                false,
+                false,
+                false,
+            )],
+            ("Weak", "new") => vec![mk_fn(
+                "new",
+                vec!["T"],
+                vec![mk_param("val", named_ty("T"))],
+                generic_ty("Weak", vec![named_ty("T")]),
+                false,
+                false,
+                false,
+            )],
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn cur_file_enforces_intrinsic_firewall(&self, span: Span) -> bool {
+        let fid = if span.file_id != 0 {
+            span.file_id as usize
+        } else {
+            self.cur_file_id as usize
+        };
+        let Some(path) = self.source_files.get(fid) else {
+            return false;
+        };
+        if path.is_empty() || path.starts_with('<') {
+            return false;
+        }
+        let norm = path.replace('\\', "/");
+        if norm.starts_with("std/") || norm.contains("/std/") {
+            return false;
+        }
+        if norm.starts_with("examples/bootstrap/") || norm.contains("/examples/bootstrap/") {
+            return false;
+        }
+        true
     }
 
     fn resolve_method_sig(&self, recv_ty: &TypeExpr, method_name: &str) -> Option<FnDecl> {
@@ -3548,7 +4188,7 @@ impl CheckerCtx {
                 return vec![m.clone()];
             }
         }
-        Vec::new()
+        self.builtin_core_assoc_method(type_name, method_name)
     }
 
     fn match_overload_arg_rank(

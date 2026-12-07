@@ -7,6 +7,7 @@ import std.text.text
 import std.sync.sync
 import std.net.http
 import std.web.app as webapp
+import std.os.net
 
 @test
 fn test_ai_studio_png_encoder_pbr_raytracer_and_openai_api() {
@@ -14,11 +15,11 @@ fn test_ai_studio_png_encoder_pbr_raytracer_and_openai_api() {
     let png = render_prompt_pbr_png("cyber neon futuristic gallery", 64, 64)
     assert png.len() > 64 * 64 * 3
     // PNG 8-byte magic header: 137 80 78 71 13 10 26 10
-    assert (bytes_get(png, 0) as Int) == 137 && (bytes_get(png, 1) as Int) == 80
-    assert (bytes_get(png, 2) as Int) == 78 && (bytes_get(png, 3) as Int) == 71
+    assert (png[0] as Int) == 137 && (png[1] as Int) == 80
+    assert (png[2] as Int) == 78 && (png[3] as Int) == 71
     // IHDR chunk tag at bytes 12..15 ('I','H','D','R')
-    assert (bytes_get(png, 12) as Int) == 73 && (bytes_get(png, 13) as Int) == 72
-    assert (bytes_get(png, 14) as Int) == 68 && (bytes_get(png, 15) as Int) == 82
+    assert (png[12] as Int) == 73 && (png[13] as Int) == 72
+    assert (png[14] as Int) == 68 && (png[15] as Int) == 82
 
     // 2. Verify OpenAI Chat & Image payload parsing + refinement clamping
     let (m1, p1, max1, st1, err1) = parse_chat_payload("{\"model\":\"llama-3.2\",\"stream\":true,\"max_tokens\":9999,\"messages\":[{\"role\":\"user\",\"content\":\"hello taut\"}]}")
@@ -43,15 +44,15 @@ fn test_ai_studio_png_encoder_pbr_raytracer_and_openai_api() {
             let (_, json_resp) = generate_native_image_json(prompt, w, h, "/images/1.png")
             ctx.json_raw(200, json_resp)
         })
-    let port_box = atomic_new(0)
-    let stop_flag = atomic_new(0)
+    let port_box = AtomicInt.new(0)
+    let stop_flag = AtomicInt.new(0)
     let srv = sync.thread_start(|| app.serve("127.0.0.1:0", 2, port_box, stop_flag))
     var port = 0
     while port == 0 {
         port = port_box.load(sync.ORDER_SEQ_CST)
         if port == 0 { sync.sleep_ms(2) }
     }
-    var conn = match http.http_connect("127.0.0.1:" ++ text.int_to_text(port)) {
+    var conn = match http.http_connect("127.0.0.1:" ++ text.from_int(port)) {
         Ok(c) => c
         Err(_) => {
             stop_flag.store(1, sync.ORDER_SEQ_CST)
@@ -68,7 +69,7 @@ fn test_ai_studio_png_encoder_pbr_raytracer_and_openai_api() {
         Ok(r) => { assert r.status == 200 && r.body.contains("\"b64_json\":\"iVBORw0KGgo") }
         Err(_) => { assert false }
     }
-    net_close(conn.fd)
+    net.raw_close(conn.fd)
     stop_flag.store(1, sync.ORDER_SEQ_CST)
     srv.join()
 }

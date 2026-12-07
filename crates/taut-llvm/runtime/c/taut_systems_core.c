@@ -52,6 +52,17 @@ int64_t taut_gpu_sin(int64_t x) { return tn_f32_to_i64(sinf(tn_u32_to_f32((uint3
 int64_t taut_gpu_pow(int64_t a, int64_t b) { return tn_f32_to_i64(powf(tn_u32_to_f32((uint32_t)a), tn_u32_to_f32((uint32_t)b))); }
 int64_t taut_gpu_tanh(int64_t x) { return tn_f32_to_i64(tanhf(tn_u32_to_f32((uint32_t)x))); }
 
+static inline double tn_i64_to_f64(int64_t bits) { double d; memcpy(&d, &bits, 8); return d; }
+static inline int64_t tn_f64_to_i64(double d) { int64_t bits; memcpy(&bits, &d, 8); return bits; }
+int64_t taut_math_sqrt(int64_t x) { return tn_f64_to_i64(sqrt(tn_i64_to_f64(x))); }
+int64_t taut_math_exp(int64_t x) { return tn_f64_to_i64(exp(tn_i64_to_f64(x))); }
+int64_t taut_math_log(int64_t x) { return tn_f64_to_i64(log(tn_i64_to_f64(x))); }
+int64_t taut_math_sin(int64_t x) { return tn_f64_to_i64(sin(tn_i64_to_f64(x))); }
+int64_t taut_math_cos(int64_t x) { return tn_f64_to_i64(cos(tn_i64_to_f64(x))); }
+int64_t taut_math_tanh(int64_t x) { return tn_f64_to_i64(tanh(tn_i64_to_f64(x))); }
+int64_t taut_math_pow(int64_t a, int64_t b) { return tn_f64_to_i64(pow(tn_i64_to_f64(a), tn_i64_to_f64(b))); }
+int64_t taut_math_fma(int64_t a, int64_t b, int64_t c) { return tn_f64_to_i64(fma(tn_i64_to_f64(a), tn_i64_to_f64(b), tn_i64_to_f64(c))); }
+
 int64_t taut_cstr_to_text(int64_t ptr) {
     if (ptr == 0) return taut_text_new(0, 0);
     const char* cs = (const char*)(uintptr_t)ptr;

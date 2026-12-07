@@ -37,7 +37,7 @@ pub pure fn utf8_count_codepoints(s Text) Int {
     var i = 0
     var cnt = 0
     while i < n {
-        let step = utf8_char_len(byte_at(s, i))
+        let step = utf8_char_len(s.byte_at(i))
         i += if step > 0 { step } else { 1 }
         cnt += 1
     }
@@ -49,7 +49,7 @@ pure fn g2p_fnv1a_text(s Text) Int {
     let n = len(s)
     var i = 0
     while i < n {
-        h = ((h ^ byte_at(s, i)) * 16777619) & 2147483647
+        h = ((h ^ s.byte_at(i)) * 16777619) & 2147483647
         i += 1
     }
     h
@@ -59,7 +59,7 @@ pure fn g2p_fnv1a_bytes_slice(buf Bytes, off Int, slen Int) Int {
     var h = 2166136261
     var i = 0
     while i < slen {
-        h = ((h ^ (bytes_get(buf, off + i) as Int)) * 16777619) & 2147483647
+        h = ((h ^ (buf[off + i] as Int)) * 16777619) & 2147483647
         i += 1
     }
     h
@@ -69,7 +69,7 @@ pure fn bytes_slice_eq_text(buf Bytes, off Int, slen Int, s Text) Bool {
     if slen != len(s) { return false }
     var i = 0
     while i < slen {
-        if (bytes_get(buf, off + i) as Int) != byte_at(s, i) {
+        if (buf[off + i] as Int) != s.byte_at(i) {
             return false
         }
         i += 1
@@ -81,26 +81,26 @@ pure fn text_slice(s Text, start Int, end_excl Int) Text {
     let n = len(s)
     let st = if start < 0 { 0 } else if start > n { n } else { start }
     let en = if end_excl < st { st } else if end_excl > n { n } else { end_excl }
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     var i = st
     while i < en {
-        buf_push_byte(h, byte_at(s, i))
+        h.push_byte(s.byte_at(i))
         i += 1
     }
-    buf_finish(h)
+    h.finish()
 }
 
 pure fn to_lower_ascii(s Text) Text {
     let n = len(s)
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     var i = 0
     while i < n {
-        let b = byte_at(s, i)
+        let b = s.byte_at(i)
         let lb = if b >= b'A' && b <= b'Z' { b + 32 } else { b }
-        buf_push_byte(h, lb)
+        h.push_byte(lb)
         i += 1
     }
-    buf_finish(h)
+    h.finish()
 }
 
 pure fn g2p_is_ascii_alpha(b Int) Bool {
@@ -120,7 +120,7 @@ pure fn is_all_upper_alpha(s Text) Bool {
     if n < 2 { return false }
     var i = 0
     while i < n {
-        if !g2p_is_ascii_upper(byte_at(s, i)) { return false }
+        if !g2p_is_ascii_upper(s.byte_at(i)) { return false }
         i += 1
     }
     true
@@ -131,7 +131,7 @@ pure fn is_all_digits(s Text) Bool {
     if n == 0 { return false }
     var i = 0
     while i < n {
-        if !g2p_is_ascii_digit(byte_at(s, i)) { return false }
+        if !g2p_is_ascii_digit(s.byte_at(i)) { return false }
         i += 1
     }
     true
@@ -142,7 +142,7 @@ pure fn parse_uint(s Text) Int {
     let n = len(s)
     var i = 0
     while i < n {
-        let b = byte_at(s, i)
+        let b = s.byte_at(i)
         if b >= b'0' && b <= b'9' {
             v = v * 10 + (b - 48)
         }
@@ -158,27 +158,27 @@ pure fn text_ends_with(s Text, suf Text) Bool {
     let off = ns - nf
     var i = 0
     while i < nf {
-        if byte_at(s, off + i) != byte_at(suf, i) { return false }
+        if s.byte_at(off + i) != suf.byte_at(i) { return false }
         i += 1
     }
     true
 }
 
-pure fn push_utf8_cp(h Int, cp Int) {
+pure fn push_utf8_cp(h builder.TextBuilder, cp Int) {
     if cp < 128 {
-        buf_push_byte(h, cp)
+        h.push_byte(cp)
     } else if cp < 2048 {
-        buf_push_byte(h, 192 | (cp >> 6))
-        buf_push_byte(h, 128 | (cp & 63))
+        h.push_byte(192 | (cp >> 6))
+        h.push_byte(128 | (cp & 63))
     } else if cp < 65536 {
-        buf_push_byte(h, 224 | (cp >> 12))
-        buf_push_byte(h, 128 | ((cp >> 6) & 63))
-        buf_push_byte(h, 128 | (cp & 63))
+        h.push_byte(224 | (cp >> 12))
+        h.push_byte(128 | ((cp >> 6) & 63))
+        h.push_byte(128 | (cp & 63))
     } else {
-        buf_push_byte(h, 240 | (cp >> 18))
-        buf_push_byte(h, 128 | ((cp >> 12) & 63))
-        buf_push_byte(h, 128 | ((cp >> 6) & 63))
-        buf_push_byte(h, 128 | (cp & 63))
+        h.push_byte(240 | (cp >> 18))
+        h.push_byte(128 | ((cp >> 12) & 63))
+        h.push_byte(128 | ((cp >> 6) & 63))
+        h.push_byte(128 | (cp & 63))
     }
 }
 
@@ -205,7 +205,7 @@ pub record KokoroVocab {
 pure fn g2p_skip_ws(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = buf[i] as Int
         if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' { i += 1 } else { break }
     }
     i
@@ -213,41 +213,41 @@ pure fn g2p_skip_ws(buf Bytes, n Int, p Int) Int {
 
 pure fn g2p_parse_json_str(buf Bytes, n Int, p Int) (Text, Int) {
     var i = g2p_skip_ws(buf, n, p)
-    if i >= n || (bytes_get(buf, i) as Int) != 34 { return ("", i) }
+    if i >= n || (buf[i] as Int) != 34 { return ("", i) }
     i += 1
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = buf[i] as Int
         if b == b'"' {
-            return (buf_finish(h), i + 1)
+            return (h.finish(), i + 1)
         }
         if b == b'\\' && i + 1 < n {
-            let nb = bytes_get(buf, i + 1) as Int
+            let nb = buf[i + 1] as Int
             if nb == 117 && i + 5 < n {
                 // \uXXXX
-                let cp = (hex_val(bytes_get(buf, i + 2) as Int) << 12) |
-                         (hex_val(bytes_get(buf, i + 3) as Int) << 8) |
-                         (hex_val(bytes_get(buf, i + 4) as Int) << 4) |
-                         hex_val(bytes_get(buf, i + 5) as Int)
+                let cp = (hex_val(buf[i + 2] as Int) << 12) |
+                         (hex_val(buf[i + 3] as Int) << 8) |
+                         (hex_val(buf[i + 4] as Int) << 4) |
+                         hex_val(buf[i + 5] as Int)
                 push_utf8_cp(h, cp)
                 i += 6
-            } else if nb == 110 { buf_push_byte(h, 10); i += 2 }
-            else if nb == 114 { buf_push_byte(h, 13); i += 2 }
-            else if nb == 116 { buf_push_byte(h, 9); i += 2 }
-            else { buf_push_byte(h, nb); i += 2 }
+            } else if nb == 110 { h.push_byte(10); i += 2 }
+            else if nb == 114 { h.push_byte(13); i += 2 }
+            else if nb == 116 { h.push_byte(9); i += 2 }
+            else { h.push_byte(nb); i += 2 }
         } else {
-            buf_push_byte(h, b)
+            h.push_byte(b)
             i += 1
         }
     }
-    (buf_finish(h), i)
+    (h.finish(), i)
 }
 
 pure fn g2p_parse_json_int(buf Bytes, n Int, p Int) (Int, Int) {
     var i = g2p_skip_ws(buf, n, p)
     var val = 0
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = buf[i] as Int
         if b >= b'0' && b <= b'9' {
             val = val * 10 + (b - 48)
             i += 1
@@ -261,7 +261,7 @@ pure fn g2p_parse_json_int(buf Bytes, n Int, p Int) (Int, Int) {
 pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
     var i = g2p_skip_ws(buf, n, p)
     if i >= n { return n }
-    let b = bytes_get(buf, i) as Int
+    let b = buf[i] as Int
     if b == b'"' {
         let (_, np) = g2p_parse_json_str(buf, n, i)
         return np
@@ -272,7 +272,7 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
         var depth = 0
         var in_str = false
         while i < n {
-            let c = bytes_get(buf, i) as Int
+            let c = buf[i] as Int
             if in_str {
                 if c == b'\\' { i += 2 }
                 else if c == b'"' { in_str = false; i += 1 }
@@ -290,7 +290,7 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
         return i
     }
     while i < n {
-        let c = bytes_get(buf, i) as Int
+        let c = buf[i] as Int
         if c == b',' || c == b'}' || c == b']' || c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' { return i }
         i += 1
     }
@@ -301,40 +301,40 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
 pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
     let n = cfg_bytes.len()
     var p = g2p_skip_ws(cfg_bytes, n, 0)
-    if p >= n || (bytes_get(cfg_bytes, p) as Int) != 123 {
+    if p >= n || (cfg_bytes[p] as Int) != 123 {
         return Err("Kokoro config.json does not start with '{'")
     }
     p += 1
 
     var keys List[Text] = []
     var ids List[Int] = []
-    var buckets List[Int] = list_filled(VOCAB_HASH_SIZE, 0)
+    var buckets List[Int] = List.filled(VOCAB_HASH_SIZE, 0)
     var found = false
 
     while p < n {
         p = g2p_skip_ws(cfg_bytes, n, p)
         if p >= n { break }
-        let ch = bytes_get(cfg_bytes, p) as Int
+        let ch = cfg_bytes[p] as Int
         if ch == b'}' { break }
         if ch == b',' { p += 1; continue }
 
         let (k, p1) = g2p_parse_json_str(cfg_bytes, n, p)
         p = g2p_skip_ws(cfg_bytes, n, p1)
-        if p < n && (bytes_get(cfg_bytes, p) as Int) == 58 { p += 1 }
+        if p < n && (cfg_bytes[p] as Int) == 58 { p += 1 }
         p = g2p_skip_ws(cfg_bytes, n, p)
 
-        if k == "vocab" && p < n && (bytes_get(cfg_bytes, p) as Int) == 123 {
+        if k == "vocab" && p < n && (cfg_bytes[p] as Int) == 123 {
             found = true
             p += 1
             while p < n {
                 p = g2p_skip_ws(cfg_bytes, n, p)
                 if p >= n { break }
-                let c2 = bytes_get(cfg_bytes, p) as Int
+                let c2 = cfg_bytes[p] as Int
                 if c2 == b'}' { p += 1; break }
                 if c2 == b',' { p += 1; continue }
                 let (vk, p2) = g2p_parse_json_str(cfg_bytes, n, p)
                 p = g2p_skip_ws(cfg_bytes, n, p2)
-                if p < n && (bytes_get(cfg_bytes, p) as Int) == 58 { p += 1 }
+                if p < n && (cfg_bytes[p] as Int) == 58 { p += 1 }
                 let (vid, p3) = g2p_parse_json_int(cfg_bytes, n, p)
                 p = p3
                 let idx = len(keys)
@@ -385,7 +385,7 @@ pub pure fn kokoro_phonemes_to_ids(vocab KokoroVocab, phonemes Text) List[Int] {
     let n = len(phonemes)
     var i = 0
     while i < n {
-        let clen = utf8_char_len(byte_at(phonemes, i))
+        let clen = utf8_char_len(phonemes.byte_at(i))
         let end_i = if i + clen <= n { i + clen } else { n }
         let sym = text_slice(phonemes, i, end_i)
         let tid = kokoro_vocab_lookup(vocab, sym)
@@ -427,17 +427,17 @@ pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
     var n_lines = 0
     var i = 0
     while i < n {
-        if (bytes_get(tsv, i) as Int) == 10 { n_lines += 1 }
+        if (tsv[i] as Int) == 10 { n_lines += 1 }
         i += 1
     }
-    if n > 0 && (bytes_get(tsv, n - 1) as Int) != 10 { n_lines += 1 }
+    if n > 0 && (tsv[n - 1] as Int) != 10 { n_lines += 1 }
 
     let cap = next_pow2_min(n_lines * 2 + n_lines / 2 + 16)
     let mask = cap - 1
-    var k_off List[Int] = list_filled(cap, -1)
-    var k_len List[Int] = list_filled(cap, 0)
-    var v_off List[Int] = list_filled(cap, 0)
-    var v_len List[Int] = list_filled(cap, 0)
+    var k_off List[Int] = List.filled(cap, -1)
+    var k_len List[Int] = List.filled(cap, 0)
+    var v_off List[Int] = List.filled(cap, 0)
+    var v_len List[Int] = List.filled(cap, 0)
     var count = 0
 
     var pos = 0
@@ -445,13 +445,13 @@ pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
         let line_start = pos
         var tab_pos = -1
         while pos < n {
-            let b = bytes_get(tsv, pos) as Int
+            let b = tsv[pos] as Int
             if b == b'\n' { break }
             if b == b'\t' && tab_pos < 0 { tab_pos = pos }
             pos += 1
         }
         var line_end = pos
-        if line_end > line_start && (bytes_get(tsv, line_end - 1) as Int) == 13 {
+        if line_end > line_start && (tsv[line_end - 1] as Int) == 13 {
             line_end -= 1
         }
         if tab_pos > line_start && tab_pos + 1 < line_end {
@@ -494,7 +494,7 @@ pub pure fn lexicon_lookup_exact(lex KokoroLexicon, word Text) Option[Text] {
         let ko = lex.k_off[slot]
         if ko < 0 { return None }
         if bytes_slice_eq_text(lex.raw, ko, lex.k_len[slot], word) {
-            return Some(bytes_slice_to_text(lex.raw, lex.v_off[slot], lex.v_off[slot] + lex.v_len[slot]))
+            return Some(lex.raw.slice_to_text(lex.v_off[slot], lex.v_off[slot] + lex.v_len[slot]))
         }
         slot = (slot + 1) & lex.mask
         pr += 1
@@ -644,7 +644,7 @@ pure fn last_utf8_sym(s Text) Text {
     var last_start = 0
     while i < n {
         last_start = i
-        let step = utf8_char_len(byte_at(s, i))
+        let step = utf8_char_len(s.byte_at(i))
         i += if step > 0 { step } else { 1 }
     }
     text_slice(s, last_start, n)
@@ -659,7 +659,7 @@ pure fn prev_last_utf8_sym(s Text) (Text, Text, Int) {
     while i < n {
         prev_start = last_start
         last_start = i
-        let step = utf8_char_len(byte_at(s, i))
+        let step = utf8_char_len(s.byte_at(i))
         i += if step > 0 { step } else { 1 }
     }
     let prev_sym = if last_start > prev_start { text_slice(s, prev_start, last_start) } else { "" }
@@ -726,25 +726,25 @@ pure fn morph_add_ing(stem Text) Text {
 /// Replaces all primary stress `ˈ` with secondary stress `ˌ` (used for acronym letter prefixing).
 pure fn demote_stress(s Text) Text {
     let n = len(s)
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     var i = 0
     while i < n {
-        let cl = utf8_char_len(byte_at(s, i))
+        let cl = utf8_char_len(s.byte_at(i))
         let en = if i + cl <= n { i + cl } else { n }
         let sym = text_slice(s, i, en)
         if sym == "ˈ" {
-            buf_push_byte(h, 203)
-            buf_push_byte(h, 140)
+            h.push_byte(203)
+            h.push_byte(140)
         } else {
             var j = i
             while j < en {
-                buf_push_byte(h, byte_at(s, j))
+                h.push_byte(s.byte_at(j))
                 j += 1
             }
         }
         i = if en > i { en } else { i + 1 }
     }
-    buf_finish(h)
+    h.finish()
 }
 
 /// Spells an all-caps acronym (`GPU` -> `ʤˌipˌijˈu`) matching Misaki's `get_NNP` stress convention!
@@ -777,10 +777,10 @@ pub pure fn english_lts_fallback(word Text) Text {
     var stressed = false
     var i = 0
     while i < n {
-        let b0 = byte_at(w, i)
-        let b1 = if i + 1 < n { byte_at(w, i + 1) } else { 0 }
-        let b2 = if i + 2 < n { byte_at(w, i + 2) } else { 0 }
-        let b3 = if i + 3 < n { byte_at(w, i + 3) } else { 0 }
+        let b0 = w.byte_at(i)
+        let b1 = if i + 1 < n { w.byte_at(i + 1) } else { 0 }
+        let b2 = if i + 2 < n { w.byte_at(i + 2) } else { 0 }
+        let b3 = if i + 3 < n { w.byte_at(i + 3) } else { 0 }
 
         // Common 4-letter suffixes: tion, sion
         if b0 == b't' && b1 == b'i' && b2 == b'o' && b3 == b'n' { tb.push("ʃən"); i += 4; continue }
@@ -994,19 +994,19 @@ pure fn tokenize_english(text Text) List[G2pTok] {
     let n = len(text)
     var i = 0
     while i < n {
-        let b = byte_at(text, i)
+        let b = text.byte_at(i)
         // Skip whitespace
         if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
             i += 1
             continue
         }
         // Em-dash UTF-8 `—` (E2 80 94) or ellipsis `…` (E2 80 A6) or smart quotes `“` / `”` (E2 80 9C / 9D)
-        if b == 226 && i + 2 < n && byte_at(text, i + 1) == 128 {
-            let b2 = byte_at(text, i + 2)
+        if b == 226 && i + 2 < n && text.byte_at(i + 1) == 128 {
+            let b2 = text.byte_at(i + 2)
             if b2 == 148 || b2 == 166 || b2 == 156 || b2 == 157 {
                 let sym = text_slice(text, i, i + 3)
                 i += 3
-                let has_sp = i < n && (byte_at(text, i) == b' ' || byte_at(text, i) == b'\n' || byte_at(text, i) == b'\t')
+                let has_sp = i < n && (text.byte_at(i) == b' ' || text.byte_at(i) == b'\n' || text.byte_at(i) == b'\t')
                 toks = push(toks, G2pTok { text = sym, is_punct = true, space_after = has_sp })
                 continue
             }
@@ -1017,47 +1017,47 @@ pure fn tokenize_english(text Text) List[G2pTok] {
         // ASCII word (letters + internal apostrophe for contractions)
         if g2p_is_ascii_alpha(b) {
             let st = i
-            let hb = buf_new()
+            let hb = builder.TextBuilder.new()
             while i < n {
-                let c = byte_at(text, i)
+                let c = text.byte_at(i)
                 if g2p_is_ascii_alpha(c) {
-                    buf_push_byte(hb, c)
+                    hb.push_byte(c)
                     i += 1
-                } else if c == b'\'' && i + 1 < n && g2p_is_ascii_alpha(byte_at(text, i + 1)) {
-                    buf_push_byte(hb, 39)
+                } else if c == b'\'' && i + 1 < n && g2p_is_ascii_alpha(text.byte_at(i + 1)) {
+                    hb.push_byte(39)
                     i += 1
-                } else if c == 226 && i + 3 < n && byte_at(text, i + 1) == 128 && byte_at(text, i + 2) == 153 && g2p_is_ascii_alpha(byte_at(text, i + 3)) {
+                } else if c == 226 && i + 3 < n && text.byte_at(i + 1) == 128 && text.byte_at(i + 2) == 153 && g2p_is_ascii_alpha(text.byte_at(i + 3)) {
                     // Normalize curly apostrophe `’` inside contractions to ASCII `'`
-                    buf_push_byte(hb, 39)
+                    hb.push_byte(39)
                     i += 3
                 } else {
                     break
                 }
             }
             st
-            let w = buf_finish(hb)
-            let has_sp = i < n && (byte_at(text, i) == b' ' || byte_at(text, i) == b'\n' || byte_at(text, i) == b'\t' || byte_at(text, i) == b'-')
+            let w = hb.finish()
+            let has_sp = i < n && (text.byte_at(i) == b' ' || text.byte_at(i) == b'\n' || text.byte_at(i) == b'\t' || text.byte_at(i) == b'-')
             toks = push(toks, G2pTok { text = w, is_punct = false, space_after = has_sp })
             continue
         }
         // Numbers (digits, optional commas between digits, optional decimal point)
         if g2p_is_ascii_digit(b) {
-            let hb = buf_new()
+            let hb = builder.TextBuilder.new()
             while i < n {
-                let c = byte_at(text, i)
+                let c = text.byte_at(i)
                 if g2p_is_ascii_digit(c) {
-                    buf_push_byte(hb, c)
+                    hb.push_byte(c)
                     i += 1
-                } else if c == b',' && i + 1 < n && g2p_is_ascii_digit(byte_at(text, i + 1)) {
+                } else if c == b',' && i + 1 < n && g2p_is_ascii_digit(text.byte_at(i + 1)) {
                     // Strip thousands comma inside numbers
                     i += 1
                 } else {
                     break
                 }
             }
-            let digits = buf_finish(hb)
+            let digits = hb.finish()
             let words = number_str_to_words(digits)
-            let has_sp = i < n && (byte_at(text, i) == b' ' || byte_at(text, i) == b'\n' || byte_at(text, i) == b'\t')
+            let has_sp = i < n && (text.byte_at(i) == b' ' || text.byte_at(i) == b'\n' || text.byte_at(i) == b'\t')
             var wi = 0
             while wi < len(words) {
                 let is_last = wi + 1 == len(words)
@@ -1070,15 +1070,15 @@ pure fn tokenize_english(text Text) List[G2pTok] {
         if is_punct_ascii(b) {
             let sym = text_slice(text, i, i + 1)
             i += 1
-            let has_sp = i < n && (byte_at(text, i) == b' ' || byte_at(text, i) == b'\n' || byte_at(text, i) == b'\t')
+            let has_sp = i < n && (text.byte_at(i) == b' ' || text.byte_at(i) == b'\n' || text.byte_at(i) == b'\t')
             toks = push(toks, G2pTok { text = sym, is_punct = true, space_after = has_sp })
             continue
         }
         // Hyphen `--` -> em-dash, single `-` acts as word separator
         if b == b'-' {
-            if i + 1 < n && byte_at(text, i + 1) == b'-' {
+            if i + 1 < n && text.byte_at(i + 1) == b'-' {
                 i += 2
-                let has_sp = i < n && byte_at(text, i) == b' '
+                let has_sp = i < n && text.byte_at(i) == b' '
                 toks = push(toks, G2pTok { text = "—", is_punct = true, space_after = has_sp })
             } else {
                 i += 1
@@ -1097,7 +1097,7 @@ pure fn first_phonetic_kind(ps Text) Int {
     let n = len(ps)
     var i = 0
     while i < n {
-        let cl = utf8_char_len(byte_at(ps, i))
+        let cl = utf8_char_len(ps.byte_at(i))
         let en = if i + cl <= n { i + cl } else { n }
         let sym = text_slice(ps, i, en)
         if is_ipa_vowel(sym) { return 1 }
@@ -1111,26 +1111,26 @@ pure fn first_phonetic_kind(ps Text) Int {
 /// Applies Misaki's US English post-normalization (`ɾ -> T`, `ʔ -> t`).
 pure fn normalize_us_flaps(ps Text) Text {
     let n = len(ps)
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     var i = 0
     while i < n {
-        let cl = utf8_char_len(byte_at(ps, i))
+        let cl = utf8_char_len(ps.byte_at(i))
         let en = if i + cl <= n { i + cl } else { n }
         let sym = text_slice(ps, i, en)
         if sym == "ɾ" {
-            buf_push_byte(h, 84) // 'T'
+            h.push_byte(84) // 'T'
         } else if sym == "ʔ" {
-            buf_push_byte(h, 116) // 't'
+            h.push_byte(116) // 't'
         } else {
             var j = i
             while j < en {
-                buf_push_byte(h, byte_at(ps, j))
+                h.push_byte(ps.byte_at(j))
                 j += 1
             }
         }
         i = if en > i { en } else { i + 1 }
     }
-    buf_finish(h)
+    h.finish()
 }
 
 pub record KokoroG2pResult {
@@ -1147,7 +1147,7 @@ pub pure fn kokoro_english_g2p(
 ) KokoroG2pResult {
     let toks = tokenize_english(text)
     let nt = len(toks)
-    var phs List[Text] = list_filled(nt, "")
+    var phs List[Text] = List.filled(nt, "")
 
     // Right-to-left pass (exact Misaki context propagation for `the`, `to`, `a`, `an`, `in`!)
     var future_vowel = -1 // -1 = none/punct, 0 = consonant, 1 = vowel

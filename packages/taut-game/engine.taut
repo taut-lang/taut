@@ -3,6 +3,7 @@
 
 import std.core.types
 import std.collections.store
+import std.text.builder
 
 pub record Transform2D {
     x Float
@@ -160,20 +161,20 @@ pub pure fn sys_broadphase_aabb(w GameWorld) types.NonNegative {
 /// Pure-Taut compile-time ECS system schedule reflection built via generic `fns_with_attr(attr_id(ecs_system))`.
 pub comptime fn build_ecs_schedule_manifest() Text {
     let syss = fns_with_attr(attr_id(ecs_system))
-    let b = buf_new()
-    buf_push_str(b, "pub pure fn registered_ecs_systems() List[Text] { [")
+    let b = builder.TextBuilder.new()
+    b.push("pub pure fn registered_ecs_systems() List[Text] { [")
     var i = 0
     while i < len(syss) {
-        if i > 0 { buf_push_str(b, ", ") }
-        buf_push_str(b, "\"")
-        buf_push_str(b, syss[i].arg)
-        buf_push_str(b, ":")
-        buf_push_str(b, syss[i].name)
-        buf_push_str(b, "\"")
+        if i > 0 { b.push(", ") }
+        b.push("\"")
+        b.push(syss[i].arg)
+        b.push(":")
+        b.push(syss[i].name)
+        b.push("\"")
         i += 1
     }
-    buf_push_str(b, "] }\n")
-    buf_finish(b)
+    b.push("] }\n")
+    b.finish()
 }
 
 build_ecs_schedule_manifest!()

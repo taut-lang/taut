@@ -21,6 +21,7 @@ import std.ui.openui
 import std.ui.layout
 import std.ui.scene as scn
 import std.gpu.window.window
+import std.os.env
 
 pure fn push_quad_f32(
     inout buf List[Float32],
@@ -89,11 +90,11 @@ fn render_gui_frame(
     }
     let doc = openui.openui_parse_stream(cur_src, stream_cursor >= len(full_src))
     var store = vd.ui_store_new()
-    store = vd.ui_store_set(store, "tps", text.int_to_text(tps) ++ "k/s")
-    store = vd.ui_store_set(store, "patches", text.int_to_text(patch_count) ++ " ops")
-    store = vd.ui_store_set(store, "b1", text.int_to_text(tps / 2))
-    store = vd.ui_store_set(store, "b2", text.int_to_text((tps * 3) / 4))
-    store = vd.ui_store_set(store, "b3", text.int_to_text(tps))
+    store = vd.ui_store_set(store, "tps", text.from_int(tps) ++ "k/s")
+    store = vd.ui_store_set(store, "patches", text.from_int(patch_count) ++ " ops")
+    store = vd.ui_store_set(store, "b1", text.from_int(tps / 2))
+    store = vd.ui_store_set(store, "b2", text.from_int((tps * 3) / 4))
+    store = vd.ui_store_set(store, "b3", text.from_int(tps))
 
     let vdom = openui.openui_to_vdom(doc, store)
     let safe_w = if win_w < 320 { 320 } else if win_w > 4096 { 4096 } else { win_w }
@@ -172,9 +173,9 @@ fn render_gui_frame(
             let l1 = if mode == 1 { "MA5 (" } else if mode == 2 { "API (" } else { "Web Wasm (" }
             let l2 = if mode == 1 { "MA20 (" } else if mode == 2 { "Sched (" } else { "ANSI TUI (" }
             let l3 = if mode == 1 { "Breakout (" } else if mode == 2 { "Etcd (" } else { "Metal GPU (" }
-            window.win_draw_text(l1 ++ text.int_to_text(tps / 2) ++ ")", rx + 20, ry + 10, 12, true, 15, 23, 42)
-            window.win_draw_text(l2 ++ text.int_to_text((tps * 3) / 4) ++ ")", rx + 20, ry + 40, 12, true, 15, 23, 42)
-            window.win_draw_text(l3 ++ text.int_to_text(tps) ++ ")", rx + 20, ry + 70, 12, true, 15, 23, 42)
+            window.win_draw_text(l1 ++ text.from_int(tps / 2) ++ ")", rx + 20, ry + 10, 12, true, 15, 23, 42)
+            window.win_draw_text(l2 ++ text.from_int((tps * 3) / 4) ++ ")", rx + 20, ry + 40, 12, true, 15, 23, 42)
+            window.win_draw_text(l3 ++ text.from_int(tps) ++ ")", rx + 20, ry + 70, 12, true, 15, 23, 42)
         }
         bi += 1
     }
@@ -196,7 +197,7 @@ fn render_gui_frame(
     window.win_draw_text("- Cool Down", 218, btn_y + 11, 14, true, 226, 232, 240)
     window.win_draw_text("Stream OpenUI", 384, btn_y + 11, 14, true, 15, 23, 42)
     window.win_draw_text("Switch Theme", 566, btn_y + 11, 14, true, 255, 255, 255)
-    window.win_draw_text("GPU: " ++ gpu_name ++ "  |  " ++ text.int_to_text(win_w) ++ "x" ++ text.int_to_text(win_h) ++ " Atlas  |  " ++ last_action, 42, foot_y + 7, 12, false, 148, 163, 184)
+    window.win_draw_text("GPU: " ++ gpu_name ++ "  |  " ++ text.from_int(win_w) ++ "x" ++ text.from_int(win_h) ++ " Atlas  |  " ++ last_action, 42, foot_y + 7, 12, false, 148, 163, 184)
 
     let bg_r = if theme == 1 { 10 } else { 11 }
     let bg_g = if theme == 1 { 24 } else { 17 }
@@ -209,7 +210,7 @@ fn render_gui_frame(
 }
 
 pub fn main() Int {
-    let smoke = sys_env("TAUT_GUI_SMOKE") == "1"
+    let smoke = env.Env.get("TAUT_GUI_SMOKE").unwrap_or("") == "1"
     var cur_w = 880
     var cur_h = 500
     if !window.win_open("Taut GPUI — GPU Glyph Atlas + AI OpenUI (Resizable Metal Window)", cur_w, cur_h, smoke) {
@@ -242,7 +243,7 @@ pub fn main() Int {
         let streaming = stream_cursor < full_len
         if dirty {
             let status_txt = if streaming {
-                "Streaming OpenUI (" ++ text.int_to_text(stream_cursor) ++ "/" ++ text.int_to_text(full_len) ++ " B)"
+                "Streaming OpenUI (" ++ text.from_int(stream_cursor) ++ "/" ++ text.from_int(full_len) ++ " B)"
             } else {
                 last_action
             }
@@ -262,7 +263,7 @@ pub fn main() Int {
             // Live Window Resize!
             cur_w = ev.a
             cur_h = ev.b
-            last_action = "Resized -> " ++ text.int_to_text(cur_w) ++ "x" ++ text.int_to_text(cur_h)
+            last_action = "Resized -> " ++ text.from_int(cur_w) ++ "x" ++ text.from_int(cur_h)
             dirty = true
         } else if ev.kind == 5 {
             // Mouse Wheel Scroll adjusts throughput live!
@@ -314,7 +315,7 @@ pub fn main() Int {
                         dirty = true
                     }
                 } else if ev.b >= 32 && ev.b < 127 && len(prompt_buf) < 64 {
-                    prompt_buf = prompt_buf ++ byte_to_text(ev.b)
+                    prompt_buf = prompt_buf ++ Text.from_byte(ev.b)
                     dirty = true
                 }
             } else {

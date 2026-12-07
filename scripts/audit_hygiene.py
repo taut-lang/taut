@@ -234,6 +234,49 @@ def check_retired_batch_a_syntax(errors: list[str]) -> None:
             errors.append(f"[H9:retired-syntax] {rel}: retired standalone `let _ =` / `_ =`; use `discard`")
 
 
+def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
+    rx_legacy_conv = re.compile(r"\b(?:int_to_text|float_to_text|f32_to_text|byte_to_text)\s*\(")
+    rx_legacy_simd = re.compile(
+        r"\b(?:bytes_cmpeq_mask16|bytes_cmplt_mask16|bytes_cmpgt_mask16|"
+        r"text_cmpeq_mask16|text_cmplt_mask16|text_cmpgt_mask16|"
+        r"f32x4_load|f32x8_load|f32x8_splat|f32x8_from_halves|f64x4_load|"
+        r"u8x16_load_bytes|u8x16_load_text)\s*\("
+    )
+    rx_firewalled = re.compile(
+        r"(?<![.\w])(?:list_filled|list_clear|list_extend|list_slice|list_data_ptr|"
+        r"bytes_new|bytes_filled|bytes_len|bytes_get|bytes_set|bytes_push(?:_u(?:16|32|64)_(?:le|be)|_text)?|"
+        r"bytes_read_u(?:16|32|64)_(?:le|be)|bytes_write_u(?:16|32|64)_(?:le|be)|"
+        r"bytes_to_text|bytes_slice_to_text|bytes_eq_range|bytes_eq_text_range|bytes_copy_range|"
+        r"bytes_append(?:_range)?|bytes_clear|bytes_ptr|text_to_bytes|text_cstr_ptr|cstr_to_text|"
+        r"buf_new|buf_push_str|buf_push_byte|buf_push_slice|buf_push_bytes_range|buf_finish|"
+        r"sys_(?:write_|read_|is_eof|env|set_env|cwd|file_ok|exec|fs_|http_)[a-z0-9_]*|"
+        r"net_(?:tcp_|udp_|unix_|dns_|read|write|close|set_|last_)[a-z0-9_]*|"
+        r"reactor_(?:new|add|del|wait|close)|time_now_(?:ms|ns)|time_unix_secs|"
+        r"atomic_[a-z0-9_]+|mutex_[a-z0-9_]+|chan_[a-z0-9_]+|weak_[a-z0-9_]+|"
+        r"simd_[a-z0-9_]+|raw_(?:alloc|free|memcpy|memset|memcmp)|"
+        r"ptr_(?:is_null|of|add|read|write)|mut_ptr_of|null_ptr|volatile_(?:read|write)|"
+        r"thread_(?:spawn|join|sleep_ms|hw_concurrency)|task_(?:spawn|join|yield)|sched_[a-z0-9_]+)\s*\("
+    )
+    for p in iter_taut_files("std", "packages", "apps", "examples", "benchmarks", exclude_prefixes=("examples/bootstrap/",)):
+        rel = p.relative_to(ROOT).as_posix()
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        txt_ns = re.sub(r'"(?:\\.|[^"\\])*"', '""', txt)
+        if rel != "std/text/text.taut" and rx_legacy_conv.search(txt_ns):
+            errors.append(
+                f"[H10:oop-builtins] {rel}: legacy int/float/f32/byte_to_text call; use Text.from_* / text.from_* / .to_text()"
+            )
+        if rx_legacy_simd.search(txt_ns):
+            errors.append(
+                f"[H10:oop-builtins] {rel}: retired free SIMD helper; use Float32x4/Float32x8/Float64x4/UInt8x16/Bytes/Text OOP methods"
+            )
+        if not rel.startswith("std/"):
+            m = rx_firewalled.search(txt_ns)
+            if m:
+                errors.append(
+                    f"[H10:oop-builtins] {rel}: raw StdIntrinsic `{m.group(0).strip()}` outside std/; use OOP / std.* API"
+                )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -245,6 +288,7 @@ def main() -> int:
     check_redundant_float32_literal_casts(errors)
     check_hardcoded_gguf_magic(errors)
     check_retired_batch_a_syntax(errors)
+    check_batch_b_oop_and_firewall(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -254,7 +298,7 @@ def main() -> int:
         "  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, "
         "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
         "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
-        "0 retired @ghost/@bitfield/@bits/let _ =)"
+        "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/)"
     )
     return 0
 

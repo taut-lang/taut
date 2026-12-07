@@ -36,7 +36,7 @@ fn os_reactor_kqueue_readiness_loopback() {
         }
     }
     assert r.register(lfd, EVENT_READ, 42)
-    let addr = f"127.0.0.1:{text.int_to_text(port)}"
+    let addr = f"127.0.0.1:{text.from_int(port)}"
     let cfd = net_tcp_connect(addr)
     assert cfd >= 0
     let evs = r.wait(500, 8)
@@ -78,7 +78,7 @@ fn http_reactor_server_and_keepalive_client_zero_leaks() {
         }
     }
     assert port > 0
-    let host = f"127.0.0.1:{text.int_to_text(port)}"
+    let host = f"127.0.0.1:{text.from_int(port)}"
 
     // 1. Persistent Keep-Alive client sending 10 requests over a single TCP connection!
     var conn = match http_connect(host) {
@@ -138,7 +138,7 @@ fn http_multiplexed_c10k_single_thread_concurrent_keepalive() {
         }
     }
     assert port > 0
-    let host = f"127.0.0.1:{text.int_to_text(port)}"
+    let host = f"127.0.0.1:{text.from_int(port)}"
 
     // Open 3 simultaneous Keep-Alive connections and interleave requests across ALL 3
     // concurrently — proves the single-threaded Reactor truly multiplexes non-blocking sockets!
@@ -188,7 +188,7 @@ fn http_multiplexed_hardened_resists_slowloris_and_header_flood_without_blocking
         }
     }
     assert port > 0
-    let host = f"127.0.0.1:{text.int_to_text(port)}"
+    let host = f"127.0.0.1:{text.from_int(port)}"
 
     // 1. Open 3 stalled Slowloris sockets that send incomplete headers and never finish
     let slow1 = net_tcp_connect(host)

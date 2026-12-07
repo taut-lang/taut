@@ -1,6 +1,6 @@
 // Benchmark 03: Sieve of Eratosthenes (N = 1,000,000 x 5 reps) — dense array read + in-place write
 pub pure fn sieve_count(limit Int) Int {
-    var flags = list_filled(limit + 1, 1)
+    var flags = List.filled(limit + 1, 1)
     flags[0] = 0
     flags[1] = 0
     var p = 2

@@ -42,7 +42,7 @@ pub pure fn prompt_hash_u32(prompt Text) Int {
     let n = len(prompt)
     var i = 0
     while i < n {
-        h = ((h ^ byte_at(prompt, i)) * 16777619) & 2147483647
+        h = ((h ^ prompt.byte_at(i)) * 16777619) & 2147483647
         i += 1
     }
     h
@@ -66,7 +66,7 @@ pub pure fn encode_rgb_png(width ImageDim, height ImageDim, rgb Bytes) Bytes {
     let row_bytes = width * 3
     let raw_len = height * (1 + row_bytes)
     let rgb_len = rgb.len()
-    var raw = bytes_new(raw_len)
+    var raw = Bytes.new(raw_len)
     var y = 0
     while y < height {
         raw.push(0)
@@ -89,11 +89,11 @@ pub pure fn encode_rgb_png(width ImageDim, height ImageDim, rgb Bytes) Bytes {
     let zbuf = compress.zlib_store(raw)
 
     // Assemble PNG file: 8-byte signature + IHDR + IDAT + IEND
-    var png = bytes_new(zbuf.len() + 64)
+    var png = Bytes.new(zbuf.len() + 64)
     png.push_u32_be(0x89504E47)
     png.push_u32_be(0x0D0A1A0A)
 
-    var ihdr = bytes_new(13)
+    var ihdr = Bytes.new(13)
     ihdr.push_u32_be(width)
     ihdr.push_u32_be(height)
     ihdr.push(8) // bit depth 8
@@ -103,7 +103,7 @@ pub pure fn encode_rgb_png(width ImageDim, height ImageDim, rgb Bytes) Bytes {
     ihdr.push(0) // interlace 0
     push_png_chunk(png, "IHDR", ihdr)
     push_png_chunk(png, "IDAT", zbuf)
-    push_png_chunk(png, "IEND", bytes_new(0))
+    push_png_chunk(png, "IEND", Bytes.new(0))
     png
 }
 
@@ -166,7 +166,7 @@ pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) 
     let fw = (width as Float)
     let fh = (height as Float)
     let aspect = fw / fh
-    var rgb = bytes_new(width * height * 3)
+    var rgb = Bytes.new(width * height * 3)
 
     var py = 0
     while py < height {
@@ -274,9 +274,9 @@ pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) 
             }
 
             // Gamma approximation (sqrt-blended filmic tone)
-            rgb = bytes_push(rgb, ni_to_u8(cr))
-            rgb = bytes_push(rgb, ni_to_u8(cg))
-            rgb = bytes_push(rgb, ni_to_u8(cb))
+            rgb.push(ni_to_u8(cr))
+            rgb.push(ni_to_u8(cg))
+            rgb.push(ni_to_u8(cb))
             px += 1
         }
         py += 1

@@ -66,6 +66,23 @@ impl Pointwise<'_> {
                 };
                 (name, self.value(&args[0].value)?)
             }
+            ExprKind::Call { callee, args } if args.is_empty() => {
+                let ExprKind::Field { target, field } = &callee.kind else {
+                    return None;
+                };
+                let name = match field.as_str() {
+                    "exp" => "exponential",
+                    "sqrt" => "sqrt",
+                    "rsqrt" => "rsqrt",
+                    "sin" => "sine",
+                    "cos" => "cosine",
+                    "tanh" => "tanh",
+                    "ln" => "log",
+                    "abs" => "abs",
+                    _ => return None,
+                };
+                (name, self.value(target)?)
+            }
             _ => return None,
         };
         let id = format!("%v{}", self.next_value);

@@ -1211,6 +1211,7 @@ fn synthesize_record_where_helpers(program: &Program, target_records: &BTreeSet<
                 let fdecl = FnDecl {
                     attrs: Vec::new(),
                     is_pub: false,
+                    is_pub_pkg: false,
                     is_pure: true,
                     is_async: false,
                     is_comptime: false,

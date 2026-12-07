@@ -42,7 +42,7 @@ comptime {
 // Generic function with `comptime if` (unselected branch imposes zero constraints on T!)
 pub fn describe_kind[T](val T) Text {
     comptime if T == Int {
-        "int:" ++ int_to_text(val)
+        "int:" ++ Text.from_int(val)
     } else {
         comptime if T == Text {
             "text:" ++ val

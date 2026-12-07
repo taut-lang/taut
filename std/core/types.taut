@@ -119,7 +119,7 @@ pub pure fn parse_hex_digit(b Int) Option[HexNibble] {
 
 pub pure fn hex_nibble(n HexNibble) Text {
     if n < 10 {
-        return byte_to_text(48 + n)
+        return Text.from_byte(48 + n)
     }
-    byte_to_text(97 + (n - 10))
+    Text.from_byte(97 + (n - 10))
 }

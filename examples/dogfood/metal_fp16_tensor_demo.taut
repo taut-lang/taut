@@ -59,7 +59,7 @@ fn main() Int {
 
     // 1. Variadic 5D FP16 activation tensor: Tensor[1, 1, 2, 3, 4, DType = Float16]
     //    Compile-time verified reshape -> Tensor[6, 4, DType = Float16] (1*1*2*3*4 == 6*4 == 24)
-    var act_vals List[Float16] = list_filled(24, 0.0 as Float16)
+    var act_vals List[Float16] = List.filled(24, 0.0 as Float16)
     var idx = 0
     while idx < 24 {
         let v = ((idx % 4) + 1) as Float16
@@ -71,7 +71,7 @@ fn main() Int {
     let a_mat tensor.Matrix[6, 4, DType = Float16] = tensor.tensor2d_of(6, 4, act_2d.data)
 
     // 2. Weight Matrix[4, 4, DType = Float16] = 2.0 * I_4 (in 2-byte IEEE-754 binary16!)
-    var w_vals List[Float16] = list_filled(16, 0.0 as Float16)
+    var w_vals List[Float16] = List.filled(16, 0.0 as Float16)
     w_vals[0] = 2.0 as Float16
     w_vals[5] = 2.0 as Float16
     w_vals[10] = 2.0 as Float16
@@ -85,15 +85,15 @@ fn main() Int {
     let dims List[UInt32] = [6 as UInt32, 4 as UInt32, 4 as UInt32, 0 as UInt32]
     var buf_params = gpu.GpuBuffer.from_u32_list(dims)
 
-    io.println("Uploaded Matrix[6, 4, DType = Float16]: " ++ text.int_to_text(buf_a.byte_len) ++ " bytes (2 bytes/elem!)")
-    io.println("Uploaded Matrix[4, 4, DType = Float16]: " ++ text.int_to_text(buf_b.byte_len) ++ " bytes (2 bytes/elem!)")
+    io.println("Uploaded Matrix[6, 4, DType = Float16]: " ++ text.from_int(buf_a.byte_len) ++ " bytes (2 bytes/elem!)")
+    io.println("Uploaded Matrix[4, 4, DType = Float16]: " ++ text.from_int(buf_b.byte_len) ++ " bytes (2 bytes/elem!)")
 
     let msl = gpu_embedded_msl()
     var pipe = gpu.GpuComputePipeline.compile_msl(msl, "gemm_fp16_mixed")
     let ok = pipe.dispatch4(buf_a, buf_b, buf_out, buf_params, 4, 6, 1)
     assert ok
 
-    var out_f32 List[Float32] = list_filled(24, 0.0)
+    var out_f32 List[Float32] = List.filled(24, 0.0)
     buf_out.read_into_f32(out_f32)
 
     // Verify exact FP16 * FP16 -> FP32 results: row r has [1,2,3,4] * 2*I_4 = [2, 4, 6, 8]!
@@ -102,7 +102,7 @@ fn main() Int {
     let c2 = ((out_f32[2] as Float) as Int)
     let c3 = ((out_f32[3] as Float) as Int)
     let c23 = ((out_f32[23] as Float) as Int)
-    io.println("Metal FP16 GEMM Row 0: [" ++ text.int_to_text(c0) ++ ", " ++ text.int_to_text(c1) ++ ", " ++ text.int_to_text(c2) ++ ", " ++ text.int_to_text(c3) ++ "] (last=" ++ text.int_to_text(c23) ++ ")")
+    io.println("Metal FP16 GEMM Row 0: [" ++ text.from_int(c0) ++ ", " ++ text.from_int(c1) ++ ", " ++ text.from_int(c2) ++ ", " ++ text.from_int(c3) ++ "] (last=" ++ text.from_int(c23) ++ ")")
     assert c0 == 2 && c1 == 4 && c2 == 6 && c3 == 8 && c23 == 8
 
     // Deterministic `@linear` resource teardown

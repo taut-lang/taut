@@ -28,6 +28,8 @@ import std.ui.openui
 import std.ui.tui
 import std.ui.layout
 import std.ui.scene as scn
+import std.os.env
+import std.text.builder
 
 pure fn synthesize_offline_openui(prompt Text) Text {
     if prompt.contains("k8s") || prompt.contains("kube") || prompt.contains("cluster") {
@@ -56,7 +58,7 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
     }
 
     let stream = http.HttpStream.open("POST", base_url, headers, payload)
-    let acc_buf = buf_new()
+    let acc_buf = builder.TextBuilder.new()
     var chunks = 0
     while true {
         let Some(line) = stream.next_line() else { break }
@@ -75,7 +77,7 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
                                 Some(delta) => {
                                     let tok = delta.get_str("content").unwrap_or("")
                                     if len(tok) > 0 {
-                                        discard buf_push_str(acc_buf, tok)
+                                        discard acc_buf.push(tok)
                                         chunks += 1
                                     }
                                 }
@@ -89,11 +91,11 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
         }
     }
     discard stream.close()
-    let acc = buf_finish(acc_buf)
+    let acc = acc_buf.finish()
     if len(acc) == 0 {
         Err("empty SSE stream")
     } else {
-        io.println("Live LLM SSE chunks received: " ++ text.int_to_text(chunks) ++ " (" ++ text.int_to_text(len(acc)) ++ " bytes)")
+        io.println("Live LLM SSE chunks received: " ++ text.from_int(chunks) ++ " (" ++ text.from_int(len(acc)) ++ " bytes)")
         Ok(acc)
     }
 }
@@ -101,15 +103,15 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
 pub fn main() Int {
     let schemas = openui.openui_default_schemas()
     let sys_prompt = openui.openui_generate_system_prompt(schemas)
-    let env_prompt = sys_env("TAUT_AI_PROMPT")
+    let env_prompt = env.Env.get("TAUT_AI_PROMPT").unwrap_or("")
     let prompt = if len(env_prompt) > 0 { env_prompt } else { "crypto quant trading dashboard" }
-    let base_url = sys_env("TAUT_LLM_BASE_URL")
-    let env_model = sys_env("TAUT_LLM_MODEL")
+    let base_url = env.Env.get("TAUT_LLM_BASE_URL").unwrap_or("")
+    let env_model = env.Env.get("TAUT_LLM_MODEL").unwrap_or("")
     let model = if len(env_model) > 0 { env_model } else { "gpt-4o-mini" }
-    let api_key = sys_env("TAUT_LLM_API_KEY")
+    let api_key = env.Env.get("TAUT_LLM_API_KEY").unwrap_or("")
 
     io.println("=== Taut Unified 3-Target AI Generative UI Client ===")
-    io.println("System Prompt    : " ++ text.int_to_text(len(sys_prompt)) ++ " bytes (" ++ text.int_to_text(len(schemas)) ++ " OpenUI schemas)")
+    io.println("System Prompt    : " ++ text.from_int(len(sys_prompt)) ++ " bytes (" ++ text.from_int(len(schemas)) ++ " OpenUI schemas)")
     io.println("User Prompt      : \"" ++ prompt ++ "\"")
 
     var openui_src = ""
@@ -131,7 +133,7 @@ pub fn main() Int {
     let mid_len = len(openui_src) / 2
     let mid_doc = openui.openui_parse_stream(openui_src[..mid_len], false)
     let final_doc = openui.openui_parse_stream(openui_src, true)
-    io.println("Streaming Parse  : mid-stream statements=" ++ text.int_to_text(len(mid_doc.statements)) ++ " -> complete=" ++ text.int_to_text(len(final_doc.statements)))
+    io.println("Streaming Parse  : mid-stream statements=" ++ text.from_int(len(mid_doc.statements)) ++ " -> complete=" ++ text.from_int(len(final_doc.statements)))
 
     // Reactive state transition simulating `@action` click round-trip!
     let val_before = if prompt.contains("k8s") || prompt.contains("kube") || prompt.contains("cluster") {
@@ -159,23 +161,23 @@ pub fn main() Int {
     let patch_json = vdom.patches_to_json(patches)
     io.println("")
     io.println("--- [Target 1: Web VDOM + Surgical Diff] ---")
-    io.println("HTML bytes       : " ++ text.int_to_text(len(html)))
-    io.println("Surgical Patches : " ++ text.int_to_text(len(patches)) ++ " op(s) -> " ++ patch_json)
+    io.println("HTML bytes       : " ++ text.from_int(len(html)))
+    io.println("Surgical Patches : " ++ text.from_int(len(patches)) ++ " op(s) -> " ++ patch_json)
 
     // Target 2: Double-Buffered ANSI TUI
     let tui1 = tui.render_vdom_to_tui(vdom1, 62, 15)
     let tui2 = tui.render_vdom_to_tui(vdom2, 62, 15)
     let ansi_diff = tui.tui_diff_ansi(tui1, tui2)
     io.println("")
-    io.println("--- [Target 2: Double-Buffered ANSI TUI (Diff = " ++ text.int_to_text(len(ansi_diff)) ++ " bytes)] ---")
+    io.println("--- [Target 2: Double-Buffered ANSI TUI (Diff = " ++ text.from_int(len(ansi_diff)) ++ " bytes)] ---")
     io.println(tui.tui_buffer_to_plain_text(tui2))
 
     // Target 3: Native Metal GPU SceneGraph (`taut-gpui`)
     let boxes = layout.layout_vdom(vdom2, 760.0, 440.0)
     let scene = scn.layout_to_scene(boxes, 760, 440)
     io.println("--- [Target 3: Native GPU SceneGraph (`taut-gpui`)] ---")
-    io.println("Flexbox Boxes    : " ++ text.int_to_text(len(boxes)) ++ " computed layout nodes")
-    io.println("Metal SDF Batch  : " ++ text.int_to_text(len(scene.quads)) ++ " instanced quads -> 1 GPU draw call")
+    io.println("Flexbox Boxes    : " ++ text.from_int(len(boxes)) ++ " computed layout nodes")
+    io.println("Metal SDF Batch  : " ++ text.from_int(len(scene.quads)) ++ " instanced quads -> 1 GPU draw call")
     io.println("ALL 3 AI GENERATIVE UI TARGETS (Web + TUI + Metal GPUI): VERIFIED OK!")
     0
 }

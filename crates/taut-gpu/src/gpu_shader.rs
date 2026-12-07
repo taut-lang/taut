@@ -661,6 +661,20 @@ impl<'a> ShaderEmitCtx<'a> {
                     if f.as_str() == "gpu_u16_bits_to_f16" {
                         return map_gpu_scalar("Float16", self.target).into();
                     }
+                } else if let ExprKind::Field { target, field } = &callee.kind {
+                    if field.as_str() == "abs" {
+                        return self.infer_expr_type_with_env(target, env);
+                    }
+                    if matches!(
+                        field.as_str(),
+                        "exp" | "sqrt" | "rsqrt" | "cos" | "sin" | "pow" | "tanh" | "fma" | "ln"
+                            | "from_bits"
+                    ) {
+                        return map_gpu_scalar("Float32", self.target).into();
+                    }
+                    if matches!(field.as_str(), "to_bits" | "clz" | "ctz" | "popcnt") {
+                        return map_gpu_scalar("Int32", self.target).into();
+                    }
                 }
                 map_gpu_scalar("Int32", self.target).into()
             }
@@ -1210,6 +1224,56 @@ impl<'a> ShaderEmitCtx<'a> {
                                 _ => "exp",
                             };
                             return format!("{}({})", fn_out, av.join(", "));
+                        }
+                        _ => {}
+                    }
+                } else if let ExprKind::Field { target, field } = &callee.kind {
+                    match field.as_str() {
+                        "from_bits"
+                            if matches!(&target.kind, ExprKind::Ident(tn) if tn == "Float32") =>
+                        {
+                            let av = eval_args(self, out);
+                            let a0 = av.first().cloned().unwrap_or_else(|| "0".into());
+                            return if self.target == ShaderTarget::Msl {
+                                format!("as_type<float>((uint)({}))", a0)
+                            } else {
+                                format!("bitcast<f32>(u32({}))", a0)
+                            };
+                        }
+                        "to_bits" if args.is_empty() => {
+                            let recv = self.emit_expr(target, indent, None, out);
+                            return if self.target == ShaderTarget::Msl {
+                                format!("((int)as_type<uint>((float)({})))", recv)
+                            } else {
+                                format!("i32(bitcast<u32>(f32({})))", recv)
+                            };
+                        }
+                        "exp" | "sqrt" | "rsqrt" | "cos" | "sin" | "tanh" | "abs" | "ln"
+                            if args.is_empty() =>
+                        {
+                            let recv = self.emit_expr(target, indent, None, out);
+                            let fn_out = match (field.as_str(), self.target) {
+                                ("exp", _) => "exp",
+                                ("sqrt", _) => "sqrt",
+                                ("rsqrt", ShaderTarget::Msl) => "rsqrt",
+                                ("rsqrt", ShaderTarget::Wgsl) => "inverseSqrt",
+                                ("cos", _) => "cos",
+                                ("sin", _) => "sin",
+                                ("tanh", _) => "tanh",
+                                ("ln", _) => "log",
+                                _ => "abs",
+                            };
+                            return format!("{}({})", fn_out, recv);
+                        }
+                        "pow" if args.len() == 1 => {
+                            let recv = self.emit_expr(target, indent, None, out);
+                            let av = eval_args(self, out);
+                            return format!("pow({}, {})", recv, av[0]);
+                        }
+                        "fma" if args.len() == 2 => {
+                            let recv = self.emit_expr(target, indent, None, out);
+                            let av = eval_args(self, out);
+                            return format!("fma({}, {}, {})", recv, av[0], av[1]);
                         }
                         _ => {}
                     }
@@ -2530,6 +2594,8 @@ pub fn emit_cuda(program: &Program, verified: &VerifiedMir) -> String {
                 .replace("simd_max(", "taut_simd_max(")
                 .replace("((float)as_type<half>((ushort)(", "(taut_u16_bits_to_f32((uint16_t)(")
                 .replace("as_type<half>((ushort)(", "__ushort_as_half((uint16_t)(")
+                .replace("as_type<float>((uint)(", "__uint_as_float((uint32_t)(")
+                .replace("as_type<uint>((float)(", "__float_as_uint((float)(")
                 .replace("((float)(char)(", "((float)(signed char)(")
                 .replace("((half)(char)(", "__float2half((float)(signed char)(")
                 .replace("fma(", "fmaf(")
@@ -4829,5 +4895,59 @@ pub fn main() Int { 0 }
 
         let cuda = emit_cuda(&prog, &rep.mir);
         assert!(cuda.contains("0.0f") && cuda.contains("1.0f"), "expected CUDA f32 literals:\n{}", cuda);
+    }
+
+    #[test]
+    fn batch_b_gpu_oop_scalar_math_msl_wgsl_cuda() {
+        let src = r#"
+import std.nn.gpu
+
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn k_oop_math(inp List[Float32], inout out List[Float32], n UInt32) {
+    let i = gpu_global_id_x()
+    if i < (n as Int) {
+        let x = inp[i]
+        let r = x.abs().sqrt().rsqrt()
+        let act = x.fma(r, 0.5).tanh()
+        let wave = act.sin() + act.cos() + (-act).exp()
+        let bits = wave.to_bits()
+        out[i] = Float32.from_bits(bits).pow(2.0)
+    }
+}
+
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify GPU OOP math failed: {:?}", rep.diagnostics);
+
+        let wgsl = emit_wgsl(&prog, &rep.mir).expect("emit wgsl");
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga parse error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("naga validate error:\n{}\n--- WGSL ---\n{}", e.emit_to_string(&wgsl), wgsl));
+        assert!(
+            wgsl.contains("inverseSqrt(") && wgsl.contains("fma(") && wgsl.contains("tanh(") && wgsl.contains("exp(") && wgsl.contains("pow("),
+            "missing OOP math lowering in WGSL:\n{}",
+            wgsl
+        );
+
+        let msl = emit_msl(&prog, &rep.mir);
+        assert!(
+            msl.contains("rsqrt(") && msl.contains("fma(") && msl.contains("tanh(") && msl.contains("exp(") && msl.contains("pow("),
+            "missing OOP math lowering in MSL:\n{}",
+            msl
+        );
+
+        let cuda = emit_cuda(&prog, &rep.mir);
+        assert!(
+            cuda.contains("fmaf(") && cuda.contains("expf(") && cuda.contains("rsqrtf(") && cuda.contains("__uint_as_float("),
+            "missing OOP math lowering in CUDA:\n{}",
+            cuda
+        );
     }
 }

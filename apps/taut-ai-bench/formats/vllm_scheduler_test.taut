@@ -82,7 +82,7 @@ fn test_paged_pool_radix_prefix_share_and_release() {
 @test
 fn test_paged_pool_lru_eviction_and_backpressure() {
     var pool = vllm_scheduler.kv_pool_new(3)
-    var p_a List[Int] = list_filled(32, 42)
+    var p_a List[Int] = List.filled(32, 42)
     let ba0 = vllm_scheduler.kv_pool_alloc_block(pool)
     let ba1 = vllm_scheduler.kv_pool_alloc_block(pool)
     let ha0 = vllm_scheduler.kv_hash_block(0, p_a, 0)
@@ -110,7 +110,7 @@ fn test_paged_pool_lru_eviction_and_backpressure() {
 @test
 fn test_prefix_match_leaves_at_least_one_uncached_token() {
     var pool = vllm_scheduler.kv_pool_new(4)
-    var p32 List[Int] = list_filled(32, 7)
+    var p32 List[Int] = List.filled(32, 7)
     let b0 = vllm_scheduler.kv_pool_alloc_block(pool)
     let b1 = vllm_scheduler.kv_pool_alloc_block(pool)
     let h0 = vllm_scheduler.kv_hash_block(0, p32, 0)

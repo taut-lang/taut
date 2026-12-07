@@ -1134,6 +1134,54 @@ impl<'a> KernelCheckState<'a> {
                             },
                         )
                     }
+                    ExprKind::Field { target, field }
+                        if matches!(
+                            field.as_str(),
+                            "exp"
+                                | "sqrt"
+                                | "rsqrt"
+                                | "cos"
+                                | "sin"
+                                | "pow"
+                                | "tanh"
+                                | "fma"
+                                | "abs"
+                                | "ln"
+                                | "to_bits"
+                                | "from_bits"
+                                | "clz"
+                                | "ctz"
+                                | "popcnt"
+                                | "wrapping_add"
+                                | "wrapping_sub"
+                                | "wrapping_mul"
+                                | "len"
+                        ) =>
+                    {
+                        let (tv, tsy) = if matches!(&target.kind, ExprKind::Ident(tn) if tn == "Float32" || tn == "Float" || tn == "Int") {
+                            (false, SymIdx::Opaque { has_global: false, has_local: false })
+                        } else {
+                            self.check_expr(target, in_divergent)
+                        };
+                        any_arg_varies |= tv;
+                        let (tg, tl) = sym_coord_presence(&tsy);
+                        hg |= tg;
+                        hl |= tl;
+                        for a in args {
+                            let (av, asy) = self.check_expr(&a.value, in_divergent);
+                            any_arg_varies |= av;
+                            let (g, l) = sym_coord_presence(&asy);
+                            hg |= g;
+                            hl |= l;
+                        }
+                        (
+                            any_arg_varies,
+                            SymIdx::Opaque {
+                                has_global: hg,
+                                has_local: hl,
+                            },
+                        )
+                    }
                     _ => {
                         self.mark_barrier_unproved(format!(
                             "unanalyzed indirect/method call at line {}",

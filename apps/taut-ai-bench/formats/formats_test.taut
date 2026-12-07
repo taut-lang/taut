@@ -14,7 +14,7 @@ pure fn push_gguf_str(inout b Bytes, s Text) {
 
 @test
 fn test_pure_gguf_v3_and_tokenizer_roundtrip() {
-    var b = bytes_new(0)
+    var b = Bytes.new(0)
     // Header: magic="GGUF", version=3, n_tensors=2, n_kv=4
     b.push_u32_le(pure_gguf.GGUF_MAGIC_LE)
     b.push_u32_le(3)
@@ -44,7 +44,7 @@ fn test_pure_gguf_v3_and_tokenizer_roundtrip() {
     push_gguf_str(b, "Hello")
     // "Ġworld" = 0xC4 0xA0 + "world"
     b.push_u64_le(7)
-    b = bytes_push(b, 196); b = bytes_push(b, 160)
+    b.push(196); b.push(160)
     b.push_text("world")
     push_gguf_str(b, "!")
 
@@ -91,7 +91,7 @@ fn test_pure_gguf_v3_and_tokenizer_roundtrip() {
 @test
 fn test_pure_safetensors_o1_index() {
     let hdr_json = "{\"__metadata__\":{\"format\":\"pt\"},\"conv_in.weight\":{\"dtype\":\"F16\",\"shape\":[320,4,3,3],\"data_offsets\":[0,23040]},\"conv_in.bias\":{\"dtype\":\"F16\",\"shape\":[320],\"data_offsets\":[23040,23680]}}"
-    var b = bytes_new(0)
+    var b = Bytes.new(0)
     b.push_u64_le(len(hdr_json))
     b.push_text(hdr_json)
 

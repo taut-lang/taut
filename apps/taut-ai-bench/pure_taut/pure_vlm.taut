@@ -28,6 +28,7 @@ import formats.pure_safetensors
 import formats.tensor_nn
 import formats.vlm_io
 import gpu_nn
+import std.os.env
 
 pub const VLM_VIS_D_MODEL    Int   = 768
 pub const VLM_VIS_N_HEADS    Int   = 12
@@ -379,7 +380,7 @@ pub fn pure_vlm_load(model_dir Text, use_mha Bool) Result[PureVlmModel, Text] {
         return Err("Failed to mmap FP16 safetensors: " ++ st_path)
     }
     let hdr_prefix = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = bytes_read_u64_le(hdr_prefix, 0) as Int
+    let hlen = hdr_prefix.read_u64_le(0) as Int
     let hdr_all = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st_idx = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -402,7 +403,7 @@ pub fn pure_vlm_load(model_dir Text, use_mha Bool) Result[PureVlmModel, Text] {
     var vis_blocks = gpu_nn.Sequential.new()
     var vl = 0
     while vl < VLM_VIS_LAYERS {
-        let blk = match SiglipEncoderBlock.load(vis_vb.pp("encoder").pp("layers").pp(txt.int_to_text(vl)), use_mha) {
+        let blk = match SiglipEncoderBlock.load(vis_vb.pp("encoder").pp("layers").pp(txt.from_int(vl)), use_mha) {
             Ok(b) => b
             Err(e) => { gpu_rt.gpu_buf_free(mmap_buf); return Err(e) }
         }
@@ -446,7 +447,7 @@ pub fn pure_vlm_load(model_dir Text, use_mha Bool) Result[PureVlmModel, Text] {
     while dl < VLM_TXT_LAYERS {
         let kc_v = tensor_nn.GpuTensor.view_2d(b_kcache, dl * kv_layer_bytes, tensor_nn.DTYPE_F16, VLM_MAX_CTX, VLM_TXT_KV_DIM)
         let vc_v = tensor_nn.GpuTensor.view_2d(b_vcache, dl * kv_layer_bytes, tensor_nn.DTYPE_F16, VLM_MAX_CTX, VLM_TXT_KV_DIM)
-        let blk = match SmolLm2Block.load(txt_vb.pp("layers").pp(txt.int_to_text(dl)), kc_v, vc_v) {
+        let blk = match SmolLm2Block.load(txt_vb.pp("layers").pp(txt.from_int(dl)), kc_v, vc_v) {
             Ok(b) => b
             Err(e) => { gpu_rt.gpu_buf_free(mmap_buf); gpu_rt.gpu_buf_free(b_kcache); gpu_rt.gpu_buf_free(b_vcache); return Err(e) }
         }
@@ -552,7 +553,7 @@ pub fn pure_vlm_generate(
         return Err("Prompt + max_new_tokens exceeds VLM_MAX_CTX")
     }
     var img_start = -1
-    var pids_i32 List[Int32] = list_filled(n_prompt, 0 as Int32)
+    var pids_i32 List[Int32] = List.filled(n_prompt, 0 as Int32)
     var pi = 0
     while pi < n_prompt {
         let tid = prompt_tokens[pi]
@@ -775,7 +776,7 @@ pure fn vlm_parse_pos_int(s Text, def_v Int) Int {
     var v = 0
     var i = 0
     while i < len(s) {
-        let b = byte_at(s, i)
+        let b = s.byte_at(i)
         if b >= 48 && b <= 57 {
             v = v * 10 + (b - 48)
         } else {
@@ -805,18 +806,18 @@ pure fn vlm_median(xs List[Float]) Float {
 }
 
 pub fn run_pure_vlm_bench() Int {
-    let model_env = sys_env("PURE_VLM_MODEL")
+    let model_env = env.Env.get("PURE_VLM_MODEL").unwrap_or("")
     let model_dir = if len(model_env) > 0 { model_env } else { "/tmp/models/smolvlm2-500m" }
-    let img_env = sys_env("PURE_VLM_IMAGE")
+    let img_env = env.Env.get("PURE_VLM_IMAGE").unwrap_or("")
     let img_path = if len(img_env) > 0 { img_env } else { model_dir ++ "/samples/scene_bee.ppm" }
-    let pf32_path = sys_env("PURE_VLM_PIXEL_F32")
-    let prompt_env = sys_env("PURE_VLM_PROMPT")
+    let pf32_path = env.Env.get("PURE_VLM_PIXEL_F32").unwrap_or("")
+    let prompt_env = env.Env.get("PURE_VLM_PROMPT").unwrap_or("")
     let user_prompt = if len(prompt_env) > 0 { prompt_env } else { "Describe what you see in this image in detail." }
-    let max_toks = vlm_parse_pos_int(sys_env("PURE_VLM_MAX_TOKENS"), 64)
-    let runs = vlm_parse_pos_int(sys_env("PURE_VLM_RUNS"), 1)
-    let dump_dir = sys_env("PURE_VLM_DUMP_DIR")
-    let do_profile = sys_env("PURE_VLM_PROFILE") == "1"
-    let use_mha = sys_env("PURE_VLM_USE_MHA") == "1"
+    let max_toks = vlm_parse_pos_int(env.Env.get("PURE_VLM_MAX_TOKENS").unwrap_or(""), 64)
+    let runs = vlm_parse_pos_int(env.Env.get("PURE_VLM_RUNS").unwrap_or(""), 1)
+    let dump_dir = env.Env.get("PURE_VLM_DUMP_DIR").unwrap_or("")
+    let do_profile = env.Env.get("PURE_VLM_PROFILE").unwrap_or("") == "1"
+    let use_mha = env.Env.get("PURE_VLM_USE_MHA").unwrap_or("") == "1"
 
     let t_load0 = gpu_rt.gpu_now_ms()
     var model = match pure_vlm_load(model_dir, use_mha) {

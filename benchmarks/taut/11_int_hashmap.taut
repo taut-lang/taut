@@ -8,7 +8,7 @@ import std.random.rng as rngmod
 pub fn main() Int {
     let n = 200000
     var rng = rngmod.Rng.from_seed(123456789)
-    var keys = list_filled(n, 0)
+    var keys = List.filled(n, 0)
     var i = 0
     while i < n {
         keys[i] = rng.next_int() & 2147483647

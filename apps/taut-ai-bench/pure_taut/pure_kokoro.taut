@@ -19,6 +19,7 @@ import formats.pure_safetensors
 import formats.tensor_nn
 import formats.kokoro_g2p
 import gpu_nn
+import std.os.env
 
 pub const KOKORO_SAMPLE_RATE   Int   = 24000
 pub const KOKORO_N_TOKEN       Int   = 178
@@ -468,7 +469,7 @@ impl KokoroAdaINResBlock1 {
         var subs List[KokoroGenResSub] = []
         var i = 0
         while i < 3 {
-            let idx_s = text.int_to_text(i)
+            let idx_s = text.from_int(i)
             let d = dils[i]
             let p1 = (kernel_size * d - d) / 2
             let p2 = (kernel_size - 1) / 2
@@ -694,7 +695,7 @@ impl KokoroTextEnc {
         var seq = gpu_nn.Sequential.new()
         var ci = 0
         while ci < 3 {
-            let cvb = tvb.pp("cnn").pp(text.int_to_text(ci))
+            let cvb = tvb.pp("cnn").pp(text.from_int(ci))
             let conv = gpu_nn.Conv1dF32.load(cvb.pp("0"), 512, 512, 5, 1, 2, 1)?
             let ln = gpu_nn.LayerNormF32.load_gamma_beta(cvb.pp("1"), 512, KOKORO_NORM_EPS)?
             seq = seq.add(conv).add(ln).add(gpu_nn.LeakyReLUF32 { slope = 0.2 })
@@ -857,7 +858,7 @@ pub pure fn kokoro_encode_wav_pcm16(samples List[Float32], sample_rate Int) Byte
     let n = len(samples)
     let data_bytes = n * 2
     let riff_sz = 36 + data_bytes
-    var out = bytes_new(44 + data_bytes)
+    var out = Bytes.new(44 + data_bytes)
     out.push_text("RIFF")
     out.push_u32_le(riff_sz)
     out.push_text("WAVEfmt ")
@@ -900,7 +901,7 @@ pub fn pure_kokoro_load(model_dir Text) Result[PureKokoroModel, Text] {
     let weights_buf = gpu_rt.gpu_mmap_file(st_path)
     if weights_buf == 0 { return Err("Failed to mmap Kokoro safetensors: " ++ st_path) }
     let hdr_prefix = gpu_rt.gpu_mmap_read_bytes(weights_buf, 0, 8)
-    let hlen = bytes_read_u64_le(hdr_prefix, 0) as Int
+    let hlen = hdr_prefix.read_u64_le(0) as Int
     let hdr_all = gpu_rt.gpu_mmap_read_bytes(weights_buf, 0, 8 + hlen)
     let st_idx = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -1365,7 +1366,7 @@ pub fn pure_kokoro_synthesize_ids(
 ) Result[KokoroSynthResult, Text] {
     let t_txt = len(input_ids)
     if t_txt < 2 || t_txt > 512 {
-        return Err("Kokoro input_ids length out of range [2, 512]: " ++ text.int_to_text(t_txt))
+        return Err("Kokoro input_ids length out of range [2, 512]: " ++ text.from_int(t_txt))
     }
 
     let t0 = gpu_rt.gpu_now_ms()
@@ -1415,7 +1416,7 @@ pub fn pure_kokoro_synthesize_ids(
         di += 1
     }
     if t_frame <= 0 || t_frame > 4096 {
-        return Err("Unexpected total frame count: " ++ text.int_to_text(t_frame))
+        return Err("Unexpected total frame count: " ++ text.from_int(t_frame))
     }
     if len(dump_dir) > 0 {
         let b_pd = gpu_rt.gpu_buf_alloc(t_txt * 4)
@@ -1424,7 +1425,7 @@ pub fn pure_kokoro_synthesize_ids(
         gpu_rt.gpu_buf_free(b_pd)
     }
 
-    var aln_idx List[Int32] = list_filled(t_frame, 0 as Int32)
+    var aln_idx List[Int32] = List.filled(t_frame, 0 as Int32)
     var pos = 0
     var pi = 0
     while pi < t_txt {
@@ -1482,7 +1483,7 @@ pure fn k_parse_pos_int(s Text, def_v Int) Int {
     var v = 0
     var i = 0
     while i < len(s) {
-        let b = byte_at(s, i)
+        let b = s.byte_at(i)
         if b >= 48 && b <= 57 {
             v = v * 10 + (b - 48)
         } else {
@@ -1514,10 +1515,10 @@ pure fn k_median(xs List[Float]) Float {
 fn read_i32_file(path Text) Result[List[Int32], Text] {
     let raw = kokoro_read_file(path)?
     let n = raw.len() / 4
-    var out List[Int32] = list_filled(n, 0 as Int32)
+    var out List[Int32] = List.filled(n, 0 as Int32)
     var i = 0
     while i < n {
-        out[i] = (bytes_read_u32_le(raw, i * 4) as Int) as Int32
+        out[i] = (raw.read_u32_le(i * 4) as Int) as Int32
         i += 1
     }
     Ok(out)
@@ -1529,7 +1530,7 @@ pure fn k_ids_json(ids List[Int32]) Text {
     var i = 0
     while i < len(ids) {
         if i > 0 { tb.push(",") }
-        tb.push(text.int_to_text(ids[i] as Int))
+        tb.push(text.from_int(ids[i] as Int))
         i += 1
     }
     tb.push("]")
@@ -1537,17 +1538,17 @@ pure fn k_ids_json(ids List[Int32]) Text {
 }
 
 pub fn run_pure_kokoro_bench() Int {
-    let env_dir = sys_env("PURE_KOKORO_MODEL")
+    let env_dir = env.Env.get("PURE_KOKORO_MODEL").unwrap_or("")
     let model_dir = if len(env_dir) > 0 { env_dir } else { "/tmp/models/kokoro-82m" }
-    let parity_dir = sys_env("PURE_KOKORO_PARITY_DIR")
-    let text_in = sys_env("PURE_KOKORO_TEXT")
-    let dump_dir = sys_env("PURE_KOKORO_DUMP_DIR")
-    let out_wav = sys_env("PURE_KOKORO_OUT_WAV")
-    let randn_override = sys_env("PURE_KOKORO_RANDN")
-    let force_fp32 = sys_env("PURE_KOKORO_FP32_CONV") == "1"
-    let do_profile = sys_env("PURE_KOKORO_PROFILE") == "1"
-    let runs = k_parse_pos_int(sys_env("PURE_KOKORO_RUNS"), 1)
-    let seed = k_parse_pos_int(sys_env("PURE_KOKORO_SEED"), 1234)
+    let parity_dir = env.Env.get("PURE_KOKORO_PARITY_DIR").unwrap_or("")
+    let text_in = env.Env.get("PURE_KOKORO_TEXT").unwrap_or("")
+    let dump_dir = env.Env.get("PURE_KOKORO_DUMP_DIR").unwrap_or("")
+    let out_wav = env.Env.get("PURE_KOKORO_OUT_WAV").unwrap_or("")
+    let randn_override = env.Env.get("PURE_KOKORO_RANDN").unwrap_or("")
+    let force_fp32 = env.Env.get("PURE_KOKORO_FP32_CONV").unwrap_or("") == "1"
+    let do_profile = env.Env.get("PURE_KOKORO_PROFILE").unwrap_or("") == "1"
+    let runs = k_parse_pos_int(env.Env.get("PURE_KOKORO_RUNS").unwrap_or(""), 1)
+    let seed = k_parse_pos_int(env.Env.get("PURE_KOKORO_SEED").unwrap_or(""), 1234)
 
     let t_load0 = gpu_rt.gpu_now_ms()
     var model = match pure_kokoro_load(model_dir) {
@@ -1557,7 +1558,7 @@ pub fn run_pure_kokoro_bench() Int {
     let load_ms = gpu_rt.gpu_now_ms() - t_load0
 
     var ids List[Int32] = []
-    var ref_s_bytes = bytes_filled(0, 0)
+    var ref_s_bytes = Bytes.filled(0, 0)
     var ext_randn_buf = 0
     var ref_s_idx = 0
     var phonemes_out = ""

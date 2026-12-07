@@ -26,13 +26,15 @@ import std.net.reactor
 import std.ai.llm as ai
 import native_image
 import studio_core
+import std.os.env
+import std.os.net
 
 fn write_all(fd Int, s Text) Bool {
     let total = len(s)
     var off = 0
     while off < total {
         let slice = if off == 0 { s } else { s[off..total] }
-        let n = net_write_text(fd, slice)
+        let n = net.raw_write_text(fd, slice)
         if n <= 0 { return false }
         off += n
     }
@@ -40,12 +42,12 @@ fn write_all(fd Int, s Text) Bool {
 }
 
 fn send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
-    let hdr = "HTTP/1.1 " ++ text.int_to_text(status) ++ " " ++ reason ++
+    let hdr = "HTTP/1.1 " ++ text.from_int(status) ++ " " ++ reason ++
         "\r\nContent-Type: " ++ ctype ++
         "\r\nAccess-Control-Allow-Origin: *" ++
         "\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS" ++
         "\r\nAccess-Control-Allow-Headers: Content-Type, Authorization" ++
-        "\r\nContent-Length: " ++ text.int_to_text(len(body)) ++
+        "\r\nContent-Length: " ++ text.from_int(len(body)) ++
         "\r\nConnection: close\r\n\r\n"
     write_all(fd, hdr)
     if len(body) > 0 {
@@ -117,18 +119,18 @@ record StudioErrorResp {
 }
 
 fn read_http_req(fd Int) Option[http.HttpRequest] {
-    var rbuf = bytes_new(8192)
+    var rbuf = Bytes.new(8192)
     var guard = 0
     while guard < 128 {
         if http.http_message_ready(rbuf) {
-            match http.parse_http_request(bytes_to_text(rbuf)) {
+            match http.parse_http_request(rbuf.to_text()) {
                 Some((req, _)) => { return Some(req) }
                 None => {}
             }
         }
-        let chunk = net_read_text(fd, 16384)
+        let chunk = net.raw_read_text(fd, 16384)
         if len(chunk) == 0 { return None }
-        rbuf = bytes_push_text(rbuf, chunk)
+        rbuf.push_text(chunk)
         guard += 1
     }
     None
@@ -142,7 +144,7 @@ pure fn parse_image_id_from_path(path Text) Int {
     var acc = 0
     var i = 0
     while i < len(inner) {
-        let c = byte_at(inner, i)
+        let c = inner.byte_at(i)
         if c < 48 || c > 57 { return -1 }
         acc = acc * 10 + (c - 48)
         i += 1
@@ -155,18 +157,18 @@ pure fn model_basename(path Text) Text {
     var slash = -1
     var i = 0
     while i < n {
-        if byte_at(path, i) == 47 { slash = i }
+        if path.byte_at(i) == 47 { slash = i }
         i += 1
     }
     if slash >= 0 && slash + 1 < n { path[slash + 1..n] } else { path }
 }
 
 pub fn main() Int {
-    let model_env = sys_env("TAUT_MODEL")
+    let model_env = env.Env.get("TAUT_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf" }
-    let addr_env = sys_env("TAUT_AI_ADDR")
+    let addr_env = env.Env.get("TAUT_AI_ADDR").unwrap_or("")
     let addr = if len(addr_env) > 0 { addr_env } else { "127.0.0.1:8095" }
-    let img_worker = sys_env("TAUT_IMAGE_WORKER")
+    let img_worker = env.Env.get("TAUT_IMAGE_WORKER").unwrap_or("")
     let has_diff = len(img_worker) > 0
     let llm_name = model_basename(model_path)
 
@@ -183,18 +185,18 @@ pub fn main() Int {
     let eos = llm.eos_id()
     let vram_mb = llm.rss_mb()
     io.println("[taut-ai-studio] Pure-Taut LLM READY (" ++ llm.device_name() ++ "): " ++ llm_name ++ " (arch=" ++ arch ++
-        ", layers=" ++ text.int_to_text(n_layers) ++ ", d=" ++ text.int_to_text(d_model) ++
-        ", vocab=" ++ text.int_to_text(vocab) ++ ", rss=" ++ text.int_to_text(vram_mb) ++ " MiB)")
+        ", layers=" ++ text.from_int(n_layers) ++ ", d=" ++ text.from_int(d_model) ++
+        ", vocab=" ++ text.from_int(vocab) ++ ", rss=" ++ text.from_int(vram_mb) ++ " MiB)")
 
-    let lfd = net_tcp_listen(addr)
+    let lfd = net.raw_tcp_listen(addr)
     if lfd < 0 {
         io.println("[taut-ai-studio] ERROR: Failed to bind " ++ addr)
         llm.free()
         return 1
     }
-    let port = net_tcp_local_port(lfd)
-    io.println("[taut-ai-studio] Listening on http://127.0.0.1:" ++ text.int_to_text(port) ++ "/")
-    io.println("  Web UI:     http://127.0.0.1:" ++ text.int_to_text(port) ++ "/")
+    let port = net.raw_tcp_local_port(lfd)
+    io.println("[taut-ai-studio] Listening on http://127.0.0.1:" ++ text.from_int(port) ++ "/")
+    io.println("  Web UI:     http://127.0.0.1:" ++ text.from_int(port) ++ "/")
     io.println("  Chat API:   POST /v1/chat/completions (stream: true|false)")
     io.println("  Image API:  POST /v1/images/generations (worker=" ++ (if has_diff { img_worker } else { "native-pbr" }) ++ ")")
     io.println("  Metrics:    GET /metrics")
@@ -208,14 +210,14 @@ pub fn main() Int {
     var png_gallery List[Text] = []
 
     while true {
-        let cfd = net_tcp_accept(lfd)
+        let cfd = net.raw_tcp_accept(lfd)
         if cfd < 0 {
             continue
         }
-        net_set_nodelay(cfd, true)
+        net.raw_set_nodelay(cfd, true)
         match read_http_req(cfd) {
             None => {
-                net_close(cfd)
+                net.raw_close(cfd)
             }
             Some(req) => {
                 req_seq += 1
@@ -274,15 +276,15 @@ pub fn main() Int {
                 } else if m == "GET" && p == "/metrics" {
                     var tb = builder.TextBuilder.new()
                     tb.push_line("# TYPE taut_ai_chat_requests_total counter")
-                    tb.push_line("taut_ai_chat_requests_total " ++ text.int_to_text(chat_reqs))
+                    tb.push_line("taut_ai_chat_requests_total " ++ text.from_int(chat_reqs))
                     tb.push_line("# TYPE taut_ai_tokens_generated_total counter")
-                    tb.push_line("taut_ai_tokens_generated_total " ++ text.int_to_text(total_gen_toks))
+                    tb.push_line("taut_ai_tokens_generated_total " ++ text.from_int(total_gen_toks))
                     tb.push_line("# TYPE taut_ai_images_generated_total counter")
-                    tb.push_line("taut_ai_images_generated_total " ++ text.int_to_text(img_reqs))
+                    tb.push_line("taut_ai_images_generated_total " ++ text.from_int(img_reqs))
                     tb.push_line("# TYPE taut_ai_last_ttft_ms gauge")
-                    tb.push_line("taut_ai_last_ttft_ms " ++ text.int_to_text(last_ttft_ms))
+                    tb.push_line("taut_ai_last_ttft_ms " ++ text.from_int(last_ttft_ms))
                     tb.push_line("# TYPE taut_ai_last_tps gauge")
-                    tb.push_line("taut_ai_last_tps " ++ text.int_to_text(last_tps_x10 / 10) ++ "." ++ text.int_to_text(last_tps_x10 % 10))
+                    tb.push_line("taut_ai_last_tps " ++ text.from_int(last_tps_x10 / 10) ++ "." ++ text.from_int(last_tps_x10 % 10))
                     send_http(cfd, 200, "OK", "text/plain; charset=utf-8", tb.finish())
                 } else if m == "GET" && p.starts_with("/images/") {
                     let iid = parse_image_id_from_path(p)
@@ -297,7 +299,7 @@ pub fn main() Int {
                         send_http(cfd, 400, "Bad Request", "application/json", json.to_json_string(StudioErrorResp { error = perr }))
                     } else {
                         chat_reqs += 1
-                        let cid = "chatcmpl-" ++ text.int_to_text(req_seq)
+                        let cid = "chatcmpl-" ++ text.from_int(req_seq)
                         let use_model = if len(req_model) > 0 { req_model } else { llm_name }
 
                         let ptoks = llm.tokenize(prompt_txt, add_bos=true)
@@ -364,8 +366,8 @@ pub fn main() Int {
                             send_http(cfd, 200, "OK", "application/json", resp_json)
                         }
                         io.println("[taut-ai-studio] chat " ++ cid ++ " stream=" ++ (if is_stream { "true" } else { "false" }) ++
-                            " prompt=" ++ text.int_to_text(n_prompt) ++ " gen=" ++ text.int_to_text(n_gen) ++
-                            " ttft=" ++ text.int_to_text(safe_ttft) ++ "ms tps=" ++ text.int_to_text(safe_tps / 10) ++ "." ++ text.int_to_text(safe_tps % 10))
+                            " prompt=" ++ text.from_int(n_prompt) ++ " gen=" ++ text.from_int(n_gen) ++
+                            " ttft=" ++ text.from_int(safe_ttft) ++ "ms tps=" ++ text.from_int(safe_tps / 10) ++ "." ++ text.from_int(safe_tps % 10))
                     }
                 } else if m == "POST" && p == "/v1/images/generations" {
                     let (prompt, imodel, iw, ih, steps, ierr) = studio_core.parse_image_payload(req.body)
@@ -390,7 +392,7 @@ pub fn main() Int {
                                                 let dev = json.json_get_str(wj, "device") ?? "mps"
                                                 let wmod = json.json_get_str(wj, "model") ?? "stabilityai/sd-turbo"
                                                 let png_bytes = crypto.base64_decode_any(b64)
-                                                png_gallery = push(png_gallery, bytes_to_text(png_bytes))
+                                                png_gallery = push(png_gallery, png_bytes.to_text())
                                                 let out_json = json.to_json_string(MetalImageResp {
                                                     created = 1764660000,
                                                     backend = f"{wmod} ({dev})",
@@ -422,7 +424,7 @@ pub fn main() Int {
                             let t0 = ai.now_ms()
                             let (png, resp_json) = studio_core.generate_native_image_json(prompt, iw, ih, img_url)
                             let dt_ms = (ai.now_ms() - t0 + 0.5) as Int
-                            png_gallery = push(png_gallery, bytes_to_text(png))
+                            png_gallery = push(png_gallery, png.to_text())
                             send_http(cfd, 200, "OK", "application/json", resp_json)
                             io.println(f"[taut-ai-studio] image #{img_id} via taut-native-pbr {iw}x{ih} in {dt_ms}ms ({png.len()} bytes)")
                         }
@@ -430,12 +432,12 @@ pub fn main() Int {
                 } else {
                     send_http(cfd, 404, "Not Found", "application/json", json.to_json_string(StudioErrorResp { error = "route not found" }))
                 }
-                net_close(cfd)
+                net.raw_close(cfd)
             }
         }
     }
 
-    net_close(lfd)
+    net.raw_close(lfd)
     llm.free()
     0
 }

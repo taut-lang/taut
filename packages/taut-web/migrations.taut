@@ -17,7 +17,7 @@ pure fn _sql_escape_single_quotes(s Text) Text {
     var i = 0
     let n = len(s)
     while i < n {
-        if byte_at(s, i) == 39 {
+        if s.byte_at(i) == 39 {
             b.push("''")
         } else {
             b.push(s[i..i + 1])
@@ -34,7 +34,7 @@ pub fn run_sqlite_migrations(db sqlite.SqliteDb, steps List[MigrationStep]) Resu
     while i < len(steps) {
         let st = steps[i]
         let cnt = db.query_int(
-            "SELECT COUNT(*) FROM _taut_migrations WHERE version = " ++ text.int_to_text(st.version)
+            "SELECT COUNT(*) FROM _taut_migrations WHERE version = " ++ text.from_int(st.version)
         )?
         if cnt == 0 {
             db.exec("BEGIN IMMEDIATE")?
@@ -43,14 +43,14 @@ pub fn run_sqlite_migrations(db sqlite.SqliteDb, steps List[MigrationStep]) Resu
                     let safe_name = _sql_escape_single_quotes(st.name)
                     db.exec(
                         "INSERT INTO _taut_migrations (version, name) VALUES (" ++
-                        text.int_to_text(st.version) ++ ", '" ++ safe_name ++ "')"
+                        text.from_int(st.version) ++ ", '" ++ safe_name ++ "')"
                     )?
                     db.exec("COMMIT")?
                     applied += 1
                 }
                 Err(e) => {
                     discard db.exec("ROLLBACK")
-                    return Err("migration v" ++ text.int_to_text(st.version) ++ " (" ++ st.name ++ ") failed: " ++ e)
+                    return Err("migration v" ++ text.from_int(st.version) ++ " (" ++ st.name ++ ") failed: " ++ e)
                 }
             }
         }

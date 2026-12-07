@@ -231,6 +231,14 @@ impl JitProgram {
         jit_builder.symbol("taut_gpu_sin", systems::taut_gpu_sin as *const u8);
         jit_builder.symbol("taut_gpu_pow", systems::taut_gpu_pow as *const u8);
         jit_builder.symbol("taut_gpu_tanh", systems::taut_gpu_tanh as *const u8);
+        jit_builder.symbol("taut_math_sqrt", systems::taut_math_sqrt as *const u8);
+        jit_builder.symbol("taut_math_exp", systems::taut_math_exp as *const u8);
+        jit_builder.symbol("taut_math_log", systems::taut_math_log as *const u8);
+        jit_builder.symbol("taut_math_sin", systems::taut_math_sin as *const u8);
+        jit_builder.symbol("taut_math_cos", systems::taut_math_cos as *const u8);
+        jit_builder.symbol("taut_math_tanh", systems::taut_math_tanh as *const u8);
+        jit_builder.symbol("taut_math_pow", systems::taut_math_pow as *const u8);
+        jit_builder.symbol("taut_math_fma", systems::taut_math_fma as *const u8);
         jit_builder.symbol("taut_text_cstr_ptr", systems::taut_text_cstr_ptr as *const u8);
         jit_builder.symbol("taut_cstr_to_text", systems::taut_cstr_to_text as *const u8);
         jit_builder.symbol("taut_cstruct_alloc", systems::taut_cstruct_alloc as *const u8);

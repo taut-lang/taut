@@ -122,9 +122,9 @@ pub pure fn tui_diff_ansi(prev TuiBuffer, next TuiBuffer) Text {
                     if y != last_y || x != last_x + 1 {
                         tb.push_byte(27) // ESC
                         tb.push_byte(91) // '['
-                        tb.push_str(text.int_to_text(y + 1))
+                        tb.push_str(text.from_int(y + 1))
                         tb.push_byte(59) // ';'
-                        tb.push_str(text.int_to_text(x + 1))
+                        tb.push_str(text.from_int(x + 1))
                         tb.push_byte(72) // 'H'
                     }
                     if nc.fg != cur_fg || nc.bold != cur_bold {
@@ -135,7 +135,7 @@ pub pure fn tui_diff_ansi(prev TuiBuffer, next TuiBuffer) Text {
                         }
                         if nc.fg > 0 {
                             tb.push_byte(59)
-                            tb.push_str(text.int_to_text(nc.fg))
+                            tb.push_str(text.from_int(nc.fg))
                         }
                         tb.push_byte(109) // 'm'
                         cur_fg = nc.fg

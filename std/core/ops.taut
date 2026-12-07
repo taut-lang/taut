@@ -302,7 +302,7 @@ impl PartialOrd for {ty} {{
 
         impl Display for Float {
             pub pure fn display(self) Text {
-                float_to_text(self)
+                Text.from_float(self)
             }
         }
 
@@ -312,7 +312,7 @@ impl PartialOrd for {ty} {{
             }
 
             pub pure fn to_text(self) Text {
-                float_to_text(self)
+                Text.from_float(self)
             }
 
             pub pure fn abs(self) Float {
@@ -327,6 +327,16 @@ impl PartialOrd for {ty} {{
                 let v = parse_float(s)
                 if float_is_nan(v) {
                     return Err("invalid float")
+                }
+                Ok(v)
+            }
+        }
+
+        impl Float32 {
+            pub pure fn parse(s Text) Result[Float32, Text] {
+                let v = parse_f32(s)
+                if float_is_nan(v as Float) {
+                    return Err("invalid float32")
                 }
                 Ok(v)
             }
@@ -355,7 +365,7 @@ impl PartialOrd for {ty} {{
         }
 
         impl[T] List[T] {
-            pub pure fn filled(count types.NonNegative, init T) List[T] {
+            pub pure fn filled(count Int, init T) List[T] {
                 list_filled(count, init)
             }
 
@@ -784,15 +794,15 @@ impl PartialOrd for {ty} {{
             let al = type_alias_info(ty)
             let bt = if al.exists { al.base_ty } else { ty }
             if bt == "Int" || bt == "Int64" || bt == "ISize" {
-                f"int_to_text({val_expr})"
+                f"Text.from_int({val_expr})"
             } else if bt == "Int8" || bt == "Int16" || bt == "Int32" ||
             bt == "UInt8" || bt == "UInt16" || bt == "UInt32" ||
             bt == "UInt64" || bt == "USize" || bt == "Byte" {
-                f"int_to_text({val_expr} as Int)"
+                f"Text.from_int({val_expr} as Int)"
             } else if bt == "Float" || bt == "Float64" {
-                f"float_to_text({val_expr})"
+                f"Text.from_float({val_expr})"
             } else if bt == "Float32" {
-                f"float_to_text({val_expr} as Float)"
+                f"Text.from_float({val_expr} as Float)"
             } else if bt == "Bool" {
                 f"(if {val_expr} {{ \"true\" }} else {{ \"false\" }})"
             } else if bt == "Text" {

@@ -912,6 +912,7 @@ where
                                 let raw = FnDecl {
                                     attrs: im.attrs.clone(),
                                     is_pub: true,
+                                    is_pub_pkg: false,
                                     is_pure: im.is_pure,
                                     is_async: im.is_async,
                                     is_unsafe: false,
@@ -1243,6 +1244,7 @@ where
             items: final_items,
             source_files: expanded.source_files,
             file_packages: expanded.file_packages,
+            file_pkg_roots: expanded.file_pkg_roots,
             test_file_ids: expanded.test_file_ids,
             file_visibility: expanded.file_visibility,
             build_config: expanded.build_config,

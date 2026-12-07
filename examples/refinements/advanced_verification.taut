@@ -58,7 +58,7 @@ pub pure fn comptime_subtype_flag() Int {
 // --- 2. Closed-loop `while` (`invariant` + `decreases` + exit propagation) & Unchecked LLVM Indexing ---
 
 pub fn sum_and_double(n Int where self >= 1 && self <= 64) Int {
-    var xs List[Int] = list_filled(n, 0)
+    var xs List[Int] = List.filled(n, 0)
     var i = 0
     while i < n
         invariant 0 <= i && i <= n

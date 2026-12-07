@@ -18,7 +18,7 @@ import std.ui.scene as scn
 import std.gpu.metal.gpu
 
 pure fn px_ch(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
-    bytes_get(rgba, (y * width + x) * 4 + ch) as Int
+    rgba[(y * width + x) * 4 + ch] as Int
 }
 
 fn render_scene_on_metal_gpu(scene scn.SceneGraph) Bytes {
@@ -45,7 +45,7 @@ pub fn main() Int {
     let web_html = vdom.vnode_to_html(vdom2)
     let web_patches = vdom.patches_to_json(vdom.diff_vdom(vdom1, vdom2))
     io.println("=== [Target 1: Web VDOM] ===")
-    io.println("HTML bytes       : " ++ text.int_to_text(len(web_html)))
+    io.println("HTML bytes       : " ++ text.from_int(len(web_html)))
     io.println("VDOM JSON patch  : " ++ web_patches)
 
     // ===== TARGET 2: TERMINAL TUI (Double-Buffered 2D Grid + ANSI Diff) =====
@@ -53,7 +53,7 @@ pub fn main() Int {
     let tui2 = tui.render_vdom_to_tui(vdom2, 58, 14)
     let tui_diff = tui.tui_diff_ansi(tui1, tui2)
     io.println("")
-    io.println("=== [Target 2: Terminal TUI (ANSI Diff = " ++ text.int_to_text(len(tui_diff)) ++ " bytes)] ===")
+    io.println("=== [Target 2: Terminal TUI (ANSI Diff = " ++ text.from_int(len(tui_diff)) ++ " bytes)] ===")
     io.print(tui.tui_buffer_to_plain_text(tui2))
 
     // ===== TARGET 3: NATIVE METAL GPU (`taut-gpui` Flexbox + Batched SDF Quads) =====
@@ -76,9 +76,9 @@ pub fn main() Int {
     let btn_g = px_ch(fb, 640, 60, 325, 1)
     let btn_b = px_ch(fb, 640, 60, 325, 2)
 
-    io.println("Batched Quads    : " ++ text.int_to_text(len(scene.quads)) ++ " SDF quads -> 1 instanced Metal draw call (640x400 RGBA8)")
-    io.println("Header (100,50)  : G=" ++ text.int_to_text(hdr_g) ++ " B=" ++ text.int_to_text(hdr_b))
-    io.println("Button (60,325)  : R=" ++ text.int_to_text(btn_r) ++ " G=" ++ text.int_to_text(btn_g) ++ " B=" ++ text.int_to_text(btn_b))
+    io.println("Batched Quads    : " ++ text.from_int(len(scene.quads)) ++ " SDF quads -> 1 instanced Metal draw call (640x400 RGBA8)")
+    io.println("Header (100,50)  : G=" ++ text.from_int(hdr_g) ++ " B=" ++ text.from_int(hdr_b))
+    io.println("Button (60,325)  : R=" ++ text.from_int(btn_r) ++ " G=" ++ text.from_int(btn_g) ++ " B=" ++ text.from_int(btn_b))
 
     if hdr_b < 180 || btn_r < 210 || btn_g < 130 || btn_b > 50 {
         io.println("ERROR: Metal GPUI pixel verification failed!")

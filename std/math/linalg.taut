@@ -112,7 +112,7 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive) Result[Solv
             r += 1
         }
         if !is_finite(piv_abs) || piv_abs < 0.00000000000001 {
-            return Err("lu_solve: singular or nearly singular matrix at column " ++ text.int_to_text(col))
+            return Err("lu_solve: singular or nearly singular matrix at column " ++ text.from_int(col))
         }
         if piv_abs < min_piv {
             min_piv = piv_abs
@@ -231,7 +231,7 @@ pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive) Resul
         while j <= i {
             var sum = a[i * n + j]
             if i != j && abs_f(a[i * n + j] - a[j * n + i]) > 0.0000000001 {
-                return Err("cholesky_solve: matrix is not symmetric at (" ++ text.int_to_text(i) ++ "," ++ text.int_to_text(j) ++ ")")
+                return Err("cholesky_solve: matrix is not symmetric at (" ++ text.from_int(i) ++ "," ++ text.from_int(j) ++ ")")
             }
             var k = 0
             while k < j {
@@ -240,7 +240,7 @@ pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive) Resul
             }
             if i == j {
                 if !is_finite(sum) || sum <= 0.00000000000001 {
-                    return Err("cholesky_solve: matrix is not positive definite at row " ++ text.int_to_text(i))
+                    return Err("cholesky_solve: matrix is not positive definite at row " ++ text.from_int(i))
                 }
                 let diag = sqrt.sqrt_nonnegative_float(sum)
                 if diag < min_piv { min_piv = diag }

@@ -23,6 +23,7 @@ import std.math
 import gpu_rt
 import formats.pure_safetensors
 import pure_clip
+import std.os.env
 
 // =========================================================================
 // 1. Pure-Taut Portable Math (exp/ln for TimeEmb & Box-Muller Noise) + Fast PNG
@@ -72,7 +73,7 @@ pure fn sd_ln(x Float) Float {
 
 /// Deterministic Box-Muller standard normal `[count]` tensor using splitmix64 PRNG.
 pure fn generate_gaussian_latents(count Int, seed Int, sigma Float) List[Float32] {
-    var out List[Float32] = list_filled(count, 0.0)
+    var out List[Float32] = List.filled(count, 0.0)
     var st = (seed * 6364136223846793005 + 1442695040888963407) & 2147483647
     if st == 0 { st = 123456789 }
     let two_pi = 6.283185307179586
@@ -106,11 +107,11 @@ pure fn push_chunk(inout out Bytes, ctype Text, payload Bytes) {
 }
 
 pub pure fn encode_rgb24_png(w Int, h Int, rgb Bytes) Bytes {
-    var out = bytes_new(0)
+    var out = Bytes.new(0)
     out.push_u32_be(0x89504E47)
     out.push_u32_be(0x0D0A1A0A)
 
-    var ihdr = bytes_new(13)
+    var ihdr = Bytes.new(13)
     ihdr.push_u32_be(w)
     ihdr.push_u32_be(h)
     ihdr.push(8) // 8-bit
@@ -121,7 +122,7 @@ pub pure fn encode_rgb24_png(w Int, h Int, rgb Bytes) Bytes {
     push_chunk(out, "IHDR", ihdr)
 
     let row_bytes = w * 3
-    var raw = bytes_new(h * (row_bytes + 1))
+    var raw = Bytes.new(h * (row_bytes + 1))
     var y = 0
     while y < h {
         raw.push(0)
@@ -129,7 +130,7 @@ pub pure fn encode_rgb24_png(w Int, h Int, rgb Bytes) Bytes {
         y += 1
     }
     push_chunk(out, "IDAT", compress.zlib_store(raw))
-    push_chunk(out, "IEND", bytes_new(0))
+    push_chunk(out, "IEND", Bytes.new(0))
     out
 }
 
@@ -176,7 +177,7 @@ pub record PureSdTurbo {
 
 fn load_st_index(mmap_buf Int) Result[pure_safetensors.SafetensorsIndex, Text] {
     let pfx = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = bytes_read_u64_le(pfx, 0) as Int
+    let hlen = pfx.read_u64_le(0) as Int
     let hdr = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     pure_safetensors.parse_safetensors_header(hdr)
 }
@@ -674,7 +675,7 @@ fn pure_unet_step(m PureSdTurbo, timestep Float, sigma Float, sigma_next Float) 
     let st = m.unet_st
 
     // Compute exact sinusoidal timestep embedding on CPU (320 floats, flip_sin_to_cos=true, freq_shift=0)
-    var tsin List[Float32] = list_filled(320, 0.0)
+    var tsin List[Float32] = List.filled(320, 0.0)
     let log_max = sd_ln(10000.0)
     var ti = 0
     while ti < 160 {
@@ -979,22 +980,22 @@ pub fn pure_sd_generate(
     seed Int,
     out_png_path Text,
 ) (Float, Float, Float, Float, Int) {
-    let dbg = len(sys_env("PURE_SD_DEBUG")) > 0
+    let dbg = len(env.Env.get("PURE_SD_DEBUG").unwrap_or("")) > 0
     let t0 = gpu_rt.gpu_now_ms()
     let cids = pure_clip.pure_clip_encode(m.clip, m.pipes, prompt)
     let t_clip = gpu_rt.gpu_now_ms() - t0
     if dbg {
         let ce = gpu_rt.gpu_buf_read_f32(m.clip.b_out, 0, 1029)
-        io.println("[DBG] CLIP ids[0..5]=" ++ text.int_to_text(cids[0] as Int) ++ "," ++ text.int_to_text(cids[1] as Int) ++ "," ++ text.int_to_text(cids[2] as Int) ++ "," ++ text.int_to_text(cids[3] as Int) ++ "," ++ text.int_to_text(cids[4] as Int))
-        io.println("[DBG] CLIP out[0,0..3]=" ++ float_to_text(ce[0] as Float) ++ "," ++ float_to_text(ce[1] as Float) ++ "," ++ float_to_text(ce[2] as Float))
-        io.println("[DBG] CLIP out[1,0..3]=" ++ float_to_text(ce[1024] as Float) ++ "," ++ float_to_text(ce[1025] as Float) ++ "," ++ float_to_text(ce[1026] as Float))
+        io.println("[DBG] CLIP ids[0..5]=" ++ text.from_int(cids[0] as Int) ++ "," ++ text.from_int(cids[1] as Int) ++ "," ++ text.from_int(cids[2] as Int) ++ "," ++ text.from_int(cids[3] as Int) ++ "," ++ text.from_int(cids[4] as Int))
+        io.println("[DBG] CLIP out[0,0..3]=" ++ Text.from_float(ce[0] as Float) ++ "," ++ Text.from_float(ce[1] as Float) ++ "," ++ Text.from_float(ce[2] as Float))
+        io.println("[DBG] CLIP out[1,0..3]=" ++ Text.from_float(ce[1024] as Float) ++ "," ++ Text.from_float(ce[1025] as Float) ++ "," ++ Text.from_float(ce[1026] as Float))
     }
 
     let init_sigma = 14.614647
     let latents = generate_gaussian_latents(4 * 64 * 64, seed, init_sigma)
     gpu_rt.gpu_buf_write_f32(m.b_latents, 0, latents)
     if dbg {
-        io.println("[DBG] latents[0..3]=" ++ float_to_text(latents[0] as Float) ++ "," ++ float_to_text(latents[1] as Float) ++ "," ++ float_to_text(latents[2] as Float))
+        io.println("[DBG] latents[0..3]=" ++ Text.from_float(latents[0] as Float) ++ "," ++ Text.from_float(latents[1] as Float) ++ "," ++ Text.from_float(latents[2] as Float))
     }
 
     let t1 = gpu_rt.gpu_now_ms()
@@ -1011,8 +1012,8 @@ pub fn pure_sd_generate(
     if dbg {
         let ep = gpu_rt.gpu_buf_read_f32(m.b_eps, 0, 5)
         let la = gpu_rt.gpu_buf_read_f32(m.b_latents, 0, 5)
-        io.println("[DBG] eps[0..3]=" ++ float_to_text(ep[0] as Float) ++ "," ++ float_to_text(ep[1] as Float) ++ "," ++ float_to_text(ep[2] as Float))
-        io.println("[DBG] latents_after[0..3]=" ++ float_to_text(la[0] as Float) ++ "," ++ float_to_text(la[1] as Float) ++ "," ++ float_to_text(la[2] as Float))
+        io.println("[DBG] eps[0..3]=" ++ Text.from_float(ep[0] as Float) ++ "," ++ Text.from_float(ep[1] as Float) ++ "," ++ Text.from_float(ep[2] as Float))
+        io.println("[DBG] latents_after[0..3]=" ++ Text.from_float(la[0] as Float) ++ "," ++ Text.from_float(la[1] as Float) ++ "," ++ Text.from_float(la[2] as Float))
     }
 
     let t2 = gpu_rt.gpu_now_ms()
@@ -1020,8 +1021,8 @@ pub fn pure_sd_generate(
     let t_vae = gpu_rt.gpu_now_ms() - t2
     if dbg {
         let vf = gpu_rt.gpu_buf_read_f32(m.b_vb, 0, 5)
-        io.println("[DBG] vae_f32[0..3]=" ++ float_to_text(vf[0] as Float) ++ "," ++ float_to_text(vf[1] as Float) ++ "," ++ float_to_text(vf[2] as Float))
-        io.println("[DBG] rgb[0..6]=" ++ text.int_to_text(bytes_get(rgb, 0) as Int) ++ "," ++ text.int_to_text(bytes_get(rgb, 1) as Int) ++ "," ++ text.int_to_text(bytes_get(rgb, 2) as Int))
+        io.println("[DBG] vae_f32[0..3]=" ++ Text.from_float(vf[0] as Float) ++ "," ++ Text.from_float(vf[1] as Float) ++ "," ++ Text.from_float(vf[2] as Float))
+        io.println("[DBG] rgb[0..6]=" ++ text.from_int(rgb[0] as Int) ++ "," ++ text.from_int(rgb[1] as Int) ++ "," ++ text.from_int(rgb[2] as Int))
     }
 
     let t3 = gpu_rt.gpu_now_ms()
@@ -1033,21 +1034,21 @@ pub fn pure_sd_generate(
 }
 
 pub fn run_pure_sd_bench() Int {
-    let dir_env = sys_env("PURE_SD_MODEL_DIR")
+    let dir_env = env.Env.get("PURE_SD_MODEL_DIR").unwrap_or("")
     let model_dir = if len(dir_env) > 0 {
         dir_env
     } else {
         "/Users/lijie/.cache/huggingface/hub/models--stabilityai--sd-turbo/snapshots/b261bac6fd2cf515557d5d0707481eafa0485ec2"
     }
-    let prompt_env = sys_env("PURE_SD_PROMPT")
+    let prompt_env = env.Env.get("PURE_SD_PROMPT").unwrap_or("")
     let prompt = if len(prompt_env) > 0 {
         prompt_env
     } else {
         "A cinematic sunset over a glowing neon cyberpunk city, ultra detailed, 8k"
     }
-    let out1_env = sys_env("PURE_SD_OUT1")
+    let out1_env = env.Env.get("PURE_SD_OUT1").unwrap_or("")
     let out1 = if len(out1_env) > 0 { out1_env } else { "/tmp/pure_taut_sd_1step.png" }
-    let out4_env = sys_env("PURE_SD_OUT4")
+    let out4_env = env.Env.get("PURE_SD_OUT4").unwrap_or("")
     let out4 = if len(out4_env) > 0 { out4_env } else { "/tmp/pure_taut_sd_4step.png" }
 
     let t_load0 = gpu_rt.gpu_now_ms()

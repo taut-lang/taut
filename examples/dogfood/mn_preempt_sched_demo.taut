@@ -7,6 +7,7 @@ import std.sync
 import std.sync.sched
 import std.text.text
 import std.ffi
+import std.time.time
 
 @ffi.c_src("../../benchmarks/c/bench_ffi_helper.c")
 extern "C" {
@@ -26,7 +27,7 @@ record HeapPacket {
 }
 
 fn make_heap_packet(seed Int) HeapPacket {
-    var xs List[Int] = list_filled(4, seed)
+    var xs List[Int] = List.filled(4, seed)
     xs[1] = seed * 3 + 1
     xs[2] = seed ^ 17
     xs[3] = seed + 9
@@ -58,16 +59,16 @@ fn bench_unboxed_mut_record(iters Int) Int {
 
 fn main() {
     let w = sched.workers()
-    io.println("TAUT_SCHED workers=" ++ text.int_to_text(w))
+    io.println("TAUT_SCHED workers=" ++ text.from_int(w))
 
     // 1. 10,000 M:N Work-Stealing Tasks (ownership-moved closures -> ZERO atomic rc_inc/dec!)
     let n_tasks = 10000
-    let t0 = time_now_ns()
-    var handles List[Int] = list_filled(n_tasks, 0)
+    let t0 = time.monotonic_ns()
+    var handles List[Int] = List.filled(n_tasks, 0)
     var i = 0
     while i < n_tasks {
         let id = i
-        handles[i] = task_spawn(|| {
+        handles[i] = sched.spawn(|| {
             var acc = id
             var k = 0
             while k < 64 {
@@ -81,30 +82,30 @@ fn main() {
     var sum_tasks = 0
     var j = 0
     while j < n_tasks {
-        sum_tasks += task_join(handles[j])
+        sum_tasks += sched.join(handles[j])
         j += 1
     }
-    let dt_tasks_ns = time_now_ns() - t0
+    let dt_tasks_ns = time.monotonic_ns() - t0
     let dt_tasks_ms = (dt_tasks_ns as Float) / 1000000.0
-    io.println("TAUT_TASKS_10K ms=" ++ float_to_text(dt_tasks_ms)
-        ++ " steals=" ++ text.int_to_text(sched.steals())
-        ++ " completed=" ++ text.int_to_text(sched.tasks_completed())
-        ++ " checksum=" ++ text.int_to_text(sum_tasks))
+    io.println("TAUT_TASKS_10K ms=" ++ Text.from_float(dt_tasks_ms)
+        ++ " steals=" ++ text.from_int(sched.steals())
+        ++ " completed=" ++ text.from_int(sched.tasks_completed())
+        ++ " checksum=" ++ text.from_int(sum_tasks))
 
     // 2. Preemptive Scheduling Fairness under tight CPU hogs (sysmon 500us quantum)
     let p_before = sched.preemptions()
-    let hog1 = task_spawn(|| { cpu_hog_work(15000000) })
-    let hog2 = task_spawn(|| { cpu_hog_work(15000000) })
-    let hog3 = task_spawn(|| { cpu_hog_work(15000000) })
-    let hog4 = task_spawn(|| { cpu_hog_work(15000000) })
-    let hog_sum = task_join(hog1) + task_join(hog2) + task_join(hog3) + task_join(hog4)
+    let hog1 = sched.spawn(|| { cpu_hog_work(15000000) })
+    let hog2 = sched.spawn(|| { cpu_hog_work(15000000) })
+    let hog3 = sched.spawn(|| { cpu_hog_work(15000000) })
+    let hog4 = sched.spawn(|| { cpu_hog_work(15000000) })
+    let hog_sum = sched.join(hog1) + sched.join(hog2) + sched.join(hog3) + sched.join(hog4)
     let p_after = sched.preemptions()
-    io.println("TAUT_PREEMPT delta=" ++ text.int_to_text(p_after - p_before) ++ " hog_sum=" ++ text.int_to_text(hog_sum))
+    io.println("TAUT_PREEMPT delta=" ++ text.from_int(p_after - p_before) ++ " hog_sum=" ++ text.from_int(hog_sum))
 
     // 3. 1,000,000 Direct C FFI calls INSIDE an M:N task (ZERO cgo stack-switch overhead!)
     let n_ffi = 1000000
-    let t1 = time_now_ns()
-    let ffi_h = task_spawn(|| {
+    let t1 = time.monotonic_ns()
+    let ffi_h = sched.spawn(|| {
         var a = 42
         var k = 0
         while k < n_ffi {
@@ -113,32 +114,32 @@ fn main() {
         }
         a
     })
-    let ffi_sum = task_join(ffi_h)
-    let dt_ffi_ns = time_now_ns() - t1
+    let ffi_sum = sched.join(ffi_h)
+    let dt_ffi_ns = time.monotonic_ns() - t1
     let dt_ffi_ms = (dt_ffi_ns as Float) / 1000000.0
     let ns_per_call = (dt_ffi_ns as Float) / (n_ffi as Float)
-    io.println("TAUT_FFI_1M ms=" ++ float_to_text(dt_ffi_ms)
-        ++ " ns_per_call=" ++ float_to_text(ns_per_call)
-        ++ " checksum=" ++ text.int_to_text(ffi_sum))
+    io.println("TAUT_FFI_1M ms=" ++ Text.from_float(dt_ffi_ms)
+        ++ " ns_per_call=" ++ Text.from_float(ns_per_call)
+        ++ " checksum=" ++ text.from_int(ffi_sum))
 
     // 4. 50,000,000 Unboxed Mutable Stack-Promoted Record Loop (0 heap allocations!)
     let n_mut = 50000000
-    let t2 = time_now_ns()
+    let t2 = time.monotonic_ns()
     let mut_sum = bench_unboxed_mut_record(n_mut)
-    let dt_mut_ns = time_now_ns() - t2
+    let dt_mut_ns = time.monotonic_ns() - t2
     let dt_mut_ms = (dt_mut_ns as Float) / 1000000.0
     let ns_per_iter = (dt_mut_ns as Float) / (n_mut as Float)
-    io.println("TAUT_MUT_STRUCT_50M ms=" ++ float_to_text(dt_mut_ms)
-        ++ " ns_per_iter=" ++ float_to_text(ns_per_iter)
-        ++ " checksum=" ++ text.int_to_text(mut_sum))
+    io.println("TAUT_MUT_STRUCT_50M ms=" ++ Text.from_float(dt_mut_ms)
+        ++ " ns_per_iter=" ++ Text.from_float(ns_per_iter)
+        ++ " checksum=" ++ text.from_int(mut_sum))
 
     // 5. 1,600,000 Multi-Threaded Perceus Heap Allocations (16 tasks x 50k packets x 2 heap objs each, live=0!)
-    let t3 = time_now_ns()
-    var h_tasks List[Int] = list_filled(16, 0)
+    let t3 = time.monotonic_ns()
+    var h_tasks List[Int] = List.filled(16, 0)
     var g = 0
     while g < 16 {
         let base = g * 100000
-        h_tasks[g] = task_spawn(|| {
+        h_tasks[g] = sched.spawn(|| {
             var s = 0
             var k = 0
             while k < 50000 {
@@ -153,10 +154,10 @@ fn main() {
     var heap_sum = 0
     var g2 = 0
     while g2 < 16 {
-        heap_sum += task_join(h_tasks[g2])
+        heap_sum += sched.join(h_tasks[g2])
         g2 += 1
     }
-    let dt_heap_ns = time_now_ns() - t3
+    let dt_heap_ns = time.monotonic_ns() - t3
     let dt_heap_ms = (dt_heap_ns as Float) / 1000000.0
-    io.println("TAUT_MT_HEAP_1.6M ms=" ++ float_to_text(dt_heap_ms) ++ " checksum=" ++ text.int_to_text(heap_sum))
+    io.println("TAUT_MT_HEAP_1.6M ms=" ++ Text.from_float(dt_heap_ms) ++ " checksum=" ++ text.from_int(heap_sum))
 }

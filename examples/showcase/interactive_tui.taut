@@ -17,6 +17,7 @@ import std.ui.vdom as vd
 import std.ui.openui
 import std.ui.tui
 import std.ffi
+import std.os.env
 
 @ffi.c_src("../../std/os/term_shim.c")
 extern "C" {
@@ -35,7 +36,7 @@ pure fn preset_openui(mode Int) Text {
 }
 
 pub fn main() Int {
-    let demo_mode = sys_env("TAUT_TUI_DEMO") == "1"
+    let demo_mode = env.Env.get("TAUT_TUI_DEMO").unwrap_or("") == "1"
     let is_tty = if demo_mode { false } else { unsafe { tn_term_enter_raw() != 0 } }
 
     var tps = 180
@@ -56,11 +57,11 @@ pub fn main() Int {
         }
         let doc = openui.openui_parse_stream(cur_src, stream_chars >= len(full_src))
         var store = vd.ui_store_new()
-        store = vd.ui_store_set(store, "tps", text.int_to_text(tps) ++ "k/s")
-        store = vd.ui_store_set(store, "diff_b", text.int_to_text(last_diff_bytes) ++ " B")
-        store = vd.ui_store_set(store, "b1", text.int_to_text(tps / 2))
-        store = vd.ui_store_set(store, "b2", text.int_to_text((tps * 3) / 4))
-        store = vd.ui_store_set(store, "b3", text.int_to_text(tps))
+        store = vd.ui_store_set(store, "tps", text.from_int(tps) ++ "k/s")
+        store = vd.ui_store_set(store, "diff_b", text.from_int(last_diff_bytes) ++ " B")
+        store = vd.ui_store_set(store, "b1", text.from_int(tps / 2))
+        store = vd.ui_store_set(store, "b2", text.from_int((tps * 3) / 4))
+        store = vd.ui_store_set(store, "b3", text.from_int(tps))
 
         let vdom = openui.openui_to_vdom(doc, store)
         let next_buf = tui.render_vdom_to_tui(vdom, 66, 15)
@@ -99,7 +100,7 @@ pub fn main() Int {
         } else {
             // Non-interactive preview / CI smoke mode
             if frame == 0 || frame == 3 {
-                io.println("--- TUI Frame " ++ text.int_to_text(frame) ++ " (ANSI diff=" ++ text.int_to_text(last_diff_bytes) ++ " B) ---")
+                io.println("--- TUI Frame " ++ text.from_int(frame) ++ " (ANSI diff=" ++ text.from_int(last_diff_bytes) ++ " B) ---")
                 io.print(tui.tui_buffer_to_plain_text(prev_buf))
             }
             tps += 20

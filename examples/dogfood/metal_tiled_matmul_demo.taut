@@ -70,9 +70,9 @@ pub fn tiled_mlp_graph(
     dims TiledDims,
     total UInt32,
 ) List[Float32] {
-    var mm List[Float32] = list_filled(16, 0.0)
-    var scaled List[Float32] = list_filled(16, 0.0)
-    var act List[Float32] = list_filled(16, 0.0)
+    var mm List[Float32] = List.filled(16, 0.0)
+    var scaled List[Float32] = List.filled(16, 0.0)
+    var act List[Float32] = List.filled(16, 0.0)
     tiled_matmul_4x4(a, b, mm, dims)
     scale_bias(mm, bias, scaled, total)
     relu_act(scaled, act, total)
@@ -80,11 +80,11 @@ pub fn tiled_mlp_graph(
 }
 
 pure fn pack_u32_le(v0 Int, v1 Int, v2 Int, v3 Int) Bytes {
-    var bs = bytes_filled(16, 0)
-    bs = bytes_write_u32_le(bs, 0, v0)
-    bs = bytes_write_u32_le(bs, 4, v1)
-    bs = bytes_write_u32_le(bs, 8, v2)
-    bs = bytes_write_u32_le(bs, 12, v3)
+    var bs = Bytes.filled(16, 0)
+    bs.write_u32_le(0, v0)
+    bs.write_u32_le(4, v1)
+    bs.write_u32_le(8, v2)
+    bs.write_u32_le(12, v3)
     bs
 }
 
@@ -100,9 +100,9 @@ pub fn main() Int {
         return 1
     }
 
-    var a_data List[Float32] = list_filled(16, 0.0)
-    var b_data List[Float32] = list_filled(16, 0.0)
-    var bias_data List[Float32] = list_filled(16, 0.0)
+    var a_data List[Float32] = List.filled(16, 0.0)
+    var b_data List[Float32] = List.filled(16, 0.0)
+    var bias_data List[Float32] = List.filled(16, 0.0)
     var i = 0
     while i < 16 {
         a_data[i] = ((i + 1) as Float) as Float32
@@ -131,7 +131,7 @@ pub fn main() Int {
     let ok1 = pipe_mm.dispatch_tiled4(buf_a, buf_b, buf_mm, buf_dims, 1, 1, 1, 4, 4, 1)
     let ok2 = pipe_fused.dispatch4(buf_mm, buf_bias, buf_out, buf_total, 16, 1, 1)
 
-    var gpu_out List[Float32] = list_filled(16, 0.0)
+    var gpu_out List[Float32] = List.filled(16, 0.0)
     let rb = buf_out.read_into_f32(gpu_out)
 
     buf_a.destroy()
@@ -156,7 +156,7 @@ pub fn main() Int {
         let expected = if raw > 0.0 { (raw as Int) } else { 0 }
         let actual = ((gpu_out[k] as Float) as Int)
         if expected != actual {
-            io.println("MISMATCH[" ++ text.int_to_text(k) ++ "]: cpu=" ++ text.int_to_text(expected) ++ " gpu=" ++ text.int_to_text(actual))
+            io.println("MISMATCH[" ++ text.from_int(k) ++ "]: cpu=" ++ text.from_int(expected) ++ " gpu=" ++ text.from_int(actual))
             return 3
         }
         matches += 1
@@ -164,8 +164,8 @@ pub fn main() Int {
     }
     io.println("=== Taut H1/I1 Zero-Glue Tiled Metal + AST-Fused @gpu.graph Demo ===")
     io.println("Metal GPU Device : " ++ gpu.gpu_device_name())
-    io.println("Embedded MSL     : " ++ text.int_to_text(len(msl_src)) ++ " bytes (0 external shader files, 0 --c-src flags!)")
+    io.println("Embedded MSL     : " ++ text.from_int(len(msl_src)) ++ " bytes (0 external shader files, 0 --c-src flags!)")
     io.println("Verified Proofs  : E0842 barrier-uniform + E0843 race-free + AST-fused scale_bias__fused__relu_act")
-    io.println("CPU == Metal GPU : " ++ text.int_to_text(matches) ++ "/16 bit-exact! [0]=" ++ text.int_to_text(((gpu_out[0] as Float) as Int)) ++ ", [1]=" ++ text.int_to_text(((gpu_out[1] as Float) as Int)) ++ ", [15]=" ++ text.int_to_text(((gpu_out[15] as Float) as Int)))
+    io.println("CPU == Metal GPU : " ++ text.from_int(matches) ++ "/16 bit-exact! [0]=" ++ text.from_int(((gpu_out[0] as Float) as Int)) ++ ", [1]=" ++ text.from_int(((gpu_out[1] as Float) as Int)) ++ ", [15]=" ++ text.from_int(((gpu_out[15] as Float) as Int)))
     0
 }

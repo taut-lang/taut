@@ -13,8 +13,9 @@ import std.web.router.{Context}
 import std.web.middleware.{cors_middleware, security_headers_middleware, timing_middleware}
 import std.net.http.{HttpResponse, HttpConn, http_connect}
 import std.sync.sync.{thread_start, ORDER_SEQ_CST}
-import std.text.text.{int_to_text}
+import std.text.text.{from_int}
 import webapp.models.user.{UserId, UserAge, CreateUserReq, UserDto}
+import std.sync.sync
 
 @web.get("/health")
 pub fn health_handler(ctx Context) HttpResponse {
@@ -72,8 +73,8 @@ pub fn build_app() WebApp {
 
 pub fn main() Int {
     let app = build_app()
-    let port_box = atomic_new(0)
-    let stop_flag = atomic_new(0)
+    let port_box = AtomicInt.new(0)
+    let stop_flag = AtomicInt.new(0)
 
     let srv = thread_start(|| {
         app.serve("127.0.0.1:0", 2, port_box, stop_flag)
@@ -83,11 +84,11 @@ pub fn main() Int {
     while port == 0 {
         port = port_box.load(ORDER_SEQ_CST)
         if port == 0 {
-            thread_sleep_ms(2)
+            sync.sleep_ms(2)
         }
     }
     assert port > 0
-    let host = f"127.0.0.1:{int_to_text(port)}"
+    let host = f"127.0.0.1:{from_int(port)}"
 
     // Persistent Keep-Alive client verifying all routes, middleware, refinements & OpenAPI!
     var conn = match http_connect(host) {

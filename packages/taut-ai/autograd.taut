@@ -39,7 +39,7 @@ pub record DeviceTensor {
 pub pure fn device_tensor_zeros(rows types.Positive, cols types.Positive, backend DeviceBackend) DeviceTensor
 ensures result.rows == rows && result.cols == cols && len(result.data) == rows * cols
 {
-    let buf = list_filled(rows * cols, 0.0)
+    let buf = List.filled(rows * cols, 0.0)
     DeviceTensor {
         rows = rows,
         cols = cols,
@@ -72,14 +72,14 @@ len(b.data) == b.rows * b.cols
 ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
 {
     let a_len = a.rows * a.cols
-    var af = list_filled(a_len, 0.0f32)
+    var af = List.filled(a_len, 0.0f32)
     var i = 0
     while i < a_len invariant len(af) == a_len {
         af[i] = a.data[i] as Float32
         i += 1
     }
     let b_len = b.rows * b.cols
-    var bf = list_filled(b_len, 0.0f32)
+    var bf = List.filled(b_len, 0.0f32)
     var j = 0
     while j < b_len invariant len(bf) == b_len {
         bf[j] = b.data[j] as Float32
@@ -89,7 +89,7 @@ ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.
     let tb = tensor.tensor2d_from_data(b.rows, b.cols, bf)
     let tc = tensor.tg_matmul(ta, tb)
     let out_len = a.rows * b.cols
-    var out = list_filled(out_len, 0.0)
+    var out = List.filled(out_len, 0.0)
     var k = 0
     while k < out_len invariant len(out) == out_len {
         if k < len(tc.data) {
@@ -118,7 +118,7 @@ requires len(x) == m * k && len(w) == k * n && len(b) == n
 ensures len(result) == m * n
 {
     let total = m * n
-    var out = list_filled(total, 0.0)
+    var out = List.filled(total, 0.0)
     var i = 0
     while i < m invariant len(out) == total {
         var j = 0
@@ -158,9 +158,9 @@ ensures len(result.dx) == m * k && len(result.dw) == k * n && len(result.db) == 
 {
     let dx_len = m * k
     let dw_len = k * n
-    var dx = list_filled(dx_len, 0.0)
-    var dw = list_filled(dw_len, 0.0)
-    var db = list_filled(n, 0.0)
+    var dx = List.filled(dx_len, 0.0)
+    var dw = List.filled(dw_len, 0.0)
+    var db = List.filled(n, 0.0)
 
     var i = 0
     while i < m invariant len(dx) == dx_len && len(dw) == dw_len && len(db) == n {
@@ -187,7 +187,7 @@ requires len(x) == len(dy)
 ensures len(result) == len(x)
 {
     let n = len(x)
-    var dx = list_filled(n, 0.0)
+    var dx = List.filled(n, 0.0)
     let c = 0.7978845608028654
     var i = 0
     while i < n invariant len(dx) == n {
@@ -224,7 +224,7 @@ ensures len(result.grad) == len(logits)
         if logits[i] > max_v { max_v = logits[i] }
         i += 1
     }
-    var exps = list_filled(n, 0.0)
+    var exps = List.filled(n, 0.0)
     var sum_e = 0.0
     var j = 0
     while j < n invariant len(exps) == n {
@@ -233,7 +233,7 @@ ensures len(result.grad) == len(logits)
         sum_e = sum_e + e
         j += 1
     }
-    var grad = list_filled(n, 0.0)
+    var grad = List.filled(n, 0.0)
     var k = 0
     while k < n invariant len(grad) == n && len(exps) == n {
         let p = exps[k] / sum_e
@@ -310,7 +310,7 @@ pub pure fn byte_tokenize(s Text, add_bos Bool, add_eos Bool) List[Int] {
     if add_bos { ids = push(ids, TOK_BOS) }
     var i = 0
     while i < len(s) {
-        ids = push(ids, byte_at(s, i))
+        ids = push(ids, s.byte_at(i))
         i += 1
     }
     if add_eos { ids = push(ids, TOK_EOS) }

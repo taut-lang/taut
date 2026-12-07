@@ -20,6 +20,9 @@ import std.web.middleware
 import std.web.app as web
 import std.web.app.{mount_annotated_routes}
 import forge
+import std.time.time
+import std.os.env
+import std.os.net
 
 pub const FORGE_JWT_SECRET Text = "taut-forge-hs256-prod-secret-2026"
 
@@ -195,17 +198,17 @@ pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limit
 }
 
 fn run_self_benchmark(app web.WebApp) Int {
-    let port_box = atomic_new(0)
-    let stop_flag = atomic_new(0)
+    let port_box = AtomicInt.new(0)
+    let stop_flag = AtomicInt.new(0)
     let srv = sync.thread_start(|| app.serve("127.0.0.1:0", 4, port_box, stop_flag))
     var port = 0
     while port == 0 {
         port = port_box.load(sync.ORDER_SEQ_CST)
         if port == 0 { sync.sleep_ms(2) }
     }
-    let host = "127.0.0.1:" ++ text.int_to_text(port)
-    let ok_cnt = atomic_new(0)
-    let t0 = time_now_ns()
+    let host = "127.0.0.1:" ++ text.from_int(port)
+    let ok_cnt = AtomicInt.new(0)
+    let t0 = time.monotonic_ns()
 
     // 4 concurrent Keep-Alive clients x 500 requests = 2,000 real loopback HTTP/1.1 requests!
     var workers List[sync.Thread] = []
@@ -230,7 +233,7 @@ fn run_self_benchmark(app web.WebApp) Int {
                 }
                 i += 1
             }
-            net_close(conn.fd)
+            net.raw_close(conn.fd)
             1
         }))
         wi += 1
@@ -240,19 +243,19 @@ fn run_self_benchmark(app web.WebApp) Int {
         workers[ji].join()
         ji += 1
     }
-    let dt_ms = types.clamp_non_neg((time_now_ns() - t0) / 1000000)
+    let dt_ms = types.clamp_non_neg((time.monotonic_ns() - t0) / 1000000)
     let safe_ms types.Positive = if dt_ms > 0 { dt_ms } else { 1 }
     let total = ok_cnt.load(sync.ORDER_SEQ_CST)
     let rps = (total * 1000) / safe_ms
-    io.println("[taut-forge bench] completed=" ++ text.int_to_text(total) ++ "/2000 reqs in " ++
-        text.int_to_text(dt_ms) ++ "ms (" ++ text.int_to_text(rps) ++ " req/sec, 4 workers, 4 clients)")
+    io.println("[taut-forge bench] completed=" ++ text.from_int(total) ++ "/2000 reqs in " ++
+        text.from_int(dt_ms) ++ "ms (" ++ text.from_int(rps) ++ " req/sec, 4 workers, 4 clients)")
     stop_flag.store(1, sync.ORDER_SEQ_CST)
     srv.join()
     if total == 2000 { 0 } else { 1 }
 }
 
 pub fn main() Int {
-    let db_path_env = sys_env("FORGE_DB")
+    let db_path_env = env.Env.get("FORGE_DB").unwrap_or("")
     let db_path = if len(db_path_env) > 0 { db_path_env } else { ":memory:" }
     let store = match forge.forge_store_open(db_path) {
         Ok(s) => s
@@ -262,7 +265,7 @@ pub fn main() Int {
         }
     }
     let metrics = forge.forge_metrics_new()
-    let bench = sys_env("FORGE_SELF_BENCH") == "1"
+    let bench = env.Env.get("FORGE_SELF_BENCH").unwrap_or("") == "1"
     let cap forge.RateCap = if bench { 50000 } else { 500 }
     let limiter = forge.rate_limiter_new(cap, 200)
     let app = build_forge_app(store, metrics, limiter)
@@ -271,10 +274,10 @@ pub fn main() Int {
         return run_self_benchmark(app)
     }
 
-    let addr_env = sys_env("FORGE_ADDR")
+    let addr_env = env.Env.get("FORGE_ADDR").unwrap_or("")
     let addr = if len(addr_env) > 0 { addr_env } else { "127.0.0.1:8090" }
-    let port_box = atomic_new(0)
-    let stop_flag = atomic_new(0)
+    let port_box = AtomicInt.new(0)
+    let stop_flag = AtomicInt.new(0)
     io.println("Taut Forge Industrial Web Server listening on http://" ++ addr ++ " (db=" ++ db_path ++ ")")
     io.println("  Dashboard: http://" ++ addr ++ "/")
     io.println("  API Docs:  http://" ++ addr ++ "/docs")

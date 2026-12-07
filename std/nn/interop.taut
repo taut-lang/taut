@@ -142,14 +142,14 @@ pub pure fn onnx_validate_graph(
     while i < len(nodes) {
         let nd = nodes[i]
         if nd.opset < min_opset || nd.opset > max_opset {
-            return Err("onnx node " ++ text.int_to_text(nd.node_id) ++ " (" ++ nd.op_type ++ "): opset " ++ text.int_to_text(nd.opset) ++ " outside supported range")
+            return Err("onnx node " ++ text.from_int(nd.node_id) ++ " (" ++ nd.op_type ++ "): opset " ++ text.from_int(nd.opset) ++ " outside supported range")
         }
         if !onnx_op_supported(nd.op_type) {
-            return Err("onnx node " ++ text.int_to_text(nd.node_id) ++ ": unsupported operator " ++ nd.op_type)
+            return Err("onnx node " ++ text.from_int(nd.node_id) ++ ": unsupported operator " ++ nd.op_type)
         }
         if nd.is_quantized || nd.op_type == "QuantizeLinear" || nd.op_type == "DequantizeLinear" {
             if !nd.has_scale || !nd.has_zero_point {
-                return Err("onnx node " ++ text.int_to_text(nd.node_id) ++ " (" ++ nd.op_type ++ "): missing quantization scale or zero_point metadata")
+                return Err("onnx node " ++ text.from_int(nd.node_id) ++ " (" ++ nd.op_type ++ "): missing quantization scale or zero_point metadata")
             }
         }
         i += 1

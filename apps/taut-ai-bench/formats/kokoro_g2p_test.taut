@@ -6,10 +6,10 @@ import kokoro_g2p
 
 pure fn str_to_bytes(s Text) Bytes {
     let n = len(s)
-    var b = bytes_filled(n, 0)
+    var b = Bytes.filled(n, 0)
     var i = 0
     while i < n {
-        b = bytes_set(b, i, byte_at(s, i))
+        b[i] = s.byte_at(i)
         i += 1
     }
     b

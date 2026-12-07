@@ -88,3 +88,28 @@ pub comptime fn verify_mem_contracts() {
         comptime_emit_artifact("mem.contracts", "[" ++ join(entries, ",") ++ "]")
     }
 }
+
+/// Allocates `size` raw bytes on the system heap (requires `unsafe`).
+pub unsafe fn alloc(size Int) MutPtr[UInt8] {
+    raw_alloc(size)
+}
+
+/// Frees `size` raw bytes previously allocated by `mem.alloc` (requires `unsafe`).
+pub unsafe fn free(ptr MutPtr[UInt8], size Int) {
+    discard raw_free(ptr, size)
+}
+
+/// Copies `count` bytes from `src` to `dst` (requires `unsafe`).
+pub unsafe fn memcpy(dst MutPtr[UInt8], src Ptr[UInt8], count Int) MutPtr[UInt8] {
+    raw_memcpy(dst, src, count)
+}
+
+/// Fills `count` bytes starting at `dst` with byte value `val` (requires `unsafe`).
+pub unsafe fn memset(dst MutPtr[UInt8], val Int, count Int) MutPtr[UInt8] {
+    raw_memset(dst, val, count)
+}
+
+/// Lexicographically compares `count` bytes at `a` and `b` (requires `unsafe`).
+pub unsafe fn memcmp(a Ptr[UInt8], b Ptr[UInt8], count Int) Int {
+    raw_memcmp(a, b, count)
+}

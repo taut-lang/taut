@@ -3634,7 +3634,13 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
     enum_variants.insert("Result.Ok".into(), ("Result".into(), 1));
     enum_variants.insert("Err".into(), ("Result".into(), 1));
     enum_variants.insert("Result.Err".into(), ("Result".into(), 1));
-    for bt in ["Option", "Result", "Map", "Set", "OrderedMap", "OrderedSet", "List"] {
+    for bt in [
+        "Option", "Result", "Map", "Set", "OrderedMap", "OrderedSet", "List",
+        "Bytes", "Text", "Bool", "Float", "Float64", "Float32",
+        "Int", "Int64", "Int32", "Int16", "Int8", "ISize",
+        "UInt64", "UInt32", "UInt16", "UInt8", "USize", "Byte",
+        "Ptr", "MutPtr", "AtomicInt", "Mutex", "Channel", "Weak",
+    ] {
         known_type_names.insert(bt.into());
     }
 
@@ -3652,6 +3658,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
         "pop",
         "append",
         "append_range",
+        "copy_range",
         "push_text",
         "append_text",
         "push_u16_le",

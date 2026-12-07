@@ -1279,6 +1279,11 @@ impl LowerCtx {
                                             span: sp,
                                         };
                                     }
+                                    if let Some(bi) = self.lower_builtin_assoc_method(
+                                        tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
+                                    ) {
+                                        return bi;
+                                    }
                                 }
                             }
                             // 1b. Receiver generic method `ctx.json_body[T](args)`
@@ -1861,6 +1866,11 @@ impl LowerCtx {
                                             span: sp,
                                         };
                                     }
+                                    if let Some(bi) = self.lower_builtin_assoc_method(
+                                        tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
+                                    ) {
+                                        return bi;
+                                    }
                                 }
                             }
                         }
@@ -1934,6 +1944,11 @@ impl LowerCtx {
                                         },
                                         span: sp,
                                     };
+                                }
+                                if let Some(bi) = self.lower_builtin_assoc_method(
+                                    ename, field, &[], args, var_types, ret_ty, expected_ty, callee.span, sp,
+                                ) {
+                                    return bi;
                                 }
                             }
                         }
@@ -2425,6 +2440,7 @@ impl LowerCtx {
                 let placeholder = EnumDecl {
                     attrs: tmpl.attrs.clone(),
                     is_pub: tmpl.is_pub,
+                    is_pub_pkg: tmpl.is_pub_pkg,
                     name: mono_name.clone(),
                     type_params: Vec::new(),
                     type_param_bounds: BTreeMap::new(),
@@ -2480,6 +2496,7 @@ impl LowerCtx {
                 let placeholder = RecordDecl {
                     attrs: tmpl.attrs.clone(),
                     is_pub: tmpl.is_pub,
+                    is_pub_pkg: tmpl.is_pub_pkg,
                     name: mono_name.clone(),
                     type_params: Vec::new(),
                     type_param_bounds: BTreeMap::new(),
@@ -3527,6 +3544,7 @@ impl LowerCtx {
             let fdecl = FnDecl {
                 attrs: Vec::new(),
                 is_pub: false,
+                is_pub_pkg: false,
                 is_pure: true,
                 is_async: false,
                 is_test: false,
@@ -3572,6 +3590,16 @@ impl LowerCtx {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("len".into()),
+                        span: callee_span,
+                    }),
+                    args: vec![CallArg { name: None, value: lowered_target }],
+                },
+                span: sp,
+            }),
+            ("List", "as_ptr", 0) => Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("list_data_ptr".into()),
                         span: callee_span,
                     }),
                     args: vec![CallArg { name: None, value: lowered_target }],
@@ -4138,7 +4166,17 @@ impl LowerCtx {
                 expected_ty,
                 sp,
             ),
-            _ => None,
+            _ => self.lower_builtin_scalar_ptr_sync_method(
+                tname,
+                rargs,
+                field,
+                lowered_target,
+                args,
+                var_types,
+                ret_ty,
+                callee_span,
+                sp,
+            ),
         }
     }
 
@@ -5025,6 +5063,92 @@ impl LowerCtx {
                 },
                 span: sp,
             }),
+            ("Bytes", "as_ptr", 0) => Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("bytes_ptr".into()),
+                        span: callee_span,
+                    }),
+                    args: vec![CallArg { name: None, value: lowered_target }],
+                },
+                span: sp,
+            }),
+            ("Bytes", "get", 1) => {
+                let idx_arg = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("bytes_get".into()),
+                            span: callee_span,
+                        }),
+                        args: vec![
+                            CallArg { name: None, value: lowered_target },
+                            CallArg { name: None, value: idx_arg },
+                        ],
+                    },
+                    span: sp,
+                })
+            }
+            ("Bytes", "slice_to_text", 2) => {
+                let a0 = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let a1 = self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("bytes_slice_to_text".into()),
+                            span: callee_span,
+                        }),
+                        args: vec![
+                            CallArg { name: None, value: lowered_target },
+                            CallArg { name: None, value: a0 },
+                            CallArg { name: None, value: a1 },
+                        ],
+                    },
+                    span: sp,
+                })
+            }
+            ("Bytes", "eq_range", 4) => {
+                let a0 = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let a1 = self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Bytes")));
+                let a2 = self.lower_expr(&args[2].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let a3 = self.lower_expr(&args[3].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("bytes_eq_range".into()),
+                            span: callee_span,
+                        }),
+                        args: vec![
+                            CallArg { name: None, value: lowered_target },
+                            CallArg { name: None, value: a0 },
+                            CallArg { name: None, value: a1 },
+                            CallArg { name: None, value: a2 },
+                            CallArg { name: None, value: a3 },
+                        ],
+                    },
+                    span: sp,
+                })
+            }
+            ("Bytes", "eq_text_range", 3) => {
+                let a0 = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let a1 = self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let a2 = self.lower_expr(&args[2].value, var_types, ret_ty, Some(&named_ty("Text")));
+                Some(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("bytes_eq_text_range".into()),
+                            span: callee_span,
+                        }),
+                        args: vec![
+                            CallArg { name: None, value: lowered_target },
+                            CallArg { name: None, value: a0 },
+                            CallArg { name: None, value: a1 },
+                            CallArg { name: None, value: a2 },
+                        ],
+                    },
+                    span: sp,
+                })
+            }
             ("Bytes", "read_u16_le", 1)
             | ("Bytes", "read_u16_be", 1)
             | ("Bytes", "read_u32_le", 1)
@@ -5061,6 +5185,7 @@ impl LowerCtx {
             | ("Bytes", "write_u64_be", 2)
             | ("Bytes", "append", 1)
             | ("Bytes", "append_range", 3)
+            | ("Bytes", "copy_range", 4)
             | ("Bytes", "push_text", 1)
             | ("Bytes", "append_text", 1)
             | ("Bytes", "clear", 0) => {
@@ -5107,6 +5232,24 @@ impl LowerCtx {
                         CallArg {
                             name: None,
                             value: self.lower_expr(&args[2].value, var_types, ret_ty, Some(&named_ty("Int"))),
+                        },
+                    ],
+                    "copy_range" => vec![
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int"))),
+                        },
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Bytes"))),
+                        },
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[2].value, var_types, ret_ty, Some(&named_ty("Int"))),
+                        },
+                        CallArg {
+                            name: None,
+                            value: self.lower_expr(&args[3].value, var_types, ret_ty, Some(&named_ty("Int"))),
                         },
                     ],
                     "push_text" | "append_text" => vec![CallArg {
@@ -5273,6 +5416,515 @@ impl LowerCtx {
                 },
                 span: sp,
             }),
+            ("Text", "as_cstr_ptr", 0) => Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("text_cstr_ptr".into()),
+                        span: callee_span,
+                    }),
+                    args: vec![CallArg { name: None, value: lowered_target }],
+                },
+                span: sp,
+            }),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_builtin_assoc_method(
+        &mut self,
+        tname: &str,
+        field: &str,
+        type_args: &[TypeExpr],
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+        callee_span: Span,
+        sp: Span,
+    ) -> Option<Expr> {
+        let mk_call = |fname: &str, call_args: Vec<Expr>| Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident(fname.into()),
+                    span: callee_span,
+                }),
+                args: call_args
+                    .into_iter()
+                    .map(|value| CallArg { name: None, value })
+                    .collect(),
+            },
+            span: sp,
+        };
+        match (tname, field, args.len()) {
+            ("List", "filled", 2) => {
+                let ln = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let exp_elem = type_args
+                    .first()
+                    .filter(|t| t.display_name() != "Any")
+                    .cloned()
+                    .or_else(|| {
+                        expected_ty.and_then(|t| match self.resolve_alias(t) {
+                            TypeExpr::Named { name, args: ea, .. }
+                                if name == "List" && ea.len() == 1 =>
+                            {
+                                Some(ea[0].clone())
+                            }
+                            _ => None,
+                        })
+                    });
+                let lv = self.lower_expr(&args[1].value, var_types, ret_ty, exp_elem.as_ref());
+                Some(mk_call("list_filled", vec![ln, lv]))
+            }
+            ("Bytes", "new", 0) => Some(mk_call("bytes_new", vec![Expr { kind: ExprKind::Int(0), span: sp }])),
+            ("Bytes", "new", 1) => {
+                let lc = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("bytes_new", vec![lc]))
+            }
+            ("Bytes", "filled", 2) => {
+                let ln = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let lb = self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("bytes_filled", vec![ln, lb]))
+            }
+            ("Bytes", "from_text", 1) => {
+                let ls = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Text")));
+                Some(mk_call("text_to_bytes", vec![ls]))
+            }
+            ("Text", "from_int", 1) => {
+                let ln = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("int_to_text", vec![ln]))
+            }
+            ("Text", "from_float", 1) => {
+                let lx = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Float")));
+                Some(mk_call("float_to_text", vec![lx]))
+            }
+            ("Text", "from_f32", 1) => {
+                let lx = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Float32")));
+                Some(mk_call("f32_to_text", vec![lx]))
+            }
+            ("Text", "from_byte", 1) => {
+                let lb = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("byte_to_text", vec![lb]))
+            }
+            ("Text", "from_cstr", 1) => {
+                let lp = self.lower_expr(&args[0].value, var_types, ret_ty, None);
+                Some(mk_call("cstr_to_text", vec![lp]))
+            }
+            ("Float" | "Float64", "from_bits", 1) => {
+                let lb = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("f64_from_bits", vec![lb]))
+            }
+            ("Float" | "Float64", "parse_lossy", 1) => {
+                let ls = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Text")));
+                Some(mk_call("parse_float", vec![ls]))
+            }
+            ("Float32", "from_bits", 1) => {
+                let lb = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("f32_from_bits", vec![lb]))
+            }
+            ("Float32", "parse_lossy", 1) => {
+                let ls = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Text")));
+                Some(mk_call("parse_f32", vec![ls]))
+            }
+            ("Ptr" | "MutPtr", "null", 0) => {
+                let inner = type_args
+                    .first()
+                    .filter(|t| t.display_name() != "Any")
+                    .cloned()
+                    .or_else(|| {
+                        expected_ty.and_then(|t| match self.resolve_alias(t) {
+                            TypeExpr::Named { name, args: ea, .. }
+                                if (name == "Ptr" || name == "MutPtr") && ea.len() == 1 =>
+                            {
+                                Some(ea[0].clone())
+                            }
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or_else(|| named_ty("CVoid"));
+                Some(Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(Expr { kind: ExprKind::Int(0), span: sp }),
+                        ty: generic_ty(tname, vec![inner]),
+                    },
+                    span: sp,
+                })
+            }
+            ("Ptr", "of", 1) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, None);
+                Some(mk_call("ptr_of", vec![lv]))
+            }
+            ("MutPtr", "of", 1) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, None);
+                Some(mk_call("mut_ptr_of", vec![lv]))
+            }
+            ("AtomicInt", "new", 1) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("atomic_new", vec![lv]))
+            }
+            ("Mutex", "new", 1) => {
+                let exp_inner = type_args.first().filter(|t| t.display_name() != "Any");
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, exp_inner);
+                let vty = exp_inner.cloned().unwrap_or_else(|| self.infer_expr_ty(&lv, var_types));
+                let is_rc = if self.type_is_rc(&vty) { 1 } else { 0 };
+                Some(mk_call("mutex_new", vec![lv, Expr { kind: ExprKind::Int(is_rc), span: sp }]))
+            }
+            ("Channel", "new", 0) => {
+                let elem_ty = type_args
+                    .first()
+                    .filter(|t| t.display_name() != "Any")
+                    .cloned()
+                    .or_else(|| {
+                        expected_ty.and_then(|t| match self.resolve_alias(t) {
+                            TypeExpr::Named { name, args: ca, .. }
+                                if name == "Channel" && !ca.is_empty() =>
+                            {
+                                Some(ca[0].clone())
+                            }
+                            _ => None,
+                        })
+                    });
+                let is_rc = if elem_ty.as_ref().is_some_and(|t| self.type_is_rc(t)) { 1 } else { 0 };
+                Some(mk_call("chan_new", vec![Expr { kind: ExprKind::Int(is_rc), span: sp }]))
+            }
+            ("Channel", "bounded", 1) => {
+                let elem_ty = type_args
+                    .first()
+                    .filter(|t| t.display_name() != "Any")
+                    .cloned()
+                    .or_else(|| {
+                        expected_ty.and_then(|t| match self.resolve_alias(t) {
+                            TypeExpr::Named { name, args: ca, .. }
+                                if name == "Channel" && !ca.is_empty() =>
+                            {
+                                Some(ca[0].clone())
+                            }
+                            _ => None,
+                        })
+                    });
+                let is_rc = if elem_ty.as_ref().is_some_and(|t| self.type_is_rc(t)) { 1 } else { 0 };
+                let lcap = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("chan_bounded", vec![lcap, Expr { kind: ExprKind::Int(is_rc), span: sp }]))
+            }
+            ("Weak", "new", 1) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, None);
+                Some(mk_call("weak_new", vec![lv]))
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_builtin_scalar_ptr_sync_method(
+        &mut self,
+        tname: &str,
+        rargs: &[TypeExpr],
+        field: &str,
+        lowered_target: Expr,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        callee_span: Span,
+        sp: Span,
+    ) -> Option<Expr> {
+        let mk_call = |fname: &str, call_args: Vec<Expr>| Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident(fname.into()),
+                    span: callee_span,
+                }),
+                args: call_args
+                    .into_iter()
+                    .map(|value| CallArg { name: None, value })
+                    .collect(),
+            },
+            span: sp,
+        };
+        match (tname, field, args.len()) {
+            ("Bool", "to_text", 0) => Some(Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(lowered_target),
+                    then_block: Block {
+                        stmts: vec![],
+                        tail: Some(Box::new(Expr { kind: ExprKind::Str("true".into()), span: sp })),
+                        span: sp,
+                    },
+                    else_branch: Some(Box::new(Expr {
+                        kind: ExprKind::Block(Block {
+                            stmts: vec![],
+                            tail: Some(Box::new(Expr { kind: ExprKind::Str("false".into()), span: sp })),
+                            span: sp,
+                        }),
+                        span: sp,
+                    })),
+                },
+                span: sp,
+            }),
+            (
+                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
+                "to_text",
+                0,
+            ) => Some(mk_call("int_to_text", vec![lowered_target])),
+            (
+                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
+                "clz" | "ctz" | "popcnt",
+                0,
+            ) => Some(mk_call(field, vec![lowered_target])),
+            ("UInt16" | "Int16", "bswap", 0) => Some(mk_call("bswap16", vec![lowered_target])),
+            ("UInt32" | "Int32", "bswap", 0) => Some(mk_call("bswap32", vec![lowered_target])),
+            (
+                "Int" | "Int64" | "Int8" | "ISize" | "UInt64" | "UInt8" | "USize" | "Byte",
+                "bswap",
+                0,
+            ) => Some(mk_call("bswap64", vec![lowered_target])),
+            (
+                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
+                "rotl" | "rotr",
+                1,
+            ) => {
+                let lk = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let bi = if field == "rotl" { "rotl64" } else { "rotr64" };
+                Some(mk_call(bi, vec![lowered_target, lk]))
+            }
+            (
+                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
+                "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
+                | "saturating_sub",
+                1,
+            ) => {
+                let lr = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty(tname)));
+                Some(mk_call(field, vec![lowered_target, lr]))
+            }
+            ("Float" | "Float64", "to_text", 0) => Some(mk_call("float_to_text", vec![lowered_target])),
+            ("Float" | "Float64", "to_bits", 0) => Some(mk_call("f64_to_bits", vec![lowered_target])),
+            ("Float" | "Float64", "is_nan", 0) => Some(mk_call("float_is_nan", vec![lowered_target])),
+            ("Float" | "Float64", "is_finite", 0) => Some(mk_call("is_finite", vec![lowered_target])),
+            ("Float" | "Float64", "abs", 0) => {
+                let v = format!("__abs_{}", self.fresh_id());
+                let vid = || Expr { kind: ExprKind::Ident(v.clone()), span: sp };
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![Stmt::Let {
+                            name: v.clone(),
+                            ty: Some(named_ty("Float")),
+                            value: lowered_target,
+                            is_mut: false,
+                            span: sp,
+                        }],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::If {
+                                cond: Box::new(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Lt,
+                                        left: Box::new(vid()),
+                                        right: Box::new(Expr { kind: ExprKind::Float(0.0), span: sp }),
+                                    },
+                                    span: sp,
+                                }),
+                                then_block: Block {
+                                    stmts: vec![],
+                                    tail: Some(Box::new(Expr {
+                                        kind: ExprKind::Unary { op: UnOp::Neg, expr: Box::new(vid()) },
+                                        span: sp,
+                                    })),
+                                    span: sp,
+                                },
+                                else_branch: Some(Box::new(Expr {
+                                    kind: ExprKind::Block(Block {
+                                        stmts: vec![],
+                                        tail: Some(Box::new(vid())),
+                                        span: sp,
+                                    }),
+                                    span: sp,
+                                })),
+                            },
+                            span: sp,
+                        })),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
+            ("Float" | "Float64", "sqrt" | "exp" | "ln" | "sin" | "cos" | "tanh", 0) => {
+                let bi = match field {
+                    "sqrt" => "math_sqrt",
+                    "exp" => "math_exp",
+                    "ln" => "math_log",
+                    "sin" => "math_sin",
+                    "cos" => "math_cos",
+                    _ => "math_tanh",
+                };
+                Some(mk_call(bi, vec![lowered_target]))
+            }
+            ("Float" | "Float64", "pow", 1) => {
+                let ly = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Float")));
+                Some(mk_call("math_pow", vec![lowered_target, ly]))
+            }
+            ("Float" | "Float64", "fma", 2) => {
+                let lb = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Float")));
+                let lc = self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Float")));
+                Some(mk_call("math_fma", vec![lowered_target, lb, lc]))
+            }
+            ("Float32", "to_text", 0) => Some(mk_call("f32_to_text", vec![lowered_target])),
+            ("Float32", "to_bits", 0) => Some(mk_call("f32_to_bits", vec![lowered_target])),
+            ("Float32", "is_nan", 0) => {
+                let cast = Expr {
+                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
+                    span: sp,
+                };
+                Some(mk_call("float_is_nan", vec![cast]))
+            }
+            ("Float32", "is_finite", 0) => {
+                let cast = Expr {
+                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
+                    span: sp,
+                };
+                Some(mk_call("is_finite", vec![cast]))
+            }
+            ("Float32", "abs", 0) => {
+                let v = format!("__abs32_{}", self.fresh_id());
+                let vid = || Expr { kind: ExprKind::Ident(v.clone()), span: sp };
+                Some(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![Stmt::Let {
+                            name: v.clone(),
+                            ty: Some(named_ty("Float32")),
+                            value: lowered_target,
+                            is_mut: false,
+                            span: sp,
+                        }],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::If {
+                                cond: Box::new(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Lt,
+                                        left: Box::new(vid()),
+                                        right: Box::new(Expr {
+                                            kind: ExprKind::Cast {
+                                                expr: Box::new(Expr { kind: ExprKind::Float(0.0), span: sp }),
+                                                ty: named_ty("Float32"),
+                                            },
+                                            span: sp,
+                                        }),
+                                    },
+                                    span: sp,
+                                }),
+                                then_block: Block {
+                                    stmts: vec![],
+                                    tail: Some(Box::new(Expr {
+                                        kind: ExprKind::Unary { op: UnOp::Neg, expr: Box::new(vid()) },
+                                        span: sp,
+                                    })),
+                                    span: sp,
+                                },
+                                else_branch: Some(Box::new(Expr {
+                                    kind: ExprKind::Block(Block {
+                                        stmts: vec![],
+                                        tail: Some(Box::new(vid())),
+                                        span: sp,
+                                    }),
+                                    span: sp,
+                                })),
+                            },
+                            span: sp,
+                        })),
+                        span: sp,
+                    }),
+                    span: sp,
+                })
+            }
+            ("Float32", "sqrt" | "rsqrt" | "exp" | "sin" | "cos" | "tanh", 0) => {
+                let bi = match field {
+                    "sqrt" => "gpu_sqrt",
+                    "rsqrt" => "gpu_rsqrt",
+                    "exp" => "gpu_exp",
+                    "sin" => "gpu_sin",
+                    "cos" => "gpu_cos",
+                    _ => "gpu_tanh",
+                };
+                Some(mk_call(bi, vec![lowered_target]))
+            }
+            ("Float32", "ln", 0) => {
+                let f64_x = Expr {
+                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
+                    span: sp,
+                };
+                Some(Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(mk_call("math_log", vec![f64_x])),
+                        ty: named_ty("Float32"),
+                    },
+                    span: sp,
+                })
+            }
+            ("Float32", "pow", 1) => {
+                let ly = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Float32")));
+                Some(mk_call("gpu_pow", vec![lowered_target, ly]))
+            }
+            ("Float32", "fma", 2) => {
+                let lb = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Float32")));
+                let lc = self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Float32")));
+                Some(mk_call("gpu_fma", vec![lowered_target, lb, lc]))
+            }
+            ("Ptr" | "MutPtr", "is_null", 0) => Some(mk_call("ptr_is_null", vec![lowered_target])),
+            ("Ptr" | "MutPtr", "add", 1) => {
+                let ln = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let elem_sz = rargs
+                    .first()
+                    .map(|t| self.layout.size_and_align(t).0.max(1) as i64)
+                    .unwrap_or(1);
+                Some(mk_call(
+                    "__ptr_add",
+                    vec![lowered_target, ln, Expr { kind: ExprKind::Int(elem_sz), span: sp }],
+                ))
+            }
+            ("Ptr" | "MutPtr", "read", 0) => Some(mk_call("ptr_read", vec![lowered_target])),
+            ("Ptr" | "MutPtr", "read_volatile", 0) => Some(mk_call("volatile_read", vec![lowered_target])),
+            ("MutPtr", "write", 1) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, rargs.first());
+                Some(mk_call("ptr_write", vec![lowered_target, lv]))
+            }
+            ("MutPtr", "write_volatile", 1) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, rargs.first());
+                Some(mk_call("volatile_write", vec![lowered_target, lv]))
+            }
+            ("AtomicInt", "load", 1) => {
+                let lo = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("atomic_load", vec![lowered_target, lo]))
+            }
+            ("AtomicInt", "store" | "fetch_add" | "fetch_sub" | "swap", 2) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let lo = self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call(&format!("atomic_{}", field), vec![lowered_target, lv, lo]))
+            }
+            ("AtomicInt", "cas", 3) => {
+                let le = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let ld = self.lower_expr(&args[1].value, var_types, ret_ty, Some(&named_ty("Int")));
+                let lo = self.lower_expr(&args[2].value, var_types, ret_ty, Some(&named_ty("Int")));
+                Some(mk_call("atomic_cas", vec![lowered_target, le, ld, lo]))
+            }
+            ("Mutex", "lock" | "unlock" | "get", 0) => {
+                Some(mk_call(&format!("mutex_{}", field), vec![lowered_target]))
+            }
+            ("Mutex", "set", 1) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, rargs.first());
+                Some(mk_call("mutex_set", vec![lowered_target, lv]))
+            }
+            ("Channel", "send" | "try_send", 1) => {
+                let lv = self.lower_expr(&args[0].value, var_types, ret_ty, rargs.first());
+                Some(mk_call(&format!("chan_{}", field), vec![lowered_target, lv]))
+            }
+            ("Channel", "recv" | "try_recv" | "close", 0) => {
+                Some(mk_call(&format!("chan_{}", field), vec![lowered_target]))
+            }
+            ("Weak", "upgrade", 0) => Some(mk_call("weak_upgrade", vec![lowered_target])),
+            ("Weak", "is_alive", 0) => Some(mk_call("weak_is_alive", vec![lowered_target])),
             _ => None,
         }
     }
@@ -5373,6 +6025,7 @@ impl LowerCtx {
             let fdecl = FnDecl {
                 attrs: Vec::new(),
                 is_pub: false,
+                is_pub_pkg: false,
                 is_pure: true,
                 is_async: false,
                 is_test: false,
@@ -5454,6 +6107,17 @@ impl LowerCtx {
                     "bytes_append_range".into(),
                     vec!["src", "start", "count"],
                 ),
+                "copy_range" => (
+                    vec![
+                        mk_param("self", named_ty("Bytes"), true),
+                        mk_param("dst_off", named_ty("Int"), false),
+                        mk_param("src", named_ty("Bytes"), false),
+                        mk_param("src_off", named_ty("Int"), false),
+                        mk_param("count", named_ty("Int"), false),
+                    ],
+                    "bytes_copy_range".into(),
+                    vec!["dst_off", "src", "src_off", "count"],
+                ),
                 "push_text" => (
                     vec![mk_param("self", named_ty("Bytes"), true), mk_param("s", named_ty("Text"), false)],
                     "bytes_push_text".into(),
@@ -5488,6 +6152,7 @@ impl LowerCtx {
             let fdecl = FnDecl {
                 attrs: Vec::new(),
                 is_pub: false,
+                is_pub_pkg: false,
                 is_pure: true,
                 is_async: false,
                 is_test: false,

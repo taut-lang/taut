@@ -205,11 +205,11 @@ fn test_serde_refinement_defaults_skip_unknown_and_out_of_order() {
 
 @test
 fn test_serde_bytes_and_unit_enum_across_codecs() {
-    var payload = bytes_new(4)
-    payload = bytes_push(payload, 0)
-    payload = bytes_push(payload, 42)
-    payload = bytes_push(payload, 127)
-    payload = bytes_push(payload, 255)
+    var payload = Bytes.new(4)
+    payload.push(0)
+    payload.push(42)
+    payload.push(127)
+    payload.push(255)
     let pkt = Packet { seq = 7, payload }
 
     let js = json.to_json_string(pkt)

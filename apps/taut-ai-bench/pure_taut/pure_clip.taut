@@ -28,7 +28,7 @@ pure fn clip_fnv1a(s Text) Int {
     let n = len(s)
     var i = 0
     while i < n {
-        h = ((h ^ byte_at(s, i)) * 16777619) & 2147483647
+        h = ((h ^ s.byte_at(i)) * 16777619) & 2147483647
         i += 1
     }
     h
@@ -37,7 +37,7 @@ pure fn clip_fnv1a(s Text) Int {
 pure fn clip_skip_ws(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = buf[i] as Int
         if b == 32 || b == 9 || b == 10 || b == 13 { i += 1 } else { break }
     }
     i
@@ -45,20 +45,20 @@ pure fn clip_skip_ws(buf Bytes, n Int, p Int) Int {
 
 pure fn clip_parse_jstr(buf Bytes, n Int, p Int) (Text, Int) {
     var i = clip_skip_ws(buf, n, p)
-    if i >= n || (bytes_get(buf, i) as Int) != 34 { return ("", i) }
+    if i >= n || (buf[i] as Int) != 34 { return ("", i) }
     i += 1
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     while i < n {
-        let b = bytes_get(buf, i) as Int
-        if b == 34 { return (buf_finish(h), i + 1) }
+        let b = buf[i] as Int
+        if b == 34 { return (h.finish(), i + 1) }
         if b == 92 && i + 1 < n {
-            let nb = bytes_get(buf, i + 1) as Int
+            let nb = buf[i + 1] as Int
             if nb == 117 && i + 5 < n {
                 // \uXXXX escape (handles ASCII/Latin-1 escapes if any)
                 var code = 0
                 var k = 0
                 while k < 4 {
-                    let hc = bytes_get(buf, i + 2 + k) as Int
+                    let hc = buf[i + 2 + k] as Int
                     let d = if hc >= 48 && hc <= 57 { hc - 48 }
                         else if hc >= 97 && hc <= 102 { hc - 87 }
                         else if hc >= 65 && hc <= 70 { hc - 55 }
@@ -67,33 +67,33 @@ pure fn clip_parse_jstr(buf Bytes, n Int, p Int) (Text, Int) {
                     k += 1
                 }
                 if code < 128 {
-                    buf_push_byte(h, code)
+                    h.push_byte(code)
                 } else if code < 2048 {
-                    buf_push_byte(h, 192 | (code >> 6))
-                    buf_push_byte(h, 128 | (code & 63))
+                    h.push_byte(192 | (code >> 6))
+                    h.push_byte(128 | (code & 63))
                 } else {
-                    buf_push_byte(h, 224 | (code >> 12))
-                    buf_push_byte(h, 128 | ((code >> 6) & 63))
-                    buf_push_byte(h, 128 | (code & 63))
+                    h.push_byte(224 | (code >> 12))
+                    h.push_byte(128 | ((code >> 6) & 63))
+                    h.push_byte(128 | (code & 63))
                 }
                 i += 6
-            } else if nb == 110 { buf_push_byte(h, 10); i += 2 }
-            else if nb == 114 { buf_push_byte(h, 13); i += 2 }
-            else if nb == 116 { buf_push_byte(h, 9); i += 2 }
-            else { buf_push_byte(h, nb); i += 2 }
+            } else if nb == 110 { h.push_byte(10); i += 2 }
+            else if nb == 114 { h.push_byte(13); i += 2 }
+            else if nb == 116 { h.push_byte(9); i += 2 }
+            else { h.push_byte(nb); i += 2 }
         } else {
-            buf_push_byte(h, b)
+            h.push_byte(b)
             i += 1
         }
     }
-    (buf_finish(h), i)
+    (h.finish(), i)
 }
 
 pure fn clip_parse_jint(buf Bytes, n Int, p Int) (Int, Int) {
     var i = clip_skip_ws(buf, n, p)
     var v = 0
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = buf[i] as Int
         if b >= 48 && b <= 57 { v = v * 10 + (b - 48); i += 1 } else { break }
     }
     (v, i)
@@ -102,20 +102,20 @@ pure fn clip_parse_jint(buf Bytes, n Int, p Int) (Int, Int) {
 pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipTokenizer {
     var vkeys List[Text] = []
     var vids List[Int] = []
-    var vbuckets List[Int] = list_filled(CLIP_HASH_SIZE, 0)
+    var vbuckets List[Int] = List.filled(CLIP_HASH_SIZE, 0)
 
     let vn = vocab_bytes.len()
     var p = clip_skip_ws(vocab_bytes, vn, 0)
-    if p < vn && (bytes_get(vocab_bytes, p) as Int) == 123 { p += 1 }
+    if p < vn && (vocab_bytes[p] as Int) == 123 { p += 1 }
     while p < vn {
         p = clip_skip_ws(vocab_bytes, vn, p)
         if p >= vn { break }
-        let ch = bytes_get(vocab_bytes, p) as Int
+        let ch = vocab_bytes[p] as Int
         if ch == 125 { break }
         if ch == 44 { p += 1; continue }
         let (key, p1) = clip_parse_jstr(vocab_bytes, vn, p)
         p = clip_skip_ws(vocab_bytes, vn, p1)
-        if p < vn && (bytes_get(vocab_bytes, p) as Int) == 58 { p += 1 }
+        if p < vn && (vocab_bytes[p] as Int) == 58 { p += 1 }
         let (tid, p2) = clip_parse_jint(vocab_bytes, vn, p)
         p = p2
         let idx = len(vkeys)
@@ -135,28 +135,28 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
 
     var mkeys List[Text] = []
     var mranks List[Int] = []
-    var mbuckets List[Int] = list_filled(CLIP_HASH_SIZE, 0)
+    var mbuckets List[Int] = List.filled(CLIP_HASH_SIZE, 0)
 
     let mn = merges_bytes.len()
     var mp = 0
     // Skip first line (`#version: 0.2`)
-    while mp < mn && (bytes_get(merges_bytes, mp) as Int) != 10 { mp += 1 }
+    while mp < mn && (merges_bytes[mp] as Int) != 10 { mp += 1 }
     if mp < mn { mp += 1 }
 
     var rank = 0
     while mp < mn {
-        let h = buf_new()
+        let h = builder.TextBuilder.new()
         var line_len = 0
         while mp < mn {
-            let b = bytes_get(merges_bytes, mp) as Int
+            let b = merges_bytes[mp] as Int
             mp += 1
             if b == 10 { break }
             if b != 13 {
-                buf_push_byte(h, b)
+                h.push_byte(b)
                 line_len += 1
             }
         }
-        let line = buf_finish(h)
+        let line = h.finish()
         if line_len > 0 {
             let idx = len(mkeys)
             mkeys = push(mkeys, line)
@@ -289,35 +289,35 @@ pure fn clip_bpe_word(tok ClipTokenizer, word Text) List[Int] {
 /// Encodes a prompt into exact 77 `Int32` CLIP token IDs (`[49406, ..., 49407, 0, ...]`).
 pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[Int32] {
     // Lowercase ASCII
-    let h = buf_new()
+    let h = builder.TextBuilder.new()
     let pn = len(prompt)
     var i = 0
     while i < pn {
-        let b = byte_at(prompt, i)
-        if b >= 65 && b <= 90 { buf_push_byte(h, b + 32) }
-        else { buf_push_byte(h, b) }
+        let b = prompt.byte_at(i)
+        if b >= 65 && b <= 90 { h.push_byte(b + 32) }
+        else { h.push_byte(b) }
         i += 1
     }
-    let low = buf_finish(h)
+    let low = h.finish()
 
     var ids List[Int] = [49406] // <|startoftext|>
     let ln = len(low)
     var pos = 0
     while pos < ln && len(ids) < 76 {
-        let b = byte_at(low, pos)
+        let b = low.byte_at(pos)
         if is_ascii_space(b) {
             pos += 1
             continue
         }
         var end = pos + 1
         if is_ascii_alpha(b) {
-            while end < ln && is_ascii_alpha(byte_at(low, end)) { end += 1 }
+            while end < ln && is_ascii_alpha(low.byte_at(end)) { end += 1 }
         } else if is_ascii_digit(b) {
             // CLIP regex matches single digits (`[\p{N}]`)
             end = pos + 1
         } else {
             while end < ln {
-                let nb = byte_at(low, end)
+                let nb = low.byte_at(end)
                 if is_ascii_space(nb) || is_ascii_alpha(nb) || is_ascii_digit(nb) { break }
                 end += 1
             }
@@ -333,7 +333,7 @@ pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[Int32] {
     }
     ids = push(ids, 49407) // <|endoftext|>
 
-    var out List[Int32] = list_filled(77, 0 as Int32)
+    var out List[Int32] = List.filled(77, 0 as Int32)
     var j = 0
     while j < len(ids) && j < 77 {
         out[j] = ids[j] as Int32
@@ -403,7 +403,7 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
     let mmap_buf = gpu_rt.gpu_mmap_file(st_path)
     if mmap_buf == 0 { return Err("Failed to mmap CLIP safetensors: " ++ st_path) }
     let hdr_prefix = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = bytes_read_u64_le(hdr_prefix, 0) as Int
+    let hlen = hdr_prefix.read_u64_le(0) as Int
     let hdr_all = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -422,7 +422,7 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
     var layers List[ClipLayerOffs] = []
     var l = 0
     while l < 23 {
-        let p = "text_model.encoder.layers." ++ text.int_to_text(l) ++ "."
+        let p = "text_model.encoder.layers." ++ text.from_int(l) ++ "."
         let lo = ClipLayerOffs {
             ln1_w = pure_safetensors.st_find_off(st, p ++ "layer_norm1.weight"),
             ln1_b = pure_safetensors.st_find_off(st, p ++ "layer_norm1.bias"),
@@ -443,7 +443,7 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
         }
         if lo.q_w < 0 || lo.fc2_w < 0 {
             gpu_rt.gpu_buf_free(mmap_buf)
-            return Err("Missing CLIP layer tensor at " ++ text.int_to_text(l))
+            return Err("Missing CLIP layer tensor at " ++ text.from_int(l))
         }
         layers = push(layers, lo)
         l += 1

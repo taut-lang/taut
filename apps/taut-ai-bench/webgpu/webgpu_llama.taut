@@ -36,7 +36,7 @@ pure fn wgpu_ceil_div(a Int, b Int) Int {
 }
 
 fn wgpu_pipe(name Text) Int {
-    unsafe { tn_wgpu_pipe_get(text_cstr_ptr(name), len(name)) }
+    unsafe { tn_wgpu_pipe_get(name.as_cstr_ptr(), len(name)) }
 }
 
 fn wgpu_buf_alloc(byte_len Int) Int {
@@ -305,11 +305,11 @@ pub fn wgpu_llama_encode_step(m WgpuLlamaModel, tok_id Int, pos Int, compute_log
 pub pure fn wgpu_llama_encode_prompt(m WgpuLlamaModel, prompt Text) Text {
     let ids = pure_gguf.gguf_encode_segment(m.meta, prompt)
     let tb = builder.TextBuilder.new()
-    tb.push(text.int_to_text(m.meta.bos_id))
+    tb.push(text.from_int(m.meta.bos_id))
     var i = 0
     while i < len(ids) {
         tb.push(",")
-        tb.push(text.int_to_text(ids[i]))
+        tb.push(text.from_int(ids[i]))
         i += 1
     }
     tb.finish()
@@ -322,7 +322,7 @@ pub pure fn wgpu_llama_encode_chat(m WgpuLlamaModel, sys_msg Text, user_msg Text
     var i = 0
     while i < len(ids) {
         if i > 0 { tb.push(",") }
-        tb.push(text.int_to_text(ids[i]))
+        tb.push(text.from_int(ids[i]))
         i += 1
     }
     tb.finish()

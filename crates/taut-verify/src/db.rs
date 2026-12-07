@@ -69,6 +69,7 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
     let taut_syntax::FnDecl {
         attrs,
         is_pub,
+        is_pub_pkg,
         is_pure,
         is_async,
         is_test,
@@ -88,8 +89,9 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
         span: _,
     } = f;
     out.push_str(&format!(
-        "fn:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+        "fn:{}:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
         is_pub,
+        is_pub_pkg,
         is_pure,
         is_async,
         is_test,
@@ -112,8 +114,8 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
 pub fn program_signature_hash(prog: &Program) -> String {
     let mut sig_buf = String::new();
     sig_buf.push_str(&format!(
-        "prog_meta:{:?}:{:?}:{:?}:{:?}\n",
-        prog.build_config, prog.file_packages, prog.test_file_ids, prog.file_visibility
+        "prog_meta:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+        prog.build_config, prog.file_packages, prog.file_pkg_roots, prog.test_file_ids, prog.file_visibility
     ));
     for item in &prog.items {
         match item {
@@ -142,6 +144,7 @@ pub fn program_signature_hash(prog: &Program) -> String {
             Item::TypeAlias(taut_syntax::TypeAliasDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 name,
                 type_params,
                 type_param_bounds,
@@ -153,8 +156,9 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "ta:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    "ta:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
                     is_pub,
+                    is_pub_pkg,
                     name,
                     attrs,
                     type_params,
@@ -169,6 +173,7 @@ pub fn program_signature_hash(prog: &Program) -> String {
             Item::Record(taut_syntax::RecordDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 name,
                 type_params,
                 type_param_bounds,
@@ -179,8 +184,9 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "rec:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    "rec:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
                     is_pub,
+                    is_pub_pkg,
                     name,
                     attrs,
                     type_params,
@@ -194,6 +200,7 @@ pub fn program_signature_hash(prog: &Program) -> String {
             Item::Enum(taut_syntax::EnumDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 name,
                 type_params,
                 type_param_bounds,
@@ -203,13 +210,14 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "enum:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
-                    is_pub, name, attrs, type_params, type_param_bounds, type_param_where, type_param_defaults, variants
+                    "enum:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, name, attrs, type_params, type_param_bounds, type_param_where, type_param_defaults, variants
                 ));
             }
             Item::Interface(taut_syntax::InterfaceDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 name,
                 type_params,
                 type_param_bounds,
@@ -219,8 +227,8 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "iface:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
-                    is_pub, name, attrs, type_params, type_param_bounds, type_param_where, assoc_types, methods
+                    "iface:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, name, attrs, type_params, type_param_bounds, type_param_where, assoc_types, methods
                 ));
             }
             Item::Fn(f) => {
@@ -229,6 +237,7 @@ pub fn program_signature_hash(prog: &Program) -> String {
             Item::ExternFn(taut_syntax::ExternFnDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 abi,
                 name,
                 params,
@@ -238,59 +247,63 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "ext:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}\n",
-                    is_pub, abi, name, is_variadic, link_lib, attrs, params, ret_ty
+                    "ext:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, abi, name, is_variadic, link_lib, attrs, params, ret_ty
                 ));
             }
             Item::Const(taut_syntax::ConstDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 name,
                 ty,
                 value,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "const:{}:{}:{:?}:{:?}:{:?}\n",
-                    is_pub, name, attrs, ty, value
+                    "const:{}:{}:{}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, name, attrs, ty, value
                 ));
             }
             Item::Bitfield(taut_syntax::BitfieldDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 name,
                 backing_ty,
                 fields,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "bf:{}:{}:{:?}:{:?}:{:?}\n",
-                    is_pub, name, attrs, backing_ty, fields
+                    "bf:{}:{}:{}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, name, attrs, backing_ty, fields
                 ));
             }
             Item::Union(taut_syntax::UnionDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 name,
                 fields,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "union:{}:{}:{:?}:{:?}\n",
-                    is_pub, name, attrs, fields
+                    "union:{}:{}:{}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, name, attrs, fields
                 ));
             }
             Item::AttrDecl(taut_syntax::AttrDecl {
                 attrs,
                 is_pub,
+                is_pub_pkg,
                 name,
                 canonical_name,
                 params,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "attr:{}:{}:{:?}:{:?}:{:?}\n",
-                    is_pub, name, canonical_name, attrs, params
+                    "attr:{}:{}:{}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, name, canonical_name, attrs, params
                 ));
             }
             Item::Impl(taut_syntax::ImplDecl {

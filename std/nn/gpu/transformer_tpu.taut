@@ -13,9 +13,9 @@ import std.text.text
 /// Emits a StableHLO MLIR module for TPU BF16 MXU Matrix Multiply `C[M, N] = A[M, K] @ B[K, N]`
 /// (with FP32 accumulation inside TPU MXU systolic array for exact numerical stability!).
 pub fn shlo_bf16_matmul(m Int, k Int, n Int) Text {
-    let ms = text.int_to_text(m)
-    let ks = text.int_to_text(k)
-    let ns = text.int_to_text(n)
+    let ms = text.from_int(m)
+    let ks = text.from_int(k)
+    let ns = text.from_int(n)
     f"""
 module @taut_tpu_mm {{
   func.func public @main(%a: tensor<{ms}x{ks}xbf16>, %b: tensor<{ks}x{ns}xbf16>) -> tensor<{ms}x{ns}xbf16> {{
@@ -31,9 +31,9 @@ module @taut_tpu_mm {{
 /// Emits a StableHLO MLIR module for TPU INT8 Weight-Only Quantized GEMV (`y[M, N] = x[M, K] @ (dequant(w_s8[K, N]) * scale[N])`)
 /// — cuts HBM traffic by 2x vs BF16 during autoregressive LLM decode!
 pub fn shlo_w8a16_matmul(m Int, k Int, n Int) Text {
-    let ms = text.int_to_text(m)
-    let ks = text.int_to_text(k)
-    let ns = text.int_to_text(n)
+    let ms = text.from_int(m)
+    let ks = text.from_int(k)
+    let ns = text.from_int(n)
     f"""
 module @taut_tpu_w8a16 {{
   func.func public @main(%x: tensor<{ms}x{ks}xbf16>, %wq: tensor<{ks}x{ns}xi8>, %sc: tensor<{ns}xbf16>) -> tensor<{ms}x{ns}xbf16> {{
@@ -53,9 +53,9 @@ module @taut_tpu_w8a16 {{
 /// Emits a StableHLO MLIR module for TPU INT8 MXU Systolic Array Matmul (`C[M, N] = A_i8[M, K] @ B_i8[K, N] -> i32`)
 /// — taps TPU v5e-1's 394 TOPS INT8 MXU (2x the 197 TFLOPS BF16 MXU ceiling!).
 pub fn shlo_int8_matmul(m Int, k Int, n Int) Text {
-    let ms = text.int_to_text(m)
-    let ks = text.int_to_text(k)
-    let ns = text.int_to_text(n)
+    let ms = text.from_int(m)
+    let ks = text.from_int(k)
+    let ns = text.from_int(n)
     f"""
 module @taut_tpu_int8_mm {{
   func.func public @main(%a: tensor<{ms}x{ks}xi8>, %b: tensor<{ks}x{ns}xi8>) -> tensor<{ms}x{ns}xi32> {{
@@ -71,9 +71,9 @@ module @taut_tpu_int8_mm {{
 /// Weight tensor `%wq: tensor<K x N x i4>` is stored natively 4-bit packed in TPU HBM (`PJRT_Buffer_Type_S4`, 4x less HBM!).
 /// XLA lowers `stablehlo.convert i4 -> bf16` directly into hardware TPU v5e sub-byte DMA + VPU unpack fused into MXU!
 pub fn shlo_w4a16_matmul(m Int, k Int, n Int) Text {
-    let ms = text.int_to_text(m)
-    let ks = text.int_to_text(k)
-    let ns = text.int_to_text(n)
+    let ms = text.from_int(m)
+    let ks = text.from_int(k)
+    let ns = text.from_int(n)
     f"""
 module @taut_tpu_w4a16 {{
   func.func public @main(%x: tensor<{ms}x{ks}xbf16>, %wq: tensor<{ks}x{ns}xi4>, %sc: tensor<{ns}xbf16>) -> tensor<{ms}x{ns}xbf16> {{
@@ -95,9 +95,9 @@ module @taut_tpu_w4a16 {{
 ///   2. Pure integer sub-byte unpack `wq: i4 -> i8` (NO VPU `i4 -> bf16` float conversion!)
 ///   3. Hardware 394 TOPS INT8 MXU systolic `dot_general(x_i8, w_i8) -> i32` + fused de-scale!
 pub fn shlo_w4a8_matmul(m Int, k Int, n Int) Text {
-    let ms = text.int_to_text(m)
-    let ks = text.int_to_text(k)
-    let ns = text.int_to_text(n)
+    let ms = text.from_int(m)
+    let ks = text.from_int(k)
+    let ns = text.from_int(n)
     f"""
 module @taut_tpu_w4a8 {{
   func.func public @main(%x: tensor<{ms}x{ks}xbf16>, %wq: tensor<{ks}x{ns}xi4>, %sc: tensor<{ns}xbf16>) -> tensor<{ms}x{ns}xbf16> {{
@@ -140,11 +140,11 @@ module @taut_tpu_w4a8 {{
 /// `use_concat == false`: split-dot `dot(x_lo, w_lo) + dot(x_hi, w_hi)` (ZERO concat copy in VMEM!).
 /// `use_concat == true`:  concat `concat(w_lo, w_hi, dim=0)` -> single wide MXU `dot_general`.
 pub fn shlo_w4a8_packed_matmul(m Int, k Int, n Int, use_concat Bool) Text {
-    let ms = text.int_to_text(m)
-    let ks = text.int_to_text(k)
+    let ms = text.from_int(m)
+    let ks = text.from_int(k)
     let k2 = k / 2
-    let k2s = text.int_to_text(k2)
-    let ns = text.int_to_text(n)
+    let k2s = text.from_int(k2)
+    let ns = text.from_int(n)
     let dot_body = if use_concat {
         f"""
     %w_all = stablehlo.concatenate %w_lo, %w_hi, dim = 0 : (tensor<{k2s}x{ns}xi8>, tensor<{k2s}x{ns}xi8>) -> tensor<{ks}x{ns}xi8>
@@ -208,9 +208,9 @@ fn shlo_emit_int8_dot_core(
     mode Int,
     out_f32 Text,
 ) Text {
-    let ks = text.int_to_text(k)
-    let k2s = text.int_to_text(k / 2)
-    let ns = text.int_to_text(n)
+    let ks = text.from_int(k)
+    let k2s = text.from_int(k / 2)
+    let ns = text.from_int(n)
     let dot_str = if mode == 488 {
         f"""
     %{pfx}_c4 = stablehlo.constant dense<4> : tensor<{k2s}x{ns}xi8>
@@ -255,8 +255,8 @@ fn shlo_emit_rmsnorm_int8_proj(
     mode Int,
     out_f32 Text,
 ) Text {
-    let ks = text.int_to_text(k)
-    let ns = text.int_to_text(n)
+    let ks = text.from_int(k)
+    let ns = text.from_int(n)
     if mode == 16 {
         f"""
     %{pfx}_xsq = stablehlo.multiply {x_f32}, {x_f32} : tensor<{s}x{ks}xf32>
@@ -308,8 +308,8 @@ fn shlo_emit_int8_proj(
     mode Int,
     out_f32 Text,
 ) Text {
-    let ks = text.int_to_text(k)
-    let ns = text.int_to_text(n)
+    let ks = text.from_int(k)
+    let ns = text.from_int(n)
     if mode == 16 {
         f"""
     %{pfx}_xb = stablehlo.convert {x_f32} : (tensor<{s}x{ks}xf32>) -> tensor<{s}x{ks}xbf16>
@@ -349,29 +349,29 @@ pub fn shlo_llama3_gqa_int8mxu_unrolled(
     dff Int where self > 0,
     mode Int,
 ) Text {
-    let ls = text.int_to_text(n_layers)
-    let s = text.int_to_text(seq)
-    let ds = text.int_to_text(d)
+    let ls = text.from_int(n_layers)
+    let s = text.from_int(seq)
+    let ds = text.from_int(d)
     let dh = d / n_heads
     let grp = n_heads / n_kv
     let kv_dim = n_kv * dh
     let qkv_dim = d + kv_dim * 2
-    let dhs = text.int_to_text(dh)
-    let nkvs = text.int_to_text(n_kv)
-    let grps = text.int_to_text(grp)
-    let qkv_s = text.int_to_text(qkv_dim)
+    let dhs = text.from_int(dh)
+    let nkvs = text.from_int(n_kv)
+    let grps = text.from_int(grp)
+    let qkv_s = text.from_int(qkv_dim)
     let q_end = ds
-    let k_end = text.int_to_text(d + kv_dim)
-    let kv_s = text.int_to_text(kv_dim)
-    let fs = text.int_to_text(dff)
-    let f2s = text.int_to_text(dff * 2)
+    let k_end = text.from_int(d + kv_dim)
+    let kv_s = text.from_int(kv_dim)
+    let fs = text.from_int(dff)
+    let f2s = text.from_int(dff * 2)
     let wd_k_in = if mode == 488 { d / 2 } else { d }
     let wf_k_in = if mode == 488 { dff / 2 } else { dff }
-    let wdks = text.int_to_text(wd_k_in)
-    let wfks = text.int_to_text(wf_k_in)
+    let wdks = text.from_int(wd_k_in)
+    let wfks = text.from_int(wf_k_in)
     let wt = if mode == 16 { "bf16" } else if mode == 88 || mode == 488 { "i8" } else { "i4" }
-    let inv_d = float_to_text(1.0 / (d as Float))
-    let inv_sqrt_dh = float_to_text(1.0 / (gpu_sqrt((dh as Float) as Float32) as Float))
+    let inv_d = Text.from_float(1.0 / (d as Float))
+    let inv_sqrt_dh = Text.from_float(1.0 / (gpu_sqrt((dh as Float) as Float32) as Float))
 
     let out = buf_new()
     discard buf_push_str(out, f"""
@@ -404,8 +404,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
             }
 
             for l in 0..n_layers {
-                let li = text.int_to_text(l)
-                let l1 = text.int_to_text(l + 1)
+                let li = text.from_int(l)
+                let l1 = text.from_int(l + 1)
                 let p = f"L{l}"
                 let xin_f32 = if l == 0 { "%x0_f32" } else { f"%xf_L{l - 1}" }
                 let xout_f32 = f"%xf_L{l}"
@@ -483,8 +483,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
                                 }
 
                                 fn shlo_emit_unpack_2d(pfx Text, src Text, k Int, n Int, quant_bits Int, out_var Text) Text {
-                                    let ks = text.int_to_text(k)
-                                    let ns = text.int_to_text(n)
+                                    let ks = text.from_int(k)
+                                    let ns = text.from_int(n)
                                     if quant_bits == 4 {
                                         f"    {out_var} = stablehlo.convert {src} : (tensor<{ks}x{ns}xi4>) -> tensor<{ks}x{ns}xbf16>\n"
                                     } else if quant_bits == 8 {
@@ -505,24 +505,24 @@ module @taut_tpu_llama3_gqa_int8mxu {{
                                     dff Int where self > 0,
                                     quant_bits Int,
                                 ) Text {
-                                    let ls = text.int_to_text(n_layers)
-                                    let s = text.int_to_text(seq)
-                                    let ds = text.int_to_text(d)
-                                    let d2s = text.int_to_text(d * 2)
-                                    let d3s = text.int_to_text(d * 3)
-                                    let fs = text.int_to_text(dff)
-                                    let f2s = text.int_to_text(dff * 2)
+                                    let ls = text.from_int(n_layers)
+                                    let s = text.from_int(seq)
+                                    let ds = text.from_int(d)
+                                    let d2s = text.from_int(d * 2)
+                                    let d3s = text.from_int(d * 3)
+                                    let fs = text.from_int(dff)
+                                    let f2s = text.from_int(dff * 2)
                                     let wt = if quant_bits == 16 { "bf16" } else if quant_bits == 8 { "i8" } else { "i4" }
                                     let qkv_c = d * 3
                                     let wo_c = d
                                     let gu_c = dff * 2
                                     let wd_c = d
-                                    let qkv_cs = text.int_to_text(qkv_c)
-                                    let wo_cs = text.int_to_text(wo_c)
-                                    let gu_cs = text.int_to_text(gu_c)
-                                    let wd_cs = text.int_to_text(wd_c)
-                                    let inv_d = float_to_text(1.0 / (d as Float))
-                                    let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
+                                    let qkv_cs = text.from_int(qkv_c)
+                                    let wo_cs = text.from_int(wo_c)
+                                    let gu_cs = text.from_int(gu_c)
+                                    let wd_cs = text.from_int(wd_c)
+                                    let inv_d = Text.from_float(1.0 / (d as Float))
+                                    let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
 
                                     let out = buf_new()
                                     discard buf_push_str(out, f"""
@@ -546,8 +546,8 @@ module @taut_tpu_llama3_fused_unrolled {{
 """)
 
                                         for l in 0..n_layers {
-                                            let li = text.int_to_text(l)
-                                            let l1 = text.int_to_text(l + 1)
+                                            let li = text.from_int(l)
+                                            let l1 = text.from_int(l + 1)
                                             let p = f"L{l}"
                                             let xin = if l == 0 { "%x0" } else { f"%x_L{l - 1}" }
                                             let xout = f"%x_L{l}"
@@ -648,11 +648,11 @@ module @taut_tpu_llama3_fused_unrolled {{
                                                         /// in StableHLO MLIR! XLA fuses ALL elementwise + norm + SiLU ops directly into TPU VMEM around MXU matmuls!
                                                         /// Inputs: (%x[S, D], %n1[D], %wq[D, D], %wk[D, D], %wv[D, D], %wo[D, D], %n2[D], %wg[D, F], %wu[D, F], %wd[F, D]) -> tensor<SxDxbf16>
                                                         pub fn shlo_llama3_block_bf16(seq Int where self > 0, d Int where self > 0, dff Int where self > 0) Text {
-                                                            let s = text.int_to_text(seq)
-                                                            let ds = text.int_to_text(d)
-                                                            let fs = text.int_to_text(dff)
-                                                            let inv_d = float_to_text(1.0 / (d as Float))
-                                                            let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
+                                                            let s = text.from_int(seq)
+                                                            let ds = text.from_int(d)
+                                                            let fs = text.from_int(dff)
+                                                            let inv_d = Text.from_float(1.0 / (d as Float))
+                                                            let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
                                                             f"""
 module @taut_tpu_llama3_block {{
   func.func public @main(
@@ -738,13 +738,13 @@ module @taut_tpu_llama3_block {{
                                                         /// — executes ALL 16 Transformer layers + Final RMSNorm inside ONE single `PJRT_LoadedExecutable_Execute` call
                                                         /// with ZERO intermediate Host<->TPU round-trips! Supports BOTH BF16 (`w8=false`) and W8A16 INT8 (`w8=true`)!
                                                         pub fn shlo_llama3_full_model(n_layers Int where self > 0, seq Int where self > 0, d Int where self > 0, dff Int where self > 0, w8 Bool) Text {
-                                                            let ls = text.int_to_text(n_layers)
-                                                            let s = text.int_to_text(seq)
-                                                            let ds = text.int_to_text(d)
-                                                            let fs = text.int_to_text(dff)
+                                                            let ls = text.from_int(n_layers)
+                                                            let s = text.from_int(seq)
+                                                            let ds = text.from_int(d)
+                                                            let fs = text.from_int(dff)
                                                             let wt = if w8 { "i8" } else { "bf16" }
-                                                            let inv_d = float_to_text(1.0 / (d as Float))
-                                                            let inv_sqrt_d = float_to_text(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
+                                                            let inv_d = Text.from_float(1.0 / (d as Float))
+                                                            let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
                                                             let conv_q = if w8 {
                                                                 f"""
       %wq = stablehlo.convert %wq_r : (tensor<{ds}x{ds}xi8>) -> tensor<{ds}x{ds}xbf16>

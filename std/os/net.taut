@@ -82,12 +82,24 @@ impl TcpStream {
         net_read(self.fd, max_bytes)
     }
 
+    pub fn read_text(self, max_bytes Int) Text {
+        net_read_text(self.fd, max_bytes)
+    }
+
     pub fn write(self, data Bytes) Int {
         net_write(self.fd, data)
     }
 
+    pub fn write_text(self, s Text) Int {
+        net_write_text(self.fd, s)
+    }
+
     pub fn set_nonblocking(self, nb Bool) Bool {
         net_set_nonblocking(self.fd, nb)
+    }
+
+    pub fn set_nodelay(self, on Bool) Bool {
+        net_set_nodelay(self.fd, on)
     }
 
     pub fn close(self) {
@@ -267,4 +279,52 @@ impl ops.Drop for UnixStream {
             net_close(self.fd)
         }
     }
+}
+
+pub fn last_would_block() Bool {
+    net_last_would_block()
+}
+
+pub fn raw_tcp_listen(addr Text) Int {
+    net_tcp_listen(addr)
+}
+
+pub fn raw_tcp_local_port(fd Int) Int {
+    net_tcp_local_port(fd)
+}
+
+pub fn raw_tcp_accept(fd Int) Int {
+    net_tcp_accept(fd)
+}
+
+pub fn raw_tcp_connect(addr Text) Int {
+    net_tcp_connect(addr)
+}
+
+pub fn raw_read(fd Int, max_bytes Int) Bytes {
+    net_read(fd, max_bytes)
+}
+
+pub fn raw_read_text(fd Int, max_bytes Int) Text {
+    net_read_text(fd, max_bytes)
+}
+
+pub fn raw_write(fd Int, data Bytes) Int {
+    net_write(fd, data)
+}
+
+pub fn raw_write_text(fd Int, s Text) Int {
+    net_write_text(fd, s)
+}
+
+pub fn raw_set_nonblocking(fd Int, nb Bool) Bool {
+    net_set_nonblocking(fd, nb)
+}
+
+pub fn raw_set_nodelay(fd Int, on Bool) Bool {
+    net_set_nodelay(fd, on)
+}
+
+pub fn raw_close(fd Int) {
+    discard net_close(fd)
 }

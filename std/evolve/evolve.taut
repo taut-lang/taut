@@ -98,7 +98,7 @@ pub comptime fn verify_evolve_metadata() {
         }
         schema_entries = push(
             schema_entries,
-            "{\"record\":" ++ json_escape(rec.name) ++ ",\"fields\":" ++ int_to_text(rec.field_count) ++ "}"
+            "{\"record\":" ++ json_escape(rec.name) ++ ",\"fields\":" ++ Text.from_int(rec.field_count) ++ "}"
         )
     }
 

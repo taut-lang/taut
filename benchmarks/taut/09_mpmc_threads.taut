@@ -1,5 +1,6 @@
 // Benchmark 09: 4-Thread Parallel SplitMix64 (4 x 25M = 100M iters) + MPMC Channel Aggregation
 import std.mem
+import std.sync.sync
 
 @mem.no_heap
 pub pure fn worker_mix(seed Int, iters Int) Int {
@@ -19,38 +20,38 @@ pub pure fn worker_mix(seed Int, iters Int) Int {
 }
 
 pub fn main() Int {
-    let ch = chan_new[Int]()
+    let ch = Channel[Int].new()
     let iters = 25000000
-    let t0 = thread_spawn(|| {
-        chan_send(ch, worker_mix(100000007, iters))
+    let t0 = sync.thread_start(|| {
+        ch.send(worker_mix(100000007, iters))
         0
     })
-    let t1 = thread_spawn(|| {
-        chan_send(ch, worker_mix(200000033, iters))
+    let t1 = sync.thread_start(|| {
+        ch.send(worker_mix(200000033, iters))
         0
     })
-    let t2 = thread_spawn(|| {
-        chan_send(ch, worker_mix(300000007, iters))
+    let t2 = sync.thread_start(|| {
+        ch.send(worker_mix(300000007, iters))
         0
     })
-    let t3 = thread_spawn(|| {
-        chan_send(ch, worker_mix(400000009, iters))
+    let t3 = sync.thread_start(|| {
+        ch.send(worker_mix(400000009, iters))
         0
     })
 
     var total = 0
     var k = 0
     while k < 4 {
-        match chan_recv(ch) {
+        match ch.recv() {
             Some(v) => { total = (total ^ v) & 9223372036854775807 }
             None => {}
         }
         k += 1
     }
-    thread_join(t0)
-    thread_join(t1)
-    thread_join(t2)
-    thread_join(t3)
+    discard t0.join()
+    discard t1.join()
+    discard t2.join()
+    discard t3.join()
     print(total)
     0
 }

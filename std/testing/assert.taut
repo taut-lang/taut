@@ -37,7 +37,7 @@ pub fn assert_ne[T ops.Eq](actual T, unexpected T, label Text) {
 
 pub fn assert_eq_int(actual Int, expected Int, label Text) {
     if actual != expected {
-        io.println("ASSERT_EQ_INT FAILED [" ++ label ++ "]: actual=" ++ text.int_to_text(actual) ++ ", expected=" ++ text.int_to_text(expected))
+        io.println("ASSERT_EQ_INT FAILED [" ++ label ++ "]: actual=" ++ text.from_int(actual) ++ ", expected=" ++ text.from_int(expected))
         assert false
     }
 }
@@ -51,7 +51,7 @@ pub fn assert_eq_text(actual Text, expected Text, label Text) {
 
 pub fn assert_approx_eq(actual Float, expected Float, eps Float, label Text) {
     if !math.approx_eq(actual, expected, eps) {
-        io.println("ASSERT_APPROX_EQ FAILED [" ++ label ++ "]: actual=" ++ float_to_text(actual) ++ ", expected=" ++ float_to_text(expected))
+        io.println("ASSERT_APPROX_EQ FAILED [" ++ label ++ "]: actual=" ++ Text.from_float(actual) ++ ", expected=" ++ Text.from_float(expected))
         assert false
     }
 }
@@ -125,13 +125,13 @@ pub fn assert_list_eq[T ops.Eq](actual List[T], expected List[T], label Text) {
     let na = len(actual)
     let ne = len(expected)
     if na != ne {
-        io.println("ASSERT_LIST_EQ FAILED [" ++ label ++ "]: len actual=" ++ text.int_to_text(na) ++ ", expected=" ++ text.int_to_text(ne))
+        io.println("ASSERT_LIST_EQ FAILED [" ++ label ++ "]: len actual=" ++ text.from_int(na) ++ ", expected=" ++ text.from_int(ne))
         assert false
     }
     var i = 0
     while i < na {
         if !(actual[i] == expected[i]) {
-            io.println("ASSERT_LIST_EQ FAILED [" ++ label ++ "] at index " ++ text.int_to_text(i))
+            io.println("ASSERT_LIST_EQ FAILED [" ++ label ++ "] at index " ++ text.from_int(i))
             assert false
         }
         i += 1

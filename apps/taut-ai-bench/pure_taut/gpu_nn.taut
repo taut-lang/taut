@@ -878,7 +878,7 @@ impl LlamaModel {
         var seq = Sequential.new()
         var l = 0
         while l < meta.n_layers {
-            let blk = LlamaBlock.load(vb.pp("blk").pp(text.int_to_text(l)), l, meta)?
+            let blk = LlamaBlock.load(vb.pp("blk").pp(text.from_int(l)), l, meta)?
             seq = seq.add(blk)
             l += 1
         }

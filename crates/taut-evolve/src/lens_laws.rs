@@ -1715,6 +1715,7 @@ pub(super) fn collect_eq_impls(prog: &Program) -> (BTreeMap<String, EqImplEntry>
                             im.default_body.as_ref().map(|body| FnDecl {
                                 attrs: im.attrs.clone(),
                                 is_pub: true,
+                                is_pub_pkg: false,
                                 is_pure: im.is_pure,
                                 is_async: im.is_async,
                                 is_unsafe: false,

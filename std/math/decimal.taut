@@ -159,7 +159,7 @@ pub pure fn dec_to_text(d Decimal64) Text {
     }
     let whole = mag / DEC_SCALE
     let frac = mag % DEC_SCALE
-    tb.push_str(text.int_to_text(whole))
+    tb.push_str(text.from_int(whole))
     if frac > 0 {
         tb.push_byte(46)
         var digs List[Int] = list_filled(8, 0)

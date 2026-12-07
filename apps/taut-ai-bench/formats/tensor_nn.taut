@@ -138,7 +138,7 @@ impl ArenaAlloc {
         let n = if len(slabs) > 0 { len(slabs) } else { 1 }
         ArenaAlloc {
             slabs,
-            cursors = list_filled(n, 0),
+            cursors = List.filled(n, 0),
             slab_cap,
             next_slab = 0,
             peak_bytes = 0,

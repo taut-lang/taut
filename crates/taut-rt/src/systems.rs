@@ -278,6 +278,48 @@ pub extern "C" fn taut_gpu_tanh(bits: i64) -> i64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn taut_math_sqrt(bits: i64) -> i64 {
+    f64::from_bits(bits as u64).sqrt().to_bits() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_math_exp(bits: i64) -> i64 {
+    f64::from_bits(bits as u64).exp().to_bits() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_math_log(bits: i64) -> i64 {
+    f64::from_bits(bits as u64).ln().to_bits() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_math_sin(bits: i64) -> i64 {
+    f64::from_bits(bits as u64).sin().to_bits() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_math_cos(bits: i64) -> i64 {
+    f64::from_bits(bits as u64).cos().to_bits() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_math_tanh(bits: i64) -> i64 {
+    f64::from_bits(bits as u64).tanh().to_bits() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_math_pow(a_bits: i64, b_bits: i64) -> i64 {
+    f64::from_bits(a_bits as u64).powf(f64::from_bits(b_bits as u64)).to_bits() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_math_fma(a_bits: i64, b_bits: i64, c_bits: i64) -> i64 {
+    f64::from_bits(a_bits as u64)
+        .mul_add(f64::from_bits(b_bits as u64), f64::from_bits(c_bits as u64))
+        .to_bits() as i64
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn taut_cstr_to_text(ptr: i64) -> i64 {
     if ptr == 0 {
         return make_text_bytes(&[]);

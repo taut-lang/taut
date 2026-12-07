@@ -64,6 +64,14 @@ impl MirValue {
         }
     }
 
+    pub fn as_f64(&self) -> Result<f64, String> {
+        match self {
+            MirValue::Float(x) => Ok(*x),
+            MirValue::Int(n) => Ok(*n as f64),
+            other => Err(format!("expected Float, found {:?}", other)),
+        }
+    }
+
     pub fn as_bool(&self) -> Result<bool, String> {
         match self {
             MirValue::Bool(b) => Ok(*b),
@@ -1038,6 +1046,12 @@ fn try_eval_builtin_call(
             }
             _ => Err("`gpu_fma` expects (Float32, Float32, Float32)".into()),
         },
+        "math_fma" if args.len() == 3 => match (&args[0], &args[1], &args[2]) {
+            (MirValue::Float(a), MirValue::Float(b), MirValue::Float(c)) => {
+                Ok(Some(MirValue::Float(a.mul_add(*b, *c))))
+            }
+            _ => Err("`math_fma` expects (Float, Float, Float)".into()),
+        },
         "buf_new" if args.is_empty() => {
             bufs.push(Vec::new());
             Ok(Some(MirValue::Int(bufs.len() as i64)))
@@ -1105,15 +1119,61 @@ fn try_eval_builtin_call(
                 Ok(Some(MirValue::Text(String::new())))
             }
         }
-        "bytes_new" if args.len() == 1 => {
-            let cap = args[0].as_i64()?.max(0) as usize;
+        "bytes_new" | "Bytes.new" if args.is_empty() || args.len() == 1 => {
+            let cap = if args.is_empty() {
+                0
+            } else {
+                args[0].as_i64()?.max(0) as usize
+            };
             Ok(Some(MirValue::Bytes(Vec::with_capacity(cap.min(1 << 20)))))
         }
-        "bytes_filled" if args.len() == 2 => {
+        "bytes_filled" | "Bytes.filled" if args.len() == 2 => {
             let n = args[0].as_i64()?.max(0) as usize;
             let fill = (args[1].as_i64()? & 0xFF) as u8;
             Ok(Some(MirValue::Bytes(vec![fill; n])))
         }
+        "Bytes.from_text" if args.len() == 1 => match &args[0] {
+            MirValue::Text(s) => Ok(Some(MirValue::Bytes(s.as_bytes().to_vec()))),
+            other => Err(format!("`Bytes.from_text` expects Text, got {:?}", other)),
+        },
+        "Text.from_int" if args.len() == 1 => {
+            Ok(Some(MirValue::Text(args[0].as_i64()?.to_string())))
+        }
+        "Text.from_float" if args.len() == 1 => {
+            let x = args[0].as_f64()?;
+            let clean = if x == 0.0 { 0.0 } else { x };
+            Ok(Some(MirValue::Text(format!("{}", clean))))
+        }
+        "Text.from_f32" if args.len() == 1 => {
+            let x = args[0].as_f64()? as f32;
+            let clean = if x == 0.0 { 0.0f32 } else { x };
+            Ok(Some(MirValue::Text(format!("{}", clean))))
+        }
+        "Text.from_byte" if args.len() == 1 => {
+            let b = (args[0].as_i64()? & 0xFF) as u8;
+            Ok(Some(MirValue::Text(char::from(b).to_string())))
+        }
+        "Float.from_bits" | "Float64.from_bits" if args.len() == 1 => {
+            Ok(Some(MirValue::Float(f64::from_bits(args[0].as_i64()? as u64))))
+        }
+        "Float32.from_bits" if args.len() == 1 => {
+            Ok(Some(MirValue::Float(f32::from_bits(args[0].as_i64()? as u32) as f64)))
+        }
+        "Float.parse_lossy" | "Float64.parse_lossy" if args.len() == 1 => match &args[0] {
+            MirValue::Text(s) => {
+                let v = s.trim().parse::<f64>().unwrap_or(f64::NAN);
+                Ok(Some(MirValue::Float(v)))
+            }
+            other => Err(format!("`Float.parse_lossy` expects Text, got {:?}", other)),
+        },
+        "Float32.parse_lossy" if args.len() == 1 => match &args[0] {
+            MirValue::Text(s) => {
+                let v = s.trim().parse::<f32>().unwrap_or(f32::NAN) as f64;
+                Ok(Some(MirValue::Float(v)))
+            }
+            other => Err(format!("`Float32.parse_lossy` expects Text, got {:?}", other)),
+        },
+        "Ptr.null" | "MutPtr.null" if args.is_empty() => Ok(Some(MirValue::Int(0))),
         "bytes_len" if args.len() == 1 => match &args[0] {
             MirValue::Bytes(bs) => Ok(Some(MirValue::Int(bs.len() as i64))),
             other => Err(format!("`bytes_len` expects Bytes, got {:?}", other)),
@@ -1928,14 +1988,45 @@ fn eval_method_call(
             let rv = eval_mir_fn_bounded(prog, &qname, &full_args, steps_left, output, bufs)?;
             Ok((rv, None))
         }
-        MirValue::Int(n) if method == "display" && args.is_empty() => {
-            Ok((MirValue::Text(n.to_string()), None))
-        }
-        MirValue::Float(x) if method == "display" && args.is_empty() => {
-            let clean = if x == 0.0 { 0.0 } else { x };
-            Ok((MirValue::Text(format!("{}", clean)), None))
-        }
-        MirValue::Bool(b) if method == "display" && args.is_empty() => {
+        MirValue::Int(n) => match method {
+            "display" | "to_text" if args.is_empty() => Ok((MirValue::Text(n.to_string()), None)),
+            "clz" if args.is_empty() => Ok((MirValue::Int((n as u64).leading_zeros() as i64), None)),
+            "ctz" if args.is_empty() => Ok((MirValue::Int((n as u64).trailing_zeros() as i64), None)),
+            "popcnt" if args.is_empty() => Ok((MirValue::Int((n as u64).count_ones() as i64), None)),
+            "bswap" if args.is_empty() => Ok((MirValue::Int((n as u64).swap_bytes() as i64), None)),
+            "rotl" if args.len() == 1 => {
+                let k = (args[0].as_i64()? as u32) & 63;
+                Ok((MirValue::Int((n as u64).rotate_left(k) as i64), None))
+            }
+            "rotr" if args.len() == 1 => {
+                let k = (args[0].as_i64()? as u32) & 63;
+                Ok((MirValue::Int((n as u64).rotate_right(k) as i64), None))
+            }
+            _ => Err(format!("unsupported method call `.{}` on Int", method)),
+        },
+        MirValue::Float(x) => match method {
+            "display" | "to_text" if args.is_empty() => {
+                let clean = if x == 0.0 { 0.0 } else { x };
+                Ok((MirValue::Text(format!("{}", clean)), None))
+            }
+            "to_bits" if args.is_empty() => Ok((MirValue::Int(x.to_bits() as i64), None)),
+            "is_nan" if args.is_empty() => Ok((MirValue::Bool(x.is_nan()), None)),
+            "is_finite" if args.is_empty() => Ok((MirValue::Bool(x.is_finite()), None)),
+            "abs" if args.is_empty() => Ok((MirValue::Float(x.abs()), None)),
+            "sqrt" if args.is_empty() => Ok((MirValue::Float(x.sqrt()), None)),
+            "rsqrt" if args.is_empty() => Ok((MirValue::Float(1.0 / x.sqrt()), None)),
+            "exp" if args.is_empty() => Ok((MirValue::Float(x.exp()), None)),
+            "ln" if args.is_empty() => Ok((MirValue::Float(x.ln()), None)),
+            "sin" if args.is_empty() => Ok((MirValue::Float(x.sin()), None)),
+            "cos" if args.is_empty() => Ok((MirValue::Float(x.cos()), None)),
+            "tanh" if args.is_empty() => Ok((MirValue::Float(x.tanh()), None)),
+            "pow" if args.len() == 1 => Ok((MirValue::Float(x.powf(args[0].as_f64()?)), None)),
+            "fma" if args.len() == 2 => {
+                Ok((MirValue::Float(x.mul_add(args[0].as_f64()?, args[1].as_f64()?)), None))
+            }
+            _ => Err(format!("unsupported method call `.{}` on Float", method)),
+        },
+        MirValue::Bool(b) if matches!(method, "display" | "to_text") && args.is_empty() => {
             Ok((MirValue::Text(if b { "true" } else { "false" }.into()), None))
         }
         MirValue::Text(s) if method == "display" && args.is_empty() => {
@@ -2097,6 +2188,67 @@ fn eval_method_call(
                 bs.clear();
                 Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
             }
+            "get" if args.len() == 1 => {
+                let idx = args[0].as_i64()?;
+                let v = if idx >= 0 && (idx as usize) < bs.len() {
+                    bs[idx as usize] as i64
+                } else {
+                    0
+                };
+                Ok((MirValue::Int(v), None))
+            }
+            "slice_to_text" if args.len() == 2 => {
+                let st = args[0].as_i64()?.clamp(0, bs.len() as i64) as usize;
+                let en = args[1].as_i64()?.clamp(st as i64, bs.len() as i64) as usize;
+                Ok((
+                    MirValue::Text(String::from_utf8_lossy(&bs[st..en]).into_owned()),
+                    None,
+                ))
+            }
+            "copy_range" if args.len() == 4 => match &args[1] {
+                MirValue::Bytes(src) => {
+                    let dst_off = args[0].as_i64()?.max(0) as usize;
+                    let src_off = args[2].as_i64()?.max(0) as usize;
+                    let cnt = args[3].as_i64()?.max(0) as usize;
+                    for i in 0..cnt {
+                        if dst_off + i < bs.len() && src_off + i < src.len() {
+                            bs[dst_off + i] = src[src_off + i];
+                        }
+                    }
+                    Ok((MirValue::Unit, Some(MirValue::Bytes(bs))))
+                }
+                _ => Err("Bytes.copy_range expects (Int, Bytes, Int, Int)".into()),
+            },
+            "eq_range" if args.len() == 4 => match &args[1] {
+                MirValue::Bytes(other) => {
+                    let a_off = args[0].as_i64()?;
+                    let b_off = args[2].as_i64()?;
+                    let cnt = args[3].as_i64()?;
+                    let ok = a_off >= 0
+                        && b_off >= 0
+                        && cnt >= 0
+                        && (a_off as usize) + (cnt as usize) <= bs.len()
+                        && (b_off as usize) + (cnt as usize) <= other.len()
+                        && bs[a_off as usize..a_off as usize + cnt as usize]
+                            == other[b_off as usize..b_off as usize + cnt as usize];
+                    Ok((MirValue::Bool(ok), None))
+                }
+                _ => Err("Bytes.eq_range expects (Int, Bytes, Int, Int)".into()),
+            },
+            "eq_text_range" if args.len() == 3 => match &args[1] {
+                MirValue::Text(other) => {
+                    let a_off = args[0].as_i64()?;
+                    let cnt = args[2].as_i64()?;
+                    let ob = other.as_bytes();
+                    let ok = a_off >= 0
+                        && cnt >= 0
+                        && (cnt as usize) == ob.len()
+                        && (a_off as usize) + (cnt as usize) <= bs.len()
+                        && bs[a_off as usize..a_off as usize + cnt as usize] == *ob;
+                    Ok((MirValue::Bool(ok), None))
+                }
+                _ => Err("Bytes.eq_text_range expects (Int, Text, Int)".into()),
+            },
             _ => Err(format!("unsupported method call `.{}` on Bytes", method)),
         },
         MirValue::BytesSlice { len, .. } if method == "len" && args.is_empty() => {

@@ -16,7 +16,7 @@ pub pure fn extract_doc_entries(src Text) List[DocEntry] {
     var i = 0
     var pending_lemma = false
     while i <= n {
-        let is_nl = i == n || byte_at(src, i) == 10
+        let is_nl = i == n || src.byte_at(i) == 10
         if is_nl {
             let raw = src[line_start..i]
             let line = raw.trim()

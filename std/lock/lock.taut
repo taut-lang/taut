@@ -9,11 +9,11 @@ pub attr lattice()
 pub attr acquires(...locks Any)
 
 comptime fn _lock_span_json(sp SpanInfo) Text {
-    "{\"start\":" ++ int_to_text(sp.start) ++
-    ",\"end\":" ++ int_to_text(sp.end) ++
-    ",\"line\":" ++ int_to_text(sp.line) ++
-    ",\"col\":" ++ int_to_text(sp.col) ++
-    ",\"file_id\":" ++ int_to_text(sp.file_id) ++ "}"
+    "{\"start\":" ++ Text.from_int(sp.start) ++
+    ",\"end\":" ++ Text.from_int(sp.end) ++
+    ",\"line\":" ++ Text.from_int(sp.line) ++
+    ",\"col\":" ++ Text.from_int(sp.col) ++
+    ",\"file_id\":" ++ Text.from_int(sp.file_id) ++ "}"
 }
 
 comptime fn _lock_lookup_idx(keys List[Text], target Text) Int {
@@ -47,7 +47,7 @@ comptime fn _lock_case_json(
     ",\"expect_violation\":false" ++
     ",\"passed\":" ++ bool_to_text(passed) ++
     ",\"verdict\":" ++ json_escape(verdict) ++
-    ",\"states_explored\":" ++ int_to_text(states) ++
+    ",\"states_explored\":" ++ Text.from_int(states) ++
     ",\"violated_invariant\":" ++ inv_json ++
     ",\"expected_invariant\":null" ++
     ",\"fault_traversed\":null" ++
@@ -162,7 +162,7 @@ pub comptime fn verify_lock_lattice() {
                 let ra = rank_vals[ia]
                 let rb = rank_vals[ib]
                 if lat_a == lat_b && ra >= rb {
-                    violation = "fn `" ++ fname ++ "` acquires `" ++ la ++ "` (rank " ++ int_to_text(ra) ++ ") then `" ++ lb ++ "` (rank " ++ int_to_text(rb) ++ ") violating `" ++ lat_a ++ "`"
+                    violation = "fn `" ++ fname ++ "` acquires `" ++ la ++ "` (rank " ++ Text.from_int(ra) ++ ") then `" ++ lb ++ "` (rank " ++ Text.from_int(rb) ++ ") violating `" ++ lat_a ++ "`"
                     break
                 }
             }
@@ -190,7 +190,7 @@ pub comptime fn verify_lock_lattice() {
                             let lat_n = rank_lattices[inl]
                             let rn = rank_vals[inl]
                             if lat_h == lat_n && rh >= rn {
-                                violation = "fn `" ++ fname ++ "` holds `" ++ held ++ "` (rank " ++ int_to_text(rh) ++ ") and calls `" ++ callee ++ "` which acquires `" ++ next_l ++ "` (rank " ++ int_to_text(rn) ++ ") violating `" ++ lat_h ++ "`"
+                                violation = "fn `" ++ fname ++ "` holds `" ++ held ++ "` (rank " ++ Text.from_int(rh) ++ ") and calls `" ++ callee ++ "` which acquires `" ++ next_l ++ "` (rank " ++ Text.from_int(rn) ++ ") violating `" ++ lat_h ++ "`"
                                 break
                             }
                         }
