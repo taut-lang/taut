@@ -9,7 +9,7 @@
 
 use taut_codegen::JitProgram;
 use taut_llvm::llvm_aot::{BuildOptions, compile_and_run_for_test};
-use taut_lower::lower_interfaces::prepare_program_for_codegen_with_mir;
+use taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir;
 use taut_mir::{MirValue, eval_mir_fn, lower_program_to_ssa_mir};
 use taut_syntax::parse;
 use taut_verify::check_program;
@@ -34,8 +34,13 @@ fn assert_prod_three_way_parity(src: &str, entry: &str, args: &[i64], expected: 
     );
 
     // 1. Production Shared SSA-MIR Evaluator
-    let prepared = prepare_program_for_codegen_with_mir(&prog, Some(&report.mir), |_| Ok(()))
-        .expect("prepare program");
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&report.mir.infallible_casts),
+        report.verified_hir(),
+        |_| Ok(()),
+    )
+    .expect("prepare program");
     let mir = lower_program_to_ssa_mir(&prepared.program, &report.mir.to_mir_hints());
     let mir_val = eval_mir_fn(&mir, "main", &[]).expect("MIR eval must succeed");
     assert_eq!(

@@ -16,175 +16,7 @@ use crate::diag::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
-#[derive(Debug, Clone, Default)]
-pub struct GhostErasurePlan {
-    /// Record name -> set of `ghost` field names to erase from runtime layout and writes.
-    pub ghost_fields: BTreeMap<String, BTreeSet<String>>,
-    /// Top-level `ghost fn`s and specification-only `pure fn`s that observe ghost fields
-    /// (erased completely from runtime codegen).
-    pub erased_spec_fns: BTreeSet<String>,
-}
-
-impl GhostErasurePlan {
-    pub fn is_empty(&self) -> bool {
-        self.ghost_fields.is_empty() && self.erased_spec_fns.is_empty()
-    }
-
-    pub fn is_ghost_field(&self, record_name: &str, field_name: &str) -> bool {
-        self.ghost_fields
-            .get(record_name)
-            .is_some_and(|fs| fs.contains(field_name))
-    }
-}
-
-/// Checks whether an expression references any ghost field (used to strip ghost-only `where` clauses
-/// from runtime record checks in codegen).
-pub fn expr_references_ghost_field(
-    expr: &Expr,
-    ghost_fields: &BTreeMap<String, BTreeSet<String>>,
-    self_record: Option<&str>,
-) -> bool {
-    let is_any_ghost = |rec_hint: Option<&str>, fname: &str| -> bool {
-        if let Some(rn) = rec_hint {
-            if let Some(fs) = ghost_fields.get(rn) {
-                return fs.contains(fname);
-            }
-        }
-        ghost_fields.values().any(|fs| fs.contains(fname))
-    };
-    fn walk_block(
-        b: &Block,
-        ghost_fields: &BTreeMap<String, BTreeSet<String>>,
-        self_record: Option<&str>,
-    ) -> bool {
-        b.stmts.iter().any(|s| match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
-                expr_references_ghost_field(value, ghost_fields, self_record)
-            }
-            Stmt::Assign { target, value, .. } => {
-                expr_references_ghost_field(target, ghost_fields, self_record)
-                    || expr_references_ghost_field(value, ghost_fields, self_record)
-            }
-            Stmt::Return { value, .. } => value
-                .as_ref()
-                .is_some_and(|v| expr_references_ghost_field(v, ghost_fields, self_record)),
-            Stmt::Assert { cond, .. } => {
-                expr_references_ghost_field(cond, ghost_fields, self_record)
-            }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                walk_block(body, ghost_fields, self_record)
-            }
-            Stmt::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                expr_references_ghost_field(cond, ghost_fields, self_record)
-                    || invariants
-                        .iter()
-                        .any(|i| expr_references_ghost_field(i, ghost_fields, self_record))
-                    || decreases
-                        .as_ref()
-                        .is_some_and(|d| expr_references_ghost_field(d, ghost_fields, self_record))
-                    || walk_block(body, ghost_fields, self_record)
-            }
-            Stmt::For { iter, body, .. } => {
-                expr_references_ghost_field(iter, ghost_fields, self_record)
-                    || walk_block(body, ghost_fields, self_record)
-            }
-            Stmt::Expr { expr, .. } => {
-                expr_references_ghost_field(expr, ghost_fields, self_record)
-            }
-            Stmt::Break { .. } | Stmt::Continue { .. } => false,
-        }) || b
-            .tail
-            .as_ref()
-            .is_some_and(|t| expr_references_ghost_field(t, ghost_fields, self_record))
-    }
-
-    match &expr.kind {
-        ExprKind::Field { target, field } => {
-            let rec_hint = match &target.kind {
-                ExprKind::Ident(s) if s == "self" => self_record,
-                _ => None,
-            };
-            is_any_ghost(rec_hint, field)
-                || expr_references_ghost_field(target, ghost_fields, self_record)
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_references_ghost_field(left, ghost_fields, self_record)
-                || expr_references_ghost_field(right, ghost_fields, self_record)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => {
-            expr_references_ghost_field(e, ghost_fields, self_record)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_references_ghost_field(callee, ghost_fields, self_record)
-                || args
-                    .iter()
-                    .any(|a| expr_references_ghost_field(&a.value, ghost_fields, self_record))
-        }
-        ExprKind::Index { target, index } => {
-            expr_references_ghost_field(target, ghost_fields, self_record)
-                || expr_references_ghost_field(index, ghost_fields, self_record)
-        }
-        ExprKind::Range { start, end } => {
-            expr_references_ghost_field(start, ghost_fields, self_record)
-                || expr_references_ghost_field(end, ghost_fields, self_record)
-        }
-        ExprKind::Lambda { body, .. } => {
-            expr_references_ghost_field(body, ghost_fields, self_record)
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .any(|(_, e)| expr_references_ghost_field(e, ghost_fields, self_record)),
-        ExprKind::Tuple(es) | ExprKind::List(es) => es
-            .iter()
-            .any(|e| expr_references_ghost_field(e, ghost_fields, self_record)),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_references_ghost_field(cond, ghost_fields, self_record)
-                || walk_block(then_block, ghost_fields, self_record)
-                || else_branch
-                    .as_ref()
-                    .is_some_and(|e| expr_references_ghost_field(e, ghost_fields, self_record))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_references_ghost_field(scrutinee, ghost_fields, self_record)
-                || arms.iter().any(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_some_and(|g| expr_references_ghost_field(g, ghost_fields, self_record))
-                        || expr_references_ghost_field(&arm.body, ghost_fields, self_record)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-            walk_block(b, ghost_fields, self_record)
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_references_ghost_field(lo, ghost_fields, self_record)
-                || expr_references_ghost_field(hi, ghost_fields, self_record)
-                || expr_references_ghost_field(body, ghost_fields, self_record)
-        }
-        _ => false,
-    }
-}
+pub use taut_syntax::{GhostErasurePlan, expr_references_ghost_field};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ExprInfo {
@@ -2104,35 +1936,36 @@ fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Runs compile-time ghost field non-interference checking once and returns both diagnostics
+/// and the verified runtime erasure plan (attached to `VerifiedHir.ghost_plan` when diagnostics are empty).
+pub fn analyze_ghost_fields(program: &Program) -> (Vec<Diagnostic>, GhostErasurePlan) {
+    let mut analyzer = GhostAnalyzer::new(program);
+    if !analyzer.has_any_ghost_fields() {
+        return (Vec::new(), GhostErasurePlan::default());
+    }
+    analyzer.classify_ghost_observing_fns();
+    analyzer.check_all_production_fns();
+    let plan = GhostErasurePlan {
+        ghost_fields: analyzer.ghost_fields,
+        erased_spec_fns: analyzer.ghost_observing_fns,
+    };
+    (analyzer.diagnostics, plan)
+}
+
 /// Runs compile-time ghost field non-interference checking across the program.
 pub fn check_ghost_field_non_interference(program: &Program) -> Vec<Diagnostic> {
-    let mut analyzer = GhostAnalyzer::new(program);
-    if analyzer.has_any_ghost_fields() {
-        analyzer.classify_ghost_observing_fns();
-        analyzer.check_all_production_fns();
-        analyzer.diagnostics
-    } else {
-        Vec::new()
-    }
+    analyze_ghost_fields(program).0
 }
 
 /// Validates ghost field non-interference (fail-closed) and returns the exact runtime erasure plan
 /// shared by Cranelift JIT, LLVM AOT, and Wasm codegen.
 pub fn collect_ghost_erasure_plan(program: &Program) -> Result<GhostErasurePlan, String> {
-    let mut analyzer = GhostAnalyzer::new(program);
-    if !analyzer.has_any_ghost_fields() {
-        return Ok(GhostErasurePlan::default());
-    }
-    analyzer.classify_ghost_observing_fns();
-    analyzer.check_all_production_fns();
-    if let Some(first) = analyzer.diagnostics.first() {
+    let (diags, plan) = analyze_ghost_fields(program);
+    if let Some(first) = diags.first() {
         return Err(format!(
             "[{}] {} (line {})",
             first.code, first.message, first.span.line
         ));
     }
-    Ok(GhostErasurePlan {
-        ghost_fields: analyzer.ghost_fields,
-        erased_spec_fns: analyzer.ghost_observing_fns,
-    })
+    Ok(plan)
 }

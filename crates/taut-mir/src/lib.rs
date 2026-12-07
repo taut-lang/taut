@@ -100,7 +100,7 @@ pub enum MirInst {
         name: String,
         ty: MirType,
         is_last_use_move: bool,
-        span_start: usize,
+        node_id: NodeId,
     },
     StoreLocal { name: String, val: MirVal },
     UnaryOp { dst: MirVal, op: String, operand: MirVal, ty: MirType },
@@ -169,7 +169,7 @@ pub enum MirInst {
         inout_slot: Option<String>,
         inout_field: Option<(String, String)>,
     },
-    RcMove { var: String, span_start: usize },
+    RcMove { var: String, node_id: NodeId },
     /// Explicit Fail-Closed placeholder emitted whenever an AST construct's exact semantics
     /// are outside the current MIR lowering subset (e.g., `match`, narrowing casts, `try`).
     /// Never folded away by DCE; causes `eval_mir_fn` to return `Err` and `verify_program_via_mir`
@@ -244,8 +244,10 @@ pub struct MirFunction {
     pub loops: Vec<MirLoopInfo>,
     pub val_types: BTreeMap<MirVal, MirType>,
     pub local_types: BTreeMap<String, MirType>,
-    /// Span start offsets of identifier reads proved to be Last-Use Moves (zero `rc_inc`/`rc_dec`).
-    pub last_use_move_spans: BTreeSet<usize>,
+    /// Exact `NodeId`s of identifier reads proved to be Last-Use Moves (zero `rc_inc`/`rc_dec`).
+    /// Keyed by `NodeId` (never raw byte offset `span.start`), so multi-file, macro-expanded,
+    /// and synthetic AST nodes can never alias.
+    pub last_use_move_nodes: BTreeSet<NodeId>,
     pub stack_promoted_locals: BTreeSet<String>,
     /// FBIP drop-reuse pairs: `(block_idx, inst_idx) -> dropped_local_name` whose heap slot can be reused in-place.
     pub fbip_reuse_pairs: BTreeMap<(usize, usize), String>,
@@ -432,7 +434,7 @@ struct FnLowerer<'a> {
     non_movable: BTreeSet<String>,
     call_inout_writebacks: BTreeMap<MirVal, Vec<(usize, String)>>,
     has_try_or_closure_or_loop_break: bool,
-    seen_spans: BTreeMap<usize, usize>,
+    seen_load_nodes: BTreeMap<NodeId, usize>,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -519,7 +521,7 @@ impl<'a> FnLowerer<'a> {
             non_movable: BTreeSet::new(),
             call_inout_writebacks: BTreeMap::new(),
             has_try_or_closure_or_loop_break: false,
-            seen_spans: BTreeMap::new(),
+            seen_load_nodes: BTreeMap::new(),
         }
     }
 
@@ -610,7 +612,7 @@ impl<'a> FnLowerer<'a> {
             .unwrap_or_else(|| name.to_string())
     }
 
-    fn record_load(&mut self, name: &str, span_start: usize) -> MirVal {
+    fn record_load(&mut self, name: &str, node_id: NodeId) -> MirVal {
         let slot = self.resolve_slot(name);
         let ty = self.local_types.get(&slot).copied().unwrap_or(MirType::Any);
         let d = self.fresh_val(ty);
@@ -623,15 +625,15 @@ impl<'a> FnLowerer<'a> {
         if let Some(at) = self.local_ast_types.get(&slot).cloned() {
             self.val_ast_types.insert(d, at);
         }
-        if span_start > 0 {
-            *self.seen_spans.entry(span_start).or_insert(0) += 1;
+        if node_id.is_valid() {
+            *self.seen_load_nodes.entry(node_id).or_insert(0) += 1;
         }
         self.emit(MirInst::LoadLocal {
             dst: d,
             name: slot,
             ty,
             is_last_use_move: false,
-            span_start,
+            node_id,
         });
         d
     }
@@ -690,7 +692,7 @@ impl<'a> FnLowerer<'a> {
     ) -> Option<Option<MirVal>> {
         match &place.kind {
             ExprKind::Ident(n) => {
-                let cur = self.record_load(n, place.span.start);
+                let cur = self.record_load(n, place.id);
                 let (updated, ret) = apply(self, cur)?;
                 let slot = self.resolve_slot(n);
                 self.non_movable.insert(slot.clone());
@@ -774,7 +776,7 @@ impl<'a> FnLowerer<'a> {
                             name: tmp_slot,
                             ty: MirType::Any,
                             is_last_use_move: false,
-                            span_start: 0,
+                            node_id: NodeId::DUMMY,
                         });
                         Some((updated_arr, ret))
                     }),
@@ -867,7 +869,7 @@ impl<'a> FnLowerer<'a> {
                             let slot = self.resolve_slot(n);
                             let slot_int_spec = self.local_int_specs.get(&slot).copied();
                             let mut store_val = if *op != AssignOp::Set {
-                                let lhs = self.record_load(n, target.span.start);
+                                let lhs = self.record_load(n, target.id);
                                 let bop = assign_op_name(*op);
                                 let ty = self.val_ty(lhs).unify(self.val_ty(rhs));
                                 let d = self.fresh_val(ty);
@@ -916,7 +918,7 @@ impl<'a> FnLowerer<'a> {
                                         .get(&(rn.clone(), field.clone()))
                                         .copied()
                                 });
-                                let cur_obj = self.record_load(n, obj.span.start);
+                                let cur_obj = self.record_load(n, obj.id);
                                 let mut new_fv = if *op != AssignOp::Set {
                                     let old_f = self.fresh_val(field_ty);
                                     self.emit(MirInst::FieldLoad {
@@ -1056,7 +1058,7 @@ impl<'a> FnLowerer<'a> {
                                         break;
                                     };
                                     let aname = self.resolve_slot(s);
-                                    let cur_arr = self.record_load(s, arr.span.start);
+                                    let cur_arr = self.record_load(s, arr.id);
                                     let safe = self
                                         .hints
                                         .proved_safe_indices
@@ -1148,7 +1150,7 @@ impl<'a> FnLowerer<'a> {
                                             name: tmp_slot,
                                             ty: MirType::Any,
                                             is_last_use_move: false,
-                                            span_start: 0,
+                                            node_id: NodeId::DUMMY,
                                         });
                                         Some((updated, None))
                                     }))
@@ -1374,7 +1376,7 @@ impl<'a> FnLowerer<'a> {
                         name: idx_slot.clone(),
                         ty: MirType::Int,
                         is_last_use_move: false,
-                        span_start: 0,
+                        node_id: NodeId::DUMMY,
                     });
                     let cur_end = self.fresh_val(MirType::Int);
                     self.emit(MirInst::LoadLocal {
@@ -1382,7 +1384,7 @@ impl<'a> FnLowerer<'a> {
                         name: end_slot,
                         ty: MirType::Int,
                         is_last_use_move: false,
-                        span_start: 0,
+                        node_id: NodeId::DUMMY,
                     });
                     let cond = self.fresh_val(MirType::Bool);
                     self.emit(MirInst::BinOp {
@@ -1409,7 +1411,7 @@ impl<'a> FnLowerer<'a> {
                         name: idx_slot.clone(),
                         ty: MirType::Int,
                         is_last_use_move: false,
-                        span_start: 0,
+                        node_id: NodeId::DUMMY,
                     });
                     let item_v = if is_range {
                         cur_i_body
@@ -1420,7 +1422,7 @@ impl<'a> FnLowerer<'a> {
                             name: iter_slot.unwrap(),
                             ty: MirType::Any,
                             is_last_use_move: false,
-                            span_start: 0,
+                            node_id: NodeId::DUMMY,
                         });
                         let elem_v = self.fresh_val(MirType::Any);
                         self.emit(MirInst::LoadIndex {
@@ -1476,7 +1478,7 @@ impl<'a> FnLowerer<'a> {
                         name: idx_slot.clone(),
                         ty: MirType::Int,
                         is_last_use_move: false,
-                        span_start: 0,
+                        node_id: NodeId::DUMMY,
                     });
                     let (inc_v, no_ovf) = if let Some(ref sslot) = step_slot {
                         let sv = self.fresh_val(MirType::Int);
@@ -1485,7 +1487,7 @@ impl<'a> FnLowerer<'a> {
                             name: sslot.clone(),
                             ty: MirType::Int,
                             is_last_use_move: false,
-                            span_start: 0,
+                            node_id: NodeId::DUMMY,
                         });
                         (sv, false)
                     } else {
@@ -1564,7 +1566,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
                     self.non_movable.insert(self.resolve_slot(target));
-                    let _ = self.record_load(target, 0);
+                    let _ = self.record_load(target, NodeId::DUMMY);
                     let _ = self.lower_block(body);
                 }
                 Stmt::Defer { body, .. } => {
@@ -1627,7 +1629,7 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Ident(name) => {
                 // 1. Local variable / parameter takes lexical precedence
                 if self.var_map.contains_key(name) {
-                    return Some(self.record_load(name, expr.span.start));
+                    return Some(self.record_load(name, expr.id));
                 }
                 // 2. Top-level scalar `const`
                 if let Some(cv) = self.const_values.get(name) {
@@ -1671,7 +1673,7 @@ impl<'a> FnLowerer<'a> {
                         return Some(d);
                     }
                 }
-                Some(self.record_load(name, expr.span.start))
+                Some(self.record_load(name, expr.id))
             }
             ExprKind::Binary { op, left, right }
                 if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) =>
@@ -2232,7 +2234,7 @@ impl<'a> FnLowerer<'a> {
                                 name: tmp_slot,
                                 ty: MirType::Any,
                                 is_last_use_move: false,
-                                span_start: 0,
+                                node_id: NodeId::DUMMY,
                             });
                             Some((updated, Some(d)))
                         }))?;
@@ -2938,7 +2940,7 @@ impl<'a> FnLowerer<'a> {
                     name: res_slot,
                     ty: MirType::Any,
                     is_last_use_move: false,
-                    span_start: expr.span.start,
+                    node_id: NodeId::DUMMY,
                 });
                 Some(out)
             }
@@ -4931,7 +4933,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             loops: pruned_loops,
             val_types: lowerer.val_types,
             local_types: lowerer.local_types,
-            last_use_move_spans: BTreeSet::new(),
+            last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: lowerer.stack_promoted,
             fbip_reuse_pairs: BTreeMap::new(),
             folded_constants: 0,
@@ -4939,13 +4941,13 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
         };
         if run_opts {
             if !lowerer.has_try_or_closure_or_loop_break {
-                let dup_spans: BTreeSet<usize> = lowerer
-                    .seen_spans
+                let dup_nodes: BTreeSet<NodeId> = lowerer
+                    .seen_load_nodes
                     .into_iter()
                     .filter(|&(_, cnt)| cnt > 1)
-                    .map(|(sp, _)| sp)
+                    .map(|(nid, _)| nid)
                     .collect();
-                run_last_use_move_pass(&mut mf, &lowerer.non_movable, &dup_spans);
+                run_last_use_move_pass(&mut mf, &lowerer.non_movable, &dup_nodes);
             }
             run_const_fold_pass(&mut mf);
             run_dce_pass(&mut mf);
@@ -4961,11 +4963,11 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
 pub fn run_last_use_move_pass(
     mf: &mut MirFunction,
     non_movable: &BTreeSet<String>,
-    dup_spans: &BTreeSet<usize>,
+    dup_nodes: &BTreeSet<NodeId>,
 ) {
     let n = mf.blocks.len();
     if n == 0 || has_unsupported_inst(mf) {
-        mf.last_use_move_spans.clear();
+        mf.last_use_move_nodes.clear();
         return;
     }
     let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -5023,7 +5025,7 @@ pub fn run_last_use_move_pass(
         }
     }
 
-    let mut last_use_spans = BTreeSet::new();
+    let mut last_use_nodes = BTreeSet::new();
     for (bi, bb) in mf.blocks.iter_mut().enumerate() {
         let mut live = live_out[bi].clone();
         for inst in bb.insts.iter_mut().rev() {
@@ -5034,14 +5036,14 @@ pub fn run_last_use_move_pass(
                 MirInst::StoreIndex { target, .. } => {
                     live.insert(target.clone());
                 }
-                MirInst::LoadLocal { name, is_last_use_move, span_start, .. } => {
+                MirInst::LoadLocal { name, is_last_use_move, node_id, .. } => {
                     if !live.contains(name)
-                        && *span_start > 0
+                        && node_id.is_valid()
                         && !non_movable.contains(name)
-                        && !dup_spans.contains(span_start)
+                        && !dup_nodes.contains(node_id)
                     {
                         *is_last_use_move = true;
-                        last_use_spans.insert(*span_start);
+                        last_use_nodes.insert(*node_id);
                     }
                     live.insert(name.clone());
                 }
@@ -5049,7 +5051,7 @@ pub fn run_last_use_move_pass(
             }
         }
     }
-    mf.last_use_move_spans = last_use_spans;
+    mf.last_use_move_nodes = last_use_nodes;
 }
 
 /// SSA Constant Folding pass: folds pure integer arithmetic/comparison `BinOp`s on constant operands.
@@ -5251,7 +5253,7 @@ pub fn format_mir(mir: &MirProgram) -> String {
             ps.join(", "),
             f.ret_ty,
             tag_str,
-            f.last_use_move_spans.len(),
+            f.last_use_move_nodes.len(),
             f.stack_promoted_locals.len()
         ));
         for bb in &f.blocks {
@@ -5367,11 +5369,11 @@ pub fn format_mir(mir: &MirProgram) -> String {
     out
 }
 
-/// Extracts per-function Last-Use Move span map for downstream backends.
-pub fn collect_last_use_move_spans(mir: &MirProgram) -> BTreeMap<String, BTreeSet<usize>> {
+/// Extracts per-function Last-Use Move `NodeId` map for downstream backends.
+pub fn collect_last_use_move_nodes(mir: &MirProgram) -> BTreeMap<String, BTreeSet<NodeId>> {
     mir.functions
         .iter()
-        .map(|f| (f.name.clone(), f.last_use_move_spans.clone()))
+        .map(|f| (f.name.clone(), f.last_use_move_nodes.clone()))
         .collect()
 }
 
@@ -5456,7 +5458,7 @@ pub fn let_early_ret() Int {
                         name: "flag".into(),
                         ty: MirType::Bool,
                         is_last_use_move: false,
-                        span_start: 0,
+                        node_id: NodeId::DUMMY,
                     }],
                     term: MirTerminator::Branch {
                         cond: MirVal(0),
@@ -5491,7 +5493,7 @@ pub fn let_early_ret() Int {
             loops: Vec::new(),
             val_types: BTreeMap::new(),
             local_types: BTreeMap::new(),
-            last_use_move_spans: BTreeSet::new(),
+            last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: BTreeSet::new(),
             fbip_reuse_pairs: BTreeMap::new(),
             folded_constants: 0,
@@ -5527,7 +5529,7 @@ pub fn let_early_ret() Int {
                         name: "flag".into(),
                         ty: MirType::Bool,
                         is_last_use_move: false,
-                        span_start: 0,
+                        node_id: NodeId::DUMMY,
                     }],
                     term: MirTerminator::Branch {
                         cond: MirVal(0),
@@ -5563,7 +5565,7 @@ pub fn let_early_ret() Int {
             loops: Vec::new(),
             val_types: BTreeMap::new(),
             local_types: BTreeMap::new(),
-            last_use_move_spans: BTreeSet::new(),
+            last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: BTreeSet::new(),
             fbip_reuse_pairs: BTreeMap::new(),
             folded_constants: 0,
@@ -5687,7 +5689,7 @@ pub fn shadowed_without_match(a Int) Int {
             .unwrap();
         assert!(has_unsupported_inst(f_enum));
         assert!(
-            f_enum.last_use_move_spans.is_empty() && f_enum.fbip_reuse_pairs.is_empty(),
+            f_enum.last_use_move_nodes.is_empty() && f_enum.fbip_reuse_pairs.is_empty(),
             "shadowed_rc_with_enum_match must NOT mark move/reuse when MIR contains Unsupported:\n{}",
             txt
         );
@@ -5700,9 +5702,61 @@ pub fn shadowed_without_match(a Int) Int {
             .unwrap();
         assert!(!has_unsupported_inst(f_ok));
         assert!(
-            !f_ok.last_use_move_spans.is_empty(),
+            !f_ok.last_use_move_nodes.is_empty(),
             "shadowed_without_match should still get last-use move:\n{}",
             txt
+        );
+    }
+
+    #[test]
+    fn last_use_move_nodes_disambiguate_identical_span_offsets() {
+        // Two reads of `x` that share the exact same byte offset `span.start` (as occurs after
+        // macro/comptime expansion or multi-file splicing) MUST be tracked by distinct `NodeId`s:
+        // the first read (`x` in `let y = x`) is NOT a last-use move, while the second read
+        // (`x` in tail `y + x`) IS a last-use move, and their `NodeId`s cannot collide!
+        let src = r#"
+pub fn two_reads_same_span(x Int) Int {
+    let y = x
+    y + x
+}
+"#;
+        let mut prog = taut_syntax::parse(src).unwrap();
+        // Force both `Ident("x")` nodes to have the exact same `span.start = 42` while keeping
+        // distinct `NodeId`s assigned by `assign_node_ids`.
+        if let Item::Fn(f) = &mut prog.items[0] {
+            if let Stmt::Let { value, .. } = &mut f.body.stmts[0] {
+                value.span.start = 42;
+            }
+            if let Some(tail) = &mut f.body.tail {
+                if let ExprKind::Binary { right, .. } = &mut tail.kind {
+                    right.span.start = 42;
+                }
+            }
+        }
+        let mut x_ids = Vec::new();
+        if let Item::Fn(f) = &prog.items[0] {
+            if let Stmt::Let { value, .. } = &f.body.stmts[0] {
+                x_ids.push(value.id);
+            }
+            if let Some(tail) = &f.body.tail {
+                if let ExprKind::Binary { right, .. } = &tail.kind {
+                    x_ids.push(right.id);
+                }
+            }
+        }
+        assert_eq!(x_ids.len(), 2);
+        assert_ne!(x_ids[0], x_ids[1]);
+        assert!(x_ids[0].is_valid() && x_ids[1].is_valid());
+
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        let mf = &mir.functions[0];
+        assert!(
+            !mf.last_use_move_nodes.contains(&x_ids[0]),
+            "first read of `x` must NOT be marked last-use move even when sharing span.start with the last read"
+        );
+        assert!(
+            mf.last_use_move_nodes.contains(&x_ids[1]),
+            "last read of `x` MUST be marked last-use move by its unique NodeId"
         );
     }
 

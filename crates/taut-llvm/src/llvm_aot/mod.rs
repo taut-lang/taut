@@ -53,8 +53,8 @@ pub struct BuildOptions {
     pub non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
     /// Per-function local immutable scalar-only records proved safe for zero-malloc LLVM stack `alloca` promotion.
     pub stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
-    /// Per-function span offsets of owned RC local reads proved by `taut-mir` liveness to be Last-Use Moves.
-    pub last_use_move_spans: BTreeMap<String, BTreeSet<usize>>,
+    /// Per-function `NodeId`s of owned RC local reads proved by `taut-mir` liveness to be Last-Use Moves.
+    pub last_use_move_nodes: BTreeMap<String, BTreeSet<NodeId>>,
     /// Emit checked signed integer overflow traps for arithmetic NOT statically proved overflow-free.
     pub checked_overflow: bool,
     /// Optional target triple override for cross-compilation (e.g. `x86_64-unknown-linux-gnu`).
@@ -99,7 +99,7 @@ impl Default for BuildOptions {
             proved_no_overflow: ProofSet::new(),
             non_escaping_vars: BTreeMap::new(),
             stack_promotable_vars: BTreeMap::new(),
-            last_use_move_spans: BTreeMap::new(),
+            last_use_move_nodes: BTreeMap::new(),
             checked_overflow: false,
             target_triple: None,
             resolved_target: None,
@@ -127,9 +127,9 @@ impl BuildOptions {
         self.verified_mir = Some(mir.clone());
     }
 
-    /// Applies SSA/CFG liveness Last-Use Move spans from `taut_mir::MirProgram`.
+    /// Applies SSA/CFG liveness Last-Use Move `NodeId`s from `taut_mir::MirProgram`.
     pub fn apply_ssa_mir(&mut self, mir: &taut_mir::MirProgram) {
-        self.last_use_move_spans = taut_mir::collect_last_use_move_spans(mir);
+        self.last_use_move_nodes = taut_mir::collect_last_use_move_nodes(mir);
     }
 }
 
@@ -395,7 +395,7 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
         opts.proved_no_overflow,
         opts.non_escaping_vars,
         opts.stack_promotable_vars,
-        opts.last_use_move_spans,
+        opts.last_use_move_nodes,
         opts.force_run_stats_main,
         opts.test_harness_fns,
     );
@@ -457,7 +457,6 @@ mod driver;
 mod exprs;
 mod fn_gen;
 mod ir_module;
-pub mod lowered_emit;
 mod stmts;
 
 pub use driver::{
@@ -466,7 +465,6 @@ pub use driver::{
 };
 pub use ir_module::{emit_llvm_ir, emit_llvm_ir_units_with_build_options, emit_llvm_ir_with_build_options, emit_llvm_ir_with_options};
 pub(crate) use ir_module::emit_llvm_ir_and_prepared;
-pub use lowered_emit::{compile_and_run_lowered_aot, emit_llvm_ir_from_lowered};
 use analysis::*;
 use c_abi::*;
 
@@ -509,7 +507,7 @@ struct LlvmFnGen<'a> {
     proved_no_overflow: &'a ProofSet,
     non_escaping_vars: &'a BTreeMap<String, BTreeSet<String>>,
     stack_promotable_vars: &'a BTreeMap<String, BTreeSet<String>>,
-    last_use_move_spans: &'a BTreeMap<String, BTreeSet<usize>>,
+    last_use_move_nodes: &'a BTreeMap<String, BTreeSet<NodeId>>,
     non_escaping_pod_params: &'a BTreeSet<(String, usize)>,
     sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
     opt_unboxed_fns: &'a BTreeSet<String>,
@@ -544,7 +542,7 @@ struct LlvmFnGen<'a> {
     stack_cstruct_allocas: BTreeMap<String, (String, usize)>,
     interproc_uniqueness: &'a InterprocUniqueness,
     cur_stack_promotable: BTreeSet<String>,
-    cur_last_use_move_spans: BTreeSet<usize>,
+    cur_last_use_move_nodes: BTreeSet<NodeId>,
     active_arena_mark: Option<String>,
     rc_scopes: Vec<Vec<(String, String)>>,
     stack_rc_scopes: Vec<Vec<(String, LlvmRecordLayout)>>,

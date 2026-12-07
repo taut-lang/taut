@@ -1491,7 +1491,6 @@ version = "0.4.0"
 dependencies = [
  "taut-mir",
  "taut-syntax",
- "taut-verify",
 ]
 
 [[package]]

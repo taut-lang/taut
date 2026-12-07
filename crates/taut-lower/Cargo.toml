@@ -7,4 +7,3 @@ license.workspace = true
 [dependencies]
 taut-syntax.workspace = true
 taut-mir.workspace = true
-taut-verify.workspace = true

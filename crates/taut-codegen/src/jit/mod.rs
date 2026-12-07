@@ -19,10 +19,7 @@ use taut_syntax::*;
 
 mod compile;
 mod exprs;
-pub mod lowered_emit;
 mod stmts;
-
-pub use lowered_emit::jit_compile_and_run_lowered;
 
 use taut_lower::layout::{EnumVariantLayout, FieldLayout, FnMeta, LayoutTable, RecordLayout};
 
@@ -1392,7 +1389,12 @@ pub fn fuzz_case_{idx}() Int {{
         let jit_res = {
             let _perceus_guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             perceus::reset_stats();
-            let jit = JitProgram::compile(&prog).unwrap();
+            let jit = JitProgram::compile_with_hir(
+                &prog,
+                Some(&rep.mir.infallible_casts),
+                rep.verified_hir(),
+            )
+            .unwrap();
             let res = jit.call_0("main").unwrap();
             let st = perceus::snapshot_stats();
             assert_eq!(st.live_objects, 0, "JIT leak in combined differential fuzz");

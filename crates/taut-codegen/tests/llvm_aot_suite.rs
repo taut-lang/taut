@@ -1697,12 +1697,12 @@ pub fn main() Int {
     });
     assert!(!bb0_moves_b0, "let y = b must NOT move b$0 when arm 0 reads b.v");
 
-    // Enum match: still Unsupported -> Fail-Closed empty move spans!
+    // Enum match: still Unsupported -> Fail-Closed empty move nodes!
     let f_en = ssa_mir.functions.iter().find(|f| f.name == "shadowed_rc_enum_match").unwrap();
     assert!(taut_mir::has_unsupported_inst(f_en));
     assert!(
-        f_en.last_use_move_spans.is_empty(),
-        "shadowed_rc_enum_match must not emit last-use move spans when MIR contains Unsupported"
+        f_en.last_use_move_nodes.is_empty(),
+        "shadowed_rc_enum_match must not emit last-use move nodes when MIR contains Unsupported"
     );
 
     let pid = std::process::id();
@@ -7200,8 +7200,12 @@ pub fn main() Int {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         taut_rt::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog)
-            .unwrap_or_else(|e| panic!("JIT compile failed for step1: {e}"));
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .unwrap_or_else(|e| panic!("JIT compile failed for step1: {e}"));
         assert_eq!(jit.call_0("main").unwrap(), 123);
         let stats = taut_rt::perceus::snapshot_stats();
         assert_eq!(stats.live_objects, 0, "step1 JIT leaked Perceus objects: {:?}", stats);
@@ -9446,7 +9450,12 @@ pub fn main() Int {{
         let _guard = PERCEUS_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("Cranelift JIT compile with ghost field");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&vrep.mir.infallible_casts),
+            vrep.verified_hir(),
+        )
+        .expect("Cranelift JIT compile with ghost field");
         let jit_fields = jit
             .runtime_record_fields("EffectBudget")
             .expect("EffectBudget runtime layout");
@@ -11845,9 +11854,10 @@ pub fn main() Int {
 
     // 1. Lowered Shared-MIR interpreter
     {
-        let lowered = taut_lower::lower_interfaces::prepare_program_for_codegen_with_mir(
+        let lowered = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
             &prog,
-            Some(&rep.mir),
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
             |_| Ok(()),
         )
         .expect("prepare round8 batch A");
@@ -11861,7 +11871,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch A");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile round8 batch A");
         let ret = jit.call_0("main").expect("JIT main round8 batch A");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
@@ -12306,7 +12321,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch C");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile round8 batch C");
         let ret = jit.call_0("main").expect("JIT main round8 batch C");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 300, "JIT returned wrong code {}", ret);

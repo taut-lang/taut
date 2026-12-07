@@ -10,7 +10,7 @@ use taut_codegen::JitProgram;
 use taut_llvm::llvm_aot::{
     BuildOptions, compile_with_options, emit_llvm_ir_with_build_options,
 };
-use taut_lower::lower_interfaces::prepare_program_for_codegen_with_mir;
+use taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir;
 use taut_mir::{eval_mir_fn, lower_program_to_ssa_mir};
 use taut_syntax::{
     Expr, ExprKind, IndexAssignKind, IndexTargetKind, Item, NodeId, Program, Stmt,
@@ -275,8 +275,13 @@ pub fn main() Int {
     );
 
     // 3-Way Execution Parity: MIR == Cranelift JIT == LLVM AOT (expected 8 * 100 + 77 = 877)
-    let prepared = prepare_program_for_codegen_with_mir(&prog, Some(&rep.mir), |_| Ok(()))
-        .expect("lower generic cast fixture");
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        rep.verified_hir(),
+        |_| Ok(()),
+    )
+    .expect("lower generic cast fixture");
     let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
     let mir_val = eval_mir_fn(&mir_prog, "run_all", &[]).expect("MIR eval");
     assert_eq!(format!("{:?}", mir_val), "Int(877)");
@@ -489,8 +494,13 @@ pub fn main() Int {
     let expected = 25 + 37 + 53 + 99 + 107; // 321
 
     // 1. MIR reference evaluator
-    let prepared = prepare_program_for_codegen_with_mir(&prog, Some(&rep.mir), |_| Ok(()))
-        .expect("lower Index/IndexMut HIR slice");
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        rep.verified_hir(),
+        |_| Ok(()),
+    )
+    .expect("lower Index/IndexMut HIR slice");
     let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
     let mir_val = eval_mir_fn(&mir_prog, "run_slice", &[]).expect("MIR eval");
     assert_eq!(
