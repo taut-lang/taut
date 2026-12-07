@@ -592,6 +592,13 @@ pub(super) fn collect_smt_idents_pat(pat: &Pattern, out: &mut BTreeSet<String>) 
                 collect_smt_idents_pat(p, out);
             }
         }
+        Pattern::Bind { name, pat, .. } => {
+            if name != "_" {
+                out.insert(name.clone());
+                out.insert(smt_ident(name));
+            }
+            collect_smt_idents_pat(pat, out);
+        }
         _ => {}
     }
 }
@@ -2200,27 +2207,36 @@ pub(super) fn encode_expr_with_mode(
             }
         }
         ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(fname) = &callee.kind {
-                if fname == "len" && args.len() == 1 {
-                    if let ExprKind::List(elems) = &args[0].value.kind {
-                        return Ok(elems.len().to_string());
-                    }
-                    if let ExprKind::Str(s) = &args[0].value.kind {
-                        return Ok(s.len().to_string());
-                    }
-                    if let ExprKind::Ident(var) = &args[0].value.kind {
-                        let resolved = subst.get(var).map(|s| s.as_str()).unwrap_or(var.as_str());
+            let len_target_opt = match &callee.kind {
+                ExprKind::Ident(fname) if fname == "len" && args.len() == 1 => Some(&args[0].value),
+                ExprKind::Field { target, field }
+                    if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() =>
+                {
+                    Some(target.as_ref())
+                }
+                _ => None,
+            };
+            if let Some(len_target) = len_target_opt {
+                if let ExprKind::List(elems) = &len_target.kind {
+                    return Ok(elems.len().to_string());
+                }
+                if let ExprKind::Str(s) = &len_target.kind {
+                    return Ok(s.len().to_string());
+                }
+                if let ExprKind::Ident(var) = &len_target.kind {
+                    let resolved = subst.get(var).map(|s| s.as_str()).unwrap_or(var.as_str());
+                    return Ok(smt_ident(&format!("__len__{}", resolved.replace('.', "__"))));
+                }
+                if let ExprKind::Field { target, field } = &len_target.kind {
+                    if let ExprKind::Ident(base) = &target.kind {
+                        let resolved_base = subst.get(base).map(|s| s.as_str()).unwrap_or(base.as_str());
+                        let full = format!("{}.{}", resolved_base, field);
+                        let resolved = subst.get(&full).map(|s| s.as_str()).unwrap_or(full.as_str());
                         return Ok(smt_ident(&format!("__len__{}", resolved.replace('.', "__"))));
                     }
-                    if let ExprKind::Field { target, field } = &args[0].value.kind {
-                        if let ExprKind::Ident(base) = &target.kind {
-                            let resolved_base = subst.get(base).map(|s| s.as_str()).unwrap_or(base.as_str());
-                            let full = format!("{}.{}", resolved_base, field);
-                            let resolved = subst.get(&full).map(|s| s.as_str()).unwrap_or(full.as_str());
-                            return Ok(smt_ident(&format!("__len__{}", resolved.replace('.', "__"))));
-                        }
-                    }
                 }
+            }
+            if let ExprKind::Ident(fname) = &callee.kind {
                 if fname == "is_finite" && args.len() == 1 {
                     let arg_sort = expr_float_sort_with_aliases(
                         &args[0].value,

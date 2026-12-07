@@ -144,24 +144,25 @@ fn bump(inout x Int) { x += 1 }</code></pre>
           <p>The test runner discovers <code>@test fn</code> declarations (and benchmarks use <code>@bench fn</code>). Functions may be private or public, generic, <code>pure</code>, <code>async</code>, <code>unsafe</code>, <code>comptime</code>, or <code>ghost</code>, and may carry core/domain attributes such as <code>@test</code>, <code>@bench</code>, or <code>@verify.lemma</code>. The return type follows the parameter list, for example <code>fn f(x Int) Bool</code>. Parameters can be <code>inout</code>, <code>comptime</code> or refined inline. An effect list follows a slash (<code>/ io[Fs]</code>), and a generic function can declare <code>[effect E]</code>. Function types retain slash effect clauses in the AST (<code>fn(Int) Int / io[Fs]</code>) and enforce effect subeffecting and purity checking (<code>E0601</code>).</p>
         </div>
         <div class="syntax-entry" id="interfaces">
-          <h3><a href="#interfaces">Interfaces, implementations and dynamic dispatch</a></h3>
-          <pre><code>interface OrdKey { pure fn key(self) Int }
-impl OrdKey for Int { pure fn key(self) Int { self } }</code></pre>
-          <p>Interfaces may declare associated types, generic methods, contracts and default method bodies. Implementations can supply associated types and methods or add inherent methods to a type. An interface writes <code>type Item</code> and an implementation writes <code>type Item = Int</code>; missing required associated types are rejected during type-checking. Receiver forms include <code>self</code> and <code>inout self</code>. Generic bounds select implementations statically. A <code>dyn</code> interface type permits dynamic calls. Duplicate implementations of the same interface for the same target type are rejected statically during checking (<code>E0507</code>).</p>
+          <h3><a href="#interfaces">Interfaces, supertraits, <code>Self</code> and dynamic dispatch</a></h3>
+          <pre><code>interface Ord: Eq { pure fn cmp(self, other Self) Int }
+interface IndexMut: Index { fn index_set(inout self, key Self.Key, val Self.Output) }
+impl From[IoError] for AppError { pure fn from(e IoError) Self { AppError.Io(e.code) } }</code></pre>
+          <p>Interfaces may declare supertrait bounds (<code>interface Ord: Eq</code>, <code>interface IndexMut: Index</code>; missing supertrait implementations fail with <code>E0501</code>), associated types, generic methods, contracts and default method bodies. Implementations can use <code>Self</code> in signatures and bodies (<code>Self { ... }</code>, <code>Self.from(...)</code>, <code>Self { ..self, ... }</code>), supply associated types (inherited automatically by sub-interfaces), or add inherent methods. Implementing <code>From[Src] for Dst</code> automatically enables <code>?</code> error conversion across <code>Result[T, Src]</code> &rarr; <code>Result[U, Dst]</code> and target-inferred <code>val.into()</code>. Receiver forms include <code>self</code> and <code>inout self</code>. Generic bounds select implementations statically (including supertrait methods). A <code>dyn</code> interface type permits dynamic calls. Duplicate implementations of the same interface for the same target type are rejected statically (<code>E0507</code>).</p>
         </div>
         <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Item &amp; Type grammar</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/modules_demo/app/main.taut">Package example</a></p>
       </section>
       <section class="guide-section" aria-labelledby="expressions">
         <h2 id="expressions">Expressions and control flow</h2>
         <div class="syntax-entry" id="bindings">
-          <h3><a href="#bindings">Bindings, assignment and mutation</a></h3>
+          <h3><a href="#bindings">Bindings, assignment and nested mutation</a></h3>
           <pre><code>let (x, y) = pair
 let Point { x, y = py, .. } = origin
 let Some(user) = find_user(id) else { return Err("missing") }
 var n Int = 0
-xs[i] = n
+xs[i] = n    mat[i][j] += 1    xs[i].push(v)    pts[i].x = 42    grid[k] = v
 mutate order { order.qty = order.qty - filled }</code></pre>
-          <p><code>let</code> and <code>var</code> bind names, tuples, record field destructuring (<code>let [mod.]Record[T] { field, other = alias, .. } = expr</code>), or refutable <code>let &lt;pat&gt; = &lt;expr&gt; else { &lt;diverge&gt; }</code> guards (requiring the <code>else</code> block to diverge via <code>return</code>/<code>break</code>/<code>continue</code>). Assignment targets include names, fields and indices. Compound forms are <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>&amp;=</code>, <code>|=</code>, <code>^=</code>, <code>&lt;&lt;=</code> and <code>&gt;&gt;=</code>. A <code>mutate</code> block groups changes to a named value for invariant checking.</p>
+          <p><code>let</code> and <code>var</code> bind names, tuples, record field destructuring (<code>let [mod.]Record[T] { field, other = alias, .. } = expr</code>), or refutable <code>let &lt;pat&gt; = &lt;expr&gt; else { &lt;diverge&gt; }</code> guards (requiring the <code>else</code> block to diverge via <code>return</code>/<code>break</code>/<code>continue</code>). Assignment and <code>inout self</code> method targets support arbitrary nested places (<code>a[i][j] = v</code>, <code>xs[i].field = v</code>, <code>xs[i].push(v)</code>, <code>s.rows[i].push(v)</code>, and custom <code>IndexMut</code> <code>grid[k] = v</code> / <code>grid[k] += v</code>) with single-evaluation of index expressions and Perceus RC balance. Compound forms are <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>&amp;=</code>, <code>|=</code>, <code>^=</code>, <code>&lt;&lt;=</code> and <code>&gt;&gt;=</code>. A <code>mutate</code> block groups changes to a named value for invariant checking.</p>
         </div>
         <div class="syntax-entry" id="operators">
           <h3><a href="#operators">Operators</a></h3>
@@ -196,16 +197,17 @@ buf.push_u32_be(n)    buf.read_u32_be(0)    buf.append_range(src, 0, n)    txt.b
         <div class="syntax-entry" id="branches">
           <h3><a href="#branches">Branches, blocks and patterns</a></h3>
           <pre><code>if p { a } else if q { b } else { c }
-match value { Some(Point { x, y = py, .. }) if x &gt; 0 =&gt; x + py, _ =&gt; 0 }</code></pre>
-          <p>Blocks have local scope and can yield a value. Match arms accept alternatives with | and guards with if. Patterns include wildcard, binding, signed integer, boolean, string, tuple, record destructuring (<code>[mod.]Record { field, other = pat, .. }</code>, including <code>@ffi.repr(C)</code> records), and qualified or unqualified enum constructors with nested payload patterns.</p>
+match byte { b'0'..=b'9' =&gt; 1, n @ 100..=200 =&gt; n, _ =&gt; 0 }
+match value { whole @ Some(Point { x, y = py, .. }) if x &gt; 0 =&gt; x + py, _ =&gt; 0 }</code></pre>
+          <p>Blocks have local scope and can yield a value. Match arms accept alternatives with <code>|</code> and guards with <code>if</code>. Patterns include wildcard, binding, signed integer, byte and integer ranges (<code>a..=b</code>, <code>a..b</code>, <code>b'0'..=b'9'</code>, with L0/Z3 interval narrowing and bounded-integer exhaustiveness checking), whole-value <code>@</code> bindings (<code>name @ pat</code>), boolean, string, tuple, record destructuring (<code>[mod.]Record { field, other = pat, .. }</code>, including <code>@ffi.repr(C)</code> records), and qualified or unqualified enum constructors with nested payload patterns.</p>
         </div>
         <div class="syntax-entry" id="loops">
-          <h3><a href="#loops">Iteration and exits</a></h3>
-          <pre><code>while i &lt; n { i += 1 }
-for i in 0..n { … }
-for (i, item) in xs.enumerate() { … }
-for (key, value) in pairs { … }</code></pre>
-          <p>Ranges use two dots with an exclusive upper bound (<code>a..b</code>), inclusive upper bound (<code>a..=b</code>), or stride (<code>a..b step k</code>). <code>for</code> binds a name or tuple, lowers <code>for (i, x) in xs.enumerate()</code> with zero intermediate allocation, and supports <code>invariant</code> and <code>decreases</code> loop contracts. <code>break</code> and <code>continue</code> transfer loop control. <code>return</code> can carry a value. <code>defer</code> schedules a block at scope exit.</p>
+          <h3><a href="#loops">Iteration, labels and exits</a></h3>
+          <pre><code>while i &lt; xs.len() { i += 1 }
+'outer: for i in 0..n { for j in 0..m { if done { break 'outer } else { continue 'outer } } }
+let found = 'search: loop { if ok { break 'search val } }
+for (i, item) in xs.enumerate() { … }</code></pre>
+          <p>Ranges use two dots with an exclusive upper bound (<code>a..b</code>), inclusive upper bound (<code>a..=b</code>), or stride (<code>a..b step k</code>). <code>for</code> binds a name or tuple, lowers <code>for (i, x) in xs.enumerate()</code> with zero intermediate allocation, and supports <code>invariant</code> and <code>decreases</code> loop contracts (including OOP <code>xs.len()</code> / <code>s.byte_len()</code> in L0/SMT contracts and bounds-check elision). Loops accept optional labels (<code>'label: while</code>, <code>'label: for</code>, <code>'label: loop</code>) with targeted <code>break 'label [val]</code> and <code>continue 'label</code>, and contextual <code>loop { break val }</code> expressions yield a value directly. <code>return</code> can carry a value. <code>defer</code> schedules a block at scope exit.</p>
         </div>
         <div class="syntax-entry" id="async">
           <h3><a href="#async">Async, capability effects &amp; lexical <code>phase</code></a></h3>

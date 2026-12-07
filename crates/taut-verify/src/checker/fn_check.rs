@@ -3043,12 +3043,91 @@ impl CheckerCtx {
                                         }
                                     }
                                 }
+                            } else {
+                                self.check_expr(
+                                    obj,
+                                    cur_fn,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    var_types,
+                                    mutable_vars,
+                                    active_mutate,
+                                    saw_return,
+                                );
+                                if let Some(v) = expr_root_ident(obj) {
+                                    if !mutable_vars.contains(v) && var_types.contains_key(v) {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0203".into(),
+                                            message: format!(
+                                                "cannot mutate field `.{}` through immutable binding `{}`",
+                                                field, v
+                                            ),
+                                            span: *span,
+                                            notes: vec![format!("declare `{}` with `var` or `inout`", v)],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                }
+                                let obj_ty = self.resolve_base_type(&self.infer_expr_type(obj, var_types));
+                                let rec_name = type_head_name(&obj_ty);
+                                if let Some(rec) = self.records.get(&rec_name).cloned() {
+                                    if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
+                                        let mut fty = fdecl.ty.clone();
+                                        if let TypeExpr::Named { args: obj_args, .. } = &obj_ty {
+                                            if !rec.type_params.is_empty() && !obj_args.is_empty() {
+                                                let mut fsubst = BTreeMap::new();
+                                                for (tp, ta) in rec.type_params.iter().zip(obj_args.iter()) {
+                                                    fsubst.insert(tp.clone(), ta.clone());
+                                                }
+                                                fty = subst_type_expr(&fty, &fsubst);
+                                            }
+                                        }
+                                        let rhs_ty = self.infer_expr_type_expected(value, Some(&fty), var_types);
+                                        if !self.types_compatible(&fty, &rhs_ty) {
+                                            self.diagnostics.push(Diagnostic {
+                                                code: "E0205".into(),
+                                                message: format!(
+                                                    "type mismatch assigning to field `{}.{}`: expected `{}`, found `{}`",
+                                                    rec_name,
+                                                    field,
+                                                    fty.display_name(),
+                                                    rhs_ty.display_name()
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
+                                    } else {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0206".into(),
+                                            message: format!("unknown field `{}` on record `{}`", field, rec_name),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                }
                             }
                         }
                         ExprKind::Index {
                             target: list_expr,
                             index,
                         } => {
+                            if !matches!(list_expr.kind, ExprKind::Ident(_)) {
+                                self.check_expr(
+                                    list_expr,
+                                    cur_fn,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    var_types,
+                                    mutable_vars,
+                                    active_mutate,
+                                    saw_return,
+                                );
+                            }
                             self.check_expr(
                                 index,
                                 cur_fn,
@@ -3060,14 +3139,7 @@ impl CheckerCtx {
                                 active_mutate,
                                 saw_return,
                             );
-                            let root_var = match &list_expr.kind {
-                                ExprKind::Ident(v) => Some(v.as_str()),
-                                ExprKind::Field { target: obj, .. } => match &obj.kind {
-                                    ExprKind::Ident(v) => Some(v.as_str()),
-                                    _ => None,
-                                },
-                                _ => None,
-                            };
+                            let root_var = expr_root_ident(list_expr);
                             if let Some(v) = root_var {
                                 if !mutable_vars.contains(v) && var_types.contains_key(v) {
                                     self.diagnostics.push(Diagnostic {
@@ -3082,8 +3154,10 @@ impl CheckerCtx {
                                     });
                                 }
                             }
-                            let list_ty = self.resolve_base_type(&self.infer_expr_type(list_expr, var_types));
-                            if let TypeExpr::Named { name: ln, args: la, .. } = list_ty {
+                            let raw_list_ty = self.infer_expr_type(list_expr, var_types);
+                            let list_ty = self.resolve_base_type(&raw_list_ty);
+                            if let TypeExpr::Named { name: ln, args: la, .. } = &list_ty {
+                                let ln = ln.as_str();
                                 if (ln == "List" || ln == "Bytes")
                                     && expr_simple_path(list_expr).is_some()
                                 {
@@ -3258,6 +3332,43 @@ impl CheckerCtx {
                                             counterexample: BTreeMap::new(),
                                         });
                                     }
+                                } else if ln != "List" && ln != "Bytes" {
+                                    if let Some(m) = self.resolve_op_method(&raw_list_ty, "index_set") {
+                                        if m.params.len() >= 3 {
+                                            let key_ty = &m.params[1].ty;
+                                            let val_ty = &m.params[2].ty;
+                                            let actual_key = self.infer_expr_type_expected(index, Some(key_ty), var_types);
+                                            if !self.types_compatible(key_ty, &actual_key) {
+                                                self.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "type mismatch in `IndexMut` key for `{}`: expected `{}`, found `{}`",
+                                                        raw_list_ty.display_name(),
+                                                        key_ty.display_name(),
+                                                        actual_key.display_name()
+                                                    ),
+                                                    span: index.span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            }
+                                            let actual_val = self.infer_expr_type_expected(value, Some(val_ty), var_types);
+                                            if !self.types_compatible(val_ty, &actual_val) {
+                                                self.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "type mismatch in `IndexMut` value for `{}`: expected `{}`, found `{}`",
+                                                        raw_list_ty.display_name(),
+                                                        val_ty.display_name(),
+                                                        actual_val.display_name()
+                                                    ),
+                                                    span: *span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3322,6 +3433,7 @@ impl CheckerCtx {
                     );
                 }
                 Stmt::While {
+                    label,
                     cond,
                     invariants,
                     decreases,
@@ -3389,7 +3501,7 @@ impl CheckerCtx {
                     }
 
                     // 4. Termination (`decreases`): prove `measure >= 0` at body entry and snapshot `__dec_entry`.
-                    let dec_entry_name = if let Some(dec) = decreases {
+                    let dec_entry_name = if let Some(dec) = decreases.as_deref() {
                         let ge0 = Expr {
                             kind: ExprKind::Binary {
                                 op: BinOp::Ge,
@@ -3428,6 +3540,7 @@ impl CheckerCtx {
                     };
 
                     let mut body_saw_return = false;
+                    self.loop_stack.push((label.clone(), false));
                     if let Some(btail) = self.check_block(
                         body,
                         cur_fn,
@@ -3441,6 +3554,7 @@ impl CheckerCtx {
                     ) {
                         self.check_unused_must_use_expr(&btail, &cur_fn.name, &body_types, btail.span);
                     }
+                    self.loop_stack.pop();
 
                     // 5. Inductive Step & Termination Decrease at end of loop body!
                     if !block_always_diverges(body) {
@@ -3457,7 +3571,7 @@ impl CheckerCtx {
                                 inv.span,
                             );
                         }
-                        if let (Some(dec), Some(dname)) = (decreases, dec_entry_name) {
+                        if let (Some(dec), Some(dname)) = (decreases.as_deref(), dec_entry_name) {
                             let strictly_dec = Expr {
                                 kind: ExprKind::Binary {
                                     op: BinOp::And,
@@ -3706,6 +3820,7 @@ impl CheckerCtx {
                     }
                 }
                 Stmt::For {
+                    label,
                     binding,
                     iter,
                     step,
@@ -4180,7 +4295,7 @@ impl CheckerCtx {
                     let dec_entry_name = if !invariants.is_empty() || decreases.is_some() {
                         self.setup_for_body_contracts(
                             invariants,
-                            decreases.as_ref(),
+                            decreases.as_deref(),
                             cur_fn,
                             &mut body_env,
                             &mut body_vars,
@@ -4189,6 +4304,7 @@ impl CheckerCtx {
                     } else {
                         None
                     };
+                    self.loop_stack.push((label.clone(), false));
                     if let Some(btail) = self.check_block(
                         body,
                         cur_fn,
@@ -4202,10 +4318,11 @@ impl CheckerCtx {
                     ) {
                         self.check_unused_must_use_expr(&btail, &cur_fn.name, &body_types, btail.span);
                     }
+                    self.loop_stack.pop();
                     if !invariants.is_empty() || decreases.is_some() {
                         self.check_for_inductive_and_post(
                             invariants,
-                            decreases.as_ref(),
+                            decreases.as_deref(),
                             dec_entry_name,
                             binding,
                             &iter_ty,
@@ -4262,7 +4379,74 @@ impl CheckerCtx {
                     );
                     self.in_ghost = prev_ghost;
                 }
-                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                Stmt::Break { label, value, span } => {
+                    let target = if let Some(lbl) = label {
+                        self.loop_stack.iter().rev().find(|(l, _)| l.as_deref() == Some(lbl.as_str())).cloned()
+                    } else {
+                        self.loop_stack.last().cloned()
+                    };
+                    if let Some(v) = value {
+                        self.check_expr(
+                            v,
+                            cur_fn,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            var_types,
+                            mutable_vars,
+                            active_mutate,
+                            saw_return,
+                        );
+                    }
+                    match target {
+                        None => {
+                            let msg = if let Some(lbl) = label {
+                                format!("unknown loop label `'{}` in `break`", lbl)
+                            } else {
+                                "`break` used outside of a loop".into()
+                            };
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0201".into(),
+                                message: msg,
+                                span: *span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        Some((_, is_val_loop)) => {
+                            if value.is_some() && !is_val_loop {
+                                self.diagnostics.push(Diagnostic {
+                                    code: "E0205".into(),
+                                    message: "`break <value>` is only allowed inside a `loop { ... }` expression, not `while` or `for`".into(),
+                                    span: *span,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                            }
+                        }
+                    }
+                }
+                Stmt::Continue { label, span } => {
+                    let found = if let Some(lbl) = label {
+                        self.loop_stack.iter().rev().any(|(l, _)| l.as_deref() == Some(lbl.as_str()))
+                    } else {
+                        !self.loop_stack.is_empty()
+                    };
+                    if !found {
+                        let msg = if let Some(lbl) = label {
+                            format!("unknown loop label `'{}` in `continue`", lbl)
+                        } else {
+                            "`continue` used outside of a loop".into()
+                        };
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0201".into(),
+                            message: msg,
+                            span: *span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
             }
         }
         let ret_tail = if let Some(tail) = &blk.tail {
@@ -5131,7 +5315,7 @@ impl CheckerCtx {
 
 }
 
-fn expr_root_ident(expr: &Expr) -> Option<&str> {
+pub(super) fn expr_root_ident(expr: &Expr) -> Option<&str> {
     match &expr.kind {
         ExprKind::Ident(s) => Some(s.as_str()),
         ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => expr_root_ident(target),

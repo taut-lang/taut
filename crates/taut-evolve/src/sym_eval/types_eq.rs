@@ -1633,6 +1633,14 @@ impl<'a> LensEval<'a> {
                     );
                 }
             }
+            Pattern::Bind { name, pat, .. } => {
+                if name != "_" {
+                    if let Some(st) = eff_scrut_ty {
+                        ty_env.insert(name.clone(), st.clone());
+                    }
+                }
+                self.bind_pattern_static_tys(scrutinee_sym, eff_scrut_ty, pat, ty_env, defs);
+            }
             Pattern::Variant {
                 name,
                 binding: Some(bn),

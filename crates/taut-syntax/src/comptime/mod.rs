@@ -37,8 +37,8 @@ pub enum CtVal {
 
 pub(super) enum Flow {
     Return(CtVal),
-    Break,
-    Continue,
+    Break(Box<(Option<String>, Option<CtVal>)>),
+    Continue(Option<String>),
     Err(String),
 }
 

@@ -957,6 +957,28 @@ impl<'a> LensEval<'a> {
                 };
                 Ok(Some((format!("(= {} {})", t, lit), BTreeMap::new())))
             }
+            Pattern::Range { start, end, inclusive, .. } => {
+                let t = Self::expect_int(sv)?;
+                let fmt_i = |n: i64| -> String {
+                    match sv {
+                        SymVal::Scalar { sort: ScalarSort::Int(ScalarKind::U64), .. } => (n as u64).to_string(),
+                        _ => if n < 0 { format!("(- {})", -(n as i128)) } else { n.to_string() },
+                    }
+                };
+                let lo = fmt_i(*start);
+                let hi = fmt_i(*end);
+                let hi_op = if *inclusive { "<=" } else { "<" };
+                Ok(Some((format!("(and (>= {} {}) ({} {} {}))", t, lo, hi_op, t, hi), BTreeMap::new())))
+            }
+            Pattern::Bind { name, pat, .. } => {
+                let Some((cond, mut binds)) = self.match_pattern(pat, sv, defs)? else {
+                    return Ok(None);
+                };
+                if name != "_" {
+                    binds.insert(name.clone(), sv.clone());
+                }
+                Ok(Some((cond, binds)))
+            }
             Pattern::Bool(b, _) => {
                 let t = Self::expect_bool(sv)?;
                 let lit = if *b { "true" } else { "false" };

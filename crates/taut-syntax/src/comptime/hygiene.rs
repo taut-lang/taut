@@ -138,6 +138,15 @@ pub(super) fn hygienize_pattern(
                 hygienize_pattern(p, param_set, renames, hyg_id);
             }
         }
+        Pattern::Bind { name, pat, .. } => {
+            if name != "_" && !param_set.contains(name) {
+                let fresh = format!("__hyg_{}_{}", hyg_id, name);
+                renames.insert(name.clone(), fresh.clone());
+                *name = fresh;
+            }
+            hygienize_pattern(pat, param_set, renames, hyg_id);
+        }
+        Pattern::Range { .. } => {}
         _ => {}
     }
 }

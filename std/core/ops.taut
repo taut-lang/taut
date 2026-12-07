@@ -56,6 +56,20 @@ pub interface Index {
     pure fn index(self, key Self.Key) Self.Output
 }
 
+pub interface IndexMut: Index {
+    fn index_set(inout self, key Self.Key, val Self.Output)
+}
+
+/// Value-to-value infallible conversion interface (also powers automatic `?` error conversion).
+pub interface From[T] {
+    pure fn from(val T) Self
+}
+
+/// Reciprocal conversion interface (`val.into()` resolves via `impl Into` or `impl From`).
+pub interface Into[T] {
+    pure fn into(self) T
+}
+
 /// Deterministic RAII destructor hook invoked automatically by Perceus RC when reference count drops to zero.
 pub interface Drop {
     fn drop(inout self)
@@ -156,7 +170,7 @@ impl PartialOrd for {ty} {{
         pub type NonNegativeOf[T Zero + PartialOrd] = T where self >= 0
 
         /// Total ordering interface: returns `< 0` if `self < other`, `0` if equal, `> 0` if `self > other`.
-        pub interface Ord {
+        pub interface Ord: Eq {
             pure fn cmp(self, other Self) Int
         }
 

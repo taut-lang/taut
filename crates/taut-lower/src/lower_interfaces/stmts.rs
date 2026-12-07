@@ -143,217 +143,7 @@ impl LowerCtx {
                     value,
                     span,
                 } => {
-                    // Erase runtime writes to `ghost` record fields or ghost-only locals.
-                    if let ExprKind::Field { target: obj, field } = &target.kind {
-                        if self.is_ghost_field_target(obj, field, var_types) {
-                            continue;
-                        }
-                    }
-                    if let ExprKind::Ident(vname) = &target.kind {
-                        if self.erased_ghost_locals.contains(vname) {
-                            continue;
-                        }
-                    }
-                    // Shared mutable cell assignment for mutably captured closure `var`s!
-                    if let ExprKind::Ident(vname) = &target.kind {
-                        if let Some(inner_ty) = self.boxed_cells.get(vname).cloned() {
-                            let lv = self.lower_expr(value, var_types, ret_ty, Some(&inner_ty));
-                            let cell_read = Expr {
-                                kind: ExprKind::Call {
-                                    callee: Box::new(Expr {
-                                        kind: ExprKind::Ident("__cell_get".into()),
-                                        span: *span,
-                                    }),
-                                    args: vec![CallArg {
-                                        name: None,
-                                        value: Expr {
-                                            kind: ExprKind::Ident(vname.clone()),
-                                            span: *span,
-                                        },
-                                    }],
-                                },
-                                span: *span,
-                            };
-                            let rhs = match op {
-                                AssignOp::Set => lv,
-                                AssignOp::AddSet => self
-                                    .lower_user_op("add", cell_read.clone(), Some(lv.clone()), var_types, *span)
-                                    .unwrap_or_else(|| Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Add,
-                                            left: Box::new(cell_read),
-                                            right: Box::new(lv),
-                                        },
-                                        span: *span,
-                                    }),
-                                AssignOp::SubSet => self
-                                    .lower_user_op("sub", cell_read.clone(), Some(lv.clone()), var_types, *span)
-                                    .unwrap_or_else(|| Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Sub,
-                                            left: Box::new(cell_read),
-                                            right: Box::new(lv),
-                                        },
-                                        span: *span,
-                                    }),
-                                AssignOp::MulSet => self
-                                    .lower_user_op("mul", cell_read.clone(), Some(lv.clone()), var_types, *span)
-                                    .unwrap_or_else(|| Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Mul,
-                                            left: Box::new(cell_read),
-                                            right: Box::new(lv),
-                                        },
-                                        span: *span,
-                                    }),
-                                AssignOp::DivSet => self
-                                    .lower_user_op("div", cell_read.clone(), Some(lv.clone()), var_types, *span)
-                                    .unwrap_or_else(|| Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Div,
-                                            left: Box::new(cell_read),
-                                            right: Box::new(lv),
-                                        },
-                                        span: *span,
-                                    }),
-                                AssignOp::BitAndSet => Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::BitAnd,
-                                        left: Box::new(cell_read),
-                                        right: Box::new(lv),
-                                    },
-                                    span: *span,
-                                },
-                                AssignOp::BitOrSet => Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::BitOr,
-                                        left: Box::new(cell_read),
-                                        right: Box::new(lv),
-                                    },
-                                    span: *span,
-                                },
-                                AssignOp::BitXorSet => Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::BitXor,
-                                        left: Box::new(cell_read),
-                                        right: Box::new(lv),
-                                    },
-                                    span: *span,
-                                },
-                                AssignOp::ShlSet => Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::Shl,
-                                        left: Box::new(cell_read),
-                                        right: Box::new(lv),
-                                    },
-                                    span: *span,
-                                },
-                                AssignOp::ShrSet => Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::Shr,
-                                        left: Box::new(cell_read),
-                                        right: Box::new(lv),
-                                    },
-                                    span: *span,
-                                },
-                            };
-                            let rhs_ty = self.infer_expr_ty(&rhs, var_types);
-                            let rhs_boxed = self.maybe_box_dyn(rhs, &inner_ty, &rhs_ty);
-                            stmts.push(Stmt::Expr {
-                                expr: Expr {
-                                    kind: ExprKind::Call {
-                                        callee: Box::new(Expr {
-                                            kind: ExprKind::Ident("__cell_set".into()),
-                                            span: *span,
-                                        }),
-                                        args: vec![
-                                            CallArg {
-                                                name: None,
-                                                value: Expr {
-                                                    kind: ExprKind::Ident(vname.clone()),
-                                                    span: *span,
-                                                },
-                                            },
-                                            CallArg {
-                                                name: None,
-                                                value: rhs_boxed,
-                                            },
-                                        ],
-                                    },
-                                    span: *span,
-                                },
-                                is_discard: false,
-                                span: *span,
-                            });
-                            continue;
-                        }
-                    }
-                    // Bitfield field assignment (pure or mixed): extracted `#[inline(never)]` to keep debug stack frames small.
-                    if *op == AssignOp::Set {
-                        if let ExprKind::Field { target: bf_tgt, field } = &target.kind {
-                            if self.try_lower_bitfield_assign(
-                                bf_tgt,
-                                field,
-                                value,
-                                *span,
-                                var_types,
-                                ret_ty,
-                                &mut stmts,
-                            ) {
-                                continue;
-                            }
-                        }
-                    }
-                    // Intercept `b[i] = v` (and compound `b[i] ^= v` etc.) on `Bytes` BEFORE `lower_expr(target)`
-                    // turns `b[i]` into `bytes_get(b, i)`! Extracted `#[inline(never)]` to keep debug stack frames small.
-                    if let ExprKind::Index { target: bytes_target, index } = &target.kind {
-                        let bty = self.resolve_alias(&self.infer_expr_ty(bytes_target, var_types));
-                        if matches!(&bty, TypeExpr::Named { name, .. } if name == "Bytes") {
-                            self.lower_bytes_index_assign(
-                                bytes_target,
-                                index,
-                                *op,
-                                value,
-                                *span,
-                                var_types,
-                                ret_ty,
-                                &mut stmts,
-                            );
-                            continue;
-                        }
-                    }
-                    let lt = self.lower_expr(target, var_types, ret_ty, None);
-                    let target_exp = self.infer_expr_ty(&lt, var_types);
-                    let exp_opt = if target_exp.display_name() != "Any" {
-                        Some(&target_exp)
-                    } else {
-                        None
-                    };
-                    let mut lv = self.lower_expr(value, var_types, ret_ty, exp_opt);
-                    match &lt.kind {
-                        ExprKind::Ident(vname) => {
-                            if let Some(tty) = var_types.get(vname).cloned() {
-                                let aty = self.infer_expr_ty(&lv, var_types);
-                                lv = self.maybe_box_dyn(lv, &tty, &aty);
-                            }
-                        }
-                        ExprKind::Index { target: list_expr, .. } => {
-                            let lty = self.resolve_alias(&self.infer_expr_ty(list_expr, var_types));
-                            if let TypeExpr::Named { name: ln, args: la, .. } = lty {
-                                if ln == "List" && la.len() == 1 {
-                                    let aty = self.infer_expr_ty(&lv, var_types);
-                                    lv = self.maybe_box_dyn(lv, &la[0], &aty);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    stmts.push(Stmt::Assign {
-                        target: lt,
-                        op: *op,
-                        value: lv,
-                        span: *span,
-                    });
+                    self.lower_assign_stmt(target, *op, value, *span, var_types, ret_ty, &mut stmts);
                 }
                 Stmt::Return { value, span } => {
                     let lv = value.as_ref().map(|e| {
@@ -435,12 +225,14 @@ impl LowerCtx {
                     }
                 }
                 Stmt::While {
+                    label,
                     cond,
                     invariants,
                     decreases,
                     body,
                     span,
                 } => stmts.push(Stmt::While {
+                    label: label.clone(),
                     cond: self.lower_expr(cond, var_types, ret_ty, None),
                     invariants: invariants.clone(),
                     decreases: decreases.clone(),
@@ -496,6 +288,7 @@ impl LowerCtx {
                     }
                 }
                 Stmt::For {
+                    label,
                     binding,
                     iter,
                     step,
@@ -587,6 +380,7 @@ impl LowerCtx {
                             });
                         }
                         stmts.push(Stmt::While {
+                            label: label.clone(),
                             cond: Expr {
                                 kind: ExprKind::Binary {
                                     op: BinOp::Lt,
@@ -694,6 +488,7 @@ impl LowerCtx {
                                     });
                                 }
                                 stmts.push(Stmt::While {
+                                    label: label.clone(),
                                     cond: Expr {
                                         kind: ExprKind::Binary {
                                             op: BinOp::Lt,
@@ -898,6 +693,7 @@ impl LowerCtx {
                                     });
                                 }
                                 stmts.push(Stmt::While {
+                                    label: label.clone(),
                                     cond: Expr {
                                         kind: ExprKind::Binary {
                                             op: BinOp::Lt,
@@ -1058,7 +854,7 @@ impl LowerCtx {
                                                         guard: None,
                                                         body: Expr {
                                                             kind: ExprKind::Block(Block {
-                                                                stmts: vec![Stmt::Break { span: sp }],
+                                                                stmts: vec![Stmt::Break { label: None, value: None, span: sp }],
                                                                 tail: None,
                                                                 span: sp,
                                                             }),
@@ -1075,6 +871,7 @@ impl LowerCtx {
                                     },
                                 ];
                                 stmts.push(Stmt::While {
+                                    label: label.clone(),
                                     cond: Expr {
                                         kind: ExprKind::Bool(true),
                                         span: sp,
@@ -1236,6 +1033,7 @@ impl LowerCtx {
                                     });
                                 }
                                 stmts.push(Stmt::While {
+                                    label: label.clone(),
                                     cond: Expr {
                                         kind: ExprKind::Binary {
                                             op: BinOp::Lt,
@@ -1263,7 +1061,8 @@ impl LowerCtx {
                         }
                     }
                 }
-                Stmt::Break { span } => {
+                Stmt::Break { label, value, span } => {
+                    let lv = value.as_deref().map(|e| Box::new(self.lower_expr(e, var_types, ret_ty, None)));
                     if let Some(top) = self.defer_stack.last() {
                         for db in top.iter().rev() {
                             stmts.push(Stmt::Expr {
@@ -1276,9 +1075,9 @@ impl LowerCtx {
                             });
                         }
                     }
-                    stmts.push(Stmt::Break { span: *span });
+                    stmts.push(Stmt::Break { label: label.clone(), value: lv, span: *span });
                 }
-                Stmt::Continue { span } => {
+                Stmt::Continue { label, span } => {
                     if let Some(top) = self.defer_stack.last() {
                         for db in top.iter().rev() {
                             stmts.push(Stmt::Expr {
@@ -1291,7 +1090,7 @@ impl LowerCtx {
                             });
                         }
                     }
-                    stmts.push(Stmt::Continue { span: *span });
+                    stmts.push(Stmt::Continue { label: label.clone(), span: *span });
                 }
                 Stmt::Expr {
                     expr,
@@ -2143,6 +1942,821 @@ impl LowerCtx {
             span,
         });
         true
+    }
+
+    pub(super) fn place_needs_rmw_for_inout(place: &Expr) -> bool {
+        match &place.kind {
+            ExprKind::Ident(_) => false,
+            ExprKind::Field { target, .. } => !matches!(target.kind, ExprKind::Ident(_)),
+            ExprKind::Index { .. } => true,
+            _ => false,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_place_rmw_method_call(
+        &mut self,
+        raw_target: &Expr,
+        final_fn: &str,
+        lowered_args: Vec<CallArg>,
+        callee_span: Span,
+        sp: Span,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+    ) -> Expr {
+        let mut local_vt = var_types.clone();
+        let mut bstmts: Vec<Stmt> = Vec::new();
+        let final_fn_owned = final_fn.to_string();
+        let res_opt = self.lower_place_rmw_stmts(
+            raw_target,
+            sp,
+            &mut local_vt,
+            ret_ty,
+            &mut bstmts,
+            Box::new(move |ctx, tmp_expr, _tmp_ty, vt, out| {
+                let mut call_args = Vec::with_capacity(lowered_args.len() + 1);
+                call_args.push(CallArg {
+                    name: None,
+                    value: tmp_expr,
+                });
+                call_args.extend(lowered_args);
+                ctx.box_call_args(&final_fn_owned, &mut call_args, vt);
+                let mcall = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident(final_fn_owned.clone()),
+                            span: callee_span,
+                        }),
+                        args: call_args,
+                    },
+                    span: sp,
+                };
+                let m_ret = ctx.fn_sigs.get(&final_fn_owned).and_then(|s| s.ret_ty.clone());
+                if m_ret.is_some() {
+                    Some(mcall)
+                } else {
+                    out.push(Stmt::Expr {
+                        expr: mcall,
+                        is_discard: false,
+                        span: sp,
+                    });
+                    None
+                }
+            }),
+        );
+        Expr {
+            kind: ExprKind::Block(Block {
+                stmts: bstmts,
+                tail: res_opt.map(Box::new),
+                span: sp,
+            }),
+            span: sp,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_place_rmw_stmts<'a>(
+        &mut self,
+        raw_place: &Expr,
+        span: Span,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+        inner_fn: Box<
+            dyn FnOnce(&mut Self, Expr, &TypeExpr, &mut BTreeMap<String, TypeExpr>, &mut Vec<Stmt>) -> Option<Expr>
+                + 'a,
+        >,
+    ) -> Option<Expr> {
+        match &raw_place.kind {
+            ExprKind::Ident(vname) => {
+                if let Some(inner_ty) = self.boxed_cells.get(vname).cloned() {
+                    let id = self.fresh_id();
+                    let tname = format!("__rmw_cell_{}", id);
+                    let cell_read = Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("__cell_get".into()),
+                                span,
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: Expr {
+                                    kind: ExprKind::Ident(vname.clone()),
+                                    span,
+                                },
+                            }],
+                        },
+                        span,
+                    };
+                    stmts.push(Stmt::Let {
+                        name: tname.clone(),
+                        ty: Some(inner_ty.clone()),
+                        value: cell_read,
+                        is_mut: true,
+                        span,
+                    });
+                    var_types.insert(tname.clone(), inner_ty.clone());
+                    let tmp_ident = Expr {
+                        kind: ExprKind::Ident(tname.clone()),
+                        span,
+                    };
+                    let res_opt = inner_fn(self, tmp_ident.clone(), &inner_ty, var_types, stmts);
+                    let res_ident = self.bind_rmw_result_opt(res_opt, span, var_types, stmts);
+                    stmts.push(Stmt::Expr {
+                        expr: Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("__cell_set".into()),
+                                    span,
+                                }),
+                                args: vec![
+                                    CallArg {
+                                        name: None,
+                                        value: Expr {
+                                            kind: ExprKind::Ident(vname.clone()),
+                                            span,
+                                        },
+                                    },
+                                    CallArg {
+                                        name: None,
+                                        value: tmp_ident,
+                                    },
+                                ],
+                            },
+                            span,
+                        },
+                        is_discard: false,
+                        span,
+                    });
+                    return res_ident;
+                }
+                let ty = self.infer_expr_ty(raw_place, var_types);
+                inner_fn(self, raw_place.clone(), &ty, var_types, stmts)
+            }
+            ExprKind::Field { target: parent, field } => {
+                let direct_parent = matches!(&parent.kind, ExprKind::Ident(v) if !self.boxed_cells.contains_key(v));
+                if direct_parent {
+                    let read_expr = self.lower_expr(raw_place, var_types, ret_ty, None);
+                    let val_ty = self.infer_expr_ty(&read_expr, var_types);
+                    let id = self.fresh_id();
+                    let vname = format!("__rmw_val_{}", id);
+                    stmts.push(Stmt::Let {
+                        name: vname.clone(),
+                        ty: if val_ty.display_name() != "Any" {
+                            Some(val_ty.clone())
+                        } else {
+                            None
+                        },
+                        value: read_expr,
+                        is_mut: true,
+                        span,
+                    });
+                    var_types.insert(vname.clone(), val_ty.clone());
+                    let val_ident = Expr {
+                        kind: ExprKind::Ident(vname),
+                        span,
+                    };
+                    let res_opt = inner_fn(self, val_ident.clone(), &val_ty, var_types, stmts);
+                    let res_ident = self.bind_rmw_result_opt(res_opt, span, var_types, stmts);
+                    self.lower_assign_stmt(raw_place, AssignOp::Set, &val_ident, span, var_types, ret_ty, stmts);
+                    res_ident
+                } else {
+                    let field_owned = field.clone();
+                    let ret_ty_owned = ret_ty.cloned();
+                    self.lower_place_rmw_stmts(
+                        parent,
+                        span,
+                        var_types,
+                        ret_ty,
+                        stmts,
+                        Box::new(move |ctx, par_ident, _par_ty, vt, out| {
+                            let sub_place = Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(par_ident),
+                                    field: field_owned,
+                                },
+                                span,
+                            };
+                            ctx.lower_place_rmw_stmts(
+                                &sub_place,
+                                span,
+                                vt,
+                                ret_ty_owned.as_ref(),
+                                out,
+                                inner_fn,
+                            )
+                        }),
+                    )
+                }
+            }
+            ExprKind::Index { target: parent, index } => {
+                let parent_direct = match &parent.kind {
+                    ExprKind::Ident(v) => !self.boxed_cells.contains_key(v),
+                    ExprKind::Field { target: gp, .. }
+                        if matches!(&gp.kind, ExprKind::Ident(v) if !self.boxed_cells.contains_key(v)) =>
+                    {
+                        let pty = self.resolve_alias(&self.infer_expr_ty(parent, var_types));
+                        matches!(&pty, TypeExpr::Array { .. })
+                            || matches!(&pty, TypeExpr::Named { name, .. } if name == "List")
+                    }
+                    _ => false,
+                };
+                if parent_direct {
+                    let li = self.lower_expr(index, var_types, ret_ty, None);
+                    let idx_ty = self.infer_expr_ty(&li, var_types);
+                    let id = self.fresh_id();
+                    let iname = format!("__rmw_idx_{}", id);
+                    stmts.push(Stmt::Let {
+                        name: iname.clone(),
+                        ty: if idx_ty.display_name() != "Any" {
+                            Some(idx_ty.clone())
+                        } else {
+                            None
+                        },
+                        value: li,
+                        is_mut: false,
+                        span,
+                    });
+                    var_types.insert(iname.clone(), idx_ty);
+                    let idx_ident = Expr {
+                        kind: ExprKind::Ident(iname),
+                        span,
+                    };
+                    let read_expr =
+                        self.lower_index_or_slice_expr(parent, &idx_ident, var_types, ret_ty, span);
+                    let val_ty = self.infer_expr_ty(&read_expr, var_types);
+                    let vname = format!("__rmw_val_{}", id);
+                    stmts.push(Stmt::Let {
+                        name: vname.clone(),
+                        ty: if val_ty.display_name() != "Any" {
+                            Some(val_ty.clone())
+                        } else {
+                            None
+                        },
+                        value: read_expr,
+                        is_mut: true,
+                        span,
+                    });
+                    var_types.insert(vname.clone(), val_ty.clone());
+                    let val_ident = Expr {
+                        kind: ExprKind::Ident(vname),
+                        span,
+                    };
+                    let res_opt = inner_fn(self, val_ident.clone(), &val_ty, var_types, stmts);
+                    let res_ident = self.bind_rmw_result_opt(res_opt, span, var_types, stmts);
+                    let wb_target = Expr {
+                        kind: ExprKind::Index {
+                            target: Box::new((**parent).clone()),
+                            index: Box::new(idx_ident),
+                        },
+                        span,
+                    };
+                    self.lower_assign_stmt(&wb_target, AssignOp::Set, &val_ident, span, var_types, ret_ty, stmts);
+                    res_ident
+                } else {
+                    let idx_clone = (**index).clone();
+                    let ret_ty_owned = ret_ty.cloned();
+                    self.lower_place_rmw_stmts(
+                        parent,
+                        span,
+                        var_types,
+                        ret_ty,
+                        stmts,
+                        Box::new(move |ctx, par_ident, _par_ty, vt, out| {
+                            let sub_place = Expr {
+                                kind: ExprKind::Index {
+                                    target: Box::new(par_ident),
+                                    index: Box::new(idx_clone),
+                                },
+                                span,
+                            };
+                            ctx.lower_place_rmw_stmts(
+                                &sub_place,
+                                span,
+                                vt,
+                                ret_ty_owned.as_ref(),
+                                out,
+                                inner_fn,
+                            )
+                        }),
+                    )
+                }
+            }
+            _ => {
+                let lowered = self.lower_expr(raw_place, var_types, ret_ty, None);
+                let ty = self.infer_expr_ty(&lowered, var_types);
+                inner_fn(self, lowered, &ty, var_types, stmts)
+            }
+        }
+    }
+
+    fn bind_rmw_result_opt(
+        &mut self,
+        res_opt: Option<Expr>,
+        span: Span,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+    ) -> Option<Expr> {
+        res_opt.map(|re| {
+            if matches!(re.kind, ExprKind::Ident(_)) {
+                re
+            } else {
+                let rid = self.fresh_id();
+                let rname = format!("__rmw_res_{}", rid);
+                let rty = self.infer_expr_ty(&re, var_types);
+                stmts.push(Stmt::Let {
+                    name: rname.clone(),
+                    ty: if rty.display_name() != "Any" {
+                        Some(rty.clone())
+                    } else {
+                        None
+                    },
+                    value: re,
+                    is_mut: false,
+                    span,
+                });
+                var_types.insert(rname.clone(), rty);
+                Expr {
+                    kind: ExprKind::Ident(rname),
+                    span,
+                }
+            }
+        })
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_assign_stmt(
+        &mut self,
+        target: &Expr,
+        op: AssignOp,
+        value: &Expr,
+        span: Span,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+    ) {
+        // Erase runtime writes to `ghost` record fields or ghost-only locals.
+        if let ExprKind::Field { target: obj, field } = &target.kind {
+            if self.is_ghost_field_target(obj, field, var_types) {
+                return;
+            }
+        }
+        if let ExprKind::Ident(vname) = &target.kind {
+            if self.erased_ghost_locals.contains(vname) {
+                return;
+            }
+        }
+        // Shared mutable cell assignment for mutably captured closure `var`s!
+        if let ExprKind::Ident(vname) = &target.kind {
+            if let Some(inner_ty) = self.boxed_cells.get(vname).cloned() {
+                let lv = self.lower_expr(value, var_types, ret_ty, Some(&inner_ty));
+                let cell_read = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("__cell_get".into()),
+                            span,
+                        }),
+                        args: vec![CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Ident(vname.clone()),
+                                span,
+                            },
+                        }],
+                    },
+                    span,
+                };
+                let rhs = match op {
+                    AssignOp::Set => lv,
+                    AssignOp::AddSet => self
+                        .lower_user_op("add", cell_read.clone(), Some(lv.clone()), var_types, span)
+                        .unwrap_or_else(|| Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Add,
+                                left: Box::new(cell_read),
+                                right: Box::new(lv),
+                            },
+                            span,
+                        }),
+                    AssignOp::SubSet => self
+                        .lower_user_op("sub", cell_read.clone(), Some(lv.clone()), var_types, span)
+                        .unwrap_or_else(|| Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Sub,
+                                left: Box::new(cell_read),
+                                right: Box::new(lv),
+                            },
+                            span,
+                        }),
+                    AssignOp::MulSet => self
+                        .lower_user_op("mul", cell_read.clone(), Some(lv.clone()), var_types, span)
+                        .unwrap_or_else(|| Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Mul,
+                                left: Box::new(cell_read),
+                                right: Box::new(lv),
+                            },
+                            span,
+                        }),
+                    AssignOp::DivSet => self
+                        .lower_user_op("div", cell_read.clone(), Some(lv.clone()), var_types, span)
+                        .unwrap_or_else(|| Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Div,
+                                left: Box::new(cell_read),
+                                right: Box::new(lv),
+                            },
+                            span,
+                        }),
+                    AssignOp::BitAndSet => Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::BitAnd,
+                            left: Box::new(cell_read),
+                            right: Box::new(lv),
+                        },
+                        span,
+                    },
+                    AssignOp::BitOrSet => Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::BitOr,
+                            left: Box::new(cell_read),
+                            right: Box::new(lv),
+                        },
+                        span,
+                    },
+                    AssignOp::BitXorSet => Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::BitXor,
+                            left: Box::new(cell_read),
+                            right: Box::new(lv),
+                        },
+                        span,
+                    },
+                    AssignOp::ShlSet => Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Shl,
+                            left: Box::new(cell_read),
+                            right: Box::new(lv),
+                        },
+                        span,
+                    },
+                    AssignOp::ShrSet => Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Shr,
+                            left: Box::new(cell_read),
+                            right: Box::new(lv),
+                        },
+                        span,
+                    },
+                };
+                let rhs_ty = self.infer_expr_ty(&rhs, var_types);
+                let rhs_boxed = self.maybe_box_dyn(rhs, &inner_ty, &rhs_ty);
+                stmts.push(Stmt::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("__cell_set".into()),
+                                span,
+                            }),
+                            args: vec![
+                                CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Ident(vname.clone()),
+                                        span,
+                                    },
+                                },
+                                CallArg {
+                                    name: None,
+                                    value: rhs_boxed,
+                                },
+                            ],
+                        },
+                        span,
+                    },
+                    is_discard: false,
+                    span,
+                });
+                return;
+            }
+        }
+        // Nested field assignment (`xs[i].field = v`, `a.b.c.d = v`, `cell.field = v`): peel via RMW!
+        if let ExprKind::Field { target: obj, field } = &target.kind {
+            let direct_obj = match &obj.kind {
+                ExprKind::Ident(v) => !self.boxed_cells.contains_key(v),
+                ExprKind::Field { target: gp, .. } => {
+                    matches!(&gp.kind, ExprKind::Ident(v) if !self.boxed_cells.contains_key(v))
+                        && {
+                            let oty = self.resolve_alias(&self.infer_expr_ty(obj, var_types));
+                            let oname = type_head_name(&oty);
+                            !self.bitfields.contains_key(&oname)
+                                && !self.mixed_bitfields.contains_key(&oname)
+                        }
+                }
+                _ => false,
+            };
+            if !direct_obj {
+                let field_owned = field.clone();
+                let val_clone = value.clone();
+                let ret_ty_owned = ret_ty.cloned();
+                let _ = self.lower_place_rmw_stmts(
+                    obj,
+                    span,
+                    var_types,
+                    ret_ty,
+                    stmts,
+                    Box::new(move |ctx, tmp_expr, _tmp_ty, vt, out| {
+                        let sub_target = Expr {
+                            kind: ExprKind::Field {
+                                target: Box::new(tmp_expr),
+                                field: field_owned,
+                            },
+                            span,
+                        };
+                        ctx.lower_assign_stmt(&sub_target, op, &val_clone, span, vt, ret_ty_owned.as_ref(), out);
+                        None
+                    }),
+                );
+                return;
+            }
+            // Bitfield field assignment (pure or mixed): extracted `#[inline(never)]` to keep debug stack frames small.
+            if op == AssignOp::Set {
+                if self.try_lower_bitfield_assign(obj, field, value, span, var_types, ret_ty, stmts)
+                {
+                    return;
+                }
+            }
+        }
+        // Index assignment (`b[i] = v`, `grid[k] = v`, `a[i][j] = v`):
+        if let ExprKind::Index {
+            target: list_expr,
+            index,
+        } = &target.kind
+        {
+            let raw_lty = self.infer_expr_ty(list_expr, var_types);
+            let lty = self.resolve_alias(&raw_lty);
+            // 1. `Bytes` index assign
+            if matches!(&lty, TypeExpr::Named { name, .. } if name == "Bytes") {
+                if Self::place_needs_rmw_for_inout(list_expr)
+                    || matches!(&list_expr.kind, ExprKind::Ident(v) if self.boxed_cells.contains_key(v))
+                {
+                    let idx_clone = (**index).clone();
+                    let val_clone = value.clone();
+                    let ret_ty_owned = ret_ty.cloned();
+                    let _ = self.lower_place_rmw_stmts(
+                        list_expr,
+                        span,
+                        var_types,
+                        ret_ty,
+                        stmts,
+                        Box::new(move |ctx, tmp_expr, _tmp_ty, vt, out| {
+                            let sub_target = Expr {
+                                kind: ExprKind::Index {
+                                    target: Box::new(tmp_expr),
+                                    index: Box::new(idx_clone),
+                                },
+                                span,
+                            };
+                            ctx.lower_assign_stmt(&sub_target, op, &val_clone, span, vt, ret_ty_owned.as_ref(), out);
+                            None
+                        }),
+                    );
+                    return;
+                }
+                self.lower_bytes_index_assign(
+                    list_expr, index, op, value, span, var_types, ret_ty, stmts,
+                );
+                return;
+            }
+            // 2. User `IndexMut` (`t[k] = v` / `t[k] += v` -> `t.index_set(k, v)`)
+            if !matches!(&lty, TypeExpr::Array { .. })
+                && !matches!(&lty, TypeExpr::Named { name, .. } if name == "List" || name == "Bytes")
+            {
+                let lookup_name = match (&raw_lty, &lty) {
+                    (TypeExpr::Named { name: orig, .. }, _) if self.has_concrete_method(orig, "index_set") => {
+                        Some(orig.clone())
+                    }
+                    (_, TypeExpr::Named { name, .. }) if self.has_concrete_method(name, "index_set") => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                if lookup_name.is_some() {
+                    if op == AssignOp::Set {
+                        let set_call = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Field {
+                                        target: Box::new((**list_expr).clone()),
+                                        field: "index_set".into(),
+                                    },
+                                    span,
+                                }),
+                                args: vec![
+                                    CallArg {
+                                        name: None,
+                                        value: (**index).clone(),
+                                    },
+                                    CallArg {
+                                        name: None,
+                                        value: value.clone(),
+                                    },
+                                ],
+                            },
+                            span,
+                        };
+                        let lowered_call = self.lower_expr(&set_call, var_types, ret_ty, None);
+                        stmts.push(Stmt::Expr {
+                            expr: lowered_call,
+                            is_discard: false,
+                            span,
+                        });
+                        return;
+                    }
+                    if Self::place_needs_rmw_for_inout(list_expr)
+                        || matches!(&list_expr.kind, ExprKind::Ident(v) if self.boxed_cells.contains_key(v))
+                    {
+                        let idx_clone = (**index).clone();
+                        let val_clone = value.clone();
+                        let ret_ty_owned = ret_ty.cloned();
+                        let _ = self.lower_place_rmw_stmts(
+                            list_expr,
+                            span,
+                            var_types,
+                            ret_ty,
+                            stmts,
+                            Box::new(move |ctx, tmp_expr, _tmp_ty, vt, out| {
+                                let sub_target = Expr {
+                                    kind: ExprKind::Index {
+                                        target: Box::new(tmp_expr),
+                                        index: Box::new(idx_clone),
+                                    },
+                                    span,
+                                };
+                                ctx.lower_assign_stmt(&sub_target, op, &val_clone, span, vt, ret_ty_owned.as_ref(), out);
+                                None
+                            }),
+                        );
+                        return;
+                    }
+                    let bop = match op {
+                        AssignOp::Set => unreachable!(),
+                        AssignOp::AddSet => BinOp::Add,
+                        AssignOp::SubSet => BinOp::Sub,
+                        AssignOp::MulSet => BinOp::Mul,
+                        AssignOp::DivSet => BinOp::Div,
+                        AssignOp::BitAndSet => BinOp::BitAnd,
+                        AssignOp::BitOrSet => BinOp::BitOr,
+                        AssignOp::BitXorSet => BinOp::BitXor,
+                        AssignOp::ShlSet => BinOp::Shl,
+                        AssignOp::ShrSet => BinOp::Shr,
+                    };
+                    let id = self.fresh_id();
+                    let iname = format!("__rmw_idx_{}", id);
+                    let li = self.lower_expr(index, var_types, ret_ty, None);
+                    let idx_ty = self.infer_expr_ty(&li, var_types);
+                    stmts.push(Stmt::Let {
+                        name: iname.clone(),
+                        ty: if idx_ty.display_name() != "Any" {
+                            Some(idx_ty.clone())
+                        } else {
+                            None
+                        },
+                        value: li,
+                        is_mut: false,
+                        span,
+                    });
+                    var_types.insert(iname.clone(), idx_ty);
+                    let idx_ident = Expr {
+                        kind: ExprKind::Ident(iname),
+                        span,
+                    };
+                    let cur_expr =
+                        self.lower_index_or_slice_expr(list_expr, &idx_ident, var_types, ret_ty, span);
+                    let cur_ty = self.infer_expr_ty(&cur_expr, var_types);
+                    let cname = format!("__rmw_cur_{}", id);
+                    stmts.push(Stmt::Let {
+                        name: cname.clone(),
+                        ty: if cur_ty.display_name() != "Any" {
+                            Some(cur_ty.clone())
+                        } else {
+                            None
+                        },
+                        value: cur_expr,
+                        is_mut: false,
+                        span,
+                    });
+                    var_types.insert(cname.clone(), cur_ty);
+                    let combined = Expr {
+                        kind: ExprKind::Binary {
+                            op: bop,
+                            left: Box::new(Expr {
+                                kind: ExprKind::Ident(cname),
+                                span,
+                            }),
+                            right: Box::new(value.clone()),
+                        },
+                        span,
+                    };
+                    let set_call = Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new((**list_expr).clone()),
+                                    field: "index_set".into(),
+                                },
+                                span,
+                            }),
+                            args: vec![
+                                CallArg {
+                                    name: None,
+                                    value: idx_ident,
+                                },
+                                CallArg {
+                                    name: None,
+                                    value: combined,
+                                },
+                            ],
+                        },
+                        span,
+                    };
+                    let lowered_call = self.lower_expr(&set_call, var_types, ret_ty, None);
+                    stmts.push(Stmt::Expr {
+                        expr: lowered_call,
+                        is_discard: false,
+                        span,
+                    });
+                    return;
+                }
+            }
+            // 3. Nested `List`/`Array` index assign (`a[i][j] = v`, `xs[i].items[j] = v`, `cell[i] = v`):
+            let direct_list = match &list_expr.kind {
+                ExprKind::Ident(v) => !self.boxed_cells.contains_key(v),
+                ExprKind::Field { target: gp, .. } => {
+                    matches!(&gp.kind, ExprKind::Ident(v) if !self.boxed_cells.contains_key(v))
+                }
+                _ => false,
+            };
+            if !direct_list {
+                let idx_clone = (**index).clone();
+                let val_clone = value.clone();
+                let ret_ty_owned = ret_ty.cloned();
+                let _ = self.lower_place_rmw_stmts(
+                    list_expr,
+                    span,
+                    var_types,
+                    ret_ty,
+                    stmts,
+                    Box::new(move |ctx, tmp_expr, _tmp_ty, vt, out| {
+                        let sub_target = Expr {
+                            kind: ExprKind::Index {
+                                target: Box::new(tmp_expr),
+                                index: Box::new(idx_clone),
+                            },
+                            span,
+                        };
+                        ctx.lower_assign_stmt(&sub_target, op, &val_clone, span, vt, ret_ty_owned.as_ref(), out);
+                        None
+                    }),
+                );
+                return;
+            }
+        }
+        let lt = self.lower_expr(target, var_types, ret_ty, None);
+        let target_exp = self.infer_expr_ty(&lt, var_types);
+        let exp_opt = if target_exp.display_name() != "Any" {
+            Some(&target_exp)
+        } else {
+            None
+        };
+        let mut lv = self.lower_expr(value, var_types, ret_ty, exp_opt);
+        match &lt.kind {
+            ExprKind::Ident(vname) => {
+                if let Some(tty) = var_types.get(vname).cloned() {
+                    let aty = self.infer_expr_ty(&lv, var_types);
+                    lv = self.maybe_box_dyn(lv, &tty, &aty);
+                }
+            }
+            ExprKind::Index { target: list_expr, .. } => {
+                let lty = self.resolve_alias(&self.infer_expr_ty(list_expr, var_types));
+                if let TypeExpr::Named { name: ln, args: la, .. } = lty {
+                    if ln == "List" && la.len() == 1 {
+                        let aty = self.infer_expr_ty(&lv, var_types);
+                        lv = self.maybe_box_dyn(lv, &la[0], &aty);
+                    }
+                }
+            }
+            _ => {}
+        }
+        stmts.push(Stmt::Assign {
+            target: lt,
+            op,
+            value: lv,
+            span,
+        });
     }
 
 }

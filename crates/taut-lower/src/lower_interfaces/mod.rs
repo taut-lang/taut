@@ -172,6 +172,41 @@ fn subst_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
     }
 }
 
+fn subst_pattern_types(pat: &Pattern, subst: &BTreeMap<String, TypeExpr>) -> Pattern {
+    match pat {
+        Pattern::Record {
+            name,
+            fields,
+            has_rest,
+            span,
+        } => {
+            let new_name = subst
+                .get(name)
+                .map(type_head_name)
+                .unwrap_or_else(|| name.clone());
+            Pattern::Record {
+                name: new_name,
+                fields: fields
+                    .iter()
+                    .map(|(f, b)| (f.clone(), b.clone()))
+                    .collect(),
+                has_rest: *has_rest,
+                span: *span,
+            }
+        }
+        Pattern::Bind { name, pat, span } => Pattern::Bind {
+            name: name.clone(),
+            pat: Box::new(subst_pattern_types(pat, subst)),
+            span: *span,
+        },
+        Pattern::Tuple(ps, span) => Pattern::Tuple(
+            ps.iter().map(|p| subst_pattern_types(p, subst)).collect(),
+            *span,
+        ),
+        other => other.clone(),
+    }
+}
+
 fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
     let kind = match &expr.kind {
         ExprKind::Field { target, field } => {
@@ -251,6 +286,38 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
                     .collect(),
             }
         }
+        ExprKind::RecordUpdate {
+            name,
+            version,
+            base,
+            fields,
+        } => {
+            let new_name = subst
+                .get(name)
+                .map(type_head_name)
+                .unwrap_or_else(|| name.clone());
+            ExprKind::RecordUpdate {
+                name: new_name,
+                version: version.clone(),
+                base: Box::new(subst_expr_types(base, subst)),
+                fields: fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), subst_expr_types(v, subst)))
+                    .collect(),
+            }
+        }
+        ExprKind::Loop {
+            label,
+            invariants,
+            body,
+        } => ExprKind::Loop {
+            label: label.clone(),
+            invariants: invariants
+                .iter()
+                .map(|e| subst_expr_types(e, subst))
+                .collect(),
+            body: Box::new(subst_block_types(body, subst)),
+        },
         ExprKind::Tuple(es) => ExprKind::Tuple(es.iter().map(|e| subst_expr_types(e, subst)).collect()),
         ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
             target: Box::new(subst_expr_types(target, subst)),
@@ -294,7 +361,11 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
             arms: arms
                 .iter()
                 .map(|a| MatchArm {
-                    patterns: a.patterns.clone(),
+                    patterns: a
+                        .patterns
+                        .iter()
+                        .map(|p| subst_pattern_types(p, subst))
+                        .collect(),
                     guard: a.guard.as_ref().map(|g| subst_expr_types(g, subst)),
                     body: subst_expr_types(&a.body, subst),
                     span: a.span,
@@ -390,6 +461,7 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     span: *span,
                 },
                 Stmt::For {
+                    label,
                     binding,
                     iter,
                     step,
@@ -398,11 +470,14 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     body,
                     span,
                 } => Stmt::For {
+                    label: label.clone(),
                     binding: binding.clone(),
                     iter: subst_expr_types(iter, subst),
                     step: step.as_deref().map(|e| Box::new(subst_expr_types(e, subst))),
                     invariants: invariants.iter().map(|e| subst_expr_types(e, subst)).collect(),
-                    decreases: decreases.as_ref().map(|e| subst_expr_types(e, subst)),
+                    decreases: decreases
+                        .as_deref()
+                        .map(|e| Box::new(subst_expr_types(e, subst))),
                     body: subst_block_types(body, subst),
                     span: *span,
                 },
@@ -444,19 +519,30 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     span: *span,
                 },
                 Stmt::While {
+                    label,
                     cond,
                     invariants,
                     decreases,
                     body,
                     span,
                 } => Stmt::While {
+                    label: label.clone(),
                     cond: subst_expr_types(cond, subst),
                     invariants: invariants
                         .iter()
                         .map(|e| subst_expr_types(e, subst))
                         .collect(),
-                    decreases: decreases.as_ref().map(|e| subst_expr_types(e, subst)),
+                    decreases: decreases
+                        .as_deref()
+                        .map(|e| Box::new(subst_expr_types(e, subst))),
                     body: subst_block_types(body, subst),
+                    span: *span,
+                },
+                Stmt::Break { label, value, span } => Stmt::Break {
+                    label: label.clone(),
+                    value: value
+                        .as_deref()
+                        .map(|e| Box::new(subst_expr_types(e, subst))),
                     span: *span,
                 },
                 Stmt::Expr {
@@ -528,6 +614,8 @@ struct LowerCtx {
     impl_methods: BTreeMap<(String, String), Vec<(String, String)>>,
     /// Associated type bindings: `(TypeName, assoc_name) -> (impl_type_params, raw_assoc_ty)`
     impl_assoc_types: BTreeMap<(String, String), (Vec<String>, TypeExpr)>,
+    /// `From[Src] for Dst` implementations: `(dst_ty_key, src_ty_key) -> mangled_from_fn_name`
+    from_impl_fns: BTreeMap<(String, String), String>,
     /// Exact `(IfaceName, TypeName) -> vtable_sym_name`
     vtable_syms: BTreeMap<(String, String), String>,
     /// Top-level function overload groups: `orig_name -> Vec<lowered_name>` (unmangled if len == 1)
@@ -676,6 +764,7 @@ where
         inherent_methods: BTreeMap::new(),
         impl_methods: BTreeMap::new(),
         impl_assoc_types: BTreeMap::new(),
+        from_impl_fns: BTreeMap::new(),
         vtable_syms: BTreeMap::new(),
         fn_overloads: BTreeMap::new(),
         generic_templates: BTreeMap::new(),
@@ -842,28 +931,71 @@ where
     let mut drop_impls: Vec<DropSpec> = Vec::new();
     let mut generic_drop_impls: Vec<(String, Vec<String>, String, bool)> = Vec::new();
 
+    // Pre-collect associated type bindings across all `impl` blocks so supertrait impls
+    // (e.g. `impl IndexMut` inheriting `Self.Key`/`Self.Output` from `Index`) resolve in any order.
     for item in &expanded.items {
         if let Item::Impl(imp) = item {
             let tname = type_head_name(&imp.target_ty);
-            let mut self_subst = BTreeMap::new();
-            self_subst.insert("Self".into(), imp.target_ty.clone());
             for (aname, aty) in &imp.assoc_bindings {
-                self_subst.insert(format!("Self.{aname}"), aty.clone());
-                self_subst.insert(format!("{tname}.{aname}"), aty.clone());
                 ctx.impl_assoc_types.insert(
                     (tname.clone(), aname.clone()),
                     (imp.type_params.clone(), aty.clone()),
                 );
             }
+        }
+    }
+
+    for item in &expanded.items {
+        if let Item::Impl(imp) = item {
+            let tname = type_head_name(&imp.target_ty);
+            let mut self_subst = BTreeMap::new();
+            self_subst.insert("Self".into(), imp.target_ty.clone());
+            for ((tn, aname), (_, aty)) in &ctx.impl_assoc_types {
+                if tn == &tname {
+                    self_subst.insert(format!("Self.{aname}"), aty.clone());
+                    self_subst.insert(format!("{tname}.{aname}"), aty.clone());
+                }
+            }
+            for (aname, aty) in &imp.assoc_bindings {
+                self_subst.insert(format!("Self.{aname}"), aty.clone());
+                self_subst.insert(format!("{tname}.{aname}"), aty.clone());
+            }
 
             if let Some(iface_ty) = &imp.interface {
                 let iname = type_head_name(iface_ty);
+                let iface_suffix = match iface_ty {
+                    TypeExpr::Named { args, .. } if !args.is_empty() => {
+                        let parts: Vec<String> = args.iter().map(mangle_ty).collect();
+                        format!("__{}", parts.join("__"))
+                    }
+                    _ => String::new(),
+                };
+                if let (Some(idecl), TypeExpr::Named { args: iargs, .. }) =
+                    (ctx.interfaces.get(&iname).cloned(), iface_ty)
+                {
+                    for (tp, ta) in idecl.type_params.iter().zip(iargs.iter()) {
+                        self_subst.insert(tp.clone(), ta.clone());
+                    }
+                }
                 let mut method_fn_map: BTreeMap<String, String> = BTreeMap::new();
                 for m in &imp.methods {
-                    let mangled = format!("__i__{}__{}__{}", tname, iname, m.name);
+                    let mangled = format!("__i__{}__{}{}__{}", tname, iname, iface_suffix, m.name);
                     let mut f = subst_fn_types(m, &self_subst);
                     f.name = mangled.clone();
                     let is_inout_self = f.params.first().is_some_and(|p| p.is_inout);
+                    if iname == "From" && m.name == "from" {
+                        if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                            if let Some(src_ty) = iargs.first() {
+                                ctx.from_impl_fns.insert(
+                                    (imp.target_ty.display_name(), src_ty.display_name()),
+                                    mangled.clone(),
+                                );
+                                ctx.from_impl_fns
+                                    .entry((tname.clone(), type_head_name(src_ty)))
+                                    .or_insert_with(|| mangled.clone());
+                            }
+                        }
+                    }
                     if f.type_params.is_empty() && imp.type_params.is_empty() {
                         ctx.fn_sigs.insert(mangled.clone(), f.clone());
                         flattened_fns.push(f);
@@ -908,7 +1040,7 @@ where
                     for im in &idecl.methods {
                         if !method_fn_map.contains_key(&im.name) {
                             if let Some(body) = &im.default_body {
-                                let mangled = format!("__i__{}__{}__{}", tname, iname, im.name);
+                                let mangled = format!("__i__{}__{}{}__{}", tname, iname, iface_suffix, im.name);
                                 let raw = FnDecl {
                                     attrs: im.attrs.clone(),
                                     is_pub: true,

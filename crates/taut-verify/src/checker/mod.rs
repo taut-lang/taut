@@ -1114,6 +1114,8 @@ struct CheckerCtx {
     interfaces: Arc<BTreeMap<String, InterfaceDecl>>,
     inherent_methods: Arc<BTreeMap<(String, String), Vec<FnDecl>>>,
     interface_impls: Arc<BTreeMap<(String, String), ImplDecl>>,
+    /// `(TargetType, SourceType)` pairs with `impl From[SourceType] for TargetType`.
+    from_impls: Arc<BTreeSet<(String, String)>>,
     impl_methods: Arc<BTreeMap<(String, String), Vec<(String, FnDecl)>>>,
     /// Associated type bindings: `(TypeName, assoc_name) -> (impl_type_params, raw_assoc_ty)`
     type_assoc_types: Arc<BTreeMap<(String, String), (Vec<String>, TypeExpr)>>,
@@ -1137,6 +1139,7 @@ struct CheckerCtx {
     cur_type_param_bounds: BTreeMap<String, Vec<String>>,
     in_unsafe: bool,
     in_ghost: bool,
+    loop_stack: Vec<(Option<String>, bool)>, // (label, is_value_loop)
     in_critical_section: Option<&'static str>,
     cur_io_caps: Option<BTreeSet<String>>,
     active_phases: Vec<String>,
@@ -1274,6 +1277,238 @@ fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExp
     }
 }
 
+fn subst_expr_self(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
+    let sp = expr.span;
+    let kind = match &expr.kind {
+        ExprKind::Ident(s) => {
+            if let Some(rep) = subst.get(s) {
+                ExprKind::Ident(type_head_name(rep))
+            } else {
+                ExprKind::Ident(s.clone())
+            }
+        }
+        ExprKind::RecordLit { name, version, fields } => {
+            let new_name = subst
+                .get(name)
+                .map(type_head_name)
+                .unwrap_or_else(|| name.clone());
+            ExprKind::RecordLit {
+                name: new_name,
+                version: version.clone(),
+                fields: fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), subst_expr_self(v, subst)))
+                    .collect(),
+            }
+        }
+        ExprKind::RecordUpdate { name, base, fields, version } => {
+            let new_name = subst
+                .get(name)
+                .map(type_head_name)
+                .unwrap_or_else(|| name.clone());
+            ExprKind::RecordUpdate {
+                name: new_name,
+                base: Box::new(subst_expr_self(base, subst)),
+                fields: fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), subst_expr_self(v, subst)))
+                    .collect(),
+                version: version.clone(),
+            }
+        }
+        ExprKind::Field { target, field } => ExprKind::Field {
+            target: Box::new(subst_expr_self(target, subst)),
+            field: field.clone(),
+        },
+        ExprKind::GenericInst { expr: inner, type_args } => ExprKind::GenericInst {
+            expr: Box::new(subst_expr_self(inner, subst)),
+            type_args: type_args.iter().map(|t| subst_type_expr(t, subst)).collect(),
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(subst_expr_self(callee, subst)),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: subst_expr_self(&a.value, subst),
+                })
+                .collect(),
+        },
+        ExprKind::Binary { op, left, right } => ExprKind::Binary {
+            op: *op,
+            left: Box::new(subst_expr_self(left, subst)),
+            right: Box::new(subst_expr_self(right, subst)),
+        },
+        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+            op: *op,
+            expr: Box::new(subst_expr_self(inner, subst)),
+        },
+        ExprKind::Index { target, index } => ExprKind::Index {
+            target: Box::new(subst_expr_self(target, subst)),
+            index: Box::new(subst_expr_self(index, subst)),
+        },
+        ExprKind::Tuple(es) => ExprKind::Tuple(es.iter().map(|e| subst_expr_self(e, subst)).collect()),
+        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
+            target: Box::new(subst_expr_self(target, subst)),
+            index: *index,
+        },
+        ExprKind::List(es) => ExprKind::List(es.iter().map(|e| subst_expr_self(e, subst)).collect()),
+        ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
+            value: Box::new(subst_expr_self(value, subst)),
+            len: *len,
+        },
+        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            expr: Box::new(subst_expr_self(inner, subst)),
+            ty: subst_type_expr(ty, subst),
+        },
+        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
+            expr: Box::new(subst_expr_self(inner, subst)),
+            ty: subst_type_expr(ty, subst),
+        },
+        ExprKind::Try(inner) => ExprKind::Try(Box::new(subst_expr_self(inner, subst))),
+        ExprKind::Range { start, end } => ExprKind::Range {
+            start: Box::new(subst_expr_self(start, subst)),
+            end: Box::new(subst_expr_self(end, subst)),
+        },
+        ExprKind::Lambda { params, ret_ty, body } => ExprKind::Lambda {
+            params: params
+                .iter()
+                .map(|p| LambdaParam {
+                    name: p.name.clone(),
+                    ty: p.ty.as_ref().map(|t| subst_type_expr(t, subst)),
+                    span: p.span,
+                })
+                .collect(),
+            ret_ty: ret_ty.as_ref().map(|t| subst_type_expr(t, subst)),
+            body: Box::new(subst_expr_self(body, subst)),
+        },
+        ExprKind::If { cond, then_block, else_branch } => ExprKind::If {
+            cond: Box::new(subst_expr_self(cond, subst)),
+            then_block: subst_block_self(then_block, subst),
+            else_branch: else_branch.as_deref().map(|e| Box::new(subst_expr_self(e, subst))),
+        },
+        ExprKind::Match { scrutinee, arms } => ExprKind::Match {
+            scrutinee: Box::new(subst_expr_self(scrutinee, subst)),
+            arms: arms
+                .iter()
+                .map(|a| MatchArm {
+                    patterns: a.patterns.clone(),
+                    guard: a.guard.as_ref().map(|g| subst_expr_self(g, subst)),
+                    body: subst_expr_self(&a.body, subst),
+                    span: a.span,
+                })
+                .collect(),
+        },
+        ExprKind::Block(b) => ExprKind::Block(subst_block_self(b, subst)),
+        ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_block_self(b, subst)),
+        ExprKind::Loop { label, invariants, body } => ExprKind::Loop {
+            label: label.clone(),
+            invariants: invariants.iter().map(|e| subst_expr_self(e, subst)).collect(),
+            body: Box::new(subst_block_self(body, subst)),
+        },
+        ExprKind::Await(inner) => ExprKind::Await(Box::new(subst_expr_self(inner, subst))),
+        ExprKind::Old(inner) => ExprKind::Old(Box::new(subst_expr_self(inner, subst))),
+        other => other.clone(),
+    };
+    Expr { kind, span: sp }
+}
+
+fn subst_block_self(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
+    let stmts = blk
+        .stmts
+        .iter()
+        .map(|s| match s {
+            Stmt::Let { name, ty, value, is_mut, span } => Stmt::Let {
+                name: name.clone(),
+                ty: ty.as_ref().map(|t| subst_type_expr(t, subst)),
+                value: subst_expr_self(value, subst),
+                is_mut: *is_mut,
+                span: *span,
+            },
+            Stmt::LetTuple { names, ty, value, is_mut, span } => Stmt::LetTuple {
+                names: names.clone(),
+                ty: ty.as_ref().map(|t| subst_type_expr(t, subst)),
+                value: subst_expr_self(value, subst),
+                is_mut: *is_mut,
+                span: *span,
+            },
+            Stmt::Assign { target, op, value, span } => Stmt::Assign {
+                target: subst_expr_self(target, subst),
+                op: *op,
+                value: subst_expr_self(value, subst),
+                span: *span,
+            },
+            Stmt::Return { value, span } => Stmt::Return {
+                value: value.as_ref().map(|e| subst_expr_self(e, subst)),
+                span: *span,
+            },
+            Stmt::Assert { cond, span } => Stmt::Assert {
+                cond: subst_expr_self(cond, subst),
+                span: *span,
+            },
+            Stmt::Mutate { target, body, span } => Stmt::Mutate {
+                target: target.clone(),
+                body: subst_block_self(body, subst),
+                span: *span,
+            },
+            Stmt::Phase { target, body, span } => Stmt::Phase {
+                target: target.clone(),
+                body: subst_block_self(body, subst),
+                span: *span,
+            },
+            Stmt::While { label, cond, invariants, decreases, body, span } => Stmt::While {
+                label: label.clone(),
+                cond: subst_expr_self(cond, subst),
+                invariants: invariants.iter().map(|e| subst_expr_self(e, subst)).collect(),
+                decreases: decreases
+                    .as_deref()
+                    .map(|e| Box::new(subst_expr_self(e, subst))),
+                body: subst_block_self(body, subst),
+                span: *span,
+            },
+            Stmt::For { label, binding, iter, step, invariants, decreases, body, span } => Stmt::For {
+                label: label.clone(),
+                binding: binding.clone(),
+                iter: subst_expr_self(iter, subst),
+                step: step.as_deref().map(|e| Box::new(subst_expr_self(e, subst))),
+                invariants: invariants.iter().map(|e| subst_expr_self(e, subst)).collect(),
+                decreases: decreases
+                    .as_deref()
+                    .map(|e| Box::new(subst_expr_self(e, subst))),
+                body: subst_block_self(body, subst),
+                span: *span,
+            },
+            Stmt::Break { label, value, span } => Stmt::Break {
+                label: label.clone(),
+                value: value.as_deref().map(|e| Box::new(subst_expr_self(e, subst))),
+                span: *span,
+            },
+            Stmt::Continue { label, span } => Stmt::Continue {
+                label: label.clone(),
+                span: *span,
+            },
+            Stmt::Defer { body, span } => Stmt::Defer {
+                body: subst_block_self(body, subst),
+                span: *span,
+            },
+            Stmt::Ghost { body, span } => Stmt::Ghost {
+                body: subst_block_self(body, subst),
+                span: *span,
+            },
+            Stmt::Expr { expr, is_discard, span } => Stmt::Expr {
+                expr: subst_expr_self(expr, subst),
+                is_discard: *is_discard,
+                span: *span,
+            },
+        })
+        .collect();
+    Block {
+        stmts,
+        tail: blk.tail.as_deref().map(|t| Box::new(subst_expr_self(t, subst))),
+        span: blk.span,
+    }
+}
+
 fn subst_fn_with_assoc(
     f: &FnDecl,
     self_ty: &TypeExpr,
@@ -1293,6 +1528,7 @@ fn subst_fn_with_assoc(
     if let Some(rt) = &out.ret_ty {
         out.ret_ty = Some(subst_type_expr(rt, &subst));
     }
+    out.body = subst_block_self(&out.body, &subst);
     out
 }
 
@@ -1361,6 +1597,7 @@ impl CheckerCtx {
         let mut interfaces = BTreeMap::new();
         let mut inherent_methods: BTreeMap<(String, String), Vec<FnDecl>> = BTreeMap::new();
         let mut interface_impls = BTreeMap::new();
+        let mut from_impls: BTreeSet<(String, String)> = BTreeSet::new();
         let mut impl_methods: BTreeMap<(String, String), Vec<(String, FnDecl)>> = BTreeMap::new();
         let mut type_assoc_types: BTreeMap<(String, String), (Vec<String>, TypeExpr)> =
             BTreeMap::new();
@@ -1489,8 +1726,9 @@ impl CheckerCtx {
             }
         }
 
-        // Second pass: index all `impl` blocks (inherent and interface impls, including default methods)
-        let mut seen_interface_impls: BTreeMap<(String, String), Span> = BTreeMap::new();
+        // Second pass: pre-collect associated type bindings across all `impl` blocks
+        // so supertrait impls (e.g. `impl IndexMut` inheriting `Self.Key`/`Self.Output` from `Index`)
+        // resolve regardless of declaration order.
         for item in &program.items {
             if let Item::Impl(imp) = item {
                 let tname = type_head_name(&imp.target_ty);
@@ -1500,6 +1738,22 @@ impl CheckerCtx {
                         (imp.type_params.clone(), aty.clone()),
                     );
                 }
+            }
+        }
+        let mut seen_interface_impls: BTreeMap<(String, String), Span> = BTreeMap::new();
+        for item in &program.items {
+            if let Item::Impl(imp) = item {
+                let tname = type_head_name(&imp.target_ty);
+                let mut eff_assoc: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                for ((tn, an), (_, aty)) in &type_assoc_types {
+                    if tn == &tname {
+                        eff_assoc.insert(an.clone(), aty.clone());
+                    }
+                }
+                for (aname, aty) in &imp.assoc_bindings {
+                    eff_assoc.insert(aname.clone(), aty.clone());
+                }
+                let eff_assoc_vec: Vec<(String, TypeExpr)> = eff_assoc.into_iter().collect();
                 if let Some(iface_ty) = &imp.interface {
                     let iname = type_head_name(iface_ty);
                     let dup_key = (iface_ty.display_name(), imp.target_ty.display_name());
@@ -1520,10 +1774,18 @@ impl CheckerCtx {
                         seen_interface_impls.insert(dup_key, imp.span);
                     }
                     interface_impls.insert((iname.clone(), tname.clone()), imp.clone());
+                    if iname == "From" {
+                        if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                            if let Some(src_ty) = iargs.first() {
+                                from_impls.insert((imp.target_ty.display_name(), src_ty.display_name()));
+                                from_impls.insert((tname.clone(), type_head_name(src_ty)));
+                            }
+                        }
+                    }
                     let mut provided = BTreeSet::new();
                     for m in &imp.methods {
                         provided.insert(m.name.clone());
-                        let mut sub = subst_fn_with_assoc(m, &imp.target_ty, &imp.assoc_bindings);
+                        let mut sub = subst_fn_with_assoc(m, &imp.target_ty, &eff_assoc_vec);
                         let mut combined_tps = Vec::new();
                         for tp in &imp.type_params {
                             if !combined_tps.contains(tp) {
@@ -1825,6 +2087,7 @@ impl CheckerCtx {
             interfaces: Arc::new(interfaces),
             inherent_methods: Arc::new(inherent_methods),
             interface_impls: Arc::new(interface_impls),
+            from_impls: Arc::new(from_impls),
             impl_methods: Arc::new(impl_methods),
             type_assoc_types: Arc::new(type_assoc_types),
             pure_fns: Arc::new(pure_fns),
@@ -1847,6 +2110,7 @@ impl CheckerCtx {
             cur_type_param_bounds: BTreeMap::new(),
             in_unsafe: false,
             in_ghost: false,
+            loop_stack: Vec::new(),
             in_critical_section: None,
             cur_io_caps: None,
             active_phases: Vec::new(),
@@ -1902,6 +2166,7 @@ impl CheckerCtx {
             interfaces: Arc::clone(&self.interfaces),
             inherent_methods: Arc::clone(&self.inherent_methods),
             interface_impls: Arc::clone(&self.interface_impls),
+            from_impls: Arc::clone(&self.from_impls),
             impl_methods: Arc::clone(&self.impl_methods),
             type_assoc_types: Arc::clone(&self.type_assoc_types),
             pure_fns: Arc::clone(&self.pure_fns),
@@ -1924,6 +2189,7 @@ impl CheckerCtx {
             cur_type_param_bounds: BTreeMap::new(),
             in_unsafe: false,
             in_ghost: false,
+            loop_stack: Vec::new(),
             in_critical_section: None,
             cur_io_caps: None,
             active_phases: Vec::new(),
@@ -3006,7 +3272,10 @@ impl CheckerCtx {
     fn type_implements(&self, ty: &TypeExpr, iface_name: &str) -> bool {
         let base = self.resolve_base_type(ty);
         match &base {
-            TypeExpr::Dyn { interface, .. } => interface == iface_name,
+            TypeExpr::Dyn { interface, .. } => self
+                .expand_supertraits(&[interface.clone()])
+                .iter()
+                .any(|b| b == iface_name),
             TypeExpr::Tuple(elems, _) => {
                 matches!(iface_name, "Eq" | "Hash" | "Display")
                     && elems.iter().all(|e| self.type_implements(e, iface_name))
@@ -3024,7 +3293,8 @@ impl CheckerCtx {
                     }
                 }
                 if let Some(bounds) = self.cur_type_param_bounds.get(name) {
-                    if bounds.iter().any(|b| b == iface_name) {
+                    let all_bounds = self.expand_supertraits(bounds);
+                    if all_bounds.iter().any(|b| b == iface_name) {
                         return true;
                     }
                 }
@@ -3171,18 +3441,20 @@ impl CheckerCtx {
         let base = self.resolve_base_type(recv_ty);
         match &base {
             TypeExpr::Dyn { interface, .. } => {
-                if let Some(idecl) = self.interfaces.get(interface) {
-                    if let Some(m) = idecl.methods.iter().find(|m| m.name == method_name) {
-                        return vec![iface_method_to_fn_decl(m, recv_ty)];
+                for b in self.expand_supertraits(&[interface.clone()]) {
+                    if let Some(idecl) = self.interfaces.get(&b) {
+                        if let Some(m) = idecl.methods.iter().find(|m| m.name == method_name) {
+                            return vec![iface_method_to_fn_decl(m, recv_ty)];
+                        }
                     }
                 }
                 Vec::new()
             }
             TypeExpr::Named { name, args, .. } => {
-                // 1. Bounded generic type parameter `T` -> check bound interfaces
+                // 1. Bounded generic type parameter `T` -> check bound interfaces & supertraits
                 if let Some(bounds) = self.cur_type_param_bounds.get(name) {
-                    for b in bounds {
-                        if let Some(idecl) = self.interfaces.get(b) {
+                    for b in self.expand_supertraits(bounds) {
+                        if let Some(idecl) = self.interfaces.get(&b) {
                             if let Some(m) = idecl.methods.iter().find(|m| m.name == method_name) {
                                 return vec![iface_method_to_fn_decl(m, recv_ty)];
                             }
@@ -3206,11 +3478,25 @@ impl CheckerCtx {
                         }
                     }
                 }
-                // 3. Interface impl method on concrete type
+                // 3. Interface impl method(s) on concrete type (keep first impl per distinct param signature,
+                //    preserving first-impl precedence while allowing parameterized impls like `From[E1]` + `From[E2]`)
                 for tn in &lookup_names {
                     if let Some(list) = self.impl_methods.get(&(tn.clone(), method_name.to_string())) {
-                        if let Some((_, m)) = list.first() {
-                            return vec![self.instantiate_container_method(m, tn, args)];
+                        if !list.is_empty() {
+                            let mut seen_sigs: BTreeSet<Vec<String>> = BTreeSet::new();
+                            let mut out = Vec::new();
+                            for (_, m) in list {
+                                let inst = self.instantiate_container_method(m, tn, args);
+                                let sig: Vec<String> = inst
+                                    .params
+                                    .iter()
+                                    .map(|p| self.resolve_base_type(&p.ty).display_name())
+                                    .collect();
+                                if seen_sigs.insert(sig) {
+                                    out.push(inst);
+                                }
+                            }
+                            return out;
                         }
                     }
                 }
@@ -4164,8 +4450,8 @@ impl CheckerCtx {
 
     fn resolve_assoc_method_candidates(&self, type_name: &str, method_name: &str) -> Vec<FnDecl> {
         if let Some(bounds) = self.cur_type_param_bounds.get(type_name) {
-            for b in bounds {
-                if let Some(idecl) = self.interfaces.get(b) {
+            for b in self.expand_supertraits(bounds) {
+                if let Some(idecl) = self.interfaces.get(&b) {
                     if let Some(m) = idecl.methods.iter().find(|m| m.name == method_name) {
                         return vec![iface_method_to_fn_decl(m, &named_ty(type_name))];
                     }
@@ -4184,11 +4470,91 @@ impl CheckerCtx {
             .impl_methods
             .get(&(type_name.to_string(), method_name.to_string()))
         {
-            if let Some((_, m)) = list.first() {
-                return vec![m.clone()];
+            if !list.is_empty() {
+                let mut seen_sigs: BTreeSet<Vec<String>> = BTreeSet::new();
+                let mut out = Vec::new();
+                for (_, m) in list {
+                    let sig: Vec<String> = m
+                        .params
+                        .iter()
+                        .map(|p| self.resolve_base_type(&p.ty).display_name())
+                        .collect();
+                    if seen_sigs.insert(sig) {
+                        out.push(m.clone());
+                    }
+                }
+                return out;
             }
         }
         self.builtin_core_assoc_method(type_name, method_name)
+    }
+
+    pub(super) fn expand_supertraits(&self, bounds: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut queue: Vec<String> = bounds.to_vec();
+        while let Some(b) = queue.pop() {
+            if seen.insert(b.clone()) {
+                out.push(b.clone());
+                if let Some(idecl) = self.interfaces.get(&b) {
+                    for sup in &idecl.supertraits {
+                        let sname = type_head_name(sup);
+                        if !seen.contains(&sname) {
+                            queue.push(sname);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn has_from_impl(&self, dst: &TypeExpr, src: &TypeExpr) -> bool {
+        let bd = self.resolve_base_type(dst);
+        let bs = self.resolve_base_type(src);
+        self.from_impls.contains(&(dst.display_name(), src.display_name()))
+            || self.from_impls.contains(&(bd.display_name(), bs.display_name()))
+            || self.from_impls.contains(&(type_head_name(&bd), type_head_name(&bs)))
+    }
+
+    pub(super) fn has_any_from_impl_for_src(&self, src: &TypeExpr) -> bool {
+        let bs = self.resolve_base_type(src);
+        let s1 = src.display_name();
+        let s2 = bs.display_name();
+        let s3 = type_head_name(&bs);
+        self.from_impls
+            .iter()
+            .any(|(_, s)| s == &s1 || s == &s2 || s == &s3)
+    }
+
+    pub(super) fn unique_from_target_for_src(&self, src: &TypeExpr) -> Option<TypeExpr> {
+        let bs = self.resolve_base_type(src);
+        let s1 = src.display_name();
+        let s2 = bs.display_name();
+        let s3 = type_head_name(&bs);
+        let mut exact: Vec<String> = self
+            .from_impls
+            .iter()
+            .filter(|(_, s)| s == &s1 || s == &s2)
+            .map(|(d, _)| d.clone())
+            .collect();
+        exact.sort();
+        exact.dedup();
+        if exact.len() == 1 {
+            return Some(named_ty(&exact[0]));
+        }
+        let mut head: Vec<String> = self
+            .from_impls
+            .iter()
+            .filter(|(_, s)| s == &s3)
+            .map(|(d, _)| d.clone())
+            .collect();
+        head.sort();
+        head.dedup();
+        if head.len() == 1 {
+            return Some(named_ty(&head[0]));
+        }
+        None
     }
 
     fn match_overload_arg_rank(
@@ -5168,10 +5534,49 @@ impl CheckerCtx {
                 }
             }
 
+            // 0. Verify all supertraits declared by `interface Iface: Super1 + Super2` are implemented by Target!
+            for sup in &idecl.supertraits {
+                let sup_name = type_head_name(sup);
+                if !self.type_implements(&imp.target_ty, &sup_name) {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0501".into(),
+                        message: format!(
+                            "type `{}` implements `{}` without required supertrait `{}`",
+                            tname, iname, sup_name
+                        ),
+                        span: imp.span,
+                        notes: vec![format!("implement `impl {} for {}` before `impl {} for {}`", sup_name, tname, iname, tname)],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+
+            // Merge target's existing associated types (e.g. from supertrait `Index`) with this impl's bindings
+            let mut eff_assoc_bindings = imp.assoc_bindings.clone();
+            for ((at_ty, at_name), (_, at_val)) in self.type_assoc_types.iter() {
+                if at_ty == &tname && !eff_assoc_bindings.iter().any(|(k, _)| k == at_name) {
+                    eff_assoc_bindings.push((at_name.clone(), at_val.clone()));
+                }
+            }
+            let mut iface_tp_subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+            if let TypeExpr::Named { args: iface_args, .. } = iface_ty {
+                for (tp, ta) in idecl.type_params.iter().zip(iface_args.iter()) {
+                    iface_tp_subst.insert(tp.clone(), ta.clone());
+                }
+            }
+
             // 1. Verify all required interface methods are implemented & conform to signature, effects, and Liskov contracts!
             for im in &idecl.methods {
-                let expected =
-                    iface_method_to_fn_decl_with_assoc(im, &imp.target_ty, &imp.assoc_bindings);
+                let mut expected =
+                    iface_method_to_fn_decl_with_assoc(im, &imp.target_ty, &eff_assoc_bindings);
+                if !iface_tp_subst.is_empty() {
+                    for p in &mut expected.params {
+                        p.ty = subst_type_expr(&p.ty, &iface_tp_subst);
+                    }
+                    if let Some(rt) = &mut expected.ret_ty {
+                        *rt = subst_type_expr(rt, &iface_tp_subst);
+                    }
+                }
                 let Some(impl_m) = provided_map.get(&im.name) else {
                     if im.default_body.is_none() {
                         self.diagnostics.push(Diagnostic {
@@ -5188,7 +5593,7 @@ impl CheckerCtx {
                     continue;
                 };
                 let mut concrete_m =
-                    subst_fn_with_assoc(impl_m, &imp.target_ty, &imp.assoc_bindings);
+                    subst_fn_with_assoc(impl_m, &imp.target_ty, &eff_assoc_bindings);
 
                 // Signature compatibility: arity, `inout`, parameter types, return type
                 if concrete_m.params.len() != expected.params.len() {
@@ -5657,6 +6062,18 @@ impl CheckerCtx {
                     && self.expr_smt_encodable(eb)
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if matches!(field.as_str(), "len" | "byte_len")
+                        && args.is_empty()
+                        && (matches!(&target.kind, ExprKind::Ident(_) | ExprKind::List(_) | ExprKind::Str(_))
+                            || matches!(
+                                &target.kind,
+                                ExprKind::Field { target: inner, .. } if matches!(&inner.kind, ExprKind::Ident(_))
+                            ))
+                    {
+                        return true;
+                    }
+                }
                 let ExprKind::Ident(fname) = &callee.kind else {
                     return false;
                 };

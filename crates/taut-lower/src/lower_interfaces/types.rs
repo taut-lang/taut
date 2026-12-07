@@ -1191,6 +1191,15 @@ impl LowerCtx {
                         }
                         _ => {}
                     }
+                    if field == "into" && args.is_empty() {
+                        if let Some(exp) = expected {
+                            if exp.display_name() != "Any" && self.lookup_from_impl_fn(exp, &rty).is_some() {
+                                return exp.clone();
+                            }
+                        } else if let Some((dst, _)) = self.unique_from_impl_target(&rty) {
+                            return dst;
+                        }
+                    }
                     if field == "display"
                         && args.is_empty()
                         && matches!(
@@ -1459,8 +1468,95 @@ impl LowerCtx {
                 let mut local = var_types.clone();
                 self.infer_block_ty(b, &mut local)
             }
+            ExprKind::Loop { label, body, .. } => {
+                let mut found: Option<TypeExpr> = None;
+                self.collect_loop_break_ty(body, label.as_deref(), 0, expected, var_types, &mut found);
+                found.unwrap_or_else(|| expected.cloned().unwrap_or_else(|| named_ty("Unit")))
+            }
             ExprKind::Await(inner) => self.infer_expr_ty(inner, var_types),
             _ => named_ty("Any"),
+        }
+    }
+
+    fn collect_loop_break_ty(
+        &self,
+        blk: &Block,
+        target_label: Option<&str>,
+        inner_depth: usize,
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        found: &mut Option<TypeExpr>,
+    ) {
+        let mut local = var_types.clone();
+        for s in &blk.stmts {
+            match s {
+                Stmt::Let { name, ty, value, .. } => {
+                    let lt = ty.clone().unwrap_or_else(|| self.infer_expr_ty(value, &local));
+                    local.insert(name.clone(), lt);
+                }
+                Stmt::Break { label, value: Some(v), .. } => {
+                    let hits = match label {
+                        Some(l) => target_label == Some(l.as_str()),
+                        None => inner_depth == 0,
+                    };
+                    if hits && found.is_none() {
+                        let vt = self.infer_expr_ty_expected(v, expected, &local);
+                        if vt.display_name() != "Any" {
+                            *found = Some(vt);
+                        }
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    self.collect_loop_break_ty(body, target_label, inner_depth + 1, expected, &local, found);
+                }
+                Stmt::Mutate { body, .. }
+                | Stmt::Phase { body, .. }
+                | Stmt::Defer { body, .. }
+                | Stmt::Ghost { body, .. } => {
+                    self.collect_loop_break_ty(body, target_label, inner_depth, expected, &local, found);
+                }
+                Stmt::Expr { expr, .. } => {
+                    self.collect_loop_break_ty_expr(expr, target_label, inner_depth, expected, &local, found);
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &blk.tail {
+            self.collect_loop_break_ty_expr(t, target_label, inner_depth, expected, &local, found);
+        }
+    }
+
+    fn collect_loop_break_ty_expr(
+        &self,
+        expr: &Expr,
+        target_label: Option<&str>,
+        inner_depth: usize,
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        found: &mut Option<TypeExpr>,
+    ) {
+        match &expr.kind {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                self.collect_loop_break_ty(b, target_label, inner_depth, expected, var_types, found);
+            }
+            ExprKind::Loop { body, .. } => {
+                self.collect_loop_break_ty(body, target_label, inner_depth + 1, expected, var_types, found);
+            }
+            ExprKind::If { then_block, else_branch, .. } => {
+                self.collect_loop_break_ty(then_block, target_label, inner_depth, expected, var_types, found);
+                if let Some(eb) = else_branch {
+                    self.collect_loop_break_ty_expr(eb, target_label, inner_depth, expected, var_types, found);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let st = self.infer_expr_ty(scrutinee, var_types);
+                for arm in arms {
+                    let mut av = var_types.clone();
+                    self.bind_arm_vars(&st, arm, &mut av);
+                    self.collect_loop_break_ty_expr(&arm.body, target_label, inner_depth, expected, &av, found);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1659,6 +1755,12 @@ impl LowerCtx {
                         .unwrap_or_else(|| named_ty("Any"));
                     self.bind_pattern_vars(&fty, fpat, vars);
                 }
+            }
+            Pattern::Bind { name, pat, .. } => {
+                if name != "_" {
+                    vars.insert(name.clone(), scrutinee_ty.clone());
+                }
+                self.bind_pattern_vars(scrutinee_ty, pat, vars);
             }
             _ => {}
         }
@@ -1989,9 +2091,80 @@ impl LowerCtx {
             }
         }
         if let Some(list) = self.impl_methods.get(&(ty_name.to_string(), method.to_string())) {
+            if list.len() > 1 {
+                let mut seen_sigs: BTreeSet<Vec<String>> = BTreeSet::new();
+                let mut cands: Vec<String> = Vec::new();
+                for (_, m) in list {
+                    let sig_opt = self
+                        .fn_sigs
+                        .get(m)
+                        .or_else(|| self.generic_templates.get(m))
+                        .map(|s| {
+                            s.params
+                                .iter()
+                                .map(|p| self.resolve_alias(&p.ty).display_name())
+                                .collect::<Vec<_>>()
+                        });
+                    if let Some(sig) = sig_opt {
+                        if seen_sigs.insert(sig) {
+                            cands.push(m.clone());
+                        }
+                    } else {
+                        cands.push(m.clone());
+                    }
+                }
+                if cands.len() == 1 {
+                    return Some(cands.remove(0));
+                }
+                if let Some(best) =
+                    self.pick_best_overload(&cands, has_self, explicit_type_args, args, var_types)
+                {
+                    return Some(best);
+                }
+            }
             if let Some((_, m)) = list.first() {
                 return Some(m.clone());
             }
+        }
+        None
+    }
+
+    pub(super) fn lookup_from_impl_fn(&self, dst: &TypeExpr, src: &TypeExpr) -> Option<String> {
+        let bd = self.resolve_alias(dst);
+        let bs = self.resolve_alias(src);
+        self.from_impl_fns
+            .get(&(dst.display_name(), src.display_name()))
+            .or_else(|| self.from_impl_fns.get(&(bd.display_name(), bs.display_name())))
+            .or_else(|| self.from_impl_fns.get(&(type_head_name(&bd), type_head_name(&bs))))
+            .cloned()
+    }
+
+    pub(super) fn unique_from_impl_target(&self, src: &TypeExpr) -> Option<(TypeExpr, String)> {
+        let bs = self.resolve_alias(src);
+        let s1 = src.display_name();
+        let s2 = bs.display_name();
+        let s3 = type_head_name(&bs);
+        let mut exact: Vec<(String, String)> = self
+            .from_impl_fns
+            .iter()
+            .filter(|((_, s), _)| s == &s1 || s == &s2)
+            .map(|((d, _), f)| (d.clone(), f.clone()))
+            .collect();
+        exact.sort();
+        exact.dedup();
+        if exact.len() == 1 {
+            return Some((named_ty(&exact[0].0), exact[0].1.clone()));
+        }
+        let mut head: Vec<(String, String)> = self
+            .from_impl_fns
+            .iter()
+            .filter(|((_, s), _)| s == &s3)
+            .map(|((d, _), f)| (d.clone(), f.clone()))
+            .collect();
+        head.sort();
+        head.dedup();
+        if head.len() == 1 {
+            return Some((named_ty(&head[0].0), head[0].1.clone()));
         }
         None
     }

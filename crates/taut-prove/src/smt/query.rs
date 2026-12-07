@@ -199,6 +199,20 @@ impl SmtQuery {
     pub(super) fn find_undefined_callee(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if matches!(field.as_str(), "len" | "byte_len")
+                        && args.is_empty()
+                        && matches!(
+                            &target.kind,
+                            ExprKind::Ident(_)
+                                | ExprKind::List(_)
+                                | ExprKind::Str(_)
+                                | ExprKind::Field { .. }
+                        )
+                    {
+                        return None;
+                    }
+                }
                 if let ExprKind::Ident(fname) = &callee.kind {
                     if !Self::is_builtin_smt_fn(fname) && !self.pure_fns.contains_key(fname) {
                         return Some(fname.clone());
@@ -1004,6 +1018,20 @@ impl SmtQuery {
                 ok
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if matches!(field.as_str(), "len" | "byte_len")
+                        && args.is_empty()
+                        && matches!(
+                            &target.kind,
+                            ExprKind::Ident(_)
+                                | ExprKind::List(_)
+                                | ExprKind::Str(_)
+                                | ExprKind::Field { .. }
+                        )
+                    {
+                        return true;
+                    }
+                }
                 if let ExprKind::Ident(fname) = &callee.kind {
                     if fname == "len"
                         && args.len() == 1

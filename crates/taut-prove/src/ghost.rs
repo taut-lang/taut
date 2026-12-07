@@ -1182,7 +1182,41 @@ impl<'a> GhostAnalyzer<'a> {
                         }
                     }
                 }
-                Stmt::Break { span } | Stmt::Continue { span } => {
+                Stmt::Break { span, value, .. } => {
+                    if pc_ghost || in_ghost_sink {
+                        self.emit_e0703(
+                            *span,
+                            format!(
+                                "ghost field cannot influence loop control flow (`break`/`continue`) in `{}`",
+                                fn_name
+                            ),
+                            "non-interference forbids ghost state from altering runtime loop termination",
+                        );
+                    }
+                    if let Some(v) = value {
+                        let vinfo = self.check_expr(
+                            v,
+                            fn_name,
+                            var_tys,
+                            tainted,
+                            pc_ghost,
+                            in_ghost_sink,
+                            false,
+                        );
+                        block_side_effect |= vinfo.side_effect;
+                        if vinfo.ghost && !pc_ghost && !in_ghost_sink {
+                            self.emit_e0703(
+                                *span,
+                                format!(
+                                    "ghost field value cannot escape via `break` in production function `{}`",
+                                    fn_name
+                                ),
+                                "ghost fields are erased from runtime layout and cannot affect production values",
+                            );
+                        }
+                    }
+                }
+                Stmt::Continue { span, .. } => {
                     if pc_ghost || in_ghost_sink {
                         self.emit_e0703(
                             *span,
@@ -1855,6 +1889,12 @@ fn bind_pattern_taint(pat: &Pattern, tainted: &mut BTreeSet<String>) {
                 bind_pattern_taint(p, tainted);
             }
         }
+        Pattern::Bind { name, pat, .. } => {
+            if name != "_" {
+                tainted.insert(name.clone());
+            }
+            bind_pattern_taint(pat, tainted);
+        }
         _ => {}
     }
 }
@@ -1878,6 +1918,10 @@ fn clear_pattern_taint(pat: &Pattern, tainted: &mut BTreeSet<String>) {
             for (_, p) in fields {
                 clear_pattern_taint(p, tainted);
             }
+        }
+        Pattern::Bind { name, pat, .. } => {
+            tainted.remove(name);
+            clear_pattern_taint(pat, tainted);
         }
         _ => {}
     }

@@ -111,6 +111,13 @@ pub(super) fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>
                 collect_pattern_bindings(p, out);
             }
         }
+        Pattern::Bind { name, pat, .. } => {
+            if name != "_" {
+                out.insert(name.clone());
+            }
+            collect_pattern_bindings(pat, out);
+        }
+        Pattern::Range { .. } => {}
         _ => {}
     }
 }
@@ -150,6 +157,10 @@ pub(super) fn rewrite_pattern_bindings(
                 rewrite_pattern_bindings(p, bindings, vis);
             }
         }
+        Pattern::Bind { pat, .. } => {
+            rewrite_pattern_bindings(pat, bindings, vis);
+        }
+        Pattern::Range { .. } => {}
         _ => {}
     }
 }
@@ -291,6 +302,9 @@ pub(super) fn rewrite_item_bindings(
         Item::Interface(iface) => {
             rewrite_attrs(&mut iface.attrs, bindings, vis, attr_diags);
             rewrite_type_param_bounds(&mut iface.type_param_bounds, bindings);
+            for sup in &mut iface.supertraits {
+                rewrite_type_bindings(sup, bindings, vis);
+            }
             for m in &mut iface.methods {
                 rewrite_attrs(&mut m.attrs, bindings, vis, attr_diags);
                 rewrite_type_param_bounds(&mut m.type_param_bounds, bindings);
@@ -428,6 +442,7 @@ pub(super) fn rewrite_block_bindings(
             Stmt::Return { value: Some(e), .. }
             | Stmt::Assert { cond: e, .. }
             | Stmt::Expr { expr: e, .. } => rewrite_expr_bindings(e, bindings, vis, &locals),
+            Stmt::Break { value: Some(e), .. } => rewrite_expr_bindings(e, bindings, vis, &locals),
             Stmt::Mutate { body, .. }
             | Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
@@ -655,6 +670,12 @@ pub(super) fn rewrite_expr_bindings(
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             rewrite_block_bindings(b, bindings, vis, locals)
+        }
+        ExprKind::Loop { invariants, body, .. } => {
+            for inv in invariants {
+                rewrite_expr_bindings(inv, bindings, vis, locals);
+            }
+            rewrite_block_bindings(body, bindings, vis, locals);
         }
         _ => {}
     }

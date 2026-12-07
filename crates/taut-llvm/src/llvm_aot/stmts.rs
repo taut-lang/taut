@@ -2323,24 +2323,75 @@ impl<'a> LlvmFnGen<'a> {
                     last = v;
                     break;
                 }
-                Stmt::Break { .. } => {
-                    let (exit_lbl, rc_depth, temp_depth) = self
-                        .loop_stack
-                        .last()
-                        .map(|l| (l.exit_lbl.clone(), l.rc_scope_depth, l.temp_scope_depth))
-                        .ok_or_else(|| "`break` used outside of `while` loop".to_string())?;
+                Stmt::Break { label, value, .. } => {
+                    let target = if let Some(lbl) = label {
+                        self.loop_stack
+                            .iter()
+                            .rev()
+                            .find(|l| l.label.as_deref() == Some(lbl.as_str()))
+                    } else {
+                        self.loop_stack.last()
+                    };
+                    let (exit_lbl, rc_depth, temp_depth, res_slot, res_is_rc, res_expected) = target
+                        .map(|l| {
+                            (
+                                l.exit_lbl.clone(),
+                                l.rc_scope_depth,
+                                l.temp_scope_depth,
+                                l.res_slot.clone(),
+                                l.res_is_rc,
+                                l.res_expected.clone(),
+                            )
+                        })
+                        .ok_or_else(|| "`break` used outside of loop".to_string())?;
+                    if let Some(vexpr) = value {
+                        if let Some(ref rslot) = res_slot {
+                            let val = if res_is_rc {
+                                self.lower_expr_owned(vexpr, res_expected.as_ref())?
+                            } else {
+                                let mut btemps = Vec::new();
+                                let v = self.lower_expr_borrowed_expected(
+                                    vexpr,
+                                    res_expected.as_ref(),
+                                    &mut btemps,
+                                )?;
+                                if !self.terminated {
+                                    self.flush_temps(&btemps);
+                                }
+                                v
+                            };
+                            if self.terminated {
+                                break;
+                            }
+                            self.code.push_str(&format!(
+                                "  store i64 {}, ptr {}\n",
+                                val, rslot
+                            ));
+                        } else {
+                            let _ = self.lower_expr_discarded(vexpr)?;
+                            if self.terminated {
+                                break;
+                            }
+                        }
+                    }
                     self.emit_cleanup_temp_scopes_from(temp_depth);
                     self.emit_cleanup_scopes_from(rc_depth, None);
                     self.code.push_str(&format!("  br label %{}\n", exit_lbl));
                     self.terminated = true;
                     break;
                 }
-                Stmt::Continue { .. } => {
-                    let (hdr_lbl, rc_depth, temp_depth) = self
-                        .loop_stack
-                        .last()
+                Stmt::Continue { label, .. } => {
+                    let target = if let Some(lbl) = label {
+                        self.loop_stack
+                            .iter()
+                            .rev()
+                            .find(|l| l.label.as_deref() == Some(lbl.as_str()))
+                    } else {
+                        self.loop_stack.last()
+                    };
+                    let (hdr_lbl, rc_depth, temp_depth) = target
                         .map(|l| (l.hdr_lbl.clone(), l.rc_scope_depth, l.temp_scope_depth))
-                        .ok_or_else(|| "`continue` used outside of `while` loop".to_string())?;
+                        .ok_or_else(|| "`continue` used outside of loop".to_string())?;
                     self.emit_cleanup_temp_scopes_from(temp_depth);
                     self.emit_cleanup_scopes_from(rc_depth, None);
                     self.code.push_str(&format!("  br label %{}\n", hdr_lbl));
@@ -2362,7 +2413,7 @@ impl<'a> LlvmFnGen<'a> {
                         ok, c, ok, cl, fl, fl, span.line, cl, cl
                     ));
                 }
-                Stmt::While { cond, body, .. } => {
+                Stmt::While { label, cond, body, .. } => {
                     // Guarded loop-invariant `rc_ensure_unique` hoisting:
                     // When `cond` is side-effect-free and `body` mutates `xs[i] = ...` or
                     // `rec.field[i] = ...` without ever aliasing or reassigning those containers,
@@ -2574,10 +2625,14 @@ impl<'a> LlvmFnGen<'a> {
                     }
 
                     self.loop_stack.push(LlvmLoopCtx {
+                        label: label.clone(),
                         hdr_lbl: hdr.clone(),
                         exit_lbl: ex.clone(),
                         rc_scope_depth: self.rc_scopes.len(),
                         temp_scope_depth: self.temp_rc_scopes.len(),
+                        res_slot: None,
+                        res_is_rc: false,
+                        res_expected: None,
                     });
                     let _ = self.lower_block(body, false, None)?;
                     self.loop_stack.pop();

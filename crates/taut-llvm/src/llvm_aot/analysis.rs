@@ -98,6 +98,7 @@ pub(super) fn count_ident_occurrences_expr(e: &Expr, name: &str) -> usize {
                     .sum::<usize>()
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) => count_ident_occurrences_block(b, name),
+        ExprKind::Loop { body, .. } => count_ident_occurrences_block(body, name).saturating_mul(2),
         _ => 1,
     }
 }
@@ -1195,6 +1196,7 @@ pub(super) fn pattern_mentions_name(pat: &Pattern, name: &str) -> bool {
         Pattern::Record { fields, .. } => {
             fields.iter().any(|(_, p)| pattern_mentions_name(p, name))
         }
+        Pattern::Bind { name: bn, pat, .. } => bn == name || pattern_mentions_name(pat, name),
         _ => false,
     }
 }
@@ -1763,6 +1765,7 @@ pub(super) fn pattern_binds_name(pat: &Pattern, name: &str) -> bool {
         Pattern::Record { fields, .. } => {
             fields.iter().any(|(_, p)| pattern_binds_name(p, name))
         }
+        Pattern::Bind { name: bn, pat, .. } => bn == name || pattern_binds_name(pat, name),
         _ => false,
     }
 }
@@ -2013,6 +2016,7 @@ pub(super) fn expr_pod_var_safe(
             records,
             alias_bases,
         ),
+        ExprKind::Loop { .. } => false,
         ExprKind::Match { scrutinee, arms } => {
             if !expr_pod_var_safe(var, scrutinee, non_escaping_pod_params, var_types, records, alias_bases) {
                 return false;
