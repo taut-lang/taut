@@ -4,6 +4,7 @@
 //! Purely depends on `taut-syntax` and `taut-mir` (zero circular dependency with
 //! `taut-verify`'s typechecker; 100% `wasm32-unknown-unknown` compatible).
 
+pub mod dep_kernel;
 pub mod diag;
 pub mod ghost;
 pub mod l0;
@@ -15,6 +16,11 @@ pub mod proof_kernel;
 pub mod smt;
 pub mod sync_solver;
 
+pub use dep_kernel::{
+    CtorDecl, DEP_KERNEL_CERT_FORMAT, DefDecl, DepKernelCertBundle, EnvEntry, InductiveDecl,
+    KernelDecl, KernelEnv, KernelError, Level, LocalCtx, RecursorInfo, RecursorRule, Term,
+    compute_dep_kernel_bundle_sha256, export_dep_kernel_bundle, verify_dep_kernel_bundle_dir,
+};
 pub use diag::{CastVerdict, Diagnostic, ProofRecord, ProofTier};
 pub use l0::AffineFloat;
 pub use lean4::{

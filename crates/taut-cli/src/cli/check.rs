@@ -692,7 +692,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
         }
     }
     let Some(dir) = dir_arg else {
-        eprintln!("usage: taut verify-proofs <proof_dir> [--solver kernel|lean4|z3|cvc5|all|auto]");
+        eprintln!("usage: taut verify-proofs <proof_dir> [--solver kernel|dep-kernel|lean4|z3|cvc5|all|auto]");
         return ExitCode::from(2);
     };
     match taut_verify::verify_proof_certificates_dir(Path::new(dir), solver) {

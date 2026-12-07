@@ -5,7 +5,9 @@ pub mod gpu_graph;
 pub mod gpu_writes;
 pub mod mir;
 
-pub use taut_prove::{ghost, l0, lean4, mir_verify, modelcheck, proof_kernel, smt, sync_solver};
+pub use taut_prove::{
+    dep_kernel, ghost, l0, lean4, mir_verify, modelcheck, proof_kernel, smt, sync_solver,
+};
 pub use taut_prove::lean4::{
     LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportOutput, Lean4Manifest, Lean4ObligationEntry,
     Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,

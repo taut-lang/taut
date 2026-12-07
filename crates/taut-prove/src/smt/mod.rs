@@ -148,6 +148,13 @@ pub fn verify_proof_certificates_dir(
     if solver == "kernel" {
         return crate::proof_kernel::verify_kernel_proof_bundle_dir(dir);
     }
+    if solver == "dep-kernel"
+        || (solver == "auto"
+            && dir.join("dep_kernel_proofs.json").is_file()
+            && !dir.join("proof_manifest.json").is_file())
+    {
+        return crate::dep_kernel::verify_dep_kernel_bundle_dir(dir);
+    }
     if solver == "lean4"
         || (solver == "auto"
             && dir.join("lean4_manifest.json").is_file()
@@ -155,7 +162,7 @@ pub fn verify_proof_certificates_dir(
     {
         return crate::lean4::verify_lean4_certificates_dir(dir);
     }
-    Err("independent SMT proof auditing requires a native z3/cvc5 binary (use `--solver kernel` or `--solver lean4` in WASM)".into())
+    Err("independent SMT proof auditing requires a native z3/cvc5 binary (use `--solver kernel`, `dep-kernel`, or `lean4` in WASM)".into())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -165,6 +172,13 @@ pub fn verify_proof_certificates_dir(
 ) -> Result<ProofAuditReport, String> {
     if solver == "kernel" {
         return crate::proof_kernel::verify_kernel_proof_bundle_dir(dir);
+    }
+    if solver == "dep-kernel"
+        || (solver == "auto"
+            && dir.join("dep_kernel_proofs.json").is_file()
+            && !dir.join("proof_manifest.json").is_file())
+    {
+        return crate::dep_kernel::verify_dep_kernel_bundle_dir(dir);
     }
     if solver == "lean4"
         || (solver == "auto"
