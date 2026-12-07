@@ -27,8 +27,14 @@ impl LspServer {
         let lines: Vec<&str> = doc.text.lines().collect();
 
         // 1. Subtype-dependent `refine_cast[T](x)` resolved return type hints (`-> Range[2, 6]` vs `-> Result[Range[2, 4], Text]`)
-        for (&byte_off, resolved_ty) in &rep.mir.refine_cast_types {
-            let (l, _) = offset_to_line_col(&doc.text, byte_off);
+        for (nid, resolved_ty) in &rep.mir.refine_cast_types {
+            let Some(sp) = rep.mir.node_spans.get(nid) else {
+                continue;
+            };
+            if sp.file_id != analyzed.active_file_id && sp.file_id != 0 {
+                continue;
+            }
+            let (l, _) = offset_to_line_col(&doc.text, sp.start);
             if let Some(line_str) = lines.get(l as usize) {
                 let end_col = line_str.len() as u32;
                 hints.push(json!({
@@ -69,18 +75,18 @@ impl LspServer {
                             && p.tier == ProofTier::L1Smt
                     })
                     .count();
-                let fn_bounds = rep
-                    .mir
-                    .proved_safe_indices
-                    .iter()
-                    .filter(|&&off| off >= fn_start && off <= fn_end)
-                    .count();
-                let fn_no_ov = rep
-                    .mir
-                    .proved_no_overflow
-                    .iter()
-                    .filter(|&&off| off >= fn_start && off <= fn_end)
-                    .count();
+                let fn_bounds = rep.mir.proved_safe_indices.count_in_span_range(
+                    &rep.mir.node_spans,
+                    analyzed.active_file_id,
+                    fn_start,
+                    fn_end,
+                );
+                let fn_no_ov = rep.mir.proved_no_overflow.count_in_span_range(
+                    &rep.mir.node_spans,
+                    analyzed.active_file_id,
+                    fn_start,
+                    fn_end,
+                );
                 let is_fip = rep.mir.fip_verified_fns.contains(fn_key);
                 let has_farkas = (fn_bounds > 0 || fn_no_ov > 0) && rep.summary.farkas_kernel_audited > 0;
                 if fn_l0 + fn_l1 + fn_bounds + fn_no_ov > 0 || is_fip {
@@ -270,18 +276,18 @@ impl LspServer {
                         }
                     }
                     let proof_count = l0_count + l1_count;
-                    let bounds_elided = rep
-                        .mir
-                        .proved_safe_indices
-                        .iter()
-                        .filter(|&&off| off >= fn_start && off <= fn_end)
-                        .count();
-                    let no_ov_proved = rep
-                        .mir
-                        .proved_no_overflow
-                        .iter()
-                        .filter(|&&off| off >= fn_start && off <= fn_end)
-                        .count();
+                    let bounds_elided = rep.mir.proved_safe_indices.count_in_span_range(
+                        &rep.mir.node_spans,
+                        an.active_file_id,
+                        fn_start,
+                        fn_end,
+                    );
+                    let no_ov_proved = rep.mir.proved_no_overflow.count_in_span_range(
+                        &rep.mir.node_spans,
+                        an.active_file_id,
+                        fn_start,
+                        fn_end,
+                    );
                     let mut badges = Vec::new();
                     if proof_count > 0 {
                         badges.push(format!(

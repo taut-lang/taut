@@ -321,7 +321,7 @@ impl SmtQuery {
                             field: field.clone(),
                         },
                         span: expr.span,
-                    },
+                     id: Default::default() },
                     subst,
                 ) {
                     if let Some(s) = local_sorts.get(&key).or_else(|| self.vars.get(&key)) {
@@ -499,7 +499,7 @@ impl SmtQuery {
                         nc = Expr {
                             kind: ExprKind::Ident(mangled),
                             span: nc.span,
-                        };
+                         id: Default::default() };
                         resolved
                             .into_iter()
                             .map(|r| CallArg {
@@ -580,7 +580,7 @@ impl SmtQuery {
             }
             other => other.clone(),
         };
-        Expr { kind, span: sp }
+        Expr { kind, span: sp , id: Default::default() }
     }
 
     pub fn canonicalize_block_calls_with_subst(
@@ -896,14 +896,14 @@ impl SmtQuery {
                             expr: left.clone(),
                         },
                         span: left.span,
-                    };
+                     id: Default::default() };
                     let nr = Expr {
                         kind: ExprKind::Unary {
                             op: UnOp::Not,
                             expr: right.clone(),
                         },
                         span: right.span,
-                    };
+                     id: Default::default() };
                     let r1 = self.add_premise_expr(&nl, subst);
                     let r2 = self.add_premise_expr(&nr, subst);
                     match (r1, r2) {
@@ -983,7 +983,7 @@ impl SmtQuery {
                             field: field.clone(),
                         },
                         span: expr.span,
-                    },
+                     id: Default::default() },
                     subst,
                 ) {
                     if is_raw || subst.contains_key(&full) || self.vars.contains_key(&full) {

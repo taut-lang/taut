@@ -212,8 +212,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                             }
                         }
                     }
-                    let fb = report.mir.proved_safe_indices.iter().filter(|&&o| o >= s && o <= e).count();
-                    let fo = report.mir.proved_no_overflow.iter().filter(|&&o| o >= s && o <= e).count();
+                    let fb = report.mir.proved_safe_indices.count_in_span_range(&report.mir.node_spans, fid, s, e);
+                    let fo = report.mir.proved_no_overflow.count_in_span_range(&report.mir.node_spans, fid, s, e);
                     let inf = report
                         .mir
                         .fn_summaries

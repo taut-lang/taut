@@ -16,8 +16,8 @@ impl<'a> LlvmFnGen<'a> {
         extern_fns: &'a BTreeMap<String, ExternFnDecl>,
         dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
         vtable_ifaces: &'a BTreeMap<String, String>,
-        proved_safe_indices: &'a BTreeSet<usize>,
-        proved_no_overflow: &'a BTreeSet<usize>,
+        proved_safe_indices: &'a ProofSet,
+        proved_no_overflow: &'a ProofSet,
         non_escaping_vars: &'a BTreeMap<String, BTreeSet<String>>,
         stack_promotable_vars: &'a BTreeMap<String, BTreeSet<String>>,
         last_use_move_spans: &'a BTreeMap<String, BTreeSet<usize>>,
@@ -100,6 +100,7 @@ impl<'a> LlvmFnGen<'a> {
             opt_unboxed_ret: false,
             self_var: None,
             cur_fn_preemptible: false,
+            cur_fn_name: String::new(),
             source_files: &[],
             drop_tags: &EMPTY_DROP_TAGS,
             has_drops: false,
@@ -111,6 +112,18 @@ impl<'a> LlvmFnGen<'a> {
             target_cpu_attr: false,
             terminated: false,
         }
+    }
+
+    #[inline]
+    pub(super) fn is_index_proved_safe(&self, id: NodeId) -> bool {
+        self.proved_safe_indices
+            .contains_for(id, Some(&self.cur_fn_name))
+    }
+
+    #[inline]
+    pub(super) fn is_op_proved_no_overflow(&self, id: NodeId) -> bool {
+        self.proved_no_overflow
+            .contains_for(id, Some(&self.cur_fn_name))
     }
 
     pub(super) fn emit_cstr_ptr_i64(&mut self, s: &str) -> String {
@@ -1761,7 +1774,7 @@ impl<'a> LlvmFnGen<'a> {
                 if self.terminated {
                     return Ok(());
                 }
-                let is_safe = self.proved_safe_indices.contains(&expr.span.start);
+                let is_safe = self.is_index_proved_safe(expr.id);
                 self.emit_flat_pod_load_to_fields_ptr(&t, &i, fields_ptr, nfields, is_safe);
                 self.flush_temps(&itemps);
                 self.flush_temps(&ttemps);
@@ -2501,7 +2514,7 @@ impl<'a> LlvmFnGen<'a> {
                 if f_vty == vec_ty && f_bytes == elem_bytes {
                     let t = self.lower_expr_borrowed(target, temps)?;
                     let idx = self.lower_expr_borrowed(index, temps)?;
-                    let is_safe = self.proved_safe_indices.contains(&expr.span.start);
+                    let is_safe = self.is_index_proved_safe(expr.id);
                     if is_safe {
                         let base = self.fresh_tmp();
                         let data = self.fresh_tmp();
@@ -4632,6 +4645,7 @@ impl<'a> LlvmFnGen<'a> {
             .cloned()
             .unwrap_or_default();
         self.cur_fn_preemptible = llvm_fn_is_preemptible(f);
+        self.cur_fn_name = f.name.clone();
         if f.attrs.iter().any(|a| a.name == "mem.arena") {
             let am = self.fresh_tmp();
             self.code
@@ -4784,6 +4798,7 @@ impl<'a> LlvmFnGen<'a> {
             .cloned()
             .unwrap_or_default();
         self.cur_fn_preemptible = llvm_fn_is_preemptible(f);
+        self.cur_fn_name = f.name.clone();
         self.active_arena_mark = None;
 
         let mut synth_stmts = f.body.stmts.clone();
@@ -4872,6 +4887,7 @@ impl<'a> LlvmFnGen<'a> {
             .cloned()
             .unwrap_or_default();
         self.cur_fn_preemptible = llvm_fn_is_preemptible(f);
+        self.cur_fn_name = f.name.clone();
         self.active_arena_mark = None;
 
         let mut synth_stmts = f.body.stmts.clone();

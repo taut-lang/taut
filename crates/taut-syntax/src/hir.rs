@@ -1,0 +1,266 @@
+//! Typed HIR semantic resolution tables shared downward across `taut-prove`, `taut-verify`,
+//! `taut-lower`, `taut-mir`, `taut-llvm`, `taut-codegen` (Cranelift JIT), and LSP.
+//!
+//! Architecture boundary:
+//!   - `taut-verify` owns type/name/impl resolution and populates `VerifiedHir` keyed by `NodeId`.
+//!   - Downstream backends (`taut-lower`, `taut-mir`, `taut-llvm`, Cranelift JIT) consume
+//!     `VerifiedHir` ONLY from verified (`ok == true`) programs without re-inferring resolved impls.
+//!   - LSP may inspect partial-program semantic tables (`SemanticIndex`) even when `ok == false`.
+
+use crate::ast::{AssignOp, TypeExpr};
+use crate::node_id::NodeId;
+use crate::span::Span;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Authoritative resolution of an indexing / slicing expression `target[index]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum IndexTargetKind {
+    /// Fixed-size array `[T; N]` element read.
+    Array { elem_ty: TypeExpr, len: usize },
+    /// Built-in `List[T]` element read.
+    List { elem_ty: TypeExpr },
+    /// Built-in `Bytes` element read (`bytes_get`).
+    Bytes,
+    /// Built-in `BytesSlice` element read (`slice_get`).
+    BytesSlice,
+    /// Range slice on `Text` (`str_slice`).
+    TextSlice,
+    /// Range slice on `Bytes` (`__bytes_slice_copy`).
+    BytesRangeSlice,
+    /// Range slice on `List[T]` (`list_slice`).
+    ListRangeSlice { elem_ty: TypeExpr },
+    /// User-defined `Index` trait or inherent `index` method dispatch.
+    UserImpl {
+        /// Receiver type as seen by the typechecker (may contain type parameters inside generic fns).
+        receiver_ty: TypeExpr,
+        /// Canonical owner type name where `index` is defined (e.g. `"Grid"`, `"Box"`),
+        /// or `None` when dispatching through a generic type parameter (`T: Index`).
+        impl_owner: Option<String>,
+        /// Resolved method name (`"index"`).
+        method_name: String,
+        /// Resolved receiver type arguments (e.g. `[Int]` for `Box[Int]`).
+        type_args: Vec<TypeExpr>,
+        /// Resolved key type (`Self.Key`).
+        key_ty: TypeExpr,
+        /// Resolved output element type (`Self.Output`).
+        output_ty: TypeExpr,
+        /// Definition span of the resolved `fn index(...)` for LSP go-to-definition.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method_def_span: Option<Span>,
+    },
+}
+
+/// Authoritative HIR record for an `ExprKind::Index` read expression.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedIndexOp {
+    pub node_id: NodeId,
+    pub span: Span,
+    pub receiver_ty: TypeExpr,
+    pub key_ty: TypeExpr,
+    pub output_ty: TypeExpr,
+    pub kind: IndexTargetKind,
+}
+
+/// Authoritative resolution of an indexed assignment `target[index] = v` or `target[index] op= v`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum IndexAssignKind {
+    /// Fixed-size array element write.
+    Array { elem_ty: TypeExpr, len: usize },
+    /// Built-in `List[T]` element write.
+    List { elem_ty: TypeExpr },
+    /// Built-in `Bytes` element write (`bytes_set`).
+    Bytes,
+    /// User-defined `IndexMut` (`index_set`) dispatch (plus `Index::index` for compound `op=`).
+    UserImpl {
+        receiver_ty: TypeExpr,
+        impl_owner: Option<String>,
+        set_method_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        get_method_name: Option<String>,
+        type_args: Vec<TypeExpr>,
+        key_ty: TypeExpr,
+        value_ty: TypeExpr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set_method_def_span: Option<Span>,
+    },
+}
+
+/// Evaluation order and writeback strategy for indexed place mutations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IndexWritebackStrategy {
+    /// Direct local/field place: evaluate index strictly once, mutate receiver in place.
+    DirectPlace,
+    /// Nested or boxed-cell place (`a[i][j] += v`, `grid[k].x = v`):
+    /// evaluate each index strictly once left-to-right, read inner value, apply mutation,
+    /// and write back outwards.
+    ReadModifyWriteBack,
+}
+
+/// Authoritative HIR record for `Stmt::Assign` targeting an `ExprKind::Index`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedIndexAssignOp {
+    /// `NodeId` of the enclosing `Stmt::Assign`.
+    pub stmt_id: NodeId,
+    /// `NodeId` of the LHS `ExprKind::Index` target expression.
+    pub target_node_id: NodeId,
+    pub span: Span,
+    pub op: AssignOp,
+    pub receiver_ty: TypeExpr,
+    pub key_ty: TypeExpr,
+    pub value_ty: TypeExpr,
+    pub kind: IndexAssignKind,
+    pub writeback: IndexWritebackStrategy,
+}
+
+/// Typed HIR resolution side-table populated by `taut-verify` and consumed identically by
+/// `taut-lower`, `taut-mir`, `taut-llvm`, Cranelift JIT, and LSP.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VerifiedHir {
+    /// `ExprKind::Index` `NodeId` -> resolved read/slice operation.
+    #[serde(default)]
+    pub index_ops: BTreeMap<NodeId, ResolvedIndexOp>,
+    /// `Stmt::Assign` `NodeId` -> resolved indexed assignment / writeback operation.
+    #[serde(default)]
+    pub index_assigns: BTreeMap<NodeId, ResolvedIndexAssignOp>,
+}
+
+impl VerifiedHir {
+    pub fn is_empty(&self) -> bool {
+        self.index_ops.is_empty() && self.index_assigns.is_empty()
+    }
+
+    pub fn extend_from(&mut self, other: VerifiedHir) {
+        self.index_ops.extend(other.index_ops);
+        self.index_assigns.extend(other.index_assigns);
+    }
+
+    pub fn remap_ids(&self, map: &BTreeMap<NodeId, NodeId>) -> VerifiedHir {
+        let mut out = VerifiedHir::default();
+        for (k, v) in &self.index_ops {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.index_ops.insert(nk, nv);
+                }
+            }
+        }
+        for (k, v) in &self.index_assigns {
+            if let (Some(&nk), Some(&nt)) = (map.get(k), map.get(&v.target_node_id)) {
+                if nk.is_valid() && nt.is_valid() {
+                    let mut nv = v.clone();
+                    nv.stmt_id = nk;
+                    nv.target_node_id = nt;
+                    out.index_assigns.insert(nk, nv);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn reanchor_from_ordinals(&self, live_ids: &[NodeId]) -> Option<VerifiedHir> {
+        let mut out = VerifiedHir::default();
+        for (k, v) in &self.index_ops {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.index_ops.insert(nk, nv);
+        }
+        for (k, v) in &self.index_assigns {
+            let s_idx = k.0.checked_sub(1)? as usize;
+            let t_idx = v.target_node_id.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(s_idx)?;
+            let nt = *live_ids.get(t_idx)?;
+            if !nk.is_valid() || !nt.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.stmt_id = nk;
+            nv.target_node_id = nt;
+            out.index_assigns.insert(nk, nv);
+        }
+        Some(out)
+    }
+
+    /// Look up the tightest `ResolvedIndexOp` covering `(file_id, byte_offset)` (for LSP).
+    pub fn lookup_index_op_at(&self, file_id: u32, byte_offset: usize) -> Option<&ResolvedIndexOp> {
+        self.index_ops
+            .values()
+            .filter(|op| {
+                op.span.file_id == file_id
+                    && op.span.start <= byte_offset
+                    && byte_offset <= op.span.end
+            })
+            .min_by_key(|op| op.span.end.saturating_sub(op.span.start))
+    }
+
+    /// Look up the tightest `ResolvedIndexAssignOp` covering `(file_id, byte_offset)` (for LSP).
+    pub fn lookup_index_assign_at(
+        &self,
+        file_id: u32,
+        byte_offset: usize,
+    ) -> Option<&ResolvedIndexAssignOp> {
+        self.index_assigns
+            .values()
+            .filter(|op| {
+                op.span.file_id == file_id
+                    && op.span.start <= byte_offset
+                    && byte_offset <= op.span.end
+            })
+            .min_by_key(|op| op.span.end.saturating_sub(op.span.start))
+    }
+}
+
+/// Canonical type mangling shared between `taut-verify` (instantiation-specific `ProofKey`)
+/// and `taut-lower` (generic function monomorphization).
+pub fn mangle_type_for_mono(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            if args.is_empty() {
+                name.clone()
+            } else {
+                let parts: Vec<String> = args.iter().map(mangle_type_for_mono).collect();
+                format!("{}__{}", name, parts.join("_"))
+            }
+        }
+        TypeExpr::Dyn { interface, .. } => format!("dyn_{}", interface),
+        TypeExpr::Tuple(es, _) => {
+            let parts: Vec<String> = es.iter().map(mangle_type_for_mono).collect();
+            format!("tup_{}", parts.join("_"))
+        }
+        TypeExpr::Fn { params, ret, .. } => {
+            let parts: Vec<String> = params.iter().map(mangle_type_for_mono).collect();
+            let r = ret
+                .as_ref()
+                .map(|t| mangle_type_for_mono(t))
+                .unwrap_or_else(|| "Unit".into());
+            format!("fn_{}__to_{}", parts.join("_"), r)
+        }
+        TypeExpr::Array { elem, len, .. } => {
+            format!("arr_{}_{}", mangle_type_for_mono(elem), len)
+        }
+    }
+}
+
+/// Canonical monomorphized function name shared across `taut-verify`, `taut-lower`, `taut-llvm`, and `taut-mir`.
+pub fn mangle_mono_fn_name(
+    tmpl_name: &str,
+    type_params: &[String],
+    subst: &BTreeMap<String, TypeExpr>,
+) -> String {
+    let suffix_parts: Vec<String> = type_params
+        .iter()
+        .map(|tp| {
+            subst
+                .get(tp)
+                .map(mangle_type_for_mono)
+                .unwrap_or_else(|| "Int".into())
+        })
+        .collect();
+    format!("{}__mono__{}", tmpl_name, suffix_parts.join("__"))
+}

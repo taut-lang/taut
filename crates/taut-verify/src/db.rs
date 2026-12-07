@@ -333,7 +333,9 @@ pub fn program_signature_hash(prog: &Program) -> String {
         "comptime_diags:{:?}\ncomptime_artifacts:{:?}\n",
         prog.comptime_diagnostics, prog.comptime_artifacts
     ));
-    sha256_hex(sig_buf.as_bytes())
+    let mut w = Sha256FmtWriter::new();
+    write_span_agnostic_debug(&mut w, &sig_buf);
+    w.finish_hex()
 }
 
 /// Computes per-function body hashes for incremental function-level tracking.
@@ -341,14 +343,16 @@ pub fn program_fn_body_hashes(prog: &Program) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
-            let s = format!("{:?}", f.body);
-            out.insert(f.name.clone(), sha256_hex(s.as_bytes()));
+            let mut w = Sha256FmtWriter::new();
+            write_span_agnostic_debug(&mut w, &format!("{:?}", f.body));
+            out.insert(f.name.clone(), w.finish_hex());
         } else if let Item::Impl(imp) = item {
             for m in &imp.methods {
-                let s = format!("{:?}", m.body);
+                let mut w = Sha256FmtWriter::new();
+                write_span_agnostic_debug(&mut w, &format!("{:?}", m.body));
                 out.insert(
                     format!("{}::{}", imp.target_ty.display_name(), m.name),
-                    sha256_hex(s.as_bytes()),
+                    w.finish_hex(),
                 );
             }
         }
@@ -502,13 +506,13 @@ impl IncrementalDb {
 }
 
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
-/// Bump whenever verifier semantics change (e.g. IEEE-754 float SMT / L0 / Fail-Closed rules)
-/// so previously cached PASS reports from older verifier versions are never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v19";
+/// Bump whenever verifier semantics or proof attribution change so previously cached PASS
+/// reports from older verifier versions are explicitly invalidated and never reused.
+pub const VERIFY_CACHE_VERSION: &str = "v20";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v7";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v8";
 const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 2048;
@@ -589,23 +593,71 @@ fn item_bucket_prefix(item: &Item, prog: &Program) -> String {
 }
 
 /// Feeds a `Debug`-formatted AST string into `w` while stripping byte/line/col coordinates from
-/// `Span { start: N, end: N, line: N, col: N, file_id: F }` (preserving `file_id` for visibility!).
-/// This ensures editing a function body in one file (shifting lines/offsets below it) NEVER
-/// spuriously invalidates `fn_env_hash` for unchanged functions in other files or above the edit.
+/// `Span { start: N, end: N, line: N, col: N, file_id: F }` (preserving `file_id` for visibility!)
+/// AND stripping per-compilation `NodeId(N)` values.
+/// This ensures editing a function body in one file NEVER spuriously invalidates `fn_env_hash`
+/// or `program_signature_hash` for unchanged functions in other files or above the edit.
 fn write_span_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
     let bytes = s.as_bytes();
-    let needle = b"Span { start: ";
+    let span_needle = b"Span { start: ";
+    let node_needle = b"NodeId(";
     let mut i = 0;
     let mut last_flush = 0;
-    while i + needle.len() <= bytes.len() {
-        if &bytes[i..i + needle.len()] == needle {
-            if let Some((end_pos, fid_slice)) = parse_debug_span_tail(s, i + needle.len()) {
+    while i < bytes.len() {
+        if i + span_needle.len() <= bytes.len() && &bytes[i..i + span_needle.len()] == span_needle {
+            if let Some((end_pos, fid_slice)) = parse_debug_span_tail(s, i + span_needle.len()) {
                 if i > last_flush {
                     w.0.update(&bytes[last_flush..i]);
                 }
                 w.0.update(b"Span(f=");
                 w.0.update(fid_slice.as_bytes());
                 w.0.update(b")");
+                i = end_pos;
+                last_flush = end_pos;
+                continue;
+            }
+        } else if i + node_needle.len() <= bytes.len()
+            && &bytes[i..i + node_needle.len()] == node_needle
+        {
+            let rest = &s[i + node_needle.len()..];
+            let nd = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if nd > 0 && rest[nd..].starts_with(')') {
+                if i > last_flush {
+                    w.0.update(&bytes[last_flush..i]);
+                }
+                w.0.update(b"NodeId(_)");
+                let end_pos = i + node_needle.len() + nd + 1;
+                i = end_pos;
+                last_flush = end_pos;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if last_flush < bytes.len() {
+        w.0.update(&bytes[last_flush..]);
+    }
+}
+
+/// Feeds a `Debug`-formatted AST string into `w` while stripping ONLY per-compilation `NodeId(N)`
+/// values (preserving `Span` coordinates so cached span-keyed diagnostics/LSP metadata stay exact
+/// while cross-file edits that shift global `NodeId` counters still hit `fn_v8` cache and
+/// re-associate proofs by item-local pre-order node ordinal!).
+fn write_node_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
+    let bytes = s.as_bytes();
+    let node_needle = b"NodeId(";
+    let mut i = 0;
+    let mut last_flush = 0;
+    while i + node_needle.len() <= bytes.len() {
+        if &bytes[i..i + node_needle.len()] == node_needle {
+            let rest = &s[i + node_needle.len()..];
+            let nd = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if nd > 0 && rest[nd..].starts_with(')') {
+                if i > last_flush {
+                    w.0.update(&bytes[last_flush..i]);
+                }
+                w.0.update(b"NodeId(_)");
+                let end_pos = i + node_needle.len() + nd + 1;
                 i = end_pos;
                 last_flush = end_pos;
                 continue;
@@ -1261,9 +1313,74 @@ pub(crate) fn compute_fn_item_key(env: &FnEnvIndex, item: &Item, prog: &Program)
     for (cid, bh) in dep_pures {
         let _ = writeln!(w, "dep_pure:{}:{}", cid, bh);
     }
-    let _ = writeln!(w, "{:?}", item);
+    let item_dbg = format!("{:?}", item);
+    write_node_id_agnostic_debug(&mut w, &item_dbg);
     let hex = w.finish_hex();
     format!("{}__{}", item_bucket_prefix(item, prog), &hex[..32])
+}
+
+/// Converts all `NodeId`s in `delta` into item-local 1-based pre-order ordinals so cached entries
+/// remain valid across edits/processes even when global `NodeId` numbering shifts.
+fn relativize_delta_for_item(delta: &ItemCheckDelta, item: &Item) -> ItemCheckDelta {
+    let live_ids = taut_syntax::collect_item_node_ids(item);
+    let mut to_ordinal = BTreeMap::new();
+    for (idx, &nid) in live_ids.iter().enumerate() {
+        if nid.is_valid() {
+            to_ordinal.insert(nid, taut_syntax::NodeId((idx as u32) + 1));
+        }
+    }
+    let mut out = delta.clone();
+    out.expected_node_count = live_ids.len();
+    out.proved_safe_indices = delta.proved_safe_indices.remap_ids(&to_ordinal);
+    out.proved_no_overflow = delta.proved_no_overflow.remap_ids(&to_ordinal);
+    out.proved_nonzero_divs = delta.proved_nonzero_divs.remap_ids(&to_ordinal);
+    out.infallible_casts = delta.infallible_casts.remap_ids(&to_ordinal);
+    out.refine_cast_types = delta
+        .refine_cast_types
+        .iter()
+        .filter_map(|(k, v)| to_ordinal.get(k).map(|&nk| (nk, v.clone())))
+        .collect();
+    out.hir = delta.hir.remap_ids(&to_ordinal);
+    out
+}
+
+/// Re-anchors cached item-local pre-order ordinals back to the current compilation's live `NodeId`s.
+/// Returns `None` (fail-closed cache miss) if the item's node structure does not match exactly.
+fn reanchor_delta_for_item(delta: &ItemCheckDelta, item: &Item) -> Option<ItemCheckDelta> {
+    let live_ids = taut_syntax::collect_item_node_ids(item);
+    if delta.expected_node_count != live_ids.len() {
+        return None;
+    }
+    let mut out = delta.clone();
+    out.proved_safe_indices = delta.proved_safe_indices.reanchor_from_ordinals(&live_ids)?;
+    out.proved_no_overflow = delta.proved_no_overflow.reanchor_from_ordinals(&live_ids)?;
+    out.proved_nonzero_divs = delta.proved_nonzero_divs.reanchor_from_ordinals(&live_ids)?;
+    out.infallible_casts = delta.infallible_casts.reanchor_from_ordinals(&live_ids)?;
+    let mut new_rc = BTreeMap::new();
+    for (k, v) in &delta.refine_cast_types {
+        let idx = k.0.checked_sub(1)? as usize;
+        let live = *live_ids.get(idx)?;
+        if !live.is_valid() {
+            return None;
+        }
+        new_rc.insert(live, v.clone());
+    }
+    out.refine_cast_types = new_rc;
+    out.hir = delta.hir.reanchor_from_ordinals(&live_ids)?;
+    Some(out)
+}
+
+pub(crate) fn load_fn_delta_cached_for_item(key: &str, item: &Item) -> Option<ItemCheckDelta> {
+    let raw = load_fn_delta_cached(key)?;
+    reanchor_delta_for_item(&raw, item)
+}
+
+pub(crate) fn store_fn_delta_cached_for_item(key: &str, item: &Item, delta: &ItemCheckDelta) {
+    if fn_mem_cache_disabled() || !delta.diagnostics.is_empty() {
+        return;
+    }
+    let rel = relativize_delta_for_item(delta, item);
+    store_fn_delta_cached(key, &rel);
 }
 
 pub(crate) fn load_fn_delta_cached(key: &str) -> Option<ItemCheckDelta> {

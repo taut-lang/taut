@@ -1,0 +1,538 @@
+//! Stage 2 Architecture Acceptance Suite:
+//! 1. Multi-file identical byte-offset proof isolation (negative soundness test: zero cross-file elision)
+//! 2. Macro-expanded nodes sharing call-site span get distinct `NodeId`s, `NodeProvenance`, & independent proofs
+//! 3. Generic instantiation proof separation (`ProofKey { node_id, inst }`) with 3-way MIR/JIT/AOT parity
+//! 4. Cross-edit verification cache re-association & explicit invalidation of legacy v19/fn_v7 caches
+//! 5. Complete Typed HIR vertical slice for `Index` / `IndexMut` (generic receivers, side-effectful indices
+//!    evaluated strictly once, nested writebacks `a[i][j] += v` & `xs[i].push(v)`) with 3-way MIR/JIT/AOT parity.
+
+use taut_codegen::JitProgram;
+use taut_llvm::llvm_aot::{
+    BuildOptions, compile_with_options, emit_llvm_ir_with_build_options,
+};
+use taut_lower::lower_interfaces::prepare_program_for_codegen_with_mir;
+use taut_mir::{eval_mir_fn, lower_program_to_ssa_mir};
+use taut_syntax::{
+    Expr, ExprKind, IndexAssignKind, IndexTargetKind, Item, NodeId, Program, Stmt,
+    assign_node_ids, parse, parse_with_file_id,
+};
+use taut_verify::db::VERIFY_CACHE_VERSION;
+use taut_verify::{check_program, check_program_cached_on_disk};
+
+fn collect_index_nodes_in_fn(prog: &Program, fn_name: &str) -> Vec<(NodeId, usize, u32)> {
+    fn visit_expr(e: &Expr, out: &mut Vec<(NodeId, usize, u32)>) {
+        if let ExprKind::Index { target, index } = &e.kind {
+            out.push((e.id, e.span.start, e.span.file_id));
+            visit_expr(target, out);
+            visit_expr(index, out);
+            return;
+        }
+        match &e.kind {
+            ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+                visit_expr(left, out);
+                visit_expr(right, out);
+            }
+            ExprKind::Unary { expr: i, .. }
+            | ExprKind::Cast { expr: i, .. }
+            | ExprKind::TryCast { expr: i, .. }
+            | ExprKind::Field { target: i, .. }
+            | ExprKind::TupleIndex { target: i, .. }
+            | ExprKind::Try(i) => visit_expr(i, out),
+            ExprKind::Call { callee, args } => {
+                visit_expr(callee, out);
+                for a in args {
+                    visit_expr(&a.value, out);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => visit_block(b, out),
+            ExprKind::If { cond, then_block, else_branch } => {
+                visit_expr(cond, out);
+                visit_block(then_block, out);
+                if let Some(eb) = else_branch {
+                    visit_expr(eb, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit_block(b: &taut_syntax::Block, out: &mut Vec<(NodeId, usize, u32)>) {
+        for s in &b.stmts {
+            match s {
+                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => visit_expr(value, out),
+                Stmt::Assign { target, value, .. } => {
+                    visit_expr(target, out);
+                    visit_expr(value, out);
+                }
+                Stmt::Return { value: Some(v), .. } | Stmt::Expr { expr: v, .. } => visit_expr(v, out),
+                Stmt::While { cond, body, .. } => {
+                    visit_expr(cond, out);
+                    visit_block(body, out);
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &b.tail {
+            visit_expr(t, out);
+        }
+    }
+    let mut out = Vec::new();
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            if f.name == fn_name {
+                visit_block(&f.body, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn extract_llvm_fn_body<'a>(ir: &'a str, fn_name: &str) -> &'a str {
+    let needle_a = format!("@taut_fn_{}(", fn_name);
+    let needle_b = format!("@{}(", fn_name);
+    let start = ir
+        .lines()
+        .scan(0usize, |off, line| {
+            let cur = *off;
+            *off += line.len() + 1;
+            Some((cur, line))
+        })
+        .find(|(_, line)| {
+            line.starts_with("define ") && (line.contains(&needle_a) || line.contains(&needle_b))
+        })
+        .map(|(off, _)| off)
+        .unwrap_or_else(|| panic!("missing LLVM function `{}` in IR", fn_name));
+    let rest = &ir[start..];
+    let end = rest.find("\n}\n").map(|i| i + 3).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+#[test]
+fn multi_file_same_byte_offset_never_elides_unsafe_bounds_check() {
+    // Engineer file_a (file_id=0) and file_b (file_id=1) so `xs[i]` sits at the EXACT SAME byte offset `span.start`!
+    let src_a = "pub fn safe_get(xs List[Int], i Int) Int requires i >= 0 && i < len(xs) { xs[i] }\n";
+    let src_b = "pub fn unck_get(xs List[Int], i Int) Int                                { xs[i] }\n";
+    assert_eq!(
+        src_a.find("xs[i]"),
+        src_b.find("xs[i]"),
+        "fixture must place both `xs[i]` at identical byte offset"
+    );
+
+    let mut prog_a = parse_with_file_id(src_a, 0).expect("parse file_a");
+    let prog_b = parse_with_file_id(src_b, 1).expect("parse file_b");
+    prog_a.items.extend(prog_b.items);
+    prog_a.source_files = vec!["file_a.taut".into(), "file_b.taut".into()];
+    prog_a.file_packages = vec![0, 0];
+    prog_a.file_pkg_roots = vec![0, 0];
+    assign_node_ids(&mut prog_a);
+
+    let safe_nodes = collect_index_nodes_in_fn(&prog_a, "safe_get");
+    let unck_nodes = collect_index_nodes_in_fn(&prog_a, "unck_get");
+    assert_eq!(safe_nodes.len(), 1);
+    assert_eq!(unck_nodes.len(), 1);
+    let (safe_id, safe_off, safe_fid) = safe_nodes[0];
+    let (unck_id, unck_off, unck_fid) = unck_nodes[0];
+    assert_eq!(safe_off, unck_off, "both files share exact byte offset");
+    assert_ne!(safe_fid, unck_fid, "different file_ids");
+    assert_ne!(safe_id, unck_id, "NodeIds MUST be distinct across files");
+
+    let rep = check_program(&prog_a);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    assert!(
+        rep.mir.proved_safe_indices.contains_for(safe_id, Some("safe_get")),
+        "safe_get xs[i] must be proved safe"
+    );
+    assert!(
+        !rep.mir.proved_safe_indices.contains_for(unck_id, Some("unck_get")),
+        "unck_get xs[i] at identical byte offset MUST NOT inherit safe_get proof!"
+    );
+
+    // Inspect LLVM IR: safe_get MUST elide bounds panic, while unck_get MUST retain bounds panic!
+    let mut opts = BuildOptions::default();
+    opts.apply_verified_mir(&rep.mir);
+    let ir = emit_llvm_ir_with_build_options(&prog_a, &opts).expect("emit LLVM IR");
+    let safe_ir = extract_llvm_fn_body(&ir, "safe_get");
+    let unck_ir = extract_llvm_fn_body(&ir, "unck_get");
+    assert!(
+        safe_ir.contains("@__tn_list_get_unchecked(") && !safe_ir.contains("@__tn_list_get("),
+        "safe_get should elide bounds check in LLVM IR:\n{}",
+        safe_ir
+    );
+    assert!(
+        unck_ir.contains("@__tn_list_get(") && !unck_ir.contains("@__tn_list_get_unchecked("),
+        "unck_get MUST retain runtime bounds check in LLVM IR:\n{}",
+        unck_ir
+    );
+}
+
+#[test]
+fn macro_expanded_nodes_have_independent_node_ids_provenance_and_proofs() {
+    let src = r#"
+macro read_two(xs, a, b) {
+    quote expr { xs[a] + xs[b] }
+}
+
+pub fn mixed_macro(xs List[Int], i Int, j Int) Int
+    requires i >= 0 && i < len(xs)
+{
+    read_two!(xs, i, j)
+}
+"#;
+    let prog = parse(src).expect("parse macro fixture");
+    let idx_nodes = collect_index_nodes_in_fn(&prog, "mixed_macro");
+    assert_eq!(idx_nodes.len(), 2, "macro must expand to two distinct Index nodes");
+    let (id_a, _, _) = idx_nodes[0];
+    let (id_b, _, _) = idx_nodes[1];
+    assert_ne!(id_a, id_b, "expanded macro nodes must have independent NodeIds");
+    assert!(
+        prog.node_provenance.contains_key(&id_a) && prog.node_provenance.contains_key(&id_b),
+        "expanded macro nodes must retain expansion provenance: {:?}",
+        prog.node_provenance
+    );
+    assert!(
+        prog.node_provenance[&id_a].expansion_call_span.is_some(),
+        "provenance must record macro call-site span"
+    );
+
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    assert!(
+        rep.mir.proved_safe_indices.contains_for(id_a, Some("mixed_macro")),
+        "xs[i] (in-bounds) must be proved safe"
+    );
+    assert!(
+        !rep.mir.proved_safe_indices.contains_for(id_b, Some("mixed_macro")),
+        "xs[j] (unproved) sharing macro call-site span MUST NOT inherit xs[i] proof!"
+    );
+
+    let mut opts = BuildOptions::default();
+    opts.apply_verified_mir(&rep.mir);
+    let ir = emit_llvm_ir_with_build_options(&prog, &opts).expect("emit LLVM IR");
+    let fn_ir = extract_llvm_fn_body(&ir, "mixed_macro");
+    assert!(
+        fn_ir.contains("@__tn_list_get_unchecked(") && fn_ir.contains("@__tn_list_get("),
+        "mixed_macro must elide xs[i] (`@__tn_list_get_unchecked`) AND retain bounds check for unproved xs[j] (`@__tn_list_get`):\n{}",
+        fn_ir
+    );
+}
+
+#[test]
+fn generic_instantiation_proofs_are_isolated_per_concrete_type_arg() {
+    let src = r#"
+type Small = Int where self >= 0 && self <= 10
+type Big = Int where self >= 0 && self <= 100
+type Tiny = Int where self >= 0 && self <= 5
+
+pub fn narrow[T](x Small) Result[T, Text] {
+    x as? T
+}
+
+pub fn run_all() Int {
+    let s Small = 8
+    let a = match narrow[Big](s) {
+        Ok(v) => v as Int
+        Err(_) => -100
+    }
+    let b = match narrow[Tiny](s) {
+        Ok(v) => v as Int
+        Err(_) => 77
+    }
+    a * 100 + b
+}
+
+pub fn main() Int {
+    run_all()
+}
+"#;
+    let prog = parse(src).expect("parse generic cast fixture");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // Find the TryCast NodeId inside `narrow`
+    let mut try_cast_id = NodeId::DUMMY;
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            if f.name == "narrow" {
+                if let Some(tail) = &f.body.tail {
+                    if matches!(tail.kind, ExprKind::TryCast { .. }) {
+                        try_cast_id = tail.id;
+                    }
+                }
+            }
+        }
+    }
+    assert!(try_cast_id.is_valid(), "must find TryCast NodeId");
+    assert!(
+        !rep.mir.infallible_casts.contains_for(try_cast_id, None),
+        "generic `x as? T` MUST NOT be marked polymorphically infallible!"
+    );
+    assert!(
+        rep.mir.infallible_casts.contains_for(try_cast_id, Some("narrow__mono__Big")),
+        "`narrow[Big]` (`Small <: Big`) must be proved infallible for `narrow__mono__Big`"
+    );
+    assert!(
+        !rep.mir.infallible_casts.contains_for(try_cast_id, Some("narrow__mono__Tiny")),
+        "`narrow[Tiny]` (`Small` not `<= 5`) MUST NOT be marked infallible for `narrow__mono__Tiny`"
+    );
+
+    // 3-Way Execution Parity: MIR == Cranelift JIT == LLVM AOT (expected 8 * 100 + 77 = 877)
+    let prepared = prepare_program_for_codegen_with_mir(&prog, Some(&rep.mir), |_| Ok(()))
+        .expect("lower generic cast fixture");
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    let mir_val = eval_mir_fn(&mir_prog, "run_all", &[]).expect("MIR eval");
+    assert_eq!(format!("{:?}", mir_val), "Int(877)");
+
+    let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), rep.verified_hir())
+        .expect("JIT compile");
+    let jit_val = jit.call_0("main").expect("JIT exec");
+    assert_eq!(jit_val, 877);
+
+    let tmp_bin = std::env::temp_dir().join(format!(
+        "taut_stage2_gen_inst_{}",
+        std::process::id()
+    ));
+    let mut opts = BuildOptions::default();
+    opts.apply_verified_mir(&rep.mir);
+    let _ = compile_with_options(&prog, &tmp_bin, &opts).expect("LLVM compile");
+    let out = std::process::Command::new(&tmp_bin)
+        .output()
+        .expect("run native binary");
+    let _ = std::fs::remove_file(&tmp_bin);
+    assert!(out.status.success(), "native binary failed: {:?}", out);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("main() => 877") && stdout.contains("live_objects=0"),
+        "expected `main() => 877` & `live_objects=0`, got:\n{}",
+        stdout
+    );
+}
+
+#[test]
+fn stale_v19_cache_invalidated_and_cross_edit_fn_cache_reanchors_node_ids() {
+    let base_src = r#"
+pub fn helper_a(x Int) Int {
+    x + 1
+}
+
+pub fn safe_b(xs List[Int], i Int) Int
+    requires i >= 0 && i < len(xs)
+{
+    xs[i]
+}
+"#;
+    let edited_src = r#"
+pub fn helper_a(x Int) Int {
+    let y = x + 1
+    let z = y + 2
+    z + 3
+}
+
+pub fn safe_b(xs List[Int], i Int) Int
+    requires i >= 0 && i < len(xs)
+{
+    xs[i]
+}
+"#;
+    let cache_dir = std::env::temp_dir().join(format!(
+        "taut_stage2_cache_reanchor_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(cache_dir.join("verify_v19")).unwrap();
+    std::fs::write(cache_dir.join("verify_v19/stale.json"), "{}").unwrap();
+
+    let prog1 = parse(base_src).expect("parse v1");
+    let (r1, hit1) = check_program_cached_on_disk(&prog1, &cache_dir);
+    assert!(r1.ok && !hit1);
+    assert!(
+        !cache_dir.join("verify_v19").exists(),
+        "stale verify_v19 cache directory must be explicitly invalidated & pruned by {}",
+        VERIFY_CACHE_VERSION
+    );
+
+    // Edit helper_a so safe_b's global NodeIds shift!
+    let prog2 = parse(edited_src).expect("parse v2");
+    let ids1 = collect_index_nodes_in_fn(&prog1, "safe_b");
+    let ids2 = collect_index_nodes_in_fn(&prog2, "safe_b");
+    assert_ne!(ids1[0].0, ids2[0].0, "editing helper_a must shift safe_b's global NodeId");
+
+    let (r2_cached, _) = check_program_cached_on_disk(&prog2, &cache_dir);
+    let r2_fresh = check_program(&prog2);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    assert!(r2_cached.ok && r2_fresh.ok);
+    assert!(
+        r2_cached.mir.proved_safe_indices.contains_for(ids2[0].0, Some("safe_b")),
+        "cached check must attribute proof to safe_b's shifted live NodeId {:?}",
+        ids2[0].0
+    );
+    assert_eq!(
+        r2_cached.mir.proved_safe_indices,
+        r2_fresh.mir.proved_safe_indices,
+        "warm cached proofs must match fresh verification 100%"
+    );
+}
+
+#[test]
+fn hir_index_and_index_mut_vertical_slice_three_way_parity() {
+    let src = r#"
+pub interface Index {
+    type Key
+    type Output
+    pure fn index(self, key Self.Key) Self.Output
+}
+
+pub interface IndexMut: Index {
+    fn index_set(inout self, key Self.Key, val Self.Output)
+}
+
+pub record BoxVec[T] {
+    items List[T]
+}
+
+impl[T] Index for BoxVec[T] {
+    type Key = Int
+    type Output = T
+    pub pure fn index(self, key Int) T {
+        self.items[key]
+    }
+}
+
+impl[T] IndexMut for BoxVec[T] {
+    pub fn index_set(inout self, key Int, val T) {
+        self.items[key] = val
+    }
+}
+
+pub fn generic_read[C Index](c C, k C.Key) C.Output {
+    c[k]
+}
+
+pub fn generic_write[C IndexMut](inout c C, k C.Key, v C.Output) {
+    c[k] = v
+}
+
+pub fn next_slot(inout calls Int, target Int) Int {
+    calls += 1
+    target
+}
+
+pub fn run_slice() Int {
+    var calls = 0
+    // 1. Generic container `BoxVec[Int]` + generic receivers (`generic_read`, `generic_write`)
+    var bv = BoxVec { items = [10, 20, 30] }
+    generic_write(bv, 1, 25)
+    let r1 = generic_read(bv, 1) // 25
+
+    // 2. Side-effectful index on compound `IndexMut` (`bv[next_slot(calls, 2)] += 7`):
+    //    `next_slot` MUST execute strictly ONCE!
+    bv[next_slot(calls, 2)] += 7 // bv[2] = 37, calls = 1
+    let r2 = bv[2] // 37
+
+    // 3. Nested writeback on `List[List[Int]]` with side-effectful indices (`a[i][j] += v`)
+    var mat List[List[Int]] = [[1, 2], [3, 4]]
+    mat[next_slot(calls, 1)][next_slot(calls, 0)] += 50 // mat[1][0] = 53, calls = 3
+    let r3 = mat[1][0] // 53
+
+    // 4. Nested writeback with `push` (`mat[next_slot(calls, 0)].push(99)`)
+    mat[next_slot(calls, 0)].push(99) // mat[0] = [1, 2, 99], calls = 4
+    let r4 = mat[0][2] // 99
+
+    // 5. Nested writeback on `List[BoxVec[Int]]` (`boxes[i][j] += v`)
+    var boxes List[BoxVec[Int]] = [BoxVec { items = [5, 6] }, BoxVec { items = [7, 8] }]
+    boxes[next_slot(calls, 1)][next_slot(calls, 0)] += 100 // boxes[1][0] = 107, calls = 6
+    let r5 = boxes[1][0] // 107
+
+    // Check side-effect call count == 6 strictly (1 + 2 + 1 + 2)!
+    if calls != 6 {
+        return -calls
+    }
+    r1 + r2 + r3 + r4 + r5
+}
+
+pub fn main() Int {
+    let ans = run_slice()
+    print(ans)
+    0
+}
+"#;
+    let prog = parse(src).expect("parse Index/IndexMut HIR slice");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // Verify Typed HIR captured BOTH Index reads (including generic receiver `C: Index`)
+    // AND IndexMut assigns (including generic receiver `C: IndexMut`, compound `+=`, and nested writeback)!
+    let hir = rep.verified_hir().expect("verified_hir must be Some on ok program");
+    assert!(
+        hir.index_ops.values().any(|op| matches!(
+            &op.kind,
+            IndexTargetKind::UserImpl { impl_owner: None, method_name, .. } if method_name == "index"
+        )),
+        "expected HIR UserImpl entry for generic receiver `C: Index`, got: {:?}",
+        hir.index_ops
+    );
+    assert!(
+        hir.index_assigns.values().any(|op| matches!(
+            &op.kind,
+            IndexAssignKind::UserImpl { impl_owner: None, set_method_name, .. } if set_method_name == "index_set"
+        )),
+        "expected HIR UserImpl assign entry for generic receiver `C: IndexMut`, got: {:?}",
+        hir.index_assigns
+    );
+    assert!(
+        hir.index_assigns.values().any(|op| matches!(
+            &op.kind,
+            IndexAssignKind::UserImpl { impl_owner: Some(o), .. } if o == "BoxVec"
+        )),
+        "expected HIR UserImpl assign entry for concrete `BoxVec[Int]`, got: {:?}",
+        hir.index_assigns
+    );
+
+    let expected = 25 + 37 + 53 + 99 + 107; // 321
+
+    // 1. MIR reference evaluator
+    let prepared = prepare_program_for_codegen_with_mir(&prog, Some(&rep.mir), |_| Ok(()))
+        .expect("lower Index/IndexMut HIR slice");
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    let mir_val = eval_mir_fn(&mir_prog, "run_slice", &[]).expect("MIR eval");
+    assert_eq!(
+        format!("{:?}", mir_val),
+        format!("Int({})", expected),
+        "MIR result mismatch"
+    );
+
+    // 2. Cranelift JIT (consuming exact same VerifiedHir)
+    taut_rt::perceus::reset_stats();
+    let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
+        .expect("JIT compile");
+    let jit_val = jit.call_0("run_slice").expect("JIT exec");
+    assert_eq!(jit_val, expected, "JIT result mismatch");
+    assert_eq!(
+        taut_rt::perceus::snapshot_stats().live_objects,
+        0,
+        "JIT Index/IndexMut vertical slice must have 0 Perceus leaks"
+    );
+
+    // 3. LLVM AOT native binary (consuming exact same VerifiedHir + ProofSet)
+    let tmp_bin = std::env::temp_dir().join(format!(
+        "taut_stage2_hir_index_{}",
+        std::process::id()
+    ));
+    let mut opts = BuildOptions::default();
+    opts.apply_verified_mir(&rep.mir);
+    let _ = compile_with_options(&prog, &tmp_bin, &opts).expect("LLVM compile");
+    let out = std::process::Command::new(&tmp_bin)
+        .output()
+        .expect("run LLVM binary");
+    let _ = std::fs::remove_file(&tmp_bin);
+    assert!(
+        out.status.success(),
+        "LLVM binary failed: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.lines().any(|l| l.trim() == expected.to_string()) && stdout.contains("live_objects=0"),
+        "LLVM AOT stdout mismatch (expected {} + live_objects=0), got:\n{}",
+        expected,
+        stdout
+    );
+}

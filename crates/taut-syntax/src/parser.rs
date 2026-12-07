@@ -26,7 +26,9 @@ pub fn parse_with_file_id(src: &str, file_id: u32) -> Result<Program, ParseError
         recover: false,
         errors: Vec::new(),
     };
-    parser.parse_program()
+    let mut prog = parser.parse_program()?;
+    crate::assign_node_ids(&mut prog);
+    Ok(prog)
 }
 
 /// Fault-tolerant parser for IDE/LSP workflows: recovers at statement, block, incomplete
@@ -48,7 +50,7 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
                     comptime_items: Vec::new(),
                     comptime_diagnostics: Vec::new(),
                     comptime_artifacts: BTreeMap::new(),
-                },
+                 node_provenance: Default::default() },
                 vec![e],
             );
         }
@@ -61,7 +63,10 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
         errors: Vec::new(),
     };
     match parser.parse_program() {
-        Ok(prog) => (prog, parser.errors),
+        Ok(mut prog) => {
+            crate::assign_node_ids(&mut prog);
+            (prog, parser.errors)
+        }
         Err(e) => {
             parser.errors.push(e);
             (
@@ -76,7 +81,7 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
                     comptime_items: Vec::new(),
                     comptime_diagnostics: Vec::new(),
                     comptime_artifacts: BTreeMap::new(),
-                },
+                 node_provenance: Default::default() },
                 parser.errors,
             )
         }
@@ -389,6 +394,7 @@ impl Parser {
             comptime_items: Vec::new(),
             comptime_diagnostics: Vec::new(),
             comptime_artifacts: BTreeMap::new(),
+            node_provenance: BTreeMap::new(),
         })
     }
 
@@ -632,7 +638,7 @@ impl Parser {
                 let body = Expr {
                     kind: ExprKind::Block(blk),
                     span: bspan,
-                };
+                 id: Default::default() };
                 let span = start.merge(body.span);
                 return Ok(vec![Item::Macro(MacroDecl {
                     attrs,
@@ -2143,7 +2149,7 @@ impl Parser {
                     op,
                     value,
                     span,
-                });
+                 id: Default::default() });
                 self.eat_sep();
                 continue;
             }
@@ -2278,11 +2284,11 @@ impl Parser {
                         target: Box::new(Expr {
                             kind: ExprKind::Ident(rec_tmp.clone()),
                             span: bspan,
-                        }),
+                         id: Default::default() }),
                         field: fname,
                     },
                     span: bspan,
-                },
+                 id: Default::default() },
                 is_mut,
                 span: bspan,
             });
@@ -2560,7 +2566,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            });
+             id: Default::default() });
         }
         Ok(left)
     }
@@ -2577,7 +2583,7 @@ impl Parser {
                     end: Box::new(right),
                 },
                 span,
-            });
+             id: Default::default() });
         }
         if self.peek().kind == TokenKind::DotDotEq {
             self.bump();
@@ -2591,17 +2597,17 @@ impl Parser {
                     right: Box::new(Expr {
                         kind: ExprKind::Int(1),
                         span: rspan,
-                    }),
+                     id: Default::default() }),
                 },
                 span: rspan,
-            };
+             id: Default::default() };
             return Ok(Expr {
                 kind: ExprKind::Range {
                     start: Box::new(left),
                     end: Box::new(excl_end),
                 },
                 span,
-            });
+             id: Default::default() });
         }
         Ok(left)
     }
@@ -2628,7 +2634,7 @@ impl Parser {
                             body: Expr {
                                 kind: ExprKind::Ident(bind_name),
                                 span,
-                            },
+                             id: Default::default() },
                             span,
                         },
                         MatchArm {
@@ -2644,7 +2650,7 @@ impl Parser {
                     ],
                 },
                 span,
-            });
+             id: Default::default() });
         }
         Ok(left)
     }
@@ -2663,7 +2669,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2682,7 +2688,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2701,7 +2707,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2720,7 +2726,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2739,7 +2745,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2766,7 +2772,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2789,7 +2795,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2808,7 +2814,7 @@ impl Parser {
                         right: Box::new(right),
                     },
                     span,
-                };
+                 id: Default::default() };
             }
             return acc;
         }
@@ -2824,7 +2830,7 @@ impl Parser {
                 right: Box::new(right),
             },
             span,
-        }
+         id: Default::default() }
     }
 
     fn parse_add(&mut self) -> Result<Expr, ParseError> {
@@ -2874,7 +2880,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2899,7 +2905,7 @@ impl Parser {
                     right: Box::new(right),
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2931,7 +2937,7 @@ impl Parser {
                     }
                 },
                 span,
-            };
+             id: Default::default() };
         }
         Ok(left)
     }
@@ -2949,7 +2955,7 @@ impl Parser {
                         expr: Box::new(expr),
                     },
                     span,
-                })
+                 id: Default::default() })
             }
             TokenKind::Bang => {
                 let start = self.bump().span;
@@ -2961,7 +2967,7 @@ impl Parser {
                         expr: Box::new(expr),
                     },
                     span,
-                })
+                 id: Default::default() })
             }
             TokenKind::Tilde => {
                 let start = self.bump().span;
@@ -2973,7 +2979,7 @@ impl Parser {
                         expr: Box::new(expr),
                     },
                     span,
-                })
+                 id: Default::default() })
             }
             TokenKind::Await => {
                 let start = self.bump().span;
@@ -2982,7 +2988,7 @@ impl Parser {
                 Ok(Expr {
                     kind: ExprKind::Await(Box::new(inner)),
                     span,
-                })
+                 id: Default::default() })
             }
             _ => self.parse_postfix(),
         }
@@ -2998,7 +3004,7 @@ impl Parser {
                     expr = Expr {
                         kind: ExprKind::Try(Box::new(expr)),
                         span,
-                    };
+                     id: Default::default() };
                 }
                 TokenKind::Bang if self.peek_ahead_non_nl(1).kind == TokenKind::LParen => {
                     if let Some(mname) = expr_to_dotted_name(&expr) {
@@ -3019,7 +3025,7 @@ impl Parser {
                         expr = Expr {
                             kind: ExprKind::MacroCall { name: mname, args },
                             span,
-                        };
+                         id: Default::default() };
                         continue;
                     }
                     break;
@@ -3032,7 +3038,7 @@ impl Parser {
                         expr = Expr {
                             kind: ExprKind::Await(Box::new(expr)),
                             span,
-                        };
+                         id: Default::default() };
                         continue;
                     }
                     if let TokenKind::Int(idx) = self.peek().kind {
@@ -3044,7 +3050,7 @@ impl Parser {
                                 index: idx.max(0) as usize,
                             },
                             span,
-                        };
+                         id: Default::default() };
                         continue;
                     }
                     if self.recover && !matches!(self.peek().kind, TokenKind::Ident(_)) {
@@ -3062,7 +3068,7 @@ impl Parser {
                                 field: String::new(),
                             },
                             span,
-                        };
+                         id: Default::default() };
                         break;
                     }
                     let (field, fspan) = self.expect_ident()?;
@@ -3106,7 +3112,7 @@ impl Parser {
                                     Expr {
                                         kind: ExprKind::Ident(fname.clone()),
                                         span: fspan,
-                                    }
+                                     id: Default::default() }
                                 } else {
                                     self.expect(TokenKind::Eq)?;
                                     unreachable!()
@@ -3130,7 +3136,7 @@ impl Parser {
                                     }
                                 },
                                 span: expr.span.merge(end),
-                            };
+                             id: Default::default() };
                             continue;
                         }
                     }
@@ -3140,7 +3146,7 @@ impl Parser {
                             field,
                         },
                         span,
-                    };
+                     id: Default::default() };
                 }
                 TokenKind::LParen => {
                     self.bump();
@@ -3182,7 +3188,7 @@ impl Parser {
                             args,
                         },
                         span,
-                    };
+                     id: Default::default() };
                 }
                 TokenKind::LBracket => {
                     // Disambiguate generic call instantiation `decode[Order](raw)` vs indexing `arr[i]`
@@ -3233,7 +3239,7 @@ impl Parser {
                                 type_args: parsed_type_args,
                             },
                             span,
-                        };
+                         id: Default::default() };
                     } else {
                         self.pos = saved;
                         expr = self.parse_bracket_index_or_slice(expr)?;
@@ -3279,10 +3285,10 @@ impl Parser {
                     right: Box::new(Expr {
                         kind: ExprKind::Int(1),
                         span: rspan,
-                    }),
+                     id: Default::default() }),
                 },
                 span: rspan,
-            });
+             id: Default::default() });
         } else {
             let first = self.parse_coalesce()?;
             if self.peek().kind == TokenKind::DotDot {
@@ -3305,10 +3311,10 @@ impl Parser {
                         right: Box::new(Expr {
                             kind: ExprKind::Int(1),
                             span: rspan,
-                        }),
+                         id: Default::default() }),
                     },
                     span: rspan,
-                });
+                 id: Default::default() });
             } else {
                 plain_idx = Some(first);
             }
@@ -3322,12 +3328,12 @@ impl Parser {
                     index: Box::new(idx),
                 },
                 span,
-            })
+             id: Default::default() })
         } else if !open_end {
             let lo = start_opt.unwrap_or(Expr {
                 kind: ExprKind::Int(0),
                 span,
-            });
+             id: Default::default() });
             let hi = end_opt.unwrap();
             let rspan = lo.span.merge(hi.span);
             Ok(Expr {
@@ -3339,29 +3345,29 @@ impl Parser {
                             end: Box::new(hi),
                         },
                         span: rspan,
-                    }),
+                     id: Default::default() }),
                 },
                 span,
-            })
+             id: Default::default() })
         } else {
             let lo = start_opt.unwrap_or(Expr {
                 kind: ExprKind::Int(0),
                 span,
-            });
+             id: Default::default() });
             if Self::is_pure_place_expr(&expr) {
                 let hi = Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("len".into()),
                             span,
-                        }),
+                         id: Default::default() }),
                         args: vec![CallArg {
                             name: None,
                             value: expr.clone(),
                         }],
                     },
                     span,
-                };
+                 id: Default::default() };
                 Ok(Expr {
                     kind: ExprKind::Index {
                         target: Box::new(expr),
@@ -3371,29 +3377,29 @@ impl Parser {
                                 end: Box::new(hi),
                             },
                             span,
-                        }),
+                         id: Default::default() }),
                     },
                     span,
-                })
+                 id: Default::default() })
             } else {
                 let tmp = format!("__sl_t_{}", span.start);
                 let tmp_ident = Expr {
                     kind: ExprKind::Ident(tmp.clone()),
                     span,
-                };
+                 id: Default::default() };
                 let hi = Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("len".into()),
                             span,
-                        }),
+                         id: Default::default() }),
                         args: vec![CallArg {
                             name: None,
                             value: tmp_ident.clone(),
                         }],
                     },
                     span,
-                };
+                 id: Default::default() };
                 Ok(Expr {
                     kind: ExprKind::Block(Block {
                         stmts: vec![Stmt::Let {
@@ -3412,14 +3418,14 @@ impl Parser {
                                         end: Box::new(hi),
                                     },
                                     span,
-                                }),
+                                 id: Default::default() }),
                             },
                             span,
-                        })),
+                         id: Default::default() })),
                         span,
                     }),
                     span,
-                })
+                 id: Default::default() })
             }
         }
     }
@@ -3471,7 +3477,7 @@ impl Parser {
                     let lit = Expr {
                         kind: if is_float_ty { ExprKind::Float(n as f64) } else { ExprKind::Int(n) },
                         span: tok.span,
-                    };
+                     id: Default::default() };
                     return Ok(Expr {
                         kind: ExprKind::Cast {
                             expr: Box::new(lit),
@@ -3483,7 +3489,7 @@ impl Parser {
                             },
                         },
                         span: tok.span.merge(sspan),
-                    });
+                     id: Default::default() });
                 }
                 // Support unit suffix like `64 KiB`, `33 ms`, `100 items`, `50 turns`
                 if let TokenKind::Ident(u) = &self.peek().kind {
@@ -3496,13 +3502,13 @@ impl Parser {
                         return Ok(Expr {
                             kind: ExprKind::UnitValue { value: n, unit },
                             span: tok.span.merge(uspan),
-                        });
+                         id: Default::default() });
                     }
                 }
                 Ok(Expr {
                     kind: ExprKind::Int(n),
                     span: tok.span,
-                })
+                 id: Default::default() })
             }
             TokenKind::Float(bits) => {
                 self.bump();
@@ -3511,7 +3517,7 @@ impl Parser {
                     let lit = Expr {
                         kind: ExprKind::Float(val),
                         span: tok.span,
-                    };
+                     id: Default::default() };
                     return Ok(Expr {
                         kind: ExprKind::Cast {
                             expr: Box::new(lit),
@@ -3523,33 +3529,33 @@ impl Parser {
                             },
                         },
                         span: tok.span.merge(sspan),
-                    });
+                     id: Default::default() });
                 }
                 Ok(Expr {
                     kind: ExprKind::Float(val),
                     span: tok.span,
-                })
+                 id: Default::default() })
             }
             TokenKind::True => {
                 self.bump();
                 Ok(Expr {
                     kind: ExprKind::Bool(true),
                     span: tok.span,
-                })
+                 id: Default::default() })
             }
             TokenKind::False => {
                 self.bump();
                 Ok(Expr {
                     kind: ExprKind::Bool(false),
                     span: tok.span,
-                })
+                 id: Default::default() })
             }
             TokenKind::Str(s) => {
                 self.bump();
                 Ok(Expr {
                     kind: ExprKind::Str(s),
                     span: tok.span,
-                })
+                 id: Default::default() })
             }
             TokenKind::FStr(tpl) => {
                 self.bump();
@@ -3566,7 +3572,7 @@ impl Parser {
                         body: Box::new(body),
                     },
                     span,
-                })
+                 id: Default::default() })
             }
             TokenKind::Pipe => {
                 let start = self.bump().span;
@@ -3602,7 +3608,7 @@ impl Parser {
                         body: Box::new(body),
                     },
                     span,
-                })
+                 id: Default::default() })
             }
             TokenKind::If => {
                 self.bump();
@@ -3623,7 +3629,7 @@ impl Parser {
                             Some(Box::new(Expr {
                                 kind: ExprKind::Block(blk),
                                 span: bspan,
-                            }))
+                             id: Default::default() }))
                         }
                     } else {
                         self.pos = saved_pos;
@@ -3643,7 +3649,7 @@ impl Parser {
                                 span: then_span,
                             }),
                             span: then_span,
-                        },
+                         id: Default::default() },
                     };
                     let else_span = else_expr.span;
                     return Ok(Expr {
@@ -3656,7 +3662,7 @@ impl Parser {
                                     body: Expr {
                                         kind: ExprKind::Block(then_block),
                                         span: then_span,
-                                    },
+                                     id: Default::default() },
                                     span: then_span,
                                 },
                                 MatchArm {
@@ -3668,7 +3674,7 @@ impl Parser {
                             ],
                         },
                         span,
-                    });
+                     id: Default::default() });
                 }
                 let cond = self.parse_expr_no_struct_lit()?;
                 let then_block = self.parse_block()?;
@@ -3683,7 +3689,7 @@ impl Parser {
                         Some(Box::new(Expr {
                             kind: ExprKind::Block(blk),
                             span: bspan,
-                        }))
+                         id: Default::default() }))
                     }
                 } else {
                     self.pos = saved_pos;
@@ -3700,7 +3706,7 @@ impl Parser {
                         else_branch,
                     },
                     span: tok.span.merge(end),
-                })
+                 id: Default::default() })
             }
             TokenKind::Match => {
                 self.bump();
@@ -3717,7 +3723,7 @@ impl Parser {
                                 arms,
                             },
                             span: tok.span.merge(end),
-                        });
+                         id: Default::default() });
                     }
                     let arm_start = self.peek().span;
                     let mut patterns = vec![self.parse_pattern()?];
@@ -3749,7 +3755,7 @@ impl Parser {
                     return Ok(Expr {
                         kind: ExprKind::Tuple(Vec::new()),
                         span: tok.span.merge(end),
-                    });
+                     id: Default::default() });
                 }
                 let first = self.parse_expr()?;
                 if self.eat(&TokenKind::Comma) {
@@ -3761,7 +3767,7 @@ impl Parser {
                             return Ok(Expr {
                                 kind: ExprKind::Tuple(elems),
                                 span: tok.span.merge(end),
-                            });
+                             id: Default::default() });
                         }
                         elems.push(self.parse_expr()?);
                         if !self.eat(&TokenKind::Comma) {
@@ -3769,7 +3775,7 @@ impl Parser {
                             return Ok(Expr {
                                 kind: ExprKind::Tuple(elems),
                                 span: tok.span.merge(end),
-                            });
+                             id: Default::default() });
                         }
                     }
                 } else {
@@ -3785,7 +3791,7 @@ impl Parser {
                     return Ok(Expr {
                         kind: ExprKind::List(Vec::new()),
                         span: tok.span.merge(end),
-                    });
+                     id: Default::default() });
                 }
                 let first = self.parse_expr()?;
                 if self.eat(&TokenKind::Semi) {
@@ -3809,7 +3815,7 @@ impl Parser {
                             len,
                         },
                         span: tok.span.merge(end),
-                    });
+                     id: Default::default() });
                 }
                 let mut elems = vec![first];
                 if self.eat(&TokenKind::Comma) {
@@ -3820,7 +3826,7 @@ impl Parser {
                             return Ok(Expr {
                                 kind: ExprKind::List(elems),
                                 span: tok.span.merge(end),
-                            });
+                             id: Default::default() });
                         }
                         elems.push(self.parse_expr()?);
                         if !self.eat(&TokenKind::Comma) {
@@ -3828,7 +3834,7 @@ impl Parser {
                             return Ok(Expr {
                                 kind: ExprKind::List(elems),
                                 span: tok.span.merge(end),
-                            });
+                             id: Default::default() });
                         }
                     }
                 } else {
@@ -3836,7 +3842,7 @@ impl Parser {
                     return Ok(Expr {
                         kind: ExprKind::List(elems),
                         span: tok.span.merge(end),
-                    });
+                     id: Default::default() });
                 }
             }
             TokenKind::Comptime => {
@@ -3857,7 +3863,7 @@ impl Parser {
                             Some(Box::new(Expr {
                                 kind: ExprKind::Block(blk),
                                 span: bspan,
-                            }))
+                             id: Default::default() }))
                         }
                     } else {
                         self.pos = saved_pos;
@@ -3874,7 +3880,7 @@ impl Parser {
                             else_branch,
                         },
                         span: start.merge(end),
-                    })
+                     id: Default::default() })
                 } else if self.peek().kind == TokenKind::For {
                     self.bump();
                     let (binding, _) = self.expect_ident()?;
@@ -3889,14 +3895,14 @@ impl Parser {
                             body,
                         },
                         span: start.merge(end),
-                    })
+                     id: Default::default() })
                 } else {
                     let blk = self.parse_block()?;
                     let span = start.merge(blk.span);
                     Ok(Expr {
                         kind: ExprKind::Comptime(blk),
                         span,
-                    })
+                     id: Default::default() })
                 }
             }
             TokenKind::Unsafe => {
@@ -3906,7 +3912,7 @@ impl Parser {
                 Ok(Expr {
                     kind: ExprKind::Unsafe(blk),
                     span,
-                })
+                 id: Default::default() })
             }
             TokenKind::LBrace => {
                 let blk = self.parse_block()?;
@@ -3914,7 +3920,7 @@ impl Parser {
                 Ok(Expr {
                     kind: ExprKind::Block(blk),
                     span,
-                })
+                 id: Default::default() })
             }
             TokenKind::Label(_) => self.parse_labeled_expr(),
             TokenKind::Break => self.parse_break_expr(tok.span),
@@ -3936,7 +3942,7 @@ impl Parser {
                     return Ok(Expr {
                         kind: ExprKind::Old(Box::new(inner)),
                         span: tok.span.merge(end),
-                    });
+                     id: Default::default() });
                 }
                 // Hygienic quote fragments: `quote expr { ... }` and `quote items { ... }` (ADR-0004).
                 if s == "quote"
@@ -3956,7 +3962,7 @@ impl Parser {
                         return Ok(Expr {
                             kind: ExprKind::QuoteExpr(blk),
                             span,
-                        });
+                         id: Default::default() });
                     } else {
                         self.expect(TokenKind::LBrace)?;
                         let mut qitems = Vec::new();
@@ -3967,7 +3973,7 @@ impl Parser {
                                 return Ok(Expr {
                                     kind: ExprKind::QuoteItems(qitems),
                                     span: start.merge(end),
-                                });
+                                 id: Default::default() });
                             }
                             qitems.extend(self.parse_items()?);
                         }
@@ -4004,7 +4010,7 @@ impl Parser {
                             body: Box::new(body),
                         },
                         span: tok.span.merge(end),
-                    });
+                     id: Default::default() });
                 }
                 self.bump();
                 // Check for versioned record literal `Order@v1 { ... }` or `Date { year = 2024, ... }`
@@ -4046,7 +4052,7 @@ impl Parser {
                                     }
                                 },
                                 span: tok.span.merge(end),
-                            });
+                             id: Default::default() });
                         }
                         if self.peek().kind == TokenKind::DotDot {
                             let dd_span = self.bump().span;
@@ -4074,7 +4080,7 @@ impl Parser {
                             Expr {
                                 kind: ExprKind::Ident(fname.clone()),
                                 span: fspan,
-                            }
+                             id: Default::default() }
                         } else {
                             self.expect(TokenKind::Eq)?;
                             unreachable!()
@@ -4086,7 +4092,7 @@ impl Parser {
                 Ok(Expr {
                     kind: ExprKind::Ident(s),
                     span: tok.span,
-                })
+                 id: Default::default() })
             }
             _ => Err(ParseError {
                 message: format!("expected expression, found {:?}", tok.kind),
@@ -4277,7 +4283,7 @@ impl Parser {
             body: Expr {
                 kind: ExprKind::Block(else_blk),
                 span: else_span,
-            },
+             id: Default::default() },
             span: else_span,
         };
         if names.is_empty() {
@@ -4291,14 +4297,14 @@ impl Parser {
                             body: Expr {
                                 kind: ExprKind::Tuple(Vec::new()),
                                 span,
-                            },
+                             id: Default::default() },
                             span,
                         },
                         else_arm,
                     ],
                 },
                 span,
-            };
+             id: Default::default() };
             Ok(Stmt::Expr {
                 expr: match_expr,
                 is_discard: false,
@@ -4316,14 +4322,14 @@ impl Parser {
                             body: Expr {
                                 kind: ExprKind::Ident(bind_name.clone()),
                                 span,
-                            },
+                             id: Default::default() },
                             span,
                         },
                         else_arm,
                     ],
                 },
                 span,
-            };
+             id: Default::default() };
             Ok(Stmt::Let {
                 name: bind_name,
                 ty: None,
@@ -4337,7 +4343,7 @@ impl Parser {
                 .map(|n| Expr {
                     kind: ExprKind::Ident(n.clone()),
                     span,
-                })
+                 id: Default::default() })
                 .collect();
             let match_expr = Expr {
                 kind: ExprKind::Match {
@@ -4349,14 +4355,14 @@ impl Parser {
                             body: Expr {
                                 kind: ExprKind::Tuple(tup_elems),
                                 span,
-                            },
+                             id: Default::default() },
                             span,
                         },
                         else_arm,
                     ],
                 },
                 span,
-            };
+             id: Default::default() };
             Ok(Stmt::LetTuple {
                 names,
                 ty: None,
@@ -4519,7 +4525,7 @@ impl Parser {
                 span: sp,
             }),
             span: sp,
-        })
+         id: Default::default() })
     }
 
     #[inline(never)]
@@ -4536,7 +4542,7 @@ impl Parser {
                 span: sp,
             }),
             span: sp,
-        })
+         id: Default::default() })
     }
 
     #[inline(never)]
@@ -4562,7 +4568,7 @@ impl Parser {
                 body: Box::new(body),
             },
             span,
-        })
+         id: Default::default() })
     }
 
     #[inline(never)]
@@ -4599,7 +4605,7 @@ impl Parser {
                             body: Expr {
                                 kind: ExprKind::Block(body),
                                 span: bspan,
-                            },
+                             id: Default::default() },
                             span: bspan,
                         },
                         MatchArm {
@@ -4616,19 +4622,19 @@ impl Parser {
                                     span: bspan,
                                 }),
                                 span: bspan,
-                            },
+                             id: Default::default() },
                             span: bspan,
                         },
                     ],
                 },
                 span,
-            };
+             id: Default::default() };
             return Ok(Stmt::While {
                 label,
                 cond: Expr {
                     kind: ExprKind::Bool(true),
                     span: start,
-                },
+                 id: Default::default() },
                 invariants,
                 decreases,
                 body: Block {
@@ -4740,7 +4746,7 @@ impl Parser {
                                         Expr {
                                             kind: ExprKind::Ident(format!("__enum_src_{}", start.start)),
                                             span: tspan,
-                                        }
+                                         id: Default::default() }
                                     };
                                     if val_name != "_" {
                                         let elem_bind = Stmt::Let {
@@ -4752,10 +4758,10 @@ impl Parser {
                                                     index: Box::new(Expr {
                                                         kind: ExprKind::Ident(idx_name.clone()),
                                                         span: tspan,
-                                                    }),
+                                                     id: Default::default() }),
                                                 },
                                                 span: tspan,
-                                            },
+                                             id: Default::default() },
                                             is_mut: false,
                                             span: tspan,
                                         };
@@ -4766,23 +4772,23 @@ impl Parser {
                                             start: Box::new(Expr {
                                                 kind: ExprKind::Int(0),
                                                 span: tspan,
-                                            }),
+                                             id: Default::default() }),
                                             end: Box::new(Expr {
                                                 kind: ExprKind::Call {
                                                     callee: Box::new(Expr {
                                                         kind: ExprKind::Ident("len".into()),
                                                         span: tspan,
-                                                    }),
+                                                     id: Default::default() }),
                                                     args: vec![CallArg {
                                                         name: None,
                                                         value: src_expr.clone(),
                                                     }],
                                                 },
                                                 span: tspan,
-                                            }),
+                                             id: Default::default() }),
                                         },
                                         span: tspan,
-                                    };
+                                     id: Default::default() };
                                     let for_stmt = Stmt::For {
                                         label: label.clone(),
                                         binding: ForBinding::Ident(idx_name),
@@ -4813,7 +4819,7 @@ impl Parser {
                                                     span,
                                                 }),
                                                 span,
-                                            },
+                                             id: Default::default() },
                                             is_discard: false,
                                             span,
                                         });
@@ -5011,13 +5017,13 @@ impl Parser {
                     },
                 },
                 span,
-            };
+             id: Default::default() };
             return Ok(Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Ident("float_fmt_fixed".into()),
                         span,
-                    }),
+                     id: Default::default() }),
                     args: vec![
                         CallArg { name: None, value: as_float },
                         CallArg {
@@ -5025,12 +5031,12 @@ impl Parser {
                             value: Expr {
                                 kind: ExprKind::Int(prec),
                                 span,
-                            },
+                             id: Default::default() },
                         },
                     ],
                 },
                 span,
-            });
+             id: Default::default() });
         }
         // Integer radix / zero-padded formatting: `[0W]x`, `[0W]X`, `[0W]b`, `[0W]o`, `[0W]d`, `0W`
         let last = spec.as_bytes()[spec.len() - 1];
@@ -5085,22 +5091,22 @@ impl Parser {
                 },
             },
             span,
-        };
+         id: Default::default() };
         Ok(Expr {
             kind: ExprKind::Call {
                 callee: Box::new(Expr {
                     kind: ExprKind::Ident("int_fmt_radix".into()),
                     span,
-                }),
+                 id: Default::default() }),
                 args: vec![
                     CallArg { name: None, value: as_int },
-                    CallArg { name: None, value: Expr { kind: ExprKind::Int(radix), span } },
-                    CallArg { name: None, value: Expr { kind: ExprKind::Int(upper), span } },
-                    CallArg { name: None, value: Expr { kind: ExprKind::Int(min_width), span } },
+                    CallArg { name: None, value: Expr { kind: ExprKind::Int(radix), span , id: Default::default() } },
+                    CallArg { name: None, value: Expr { kind: ExprKind::Int(upper), span , id: Default::default() } },
+                    CallArg { name: None, value: Expr { kind: ExprKind::Int(min_width), span , id: Default::default() } },
                 ],
             },
             span,
-        })
+         id: Default::default() })
     }
 
     fn desugar_fstring(&self, tpl: &str, span: Span) -> Result<Expr, ParseError> {
@@ -5119,7 +5125,7 @@ impl Parser {
                     parts.push(Expr {
                         kind: ExprKind::Str(std::mem::take(&mut lit)),
                         span,
-                    });
+                     id: Default::default() });
                 }
                 i += 1;
                 let expr_start = i;
@@ -5210,11 +5216,11 @@ impl Parser {
                                     field: "display".into(),
                                 },
                                 span,
-                            }),
+                             id: Default::default() }),
                             args: Vec::new(),
                         },
                         span,
-                    }
+                     id: Default::default() }
                 };
                 parts.push(formatted);
             } else if bytes[i] == b'}' && i + 1 < bytes.len() && bytes[i + 1] == b'}' {
@@ -5230,7 +5236,7 @@ impl Parser {
             parts.push(Expr {
                 kind: ExprKind::Str(lit),
                 span,
-            });
+             id: Default::default() });
         }
         Ok(Self::fold_concat_balanced(parts))
     }

@@ -1,3 +1,4 @@
+use crate::node_id::{NodeId, NodeProvenance};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,6 +64,9 @@ pub struct Program {
     /// (e.g. `"sync.manifest"`, `"verify.protocol_cases"`).
     #[serde(default)]
     pub comptime_artifacts: BTreeMap<String, String>,
+    /// Macro/comptime/derive expansion provenance table mapping expanded `NodeId` -> source origin.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_provenance: BTreeMap<NodeId, NodeProvenance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -691,6 +695,8 @@ pub enum Stmt {
         span: Span,
     },
     Assign {
+        #[serde(default)]
+        id: NodeId,
         target: Expr,
         op: AssignOp,
         value: Expr,
@@ -782,6 +788,24 @@ pub enum AssignOp {
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
+    #[serde(default)]
+    pub id: NodeId,
+}
+
+impl Expr {
+    #[inline]
+    pub fn new(kind: ExprKind, span: Span) -> Self {
+        Self {
+            kind,
+            span,
+            id: NodeId::DUMMY,
+        }
+    }
+
+    #[inline]
+    pub fn with_id(kind: ExprKind, span: Span, id: NodeId) -> Self {
+        Self { kind, span, id }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1157,7 +1181,7 @@ pub fn resolve_call_args(
                 value: Expr {
                     kind: ExprKind::List(var_items),
                     span: pack_span,
-                },
+                 id: Default::default() },
             },
             is_default: false,
         });
@@ -1252,7 +1276,7 @@ pub fn resolve_call_args_best_effort(
                 value: Expr {
                     kind: ExprKind::List(var_items),
                     span: pack_span,
-                },
+                 id: Default::default() },
             },
             is_default: false,
         });
@@ -1561,11 +1585,11 @@ fn type_arg_to_const_expr(arg: &TypeExpr) -> Option<Expr> {
     if let TypeExpr::Named { name, args: inner, span, .. } = arg {
         if inner.is_empty() {
             if let Ok(iv) = name.parse::<i64>() {
-                return Some(Expr { kind: ExprKind::Int(iv), span: *span });
+                return Some(Expr { kind: ExprKind::Int(iv), span: *span , id: Default::default() });
             } else if let Ok(fv) = name.parse::<f64>() {
-                return Some(Expr { kind: ExprKind::Float(fv), span: *span });
+                return Some(Expr { kind: ExprKind::Float(fv), span: *span , id: Default::default() });
             } else if !name.is_empty() {
-                return Some(Expr { kind: ExprKind::Ident(name.clone()), span: *span });
+                return Some(Expr { kind: ExprKind::Ident(name.clone()), span: *span , id: Default::default() });
             }
         }
     }
@@ -1617,7 +1641,7 @@ fn subst_variadic_pack_in_expr(expr: &Expr, pack_name: &str, pack: &[Expr]) -> E
                 && matches!(&callee.kind, ExprKind::Ident(f) if f == "len")
                 && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == pack_name) =>
         {
-            Expr { kind: ExprKind::Int(pack.len() as i64), span: sp }
+            Expr { kind: ExprKind::Int(pack.len() as i64), span: sp , id: Default::default() }
         }
         // `prod(Shape)` -> folded integer product (or symbolic `d0 * d1 * ...` product!)
         ExprKind::Call { callee, args }
@@ -1626,14 +1650,14 @@ fn subst_variadic_pack_in_expr(expr: &Expr, pack_name: &str, pack: &[Expr]) -> E
                 && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == pack_name) =>
         {
             if pack.is_empty() {
-                return Expr { kind: ExprKind::Int(1), span: sp };
+                return Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() };
             }
             let all_ints: Option<i64> = pack.iter().try_fold(1i64, |acc, e| match e.kind {
                 ExprKind::Int(n) => acc.checked_mul(n),
                 _ => None,
             });
             if let Some(p) = all_ints {
-                return Expr { kind: ExprKind::Int(p), span: sp };
+                return Expr { kind: ExprKind::Int(p), span: sp , id: Default::default() };
             }
             let mut acc = pack[0].clone();
             for item in &pack[1..] {
@@ -1644,7 +1668,7 @@ fn subst_variadic_pack_in_expr(expr: &Expr, pack_name: &str, pack: &[Expr]) -> E
                         right: Box::new(item.clone()),
                     },
                     span: sp,
-                };
+                 id: Default::default() };
             }
             acc
         }
@@ -1655,14 +1679,14 @@ fn subst_variadic_pack_in_expr(expr: &Expr, pack_name: &str, pack: &[Expr]) -> E
                 && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == pack_name) =>
         {
             if pack.len() <= 1 {
-                return Expr { kind: ExprKind::Int(1), span: sp };
+                return Expr { kind: ExprKind::Int(1), span: sp , id: Default::default() };
             }
             let init = &pack[..pack.len() - 1];
             if let Some(p) = init.iter().try_fold(1i64, |acc, e| match e.kind {
                 ExprKind::Int(n) => acc.checked_mul(n),
                 _ => None,
             }) {
-                return Expr { kind: ExprKind::Int(p), span: sp };
+                return Expr { kind: ExprKind::Int(p), span: sp , id: Default::default() };
             }
             let mut acc = init[0].clone();
             for item in &init[1..] {
@@ -1673,7 +1697,7 @@ fn subst_variadic_pack_in_expr(expr: &Expr, pack_name: &str, pack: &[Expr]) -> E
                         right: Box::new(item.clone()),
                     },
                     span: sp,
-                };
+                 id: Default::default() };
             }
             acc
         }
@@ -1705,7 +1729,7 @@ fn subst_variadic_pack_in_expr(expr: &Expr, pack_name: &str, pack: &[Expr]) -> E
         ExprKind::Ident(s) if s == pack_name => Expr {
             kind: ExprKind::List(pack.to_vec()),
             span: sp,
-        },
+         id: Default::default() },
         ExprKind::Binary { op, left, right } => Expr {
             kind: ExprKind::Binary {
                 op: *op,
@@ -1713,14 +1737,14 @@ fn subst_variadic_pack_in_expr(expr: &Expr, pack_name: &str, pack: &[Expr]) -> E
                 right: Box::new(subst_variadic_pack_in_expr(right, pack_name, pack)),
             },
             span: sp,
-        },
+         id: Default::default() },
         ExprKind::Unary { op, expr: e } => Expr {
             kind: ExprKind::Unary {
                 op: *op,
                 expr: Box::new(subst_variadic_pack_in_expr(e, pack_name, pack)),
             },
             span: sp,
-        },
+         id: Default::default() },
         ExprKind::Call { callee, args } => Expr {
             kind: ExprKind::Call {
                 callee: Box::new(subst_variadic_pack_in_expr(callee, pack_name, pack)),
@@ -1733,21 +1757,21 @@ fn subst_variadic_pack_in_expr(expr: &Expr, pack_name: &str, pack: &[Expr]) -> E
                     .collect(),
             },
             span: sp,
-        },
+         id: Default::default() },
         ExprKind::Field { target, field } => Expr {
             kind: ExprKind::Field {
                 target: Box::new(subst_variadic_pack_in_expr(target, pack_name, pack)),
                 field: field.clone(),
             },
             span: sp,
-        },
+         id: Default::default() },
         ExprKind::Index { target, index } => Expr {
             kind: ExprKind::Index {
                 target: Box::new(subst_variadic_pack_in_expr(target, pack_name, pack)),
                 index: Box::new(subst_variadic_pack_in_expr(index, pack_name, pack)),
             },
             span: sp,
-        },
+         id: Default::default() },
         _ => expr.clone(),
     }
 }
@@ -1813,5 +1837,5 @@ fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr
     Expr {
         kind,
         span: expr.span,
-    }
+     id: Default::default() }
 }

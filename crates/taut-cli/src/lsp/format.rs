@@ -618,18 +618,18 @@ pub(super) fn format_fn_hover(f: &FnDecl, impl_target: Option<&str>, report: Opt
                     && p.tier == ProofTier::L1Smt
             })
             .count();
-        let fn_bounds = rep
-            .mir
-            .proved_safe_indices
-            .iter()
-            .filter(|&&off| off >= fn_start && off <= fn_end)
-            .count();
-        let fn_no_ov = rep
-            .mir
-            .proved_no_overflow
-            .iter()
-            .filter(|&&off| off >= fn_start && off <= fn_end)
-            .count();
+        let fn_bounds = rep.mir.proved_safe_indices.count_in_span_range(
+            &rep.mir.node_spans,
+            f.span.file_id,
+            fn_start,
+            fn_end,
+        );
+        let fn_no_ov = rep.mir.proved_no_overflow.count_in_span_range(
+            &rep.mir.node_spans,
+            f.span.file_id,
+            fn_start,
+            fn_end,
+        );
         let fn_has_err = rep.diagnostics.iter().any(|d| {
             d.span.file_id == f.span.file_id && d.span.start >= fn_start && d.span.start <= fn_end
         });

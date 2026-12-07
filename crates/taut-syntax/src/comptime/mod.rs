@@ -1,7 +1,9 @@
 use crate::ast::*;
+use crate::node_id::{NodeId, NodeProvenance};
 use crate::parser::{parse_expr_str, parse_type_str, parse_with_file_id};
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static HYGIENE_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -72,6 +74,8 @@ pub struct ComptimeContext {
     pub all_enums_ordered: Vec<EnumDecl>,
     pub all_impls_ordered: Vec<ImplDecl>,
     pub layout: crate::layout::LayoutEngine,
+    /// Temporary provenance sink for macro / comptime / derive expansions collected during Pass 2.
+    pub(super) expansion_prov: Mutex<(u32, BTreeMap<NodeId, NodeProvenance>)>,
 }
 
 impl ComptimeContext {
@@ -97,6 +101,7 @@ impl ComptimeContext {
             all_enums_ordered: Vec::new(),
             all_impls_ordered: Vec::new(),
             layout,
+            expansion_prov: Mutex::new((1_000_000, BTreeMap::new())),
         };
         // Built-in primitive conformances
         for prim in ["Int", "Int64", "Int32", "UInt8", "UInt16", "UInt32", "UInt64", "Bool", "Text", "Float", "Float32", "Float64"] {

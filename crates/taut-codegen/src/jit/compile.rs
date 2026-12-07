@@ -2,7 +2,16 @@ use super::*;
 
 impl JitProgram {
     pub fn compile(program: &Program) -> Result<Self, String> {
-        let prepared = prepare_program_for_codegen(program)?;
+        Self::compile_with_hir(program, None, None)
+    }
+
+    pub fn compile_with_hir(
+        program: &Program,
+        infallible_casts: Option<&ProofSet>,
+        hir: Option<&VerifiedHir>,
+    ) -> Result<Self, String> {
+        let prepared =
+            prepare_program_for_codegen_with_hir(program, infallible_casts, hir, |_| Ok(()))?;
         let program = &prepared.program;
         let check_host_errors = program_calls_builtin(program, "tg_host_unsupported")
             || program_calls_builtin(program, "panic");

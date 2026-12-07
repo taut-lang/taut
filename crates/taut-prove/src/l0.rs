@@ -1691,7 +1691,7 @@ impl L0Env {
                             expr: cond.clone(),
                         },
                         span: cond.span,
-                    };
+                     id: Default::default() };
                     ee.assume_expr(&neg, self_var);
                     ee.assume_float_expr(&neg, self_var);
                     ee.eval_is_finite_with_prec(eb, self_var, default_prec)
@@ -2110,7 +2110,7 @@ impl L0Env {
                 let neg = Expr {
                     kind: ExprKind::Unary { op: UnOp::Not, expr: cond.clone() },
                     span: cond.span,
-                };
+                 id: Default::default() };
                 ee.assume_expr(&neg, self_var);
                 ee.assume_float_expr(&neg, self_var);
                 let (e0, e1) = ee.eval_abs_float_with_prec_depth(eb, self_var, default_prec, depth)?;
@@ -2152,7 +2152,7 @@ impl L0Env {
                                     right: right.clone(),
                                 },
                                 span: inner.span,
-                            };
+                             id: Default::default() };
                             self.assume_float_expr(&rewritten, self_var);
                         }
                     }
@@ -2285,14 +2285,14 @@ impl L0Env {
                                 expr: left.clone(),
                             },
                             span: left.span,
-                        };
+                         id: Default::default() };
                         let nr = Expr {
                             kind: ExprKind::Unary {
                                 op: UnOp::Not,
                                 expr: right.clone(),
                             },
                             span: right.span,
-                        };
+                         id: Default::default() };
                         self.assume_expr(&nl, self_var);
                         self.assume_expr(&nr, self_var);
                     }
@@ -2986,7 +2986,7 @@ impl L0Env {
                             expr: cond.clone(),
                         },
                         span: cond.span,
-                    };
+                     id: Default::default() };
                     else_env.assume_expr(&neg_cond, self_var);
                     let else_val = else_env.eval_abs_int(eb, self_var);
                     then_val.join(else_val)

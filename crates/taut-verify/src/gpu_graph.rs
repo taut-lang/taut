@@ -1712,7 +1712,7 @@ impl<'a> KernelCheckState<'a> {
                         }
                     }
                 }
-                Stmt::Assign { target, op, value, span } => {
+                Stmt::Assign { target, op, value, span , .. } => {
                     if let ExprKind::Ident(lhs) = &target.kind {
                         let prev_id = self.env.get(lhs).copied();
                         let (rhs_varies, rhs_sym) = self.check_expr(value, in_divergent);
@@ -2357,7 +2357,7 @@ impl<'a> GpuDeviceInliner<'a> {
                     span: *span,
                 });
             }
-            Stmt::Assign { target, op, value, span } => {
+            Stmt::Assign { target, op, value, span , .. } => {
                 if let Some((stmts, Some(tail))) = self.try_expand_device_call(value, depth) {
                     out.extend(stmts);
                     out.push(Stmt::Assign {
@@ -2365,7 +2365,7 @@ impl<'a> GpuDeviceInliner<'a> {
                         op: *op,
                         value: tail,
                         span: *span,
-                    });
+                     id: Default::default() });
                     return;
                 }
                 out.push(Stmt::Assign {
@@ -2373,7 +2373,7 @@ impl<'a> GpuDeviceInliner<'a> {
                     op: *op,
                     value: self.inline_expr(value, depth),
                     span: *span,
-                });
+                 id: Default::default() });
             }
             Stmt::While { label, cond, invariants, decreases, body, span } => {
                 out.push(Stmt::While {
@@ -2430,7 +2430,7 @@ impl<'a> GpuDeviceInliner<'a> {
                     span: expr.span,
                 }),
                 span: expr.span,
-            };
+             id: Default::default() };
         }
         let kind = match &expr.kind {
             ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
@@ -2484,7 +2484,7 @@ impl<'a> GpuDeviceInliner<'a> {
             },
             other => other.clone(),
         };
-        Expr { kind, span: expr.span }
+        Expr { kind, span: expr.span , id: Default::default() }
     }
 
     fn rename_block(&self, blk: &Block, prefix: &str, env: &BTreeMap<String, String>) -> Block {
@@ -2529,13 +2529,13 @@ impl<'a> GpuDeviceInliner<'a> {
                         span: *span,
                     });
                 }
-                Stmt::Assign { target, op, value, span } => {
+                Stmt::Assign { target, op, value, span , .. } => {
                     stmts.push(Stmt::Assign {
                         target: self.rename_expr(target, prefix, &cur_env),
                         op: *op,
                         value: self.rename_expr(value, prefix, &cur_env),
                         span: *span,
-                    });
+                     id: Default::default() });
                 }
                 Stmt::Expr { expr, is_discard, span } => {
                     stmts.push(Stmt::Expr {
@@ -2673,7 +2673,7 @@ impl<'a> GpuDeviceInliner<'a> {
             },
             other => other.clone(),
         };
-        Expr { kind, span: expr.span }
+        Expr { kind, span: expr.span , id: Default::default() }
     }
 }
 
@@ -2736,13 +2736,13 @@ pub fn fold_gpu_target_capabilities(
             ExprKind::Call { callee, args } if args.is_empty() => {
                 if let ExprKind::Ident(name) = &callee.kind {
                     if name == "gpu_target_has_subgroups" {
-                        return Expr { kind: ExprKind::Bool(has_sg), span: e.span };
+                        return Expr { kind: ExprKind::Bool(has_sg), span: e.span , id: Default::default() };
                     }
                     if name == "gpu_target_has_f16" {
-                        return Expr { kind: ExprKind::Bool(has_f16), span: e.span };
+                        return Expr { kind: ExprKind::Bool(has_f16), span: e.span , id: Default::default() };
                     }
                     if name == "gpu_target_is_wgsl" {
-                        return Expr { kind: ExprKind::Bool(is_wgsl), span: e.span };
+                        return Expr { kind: ExprKind::Bool(is_wgsl), span: e.span , id: Default::default() };
                     }
                 }
                 e.clone()
@@ -2750,25 +2750,25 @@ pub fn fold_gpu_target_capabilities(
             ExprKind::Unary { op: UnOp::Not, expr: inner } => {
                 let ni = fold_expr(inner, has_sg, has_f16, is_wgsl);
                 if let ExprKind::Bool(b) = ni.kind {
-                    return Expr { kind: ExprKind::Bool(!b), span: e.span };
+                    return Expr { kind: ExprKind::Bool(!b), span: e.span , id: Default::default() };
                 }
-                Expr { kind: ExprKind::Unary { op: UnOp::Not, expr: Box::new(ni) }, span: e.span }
+                Expr { kind: ExprKind::Unary { op: UnOp::Not, expr: Box::new(ni) }, span: e.span , id: Default::default() }
             }
             ExprKind::Unary { op, expr: inner } => Expr {
                 kind: ExprKind::Unary { op: *op, expr: Box::new(fold_expr(inner, has_sg, has_f16, is_wgsl)) },
                 span: e.span,
-            },
+             id: Default::default() },
             ExprKind::Binary { op, left, right } => {
                 let nl = fold_expr(left, has_sg, has_f16, is_wgsl);
                 let nr = fold_expr(right, has_sg, has_f16, is_wgsl);
                 match (op, &nl.kind, &nr.kind) {
                     (BinOp::And, ExprKind::Bool(false), _) | (BinOp::And, _, ExprKind::Bool(false)) => {
-                        return Expr { kind: ExprKind::Bool(false), span: e.span };
+                        return Expr { kind: ExprKind::Bool(false), span: e.span , id: Default::default() };
                     }
                     (BinOp::And, ExprKind::Bool(true), _) => return nr,
                     (BinOp::And, _, ExprKind::Bool(true)) => return nl,
                     (BinOp::Or, ExprKind::Bool(true), _) | (BinOp::Or, _, ExprKind::Bool(true)) => {
-                        return Expr { kind: ExprKind::Bool(true), span: e.span };
+                        return Expr { kind: ExprKind::Bool(true), span: e.span , id: Default::default() };
                     }
                     (BinOp::Or, ExprKind::Bool(false), _) => return nr,
                     (BinOp::Or, _, ExprKind::Bool(false)) => return nl,
@@ -2777,7 +2777,7 @@ pub fn fold_gpu_target_capabilities(
                 Expr {
                     kind: ExprKind::Binary { op: *op, left: Box::new(nl), right: Box::new(nr) },
                     span: e.span,
-                }
+                 id: Default::default() }
             }
             ExprKind::If { cond, then_block, else_branch } => {
                 let nc = fold_expr(cond, has_sg, has_f16, is_wgsl);
@@ -2789,14 +2789,14 @@ pub fn fold_gpu_target_capabilities(
                                 return *t;
                             }
                         }
-                        return Expr { kind: ExprKind::Block(nb), span: e.span };
+                        return Expr { kind: ExprKind::Block(nb), span: e.span , id: Default::default() };
                     } else if let Some(eb) = else_branch {
                         return fold_expr(eb, has_sg, has_f16, is_wgsl);
                     } else {
                         return Expr {
                             kind: ExprKind::Block(Block { stmts: Vec::new(), tail: None, span: e.span }),
                             span: e.span,
-                        };
+                         id: Default::default() };
                     }
                 }
                 Expr {
@@ -2808,28 +2808,28 @@ pub fn fold_gpu_target_capabilities(
                             .map(|eb| Box::new(fold_expr(eb, has_sg, has_f16, is_wgsl))),
                     },
                     span: e.span,
-                }
+                 id: Default::default() }
             }
-            ExprKind::Block(b) => Expr { kind: ExprKind::Block(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span },
-            ExprKind::Unsafe(b) => Expr { kind: ExprKind::Unsafe(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span },
+            ExprKind::Block(b) => Expr { kind: ExprKind::Block(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span , id: Default::default() },
+            ExprKind::Unsafe(b) => Expr { kind: ExprKind::Unsafe(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span , id: Default::default() },
             ExprKind::Cast { expr: inner, ty } => Expr {
                 kind: ExprKind::Cast { expr: Box::new(fold_expr(inner, has_sg, has_f16, is_wgsl)), ty: ty.clone() },
                 span: e.span,
-            },
+             id: Default::default() },
             ExprKind::Index { target, index } => Expr {
                 kind: ExprKind::Index {
                     target: Box::new(fold_expr(target, has_sg, has_f16, is_wgsl)),
                     index: Box::new(fold_expr(index, has_sg, has_f16, is_wgsl)),
                 },
                 span: e.span,
-            },
+             id: Default::default() },
             ExprKind::Field { target, field } => Expr {
                 kind: ExprKind::Field {
                     target: Box::new(fold_expr(target, has_sg, has_f16, is_wgsl)),
                     field: field.clone(),
                 },
                 span: e.span,
-            },
+             id: Default::default() },
             ExprKind::Call { callee, args } => Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(fold_expr(callee, has_sg, has_f16, is_wgsl)),
@@ -2842,7 +2842,7 @@ pub fn fold_gpu_target_capabilities(
                         .collect(),
                 },
                 span: e.span,
-            },
+             id: Default::default() },
             _ => e.clone(),
         }
     }
@@ -2893,7 +2893,7 @@ pub fn fold_gpu_target_capabilities(
                         span: *span,
                     });
                 }
-                Stmt::Assign { target, op, value, span } => {
+                Stmt::Assign { target, op, value, span , .. } => {
                     let was_if = matches!(value.kind, ExprKind::If { .. });
                     let fv = fold_expr(value, has_sg, has_f16, is_wgsl);
                     let fspan = fv.span;
@@ -2905,15 +2905,15 @@ pub fn fold_gpu_target_capabilities(
                                 op: *op,
                                 value: *inner.tail.unwrap(),
                                 span: *span,
-                            });
+                             id: Default::default() });
                         }
                         other => {
                             out.push(Stmt::Assign {
                                 target: fold_expr(target, has_sg, has_f16, is_wgsl),
                                 op: *op,
-                                value: Expr { kind: other, span: fspan },
+                                value: Expr { kind: other, span: fspan , id: Default::default() },
                                 span: *span,
-                            });
+                             id: Default::default() });
                         }
                     }
                 }

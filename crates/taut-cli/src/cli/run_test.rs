@@ -52,7 +52,11 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     taut_rt::perceus::reset_stats();
-    let jit = match JitProgram::compile(&jit_prog) {
+    let jit = match JitProgram::compile_with_hir(
+        &jit_prog,
+        Some(&report.mir.infallible_casts),
+        report.verified_hir(),
+    ) {
         Ok(j) => j,
         Err(e) => {
             eprintln!("codegen error: {}", e);
@@ -258,7 +262,11 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             total_failed += selected.len();
             continue;
         }
-        let jit = match JitProgram::compile(&jit_prog) {
+        let jit = match JitProgram::compile_with_hir(
+        &jit_prog,
+        Some(&report.mir.infallible_casts),
+        report.verified_hir(),
+    ) {
             Ok(j) => j,
             Err(e) => {
                 eprintln!("FAIL `{}` codegen error: {}", pkg.display(), e);

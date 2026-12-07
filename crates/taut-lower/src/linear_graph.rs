@@ -181,10 +181,10 @@ fn fused_call(f: &FnDecl) -> Option<Expr> {
             callee: Box::new(Expr {
                 span: tail.span,
                 kind: ExprKind::Ident(target.into()),
-            }),
+             id: Default::default() }),
             args: inputs,
         },
-    })
+     id: Default::default() })
 }
 
 pub(super) fn lower(p: &mut Program) {

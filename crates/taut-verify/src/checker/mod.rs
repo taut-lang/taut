@@ -59,6 +59,10 @@ pub struct SemanticIndex {
     /// references, and rename.
     #[serde(default)]
     pub binding_defs: Vec<ScopedBindingDef>,
+    /// Authoritative resolved HIR facts (e.g. `Index` / `IndexMut`) available to LSP even on
+    /// partial/errored programs (distinct from `CheckReport::verified_hir()` for backends).
+    #[serde(default)]
+    pub hir: VerifiedHir,
 }
 
 impl SemanticIndex {
@@ -176,19 +180,20 @@ pub struct CheckReport {
     pub proofs: Vec<ProofRecord>,
     pub diagnostics: Vec<Diagnostic>,
     pub manifest: Option<DistributedAppManifest>,
-    /// Byte offsets (`span.start`) of `target[index]` expressions statically proved in-bounds (`0 <= i < len(target)`).
+    /// Exact `(NodeId, inst)` keys of `target[index]` expressions statically proved in-bounds (`0 <= i < len(target)`).
     #[serde(default)]
-    pub proved_safe_indices: BTreeSet<usize>,
-    /// Byte offsets (`span.start`) of `refine_cast[T](x)` / `x as? T` statically proved infallible (`S <: T`).
+    pub proved_safe_indices: ProofSet,
+    /// Exact `(NodeId, inst)` keys of `refine_cast[T](x)` / `x as? T` statically proved infallible (`S <: T`).
     #[serde(default)]
-    pub infallible_casts: BTreeSet<usize>,
-    /// Resolved display type name for every `refine_cast[T](x)` call (`T` vs `Result[T, Text]`).
+    pub infallible_casts: ProofSet,
+    /// Resolved display type name for every `refine_cast[T](x)` call (`T` vs `Result[T, Text]`) keyed by `NodeId`.
     #[serde(default)]
-    pub refine_cast_types: BTreeMap<usize, String>,
-    /// Unified verified middle-end IR facts (bounds elision, overflow-free ops, Tier-2 escape analysis, `@mem.fip`).
+    pub refine_cast_types: BTreeMap<NodeId, String>,
+    /// Unified verified middle-end IR facts (bounds elision, overflow-free ops, Tier-2 escape analysis, `@mem.fip`, HIR).
     #[serde(default)]
     pub mir: VerifiedMir,
-    /// Authoritative compiler-resolved semantic index for LSP inlay hints, hover, and tooling.
+    /// Authoritative compiler-resolved semantic index for LSP inlay hints, hover, and tooling
+    /// (populated even when `ok == false` for IDE error-recovery workflows).
     #[serde(default)]
     pub semantic: SemanticIndex,
     /// Structured verification metrics separating zero-annotation automatic proofs from explicit contracts.
@@ -197,6 +202,15 @@ pub struct CheckReport {
     /// Concrete `FarkasUnsat` / algebraic kernel witnesses captured when proof recording is active (`--emit-proofs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
+}
+
+impl CheckReport {
+    /// Returns the verified Typed HIR ONLY when verification succeeded (`self.ok`).
+    /// Backends (`taut-lower`, `taut-mir`, `taut-llvm`, Cranelift JIT) must use this entry point,
+    /// while LSP error-recovery tooling reads `self.semantic` even on partial/errored programs.
+    pub fn verified_hir(&self) -> Option<&VerifiedHir> {
+        self.ok.then_some(&self.mir.hir)
+    }
 }
 
 use crate::checker_builtins::{
@@ -273,6 +287,7 @@ pub(crate) fn check_program_with_options(
 ) -> CheckReport {
     let mut ctx = CheckerCtx::new(program);
     ctx.check_all_with_options(program, force_serial, bypass_fn_cache);
+    ctx.check_generic_instantiation_proofs();
 
     // Compile-time ghost field non-interference check (`E0703`):
     // ensures `ghost` record fields cannot influence production branches, loops, non-ghost writes,
@@ -425,16 +440,21 @@ pub(crate) fn check_program_with_options(
     // fail-closed undetermined obligations.
     polish_diagnostics_for_program(program, &mut ctx.diagnostics);
 
-    let refine_cast_types: BTreeMap<usize, String> = ctx
+    let refine_cast_types: BTreeMap<NodeId, String> = ctx
         .refine_cast_types
         .into_iter()
         .map(|(k, v)| (k, v.display_name()))
         .collect();
+    let node_spans = taut_syntax::collect_program_node_spans(program);
+    let hir_for_semantic = ctx.hir.clone();
     let mir = VerifiedMir {
         proved_safe_indices: ctx.proved_safe_indices.clone(),
         proved_no_overflow: ctx.proved_no_overflow.clone(),
+        proved_nonzero_divs: ctx.proved_nonzero_divs.clone(),
         infallible_casts: ctx.infallible_casts.clone(),
         refine_cast_types: refine_cast_types.clone(),
+        node_spans,
+        hir: ctx.hir,
         non_escaping_vars: ctx.non_escaping_vars,
         stack_promotable_vars: ctx.stack_promotable_vars,
         fip_verified_fns: ctx.fip_verified_fns,
@@ -494,6 +514,7 @@ pub(crate) fn check_program_with_options(
             scopes: ctx.semantic_scopes,
             expr_end_types: ctx.semantic_expr_end_types,
             binding_defs: ctx.semantic_binding_defs,
+            hir: hir_for_semantic,
         },
         summary,
         kernel_witnesses: ctx.kernel_witnesses,
@@ -1072,18 +1093,24 @@ struct VariantInfo {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct ItemCheckDelta {
+    #[serde(default)]
+    pub expected_node_count: usize,
     pub fip_verified_fns: BTreeSet<String>,
     pub arena_verified_fns: BTreeSet<String>,
     pub checkfree_verified_fns: BTreeSet<String>,
-    pub proved_safe_indices: BTreeSet<usize>,
-    pub proved_no_overflow: BTreeSet<usize>,
-    pub proved_nonzero_divs: BTreeSet<usize>,
+    pub proved_safe_indices: ProofSet,
+    pub proved_no_overflow: ProofSet,
+    pub proved_nonzero_divs: ProofSet,
     #[serde(default)]
     pub farkas_kernel_audited: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
-    pub infallible_casts: BTreeSet<usize>,
-    pub refine_cast_types: BTreeMap<usize, TypeExpr>,
+    pub infallible_casts: ProofSet,
+    pub refine_cast_types: BTreeMap<NodeId, TypeExpr>,
+    #[serde(default)]
+    pub hir: VerifiedHir,
+    #[serde(default)]
+    pub pending_generic_insts: BTreeMap<String, (String, BTreeMap<String, TypeExpr>)>,
     #[serde(default)]
     pub semantic_local_types: BTreeMap<u64, String>,
     #[serde(default)]
@@ -1158,14 +1185,17 @@ struct CheckerCtx {
     source_files: Arc<Vec<String>>,
     test_file_ids: Arc<BTreeSet<u32>>,
     file_visibility: Arc<Vec<FileVisibility>>,
-    proved_safe_indices: BTreeSet<usize>,
-    proved_no_overflow: BTreeSet<usize>,
-    proved_nonzero_divs: BTreeSet<usize>,
+    proved_safe_indices: ProofSet,
+    proved_no_overflow: ProofSet,
+    proved_nonzero_divs: ProofSet,
     farkas_kernel_audited: usize,
     record_kernel_witnesses: bool,
     kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
-    infallible_casts: BTreeSet<usize>,
-    refine_cast_types: BTreeMap<usize, TypeExpr>,
+    infallible_casts: ProofSet,
+    refine_cast_types: BTreeMap<NodeId, TypeExpr>,
+    hir: VerifiedHir,
+    cur_proof_inst: Option<String>,
+    pending_generic_insts: BTreeMap<String, (String, BTreeMap<String, TypeExpr>)>,
     semantic_local_types: BTreeMap<u64, String>,
     semantic_scopes: Vec<ScopedVarTypes>,
     semantic_expr_end_types: BTreeMap<u64, String>,
@@ -1410,7 +1440,7 @@ fn subst_expr_self(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
         ExprKind::Old(inner) => ExprKind::Old(Box::new(subst_expr_self(inner, subst))),
         other => other.clone(),
     };
-    Expr { kind, span: sp }
+    Expr { kind, span: sp, id: expr.id }
 }
 
 fn subst_block_self(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
@@ -1432,7 +1462,8 @@ fn subst_block_self(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                 is_mut: *is_mut,
                 span: *span,
             },
-            Stmt::Assign { target, op, value, span } => Stmt::Assign {
+            Stmt::Assign { id, target, op, value, span } => Stmt::Assign {
+                id: *id,
                 target: subst_expr_self(target, subst),
                 op: *op,
                 value: subst_expr_self(value, subst),
@@ -2129,14 +2160,17 @@ impl CheckerCtx {
             source_files: Arc::new(program.source_files.clone()),
             test_file_ids: Arc::new(program.test_file_ids.iter().copied().collect()),
             file_visibility: Arc::new(program.file_visibility.clone()),
-            proved_safe_indices: BTreeSet::new(),
-            proved_no_overflow: BTreeSet::new(),
-            proved_nonzero_divs: BTreeSet::new(),
+            proved_safe_indices: ProofSet::new(),
+            proved_no_overflow: ProofSet::new(),
+            proved_nonzero_divs: ProofSet::new(),
             farkas_kernel_audited: 0,
             record_kernel_witnesses: crate::smt::is_proof_recording(),
             kernel_witnesses: Vec::new(),
-            infallible_casts: BTreeSet::new(),
+            infallible_casts: ProofSet::new(),
             refine_cast_types: BTreeMap::new(),
+            hir: VerifiedHir::default(),
+            cur_proof_inst: None,
+            pending_generic_insts: BTreeMap::new(),
             semantic_local_types: BTreeMap::new(),
             semantic_scopes: Vec::new(),
             semantic_expr_end_types: BTreeMap::new(),
@@ -2208,14 +2242,17 @@ impl CheckerCtx {
             source_files: Arc::clone(&self.source_files),
             test_file_ids: Arc::clone(&self.test_file_ids),
             file_visibility: Arc::clone(&self.file_visibility),
-            proved_safe_indices: BTreeSet::new(),
-            proved_no_overflow: BTreeSet::new(),
-            proved_nonzero_divs: BTreeSet::new(),
+            proved_safe_indices: ProofSet::new(),
+            proved_no_overflow: ProofSet::new(),
+            proved_nonzero_divs: ProofSet::new(),
             farkas_kernel_audited: 0,
             record_kernel_witnesses: self.record_kernel_witnesses,
             kernel_witnesses: Vec::new(),
-            infallible_casts: BTreeSet::new(),
+            infallible_casts: ProofSet::new(),
             refine_cast_types: BTreeMap::new(),
+            hir: VerifiedHir::default(),
+            cur_proof_inst: None,
+            pending_generic_insts: BTreeMap::new(),
             semantic_local_types: BTreeMap::new(),
             semantic_scopes: Vec::new(),
             semantic_expr_end_types: BTreeMap::new(),
@@ -2232,6 +2269,7 @@ impl CheckerCtx {
 
     fn take_delta(&mut self) -> ItemCheckDelta {
         ItemCheckDelta {
+            expected_node_count: 0,
             fip_verified_fns: std::mem::take(&mut self.fip_verified_fns),
             arena_verified_fns: std::mem::take(&mut self.arena_verified_fns),
             checkfree_verified_fns: std::mem::take(&mut self.checkfree_verified_fns),
@@ -2242,6 +2280,8 @@ impl CheckerCtx {
             kernel_witnesses: std::mem::take(&mut self.kernel_witnesses),
             infallible_casts: std::mem::take(&mut self.infallible_casts),
             refine_cast_types: std::mem::take(&mut self.refine_cast_types),
+            hir: std::mem::take(&mut self.hir),
+            pending_generic_insts: std::mem::take(&mut self.pending_generic_insts),
             semantic_local_types: std::mem::take(&mut self.semantic_local_types),
             semantic_scopes: std::mem::take(&mut self.semantic_scopes),
             semantic_expr_end_types: std::mem::take(&mut self.semantic_expr_end_types),
@@ -2260,13 +2300,15 @@ impl CheckerCtx {
         self.fip_verified_fns.extend(d.fip_verified_fns);
         self.arena_verified_fns.extend(d.arena_verified_fns);
         self.checkfree_verified_fns.extend(d.checkfree_verified_fns);
-        self.proved_safe_indices.extend(d.proved_safe_indices);
-        self.proved_no_overflow.extend(d.proved_no_overflow);
-        self.proved_nonzero_divs.extend(d.proved_nonzero_divs);
+        self.proved_safe_indices.extend_from(d.proved_safe_indices);
+        self.proved_no_overflow.extend_from(d.proved_no_overflow);
+        self.proved_nonzero_divs.extend_from(d.proved_nonzero_divs);
         self.farkas_kernel_audited += d.farkas_kernel_audited;
         self.kernel_witnesses.extend(d.kernel_witnesses);
-        self.infallible_casts.extend(d.infallible_casts);
+        self.infallible_casts.extend_from(d.infallible_casts);
         self.refine_cast_types.extend(d.refine_cast_types);
+        self.hir.extend_from(d.hir);
+        self.pending_generic_insts.extend(d.pending_generic_insts);
         self.semantic_local_types.extend(d.semantic_local_types);
         self.semantic_scopes.extend(d.semantic_scopes);
         self.semantic_expr_end_types.extend(d.semantic_expr_end_types);
@@ -2278,6 +2320,401 @@ impl CheckerCtx {
         self.fn_summaries.extend(d.fn_summaries);
         self.proofs.extend(d.proofs);
         self.diagnostics.extend(d.diagnostics);
+    }
+
+    pub(super) fn type_depends_on_active_tparam(&self, ty: &TypeExpr) -> bool {
+        if self.cur_type_params.is_empty() {
+            return false;
+        }
+        match ty {
+            TypeExpr::Named { name, args, .. } => {
+                self.cur_type_params.contains(name)
+                    || name
+                        .split_once('.')
+                        .is_some_and(|(head, _)| self.cur_type_params.contains(head))
+                    || args.iter().any(|a| self.type_depends_on_active_tparam(a))
+            }
+            TypeExpr::Dyn { args, .. } => args.iter().any(|a| self.type_depends_on_active_tparam(a)),
+            TypeExpr::Tuple(es, _) => es.iter().any(|e| self.type_depends_on_active_tparam(e)),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().any(|p| self.type_depends_on_active_tparam(p))
+                    || ret
+                        .as_deref()
+                        .is_some_and(|r| self.type_depends_on_active_tparam(r))
+            }
+            TypeExpr::Array { elem, .. } => self.type_depends_on_active_tparam(elem),
+        }
+    }
+
+    pub(super) fn record_proved_safe_index(&mut self, id: NodeId) {
+        match &self.cur_proof_inst {
+            Some(inst) => {
+                self.proved_safe_indices.insert_inst(id, inst.clone());
+            }
+            None => {
+                self.proved_safe_indices.insert_poly(id);
+            }
+        }
+    }
+
+    pub(super) fn record_proved_no_overflow(&mut self, id: NodeId, ty_depends_on_tparam: bool) {
+        if ty_depends_on_tparam && self.cur_proof_inst.is_none() {
+            return;
+        }
+        match &self.cur_proof_inst {
+            Some(inst) => {
+                self.proved_no_overflow.insert_inst(id, inst.clone());
+            }
+            None => {
+                self.proved_no_overflow.insert_poly(id);
+            }
+        }
+    }
+
+    pub(super) fn record_proved_nonzero_div(&mut self, id: NodeId, ty_depends_on_tparam: bool) {
+        if ty_depends_on_tparam && self.cur_proof_inst.is_none() {
+            return;
+        }
+        match &self.cur_proof_inst {
+            Some(inst) => {
+                self.proved_nonzero_divs.insert_inst(id, inst.clone());
+            }
+            None => {
+                self.proved_nonzero_divs.insert_poly(id);
+            }
+        }
+    }
+
+    pub(super) fn record_infallible_cast(&mut self, id: NodeId, ty_depends_on_tparam: bool) {
+        if ty_depends_on_tparam && self.cur_proof_inst.is_none() {
+            return;
+        }
+        match &self.cur_proof_inst {
+            Some(inst) => {
+                self.infallible_casts.insert_inst(id, inst.clone());
+            }
+            None => {
+                self.infallible_casts.insert_poly(id);
+            }
+        }
+    }
+
+    pub(super) fn record_generic_instantiation(
+        &mut self,
+        fdecl: &FnDecl,
+        subst: &BTreeMap<String, TypeExpr>,
+    ) {
+        if self.cur_proof_inst.is_some() || fdecl.type_params.is_empty() || subst.is_empty() {
+            return;
+        }
+        // Only record completely concrete instantiations (no unresolved type params remaining).
+        if !fdecl.type_params.iter().all(|tp| {
+            subst
+                .get(tp)
+                .is_some_and(|t| !self.type_depends_on_active_tparam(t) && t.display_name() != "Any")
+        }) {
+            return;
+        }
+        let mono_name = taut_syntax::mangle_mono_fn_name(&fdecl.name, &fdecl.type_params, subst);
+        self.pending_generic_insts
+            .entry(mono_name)
+            .or_insert_with(|| (fdecl.name.clone(), subst.clone()));
+    }
+
+    /// Re-verifies concrete generic function instantiations to attribute type-dependent safety
+    /// proofs (e.g. `as? T`, `refine_cast[T]`, bit-width overflow `x + 1`) strictly to each
+    /// concrete instantiation (`ProofKey::for_inst(node_id, mono_name)`) without leaking across
+    /// instantiations that share the same generic template AST.
+    fn check_generic_instantiation_proofs(&mut self) {
+        let insts = std::mem::take(&mut self.pending_generic_insts);
+        if insts.is_empty() {
+            return;
+        }
+        for (mono_name, (tmpl_name, subst)) in insts {
+            let Some(tmpl) = self.all_fns.get(&tmpl_name).cloned() else {
+                continue;
+            };
+            let mut spec = tmpl.clone();
+            spec.type_params.clear();
+            spec.type_param_bounds.clear();
+            spec.type_param_where.clear();
+            for p in &mut spec.params {
+                p.ty = subst_type_expr(&p.ty, &subst);
+                if let Some(pred) = &mut p.predicate {
+                    *pred = subst_expr_self(pred, &subst);
+                }
+            }
+            if let Some(rt) = &mut spec.ret_ty {
+                *rt = subst_type_expr(rt, &subst);
+            }
+            spec.requires = spec.requires.iter().map(|e| subst_expr_self(e, &subst)).collect();
+            spec.ensures = spec.ensures.iter().map(|e| subst_expr_self(e, &subst)).collect();
+            spec.body = subst_block_self(&spec.body, &subst);
+
+            let mut worker = self.fork_worker();
+            worker.cur_proof_inst = Some(mono_name);
+            worker.check_fn(&spec);
+            // Merge ONLY instantiation-scoped proofs (avoid duplicating diagnostics/metrics).
+            self.proved_safe_indices.extend_from(worker.proved_safe_indices);
+            self.proved_no_overflow.extend_from(worker.proved_no_overflow);
+            self.proved_nonzero_divs.extend_from(worker.proved_nonzero_divs);
+            self.infallible_casts.extend_from(worker.infallible_casts);
+        }
+    }
+
+    /// Authoritative HIR resolution for `ExprKind::Index { target, index }`.
+    pub(super) fn resolve_index_hir_op(
+        &self,
+        expr: &Expr,
+        index: &Expr,
+        raw_tty: &TypeExpr,
+        tty: &TypeExpr,
+    ) -> ResolvedIndexOp {
+        if matches!(&index.kind, ExprKind::Range { .. }) {
+            match tty {
+                TypeExpr::Named { name, .. } if name == "Text" => {
+                    return ResolvedIndexOp {
+                        node_id: expr.id,
+                        span: expr.span,
+                        receiver_ty: raw_tty.clone(),
+                        key_ty: named_ty("Range"),
+                        output_ty: named_ty("Text"),
+                        kind: IndexTargetKind::TextSlice,
+                    };
+                }
+                TypeExpr::Named { name, .. } if name == "Bytes" => {
+                    return ResolvedIndexOp {
+                        node_id: expr.id,
+                        span: expr.span,
+                        receiver_ty: raw_tty.clone(),
+                        key_ty: named_ty("Range"),
+                        output_ty: named_ty("Bytes"),
+                        kind: IndexTargetKind::BytesRangeSlice,
+                    };
+                }
+                TypeExpr::Named { name, args, .. } if name == "List" => {
+                    let elem_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                    return ResolvedIndexOp {
+                        node_id: expr.id,
+                        span: expr.span,
+                        receiver_ty: raw_tty.clone(),
+                        key_ty: named_ty("Range"),
+                        output_ty: tty.clone(),
+                        kind: IndexTargetKind::ListRangeSlice { elem_ty },
+                    };
+                }
+                _ => {}
+            }
+        }
+        match tty {
+            TypeExpr::Array { elem, len, .. } => ResolvedIndexOp {
+                node_id: expr.id,
+                span: expr.span,
+                receiver_ty: raw_tty.clone(),
+                key_ty: named_ty("Int"),
+                output_ty: (**elem).clone(),
+                kind: IndexTargetKind::Array {
+                    elem_ty: (**elem).clone(),
+                    len: *len,
+                },
+            },
+            TypeExpr::Named { name, args, .. } if name == "List" => {
+                let elem_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                ResolvedIndexOp {
+                    node_id: expr.id,
+                    span: expr.span,
+                    receiver_ty: raw_tty.clone(),
+                    key_ty: named_ty("Int"),
+                    output_ty: elem_ty.clone(),
+                    kind: IndexTargetKind::List { elem_ty },
+                }
+            }
+            TypeExpr::Named { name, .. } if name == "Bytes" => ResolvedIndexOp {
+                node_id: expr.id,
+                span: expr.span,
+                receiver_ty: raw_tty.clone(),
+                key_ty: named_ty("Int"),
+                output_ty: named_ty("UInt8"),
+                kind: IndexTargetKind::Bytes,
+            },
+            TypeExpr::Named { name, .. } if name == "BytesSlice" => ResolvedIndexOp {
+                node_id: expr.id,
+                span: expr.span,
+                receiver_ty: raw_tty.clone(),
+                key_ty: named_ty("Int"),
+                output_ty: named_ty("UInt8"),
+                kind: IndexTargetKind::BytesSlice,
+            },
+            _ => {
+                let is_tparam = self.type_depends_on_active_tparam(raw_tty);
+                let (impl_owner, type_args) = match raw_tty {
+                    TypeExpr::Named { name, args, .. } => {
+                        let owner = if is_tparam && self.cur_type_params.contains(name) {
+                            None
+                        } else {
+                            Some(name.clone())
+                        };
+                        (owner, args.clone())
+                    }
+                    _ => match tty {
+                        TypeExpr::Named { name, args, .. } => (Some(name.clone()), args.clone()),
+                        _ => (None, Vec::new()),
+                    },
+                };
+                if let Some(m) = self.resolve_op_method(raw_tty, "index") {
+                    let key_ty = m
+                        .params
+                        .get(1)
+                        .map(|p| p.ty.clone())
+                        .unwrap_or_else(|| named_ty("Any"));
+                    let output_ty = m.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
+                    ResolvedIndexOp {
+                        node_id: expr.id,
+                        span: expr.span,
+                        receiver_ty: raw_tty.clone(),
+                        key_ty: key_ty.clone(),
+                        output_ty: output_ty.clone(),
+                        kind: IndexTargetKind::UserImpl {
+                            receiver_ty: raw_tty.clone(),
+                            impl_owner,
+                            method_name: "index".into(),
+                            type_args,
+                            key_ty,
+                            output_ty,
+                            method_def_span: if m.span.line > 0 { Some(m.span) } else { None },
+                        },
+                    }
+                } else {
+                    ResolvedIndexOp {
+                        node_id: expr.id,
+                        span: expr.span,
+                        receiver_ty: raw_tty.clone(),
+                        key_ty: named_ty("Int"),
+                        output_ty: named_ty("Any"),
+                        kind: IndexTargetKind::List {
+                            elem_ty: named_ty("Any"),
+                        },
+                    }
+                }
+            }
+        }
+    }
+
+    /// Authoritative HIR resolution for `Stmt::Assign` targeting `ExprKind::Index`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_index_assign_hir_op(
+        &self,
+        stmt_id: NodeId,
+        target: &Expr,
+        list_expr: &Expr,
+        op: AssignOp,
+        span: Span,
+        raw_list_ty: &TypeExpr,
+        list_ty: &TypeExpr,
+    ) -> Option<ResolvedIndexAssignOp> {
+        let writeback = match &list_expr.kind {
+            ExprKind::Ident(_) => IndexWritebackStrategy::DirectPlace,
+            ExprKind::Field { target: gp, .. } if matches!(&gp.kind, ExprKind::Ident(_)) => {
+                if matches!(list_ty, TypeExpr::Array { .. })
+                    || matches!(list_ty, TypeExpr::Named { name, .. } if name == "List")
+                {
+                    IndexWritebackStrategy::DirectPlace
+                } else {
+                    IndexWritebackStrategy::ReadModifyWriteBack
+                }
+            }
+            _ => IndexWritebackStrategy::ReadModifyWriteBack,
+        };
+        match list_ty {
+            TypeExpr::Array { elem, len, .. } => Some(ResolvedIndexAssignOp {
+                stmt_id,
+                target_node_id: target.id,
+                span,
+                op,
+                receiver_ty: raw_list_ty.clone(),
+                key_ty: named_ty("Int"),
+                value_ty: (**elem).clone(),
+                kind: IndexAssignKind::Array {
+                    elem_ty: (**elem).clone(),
+                    len: *len,
+                },
+                writeback,
+            }),
+            TypeExpr::Named { name, args, .. } if name == "List" => {
+                let elem_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                Some(ResolvedIndexAssignOp {
+                    stmt_id,
+                    target_node_id: target.id,
+                    span,
+                    op,
+                    receiver_ty: raw_list_ty.clone(),
+                    key_ty: named_ty("Int"),
+                    value_ty: elem_ty.clone(),
+                    kind: IndexAssignKind::List { elem_ty },
+                    writeback,
+                })
+            }
+            TypeExpr::Named { name, .. } if name == "Bytes" => Some(ResolvedIndexAssignOp {
+                stmt_id,
+                target_node_id: target.id,
+                span,
+                op,
+                receiver_ty: raw_list_ty.clone(),
+                key_ty: named_ty("Int"),
+                value_ty: named_ty("UInt8"),
+                kind: IndexAssignKind::Bytes,
+                writeback,
+            }),
+            _ => {
+                let m = self.resolve_op_method(raw_list_ty, "index_set")?;
+                let key_ty = m
+                    .params
+                    .get(1)
+                    .map(|p| p.ty.clone())
+                    .unwrap_or_else(|| named_ty("Any"));
+                let value_ty = m
+                    .params
+                    .get(2)
+                    .map(|p| p.ty.clone())
+                    .unwrap_or_else(|| named_ty("Any"));
+                let is_tparam = self.type_depends_on_active_tparam(raw_list_ty);
+                let (impl_owner, type_args) = match raw_list_ty {
+                    TypeExpr::Named { name, args, .. } => {
+                        let owner = if is_tparam && self.cur_type_params.contains(name) {
+                            None
+                        } else {
+                            Some(name.clone())
+                        };
+                        (owner, args.clone())
+                    }
+                    _ => match list_ty {
+                        TypeExpr::Named { name, args, .. } => (Some(name.clone()), args.clone()),
+                        _ => (None, Vec::new()),
+                    },
+                };
+                let get_method_name = self.resolve_op_method(raw_list_ty, "index").map(|_| "index".to_string());
+                Some(ResolvedIndexAssignOp {
+                    stmt_id,
+                    target_node_id: target.id,
+                    span,
+                    op,
+                    receiver_ty: raw_list_ty.clone(),
+                    key_ty: key_ty.clone(),
+                    value_ty: value_ty.clone(),
+                    kind: IndexAssignKind::UserImpl {
+                        receiver_ty: raw_list_ty.clone(),
+                        impl_owner,
+                        set_method_name: "index_set".into(),
+                        get_method_name,
+                        type_args,
+                        key_ty,
+                        value_ty,
+                        set_method_def_span: if m.span.line > 0 { Some(m.span) } else { None },
+                    },
+                    writeback,
+                })
+            }
+        }
     }
 
     pub(super) fn push_semantic_scope(&mut self, span: Span, vars: BTreeMap<String, String>) {
@@ -2704,7 +3141,7 @@ impl CheckerCtx {
         for (idx, item) in phase2_items.iter().enumerate() {
             if let Some(ref env_idx) = env_index {
                 let key = crate::db::compute_fn_item_key(env_idx, item, program);
-                if let Some(hit) = crate::db::load_fn_delta_cached(&key) {
+                if let Some(hit) = crate::db::load_fn_delta_cached_for_item(&key, item) {
                     results[idx] = Some((None, hit));
                     continue;
                 }
@@ -2785,10 +3222,10 @@ impl CheckerCtx {
                             .expect("spawn verifier worker");
                     }
                 });
-                for (mi, (orig_idx, _, _)) in misses.iter().enumerate() {
+                for (mi, (orig_idx, _, item)) in misses.iter().enumerate() {
                     if let Some((key_opt, delta)) = out_slots[mi].lock().unwrap().take() {
                         if let Some(ref k) = key_opt {
-                            crate::db::store_fn_delta_cached(k, &delta);
+                            crate::db::store_fn_delta_cached_for_item(k, item, &delta);
                         }
                         results[*orig_idx] = Some((None, delta));
                     }
@@ -2813,7 +3250,7 @@ impl CheckerCtx {
                 }
                 let delta = worker.take_delta();
                 if let Some(ref k) = key_opt {
-                    crate::db::store_fn_delta_cached(k, &delta);
+                    crate::db::store_fn_delta_cached_for_item(k, item, &delta);
                 }
                 results[orig_idx] = Some((None, delta));
             }
@@ -5969,14 +6406,14 @@ impl CheckerCtx {
                 callee: Box::new(Expr {
                     kind: ExprKind::Ident("__smt_bind_eq".into()),
                     span,
-                }),
+                 id: Default::default() }),
                 args: vec![
                     CallArg {
                         name: None,
                         value: Expr {
                             kind: ExprKind::Ident(lhs),
                             span,
-                        },
+                         id: Default::default() },
                     },
                     CallArg {
                         name: None,
@@ -5985,7 +6422,7 @@ impl CheckerCtx {
                 ],
             },
             span,
-        }
+         id: Default::default() }
     }
 
     fn collect_bounded_floats_for_expr(

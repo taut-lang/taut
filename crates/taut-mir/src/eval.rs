@@ -308,9 +308,23 @@ fn eval_mir_fn_bounded_out(
     output: &mut Vec<String>,
     bufs: &mut Vec<Vec<u8>>,
 ) -> Result<(MirValue, Option<MirValue>), String> {
+    let (rv, inout_outs) =
+        eval_mir_fn_bounded_inout(prog, fn_name, args, steps_left, output, bufs)?;
+    let self_out = inout_outs.into_iter().find(|(i, _)| *i == 0).map(|(_, v)| v);
+    Ok((rv, self_out))
+}
+
+fn eval_mir_fn_bounded_inout(
+    prog: &MirProgram,
+    fn_name: &str,
+    args: &[MirValue],
+    steps_left: &mut usize,
+    output: &mut Vec<String>,
+    bufs: &mut Vec<Vec<u8>>,
+) -> Result<(MirValue, Vec<(usize, MirValue)>), String> {
     // Handle built-in & canonical stdlib static constructors before looking up MIR functions
     if let Some(res) = try_eval_builtin_call(fn_name, args, output, bufs)? {
-        return Ok((res, None));
+        return Ok((res, Vec::new()));
     }
 
     let f: &MirFunction = prog
@@ -636,7 +650,18 @@ fn eval_mir_fn_bounded_out(
                                 .ok_or_else(|| format!("undefined SSA value %{} in call", a.0))?,
                         );
                     }
-                    let rv = eval_mir_fn_bounded(prog, callee, &cargs, steps_left, output, bufs)?;
+                    let (rv, inout_outs) = eval_mir_fn_bounded_inout(
+                        prog, callee, &cargs, steps_left, output, bufs,
+                    )?;
+                    if let Some(wbs) = f.call_inout_writebacks.get(dst) {
+                        for (pidx, slot) in wbs {
+                            if let Some((_, updated_v)) =
+                                inout_outs.iter().find(|(i, _)| i == pidx)
+                            {
+                                locals.insert(slot.clone(), updated_v.clone());
+                            }
+                        }
+                    }
                     vals.insert(*dst, rv);
                 }
                 MirInst::MethodCall {
@@ -764,20 +789,40 @@ fn eval_mir_fn_bounded_out(
                     .get(v)
                     .cloned()
                     .ok_or_else(|| format!("undefined return value %{}", v.0))?;
-                let self_out = f
-                    .params
-                    .first()
-                    .filter(|(n, _)| n == "self")
-                    .and_then(|(n, _)| locals.get(n).cloned());
-                return Ok((rv, self_out));
+                let mut inout_outs = Vec::new();
+                for &pidx in &f.inout_params {
+                    if let Some((pname, _)) = f.params.get(pidx) {
+                        if let Some(pv) = locals.get(pname) {
+                            inout_outs.push((pidx, pv.clone()));
+                        }
+                    }
+                }
+                if inout_outs.is_empty() {
+                    if let Some((n, _)) = f.params.first().filter(|(n, _)| n == "self") {
+                        if let Some(pv) = locals.get(n) {
+                            inout_outs.push((0, pv.clone()));
+                        }
+                    }
+                }
+                return Ok((rv, inout_outs));
             }
             MirTerminator::Return(None) => {
-                let self_out = f
-                    .params
-                    .first()
-                    .filter(|(n, _)| n == "self")
-                    .and_then(|(n, _)| locals.get(n).cloned());
-                return Ok((MirValue::Unit, self_out));
+                let mut inout_outs = Vec::new();
+                for &pidx in &f.inout_params {
+                    if let Some((pname, _)) = f.params.get(pidx) {
+                        if let Some(pv) = locals.get(pname) {
+                            inout_outs.push((pidx, pv.clone()));
+                        }
+                    }
+                }
+                if inout_outs.is_empty() {
+                    if let Some((n, _)) = f.params.first().filter(|(n, _)| n == "self") {
+                        if let Some(pv) = locals.get(n) {
+                            inout_outs.push((0, pv.clone()));
+                        }
+                    }
+                }
+                return Ok((MirValue::Unit, inout_outs));
             }
             MirTerminator::Unreachable => {
                 return Err(format!("executed unreachable block bb{} in `{}`", cur_bb, fn_name));

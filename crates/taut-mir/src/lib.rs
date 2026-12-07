@@ -81,8 +81,8 @@ pub struct BlockParam {
 /// Keeps `taut-mir` completely independent of `taut-verify`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MirProofHints {
-    pub proved_safe_indices: BTreeSet<usize>,
-    pub proved_no_overflow: BTreeSet<usize>,
+    pub proved_safe_indices: ProofSet,
+    pub proved_no_overflow: ProofSet,
     pub stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
     pub arena_verified_fns: BTreeSet<String>,
     pub fip_verified_fns: BTreeSet<String>,
@@ -228,6 +228,12 @@ pub struct MirFunction {
     pub name: String,
     pub params: Vec<(String, String)>,
     pub param_types: Vec<MirType>,
+    /// Indices of `inout` parameters that write their mutated final local value back to the caller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inout_params: Vec<usize>,
+    /// Per-`MirInst::Call` (`dst` SSA value) caller writeback slots: `Vec<(param_idx, caller_slot)>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub call_inout_writebacks: BTreeMap<MirVal, Vec<(usize, String)>>,
     pub ret_ty: String,
     pub ret_mir_ty: MirType,
     pub is_arena: bool,
@@ -389,12 +395,16 @@ struct FnLowerer<'a> {
     known_type_names: &'a BTreeSet<String>,
     /// Set of method names known to mutate `inout self` (both stdlib collections and user impls).
     inout_self_methods: &'a BTreeSet<String>,
+    /// Map of function name -> indices of `inout` parameters for free-function `inout` writebacks.
+    fn_inout_params: &'a BTreeMap<String, Vec<usize>>,
     /// `From[Src] for Dst`: `(dst_ty_name, src_ty_name) -> mir_fn_name`.
     from_impls: &'a BTreeMap<(String, String), String>,
     /// AST return types for functions and methods (for `?` `From` conversion and `.into()`).
     fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
     /// Enclosing `impl` target type name for `Self` substitution.
     self_type_name: Option<String>,
+    /// Current concrete function name (for instantiation-specific proof queries).
+    fn_name: String,
     /// Current function's AST return type (for `?` `From` conversion and `return x.into()`).
     cur_fn_ret_ast: Option<TypeExpr>,
     /// Current expected AST type (set during typed `let`, `return`, etc. for `.into()`).
@@ -420,6 +430,7 @@ struct FnLowerer<'a> {
     stack_promoted: BTreeSet<String>,
     /// Variables conservatively excluded from Last-Use Move.
     non_movable: BTreeSet<String>,
+    call_inout_writebacks: BTreeMap<MirVal, Vec<(usize, String)>>,
     has_try_or_closure_or_loop_break: bool,
     seen_spans: BTreeMap<usize, usize>,
 }
@@ -444,6 +455,7 @@ impl<'a> FnLowerer<'a> {
         enum_variants: &'a BTreeMap<String, (String, usize)>,
         known_type_names: &'a BTreeSet<String>,
         inout_self_methods: &'a BTreeSet<String>,
+        fn_inout_params: &'a BTreeMap<String, Vec<usize>>,
         from_impls: &'a BTreeMap<(String, String), String>,
         fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
         self_type_name: Option<String>,
@@ -478,9 +490,11 @@ impl<'a> FnLowerer<'a> {
             enum_variants,
             known_type_names,
             inout_self_methods,
+            fn_inout_params,
             from_impls,
             fn_ret_ast,
             self_type_name,
+            fn_name: fn_name.to_string(),
             cur_fn_ret_ast,
             pending_expected_ast: None,
             next_val: 0,
@@ -503,6 +517,7 @@ impl<'a> FnLowerer<'a> {
             used_slots: BTreeSet::new(),
             stack_promoted,
             non_movable: BTreeSet::new(),
+            call_inout_writebacks: BTreeMap::new(),
             has_try_or_closure_or_loop_break: false,
             seen_spans: BTreeMap::new(),
         }
@@ -726,7 +741,10 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::Index { target: arr, index } => {
                 let idx_clone = (**index).clone();
-                let safe = self.hints.proved_safe_indices.contains(&place.span.start);
+                let safe = self
+                    .hints
+                    .proved_safe_indices
+                    .contains_for(place.id, Some(&self.fn_name));
                 self.lower_place_update_mir(
                     arr,
                     Box::new(move |this, cur_arr| {
@@ -838,7 +856,7 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                 }
-                Stmt::Assign { target, op, value, span } => {
+                Stmt::Assign { id: stmt_id, target, op, value, span: _ } => {
                     match &target.kind {
                         ExprKind::Ident(n) => {
                             // Evaluate RHS BEFORE loading LHS for compound assignment (`x += rhs`),
@@ -853,7 +871,10 @@ impl<'a> FnLowerer<'a> {
                                 let bop = assign_op_name(*op);
                                 let ty = self.val_ty(lhs).unify(self.val_ty(rhs));
                                 let d = self.fresh_val(ty);
-                                let nsw = self.hints.proved_no_overflow.contains(&span.start);
+                                let nsw = self
+                                    .hints
+                                    .proved_no_overflow
+                                    .contains_for(*stmt_id, Some(&self.fn_name));
                                 self.emit(MirInst::BinOp {
                                     dst: d,
                                     op: bop.to_string(),
@@ -907,7 +928,10 @@ impl<'a> FnLowerer<'a> {
                                     let bop = assign_op_name(*op);
                                     let ty = self.val_ty(old_f).unify(self.val_ty(rhs));
                                     let d = self.fresh_val(ty);
-                                    let nsw = self.hints.proved_no_overflow.contains(&span.start);
+                                    let nsw = self
+                                        .hints
+                                        .proved_no_overflow
+                                        .contains_for(*stmt_id, Some(&self.fn_name));
                                     self.emit(MirInst::BinOp {
                                         dst: d,
                                         op: bop.to_string(),
@@ -937,7 +961,7 @@ impl<'a> FnLowerer<'a> {
                             } else {
                                 let field_owned = field.clone();
                                 let op_val = *op;
-                                let span_start = span.start;
+                                let assign_node_id = *stmt_id;
                                 let val_clone = value.clone();
                                 if self
                                     .lower_place_update_mir(obj, Box::new(move |this, cur_obj| {
@@ -967,7 +991,10 @@ impl<'a> FnLowerer<'a> {
                                             let bop = assign_op_name(op_val);
                                             let ty = this.val_ty(old_f).unify(this.val_ty(rhs));
                                             let d = this.fresh_val(ty);
-                                            let nsw = this.hints.proved_no_overflow.contains(&span_start);
+                                            let nsw = this
+                                                .hints
+                                                .proved_no_overflow
+                                                .contains_for(assign_node_id, Some(&this.fn_name));
                                             this.emit(MirInst::BinOp {
                                                 dst: d,
                                                 op: bop.to_string(),
@@ -1011,7 +1038,10 @@ impl<'a> FnLowerer<'a> {
                                         break;
                                     };
                                     let aname = self.resolve_slot(s);
-                                    let safe = self.hints.proved_safe_indices.contains(&target.span.start);
+                                    let safe = self
+                                        .hints
+                                        .proved_safe_indices
+                                        .contains_for(target.id, Some(&self.fn_name));
                                     self.emit(MirInst::StoreIndex {
                                         target: aname,
                                         index: idx,
@@ -1027,7 +1057,10 @@ impl<'a> FnLowerer<'a> {
                                     };
                                     let aname = self.resolve_slot(s);
                                     let cur_arr = self.record_load(s, arr.span.start);
-                                    let safe = self.hints.proved_safe_indices.contains(&target.span.start);
+                                    let safe = self
+                                        .hints
+                                        .proved_safe_indices
+                                        .contains_for(target.id, Some(&self.fn_name));
                                     let old_v = self.fresh_val(MirType::Any);
                                     self.emit(MirInst::LoadIndex {
                                         dst: old_v,
@@ -1038,7 +1071,10 @@ impl<'a> FnLowerer<'a> {
                                     let bop = assign_op_name(*op);
                                     let ty = self.val_ty(old_v).unify(self.val_ty(rhs));
                                     let d = self.fresh_val(ty);
-                                    let nsw = self.hints.proved_no_overflow.contains(&span.start);
+                                    let nsw = self
+                                        .hints
+                                        .proved_no_overflow
+                                        .contains_for(*stmt_id, Some(&self.fn_name));
                                     self.emit(MirInst::BinOp {
                                         dst: d,
                                         op: bop.to_string(),
@@ -1058,13 +1094,16 @@ impl<'a> FnLowerer<'a> {
                                 let idx_clone = (**index).clone();
                                 let val_clone = value.clone();
                                 let op_val = *op;
-                                let span_start = span.start;
-                                let target_span_start = target.span.start;
+                                let assign_node_id = *stmt_id;
+                                let target_node_id = target.id;
                                 if self
                                     .lower_place_update_mir(arr, Box::new(move |this, cur_arr| {
                                         let idx = this.lower_expr(&idx_clone, None)?;
                                         let rhs = this.lower_expr(&val_clone, None)?;
-                                        let safe = this.hints.proved_safe_indices.contains(&target_span_start);
+                                        let safe = this
+                                            .hints
+                                            .proved_safe_indices
+                                            .contains_for(target_node_id, Some(&this.fn_name));
                                         let new_v = if op_val != AssignOp::Set {
                                             let old_v = this.fresh_val(MirType::Any);
                                             this.emit(MirInst::LoadIndex {
@@ -1076,7 +1115,10 @@ impl<'a> FnLowerer<'a> {
                                             let bop = assign_op_name(op_val);
                                             let ty = this.val_ty(old_v).unify(this.val_ty(rhs));
                                             let d = this.fresh_val(ty);
-                                            let nsw = this.hints.proved_no_overflow.contains(&span_start);
+                                            let nsw = this
+                                                .hints
+                                                .proved_no_overflow
+                                                .contains_for(assign_node_id, Some(&this.fn_name));
                                             this.emit(MirInst::BinOp {
                                                 dst: d,
                                                 op: bop.to_string(),
@@ -1712,7 +1754,10 @@ impl<'a> FnLowerer<'a> {
                     _ => self.val_ty(l).unify(self.val_ty(r)),
                 };
                 let d = self.fresh_val(ty);
-                let nsw = self.hints.proved_no_overflow.contains(&expr.span.start);
+                let nsw = self
+                    .hints
+                    .proved_no_overflow
+                    .contains_for(expr.id, Some(&self.fn_name));
                 self.emit(MirInst::BinOp {
                     dst: d,
                     op: format!("{:?}", op),
@@ -1778,7 +1823,10 @@ impl<'a> FnLowerer<'a> {
                 }
                 let i = self.lower_expr(index, None)?;
                 let d = self.fresh_val(MirType::Any);
-                let safe = self.hints.proved_safe_indices.contains(&expr.span.start);
+                let safe = self
+                    .hints
+                    .proved_safe_indices
+                    .contains_for(expr.id, Some(&self.fn_name));
                 self.emit(MirInst::LoadIndex {
                     dst: d,
                     target: t,
@@ -2320,6 +2368,21 @@ impl<'a> FnLowerer<'a> {
                 };
                 let d = self.fresh_val(ret_ty);
                 if raw_ident.is_some() {
+                    if let Some(inout_idxs) = self.fn_inout_params.get(&cname) {
+                        let mut wbs = Vec::new();
+                        for &pidx in inout_idxs {
+                            if let Some(arg) = args.get(pidx) {
+                                if let ExprKind::Ident(vname) = &arg.value.kind {
+                                    let slot = self.resolve_slot(vname);
+                                    self.non_movable.insert(slot.clone());
+                                    wbs.push((pidx, slot));
+                                }
+                            }
+                        }
+                        if !wbs.is_empty() {
+                            self.call_inout_writebacks.insert(d, wbs);
+                        }
+                    }
                     if let Some(&spec) = self.fn_ret_int_specs.get(&cname) {
                         self.val_int_specs.insert(d, spec);
                     }
@@ -3273,7 +3336,7 @@ impl<'a> FnLowerer<'a> {
                         span: sp,
                     }),
                     span: sp,
-                };
+                 id: Default::default() };
             }
         }
         Expr {
@@ -3285,7 +3348,7 @@ impl<'a> FnLowerer<'a> {
                     .collect(),
             },
             span: sp,
-        }
+         id: Default::default() }
     }
 
     /// Lowers zero-import functional combinators (`Option`/`Result`/`List`: `map`, `filter`,
@@ -3328,18 +3391,18 @@ impl<'a> FnLowerer<'a> {
         let recv_ident = Expr {
             kind: ExprKind::Ident(recv_name),
             span: sp,
-        };
+         id: Default::default() };
         let mk_ident = |n: &str| Expr {
             kind: ExprKind::Ident(n.to_string()),
             span: sp,
-        };
+         id: Default::default() };
         let mk_call = |fname: &str, a: Vec<Expr>| Expr {
             kind: ExprKind::Call {
                 callee: Box::new(mk_ident(fname)),
                 args: a.into_iter().map(|value| CallArg { name: None, value }).collect(),
             },
             span: sp,
-        };
+         id: Default::default() };
 
         let desugared = match field {
             "map" => {
@@ -3354,7 +3417,7 @@ impl<'a> FnLowerer<'a> {
                             Stmt::Let {
                                 name: out_n.clone(),
                                 ty: None,
-                                value: Expr { kind: ExprKind::List(Vec::new()), span: sp },
+                                value: Expr { kind: ExprKind::List(Vec::new()), span: sp , id: Default::default() },
                                 is_mut: true,
                                 span: sp,
                             },
@@ -3377,7 +3440,7 @@ impl<'a> FnLowerer<'a> {
                                             ],
                                         ),
                                         span: sp,
-                                    }],
+                                     id: Default::default() }],
                                     tail: None,
                                     span: sp,
                                 },
@@ -3388,7 +3451,7 @@ impl<'a> FnLowerer<'a> {
                         span: sp,
                     }),
                     span: sp,
-                };
+                 id: Default::default() };
                 Expr {
                     kind: ExprKind::Match {
                         scrutinee: Box::new(recv_ident),
@@ -3426,7 +3489,7 @@ impl<'a> FnLowerer<'a> {
                         ],
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             "filter" => {
                 let fn_e = &args[0].value;
@@ -3439,7 +3502,7 @@ impl<'a> FnLowerer<'a> {
                             Stmt::Let {
                                 name: out_n.clone(),
                                 ty: None,
-                                value: Expr { kind: ExprKind::List(Vec::new()), span: sp },
+                                value: Expr { kind: ExprKind::List(Vec::new()), span: sp , id: Default::default() },
                                 is_mut: true,
                                 span: sp,
                             },
@@ -3465,14 +3528,14 @@ impl<'a> FnLowerer<'a> {
                                                         op: AssignOp::Set,
                                                         value: mk_call("push", vec![mk_ident(&out_n), mk_ident(&elem_n)]),
                                                         span: sp,
-                                                    }],
+                                                     id: Default::default() }],
                                                     tail: None,
                                                     span: sp,
                                                 },
                                                 else_branch: None,
                                             },
                                             span: sp,
-                                        },
+                                         id: Default::default() },
                                         is_discard: false,
                                         span: sp,
                                     }],
@@ -3486,7 +3549,7 @@ impl<'a> FnLowerer<'a> {
                         span: sp,
                     }),
                     span: sp,
-                };
+                 id: Default::default() };
                 Expr {
                     kind: ExprKind::Match {
                         scrutinee: Box::new(recv_ident),
@@ -3505,7 +3568,7 @@ impl<'a> FnLowerer<'a> {
                                         else_branch: Some(Box::new(mk_ident("None"))),
                                     },
                                     span: sp,
-                                },
+                                 id: Default::default() },
                                 span: sp,
                             },
                             MatchArm {
@@ -3523,7 +3586,7 @@ impl<'a> FnLowerer<'a> {
                         ],
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             "and_then" => {
                 let fn_e = &args[0].value;
@@ -3560,7 +3623,7 @@ impl<'a> FnLowerer<'a> {
                         ],
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             "map_err" => {
                 let fn_e = &args[0].value;
@@ -3585,7 +3648,7 @@ impl<'a> FnLowerer<'a> {
                         ],
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             "unwrap_or_else" => {
                 let fn_e = &args[0].value;
@@ -3632,7 +3695,7 @@ impl<'a> FnLowerer<'a> {
                         ],
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             "or_else" => {
                 let fn_e = &args[0].value;
@@ -3675,7 +3738,7 @@ impl<'a> FnLowerer<'a> {
                         ],
                     },
                     span: sp,
-                }
+                 id: Default::default() }
             }
             "fold" => {
                 let init_e = args[0].value.clone();
@@ -3709,7 +3772,7 @@ impl<'a> FnLowerer<'a> {
                                             sp,
                                         ),
                                         span: sp,
-                                    }],
+                                     id: Default::default() }],
                                     tail: None,
                                     span: sp,
                                 },
@@ -3720,7 +3783,7 @@ impl<'a> FnLowerer<'a> {
                         span: sp,
                     }),
                     span: sp,
-                }
+                 id: Default::default() }
             }
             "any" | "all" => {
                 let is_any = field == "any";
@@ -3737,7 +3800,7 @@ impl<'a> FnLowerer<'a> {
                             expr: Box::new(cond_raw),
                         },
                         span: sp,
-                    }
+                     id: Default::default() }
                 };
                 Expr {
                     kind: ExprKind::Block(Block {
@@ -3745,7 +3808,7 @@ impl<'a> FnLowerer<'a> {
                             Stmt::Let {
                                 name: res_n.clone(),
                                 ty: None,
-                                value: Expr { kind: ExprKind::Bool(!is_any), span: sp },
+                                value: Expr { kind: ExprKind::Bool(!is_any), span: sp , id: Default::default() },
                                 is_mut: true,
                                 span: sp,
                             },
@@ -3766,9 +3829,9 @@ impl<'a> FnLowerer<'a> {
                                                         Stmt::Assign {
                                                             target: mk_ident(&res_n),
                                                             op: AssignOp::Set,
-                                                            value: Expr { kind: ExprKind::Bool(is_any), span: sp },
+                                                            value: Expr { kind: ExprKind::Bool(is_any), span: sp , id: Default::default() },
                                                             span: sp,
-                                                        },
+                                                         id: Default::default() },
                                                         Stmt::Break { label: None, value: None, span: sp },
                                                     ],
                                                     tail: None,
@@ -3777,7 +3840,7 @@ impl<'a> FnLowerer<'a> {
                                                 else_branch: None,
                                             },
                                             span: sp,
-                                        },
+                                         id: Default::default() },
                                         is_discard: false,
                                         span: sp,
                                     }],
@@ -3791,7 +3854,7 @@ impl<'a> FnLowerer<'a> {
                         span: sp,
                     }),
                     span: sp,
-                }
+                 id: Default::default() }
             }
             _ => return None,
         };
@@ -4460,6 +4523,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
     }
 
     let mut fn_ret_types: BTreeMap<String, MirType> = BTreeMap::new();
+    let mut fn_inout_params: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for int_bi in [
         "len",
         "wrapping_add",
@@ -4514,6 +4578,16 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
                     .map(|t| resolve_mir_type(t, &aliases))
                     .unwrap_or(MirType::Unit);
                 fn_ret_types.insert(mir_name.clone(), rt);
+                let io_idxs: Vec<usize> = f
+                    .params
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.is_inout)
+                    .map(|(i, _)| i)
+                    .collect();
+                if !io_idxs.is_empty() {
+                    fn_inout_params.insert(mir_name.clone(), io_idxs);
+                }
                 if let Some(ret_ast) = &f.ret_ty {
                     fn_ret_ast.insert(mir_name.clone(), ret_ast.clone());
                     if let Some(spec) = resolve_int_cast_spec(ret_ast, &aliases, &refined_aliases) {
@@ -4646,6 +4720,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             &enum_variants,
             &known_type_names,
             &inout_self_methods,
+            &fn_inout_params,
             &from_impls,
             &fn_ret_ast,
             self_record_ty.clone(),
@@ -4717,6 +4792,14 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
                 .map(|p| (p.name.clone(), p.ty.display_name()))
                 .collect(),
             param_types,
+            inout_params: f
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.is_inout)
+                .map(|(i, _)| i)
+                .collect(),
+            call_inout_writebacks: lowerer.call_inout_writebacks,
             ret_ty: f
                 .ret_ty
                 .as_ref()
@@ -5238,6 +5321,8 @@ pub fn let_early_ret() Int {
             name: "bad_edge_ty".into(),
             params: vec![("flag".into(), "Bool".into())],
             param_types: vec![MirType::Bool],
+            inout_params: Vec::new(),
+            call_inout_writebacks: BTreeMap::new(),
             ret_ty: "Int".into(),
             ret_mir_ty: MirType::Int,
             is_arena: false,
@@ -5307,6 +5392,8 @@ pub fn let_early_ret() Int {
             name: "bad_dominance".into(),
             params: vec![("flag".into(), "Bool".into())],
             param_types: vec![MirType::Bool],
+            inout_params: Vec::new(),
+            call_inout_writebacks: BTreeMap::new(),
             ret_ty: "Int".into(),
             ret_mir_ty: MirType::Int,
             is_arena: false,

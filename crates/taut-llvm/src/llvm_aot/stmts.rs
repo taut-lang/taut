@@ -612,7 +612,8 @@ impl<'a> LlvmFnGen<'a> {
                     }
                 }
                 Stmt::Assign {
-                    target, op, value, span,
+                    id: stmt_id,
+                    target, op, value, span: _,
                 } => match &target.kind {
                     ExprKind::Ident(name) => {
                         let consuming_push = *op == AssignOp::Set
@@ -1070,7 +1071,7 @@ impl<'a> LlvmFnGen<'a> {
                                         *op,
                                         is_flt,
                                         sk,
-                                        self.proved_no_overflow.contains(&span.start),
+                                        self.is_op_proved_no_overflow(*stmt_id),
                                     )
                                 };
                                 self.code.push_str(&format!(
@@ -1098,7 +1099,7 @@ impl<'a> LlvmFnGen<'a> {
                                     *op,
                                     is_flt,
                                     sk,
-                                    self.proved_no_overflow.contains(&span.start),
+                                    self.is_op_proved_no_overflow(*stmt_id),
                                 )
                             };
                             self.code
@@ -1140,7 +1141,7 @@ impl<'a> LlvmFnGen<'a> {
                                             *op,
                                             is_flt,
                                             sk,
-                                            self.proved_no_overflow.contains(&span.start),
+                                            self.is_op_proved_no_overflow(*stmt_id),
                                         )
                                     };
                                     self.emit_mem_store_ptr(&dp, cfl.byte_offset as i64, &new_fv, &cfl.ty, false)?;
@@ -1183,7 +1184,7 @@ impl<'a> LlvmFnGen<'a> {
                                             *op,
                                             is_flt,
                                             sk,
-                                            self.proved_no_overflow.contains(&span.start),
+                                            self.is_op_proved_no_overflow(*stmt_id),
                                         )
                                     };
                                     self.emit_mem_store(&base, cfl.byte_offset as i64, &new_fv, &cfl.ty, false)?;
@@ -1493,7 +1494,7 @@ impl<'a> LlvmFnGen<'a> {
                                             *op,
                                             is_flt,
                                             sk,
-                                            self.proved_no_overflow.contains(&span.start),
+                                            self.is_op_proved_no_overflow(*stmt_id),
                                         )
                                     };
                                     let setter = if *op != AssignOp::Set {
@@ -1602,7 +1603,7 @@ impl<'a> LlvmFnGen<'a> {
                                     *op,
                                     is_flt,
                                     sk,
-                                    self.proved_no_overflow.contains(&span.start),
+                                    self.is_op_proved_no_overflow(*stmt_id),
                                 )
                             };
                             let setter = if *op != AssignOp::Set {
@@ -1718,7 +1719,7 @@ impl<'a> LlvmFnGen<'a> {
                                     let base = self.fresh_tmp();
                                     let data = self.fresh_tmp();
                                     let ep = self.fresh_tmp();
-                                    if self.proved_safe_indices.contains(&target.span.start) {
+                                    if self.is_index_proved_safe(target.id) {
                                         self.code.push_str(&format!(
                                             "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds i8, ptr {}, i64 64\n  {} = getelementptr inbounds {}, ptr {}, i64 {}\n  store {} {}, ptr {}, align 16, !tbaa !16\n",
                                             base, uniq_list, data, base, ep, vec_ty, data, idx_v, vec_ty, vv, ep
@@ -1776,7 +1777,7 @@ impl<'a> LlvmFnGen<'a> {
                                         }
                                         u
                                     };
-                                    let is_safe = self.proved_safe_indices.contains(&target.span.start);
+                                    let is_safe = self.is_index_proved_safe(target.id);
                                     let final_v = if *op == AssignOp::Set {
                                         rhs
                                     } else {
@@ -1827,7 +1828,7 @@ impl<'a> LlvmFnGen<'a> {
                                         }
                                         u
                                     };
-                                    let is_safe = self.proved_safe_indices.contains(&target.span.start);
+                                    let is_safe = self.is_index_proved_safe(target.id);
                                     let final_v = if *op == AssignOp::Set {
                                         rhs
                                     } else {
@@ -1885,7 +1886,7 @@ impl<'a> LlvmFnGen<'a> {
                                         }
                                         u
                                     };
-                                    let is_safe = self.proved_safe_indices.contains(&target.span.start);
+                                    let is_safe = self.is_index_proved_safe(target.id);
                                     self.emit_flat_pod_store_from_fields_ptr(
                                         &uniq_list, &idx_v, &fptr, nfields, is_safe,
                                     );
@@ -1944,7 +1945,7 @@ impl<'a> LlvmFnGen<'a> {
                                         ));
                                     }
                                     let is_proved_safe =
-                                        self.proved_safe_indices.contains(&target.span.start);
+                                        self.is_index_proved_safe(target.id);
                                     let getter = if is_proved_safe {
                                         "@__tn_list_get_unchecked"
                                     } else if is_always_uniq {
@@ -2052,7 +2053,7 @@ impl<'a> LlvmFnGen<'a> {
                                         Ok(uniq_list)
                                     }
                                 };
-                                let is_safe = self.proved_safe_indices.contains(&target.span.start);
+                                let is_safe = self.is_index_proved_safe(target.id);
                                 if let Some(is_signed) =
                                     fl.as_ref().and_then(|f| self.flat_scalar2_list_info(&f.ty))
                                 {
@@ -2445,7 +2446,7 @@ impl<'a> LlvmFnGen<'a> {
                             let owner_expr = Expr {
                                 kind: ExprKind::Ident(owner.clone()),
                                 span: cond.span,
-                            };
+                             id: Default::default() };
                             let Ok((fidx, Some(fl))) = self.resolve_field_layout(&owner_expr, &field) else {
                                 continue;
                             };

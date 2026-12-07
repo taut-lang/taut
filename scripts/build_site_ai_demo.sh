@@ -16,17 +16,19 @@ mkdir -p "$OUT_DIR" "$SRC_DIR"
 ENGINE_SRC="${ROOT}/examples/browser_ai/taut_wasm_engine.taut"
 KERNEL_SRC="${ROOT}/examples/browser_ai/taut_llm_kernels.taut"
 TMP_BIN="$(mktemp "${TMPDIR:-/tmp}/taut_llm_kernels_bin.XXXXXX")"
-trap 'rm -f "$TMP_BIN"' EXIT
+ENGINE_JSON_FILE="$(mktemp "${TMPDIR:-/tmp}/taut_engine_check.XXXXXX.json")"
+KERNEL_JSON_FILE="$(mktemp "${TMPDIR:-/tmp}/taut_kernel_check.XXXXXX.json")"
+trap 'rm -f "$TMP_BIN" "$ENGINE_JSON_FILE" "$KERNEL_JSON_FILE"' EXIT
 
 echo "[1/3] Verifying & compiling Pure-Taut Wasm32 SIMD engine..."
-ENGINE_CHECK_JSON="$("$TAUT" check --json "$ENGINE_SRC")"
+"$TAUT" check --json "$ENGINE_SRC" > "$ENGINE_JSON_FILE"
 "$TAUT" build --target wasm32 --opt O3 \
   --emit-mjs "${OUT_DIR}/taut_ai_engine.mjs" \
   -o "${OUT_DIR}/taut_ai_engine.wasm" \
   "$ENGINE_SRC"
 
 echo "[2/3] Verifying & compiling Pure-Taut WebGPU WGSL kernels..."
-KERNEL_CHECK_JSON="$("$TAUT" check --json "$KERNEL_SRC")"
+"$TAUT" check --json "$KERNEL_SRC" > "$KERNEL_JSON_FILE"
 "$TAUT" build --opt O2 \
   --emit-wgsl "${OUT_DIR}/taut_ai_kernels.wgsl" \
   --emit-webgpu "${OUT_DIR}/taut_ai_gpu.mjs" \
@@ -37,17 +39,18 @@ echo "[3/3] Copying static .taut sources & generating lightweight site/ai-demo/t
 cp "$KERNEL_SRC" "${SRC_DIR}/taut_llm_kernels.taut"
 cp "$ENGINE_SRC" "${SRC_DIR}/taut_wasm_engine.taut"
 
-ENGINE_CHECK_JSON="$ENGINE_CHECK_JSON" KERNEL_CHECK_JSON="$KERNEL_CHECK_JSON" \
-python3 - "$ROOT" "$OUT_DIR" "$TAUT" <<'PY'
-import json, os, pathlib, subprocess, sys
+python3 - "$ROOT" "$OUT_DIR" "$TAUT" "$ENGINE_JSON_FILE" "$KERNEL_JSON_FILE" <<'PY'
+import json, pathlib, subprocess, sys
 
 root = pathlib.Path(sys.argv[1])
 out_dir = pathlib.Path(sys.argv[2])
 taut_bin = sys.argv[3]
+engine_json_path = pathlib.Path(sys.argv[4])
+kernel_json_path = pathlib.Path(sys.argv[5])
 
 ver = subprocess.check_output([taut_bin, "--version"], text=True).strip()
-eng_check = json.loads(os.environ["ENGINE_CHECK_JSON"])
-ker_check = json.loads(os.environ["KERNEL_CHECK_JSON"])
+eng_check = json.loads(engine_json_path.read_text(encoding="utf-8"))
+ker_check = json.loads(kernel_json_path.read_text(encoding="utf-8"))
 
 eng_src = (root / "examples/browser_ai/taut_wasm_engine.taut").read_text(encoding="utf-8")
 ker_src = (root / "examples/browser_ai/taut_llm_kernels.taut").read_text(encoding="utf-8")

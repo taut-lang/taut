@@ -1278,7 +1278,7 @@ pub(super) fn expr_float_sort_core(
                         field: field.clone(),
                     },
                     span: expr.span,
-                },
+                 id: Default::default() },
                 subst,
             ) {
                 if is_raw {

@@ -1200,11 +1200,11 @@ fn synthesize_record_where_helpers(program: &Program, target_records: &BTreeSet<
                                 target: Box::new(Expr {
                                     kind: ExprKind::Ident("self".into()),
                                     span: wexpr.span,
-                                }),
+                                 id: Default::default() }),
                                 field: fl.name.clone(),
                             },
                             span: wexpr.span,
-                        },
+                         id: Default::default() },
                         span: wexpr.span,
                     });
                 }

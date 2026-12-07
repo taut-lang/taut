@@ -65,7 +65,7 @@ pub fn named_graph_calls(f: &FnDecl, pure: impl Fn(&str) -> bool) -> Option<FnDe
                     Expr {
                         kind: ExprKind::Ident(name.clone()),
                         span,
-                    },
+                     id: Default::default() },
                 );
                 stmts.push(Stmt::Let {
                     name,

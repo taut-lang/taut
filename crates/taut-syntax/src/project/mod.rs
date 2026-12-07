@@ -687,10 +687,11 @@ pub fn load_package_with_overlays(
         comptime_items: Vec::new(),
         comptime_diagnostics: loader.attr_diagnostics,
         comptime_artifacts: BTreeMap::new(),
-    };
+     node_provenance: Default::default() };
     crate::eval_cfg_attrs(&mut prog);
     crate::comptime::expand_comptime_and_macros(&mut prog)?;
     crate::expand_derives(&mut prog);
+    crate::assign_node_ids(&mut prog);
     Ok(prog)
 }
 

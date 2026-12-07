@@ -289,7 +289,7 @@ impl Thread {
                     op,
                     value,
                     span,
-                } => match &target.kind {
+                 .. } => match &target.kind {
                     ExprKind::Index { target, index } => {
                         let buf = self.expr(target)?;
                         if buf.ty != Ty::Buffer(true) {
