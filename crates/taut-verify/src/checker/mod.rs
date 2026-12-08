@@ -1,14 +1,19 @@
 mod builtin_methods;
 mod contracts;
+mod contracts_kernel;
 mod decls;
 mod diag_polish;
 mod exprs;
 mod exprs_calls;
+mod exprs_dispatch;
 mod exprs_patterns;
 mod fn_check;
+mod fn_check_assign;
 mod fn_check_induction;
 mod fn_check_loops;
+mod fn_check_stmts;
 mod helpers;
+mod helpers_loops;
 mod layer3;
 mod modifies;
 mod overload;
@@ -27,6 +32,7 @@ use diag_polish::polish_diagnostics_for_program;
 pub(crate) use modifies::{ParamModifies, compute_program_fn_modifies};
 
 use helpers::*;
+use helpers_loops::*;
 
 use crate::l0::{AbsInt, Interval, L0Env, L0Result};
 use crate::mir::{

@@ -1,0 +1,583 @@
+use super::*;
+
+// =================================================================================================
+// 2. Formal MIR Operational Semantics -> BvExpr
+// =================================================================================================
+
+pub(super) struct TvMirCtx<'a> {
+    pub(super) fns: BTreeMap<String, &'a MirFunction>,
+}
+
+pub(super) const MAX_TV_CALL_DEPTH: usize = 6;
+
+pub(super) fn encode_mir_fn_with_args(
+    f: &MirFunction,
+    mir_ctx: &TvMirCtx<'_>,
+    arg_exprs: &[BvExpr],
+    call_depth: usize,
+) -> Result<BvExpr, String> {
+    if call_depth > MAX_TV_CALL_DEPTH {
+        return Err("scalar helper call recursion depth exceeded".into());
+    }
+    if !f.inout_params.is_empty() {
+        return Err("inout params outside scalar TV subset".into());
+    }
+    if f.param_types
+        .iter()
+        .any(|t| !matches!(t, MirType::Int | MirType::Bool | MirType::Float))
+    {
+        return Err("non-scalar parameter type".into());
+    }
+    if !matches!(
+        f.ret_mir_ty,
+        MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
+    ) {
+        return Err("non-scalar return type".into());
+    }
+    if f.blocks.is_empty() || arg_exprs.len() != f.params.len() {
+        return Err("empty MIR function or arity mismatch".into());
+    }
+    let mut locals: BTreeMap<String, BvExpr> = BTreeMap::new();
+    for (idx, (pname, _)) in f.params.iter().enumerate() {
+        locals.insert(pname.clone(), arg_exprs[idx].clone());
+    }
+    let vals: BTreeMap<MirVal, BvExpr> = BTreeMap::new();
+    let visits: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut records: BTreeMap<i64, BTreeMap<String, BvExpr>> = BTreeMap::new();
+    let mut enums: BTreeMap<i64, (String, Vec<BvExpr>)> = BTreeMap::new();
+    let mut next_rec_id: i64 = -0x7000_0000_0000_0001i64;
+    let mut sym_branches: usize = 0;
+    eval_mir_block(
+        f,
+        mir_ctx,
+        0,
+        locals,
+        vals,
+        &mut records,
+        &mut enums,
+        &mut next_rec_id,
+        &visits,
+        0,
+        call_depth,
+        &mut sym_branches,
+    )
+}
+
+pub(super) fn encode_mir_fn(f: &MirFunction, mir_ctx: &TvMirCtx<'_>) -> Result<BvExpr, String> {
+    let args: Vec<BvExpr> = (0..f.params.len()).map(BvExpr::Param).collect();
+    encode_mir_fn_with_args(f, mir_ctx, &args, 0)
+}
+
+pub(super) const MAX_TV_BLOCK_VISITS: usize = 32;
+pub(super) const MAX_TV_DEPTH: usize = 160;
+pub(super) const MAX_TV_SYM_BRANCHES: usize = 64;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn eval_mir_block(
+    f: &MirFunction,
+    mir_ctx: &TvMirCtx<'_>,
+    mut bb_idx: u32,
+    mut locals: BTreeMap<String, BvExpr>,
+    mut vals: BTreeMap<MirVal, BvExpr>,
+    records: &mut BTreeMap<i64, BTreeMap<String, BvExpr>>,
+    enums: &mut BTreeMap<i64, (String, Vec<BvExpr>)>,
+    next_rec_id: &mut i64,
+    visits: &BTreeMap<u32, usize>,
+    mut depth: usize,
+    call_depth: usize,
+    sym_branches: &mut usize,
+) -> Result<BvExpr, String> {
+    let mut next_vis = visits.clone();
+    loop {
+    let cur_visits = next_vis.get(&bb_idx).copied().unwrap_or(0);
+    if depth > MAX_TV_DEPTH || cur_visits >= MAX_TV_BLOCK_VISITS {
+        return Err("unbounded loop or cyclic CFG outside bounded TV subset".into());
+    }
+    let bb: &BasicBlock = f
+        .blocks
+        .iter()
+        .find(|b| b.id.0 == bb_idx)
+        .ok_or_else(|| format!("missing MIR block bb{}", bb_idx))?;
+
+    next_vis.insert(bb_idx, cur_visits + 1);
+
+    for inst in &bb.insts {
+        match inst {
+            MirInst::ConstInt { dst, val } => {
+                vals.insert(*dst, BvExpr::Const(*val));
+            }
+            MirInst::ConstFloat { dst, val } => {
+                vals.insert(*dst, BvExpr::Const(val.to_bits() as i64));
+            }
+            MirInst::ConstBool { dst, val } => {
+                vals.insert(*dst, BvExpr::Const(if *val { 1 } else { 0 }));
+            }
+            MirInst::ConstUnit { dst } => {
+                vals.insert(*dst, BvExpr::Const(0));
+            }
+            MirInst::LoadLocal { dst, name, .. } => {
+                let v = locals
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("uninitialized MIR local `{}`", name))?;
+                vals.insert(*dst, v);
+            }
+            MirInst::StoreLocal { name, val } => {
+                let v = vals
+                    .get(val)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR value {:?}", val))?;
+                locals.insert(name.clone(), v);
+            }
+            MirInst::UnaryOp { dst, op, operand, ty } => {
+                let v = vals
+                    .get(operand)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR operand {:?}", operand))?;
+                let is_fp =
+                    *ty == MirType::Float || f.val_types.get(operand) == Some(&MirType::Float);
+                let res = match op.as_str() {
+                    "-" | "Neg" if is_fp => BvExpr::FpNeg(Box::new(v)),
+                    "-" | "Neg" => BvExpr::Neg(Box::new(v)),
+                    "!" | "Not" => BvExpr::BoolNot(Box::new(v)),
+                    "~" | "BitNot" => BvExpr::BitNot(Box::new(v)),
+                    other => return Err(format!("unsupported MIR unary op `{}`", other)),
+                };
+                vals.insert(*dst, res);
+            }
+            MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
+                let l = vals
+                    .get(lhs)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR lhs {:?}", lhs))?;
+                let r = vals
+                    .get(rhs)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR rhs {:?}", rhs))?;
+                let is_fp = *ty == MirType::Float
+                    || f.val_types.get(lhs) == Some(&MirType::Float)
+                    || f.val_types.get(rhs) == Some(&MirType::Float);
+                let res = if is_fp {
+                    match op.as_str() {
+                        "+" | "Add" => BvExpr::FpBin("fp.add", Box::new(l), Box::new(r)),
+                        "-" | "Sub" => BvExpr::FpBin("fp.sub", Box::new(l), Box::new(r)),
+                        "*" | "Mul" => BvExpr::FpBin("fp.mul", Box::new(l), Box::new(r)),
+                        "/" | "Div" => BvExpr::FpBin("fp.div", Box::new(l), Box::new(r)),
+                        "==" | "Eq" => BvExpr::FpCmp("oeq", Box::new(l), Box::new(r)),
+                        "!=" | "Ne" => BvExpr::FpCmp("une", Box::new(l), Box::new(r)),
+                        "<" | "Lt" => BvExpr::FpCmp("olt", Box::new(l), Box::new(r)),
+                        "<=" | "Le" => BvExpr::FpCmp("ole", Box::new(l), Box::new(r)),
+                        ">" | "Gt" => BvExpr::FpCmp("ogt", Box::new(l), Box::new(r)),
+                        ">=" | "Ge" => BvExpr::FpCmp("oge", Box::new(l), Box::new(r)),
+                        other => return Err(format!("unsupported MIR float binop `{}`", other)),
+                    }
+                } else {
+                    match op.as_str() {
+                        "+" | "Add" => BvExpr::Bin("bvadd", Box::new(l), Box::new(r)),
+                        "-" | "Sub" => BvExpr::Bin("bvsub", Box::new(l), Box::new(r)),
+                        "*" | "Mul" => BvExpr::Bin("bvmul", Box::new(l), Box::new(r)),
+                        "/" | "Div" => BvExpr::Bin("bvsdiv", Box::new(l), Box::new(r)),
+                        "%" | "Mod" => BvExpr::Bin("bvsrem", Box::new(l), Box::new(r)),
+                        "&" | "BitAnd" => BvExpr::Bin("bvand", Box::new(l), Box::new(r)),
+                        "|" | "BitOr" => BvExpr::Bin("bvor", Box::new(l), Box::new(r)),
+                        "^" | "BitXor" => BvExpr::Bin("bvxor", Box::new(l), Box::new(r)),
+                        "<<" | "Shl" => BvExpr::Bin("bvshl", Box::new(l), Box::new(r)),
+                        ">>" | "Shr" => BvExpr::Bin("bvashr", Box::new(l), Box::new(r)),
+                        "==" | "Eq" => BvExpr::Cmp("eq", Box::new(l), Box::new(r)),
+                        "!=" | "Ne" => BvExpr::Cmp("ne", Box::new(l), Box::new(r)),
+                        "<" | "Lt" => BvExpr::Cmp("bvslt", Box::new(l), Box::new(r)),
+                        "<=" | "Le" => BvExpr::Cmp("bvsle", Box::new(l), Box::new(r)),
+                        ">" | "Gt" => BvExpr::Cmp("bvsgt", Box::new(l), Box::new(r)),
+                        ">=" | "Ge" => BvExpr::Cmp("bvsge", Box::new(l), Box::new(r)),
+                        "&&" | "And" => BvExpr::Ite(
+                            Box::new(l),
+                            Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
+                            Box::new(BvExpr::Const(0)),
+                        ),
+                        "||" | "Or" => BvExpr::Ite(
+                            Box::new(l),
+                            Box::new(BvExpr::Const(1)),
+                            Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
+                        ),
+                        other => return Err(format!("unsupported MIR binop `{}`", other)),
+                    }
+                };
+                vals.insert(*dst, res);
+            }
+            MirInst::CastInt { dst, operand, bits, signed } => {
+                let v = vals
+                    .get(operand)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR cast operand {:?}", operand))?;
+                vals.insert(
+                    *dst,
+                    BvExpr::CastInt {
+                        expr: Box::new(v),
+                        bits: *bits,
+                        signed: *signed,
+                    },
+                );
+            }
+            MirInst::AllocRecord { dst, fields, .. } => {
+                let mut fmap = BTreeMap::new();
+                for (fname, fval) in fields {
+                    let v = vals
+                        .get(fval)
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR record field val {:?}", fval))?;
+                    fmap.insert(fname.clone(), v.simplify());
+                }
+                let rid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                records.insert(rid, fmap);
+                vals.insert(*dst, BvExpr::Const(rid));
+            }
+            MirInst::FieldLoad { dst, target, field, .. } => {
+                let tv = vals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR field target {:?}", target))?
+                    .simplify();
+                let BvExpr::Const(rid) = tv else {
+                    return Err("symbolic record handle outside scalar TV subset".into());
+                };
+                let fval = records
+                    .get(&rid)
+                    .and_then(|m| m.get(field))
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR record field `{}`", field))?;
+                vals.insert(*dst, fval);
+            }
+            MirInst::FieldStore { dst, target, field, val } => {
+                let tv = vals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR field store target {:?}", target))?
+                    .simplify();
+                let BvExpr::Const(rid) = tv else {
+                    return Err("symbolic record handle in FieldStore".into());
+                };
+                let nv = vals
+                    .get(val)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR field store val {:?}", val))?
+                    .simplify();
+                let mut fmap = records
+                    .get(&rid)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR record {}", rid))?;
+                fmap.insert(field.clone(), nv);
+                let new_rid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                records.insert(new_rid, fmap);
+                vals.insert(*dst, BvExpr::Const(new_rid));
+            }
+            MirInst::AllocEnum { dst, variant, fields, .. } => {
+                let mut fvals = Vec::with_capacity(fields.len());
+                for fv in fields {
+                    let v = vals
+                        .get(fv)
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR enum field val {:?}", fv))?;
+                    fvals.push(v.simplify());
+                }
+                let eid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                enums.insert(eid, (variant.clone(), fvals));
+                vals.insert(*dst, BvExpr::Const(eid));
+            }
+            MirInst::EnumTagEq { dst, target, variant } => {
+                let tv = vals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR enum target {:?}", target))?
+                    .simplify();
+                let BvExpr::Const(eid) = tv else {
+                    return Err("symbolic enum handle in EnumTagEq".into());
+                };
+                let (actual_var, _) = enums
+                    .get(&eid)
+                    .ok_or_else(|| format!("missing MIR enum handle {}", eid))?;
+                let matched = actual_var == variant
+                    || actual_var.rsplit('.').next() == Some(variant.as_str())
+                    || variant.rsplit('.').next() == Some(actual_var.as_str());
+                vals.insert(*dst, BvExpr::Const(if matched { 1 } else { 0 }));
+            }
+            MirInst::EnumFieldLoad { dst, target, index, .. } => {
+                let tv = vals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR enum field target {:?}", target))?
+                    .simplify();
+                let BvExpr::Const(eid) = tv else {
+                    return Err("symbolic enum handle in EnumFieldLoad".into());
+                };
+                let fval = enums
+                    .get(&eid)
+                    .and_then(|(_, fs)| fs.get(*index))
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR enum payload slot {}", index))?;
+                vals.insert(*dst, fval);
+            }
+            MirInst::AllocTuple { dst, elems } => {
+                let mut fvals = Vec::with_capacity(elems.len());
+                for ev in elems {
+                    let v = vals
+                        .get(ev)
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR tuple elem {:?}", ev))?;
+                    fvals.push(v.simplify());
+                }
+                let tid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                enums.insert(tid, ("__Tuple".into(), fvals));
+                vals.insert(*dst, BvExpr::Const(tid));
+            }
+            MirInst::TupleLoad { dst, target, index, .. } => {
+                let tv = vals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR tuple target {:?}", target))?
+                    .simplify();
+                let BvExpr::Const(tid) = tv else {
+                    return Err("symbolic tuple handle in TupleLoad".into());
+                };
+                let fval = enums
+                    .get(&tid)
+                    .and_then(|(_, fs)| fs.get(*index))
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR tuple slot {}", index))?;
+                vals.insert(*dst, fval);
+            }
+            MirInst::AllocList { dst, elems } => {
+                let mut fvals = Vec::with_capacity(elems.len());
+                for ev in elems {
+                    let v = vals
+                        .get(ev)
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR list elem {:?}", ev))?;
+                    fvals.push(v.simplify());
+                }
+                let lid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                enums.insert(lid, ("__List".into(), fvals));
+                vals.insert(*dst, BvExpr::Const(lid));
+            }
+            MirInst::LoadIndex { dst, target, index, .. } => {
+                let tv = vals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list target {:?}", target))?
+                    .simplify();
+                let iv = vals
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list index {:?}", index))?
+                    .simplify();
+                let BvExpr::Const(lid) = tv else {
+                    return Err("symbolic list handle in LoadIndex".into());
+                };
+                let elems = enums
+                    .get(&lid)
+                    .map(|(_, fs)| fs)
+                    .ok_or_else(|| format!("missing MIR list handle {}", lid))?;
+                if elems.is_empty() {
+                    return Err("LoadIndex on empty list".into());
+                }
+                let res = if let BvExpr::Const(k) = iv {
+                    let ku = usize::try_from(k).map_err(|_| format!("negative LoadIndex {}", k))?;
+                    elems
+                        .get(ku)
+                        .cloned()
+                        .ok_or_else(|| format!("out-of-bounds LoadIndex {}", k))?
+                } else {
+                    let mut acc = elems[elems.len() - 1].clone();
+                    for idx_i in (0..elems.len() - 1).rev() {
+                        let cond = BvExpr::Cmp("eq", Box::new(iv.clone()), Box::new(BvExpr::Const(idx_i as i64)));
+                        acc = BvExpr::Ite(Box::new(cond), Box::new(elems[idx_i].clone()), Box::new(acc)).simplify();
+                    }
+                    acc
+                };
+                vals.insert(*dst, res);
+            }
+            MirInst::StoreIndex { target, index, val, .. } => {
+                let tv = locals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list local `{}`", target))?
+                    .simplify();
+                let iv = vals
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR StoreIndex idx {:?}", index))?
+                    .simplify();
+                let nv = vals
+                    .get(val)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR StoreIndex val {:?}", val))?
+                    .simplify();
+                let BvExpr::Const(lid) = tv else {
+                    return Err("symbolic list handle in StoreIndex".into());
+                };
+                let mut elems = enums
+                    .get(&lid)
+                    .map(|(_, fs)| fs.clone())
+                    .ok_or_else(|| format!("missing MIR list handle {}", lid))?;
+                if let BvExpr::Const(k) = iv {
+                    let ku = usize::try_from(k).map_err(|_| format!("negative StoreIndex {}", k))?;
+                    if ku >= elems.len() {
+                        return Err(format!("out-of-bounds StoreIndex {}", k));
+                    }
+                    elems[ku] = nv;
+                } else {
+                    for (idx_i, slot) in elems.iter_mut().enumerate() {
+                        let cond = BvExpr::Cmp("eq", Box::new(iv.clone()), Box::new(BvExpr::Const(idx_i as i64)));
+                        *slot = BvExpr::Ite(Box::new(cond), Box::new(nv.clone()), Box::new(slot.clone())).simplify();
+                    }
+                }
+                let new_lid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                enums.insert(new_lid, ("__List".into(), elems));
+                locals.insert(target.clone(), BvExpr::Const(new_lid));
+            }
+            MirInst::Call { dst, callee, args, .. } => {
+                if callee == "len" && args.len() == 1 {
+                    let tv = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR len() arg".to_string())?
+                        .simplify();
+                    if let BvExpr::Const(lid) = tv {
+                        if let Some((_, fs)) = enums.get(&lid) {
+                            vals.insert(*dst, BvExpr::Const(fs.len() as i64));
+                            continue;
+                        }
+                    }
+                }
+                if callee == "push" && args.len() == 2 {
+                    let tv = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR push() list arg".to_string())?
+                        .simplify();
+                    let nv = vals
+                        .get(&args[1])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR push() val arg".to_string())?
+                        .simplify();
+                    if let BvExpr::Const(lid) = tv {
+                        if let Some((_, fs)) = enums.get(&lid).cloned() {
+                            let mut nfs = fs;
+                            nfs.push(nv);
+                            let new_lid = *next_rec_id;
+                            *next_rec_id = next_rec_id.wrapping_sub(1);
+                            enums.insert(new_lid, ("__List".into(), nfs));
+                            vals.insert(*dst, BvExpr::Const(new_lid));
+                            continue;
+                        }
+                    }
+                }
+                let Some(callee_fn) = mir_ctx.fns.get(callee.as_str()).copied() else {
+                    return Err(format!("MIR call to external/unknown `{}` outside scalar TV subset", callee));
+                };
+                let mut eval_args = Vec::with_capacity(args.len());
+                for a in args {
+                    let av = vals
+                        .get(a)
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR call arg {:?}", a))?
+                        .simplify();
+                    eval_args.push(av);
+                }
+                let res = encode_mir_fn_with_args(callee_fn, mir_ctx, &eval_args, call_depth + 1)?;
+                vals.insert(*dst, res.simplify());
+            }
+            MirInst::RcMove { .. } => {}
+            other => return Err(format!("MIR inst outside scalar TV subset: {:?}", other)),
+        }
+    }
+
+    match &bb.term {
+        MirTerminator::Return(Some(v)) => return vals
+            .get(v)
+            .cloned()
+            .ok_or_else(|| format!("missing MIR return val {:?}", v)),
+        MirTerminator::Return(None) => return Ok(BvExpr::Const(0)),
+        MirTerminator::Jump { target, args } => {
+            if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
+                let bound: Vec<(MirVal, BvExpr)> = tbb
+                    .params
+                    .iter()
+                    .zip(args.iter())
+                    .filter_map(|(bp, a)| vals.get(a).cloned().map(|av| (bp.val, av)))
+                    .collect();
+                for (bpv, av) in bound {
+                    vals.insert(bpv, av);
+                }
+            }
+            bb_idx = target.0;
+            depth += 1;
+            continue;
+        }
+        MirTerminator::Branch {
+            cond,
+            then_bb,
+            then_args,
+            else_bb,
+            else_args,
+        } => {
+            let c = vals
+                .get(cond)
+                .cloned()
+                .ok_or_else(|| format!("missing MIR branch cond {:?}", cond))?
+                .simplify();
+            if let BvExpr::Const(v) = c {
+                let (tgt, targs) = if v != 0 {
+                    (then_bb, then_args)
+                } else {
+                    (else_bb, else_args)
+                };
+                if let Some(tbb) = f.blocks.iter().find(|b| b.id == *tgt) {
+                    let bound: Vec<(MirVal, BvExpr)> = tbb
+                        .params
+                        .iter()
+                        .zip(targs.iter())
+                        .filter_map(|(bp, a)| vals.get(a).cloned().map(|av| (bp.val, av)))
+                        .collect();
+                    for (bpv, av) in bound {
+                        vals.insert(bpv, av);
+                    }
+                }
+                bb_idx = tgt.0;
+                depth += 1;
+                continue;
+            }
+            *sym_branches += 1;
+            if *sym_branches > MAX_TV_SYM_BRANCHES {
+                return Err("symbolic branch budget exceeded (unbounded loop or CFG)".into());
+            }
+            let mut t_vals = vals.clone();
+            if let Some(tbb) = f.blocks.iter().find(|b| b.id == *then_bb) {
+                for (bp, a) in tbb.params.iter().zip(then_args.iter()) {
+                    if let Some(av) = vals.get(a).cloned() {
+                        t_vals.insert(bp.val, av);
+                    }
+                }
+            }
+            let mut e_vals = vals.clone();
+            if let Some(ebb) = f.blocks.iter().find(|b| b.id == *else_bb) {
+                for (bp, a) in ebb.params.iter().zip(else_args.iter()) {
+                    if let Some(av) = vals.get(a).cloned() {
+                        e_vals.insert(bp.val, av);
+                    }
+                }
+            }
+            let tv = eval_mir_block(f, mir_ctx, then_bb.0, locals.clone(), t_vals, records, enums, next_rec_id, &next_vis, depth + 1, call_depth, sym_branches)?;
+            let ev = eval_mir_block(f, mir_ctx, else_bb.0, locals, e_vals, records, enums, next_rec_id, &next_vis, depth + 1, call_depth, sym_branches)?;
+            return Ok(BvExpr::Ite(Box::new(c), Box::new(tv), Box::new(ev)));
+        }
+        MirTerminator::Unreachable => return Err("unreachable MIR terminator".into()),
+    }
+    }
+}
+

@@ -465,6 +465,23 @@ fn emit_llvm_ir_units_inner(
         && !matches!(opts.opt_level.as_str(), "O3" | "-O3" | "Os" | "-Os" | "Oz" | "-Oz")
         || (!is_bare_target && debug_info);
 
+    let prepared_ssa_mir: Option<taut_mir::MirProgram> = if opts.use_mir_llvm_lowering {
+        let hints = taut_mir::MirProofHints {
+            proved_safe_indices: proved_safe_indices.clone(),
+            proved_no_overflow: proved_no_overflow.clone(),
+            stack_promotable_vars: stack_promotable_vars.clone(),
+            arena_verified_fns: BTreeSet::new(),
+            fip_verified_fns: BTreeSet::new(),
+        };
+        Some(taut_mir::lower_program_to_ssa_mir(program, &hints))
+    } else {
+        None
+    };
+    let mir_fn_map: BTreeMap<&str, &taut_mir::MirFunction> = prepared_ssa_mir
+        .as_ref()
+        .map(|mp| mp.functions.iter().map(|mf| (mf.name.as_str(), mf)).collect())
+        .unwrap_or_default();
+
     for f in &sync_fns {
         let uid = if multi_unit { pkg_of_fn(f) } else { 0 };
         let spfx = if multi_unit {
@@ -543,7 +560,16 @@ fn emit_llvm_ir_units_inner(
                     .source_files
                     .get(f.span.file_id as usize)
                     .is_some_and(|p| !p.contains("/std/") && !p.starts_with("std/")));
-        acc.fn_defs.push_str(&cg.emit_sync_fn(f, is_user_pub_method)?);
+        let mir_emitted = if let Some(mfn) = mir_fn_map.get(f.name.as_str()) {
+            mir_lower::try_emit_sync_fn_from_mir(f, mfn, is_user_pub_method, &mut cg)?
+        } else {
+            None
+        };
+        let fn_ir = match mir_emitted {
+            Some(ir_txt) => ir_txt,
+            None => cg.emit_sync_fn(f, is_user_pub_method)?,
+        };
+        acc.fn_defs.push_str(&fn_ir);
         acc.fn_defs.push('\n');
         if let Some(sret_lay) = sret_pod_fns.get(&f.name).cloned() {
             let mut cg_sret = LlvmFnGen::new(

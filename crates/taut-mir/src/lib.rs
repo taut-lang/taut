@@ -243,6 +243,12 @@ pub struct MirFunction {
     pub blocks: Vec<BasicBlock>,
     pub loops: Vec<MirLoopInfo>,
     pub val_types: BTreeMap<MirVal, MirType>,
+    /// Source line numbers for SSA value definitions (exact trap line numbers for MIR -> LLVM lowering).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub val_lines: BTreeMap<MirVal, u32>,
+    /// SSA value definitions (e.g. unary negation `-x`) statically proved overflow-free.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub proved_no_overflow_vals: BTreeSet<MirVal>,
     pub local_types: BTreeMap<String, MirType>,
     /// Exact `NodeId`s of identifier reads proved to be Last-Use Moves (zero `rc_inc`/`rc_dec`).
     /// Keyed by `NodeId` (never raw byte offset `span.start`), so multi-file, macro-expanded,
@@ -955,6 +961,8 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             blocks: pruned_blocks,
             loops: pruned_loops,
             val_types: lowerer.val_types,
+            val_lines: lowerer.val_lines,
+            proved_no_overflow_vals: lowerer.proved_no_overflow_vals,
             local_types: lowerer.local_types,
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: lowerer.stack_promoted,

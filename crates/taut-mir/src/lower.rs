@@ -62,6 +62,8 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) cur_bb: usize,
     pub(crate) cur_terminated: bool,
     pub(crate) val_types: BTreeMap<MirVal, MirType>,
+    pub(crate) val_lines: BTreeMap<MirVal, u32>,
+    pub(crate) proved_no_overflow_vals: BTreeSet<MirVal>,
     pub(crate) val_int_specs: BTreeMap<MirVal, (u8, bool)>,
     pub(crate) val_is_int_lit: BTreeSet<MirVal>,
     pub(crate) val_records: BTreeMap<MirVal, String>,
@@ -151,6 +153,8 @@ impl<'a> FnLowerer<'a> {
             cur_bb: 0,
             cur_terminated: false,
             val_types: BTreeMap::new(),
+            val_lines: BTreeMap::new(),
+            proved_no_overflow_vals: BTreeSet::new(),
             val_int_specs: BTreeMap::new(),
             val_is_int_lit: BTreeSet::new(),
             val_records: BTreeMap::new(),
@@ -528,7 +532,7 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                 }
-                Stmt::Assign { id: stmt_id, target, op, value, span: _ } => {
+                Stmt::Assign { id: stmt_id, target, op, value, span: assign_span } => {
                     match &target.kind {
                         ExprKind::Ident(n) => {
                             // Evaluate RHS BEFORE loading LHS for compound assignment (`x += rhs`),
@@ -547,6 +551,7 @@ impl<'a> FnLowerer<'a> {
                                     .hints
                                     .proved_no_overflow
                                     .contains_for(*stmt_id, Some(&self.fn_name));
+                                self.val_lines.insert(d, assign_span.line as u32);
                                 self.emit(MirInst::BinOp {
                                     dst: d,
                                     op: bop.to_string(),
@@ -868,7 +873,7 @@ impl<'a> FnLowerer<'a> {
                         break;
                     }
                 }
-                Stmt::Assert { cond, proof, .. } => {
+                Stmt::Assert { cond, proof, span } => {
                     if proof.is_some() || matches!(cond.kind, ExprKind::Block(_)) {
                         // Statically-verified proof blocks (`assert P by { ... }` / `assert { ...; P }`)
                         // are 0-byte erased at runtime, matching `Stmt::Ghost`.
@@ -878,6 +883,7 @@ impl<'a> FnLowerer<'a> {
                         break;
                     };
                     let u = self.fresh_val(MirType::Unit);
+                    self.val_lines.insert(u, span.line as u32);
                     self.emit(MirInst::Call {
                         dst: u,
                         callee: "__mir_assert".into(),
@@ -1443,6 +1449,7 @@ impl<'a> FnLowerer<'a> {
                     .hints
                     .proved_no_overflow
                     .contains_for(expr.id, Some(&self.fn_name));
+                self.val_lines.insert(d, expr.span.line as u32);
                 self.emit(MirInst::BinOp {
                     dst: d,
                     op: format!("{:?}", op),
@@ -1476,6 +1483,14 @@ impl<'a> FnLowerer<'a> {
                     UnOp::Neg | UnOp::BitNot => self.val_ty(ov),
                 };
                 let d = self.fresh_val(ty);
+                self.val_lines.insert(d, expr.span.line as u32);
+                if self
+                    .hints
+                    .proved_no_overflow
+                    .contains_for(expr.id, Some(&self.fn_name))
+                {
+                    self.proved_no_overflow_vals.insert(d);
+                }
                 self.emit(MirInst::UnaryOp {
                     dst: d,
                     op: format!("{:?}", op),
