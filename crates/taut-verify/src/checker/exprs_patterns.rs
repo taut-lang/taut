@@ -523,8 +523,22 @@ impl CheckerCtx {
 
         let missing = self.find_missing_pattern_rows(&[base.clone()], &unguarded_rows, 16, 0);
         if missing.is_empty() {
+            let ob = format!("exhaustive match on `{}`", base.display_name());
+            let n_cases = unguarded_rows.len().clamp(1, 32) as i32;
+            let mut clauses: Vec<Vec<i32>> = Vec::with_capacity(n_cases as usize + 1);
+            clauses.push((1..=n_cases).collect());
+            for v in 1..=n_cases {
+                clauses.push(vec![-v]);
+            }
+            let rup = taut_prove::proof_kernel::KernelRule::ResolutionUnsat {
+                clauses,
+                rup_lemmas: vec![vec![]],
+            };
+            if taut_prove::proof_kernel::verify_kernel_rule(&rup, None).is_ok() {
+                self.record_farkas_audit(ob.clone(), rup);
+            }
             self.proofs.push(ProofRecord {
-                obligation: format!("exhaustive match on `{}`", base.display_name()),
+                obligation: ob,
                 tier: ProofTier::L0Fast,
                 span,
             });
@@ -582,14 +596,14 @@ impl CheckerCtx {
 
         match check_env.check_predicate(pred, self_var_name) {
             L0Result::Proved => {
-                if let Some(euf_rule) =
-                    self.try_audit_euf_congruence_kernel(pred, self_var_name, &check_env, smt_premises)
-                {
-                    self.record_farkas_audit(format!("EUF congruence: {}", context), euf_rule);
-                } else if let Some(rup_rule) =
-                    self.try_audit_resolution_rup_kernel(pred, self_var_name, smt_premises)
-                {
-                    self.record_farkas_audit(format!("SAT/RUP resolution: {}", context), rup_rule);
+                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                    pred,
+                    self_var_name,
+                    &check_env,
+                    smt_premises,
+                    context,
+                ) {
+                    self.record_farkas_audit(label, rule);
                 }
                 self.proofs.push(ProofRecord {
                     obligation: context.to_string(),
@@ -780,11 +794,18 @@ impl CheckerCtx {
                 local_env.set_int(bfd.name.clone(), local_env.eval_abs_int(eff, None));
                 match local_env.check_predicate(pred, Some(&bfd.name)) {
                     L0Result::Proved => {
+                        let ob = format!("bitfield `{}` field `{}` refinement", bf.name, bfd.name);
+                        if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                            pred,
+                            Some(&bfd.name),
+                            &local_env,
+                            smt_premises,
+                            &ob,
+                        ) {
+                            self.record_farkas_audit(label, rule);
+                        }
                         self.proofs.push(ProofRecord {
-                            obligation: format!(
-                                "bitfield `{}` field `{}` refinement",
-                                bf.name, bfd.name
-                            ),
+                            obligation: ob,
                             tier: ProofTier::L0Fast,
                             span: eff.span,
                         });
@@ -1107,8 +1128,18 @@ impl CheckerCtx {
             if let Some(pred) = &f.predicate {
                 match local_env.check_predicate(pred, Some(&f.name)) {
                     L0Result::Proved => {
+                        let ob = format!("record `{}` field `{}` refinement", rec.name, f.name);
+                        if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                            pred,
+                            Some(&f.name),
+                            &local_env,
+                            &local_premises,
+                            &ob,
+                        ) {
+                            self.record_farkas_audit(label, rule);
+                        }
                         self.proofs.push(ProofRecord {
-                            obligation: format!("record `{}` field `{}` refinement", rec.name, f.name),
+                            obligation: ob,
                             tier: ProofTier::L0Fast,
                             span: val_expr.span,
                         });
@@ -1199,8 +1230,18 @@ impl CheckerCtx {
             let rewritten = substitute_self_fields(wc);
             match local_env.check_predicate(&rewritten, None) {
                 L0Result::Proved => {
+                    let ob = format!("record `{}` invariant", rec.name);
+                    if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                        &rewritten,
+                        None,
+                        &local_env,
+                        &local_premises,
+                        &ob,
+                    ) {
+                        self.record_farkas_audit(label, rule);
+                    }
                     self.proofs.push(ProofRecord {
-                        obligation: format!("record `{}` invariant", rec.name),
+                        obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
                     });

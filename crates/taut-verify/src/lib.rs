@@ -1,5 +1,6 @@
 pub mod checker;
 pub(crate) mod checker_builtins;
+pub mod completeness;
 pub mod db;
 pub mod gpu_graph;
 pub mod gpu_writes;

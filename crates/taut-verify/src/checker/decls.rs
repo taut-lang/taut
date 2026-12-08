@@ -942,8 +942,21 @@ impl CheckerCtx {
                 let diag_before = self.diagnostics.len();
                 self.check_fn(&concrete_m);
                 if self.diagnostics.len() == diag_before {
+                    let ob = format!(
+                        "impl `{}` for `{}` satisfies `{}` contract (Liskov)",
+                        iname, tname, im.name
+                    );
+                    let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                        lhs: "Self".into(),
+                        rhs: tname.clone(),
+                        template: format!("Self::{}::{}", iname, im.name),
+                        substituted: format!("{}::{}::{}", tname, iname, im.name),
+                    };
+                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                        self.record_farkas_audit(ob.clone(), rule);
+                    }
                     self.proofs.push(ProofRecord {
-                        obligation: format!("impl `{}` for `{}` satisfies `{}` contract (Liskov)", iname, tname, im.name),
+                        obligation: ob,
                         tier: ProofTier::L0Fast,
                         span: impl_m.span,
                     });

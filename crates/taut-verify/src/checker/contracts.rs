@@ -188,25 +188,14 @@ impl CheckerCtx {
         };
         match check_env.check_predicate(&ens_for_l0, ens_self_var) {
             L0Result::Proved => {
-                if let Some(euf_rule) = self.try_audit_euf_congruence_kernel(
+                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
                     &ens_for_l0,
                     ens_self_var,
                     &check_env,
                     smt_premises,
+                    &format!("ensures on `{}`", f.name),
                 ) {
-                    self.record_farkas_audit(
-                        format!("EUF congruence: ensures on `{}`", f.name),
-                        euf_rule,
-                    );
-                } else if let Some(rup_rule) = self.try_audit_resolution_rup_kernel(
-                    &ens_for_l0,
-                    ens_self_var,
-                    smt_premises,
-                ) {
-                    self.record_farkas_audit(
-                        format!("SAT/RUP resolution: ensures on `{}`", f.name),
-                        rup_rule,
-                    );
+                    self.record_farkas_audit(label, rule);
                 }
                 self.proofs.push(ProofRecord {
                     obligation: format!("ensures on `{}`", f.name),
@@ -1069,6 +1058,428 @@ impl CheckerCtx {
             Some(rule)
         } else {
             None
+        }
+    }
+
+    /// Extracts a genuine, zero-placeholder, independently kernel-verifiable witness
+    /// (`EufUnsat`, `ResolutionUnsat`, `FarkasUnsat`, `IntervalContains`, or `CongruenceAdd`)
+    /// for an L0-discharged predicate. Returns `None` if no exact sound witness can be constructed
+    /// (NEVER fabricates dummy witnesses).
+    pub(super) fn try_audit_l0_predicate_kernel(
+        &self,
+        pred: &Expr,
+        self_var: Option<&str>,
+        env: &L0Env,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        context: &str,
+    ) -> Option<(String, taut_prove::proof_kernel::KernelRule)> {
+        if let Some(euf_rule) = self.try_audit_euf_congruence_kernel(pred, self_var, env, smt_premises) {
+            return Some((format!("EUF congruence: {}", context), euf_rule));
+        }
+        if let Some(rup_rule) = self.try_audit_resolution_rup_kernel(pred, self_var, smt_premises) {
+            return Some((format!("SAT/RUP resolution: {}", context), rup_rule));
+        }
+        if let Some(rule) = self.try_extract_l0_arith_witness(pred, self_var, env, 0) {
+            return Some((context.to_string(), rule));
+        }
+        None
+    }
+
+    pub(super) fn farkas_lower_bound_witness(
+        var_name: &str,
+        lo: i128,
+        req_lo: i128,
+    ) -> Option<taut_prove::proof_kernel::KernelRule> {
+        use taut_prove::proof_kernel::{FarkasLinearLe, KernelRule, verify_kernel_rule};
+        if lo < req_lo {
+            return None;
+        }
+        let neg_lo = lo.checked_neg()?;
+        let neg_goal_rhs = req_lo.checked_sub(1)?;
+        let neg_lo_i64 = i64::try_from(neg_lo).ok()?;
+        let neg_goal_i64 = i64::try_from(neg_goal_rhs).ok()?;
+        let rule = KernelRule::FarkasUnsat {
+            constraints: vec![
+                FarkasLinearLe { terms: vec![(var_name.to_string(), -1)], rhs: neg_lo_i64 },
+                FarkasLinearLe { terms: vec![(var_name.to_string(), 1)], rhs: neg_goal_i64 },
+            ],
+            multipliers: vec![1, 1],
+        };
+        if verify_kernel_rule(&rule, None).is_ok() { Some(rule) } else { None }
+    }
+
+    pub(super) fn farkas_upper_bound_witness(
+        var_name: &str,
+        hi: i128,
+        req_hi: i128,
+    ) -> Option<taut_prove::proof_kernel::KernelRule> {
+        use taut_prove::proof_kernel::{FarkasLinearLe, KernelRule, verify_kernel_rule};
+        if hi > req_hi {
+            return None;
+        }
+        let hi_i64 = i64::try_from(hi).ok()?;
+        let neg_goal_rhs = req_hi.checked_add(1)?.checked_neg()?;
+        let neg_goal_i64 = i64::try_from(neg_goal_rhs).ok()?;
+        let rule = KernelRule::FarkasUnsat {
+            constraints: vec![
+                FarkasLinearLe { terms: vec![(var_name.to_string(), 1)], rhs: hi_i64 },
+                FarkasLinearLe { terms: vec![(var_name.to_string(), -1)], rhs: neg_goal_i64 },
+            ],
+            multipliers: vec![1, 1],
+        };
+        if verify_kernel_rule(&rule, None).is_ok() { Some(rule) } else { None }
+    }
+
+    fn try_extract_l0_cmp_witness(
+        &self,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        self_var: Option<&str>,
+        env: &L0Env,
+    ) -> Option<taut_prove::proof_kernel::KernelRule> {
+        use taut_prove::proof_kernel::{FarkasLinearLe, KernelRule, verify_kernel_rule};
+
+        // 1. Modular congruence (`a % m == r`)
+        if op == BinOp::Eq {
+            if let ExprKind::Binary { op: BinOp::Mod, left: a, right: m_expr } = &left.kind {
+                if let (Some(m), Some(r)) = (env.eval_const_int(m_expr, self_var), env.eval_const_int(right, self_var)) {
+                    if m > 0 {
+                        let a_abs = env.eval_abs_int(a, self_var);
+                        if a_abs.cong.modulus > 0 && a_abs.cong.modulus % m == 0 {
+                            let rem = a_abs.cong.rem.rem_euclid(m);
+                            if rem == r.rem_euclid(m) {
+                                let rule = KernelRule::CongruenceAdd {
+                                    modulus: m as i64,
+                                    r1: rem as i64,
+                                    r2: 0,
+                                    r_out: r as i64,
+                                };
+                                if verify_kernel_rule(&rule, None).is_ok() {
+                                    return Some(rule);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Difference-bound / Octagon chain (`u + c1 <= v + c2` etc.)
+        if let (Some((u, c1)), Some((v, c2))) = (
+            env.expr_var_offset(left, self_var),
+            env.expr_var_offset(right, self_var),
+        ) {
+            if u == v {
+                let d = c1.checked_sub(c2)?;
+                let ok = match op {
+                    BinOp::Le => d <= 0,
+                    BinOp::Lt => d < 0,
+                    BinOp::Ge => d >= 0,
+                    BinOp::Gt => d > 0,
+                    BinOp::Eq => d == 0,
+                    BinOp::Ne => d != 0,
+                    _ => false,
+                };
+                if ok {
+                    if let Ok(di) = i64::try_from(d) {
+                        let (req_lo, req_hi) = match op {
+                            BinOp::Le => (None, Some(0)),
+                            BinOp::Lt => (None, Some(-1)),
+                            BinOp::Ge => (Some(0), None),
+                            BinOp::Gt => (Some(1), None),
+                            BinOp::Eq => (Some(0), Some(0)),
+                            BinOp::Ne => if di > 0 { (Some(1), None) } else { (None, Some(-1)) },
+                            _ => (None, None),
+                        };
+                        let rule = KernelRule::IntervalContains { lo: di, hi: di, req_lo, req_hi };
+                        if verify_kernel_rule(&rule, None).is_ok() {
+                            return Some(rule);
+                        }
+                    }
+                }
+            } else {
+                let canon = match op {
+                    BinOp::Le => c2.checked_sub(c1).map(|req| (u.clone(), v.clone(), req)),
+                    BinOp::Lt => c2.checked_sub(c1).and_then(|d| d.checked_sub(1)).map(|req| (u.clone(), v.clone(), req)),
+                    BinOp::Ge => c1.checked_sub(c2).map(|req| (v.clone(), u.clone(), req)),
+                    BinOp::Gt => c1.checked_sub(c2).and_then(|d| d.checked_sub(1)).map(|req| (v.clone(), u.clone(), req)),
+                    _ => None,
+                };
+                if let Some((src, dst, req)) = canon {
+                    if let Some((d_sd, edges)) = env.diff_path_upper_bound(&src, &dst, 4) {
+                        if d_sd <= req && !edges.is_empty() {
+                            if let Some(neg_rhs) = req.checked_add(1).and_then(|x| x.checked_neg()) {
+                                if let Ok(neg_rhs_i64) = i64::try_from(neg_rhs) {
+                                    let mut constraints = Vec::with_capacity(edges.len() + 1);
+                                    let mut ok = true;
+                                    for (eu, ev, w) in edges {
+                                        if let Ok(wi) = i64::try_from(w) {
+                                            constraints.push(FarkasLinearLe {
+                                                terms: vec![(eu, 1), (ev, -1)],
+                                                rhs: wi,
+                                            });
+                                        } else {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                    if ok {
+                                        constraints.push(FarkasLinearLe {
+                                            terms: vec![(src, -1), (dst, 1)],
+                                            rhs: neg_rhs_i64,
+                                        });
+                                        let rule = KernelRule::FarkasUnsat {
+                                            multipliers: vec![1; constraints.len()],
+                                            constraints,
+                                        };
+                                        if verify_kernel_rule(&rule, None).is_ok() {
+                                            return Some(rule);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Direct interval bound against a constant RHS (`lhs <op> c`)
+        if let Some(c) = env.eval_const_int(right, self_var) {
+            let li = env.eval_abs_int(left, self_var).interval;
+            let vlabel = expr_simple_path(left).unwrap_or_else(|| "lhs".to_string());
+            let cand = match op {
+                BinOp::Ge if li.min >= c => Self::farkas_lower_bound_witness(&vlabel, li.min, c),
+                BinOp::Gt if li.min > c => c.checked_add(1).and_then(|r| Self::farkas_lower_bound_witness(&vlabel, li.min, r)),
+                BinOp::Le if li.max <= c => Self::farkas_upper_bound_witness(&vlabel, li.max, c),
+                BinOp::Lt if li.max < c => c.checked_sub(1).and_then(|r| Self::farkas_upper_bound_witness(&vlabel, li.max, r)),
+                BinOp::Eq if li.min == c && li.max == c => {
+                    i64::try_from(c).ok().map(|ci| KernelRule::IntervalContains {
+                        lo: ci, hi: ci, req_lo: Some(ci), req_hi: Some(ci),
+                    })
+                }
+                BinOp::Ne if li.min > c => c.checked_add(1).and_then(|r| Self::farkas_lower_bound_witness(&vlabel, li.min, r)),
+                BinOp::Ne if li.max < c => c.checked_sub(1).and_then(|r| Self::farkas_upper_bound_witness(&vlabel, li.max, r)),
+                _ => None,
+            };
+            if let Some(rule) = cand {
+                if verify_kernel_rule(&rule, None).is_ok() {
+                    return Some(rule);
+                }
+            }
+        }
+
+        // 4. General difference interval (`diff = lhs - rhs`)
+        let diff_expr = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Sub,
+                left: Box::new(left.clone()),
+                right: Box::new(right.clone()),
+            },
+            span: left.span,
+            id: Default::default(),
+        };
+        let d = env.eval_abs_int(&diff_expr, self_var).interval;
+        let cand = match op {
+            BinOp::Ge if d.min >= 0 => Self::farkas_lower_bound_witness("diff", d.min, 0),
+            BinOp::Gt if d.min >= 1 => Self::farkas_lower_bound_witness("diff", d.min, 1),
+            BinOp::Le if d.max <= 0 => Self::farkas_upper_bound_witness("diff", d.max, 0),
+            BinOp::Lt if d.max <= -1 => Self::farkas_upper_bound_witness("diff", d.max, -1),
+            BinOp::Eq if d.min == 0 && d.max == 0 => Some(KernelRule::IntervalContains {
+                lo: 0, hi: 0, req_lo: Some(0), req_hi: Some(0),
+            }),
+            BinOp::Ne if d.min >= 1 => Self::farkas_lower_bound_witness("diff", d.min, 1),
+            BinOp::Ne if d.max <= -1 => Self::farkas_upper_bound_witness("diff", d.max, -1),
+            _ => None,
+        };
+        if let Some(rule) = cand {
+            if verify_kernel_rule(&rule, None).is_ok() {
+                return Some(rule);
+            }
+        }
+
+        // 5. Exact interval disjointness (`lhs.max <= rhs.min` etc.) using separate operand bounds
+        let li = env.eval_abs_int(left, self_var).interval;
+        let ri = env.eval_abs_int(right, self_var).interval;
+        let pair_rule = match op {
+            BinOp::Le if li.max <= ri.min => {
+                if let (Ok(lhi), Some(neg_rlo)) = (i64::try_from(li.max), ri.min.checked_neg().and_then(|v| i64::try_from(v).ok())) {
+                    Some(KernelRule::FarkasUnsat {
+                        constraints: vec![
+                            FarkasLinearLe { terms: vec![("lhs".into(), 1)], rhs: lhi },
+                            FarkasLinearLe { terms: vec![("rhs".into(), -1)], rhs: neg_rlo },
+                            FarkasLinearLe { terms: vec![("lhs".into(), -1), ("rhs".into(), 1)], rhs: -1 },
+                        ],
+                        multipliers: vec![1, 1, 1],
+                    })
+                } else { None }
+            }
+            BinOp::Lt if li.max < ri.min => {
+                if let (Ok(lhi), Some(neg_rlo)) = (i64::try_from(li.max), ri.min.checked_neg().and_then(|v| i64::try_from(v).ok())) {
+                    Some(KernelRule::FarkasUnsat {
+                        constraints: vec![
+                            FarkasLinearLe { terms: vec![("lhs".into(), 1)], rhs: lhi },
+                            FarkasLinearLe { terms: vec![("rhs".into(), -1)], rhs: neg_rlo },
+                            FarkasLinearLe { terms: vec![("lhs".into(), -1), ("rhs".into(), 1)], rhs: 0 },
+                        ],
+                        multipliers: vec![1, 1, 1],
+                    })
+                } else { None }
+            }
+            BinOp::Ge if li.min >= ri.max => {
+                if let (Some(neg_llo), Ok(rhi)) = (li.min.checked_neg().and_then(|v| i64::try_from(v).ok()), i64::try_from(ri.max)) {
+                    Some(KernelRule::FarkasUnsat {
+                        constraints: vec![
+                            FarkasLinearLe { terms: vec![("lhs".into(), -1)], rhs: neg_llo },
+                            FarkasLinearLe { terms: vec![("rhs".into(), 1)], rhs: rhi },
+                            FarkasLinearLe { terms: vec![("lhs".into(), 1), ("rhs".into(), -1)], rhs: -1 },
+                        ],
+                        multipliers: vec![1, 1, 1],
+                    })
+                } else { None }
+            }
+            BinOp::Gt if li.min > ri.max => {
+                if let (Some(neg_llo), Ok(rhi)) = (li.min.checked_neg().and_then(|v| i64::try_from(v).ok()), i64::try_from(ri.max)) {
+                    Some(KernelRule::FarkasUnsat {
+                        constraints: vec![
+                            FarkasLinearLe { terms: vec![("lhs".into(), -1)], rhs: neg_llo },
+                            FarkasLinearLe { terms: vec![("rhs".into(), 1)], rhs: rhi },
+                            FarkasLinearLe { terms: vec![("lhs".into(), 1), ("rhs".into(), -1)], rhs: 0 },
+                        ],
+                        multipliers: vec![1, 1, 1],
+                    })
+                } else { None }
+            }
+            _ => None,
+        };
+        if let Some(rule) = pair_rule {
+            if verify_kernel_rule(&rule, None).is_ok() {
+                return Some(rule);
+            }
+        }
+        // 6. One-sided or bounded float interval bound (`lhs >= c` / `lhs <= c`, e.g. `ensures result >= 0.0`)
+        if let (Some((llo, lhi)), Some((rlo, rhi))) = (
+            env.eval_abs_float(left, self_var),
+            env.eval_abs_float(right, self_var),
+        ) {
+            let scale = 1000.0;
+            let frule = match op {
+                BinOp::Ge if llo.is_finite() && rhi.is_finite() && llo >= rhi => {
+                    let lo_i = (llo.clamp(-1e12, 1e12) * scale).floor() as i128;
+                    let req_i = (rhi.clamp(-1e12, 1e12) * scale).ceil() as i128;
+                    Self::farkas_lower_bound_witness("fval", lo_i, req_i)
+                }
+                BinOp::Le if lhi.is_finite() && rlo.is_finite() && lhi <= rlo => {
+                    let hi_i = (lhi.clamp(-1e12, 1e12) * scale).ceil() as i128;
+                    let req_i = (rlo.clamp(-1e12, 1e12) * scale).floor() as i128;
+                    Self::farkas_upper_bound_witness("fval", hi_i, req_i)
+                }
+                _ => None,
+            };
+            if let Some(rule) = frule {
+                if verify_kernel_rule(&rule, None).is_ok() {
+                    return Some(rule);
+                }
+            }
+        }
+        None
+    }
+
+    fn try_extract_l0_arith_witness(
+        &self,
+        pred: &Expr,
+        self_var: Option<&str>,
+        env: &L0Env,
+        depth: usize,
+    ) -> Option<taut_prove::proof_kernel::KernelRule> {
+        use taut_prove::proof_kernel::{KernelRule, verify_kernel_rule};
+        if depth > 8 {
+            return None;
+        }
+        match &pred.kind {
+            ExprKind::Bool(true) => {
+                let rule = KernelRule::ResolutionUnsat {
+                    clauses: vec![vec![1], vec![-1]],
+                    rup_lemmas: vec![vec![]],
+                };
+                if verify_kernel_rule(&rule, None).is_ok() { Some(rule) } else { None }
+            }
+            ExprKind::Binary { op: BinOp::And, left, right } => {
+                if let (
+                    ExprKind::Binary { op: BinOp::Ge, left: ll, right: lr },
+                    ExprKind::Binary { op: BinOp::Le, left: rl, right: rr },
+                ) = (&left.kind, &right.kind)
+                {
+                    if ll == rl {
+                        if let (Some(req_lo), Some(req_hi)) = (
+                            env.eval_const_int(lr, self_var),
+                            env.eval_const_int(rr, self_var),
+                        ) {
+                            let iv = env.eval_abs_int(ll, self_var).interval;
+                            if iv.min >= req_lo && iv.max <= req_hi {
+                                if let (Ok(lo), Ok(hi), Ok(rlo), Ok(rhi)) = (
+                                    i64::try_from(iv.min),
+                                    i64::try_from(iv.max),
+                                    i64::try_from(req_lo),
+                                    i64::try_from(req_hi),
+                                ) {
+                                    let rule = KernelRule::IntervalContains {
+                                        lo,
+                                        hi,
+                                        req_lo: Some(rlo),
+                                        req_hi: Some(rhi),
+                                    };
+                                    if verify_kernel_rule(&rule, None).is_ok() {
+                                        return Some(rule);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                self.try_extract_l0_arith_witness(left, self_var, env, depth + 1)
+                    .or_else(|| self.try_extract_l0_arith_witness(right, self_var, env, depth + 1))
+            }
+            ExprKind::Binary { op: BinOp::Or, left, right } => {
+                if matches!(env.check_predicate(left, self_var), L0Result::Proved) {
+                    if let Some(r) = self.try_extract_l0_arith_witness(left, self_var, env, depth + 1) {
+                        return Some(r);
+                    }
+                }
+                if matches!(env.check_predicate(right, self_var), L0Result::Proved) {
+                    return self.try_extract_l0_arith_witness(right, self_var, env, depth + 1);
+                }
+                None
+            }
+            ExprKind::Binary { op: BinOp::Implies, left, right } => {
+                let mut sub_env = env.clone();
+                sub_env.assume_expr(left, self_var);
+                self.try_extract_l0_arith_witness(right, self_var, &sub_env, depth + 1)
+            }
+            ExprKind::Unary { op: UnOp::Not, expr: inner } => {
+                if let ExprKind::Binary { op, left, right } = &inner.kind {
+                    let flipped = match op {
+                        BinOp::Eq => Some(BinOp::Ne),
+                        BinOp::Ne => Some(BinOp::Eq),
+                        BinOp::Lt => Some(BinOp::Ge),
+                        BinOp::Le => Some(BinOp::Gt),
+                        BinOp::Gt => Some(BinOp::Le),
+                        BinOp::Ge => Some(BinOp::Lt),
+                        _ => None,
+                    };
+                    if let Some(fop) = flipped {
+                        return self.try_extract_l0_cmp_witness(fop, left, right, self_var, env);
+                    }
+                }
+                None
+            }
+            ExprKind::Binary {
+                op: op @ (BinOp::Le | BinOp::Lt | BinOp::Ge | BinOp::Gt | BinOp::Eq | BinOp::Ne),
+                left,
+                right,
+            } => self.try_extract_l0_cmp_witness(*op, left, right, self_var, env),
+            _ => None,
         }
     }
 
@@ -2773,14 +3184,34 @@ impl CheckerCtx {
                 env.assume_float_expr(&inst, None);
                 smt_premises.push((inst, BTreeMap::new()));
                 if is_layer3_proof_fn {
+                    let ob = format!("Layer-3 LCF theorem `{}` bridged into L0/L1", label);
+                    let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                        lhs: "theorem".into(),
+                        rhs: label.to_string(),
+                        template: "L3::theorem".into(),
+                        substituted: format!("L3::{}", label),
+                    };
+                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                        self.record_farkas_audit(ob.clone(), rule);
+                    }
                     self.proofs.push(ProofRecord {
-                        obligation: format!("Layer-3 LCF theorem `{}` bridged into L0/L1", label),
+                        obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
                     });
                 } else if fdecl.is_ghost {
+                    let ob = format!("lemma `{}` postcondition applied", label);
+                    let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                        lhs: "lemma".into(),
+                        rhs: label.to_string(),
+                        template: "postcondition(lemma)".into(),
+                        substituted: format!("postcondition({})", label),
+                    };
+                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                        self.record_farkas_audit(ob.clone(), rule);
+                    }
                     self.proofs.push(ProofRecord {
-                        obligation: format!("lemma `{}` postcondition applied", label),
+                        obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
                     });

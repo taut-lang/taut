@@ -722,3 +722,76 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     }
 }
 
+pub(crate) fn cmd_audit_completeness(args: &[String]) -> ExitCode {
+    let mut as_json = false;
+    let mut write_doc: Option<String> = None;
+    let mut check_doc: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            "--write-doc" if i + 1 < args.len() => {
+                write_doc = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--check-doc" if i + 1 < args.len() => {
+                check_doc = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "usage: taut audit-completeness [--json] [--write-doc <docs/completeness-matrix.md>] [--check-doc <docs/completeness-matrix.md>]"
+                );
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("unknown option `{}` for `taut audit-completeness`", other);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let report = taut_verify::completeness::build_completeness_report();
+    let md = taut_verify::completeness::render_completeness_markdown(&report);
+    if let Some(ref p) = write_doc {
+        if let Err(e) = std::fs::write(p, &md) {
+            eprintln!("error: failed to write `{}`: {}", p, e);
+            return ExitCode::from(1);
+        }
+        println!("Wrote exhaustive completeness matrix to `{}`", p);
+    }
+    if let Some(ref p) = check_doc {
+        match std::fs::read_to_string(p) {
+            Ok(existing) if existing == md => {
+                println!("PASS  `{}` matches live compiler completeness matrix", p);
+            }
+            Ok(_) => {
+                eprintln!(
+                    "FAIL  `{}` is out of sync with live compiler completeness matrix; run `taut audit-completeness --write-doc {}`",
+                    p, p
+                );
+                return ExitCode::from(1);
+            }
+            Err(e) => {
+                eprintln!("error: failed to read `{}`: {}", p, e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+    if as_json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{}", s),
+            Err(e) => {
+                eprintln!("error serializing completeness report: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    } else if write_doc.is_none() && check_doc.is_none() {
+        print!("{}", taut_verify::completeness::render_completeness_terminal(&report));
+    }
+    ExitCode::SUCCESS
+}
+
+

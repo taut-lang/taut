@@ -56,7 +56,8 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                 }
                 Stmt::Assign {
-                    target, op, value, ..
+                    id: stmt_id,
+                    target, op, value, span: assign_span,
                 } => match &target.kind {
                     ExprKind::Ident(name) => {
                         let consuming_push = *op == AssignOp::Set
@@ -182,7 +183,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                     }
                                 } else {
                                     let cur = self.builder.ins().load(types::I64, MemFlags::new(), slot_ptr, 0);
-                                    self.emit_compound_op(cur, rhs, *op, is_flt, sk)
+                                    self.emit_compound_op(cur, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
                                 };
                                 self.builder.ins().store(MemFlags::new(), new_v, slot_ptr, 0);
                             }
@@ -199,7 +200,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 }
                             } else {
                                 let cur = self.builder.use_var(var);
-                                self.emit_compound_op(cur, rhs, *op, is_flt, sk)
+                                self.emit_compound_op(cur, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
                             };
                             self.builder.def_var(var, new_v);
                         }
@@ -246,7 +247,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                     rhs
                                 } else {
                                     let cur_f = self.emit_mem_load(base, cfl.byte_offset as i32, &cfl.ty, false)?;
-                                    self.emit_compound_op(cur_f, rhs, *op, is_flt, sk)
+                                    self.emit_compound_op(cur_f, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
                                 };
                                 self.emit_mem_store(base, cfl.byte_offset as i32, new_val, &cfl.ty, false)?;
                                 self.flush_temps(&temps);
@@ -402,7 +403,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                         let idx_v = self.builder.ins().iconst(types::I64, fidx as i64);
                                         let cur_f =
                                             self.call_rt_2_vals(self.rt.rc_get_field, uniq_handle, idx_v);
-                                        self.emit_compound_op(cur_f, rhs, *op, is_flt, sk)
+                                        self.emit_compound_op(cur_f, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
                                     };
                                     self.call_rt_3_void(
                                         self.rt.rc_set_field,
@@ -482,7 +483,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             } else {
                                 let idx_v = self.builder.ins().iconst(types::I64, leaf_fidx as i64);
                                 let cur_f = self.call_rt_2_vals(self.rt.rc_get_field, cur_h, idx_v);
-                                self.emit_compound_op(cur_f, rhs, *op, is_flt, sk)
+                                self.emit_compound_op(cur_f, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
                             };
                             if *op != AssignOp::Set || !leaf_is_rc {
                                 self.call_rt_3_void(
@@ -543,7 +544,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                         rhs
                                     } else {
                                         let cur_e = self.emit_mem_load(eptr, 0, &elem_ty, false)?;
-                                        self.emit_compound_op(cur_e, rhs, *op, is_flt, sk)
+                                        self.emit_compound_op(cur_e, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
                                     };
                                     self.emit_mem_store(eptr, 0, new_val, &elem_ty, false)?;
                                     self.flush_temps(&temps);
@@ -593,7 +594,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                         rhs
                                     } else {
                                         let cur_e = self.call_rt_2_vals(self.rt.rc_get_field, uniq_list, idx_v);
-                                        self.emit_compound_op(cur_e, rhs, *op, is_flt, sk)
+                                        self.emit_compound_op(cur_e, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
                                     };
                                     let fref = self
                                         .module
@@ -659,7 +660,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                     rhs
                                 } else {
                                     let cur_e = self.call_rt_2_vals(self.rt.rc_get_field, uniq_list, idx_v);
-                                    self.emit_compound_op(cur_e, rhs, *op, is_flt, sk)
+                                    self.emit_compound_op(cur_e, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
                                 };
                                 let fref = self
                                     .module

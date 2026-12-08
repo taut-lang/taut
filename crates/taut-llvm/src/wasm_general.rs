@@ -42,6 +42,7 @@ struct FnSigWasm {
     idx: u32,
     params: Vec<WasmTy>,
     ret: Option<WasmTy>,
+    ret_scalar: Option<ScalarKind>,
 }
 
 /// Compiles all scalar/numeric concrete functions in `program` into a standalone `.wasm` binary.
@@ -82,12 +83,14 @@ pub fn compile_program_to_wasm(program: &Program) -> Result<Vec<u8>, String> {
             .map(|p| ty_to_wasm(&p.ty, &alias_bases))
             .collect();
         let ret = f.ret_ty.as_ref().map(|t| ty_to_wasm(t, &alias_bases));
+        let ret_scalar = f.ret_ty.as_ref().and_then(|t| ty_to_scalar_kind(t, &alias_bases));
         sigs.insert(
             f.name.clone(),
             FnSigWasm {
                 idx: idx as u32,
                 params: params.clone(),
                 ret,
+                ret_scalar,
             },
         );
         ordered_sigs.push((params, ret));
@@ -151,7 +154,7 @@ pub fn compile_program_to_wasm(program: &Program) -> Result<Vec<u8>, String> {
     let mut code_sec = Vec::new();
     push_uleb(&mut code_sec, fns.len() as u32);
     for f in &fns {
-        let body = compile_wasm_fn(f, &sigs, &alias_bases)?;
+        let body = compile_wasm_fn(f, &sigs, &alias_bases, Some(&rep.mir.proved_no_overflow))?;
         push_uleb(&mut code_sec, body.len() as u32);
         code_sec.extend_from_slice(&body);
     }
@@ -174,6 +177,13 @@ fn resolve_alias_base<'a>(ty: &'a TypeExpr, aliases: &'a BTreeMap<String, TypeEx
     cur
 }
 
+fn ty_to_scalar_kind(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> Option<ScalarKind> {
+    match resolve_alias_base(ty, aliases) {
+        TypeExpr::Named { name, args, .. } if args.is_empty() => ScalarKind::from_name(name),
+        _ => None,
+    }
+}
+
 fn ty_to_wasm(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> WasmTy {
     match resolve_alias_base(ty, aliases) {
         TypeExpr::Named { name, .. } if name == "Float32" => WasmTy::F32,
@@ -185,10 +195,13 @@ fn ty_to_wasm(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> WasmTy {
 }
 
 struct WasmFnEmitter<'a> {
+    fn_name: &'a str,
     sigs: &'a BTreeMap<String, FnSigWasm>,
     return_ty: Option<WasmTy>,
     aliases: &'a BTreeMap<String, TypeExpr>,
+    proved_no_overflow: Option<&'a taut_syntax::ProofSet>,
     locals: BTreeMap<String, (u32, WasmTy)>,
+    local_scalars: BTreeMap<String, Option<ScalarKind>>,
     extra_locals: Vec<WasmTy>,
     next_local: u32,
     code: Vec<u8>,
@@ -198,6 +211,338 @@ struct WasmFnEmitter<'a> {
 }
 
 impl<'a> WasmFnEmitter<'a> {
+    fn is_proved_no_ov(&self, id: NodeId) -> bool {
+        self.proved_no_overflow
+            .is_some_and(|ps| ps.contains_for(id, Some(self.fn_name)))
+    }
+
+    fn scalar_kind_of_expr(&self, expr: &Expr) -> Option<ScalarKind> {
+        match &expr.kind {
+            ExprKind::Ident(s) => self.local_scalars.get(s).copied().flatten(),
+            ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => {
+                ty_to_scalar_kind(ty, self.aliases)
+            }
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    self.sigs.get(fname).and_then(|s| s.ret_scalar)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Unary { op: UnOp::Neg | UnOp::BitNot, expr: inner } => {
+                self.scalar_kind_of_expr(inner)
+            }
+            ExprKind::Binary { op, left, right }
+                if !matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or
+                ) =>
+            {
+                let lk = self.scalar_kind_of_expr(left);
+                let rk = self.scalar_kind_of_expr(right);
+                match (lk, rk) {
+                    (Some(k), _) if k != ScalarKind::I64 => Some(k),
+                    (_, Some(k)) if k != ScalarKind::I64 => Some(k),
+                    (Some(k), _) | (_, Some(k)) => Some(k),
+                    _ => None,
+                }
+            }
+            ExprKind::If { then_block, else_branch, .. } => then_block
+                .tail
+                .as_deref()
+                .and_then(|t| self.scalar_kind_of_expr(t))
+                .or_else(|| else_branch.as_deref().and_then(|e| self.scalar_kind_of_expr(e))),
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                b.tail.as_deref().and_then(|t| self.scalar_kind_of_expr(t))
+            }
+            _ => None,
+        }
+    }
+
+    fn emit_i64_const(&mut self, v: i64) {
+        self.code.push(0x42);
+        push_sleb64(&mut self.code, v);
+    }
+
+    fn emit_local_get(&mut self, idx: u32) {
+        self.code.push(0x20);
+        push_uleb(&mut self.code, idx);
+    }
+
+    fn emit_local_set(&mut self, idx: u32) {
+        self.code.push(0x21);
+        push_uleb(&mut self.code, idx);
+    }
+
+    fn emit_trap_if_top_i32(&mut self) {
+        // Consumes i32 condition on stack: `if (void) unreachable end`
+        self.code.extend_from_slice(&[0x04, 0x40, 0x00, 0x0B]);
+    }
+
+    fn emit_normalize_int_scalar(&mut self, sk: ScalarKind) {
+        match sk {
+            ScalarKind::U8 | ScalarKind::U16 | ScalarKind::U32 => {
+                self.emit_i64_const(sk.mask_u64() as i64);
+                self.code.push(0x83); // i64.and
+            }
+            ScalarKind::I8 | ScalarKind::I16 | ScalarKind::I32 => {
+                let sh = (64 - sk.bit_width()) as i64;
+                self.emit_i64_const(sh);
+                self.code.push(0x86); // i64.shl
+                self.emit_i64_const(sh);
+                self.code.push(0x87); // i64.shr_s
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_checked_i64_arith(
+        &mut self,
+        op: BinOp,
+        sk: Option<ScalarKind>,
+        proved_no_ov: bool,
+    ) {
+        if proved_no_ov {
+            match op {
+                BinOp::Add => self.code.push(0x7C),
+                BinOp::Sub => self.code.push(0x7D),
+                _ => self.code.push(0x7E),
+            }
+            if let Some(k) = sk {
+                self.emit_normalize_int_scalar(k);
+            }
+            return;
+        }
+        let r_tmp = self.alloc_temp(WasmTy::I64);
+        let l_tmp = self.alloc_temp(WasmTy::I64);
+        let res_tmp = self.alloc_temp(WasmTy::I64);
+        self.emit_local_set(r_tmp);
+        self.emit_local_set(l_tmp);
+        match (sk, op) {
+            (None | Some(ScalarKind::I64), BinOp::Add) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x7C); // i64.add
+                self.emit_local_set(res_tmp);
+                // ov = ((res ^ l) & (res ^ r)) <s 0
+                self.emit_local_get(res_tmp);
+                self.emit_local_get(l_tmp);
+                self.code.push(0x85); // xor
+                self.emit_local_get(res_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x85); // xor
+                self.code.push(0x83); // and
+                self.emit_i64_const(0);
+                self.code.push(0x53); // i64.lt_s
+                self.emit_trap_if_top_i32();
+                self.emit_local_get(res_tmp);
+            }
+            (None | Some(ScalarKind::I64), BinOp::Sub) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x7D); // i64.sub
+                self.emit_local_set(res_tmp);
+                // ov = ((l ^ r) & (l ^ res)) <s 0
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x85);
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(res_tmp);
+                self.code.push(0x85);
+                self.code.push(0x83);
+                self.emit_i64_const(0);
+                self.code.push(0x53);
+                self.emit_trap_if_top_i32();
+                self.emit_local_get(res_tmp);
+            }
+            (None | Some(ScalarKind::I64), BinOp::Mul) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x7E); // i64.mul
+                self.emit_local_set(res_tmp);
+                // if l != 0 { if (l == -1 && r == MIN) || (res /s l != r) { unreachable } }
+                self.emit_local_get(l_tmp);
+                self.emit_i64_const(0);
+                self.code.push(0x52); // i64.ne
+                self.code.extend_from_slice(&[0x04, 0x40]); // if (void)
+                self.emit_local_get(l_tmp);
+                self.emit_i64_const(-1);
+                self.code.push(0x51); // i64.eq
+                self.emit_local_get(r_tmp);
+                self.emit_i64_const(i64::MIN);
+                self.code.push(0x51); // i64.eq
+                self.code.push(0x71); // i32.and
+                self.emit_trap_if_top_i32();
+                self.emit_local_get(res_tmp);
+                self.emit_local_get(l_tmp);
+                self.code.push(0x7F); // i64.div_s
+                self.emit_local_get(r_tmp);
+                self.code.push(0x52); // i64.ne
+                self.emit_trap_if_top_i32();
+                self.code.push(0x0B); // end if
+                self.emit_local_get(res_tmp);
+            }
+            (Some(ScalarKind::U64), BinOp::Add) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x7C);
+                self.emit_local_set(res_tmp);
+                self.emit_local_get(res_tmp);
+                self.emit_local_get(l_tmp);
+                self.code.push(0x54); // i64.lt_u
+                self.emit_trap_if_top_i32();
+                self.emit_local_get(res_tmp);
+            }
+            (Some(ScalarKind::U64), BinOp::Sub) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x54); // i64.lt_u
+                self.emit_trap_if_top_i32();
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x7D);
+            }
+            (Some(ScalarKind::U64), BinOp::Mul) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x7E);
+                self.emit_local_set(res_tmp);
+                self.emit_local_get(l_tmp);
+                self.emit_i64_const(0);
+                self.code.push(0x52);
+                self.code.extend_from_slice(&[0x04, 0x40]);
+                self.emit_local_get(res_tmp);
+                self.emit_local_get(l_tmp);
+                self.code.push(0x80); // i64.div_u
+                self.emit_local_get(r_tmp);
+                self.code.push(0x52);
+                self.emit_trap_if_top_i32();
+                self.code.push(0x0B);
+                self.emit_local_get(res_tmp);
+            }
+            (Some(k @ (ScalarKind::I8 | ScalarKind::I16 | ScalarKind::I32)), _) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(match op {
+                    BinOp::Add => 0x7C,
+                    BinOp::Sub => 0x7D,
+                    _ => 0x7E,
+                });
+                self.emit_local_set(res_tmp);
+                let lo = k.min_i128().unwrap() as i64;
+                let hi = k.max_i128().unwrap() as i64;
+                self.emit_local_get(res_tmp);
+                self.emit_i64_const(lo);
+                self.code.push(0x53); // lt_s
+                self.emit_local_get(res_tmp);
+                self.emit_i64_const(hi);
+                self.code.push(0x55); // gt_s
+                self.code.push(0x72); // i32.or
+                self.emit_trap_if_top_i32();
+                self.emit_local_get(res_tmp);
+            }
+            (Some(k @ (ScalarKind::U8 | ScalarKind::U16 | ScalarKind::U32)), BinOp::Sub) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x54); // lt_u
+                self.emit_trap_if_top_i32();
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(0x7D);
+                self.emit_normalize_int_scalar(k);
+            }
+            (Some(k @ (ScalarKind::U8 | ScalarKind::U16 | ScalarKind::U32)), _) => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(if op == BinOp::Add { 0x7C } else { 0x7E });
+                self.emit_local_set(res_tmp);
+                let hi = k.max_i128().unwrap() as i64;
+                self.emit_local_get(res_tmp);
+                self.emit_i64_const(hi);
+                self.code.push(0x56); // gt_u
+                self.emit_trap_if_top_i32();
+                self.emit_local_get(res_tmp);
+                self.emit_normalize_int_scalar(k);
+            }
+            _ => {
+                self.emit_local_get(l_tmp);
+                self.emit_local_get(r_tmp);
+                self.code.push(match op {
+                    BinOp::Add => 0x7C,
+                    BinOp::Sub => 0x7D,
+                    _ => 0x7E,
+                });
+            }
+        }
+    }
+
+    fn emit_checked_i64_div_rem(
+        &mut self,
+        is_rem: bool,
+        sk: Option<ScalarKind>,
+        proved_no_ov: bool,
+    ) {
+        let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
+        if is_unsigned {
+            self.code.push(if is_rem { 0x82 } else { 0x80 });
+            if let Some(k) = sk {
+                self.emit_normalize_int_scalar(k);
+            }
+            return;
+        }
+        if !proved_no_ov {
+            let r_tmp = self.alloc_temp(WasmTy::I64);
+            let l_tmp = self.alloc_temp(WasmTy::I64);
+            self.emit_local_set(r_tmp);
+            self.emit_local_set(l_tmp);
+            let ty_min = sk.and_then(|k| k.min_i128()).unwrap_or(i64::MIN as i128) as i64;
+            self.emit_local_get(l_tmp);
+            self.emit_i64_const(ty_min);
+            self.code.push(0x51); // eq
+            self.emit_local_get(r_tmp);
+            self.emit_i64_const(-1);
+            self.code.push(0x51); // eq
+            self.code.push(0x71); // i32.and
+            self.emit_trap_if_top_i32();
+            self.emit_local_get(l_tmp);
+            self.emit_local_get(r_tmp);
+        }
+        self.code.push(if is_rem { 0x81 } else { 0x7F });
+        if let Some(k) = sk {
+            self.emit_normalize_int_scalar(k);
+        }
+    }
+
+    fn emit_checked_i64_shift(
+        &mut self,
+        is_shl: bool,
+        sk: Option<ScalarKind>,
+        proved_no_ov: bool,
+    ) {
+        let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
+        let bits = sk.map(|k| k.bit_width()).unwrap_or(64) as i64;
+        if !proved_no_ov {
+            let r_tmp = self.alloc_temp(WasmTy::I64);
+            self.emit_local_set(r_tmp);
+            self.emit_local_get(r_tmp);
+            self.emit_i64_const(bits);
+            self.code.push(0x5A); // i64.ge_u
+            self.emit_trap_if_top_i32();
+            self.emit_local_get(r_tmp);
+        }
+        let op_byte = if is_shl {
+            0x86 // i64.shl
+        } else if is_unsigned {
+            0x88 // i64.shr_u
+        } else {
+            0x87 // i64.shr_s
+        };
+        self.code.push(op_byte);
+        if let Some(k) = sk {
+            self.emit_normalize_int_scalar(k);
+        }
+    }
+
     fn emit_as(&mut self, value: &Expr, ty: WasmTy) -> Result<(), String> {
         let actual = self.emit_expr(value)?;
         self.code.extend(conversion(actual, ty));
@@ -219,6 +564,7 @@ impl<'a> WasmFnEmitter<'a> {
 
     fn emit_block(&mut self, blk: &Block, want_val: bool) -> Result<WasmTy, String> {
         let saved_locals = self.locals.clone();
+        let saved_scalars = self.local_scalars.clone();
         let res = (|| -> Result<WasmTy, String> {
             for s in &blk.stmts {
                 self.emit_stmt(s)?;
@@ -238,11 +584,13 @@ impl<'a> WasmFnEmitter<'a> {
             }
         })();
         self.locals = saved_locals;
+        self.local_scalars = saved_scalars;
         res
     }
 
     fn emit_block_branch(&mut self, blk: &Block, want_val: bool) -> Result<Option<WasmTy>, String> {
         let saved_locals = self.locals.clone();
+        let saved_scalars = self.local_scalars.clone();
         let res = (|| -> Result<Option<WasmTy>, String> {
             for s in &blk.stmts {
                 self.emit_stmt(s)?;
@@ -276,6 +624,7 @@ impl<'a> WasmFnEmitter<'a> {
             }
         })();
         self.locals = saved_locals;
+        self.local_scalars = saved_scalars;
         res
     }
 
@@ -366,38 +715,64 @@ impl<'a> WasmFnEmitter<'a> {
                     .as_ref()
                     .map(|t| ty_to_wasm(t, self.aliases))
                     .unwrap_or(vty);
+                let sk = ty
+                    .as_ref()
+                    .and_then(|t| ty_to_scalar_kind(t, self.aliases))
+                    .or_else(|| self.scalar_kind_of_expr(value));
                 if name == "_" {
                     self.code.push(0x1A); // drop
                 } else {
                     self.code.extend(conversion(vty, target_ty));
+                    if target_ty == WasmTy::I64 {
+                        if let Some(k) = sk {
+                            self.emit_normalize_int_scalar(k);
+                        }
+                    }
                     let idx = self.alloc_local(name, target_ty);
+                    self.local_scalars.insert(name.clone(), sk);
                     self.code.push(0x21); // local.set
                     push_uleb(&mut self.code, idx);
                 }
             }
-            Stmt::Assign { target, op, value, .. } => {
+            Stmt::Assign { id: stmt_id, target, op, value, .. } => {
                 let ExprKind::Ident(vname) = &target.kind else {
                     return Err("wasm32 backend supports scalar local assignment".into());
                 };
                 let Some(&(idx, vty)) = self.locals.get(vname) else {
                     return Err(format!("unknown local `{}` in wasm32 assign", vname));
                 };
+                let sk = self.local_scalars.get(vname).copied().flatten();
+                let proved = self.is_proved_no_ov(*stmt_id);
                 if *op == AssignOp::Set {
                     self.emit_as(value, vty)?;
+                    if vty == WasmTy::I64 {
+                        if let Some(k) = sk {
+                            self.emit_normalize_int_scalar(k);
+                        }
+                    }
                 } else {
                     self.code.push(0x20); // local.get
                     push_uleb(&mut self.code, idx);
                     self.emit_as(value, vty)?;
                     match (vty, op) {
-                        (WasmTy::I64, AssignOp::AddSet) => self.code.push(0x7C), // i64.add
-                        (WasmTy::I64, AssignOp::SubSet) => self.code.push(0x7D), // i64.sub
-                        (WasmTy::I64, AssignOp::MulSet) => self.code.push(0x7E), // i64.mul
-                        (WasmTy::I64, AssignOp::DivSet) => self.code.push(0x7F), // i64.div_s
-                        (WasmTy::I64, AssignOp::BitAndSet) => self.code.push(0x83), // i64.and
-                        (WasmTy::I64, AssignOp::BitOrSet) => self.code.push(0x84), // i64.or
-                        (WasmTy::I64, AssignOp::BitXorSet) => self.code.push(0x85), // i64.xor
-                        (WasmTy::I64, AssignOp::ShlSet) => self.code.push(0x86), // i64.shl
-                        (WasmTy::I64, AssignOp::ShrSet) => self.code.push(0x87), // i64.shr_s
+                        (WasmTy::I64, AssignOp::AddSet) => self.emit_checked_i64_arith(BinOp::Add, sk, proved),
+                        (WasmTy::I64, AssignOp::SubSet) => self.emit_checked_i64_arith(BinOp::Sub, sk, proved),
+                        (WasmTy::I64, AssignOp::MulSet) => self.emit_checked_i64_arith(BinOp::Mul, sk, proved),
+                        (WasmTy::I64, AssignOp::DivSet) => self.emit_checked_i64_div_rem(false, sk, proved),
+                        (WasmTy::I64, AssignOp::BitAndSet) => {
+                            self.code.push(0x83);
+                            if let Some(k) = sk { self.emit_normalize_int_scalar(k); }
+                        }
+                        (WasmTy::I64, AssignOp::BitOrSet) => {
+                            self.code.push(0x84);
+                            if let Some(k) = sk { self.emit_normalize_int_scalar(k); }
+                        }
+                        (WasmTy::I64, AssignOp::BitXorSet) => {
+                            self.code.push(0x85);
+                            if let Some(k) = sk { self.emit_normalize_int_scalar(k); }
+                        }
+                        (WasmTy::I64, AssignOp::ShlSet) => self.emit_checked_i64_shift(true, sk, proved),
+                        (WasmTy::I64, AssignOp::ShrSet) => self.emit_checked_i64_shift(false, sk, proved),
                         (WasmTy::F32, AssignOp::AddSet) => self.code.push(0x92),
                         (WasmTy::F32, AssignOp::SubSet) => self.code.push(0x93),
                         (WasmTy::F32, AssignOp::MulSet) => self.code.push(0x94),
@@ -509,17 +884,32 @@ impl<'a> WasmFnEmitter<'a> {
                 Ok(ty)
             }
             ExprKind::Unary { op, expr: inner } => {
+                let sk = self.scalar_kind_of_expr(inner);
                 let ty = self.emit_expr(inner)?;
                 match (ty, op) {
                     (WasmTy::I64, UnOp::Neg) => {
                         let tmp = self.alloc_temp(WasmTy::I64);
-                        self.code.push(0x21);
-                        push_uleb(&mut self.code, tmp);
-                        self.code.push(0x42);
-                        push_sleb64(&mut self.code, 0);
-                        self.code.push(0x20);
-                        push_uleb(&mut self.code, tmp);
+                        self.emit_local_set(tmp);
+                        if !self.is_proved_no_ov(expr.id) {
+                            if sk.is_some_and(|k| k.is_unsigned()) {
+                                self.emit_local_get(tmp);
+                                self.emit_i64_const(0);
+                                self.code.push(0x52); // ne 0
+                                self.emit_trap_if_top_i32();
+                            } else {
+                                let ty_min = sk.and_then(|k| k.min_i128()).unwrap_or(i64::MIN as i128) as i64;
+                                self.emit_local_get(tmp);
+                                self.emit_i64_const(ty_min);
+                                self.code.push(0x51); // eq min
+                                self.emit_trap_if_top_i32();
+                            }
+                        }
+                        self.emit_i64_const(0);
+                        self.emit_local_get(tmp);
                         self.code.push(0x7D); // i64.sub
+                        if let Some(k) = sk {
+                            self.emit_normalize_int_scalar(k);
+                        }
                         Ok(WasmTy::I64)
                     }
                     (WasmTy::F32, UnOp::Neg) => {
@@ -536,9 +926,11 @@ impl<'a> WasmFnEmitter<'a> {
                         Ok(WasmTy::I64)
                     }
                     (WasmTy::I64, UnOp::BitNot) => {
-                        self.code.push(0x42);
-                        push_sleb64(&mut self.code, -1);
+                        self.emit_i64_const(-1);
                         self.code.push(0x85); // i64.xor
+                        if let Some(k) = sk {
+                            self.emit_normalize_int_scalar(k);
+                        }
                         Ok(WasmTy::I64)
                     }
                     _ => Err(format!("unsupported unary op {:?} in wasm32", op)),
@@ -586,23 +978,56 @@ impl<'a> WasmFnEmitter<'a> {
                     self.code.extend(conversion(rt, WasmTy::F32));
                     WasmTy::F32
                 } else { lt };
+                let eff_sk = match (self.scalar_kind_of_expr(left), self.scalar_kind_of_expr(right)) {
+                    (Some(k), _) if k != ScalarKind::I64 => Some(k),
+                    (_, Some(k)) if k != ScalarKind::I64 => Some(k),
+                    (Some(k), _) | (_, Some(k)) => Some(k),
+                    _ => None,
+                };
+                let is_unsigned = eff_sk.is_some_and(|k| k.is_unsigned());
+                let proved = self.is_proved_no_ov(expr.id);
                 match (op_ty, op) {
-                    (WasmTy::I64, BinOp::Add) => { self.code.push(0x7C); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Sub) => { self.code.push(0x7D); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Mul) => { self.code.push(0x7E); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Div) => { self.code.push(0x7F); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Mod) => { self.code.push(0x81); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::BitAnd) => { self.code.push(0x83); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::BitOr) => { self.code.push(0x84); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::BitXor) => { self.code.push(0x85); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Shl) => { self.code.push(0x86); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Shr) => { self.code.push(0x87); Ok(WasmTy::I64) }
+                    (WasmTy::I64, BinOp::Add | BinOp::Sub | BinOp::Mul) => {
+                        self.emit_checked_i64_arith(*op, eff_sk, proved);
+                        Ok(WasmTy::I64)
+                    }
+                    (WasmTy::I64, BinOp::Div) => {
+                        self.emit_checked_i64_div_rem(false, eff_sk, proved);
+                        Ok(WasmTy::I64)
+                    }
+                    (WasmTy::I64, BinOp::Mod) => {
+                        self.emit_checked_i64_div_rem(true, eff_sk, proved);
+                        Ok(WasmTy::I64)
+                    }
+                    (WasmTy::I64, BinOp::BitAnd) => {
+                        self.code.push(0x83);
+                        if let Some(k) = eff_sk { self.emit_normalize_int_scalar(k); }
+                        Ok(WasmTy::I64)
+                    }
+                    (WasmTy::I64, BinOp::BitOr) => {
+                        self.code.push(0x84);
+                        if let Some(k) = eff_sk { self.emit_normalize_int_scalar(k); }
+                        Ok(WasmTy::I64)
+                    }
+                    (WasmTy::I64, BinOp::BitXor) => {
+                        self.code.push(0x85);
+                        if let Some(k) = eff_sk { self.emit_normalize_int_scalar(k); }
+                        Ok(WasmTy::I64)
+                    }
+                    (WasmTy::I64, BinOp::Shl) => {
+                        self.emit_checked_i64_shift(true, eff_sk, proved);
+                        Ok(WasmTy::I64)
+                    }
+                    (WasmTy::I64, BinOp::Shr) => {
+                        self.emit_checked_i64_shift(false, eff_sk, proved);
+                        Ok(WasmTy::I64)
+                    }
                     (WasmTy::I64, BinOp::Eq) => { self.code.extend_from_slice(&[0x51, 0xAD]); Ok(WasmTy::I64) }
                     (WasmTy::I64, BinOp::Ne) => { self.code.extend_from_slice(&[0x52, 0xAD]); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Lt) => { self.code.extend_from_slice(&[0x53, 0xAD]); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Gt) => { self.code.extend_from_slice(&[0x55, 0xAD]); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Le) => { self.code.extend_from_slice(&[0x57, 0xAD]); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Ge) => { self.code.extend_from_slice(&[0x59, 0xAD]); Ok(WasmTy::I64) }
+                    (WasmTy::I64, BinOp::Lt) => { self.code.extend_from_slice(&[if is_unsigned { 0x54 } else { 0x53 }, 0xAD]); Ok(WasmTy::I64) }
+                    (WasmTy::I64, BinOp::Gt) => { self.code.extend_from_slice(&[if is_unsigned { 0x56 } else { 0x55 }, 0xAD]); Ok(WasmTy::I64) }
+                    (WasmTy::I64, BinOp::Le) => { self.code.extend_from_slice(&[if is_unsigned { 0x58 } else { 0x57 }, 0xAD]); Ok(WasmTy::I64) }
+                    (WasmTy::I64, BinOp::Ge) => { self.code.extend_from_slice(&[if is_unsigned { 0x5A } else { 0x59 }, 0xAD]); Ok(WasmTy::I64) }
                     (WasmTy::F32, BinOp::Add) => { self.code.push(0x92); Ok(WasmTy::F32) }
                     (WasmTy::F32, BinOp::Sub) => { self.code.push(0x93); Ok(WasmTy::F32) }
                     (WasmTy::F32, BinOp::Mul) => { self.code.push(0x94); Ok(WasmTy::F32) }
@@ -630,6 +1055,11 @@ impl<'a> WasmFnEmitter<'a> {
                 let src = self.emit_expr(inner)?;
                 let dst = ty_to_wasm(ty, self.aliases);
                 self.code.extend(conversion(src, dst));
+                if dst == WasmTy::I64 {
+                    if let Some(k) = ty_to_scalar_kind(ty, self.aliases) {
+                        self.emit_normalize_int_scalar(k);
+                    }
+                }
                 Ok(dst)
             }
             ExprKind::If { .. } | ExprKind::Block(_) | ExprKind::Unsafe(_) => {
@@ -667,17 +1097,23 @@ fn compile_wasm_fn(
     f: &FnDecl,
     sigs: &BTreeMap<String, FnSigWasm>,
     aliases: &BTreeMap<String, TypeExpr>,
+    proved_no_overflow: Option<&taut_syntax::ProofSet>,
 ) -> Result<Vec<u8>, String> {
     let mut locals = BTreeMap::new();
+    let mut local_scalars = BTreeMap::new();
     for (i, p) in f.params.iter().enumerate() {
         locals.insert(p.name.clone(), (i as u32, ty_to_wasm(&p.ty, aliases)));
+        local_scalars.insert(p.name.clone(), ty_to_scalar_kind(&p.ty, aliases));
     }
     let return_ty = f.ret_ty.as_ref().map(|ty| ty_to_wasm(ty, aliases));
     let mut emitter = WasmFnEmitter {
+        fn_name: &f.name,
         sigs,
         return_ty,
         aliases,
+        proved_no_overflow,
         locals,
+        local_scalars,
         extra_locals: Vec::new(),
         next_local: f.params.len() as u32,
         code: Vec::new(),

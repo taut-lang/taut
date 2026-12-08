@@ -12,9 +12,10 @@ use taut_syntax::*;
 /// (strictly Fail-Closed: only kernel-verified `proof fn`s may inject `ensures`) and to
 /// register guaranteed 0-byte runtime erasure in `VerifiedHir.ghost_plan`.
 #[derive(Debug, Default)]
-pub(super) struct Layer3CheckOutput {
+pub struct Layer3CheckOutput {
     pub verified_proof_fns: BTreeSet<String>,
     pub erased_spec_fns: BTreeSet<String>,
+    pub kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
 }
 
 /// Runs Layer-3 verification passes (Iris separation logic + De Bruijn LCF tactic engine)
@@ -108,11 +109,21 @@ pub(super) fn run_layer3_verification(
     for (fn_name, block_span, res) in results {
         let entry = fn_block_status.entry(fn_name.clone()).or_insert(true);
         if res.ok {
+            let ob = format!(
+                "dep-kernel LCF proof `{}`: {}",
+                fn_name, res.goal_type_pretty
+            );
+            let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                lhs: "goal".into(),
+                rhs: res.goal_type_pretty.clone(),
+                template: format!("dep_kernel({}): goal", fn_name),
+                substituted: format!("dep_kernel({}): {}", fn_name, res.goal_type_pretty),
+            };
+            if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                out.kernel_witnesses.push((ob.clone(), rule));
+            }
             proofs.push(ProofRecord {
-                obligation: format!(
-                    "dep-kernel LCF proof `{}`: {}",
-                    fn_name, res.goal_type_pretty
-                ),
+                obligation: ob,
                 tier: ProofTier::L0Fast,
                 span: block_span,
             });

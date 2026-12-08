@@ -1720,8 +1720,25 @@ impl CheckerCtx {
                             counterexample: BTreeMap::new(),
                         });
                     } else if abs.interval.min >= lo && abs.interval.max <= hi {
+                        let ob = format!("{} fits in `{}` ({}..={})", context, name, lo, hi);
+                        if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
+                            i64::try_from(abs.interval.min),
+                            i64::try_from(abs.interval.max),
+                            i64::try_from(lo),
+                            i64::try_from(hi),
+                        ) {
+                            let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
+                                lo: alo,
+                                hi: ahi,
+                                req_lo: Some(rlo),
+                                req_hi: Some(rhi),
+                            };
+                            if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                                self.record_farkas_audit(ob.clone(), rule);
+                            }
+                        }
                         self.proofs.push(ProofRecord {
-                            obligation: format!("{} fits in `{}` ({}..={})", context, name, lo, hi),
+                            obligation: ob,
                             tier: ProofTier::L0Fast,
                             span,
                         });
@@ -1904,8 +1921,21 @@ impl CheckerCtx {
             ) {
                 match check_float_refinement_l0(pred, fval) {
                     Some(true) => {
+                        let ob = format!("{} satisfies float refinement `{}`", context, name);
+                        if fval.is_finite() {
+                            let scaled = (fval.clamp(-1e12, 1e12) * 1000.0).trunc() as i64;
+                            let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
+                                lo: scaled,
+                                hi: scaled,
+                                req_lo: None,
+                                req_hi: None,
+                            };
+                            if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                                self.record_farkas_audit(ob.clone(), rule);
+                            }
+                        }
                         self.proofs.push(ProofRecord {
-                            obligation: format!("{} satisfies float refinement `{}`", context, name),
+                            obligation: ob,
                             tier: ProofTier::L0Fast,
                             span,
                         });
@@ -1953,8 +1983,30 @@ impl CheckerCtx {
                     fenv.floats.insert(val_sym.clone(), (lo, hi));
                 }
                 if fenv.check_predicate(effective_pred, Some(&val_sym)) == L0Result::Proved {
+                    let ob = format!("{} satisfies float refinement `{}`", context, name);
+                    if let Some((flo, fhi)) = env.eval_abs_float_with_prec(expr, None, val_fscalar) {
+                        if flo.is_finite() && fhi.is_finite() && flo <= fhi {
+                            let lo_i = (flo.clamp(-1e12, 1e12) * 1000.0).floor() as i64;
+                            let hi_i = (fhi.clamp(-1e12, 1e12) * 1000.0).ceil() as i64;
+                            let req_lo = if flo >= 0.0 { Some(0) } else { None };
+                            let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
+                                lo: lo_i,
+                                hi: hi_i.max(lo_i),
+                                req_lo,
+                                req_hi: None,
+                            };
+                            if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                                self.record_farkas_audit(ob.clone(), rule);
+                            }
+                        } else if flo.is_finite() && flo >= 0.0 {
+                            let lo_i = (flo.clamp(-1e12, 1e12) * 1000.0).floor() as i128;
+                            if let Some(rule) = Self::farkas_lower_bound_witness("fval", lo_i, 0) {
+                                self.record_farkas_audit(ob.clone(), rule);
+                            }
+                        }
+                    }
                     self.proofs.push(ProofRecord {
-                        obligation: format!("{} satisfies float refinement `{}`", context, name),
+                        obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
                     });
@@ -1970,8 +2022,21 @@ impl CheckerCtx {
                         && lo <= hi
                         && check_float_interval_l0(effective_pred, lo, hi) == Some(true)
                     {
+                        let ob = format!("{} satisfies float refinement `{}` (interval [{}, {}])", context, name, lo, hi);
+                        let lo_i = (lo.clamp(-1e12, 1e12) * 1000.0).floor() as i64;
+                        let hi_i = (hi.clamp(-1e12, 1e12) * 1000.0).ceil() as i64;
+                        let req_lo = if lo >= 0.0 { Some(0) } else { None };
+                        let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
+                            lo: lo_i,
+                            hi: hi_i.max(lo_i),
+                            req_lo,
+                            req_hi: None,
+                        };
+                        if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                            self.record_farkas_audit(ob.clone(), rule);
+                        }
                         self.proofs.push(ProofRecord {
-                            obligation: format!("{} satisfies float refinement `{}` (interval [{}, {}])", context, name, lo, hi),
+                            obligation: ob,
                             tier: ProofTier::L0Fast,
                             span,
                         });
@@ -2193,8 +2258,18 @@ impl CheckerCtx {
             };
             match l0_res {
                 L0Result::Proved => {
+                    let ob = format!("{} satisfies `{}`", context, name);
+                    if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                        &l1_goal,
+                        l1_subst.get("self").map(|s| s.as_str()),
+                        env,
+                        smt_premises,
+                        &ob,
+                    ) {
+                        self.record_farkas_audit(label, rule);
+                    }
                     self.proofs.push(ProofRecord {
-                        obligation: format!("{} satisfies `{}`", context, name),
+                        obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
                     });
@@ -2293,8 +2368,18 @@ impl CheckerCtx {
 
         match check_env.check_predicate(pred, Some(&val_sym)) {
             L0Result::Proved => {
+                let ob = format!("{} satisfies `{}`", context, name);
+                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                    pred,
+                    Some(&val_sym),
+                    &check_env,
+                    smt_premises,
+                    &ob,
+                ) {
+                    self.record_farkas_audit(label, rule);
+                }
                 self.proofs.push(ProofRecord {
-                    obligation: format!("{} satisfies `{}`", context, name),
+                    obligation: ob,
                     tier: ProofTier::L0Fast,
                     span,
                 });

@@ -220,8 +220,18 @@ impl CheckerCtx {
                 };
                 match l0_res {
                     L0Result::Proved => {
+                        let ob = format!("mutate({}) invariant `{}.{}`", var, rec.name, f.name);
+                        if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                            &rewritten,
+                            Some(&fkey),
+                            env,
+                            smt_premises,
+                            &ob,
+                        ) {
+                            self.record_farkas_audit(label, rule);
+                        }
                         self.proofs.push(ProofRecord {
-                            obligation: format!("mutate({}) invariant `{}.{}`", var, rec.name, f.name),
+                            obligation: ob,
                             tier: ProofTier::L0Fast,
                             span,
                         });
@@ -314,8 +324,18 @@ impl CheckerCtx {
             // enabling full conservation invariants (`avail + reserved == total`) to prove in-process & in-browser without Z3!
             let rewritten_wc = substitute_field_idents(wc, &rec.fields, var);
             if matches!(env.check_predicate(&rewritten_wc, Some(var)), L0Result::Proved) {
+                let ob = format!("mutate({}) record invariant `{}`", var, rec.name);
+                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                    &rewritten_wc,
+                    Some(var),
+                    env,
+                    post_premises,
+                    &ob,
+                ) {
+                    self.record_farkas_audit(label, rule);
+                }
                 self.proofs.push(ProofRecord {
-                    obligation: format!("mutate({}) record invariant `{}`", var, rec.name),
+                    obligation: ob,
                     tier: ProofTier::L0Fast,
                     span,
                 });

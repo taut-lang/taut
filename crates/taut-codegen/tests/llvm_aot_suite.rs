@@ -3110,12 +3110,17 @@ pub fn main() Int {
     let opt_mir = taut_mir::lower_program_to_ssa_mir(&prog, &rep.mir.to_mir_hints());
     taut_mir::verify_mir_program(&opt_mir).expect("opt MIR invalid");
 
-    let jit = taut_codegen::JitProgram::compile(&prog).expect("Cranelift JIT compile");
+    // This differential test explicitly probes modular wrapping (`narrow_u8_wrap_arith` / `narrow_i8_neg_wrap`)
+    // matching `--unchecked-overflow` mode against the wrapping MIR evaluator; default checked-overflow
+    // trapping on narrow/unsigned widths is verified in `combinatorial_backend_parity.rs`.
+    let jit = taut_codegen::JitProgram::compile_with_options(&prog, None, None, None, false)
+        .expect("Cranelift JIT compile");
 
     let pid = std::process::id();
     let bin = std::env::temp_dir().join(format!("taut_mir_m3_diff_{}", pid));
     let mut opts = BuildOptions {
         opt_level: "O2".into(),
+        checked_overflow: false,
         ..Default::default()
     };
     opts.apply_verified_mir(&rep.mir);
