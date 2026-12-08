@@ -283,6 +283,62 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
     const hintResp = await hintP;
     assert.ok(Array.isArray(hintResp.result) && hintResp.result.length > 0, 'expected inlay hints for web_app/main.taut');
 
+    // Layer-3 Live Proof Goal Panel (`taut/proofGoals`) + Webview HTML renderer check
+    const proofUri = 'file:///tmp/vscode_smoke_proof_goals.taut';
+    const proofText = [
+      'import std.proof',
+      '',
+      'pub proof fn add_zero_r(n Int)',
+      '    ensures n + 0 == n',
+      '{',
+      '    proof {',
+      '        intro n',
+      '        induction n',
+      '        refl',
+      '        rewrite ih',
+      '        refl',
+      '    }',
+      '}',
+      '',
+    ].join('\n');
+    const proofDiagP = rpc.waitFor((m) => m.method === 'textDocument/publishDiagnostics' && m.params.uri === proofUri);
+    rpc.send({
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: { textDocument: { uri: proofUri, languageId: 'taut', version: 1, text: proofText } },
+    });
+    await proofDiagP;
+
+    const midGoalP = rpc.waitFor((m) => m.id === 44);
+    rpc.send({
+      jsonrpc: '2.0',
+      id: 44,
+      method: 'taut/proofGoals',
+      params: { textDocument: { uri: proofUri }, position: { line: 7, character: 12 } },
+    });
+    const midGoalResp = await midGoalP;
+    assert.equal(midGoalResp.result.inProof, true, `expected inProof=true, got: ${JSON.stringify(midGoalResp.result)}`);
+    assert.equal(midGoalResp.result.theorem, 'add_zero_r');
+    assert.ok(Array.isArray(midGoalResp.result.goals) && midGoalResp.result.goals.length >= 1, 'expected open goals after `induction n`');
+
+    const endGoalP = rpc.waitFor((m) => m.id === 45);
+    rpc.send({
+      jsonrpc: '2.0',
+      id: 45,
+      method: 'taut/proofGoals',
+      params: { textDocument: { uri: proofUri }, position: { line: 10, character: 10 } },
+    });
+    const endGoalResp = await endGoalP;
+    assert.equal(endGoalResp.result.inProof, true);
+    assert.equal(endGoalResp.result.status, 'proved', `expected proved at end of proof block, got: ${JSON.stringify(endGoalResp.result)}`);
+    assert.equal(endGoalResp.result.goals.length, 0);
+
+    const { renderProofGoalsHtml } = require('../client.js');
+    const midHtml = renderProofGoalsHtml(midGoalResp.result);
+    assert.ok(midHtml.includes('add_zero_r') && midHtml.includes('⊢'), 'mid-proof panel should show theorem and turnstile');
+    const endHtml = renderProofGoalsHtml(endGoalResp.result);
+    assert.ok(endHtml.includes('Q.E.D.'), 'completed proof panel should render Q.E.D. badge');
+
     // Shutdown + exit
     const shutP = rpc.waitFor((m) => m.id === 5);
     rpc.send({ jsonrpc: '2.0', id: 5, method: 'shutdown', params: null });

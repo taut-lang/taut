@@ -359,6 +359,7 @@ impl CheckerCtx {
                     env.set_int(old_k.clone(), cur_abs);
                     env.diffs.insert((p.name.clone(), old_k.clone()), 0);
                     env.diffs.insert((old_k.clone(), p.name.clone()), 0);
+                    env.add_linear_var_eq(&old_k, &p.name);
                     smt_int_vars.insert(old_k.clone());
                     smt_premises.push((
                         Expr {
@@ -414,6 +415,9 @@ impl CheckerCtx {
                             if self.is_int_type_name(&fld.ty.display_name()) {
                                 let cur_abs = env.get_int(&fk);
                                 env.set_int(ok.clone(), cur_abs);
+                                env.diffs.insert((fk.clone(), ok.clone()), 0);
+                                env.diffs.insert((ok.clone(), fk.clone()), 0);
+                                env.add_linear_var_eq(&ok, &fk);
                                 smt_int_vars.insert(ok.clone());
                                 smt_premises.push((
                                     Expr {
@@ -3675,9 +3679,17 @@ impl CheckerCtx {
                                 }
                             };
 
+                            // Preserve exact affine linear equalities across `vname = new_expr` before wiping stale L0 facts.
+                            let mut next_lin_env = L0Env {
+                                linear_eqs: env.linear_eqs.clone(),
+                                ..Default::default()
+                            };
+                            next_lin_env.apply_linear_assign(vname, &new_expr, None);
+
                             // Wipe stale L0 facts for `vname` (and `vname.*`) BEFORE writing post-assignment facts!
                             // Without this, `var x = 1.0; x = y` leaves `x` in `finite_floats` and `floats`!
                             env.remove_var_and_fields(vname);
+                            env.linear_eqs = next_lin_env.linear_eqs;
                             if let Some(sk) = v_fsk {
                                 env.float_precisions.insert(vname.clone(), sk);
                             }
@@ -4064,8 +4076,15 @@ impl CheckerCtx {
                                         } else {
                                             FieldListLenOp::None
                                         };
+                                        // Preserve exact affine linear equalities across `fkey = new_val_expr` (e.g., `self.avail -= qty; self.reserved += qty`).
+                                        let mut next_lin_env = L0Env {
+                                            linear_eqs: env.linear_eqs.clone(),
+                                            ..Default::default()
+                                        };
+                                        next_lin_env.apply_linear_assign(&fkey, &new_val_expr, None);
                                         // Wipe stale L0 facts for `fkey` (`p.v`, `__len__p__v`, `__arr__p__v`) BEFORE storing post-assignment facts!
                                         env.remove_var_and_fields(&fkey);
+                                        env.linear_eqs = next_lin_env.linear_eqs;
                                         if let Some(sk) = f_sk {
                                             env.float_precisions.insert(fkey.clone(), sk);
                                         }
@@ -6034,10 +6053,11 @@ impl CheckerCtx {
             for pred in &field_preds {
                 let fkey = format!("{}.{}", var, f.name);
                 let rewritten = substitute_field_idents(pred, &rec.fields, var);
-                let l0_res = if mutated_any {
+                let l0_raw = env.check_predicate(&rewritten, Some(&fkey));
+                let l0_res = if mutated_any && matches!(l0_raw, L0Result::Disproved(_)) {
                     L0Result::Unknown
                 } else {
-                    env.check_predicate(&rewritten, Some(&fkey))
+                    l0_raw
                 };
                 match l0_res {
                     L0Result::Proved => {
@@ -6131,6 +6151,17 @@ impl CheckerCtx {
         }
 
         for wc in &rec.where_clauses {
+            // Fast path: try pure-Rust L0 (interval + diff + RREF affine linear equalities) FIRST,
+            // enabling full conservation invariants (`avail + reserved == total`) to prove in-process & in-browser without Z3!
+            let rewritten_wc = substitute_field_idents(wc, &rec.fields, var);
+            if matches!(env.check_predicate(&rewritten_wc, Some(var)), L0Result::Proved) {
+                self.proofs.push(ProofRecord {
+                    obligation: format!("mutate({}) record invariant `{}`", var, rec.name),
+                    tier: ProofTier::L0Fast,
+                    span,
+                });
+                continue;
+            }
             // Check post-body SSA premises first (handles list length ops `push`/`list_pop_shrink`/`list_filled`,
             // `let`, `if/else`, `while`, and scalar field mutations uniformly in SSA form).
             let mut q = self.new_smt_query();

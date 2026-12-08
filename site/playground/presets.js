@@ -640,17 +640,42 @@ pub fn main() Int {
   },
   {
     id: "inventory-conservation",
-    title: "Business Bounds & Linear Tx",
+    title: "Inventory Conservation & Linear Tx",
     pillar: "Business Contracts",
     defaultAction: "run",
-    description: "Refined business domain types (`StockQty`, `OrderSlot`) + `linear record Tx`/`FailedTx` mandatory compile-time rollback (`E0821`) proved 100% in-browser in L0.",
-    source: `// Business Correctness: Refined Domain Types + Linear Transaction Typestate (100% L0!)
-// Try deleting \`ft.rollback()\` or calling \`tx.commit()\` twice to trigger compile-time E0821!
+    description: "Full multi-field conservation invariant (`avail + reserved == total`) + `inout self` `old(...)` postcondition + `linear record Tx` rollback proved 100% in-browser in pure-Rust L0 (zero Z3!).",
+    source: `// Business Correctness: Multi-Field Conservation Law + Linear Transaction Typestate (100% In-Browser L0!)
+// Try changing \`self.reserved += qty\` to \`self.reserved += qty + 1\`, or deleting \`ft.rollback()\`:
+// both are caught at compile time inside WebAssembly with ZERO Z3!
 
-pub type StockQty = Int where 0 <= self && self <= 10000
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
 
-pub pure fn reserve_stock(avail StockQty, qty Int where 1 <= self && self <= 1000) StockQty {
-    if qty <= avail { avail - qty } else { avail }
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+        ensures self.avail == old(self.avail) - qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+
+    pub fn try_reserve(inout self, qty Int) Bool
+        requires qty > 0
+    {
+        if qty <= self.avail {
+            self.avail -= qty
+            self.reserved += qty
+            true
+        } else {
+            false
+        }
+    }
 }
 
 pub linear record Tx { id Int }
@@ -677,13 +702,16 @@ pub fn run_tx(ok Bool) Int {
 }
 
 pub fn main() Int {
-    let left StockQty = reserve_stock(500, 120)
-    let ok_id = run_tx(true)
+    var inv = Inventory { avail = 500, reserved = 0, total = 500 }
+    inv.reserve(120)
+    let ok2 = inv.try_reserve(80)
+    let ok_id = run_tx(ok2)
     let rolled = run_tx(false)
-    print(left)
+    print(inv.avail)
+    print(inv.reserved)
     print(ok_id)
     print(rolled)
-    left + ok_id + rolled
+    inv.avail + inv.reserved + ok_id + rolled
 }
 `
   },

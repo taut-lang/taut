@@ -100,6 +100,7 @@ impl JitProgram {
         jit_builder.symbol("taut_buf_push_slice", syscalls::taut_buf_push_slice as *const u8);
         jit_builder.symbol("taut_buf_push_bytes_range", syscalls::taut_buf_push_bytes_range as *const u8);
         jit_builder.symbol("taut_buf_push_byte", syscalls::taut_buf_push_byte as *const u8);
+        jit_builder.symbol("taut_buf_push_int", syscalls::taut_buf_push_int as *const u8);
         jit_builder.symbol("taut_buf_finish", syscalls::taut_buf_finish as *const u8);
         jit_builder.symbol("taut_int_to_float", syscalls::taut_int_to_float as *const u8);
         jit_builder.symbol("taut_float_to_int", syscalls::taut_float_to_int as *const u8);
@@ -307,6 +308,7 @@ impl JitProgram {
         jit_builder.symbol("taut_net_set_nonblocking", systems::taut_net_set_nonblocking as *const u8);
         jit_builder.symbol("taut_net_set_nodelay", systems::taut_net_set_nodelay as *const u8);
         jit_builder.symbol("taut_net_last_would_block", systems::taut_net_last_would_block as *const u8);
+        jit_builder.symbol("taut_net_has_reuseport_lb", systems::taut_net_has_reuseport_lb as *const u8);
         jit_builder.symbol("taut_net_read", systems::taut_net_read as *const u8);
         jit_builder.symbol("taut_net_read_text", systems::taut_net_read_text as *const u8);
         jit_builder.symbol("taut_net_write", systems::taut_net_write as *const u8);

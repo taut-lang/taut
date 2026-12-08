@@ -472,61 +472,7 @@ impl LowerCtx {
                 collect_concat_parts(expr, &mut raw_parts);
                 // Fuse 3+ part string concatenations (including `f"..."` / `f"""..."""`) into ONE `TautBuf`!
                 if raw_parts.len() >= 3 && !raw_parts.iter().any(|p| has_early_exit(p)) {
-                    let sid = self.fresh_id();
-                    let sb = format!("__sb_{}", sid);
-                    let mut bstmts = Vec::with_capacity(raw_parts.len() + 1);
-                    bstmts.push(Stmt::Let {
-                        name: sb.clone(),
-                        ty: Some(named_ty("Int")),
-                        value: Expr {
-                            kind: ExprKind::Call {
-                                callee: Box::new(Expr { kind: ExprKind::Ident("buf_new".into()), span: sp , id: Default::default() }),
-                                args: Vec::new(),
-                            },
-                            span: sp,
-                         id: Default::default() },
-                        is_mut: false,
-                        span: sp,
-                    });
-                    for p in raw_parts {
-                        if matches!(&p.kind, ExprKind::Str(s) if s.is_empty()) {
-                            continue;
-                        }
-                        let lp = self.lower_expr(p, var_types, ret_ty, None);
-                        bstmts.push(Stmt::Let {
-                            name: "_".into(),
-                            ty: None,
-                            value: Expr {
-                                kind: ExprKind::Call {
-                                    callee: Box::new(Expr { kind: ExprKind::Ident("buf_push_str".into()), span: p.span , id: Default::default() }),
-                                    args: vec![
-                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(sb.clone()), span: p.span , id: Default::default() } },
-                                        CallArg { name: None, value: lp },
-                                    ],
-                                },
-                                span: p.span,
-                             id: Default::default() },
-                            is_mut: false,
-                            span: p.span,
-                        });
-                    }
-                    return Expr {
-                        kind: ExprKind::Block(Block {
-                            stmts: bstmts,
-                            tail: Some(Box::new(Expr {
-                                kind: ExprKind::Call {
-                                    callee: Box::new(Expr { kind: ExprKind::Ident("buf_finish".into()), span: sp , id: Default::default() }),
-                                    args: vec![CallArg {
-                                        name: None,
-                                        value: Expr { kind: ExprKind::Ident(sb), span: sp , id: Default::default() },
-                                    }],
-                                },
-                                span: sp,
-                             id: Default::default() })),
-                            span: sp,
-                        }),
-                        span: sp,
-                     id: Default::default() };
+                    return self.lower_concat_buf_fused(raw_parts, sp, var_types, ret_ty);
                 }
                 let ExprKind::Binary { op, left, right } = &expr.kind else { unreachable!() };
                 let ll = self.lower_expr(left, var_types, ret_ty, None);
@@ -7378,6 +7324,133 @@ impl LowerCtx {
                  id: Default::default() })
             }
             _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_concat_buf_fused(
+        &mut self,
+        raw_parts: Vec<&Expr>,
+        sp: Span,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+    ) -> Expr {
+        let sid = self.fresh_id();
+        let sb = format!("__sb_{}", sid);
+        let mk_push = |callee_name: &str, arg_expr: Expr, psp: Span| Stmt::Let {
+            name: "_".into(),
+            ty: None,
+            value: Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident(callee_name.into()),
+                        span: psp,
+                        id: Default::default(),
+                    }),
+                    args: vec![
+                        CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Ident(sb.clone()),
+                                span: psp,
+                                id: Default::default(),
+                            },
+                        },
+                        CallArg {
+                            name: None,
+                            value: arg_expr,
+                        },
+                    ],
+                },
+                span: psp,
+                id: Default::default(),
+            },
+            is_mut: false,
+            span: psp,
+        };
+        let mut bstmts = Vec::with_capacity(raw_parts.len() + 1);
+        bstmts.push(Stmt::Let {
+            name: sb.clone(),
+            ty: Some(named_ty("Int")),
+            value: Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("buf_new".into()),
+                        span: sp,
+                        id: Default::default(),
+                    }),
+                    args: Vec::new(),
+                },
+                span: sp,
+                id: Default::default(),
+            },
+            is_mut: false,
+            span: sp,
+        });
+        for p in raw_parts {
+            if matches!(&p.kind, ExprKind::Str(s) if s.is_empty()) {
+                continue;
+            }
+            let mut pushed_fast = false;
+            if let ExprKind::Call { callee, args } = &p.kind {
+                if args.is_empty() {
+                    if let ExprKind::Field { target, field } = &callee.kind {
+                        if field == "display" || field == "to_text" {
+                            let lt = self.lower_expr(target, var_types, ret_ty, None);
+                            let mut ty = self.resolve_alias(&self.infer_expr_ty(&lt, var_types));
+                            if matches!(ty, TypeExpr::Named { ref name, .. } if name == "Any") {
+                                ty = self.resolve_alias(&self.infer_expr_ty(target, var_types));
+                            }
+                            if matches!(&ty, TypeExpr::Named { name, args, .. } if name == "Text" && args.is_empty()) {
+                                bstmts.push(mk_push("buf_push_str", lt, p.span));
+                                pushed_fast = true;
+                            } else if matches!(&ty, TypeExpr::Named { name, args, .. } if (name == "Int" || name == "Int64") && args.is_empty()) {
+                                bstmts.push(mk_push("buf_push_int", lt, p.span));
+                                pushed_fast = true;
+                            }
+                        }
+                    }
+                } else if args.len() == 1 {
+                    if let ExprKind::Ident(fname) = &callee.kind {
+                        if fname == "int_to_text" {
+                            let la = self.lower_expr(&args[0].value, var_types, ret_ty, None);
+                            bstmts.push(mk_push("buf_push_int", la, p.span));
+                            pushed_fast = true;
+                        }
+                    }
+                }
+            }
+            if !pushed_fast {
+                let lp = self.lower_expr(p, var_types, ret_ty, None);
+                bstmts.push(mk_push("buf_push_str", lp, p.span));
+            }
+        }
+        Expr {
+            kind: ExprKind::Block(Block {
+                stmts: bstmts,
+                tail: Some(Box::new(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("buf_finish".into()),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                        args: vec![CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Ident(sb),
+                                span: sp,
+                                id: Default::default(),
+                            },
+                        }],
+                    },
+                    span: sp,
+                    id: Default::default(),
+                })),
+                span: sp,
+            }),
+            span: sp,
+            id: Default::default(),
         }
     }
 }

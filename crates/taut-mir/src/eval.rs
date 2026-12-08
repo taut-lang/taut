@@ -1219,6 +1219,17 @@ fn try_eval_builtin_call(
                 Ok(Some(MirValue::Int(0)))
             }
         }
+        "buf_push_int" if args.len() == 2 => {
+            let h = args[0].as_i64()?;
+            let iv = args[1].as_i64()?;
+            if h >= 1 && (h as usize) <= bufs.len() {
+                let b = &mut bufs[(h - 1) as usize];
+                b.extend_from_slice(iv.to_string().as_bytes());
+                Ok(Some(MirValue::Int(b.len() as i64)))
+            } else {
+                Ok(Some(MirValue::Int(0)))
+            }
+        }
         "buf_finish" if args.len() == 1 => {
             let h = args[0].as_i64()?;
             if h >= 1 && (h as usize) <= bufs.len() {

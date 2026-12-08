@@ -1258,3 +1258,21 @@ pre { margin: 0; overflow-x: auto; tab-size: 4; }
     border-bottom-color: Highlight;
   }
 }
+
+.lang-toggle {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--border, #d8d4c8);
+  border-radius: 999px;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: .82rem;
+  font-weight: 600;
+  line-height: 1;
+  padding: .34rem .68rem;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.lang-toggle:hover {
+  background: rgba(20, 20, 19, .06);
+}

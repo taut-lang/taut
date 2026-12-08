@@ -435,6 +435,10 @@ pub struct L0Env {
     /// Linear difference aliases `var == a - b + c` stored as `var -> (a, b, c)`
     /// (soundly invalidated in `remove_var_and_fields` whenever `var`, `a`, or `b` changes).
     pub diff_aliases: BTreeMap<String, (String, String, i128)>,
+    /// Reduced Row Echelon Form (RREF) exact affine linear equalities `(pivot, row)` where
+    /// `row[""] + sum_{k != ""} row[k] * val(k) == 0` and `row[pivot] > 0`.
+    /// Discharges conservation laws (`avail + reserved == total`) & `old(...)` equalities 100% in L0!
+    pub linear_eqs: Vec<(String, BTreeMap<String, i128>)>,
     /// Symbolic product lower bounds `var >= a * b` (used to prove 2D row-major `y * w + x < len(grid)` in L0!).
     pub product_lbs: BTreeMap<String, Vec<(String, String)>>,
     /// Element abstract integer intervals for refined `List[RefinedT]` / `[T; N]` bindings (`list_var -> AbsInt`).
@@ -991,6 +995,318 @@ impl L0Env {
         }
     }
 
+    fn normalize_linear_row(row: &mut BTreeMap<String, i128>, canonical_sign: bool) {
+        row.retain(|_, v| *v != 0);
+        if row.is_empty() {
+            return;
+        }
+        let mut g: i128 = 0;
+        for &v in row.values() {
+            g = Congruence::gcd(g, v);
+        }
+        if g > 1 {
+            for v in row.values_mut() {
+                *v /= g;
+            }
+        }
+        if canonical_sign {
+            let lead_neg = row
+                .iter()
+                .find(|(k, _)| !k.is_empty())
+                .or_else(|| row.iter().next())
+                .is_some_and(|(_, &v)| v < 0);
+            if lead_neg {
+                for v in row.values_mut() {
+                    if let Some(neg) = v.checked_neg() {
+                        *v = neg;
+                    } else {
+                        row.clear();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn extract_linear_form(
+        expr: &Expr,
+        self_var: Option<&str>,
+    ) -> Option<BTreeMap<String, i128>> {
+        match &expr.kind {
+            ExprKind::Int(n) => {
+                let mut m = BTreeMap::new();
+                if *n != 0 {
+                    m.insert(String::new(), *n as i128);
+                }
+                Some(m)
+            }
+            ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Old(_) | ExprKind::Call { .. } => {
+                let k = expr_var_name(expr, self_var)?;
+                let mut m = BTreeMap::new();
+                m.insert(k, 1);
+                Some(m)
+            }
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+            } => {
+                let mut m = Self::extract_linear_form(inner, self_var)?;
+                for v in m.values_mut() {
+                    *v = v.checked_neg()?;
+                }
+                Some(m)
+            }
+            ExprKind::Binary { op, left, right } => match op {
+                BinOp::Add => {
+                    let mut l = Self::extract_linear_form(left, self_var)?;
+                    let r = Self::extract_linear_form(right, self_var)?;
+                    for (k, v) in r {
+                        let e = l.entry(k).or_insert(0);
+                        *e = e.checked_add(v)?;
+                    }
+                    l.retain(|_, v| *v != 0);
+                    Some(l)
+                }
+                BinOp::Sub => {
+                    let l = Self::extract_linear_form(left, self_var)?;
+                    let r = Self::extract_linear_form(right, self_var)?;
+                    Self::sub_linear_forms(&l, &r)
+                }
+                BinOp::Mul => {
+                    let l = Self::extract_linear_form(left, self_var)?;
+                    let r = Self::extract_linear_form(right, self_var)?;
+                    let l_const = l.keys().all(|k| k.is_empty());
+                    let r_const = r.keys().all(|k| k.is_empty());
+                    if l_const {
+                        let c = l.get("").copied().unwrap_or(0);
+                        let mut out = BTreeMap::new();
+                        if c != 0 {
+                            for (k, v) in r {
+                                out.insert(k, v.checked_mul(c)?);
+                            }
+                        }
+                        Some(out)
+                    } else if r_const {
+                        let c = r.get("").copied().unwrap_or(0);
+                        let mut out = BTreeMap::new();
+                        if c != 0 {
+                            for (k, v) in l {
+                                out.insert(k, v.checked_mul(c)?);
+                            }
+                        }
+                        Some(out)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn sub_linear_forms(
+        l: &BTreeMap<String, i128>,
+        r: &BTreeMap<String, i128>,
+    ) -> Option<BTreeMap<String, i128>> {
+        let mut out = l.clone();
+        for (k, &v) in r {
+            let e = out.entry(k.clone()).or_insert(0);
+            *e = e.checked_sub(v)?;
+        }
+        out.retain(|_, v| *v != 0);
+        Some(out)
+    }
+
+    fn combine_rows(
+        target: &BTreeMap<String, i128>,
+        scale_t: i128,
+        pivot_row: &BTreeMap<String, i128>,
+        scale_p: i128,
+    ) -> Option<BTreeMap<String, i128>> {
+        let mut out = BTreeMap::new();
+        for (k, &v) in target {
+            let nv = v.checked_mul(scale_t)?;
+            if nv != 0 {
+                out.insert(k.clone(), nv);
+            }
+        }
+        for (k, &v) in pivot_row {
+            let pv = v.checked_mul(scale_p)?;
+            let e = out.entry(k.clone()).or_insert(0);
+            *e = e.checked_sub(pv)?;
+        }
+        out.retain(|_, v| *v != 0);
+        Some(out)
+    }
+
+    /// Reduces `target` modulo `self.linear_eqs` preserving overall sign (every pivot coeff is `> 0`).
+    pub fn reduce_linear_form(&self, target: &BTreeMap<String, i128>) -> Option<BTreeMap<String, i128>> {
+        let mut cur = target.clone();
+        Self::normalize_linear_row(&mut cur, false);
+        for (piv, row) in &self.linear_eqs {
+            if let Some(&c_t) = cur.get(piv) {
+                if c_t != 0 {
+                    let c_p = *row.get(piv)?;
+                    if c_p <= 0 {
+                        return None;
+                    }
+                    cur = Self::combine_rows(&cur, c_p, row, c_t)?;
+                    Self::normalize_linear_row(&mut cur, false);
+                }
+            }
+        }
+        Some(cur)
+    }
+
+    /// Returns `true` iff `self.linear_eqs` proves `row == 0`.
+    pub fn linear_implies_zero(&self, row: &BTreeMap<String, i128>) -> bool {
+        self.reduce_linear_form(row)
+            .is_some_and(|r| r.is_empty())
+    }
+
+    /// Adds an exact affine equality `row == 0` into the RREF basis (keeping every pivot coeff `> 0`).
+    pub fn add_linear_eq(&mut self, row: BTreeMap<String, i128>) {
+        if self.linear_eqs.len() >= 48 {
+            return;
+        }
+        let Some(mut cur) = self.reduce_linear_form(&row) else {
+            return;
+        };
+        Self::normalize_linear_row(&mut cur, true);
+        let Some(piv) = cur.keys().find(|k| !k.is_empty()).cloned() else {
+            return;
+        };
+        let Some(&c_new) = cur.get(&piv) else {
+            return;
+        };
+        if c_new <= 0 {
+            return;
+        }
+        for (epiv, erow) in &mut self.linear_eqs {
+            if let Some(c_e) = erow.get(&piv).copied() {
+                if c_e != 0 {
+                    if let Some(mut updated) = Self::combine_rows(erow, c_new, &cur, c_e) {
+                        Self::normalize_linear_row(&mut updated, false);
+                        if updated.get(epiv).copied().unwrap_or(0) < 0 {
+                            for v in updated.values_mut() {
+                                if let Some(neg) = v.checked_neg() {
+                                    *v = neg;
+                                } else {
+                                    updated.clear();
+                                    break;
+                                }
+                            }
+                        }
+                        if updated.get(epiv).copied().unwrap_or(0) > 0 {
+                            *erow = updated;
+                        }
+                    }
+                }
+            }
+        }
+        self.linear_eqs.push((piv, cur));
+    }
+
+    pub fn add_linear_var_eq(&mut self, a: &str, b: &str) {
+        if a == b {
+            return;
+        }
+        let mut row = BTreeMap::new();
+        row.insert(a.to_string(), 1);
+        row.insert(b.to_string(), -1);
+        self.add_linear_eq(row);
+    }
+
+    /// Projects out all variables matching `name` (or its fields) from `self.linear_eqs`
+    /// via exact Gaussian elimination, preserving all implied relations among remaining variables.
+    pub fn eliminate_linear_var_matching(&mut self, name: &str) {
+        if self.linear_eqs.is_empty() {
+            return;
+        }
+        let mut to_elim: Vec<String> = Vec::new();
+        for (_, row) in &self.linear_eqs {
+            for k in row.keys() {
+                if !k.is_empty() && key_matches_var(k, name) && !to_elim.contains(k) {
+                    to_elim.push(k.clone());
+                }
+            }
+        }
+        if to_elim.is_empty() {
+            return;
+        }
+        let mut raw_rows: Vec<BTreeMap<String, i128>> =
+            std::mem::take(&mut self.linear_eqs).into_iter().map(|(_, r)| r).collect();
+        for v in to_elim {
+            if let Some(pidx) = raw_rows.iter().position(|r| r.get(&v).copied().unwrap_or(0) != 0) {
+                let piv = raw_rows.swap_remove(pidx);
+                let c_p = piv[&v];
+                let mut next_rows = Vec::with_capacity(raw_rows.len());
+                for r in raw_rows {
+                    let c_r = r.get(&v).copied().unwrap_or(0);
+                    if c_r == 0 {
+                        next_rows.push(r);
+                    } else if let Some(mut nr) = Self::combine_rows(&r, c_p, &piv, c_r) {
+                        Self::normalize_linear_row(&mut nr, true);
+                        if nr.keys().any(|k| !k.is_empty()) {
+                            next_rows.push(nr);
+                        }
+                    }
+                }
+                raw_rows = next_rows;
+            }
+        }
+        for r in raw_rows {
+            self.add_linear_eq(r);
+        }
+    }
+
+    /// Soundly transforms `self.linear_eqs` across `target_key = rhs_expr` (including self-updates
+    /// like `self.avail = self.avail - qty` and `self.reserved = self.reserved + qty`).
+    pub fn apply_linear_assign(
+        &mut self,
+        target_key: &str,
+        rhs_expr: &Expr,
+        self_var: Option<&str>,
+    ) {
+        let Some(rhs_orig) = Self::extract_linear_form(rhs_expr, self_var) else {
+            self.eliminate_linear_var_matching(target_key);
+            return;
+        };
+        const PREV_KEY: &str = "__l0_prev_assign__";
+        let old_rows = std::mem::take(&mut self.linear_eqs);
+        for (_, row) in old_rows {
+            let mut nrow = BTreeMap::new();
+            for (k, c) in row {
+                let nk = if k == target_key {
+                    PREV_KEY.to_string()
+                } else {
+                    k
+                };
+                *nrow.entry(nk).or_insert(0) += c;
+            }
+            self.add_linear_eq(nrow);
+        }
+        let mut eq: BTreeMap<String, i128> = BTreeMap::new();
+        eq.insert(target_key.to_string(), 1);
+        for (k, c) in rhs_orig {
+            let nk = if k == target_key {
+                PREV_KEY.to_string()
+            } else {
+                k
+            };
+            let e = eq.entry(nk).or_insert(0);
+            if let Some(d) = (*e).checked_sub(c) {
+                *e = d;
+            } else {
+                self.eliminate_linear_var_matching(PREV_KEY);
+                return;
+            }
+        }
+        self.add_linear_eq(eq);
+        self.eliminate_linear_var_matching(PREV_KEY);
+    }
+
     /// Removes ALL L0 facts keyed by `name` as well as any dotted record field (`name.*`)
     /// or symbolic length (`__len__<name>`, `__len__<name>__*`) derived from `name`.
     /// Must be called whenever a variable is shadowed (`let p = other`) or widened.
@@ -1006,6 +1322,7 @@ impl L0Env {
         self.diff_aliases.retain(|k, (a, b, _)| {
             !key_matches_var(k, name) && !key_matches_var(a, name) && !key_matches_var(b, name)
         });
+        self.eliminate_linear_var_matching(name);
         self.product_lbs.retain(|k, pairs| {
             if key_matches_var(k, name) {
                 return false;
@@ -1143,6 +1460,28 @@ impl L0Env {
             let nb = rename_key_var(&b, old_sym, new_sym).unwrap_or(b);
             if nk != na && nk != nb && na != nb {
                 self.diff_aliases.insert(nk, (na, nb, c));
+            }
+        }
+        let old_lin = std::mem::take(&mut self.linear_eqs);
+        for (_, row) in old_lin {
+            let mut nrow: BTreeMap<String, i128> = BTreeMap::new();
+            let mut ok = true;
+            for (k, c) in row {
+                let nk = if k.is_empty() {
+                    k
+                } else {
+                    rename_key_var(&k, old_sym, new_sym).unwrap_or(k)
+                };
+                let entry = nrow.entry(nk).or_insert(0);
+                if let Some(s) = entry.checked_add(c) {
+                    *entry = s;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                self.add_linear_eq(nrow);
             }
         }
         let old_prods = std::mem::take(&mut self.product_lbs);
@@ -2457,6 +2796,18 @@ impl L0Env {
             }
             return;
         }
+        // Record exact affine integer equalities `lhs - rhs == 0` in the RREF linear basis
+        // (proves conservation laws like `avail + reserved == total` & `old(...)` relations in L0).
+        if op == BinOp::Eq {
+            if let (Some(lf), Some(rf)) = (
+                Self::extract_linear_form(left, self_var),
+                Self::extract_linear_form(right, self_var),
+            ) {
+                if let Some(diff) = Self::sub_linear_forms(&lf, &rf) {
+                    self.add_linear_eq(diff);
+                }
+            }
+        }
         // Pattern: `x % m == r` or `x % 2 != 0`
         if let ExprKind::Binary {
             op: BinOp::Mod,
@@ -2829,7 +3180,32 @@ impl L0Env {
                         }
                     }
                     BinOp::Sub => {
-                        let iv = l.interval.sub(r.interval);
+                        let mut iv = l.interval.sub(r.interval);
+                        if let (Some((a, ca)), Some((b, cb))) = (
+                            self.expr_var_offset(left, self_var),
+                            self.expr_var_offset(right, self_var),
+                        ) {
+                            if let Some(c) = ca.checked_sub(cb) {
+                                if a == b {
+                                    iv = Interval::exact(c);
+                                } else {
+                                    if let Some((d, _)) = self.diff_path_upper_bound(&b, &a, 3) {
+                                        if let Some(lb) = d.checked_neg().and_then(|nd| nd.checked_add(c)) {
+                                            if lb <= iv.max {
+                                                iv.min = iv.min.max(lb);
+                                            }
+                                        }
+                                    }
+                                    if let Some((d, _)) = self.diff_path_upper_bound(&a, &b, 3) {
+                                        if let Some(ub) = d.checked_add(c) {
+                                            if ub >= iv.min {
+                                                iv.max = iv.max.min(ub);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let cg = l.cong.sub(r.cong);
                         let nz = iv.min > 0 || iv.max < 0 || (cg.modulus > 1 && cg.rem != 0);
                         AbsInt {
@@ -3400,6 +3776,105 @@ impl L0Env {
         // 2b. 2D Row-Major Index In-Bounds Theorem:
         // If `0 <= row < h` and `0 <= col < w`, then `row * w + col < w * h` (and `< bound` whenever `bound >= w * h`)!
         if !is_float_cmp {
+            // 2a. Exact RREF Affine Linear Equality Prover (`avail + reserved == total`, `old(...)` conservation)
+            if !self.linear_eqs.is_empty() {
+                if let (Some(lf), Some(rf)) = (
+                    Self::extract_linear_form(left, self_var),
+                    Self::extract_linear_form(right, self_var),
+                ) {
+                    if let Some(diff) = Self::sub_linear_forms(&lf, &rf) {
+                        if let Some(red) = self.reduce_linear_form(&diff) {
+                            let vars: Vec<(&String, &i128)> =
+                                red.iter().filter(|(k, v)| !k.is_empty() && **v != 0).collect();
+                            let c0 = red.get("").copied().unwrap_or(0);
+                            if vars.is_empty() {
+                                return match op {
+                                    BinOp::Eq => {
+                                        if c0 == 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear equality refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Ne => {
+                                        if c0 != 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear inequality refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Le => {
+                                        if c0 <= 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear bound refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Lt => {
+                                        if c0 < 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear bound refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Ge => {
+                                        if c0 >= 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear bound refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Gt => {
+                                        if c0 > 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear bound refuted in L0".into())
+                                        }
+                                    }
+                                    _ => L0Result::Unknown,
+                                };
+                            } else if vars.len() == 2 {
+                                // Check if `red` has the form `k * (u - v) + c0` with `k > 0` (so `u - v` bound decides!)
+                                let (k1, &c1) = vars[0];
+                                let (k2, &c2) = vars[1];
+                                if c1.checked_add(c2) == Some(0) && c1 != 0 {
+                                    let (u, v, scale) = if c1 > 0 {
+                                        (k1.as_str(), k2.as_str(), c1)
+                                    } else {
+                                        (k2.as_str(), k1.as_str(), c2)
+                                    };
+                                    // `red = scale * (u - v) + c0`, with `scale > 0`.
+                                    if matches!(op, BinOp::Ge | BinOp::Gt) {
+                                        // Need `scale * (u - v) + c0 >= 0` (or `> 0`), i.e., `scale * (v - u) <= c0` (or `< c0`).
+                                        if let Some((d, _)) = self.diff_path_upper_bound(v, u, 3) {
+                                            if let Some(lhs_ub) = scale.checked_mul(d) {
+                                                if (op == BinOp::Ge && lhs_ub <= c0)
+                                                    || (op == BinOp::Gt && lhs_ub < c0)
+                                                {
+                                                    return L0Result::Proved;
+                                                }
+                                            }
+                                        }
+                                    } else if matches!(op, BinOp::Le | BinOp::Lt) {
+                                        // Need `scale * (u - v) + c0 <= 0` (or `< 0`).
+                                        if let Some((d, _)) = self.diff_path_upper_bound(u, v, 3) {
+                                            if let Some(lhs_ub) =
+                                                scale.checked_mul(d).and_then(|x| x.checked_add(c0))
+                                            {
+                                                if (op == BinOp::Le && lhs_ub <= 0)
+                                                    || (op == BinOp::Lt && lhs_ub < 0)
+                                                {
+                                                    return L0Result::Proved;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if op == BinOp::Lt && self.try_prove_2d_index_lt(left, right, self_var) {
                 return L0Result::Proved;
             }

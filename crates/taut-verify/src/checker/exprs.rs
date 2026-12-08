@@ -1350,8 +1350,10 @@ impl CheckerCtx {
                 then_block,
                 else_branch,
             } => {
-                self.check_expr(
+                self.check_expr_if(
                     cond,
+                    then_block,
+                    else_branch,
                     cur_fn,
                     env,
                     smt_int_vars,
@@ -1361,118 +1363,12 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
-                let pre_env = env.clone();
-                let mut then_env = env.clone();
-                then_env.assume_expr(cond, None);
-                then_env.assume_float_expr(cond, None);
-                let mut then_smt_vars = smt_int_vars.clone();
-                let mut then_premises = smt_premises.clone();
-                then_premises.push(((**cond).clone(), BTreeMap::new()));
-                let mut then_vars = var_types.clone();
-                let mut then_mut = mutable_vars.clone();
-                let mut m = active_mutate.clone();
-                self.check_block(
-                    then_block,
-                    cur_fn,
-                    &mut then_env,
-                    &mut then_smt_vars,
-                    &mut then_premises,
-                    &mut then_vars,
-                    &mut then_mut,
-                    &mut m,
-                    saw_return,
-                );
-                let mut else_state: Option<(L0Env, BTreeSet<String>, Vec<(Expr, BTreeMap<String, String>)>)> = None;
-                if let Some(eb) = else_branch {
-                    let neg_cond = Expr {
-                        kind: ExprKind::Unary {
-                            op: UnOp::Not,
-                            expr: cond.clone(),
-                        },
-                        span: cond.span,
-                     id: Default::default() };
-                    let mut else_env = env.clone();
-                    else_env.assume_expr(&neg_cond, None);
-                    else_env.assume_float_expr(&neg_cond, None);
-                    let mut else_smt_vars = smt_int_vars.clone();
-                    let mut else_premises = smt_premises.clone();
-                    else_premises.push((neg_cond, BTreeMap::new()));
-                    self.check_expr(
-                        eb,
-                        cur_fn,
-                        &mut else_env,
-                        &mut else_smt_vars,
-                        &mut else_premises,
-                        var_types,
-                        mutable_vars,
-                        active_mutate,
-                        saw_return,
-                    );
-                    else_state = Some((else_env, else_smt_vars, else_premises));
-                }
-                let then_diverges = block_always_diverges(then_block);
-                let else_diverges = else_branch.as_deref().is_some_and(expr_always_diverges);
-                let mut mutated = BTreeSet::new();
-                self.collect_mutated_targets_in_block(then_block, var_types, &mut mutated);
-                if let Some(eb) = else_branch {
-                    self.collect_mutated_targets_in_expr(eb, var_types, &mut mutated);
-                }
-                match (then_diverges, else_diverges) {
-                    (false, true) => {
-                        *env = then_env;
-                        *smt_int_vars = then_smt_vars;
-                        *smt_premises = then_premises;
-                    }
-                    (true, false) => {
-                        if let Some((e_env, e_vars, e_prems)) = else_state {
-                            *env = e_env;
-                            *smt_int_vars = e_vars;
-                            *smt_premises = e_prems;
-                        }
-                    }
-                    (true, true) => {
-                        if !mutated.is_empty() {
-                            self.widen_mutated_targets(
-                                &mutated,
-                                env,
-                                smt_int_vars,
-                                smt_premises,
-                                var_types,
-                            );
-                        }
-                    }
-                    (false, false) => {
-                        if !mutated.is_empty() {
-                            let mut branch_envs = Vec::with_capacity(2);
-                            branch_envs.push(then_env);
-                            if let Some((e_env, _, _)) = else_state {
-                                branch_envs.push(e_env);
-                            } else {
-                                branch_envs.push(pre_env);
-                            }
-                            let mut cond_mut = BTreeSet::new();
-                            self.collect_mutated_targets_in_expr(cond, var_types, &mut cond_mut);
-                            let phi_ctx = if cond_mut.is_empty() && self.expr_smt_encodable(cond) {
-                                Some((cond.as_ref(), then_block, else_branch.as_deref()))
-                            } else {
-                                None
-                            };
-                            self.merge_mutated_targets_after_branches(
-                                &mutated,
-                                &branch_envs,
-                                phi_ctx,
-                                env,
-                                smt_int_vars,
-                                smt_premises,
-                                var_types,
-                            );
-                        }
-                    }
-                }
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.check_expr(
+                self.check_expr_match(
+                    expr,
                     scrutinee,
+                    arms,
                     cur_fn,
                     env,
                     smt_int_vars,
@@ -1482,238 +1378,6 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
-                let st = self.infer_expr_type(scrutinee, var_types);
-                self.validate_match_patterns(&st, arms);
-                self.check_match_exhaustiveness(&st, arms, cur_fn, expr.span);
-                // Running fallthrough state across match arms so side effects from a failed
-                // earlier arm guard (`pat1 if { x = 2; false } => ...`) are soundly merged
-                // before checking subsequent arms!
-                let mut fall_env = env.clone();
-                let mut fall_smt_vars = smt_int_vars.clone();
-                let mut fall_premises = smt_premises.clone();
-                let mut mutated = BTreeSet::new();
-                let mut branch_envs: Vec<L0Env> = Vec::new();
-                for arm in arms {
-                    let mut arm_vars = var_types.clone();
-                    self.bind_match_arm_types(&st, arm, &mut arm_vars);
-                    if let Some(g) = &arm.guard {
-                        self.collect_mutated_targets_in_expr(g, &arm_vars, &mut mutated);
-                    }
-                    self.collect_mutated_targets_in_expr(&arm.body, &arm_vars, &mut mutated);
-                    let mut arm_env = fall_env.clone();
-                    let mut arm_smt_vars = fall_smt_vars.clone();
-                    let mut arm_premises = fall_premises.clone();
-                    // Assume type facts for all bound pattern variables (including nested & tuple patterns)
-                    let mut bound_names = BTreeSet::new();
-                    for p in &arm.patterns {
-                        collect_pattern_bindings(p, &mut bound_names);
-                    }
-                    let arm_scope_span = arm
-                        .guard
-                        .as_ref()
-                        .map(|g| g.span.merge(arm.body.span))
-                        .unwrap_or(arm.body.span);
-                    let mut arm_scope_vars = BTreeMap::new();
-                    for bname in &bound_names {
-                        if let Some(bty) = arm_vars.get(bname).cloned() {
-                            if let Some(clean) = unshadow_semantic_name(bname) {
-                                self.push_semantic_binding_def(arm_scope_span, clean.clone(), arm.span);
-                                if let Some(disp) = semantic_display_type(&bty) {
-                                    arm_scope_vars.insert(clean, disp);
-                                }
-                            }
-                            self.assume_type_facts(
-                                bname,
-                                &bty,
-                                &mut arm_env,
-                                &mut arm_smt_vars,
-                                &mut arm_premises,
-                            );
-                        }
-                    }
-                    self.push_semantic_scope(arm_scope_span, arm_scope_vars);
-                    // Narrow L0 intervals & Z3 facts for integer/range/`@` binding patterns!
-                    if !arm.patterns.is_empty() {
-                        let pat_interval = |p: &Pattern| -> Option<(i128, i128)> {
-                            fn inner(p: &Pattern) -> Option<(i128, i128)> {
-                                match p {
-                                    Pattern::Int(n, _) => Some((*n as i128, *n as i128)),
-                                    Pattern::Range { start, end, inclusive, .. } => {
-                                        let hi = if *inclusive { *end as i128 } else { (*end as i128) - 1 };
-                                        let lo = *start as i128;
-                                        if lo <= hi { Some((lo, hi)) } else { None }
-                                    }
-                                    Pattern::Bind { pat, .. } => inner(pat),
-                                    _ => None,
-                                }
-                            }
-                            inner(p)
-                        };
-                        let mut hull: Option<(i128, i128)> = None;
-                        let mut all_int_ranges = true;
-                        for p in &arm.patterns {
-                            if let Some((lo, hi)) = pat_interval(p) {
-                                hull = Some(match hull {
-                                    None => (lo, hi),
-                                    Some((a, b)) => (a.min(lo), b.max(hi)),
-                                });
-                            } else {
-                                all_int_ranges = false;
-                            }
-                            // Direct `name @ pat` binding narrowing
-                            if let Pattern::Bind { name, pat, span } = p {
-                                if name != "_" {
-                                    if let Some((lo, hi)) = pat_interval(pat) {
-                                        let iv = taut_prove::l0::AbsInt::top().refine_interval(taut_prove::l0::Interval { min: lo, max: hi });
-                                        arm_env.ints.insert(name.clone(), iv);
-                                        arm_smt_vars.insert(name.clone());
-                                        if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
-                                            let ge = Expr {
-                                                kind: ExprKind::Binary {
-                                                    op: BinOp::Ge,
-                                                    left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span , id: Default::default() }),
-                                                    right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: *span , id: Default::default() }),
-                                                },
-                                                span: *span,
-                                             id: Default::default() };
-                                            let le = Expr {
-                                                kind: ExprKind::Binary {
-                                                    op: BinOp::Le,
-                                                    left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span , id: Default::default() }),
-                                                    right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: *span , id: Default::default() }),
-                                                },
-                                                span: *span,
-                                             id: Default::default() };
-                                            arm_premises.push((ge, BTreeMap::new()));
-                                            arm_premises.push((le, BTreeMap::new()));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if all_int_ranges {
-                            if let (Some((lo, hi)), ExprKind::Ident(sname)) = (hull, &scrutinee.kind) {
-                                let iv = taut_prove::l0::AbsInt::top().refine_interval(taut_prove::l0::Interval { min: lo, max: hi });
-                                arm_env.ints.insert(sname.clone(), iv);
-                                arm_smt_vars.insert(sname.clone());
-                                if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
-                                    let sp = arm.span;
-                                    let ge = Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Ge,
-                                            left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp , id: Default::default() }),
-                                            right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: sp , id: Default::default() }),
-                                        },
-                                        span: sp,
-                                     id: Default::default() };
-                                    let le = Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Le,
-                                            left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp , id: Default::default() }),
-                                            right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: sp , id: Default::default() }),
-                                        },
-                                        span: sp,
-                                     id: Default::default() };
-                                    arm_premises.push((ge, BTreeMap::new()));
-                                    arm_premises.push((le, BTreeMap::new()));
-                                }
-                            }
-                        }
-                    }
-                    let prev_adt_vars = self.cur_adt_vars.clone();
-                    let prev_adt_subterms = self.cur_adt_subterms.clone();
-                    self.assume_adt_match_arm_facts(
-                        scrutinee,
-                        &st,
-                        arm,
-                        &mut arm_smt_vars,
-                        &mut arm_premises,
-                    );
-                    if let Some(g) = &arm.guard {
-                        let mut guard_muts = BTreeSet::new();
-                        self.collect_mutated_targets_in_expr(g, &arm_vars, &mut guard_muts);
-                        // Keep only targets rooted outside this arm's local pattern bindings
-                        guard_muts.retain(|tgt| {
-                            !bound_names
-                                .iter()
-                                .any(|b| crate::l0::key_matches_var(tgt, b))
-                        });
-                        self.check_expr(
-                            g,
-                            cur_fn,
-                            &mut arm_env,
-                            &mut arm_smt_vars,
-                            &mut arm_premises,
-                            &arm_vars,
-                            mutable_vars,
-                            active_mutate,
-                            saw_return,
-                        );
-                        if !guard_muts.is_empty() {
-                            let pre_arm_fall = fall_env.clone();
-                            let post_guard_env = arm_env.clone();
-                            self.merge_mutated_targets_after_branches(
-                                &guard_muts,
-                                &[pre_arm_fall, post_guard_env],
-                                None,
-                                &mut fall_env,
-                                &mut fall_smt_vars,
-                                &mut fall_premises,
-                                var_types,
-                            );
-                        }
-                        arm_env.assume_expr(g, None);
-                        arm_env.assume_float_expr(g, None);
-                        if self.expr_smt_encodable(g) {
-                            arm_premises.push((g.clone(), BTreeMap::new()));
-                        }
-                    }
-                    self.check_expr(
-                        &arm.body,
-                        cur_fn,
-                        &mut arm_env,
-                        &mut arm_smt_vars,
-                        &mut arm_premises,
-                        &arm_vars,
-                        mutable_vars,
-                        active_mutate,
-                        saw_return,
-                    );
-                    self.cur_adt_vars = prev_adt_vars;
-                    self.cur_adt_subterms = prev_adt_subterms;
-                    if !expr_always_diverges(&arm.body) {
-                        branch_envs.push(arm_env);
-                    }
-                }
-                if !mutated.is_empty() {
-                    if branch_envs.is_empty() {
-                        self.widen_mutated_targets(
-                            &mutated,
-                            env,
-                            smt_int_vars,
-                            smt_premises,
-                            var_types,
-                        );
-                    } else {
-                        // Conservatively include running fallthrough state if match has guards without an unguarded fallback
-                        let has_unguarded_catchall = arms.iter().any(|a| {
-                            a.guard.is_none()
-                                && a.patterns.iter().any(pattern_is_irrefutable)
-                        });
-                        if !has_unguarded_catchall && arms.iter().any(|a| a.guard.is_some()) {
-                            branch_envs.push(fall_env);
-                        }
-                        self.merge_mutated_targets_after_branches(
-                            &mutated,
-                            &branch_envs,
-                            None,
-                            env,
-                            smt_int_vars,
-                            smt_premises,
-                            var_types,
-                        );
-                    }
-                }
             }
             ExprKind::Block(blk) => {
                 let mut b_vars = var_types.clone();
@@ -1857,6 +1521,409 @@ impl CheckerCtx {
                     notes: vec![],
                     counterexample: BTreeMap::new(),
                 });
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_expr_if(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_branch: &Option<Box<Expr>>,
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutable_vars: &BTreeSet<String>,
+        active_mutate: &Option<String>,
+        saw_return: &mut bool,
+    ) {
+        self.check_expr(
+            cond,
+            cur_fn,
+            env,
+            smt_int_vars,
+            smt_premises,
+            var_types,
+            mutable_vars,
+            active_mutate,
+            saw_return,
+        );
+        let pre_env = Box::new(env.clone());
+        let mut then_env = Box::new(env.clone());
+        then_env.assume_expr(cond, None);
+        then_env.assume_float_expr(cond, None);
+        let mut then_smt_vars = smt_int_vars.clone();
+        let mut then_premises = smt_premises.clone();
+        then_premises.push((cond.clone(), BTreeMap::new()));
+        let mut then_vars = var_types.clone();
+        let mut then_mut = mutable_vars.clone();
+        let mut m = active_mutate.clone();
+        self.check_block(
+            then_block,
+            cur_fn,
+            &mut then_env,
+            &mut then_smt_vars,
+            &mut then_premises,
+            &mut then_vars,
+            &mut then_mut,
+            &mut m,
+            saw_return,
+        );
+        let mut else_state: Option<(
+            Box<L0Env>,
+            BTreeSet<String>,
+            Vec<(Expr, BTreeMap<String, String>)>,
+        )> = None;
+        if let Some(eb) = else_branch {
+            let neg_cond = Expr {
+                kind: ExprKind::Unary {
+                    op: UnOp::Not,
+                    expr: Box::new(cond.clone()),
+                },
+                span: cond.span,
+                id: Default::default(),
+            };
+            let mut else_env = Box::new(env.clone());
+            else_env.assume_expr(&neg_cond, None);
+            else_env.assume_float_expr(&neg_cond, None);
+            let mut else_smt_vars = smt_int_vars.clone();
+            let mut else_premises = smt_premises.clone();
+            else_premises.push((neg_cond, BTreeMap::new()));
+            self.check_expr(
+                eb,
+                cur_fn,
+                &mut else_env,
+                &mut else_smt_vars,
+                &mut else_premises,
+                var_types,
+                mutable_vars,
+                active_mutate,
+                saw_return,
+            );
+            else_state = Some((else_env, else_smt_vars, else_premises));
+        }
+        let then_diverges = block_always_diverges(then_block);
+        let else_diverges = else_branch.as_deref().is_some_and(expr_always_diverges);
+        let mut mutated = BTreeSet::new();
+        self.collect_mutated_targets_in_block(then_block, var_types, &mut mutated);
+        if let Some(eb) = else_branch {
+            self.collect_mutated_targets_in_expr(eb, var_types, &mut mutated);
+        }
+        match (then_diverges, else_diverges) {
+            (false, true) => {
+                *env = *then_env;
+                *smt_int_vars = then_smt_vars;
+                *smt_premises = then_premises;
+            }
+            (true, false) => {
+                if let Some((e_env, e_vars, e_prems)) = else_state {
+                    *env = *e_env;
+                    *smt_int_vars = e_vars;
+                    *smt_premises = e_prems;
+                }
+            }
+            (true, true) => {
+                if !mutated.is_empty() {
+                    self.widen_mutated_targets(
+                        &mutated,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                    );
+                }
+            }
+            (false, false) => {
+                if !mutated.is_empty() {
+                    let mut branch_envs = Vec::with_capacity(2);
+                    branch_envs.push(*then_env);
+                    if let Some((e_env, _, _)) = else_state {
+                        branch_envs.push(*e_env);
+                    } else {
+                        branch_envs.push(*pre_env);
+                    }
+                    let mut cond_mut = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(cond, var_types, &mut cond_mut);
+                    let phi_ctx = if cond_mut.is_empty() && self.expr_smt_encodable(cond) {
+                        Some((cond, then_block, else_branch.as_deref()))
+                    } else {
+                        None
+                    };
+                    self.merge_mutated_targets_after_branches(
+                        &mutated,
+                        &branch_envs,
+                        phi_ctx,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                    );
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_expr_match(
+        &mut self,
+        expr: &Expr,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutable_vars: &BTreeSet<String>,
+        active_mutate: &Option<String>,
+        saw_return: &mut bool,
+    ) {
+        self.check_expr(
+            scrutinee,
+            cur_fn,
+            env,
+            smt_int_vars,
+            smt_premises,
+            var_types,
+            mutable_vars,
+            active_mutate,
+            saw_return,
+        );
+        let st = self.infer_expr_type(scrutinee, var_types);
+        self.validate_match_patterns(&st, arms);
+        self.check_match_exhaustiveness(&st, arms, cur_fn, expr.span);
+        // Running fallthrough state across match arms so side effects from a failed
+        // earlier arm guard (`pat1 if { x = 2; false } => ...`) are soundly merged
+        // before checking subsequent arms!
+        let mut fall_env = Box::new(env.clone());
+        let mut fall_smt_vars = smt_int_vars.clone();
+        let mut fall_premises = smt_premises.clone();
+        let mut mutated = BTreeSet::new();
+        let mut branch_envs: Vec<L0Env> = Vec::new();
+        for arm in arms {
+            let mut arm_vars = var_types.clone();
+            self.bind_match_arm_types(&st, arm, &mut arm_vars);
+            if let Some(g) = &arm.guard {
+                self.collect_mutated_targets_in_expr(g, &arm_vars, &mut mutated);
+            }
+            self.collect_mutated_targets_in_expr(&arm.body, &arm_vars, &mut mutated);
+            let mut arm_env = Box::new((*fall_env).clone());
+            let mut arm_smt_vars = fall_smt_vars.clone();
+            let mut arm_premises = fall_premises.clone();
+            // Assume type facts for all bound pattern variables (including nested & tuple patterns)
+            let mut bound_names = BTreeSet::new();
+            for p in &arm.patterns {
+                collect_pattern_bindings(p, &mut bound_names);
+            }
+            let arm_scope_span = arm
+                .guard
+                .as_ref()
+                .map(|g| g.span.merge(arm.body.span))
+                .unwrap_or(arm.body.span);
+            let mut arm_scope_vars = BTreeMap::new();
+            for bname in &bound_names {
+                if let Some(bty) = arm_vars.get(bname).cloned() {
+                    if let Some(clean) = unshadow_semantic_name(bname) {
+                        self.push_semantic_binding_def(arm_scope_span, clean.clone(), arm.span);
+                        if let Some(disp) = semantic_display_type(&bty) {
+                            arm_scope_vars.insert(clean, disp);
+                        }
+                    }
+                    self.assume_type_facts(
+                        bname,
+                        &bty,
+                        &mut arm_env,
+                        &mut arm_smt_vars,
+                        &mut arm_premises,
+                    );
+                }
+            }
+            self.push_semantic_scope(arm_scope_span, arm_scope_vars);
+            // Narrow L0 intervals & Z3 facts for integer/range/`@` binding patterns!
+            if !arm.patterns.is_empty() {
+                let pat_interval = |p: &Pattern| -> Option<(i128, i128)> {
+                    fn inner(p: &Pattern) -> Option<(i128, i128)> {
+                        match p {
+                            Pattern::Int(n, _) => Some((*n as i128, *n as i128)),
+                            Pattern::Range { start, end, inclusive, .. } => {
+                                let hi = if *inclusive { *end as i128 } else { (*end as i128) - 1 };
+                                let lo = *start as i128;
+                                if lo <= hi { Some((lo, hi)) } else { None }
+                            }
+                            Pattern::Bind { pat, .. } => inner(pat),
+                            _ => None,
+                        }
+                    }
+                    inner(p)
+                };
+                let mut hull: Option<(i128, i128)> = None;
+                let mut all_int_ranges = true;
+                for p in &arm.patterns {
+                    if let Some((lo, hi)) = pat_interval(p) {
+                        hull = Some(match hull {
+                            None => (lo, hi),
+                            Some((a, b)) => (a.min(lo), b.max(hi)),
+                        });
+                    } else {
+                        all_int_ranges = false;
+                    }
+                    // Direct `name @ pat` binding narrowing
+                    if let Pattern::Bind { name, pat, span } = p {
+                        if name != "_" {
+                            if let Some((lo, hi)) = pat_interval(pat) {
+                                let iv = taut_prove::l0::AbsInt::top().refine_interval(taut_prove::l0::Interval { min: lo, max: hi });
+                                arm_env.ints.insert(name.clone(), iv);
+                                arm_smt_vars.insert(name.clone());
+                                if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
+                                    let ge = Expr {
+                                        kind: ExprKind::Binary {
+                                            op: BinOp::Ge,
+                                            left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span , id: Default::default() }),
+                                            right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: *span , id: Default::default() }),
+                                        },
+                                        span: *span,
+                                     id: Default::default() };
+                                    let le = Expr {
+                                        kind: ExprKind::Binary {
+                                            op: BinOp::Le,
+                                            left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span , id: Default::default() }),
+                                            right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: *span , id: Default::default() }),
+                                        },
+                                        span: *span,
+                                     id: Default::default() };
+                                    arm_premises.push((ge, BTreeMap::new()));
+                                    arm_premises.push((le, BTreeMap::new()));
+                                }
+                            }
+                        }
+                    }
+                }
+                if all_int_ranges {
+                    if let (Some((lo, hi)), ExprKind::Ident(sname)) = (hull, &scrutinee.kind) {
+                        let iv = taut_prove::l0::AbsInt::top().refine_interval(taut_prove::l0::Interval { min: lo, max: hi });
+                        arm_env.ints.insert(sname.clone(), iv);
+                        arm_smt_vars.insert(sname.clone());
+                        if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
+                            let sp = arm.span;
+                            let ge = Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Ge,
+                                    left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp , id: Default::default() }),
+                                    right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: sp , id: Default::default() }),
+                                },
+                                span: sp,
+                             id: Default::default() };
+                            let le = Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Le,
+                                    left: Box::new(Expr { kind: ExprKind::Ident(sname.clone()), span: sp , id: Default::default() }),
+                                    right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: sp , id: Default::default() }),
+                                },
+                                span: sp,
+                             id: Default::default() };
+                            arm_premises.push((ge, BTreeMap::new()));
+                            arm_premises.push((le, BTreeMap::new()));
+                        }
+                    }
+                }
+            }
+            let prev_adt_vars = self.cur_adt_vars.clone();
+            let prev_adt_subterms = self.cur_adt_subterms.clone();
+            self.assume_adt_match_arm_facts(
+                scrutinee,
+                &st,
+                arm,
+                &mut arm_smt_vars,
+                &mut arm_premises,
+            );
+            if let Some(g) = &arm.guard {
+                let mut guard_muts = BTreeSet::new();
+                self.collect_mutated_targets_in_expr(g, &arm_vars, &mut guard_muts);
+                // Keep only targets rooted outside this arm's local pattern bindings
+                guard_muts.retain(|tgt| {
+                    !bound_names
+                        .iter()
+                        .any(|b| crate::l0::key_matches_var(tgt, b))
+                });
+                self.check_expr(
+                    g,
+                    cur_fn,
+                    &mut arm_env,
+                    &mut arm_smt_vars,
+                    &mut arm_premises,
+                    &arm_vars,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+                if !guard_muts.is_empty() {
+                    let pre_arm_fall = (*fall_env).clone();
+                    let post_guard_env = (*arm_env).clone();
+                    self.merge_mutated_targets_after_branches(
+                        &guard_muts,
+                        &[pre_arm_fall, post_guard_env],
+                        None,
+                        &mut fall_env,
+                        &mut fall_smt_vars,
+                        &mut fall_premises,
+                        var_types,
+                    );
+                }
+                arm_env.assume_expr(g, None);
+                arm_env.assume_float_expr(g, None);
+                if self.expr_smt_encodable(g) {
+                    arm_premises.push((g.clone(), BTreeMap::new()));
+                }
+            }
+            self.check_expr(
+                &arm.body,
+                cur_fn,
+                &mut arm_env,
+                &mut arm_smt_vars,
+                &mut arm_premises,
+                &arm_vars,
+                mutable_vars,
+                active_mutate,
+                saw_return,
+            );
+            self.cur_adt_vars = prev_adt_vars;
+            self.cur_adt_subterms = prev_adt_subterms;
+            if !expr_always_diverges(&arm.body) {
+                branch_envs.push(*arm_env);
+            }
+        }
+        if !mutated.is_empty() {
+            if branch_envs.is_empty() {
+                self.widen_mutated_targets(
+                    &mutated,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                );
+            } else {
+                // Conservatively include running fallthrough state if match has guards without an unguarded fallback
+                let has_unguarded_catchall = arms.iter().any(|a| {
+                    a.guard.is_none()
+                        && a.patterns.iter().any(pattern_is_irrefutable)
+                });
+                if !has_unguarded_catchall && arms.iter().any(|a| a.guard.is_some()) {
+                    branch_envs.push(*fall_env);
+                }
+                self.merge_mutated_targets_after_branches(
+                    &mutated,
+                    &branch_envs,
+                    None,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                );
             }
         }
     }
@@ -4317,6 +4384,9 @@ impl CheckerCtx {
                 span: val_expr.span,
              id: Default::default() };
             local_premises.push((eq, BTreeMap::new()));
+            if self.is_int_ty(&f.ty) {
+                local_env.apply_linear_assign(&f.name, val_expr, None);
+            }
             // Propagate list/text length equality (`len(field) == len(val_var)`) for record invariants
             if matches!(
                 self.resolve_base_type(&f.ty),

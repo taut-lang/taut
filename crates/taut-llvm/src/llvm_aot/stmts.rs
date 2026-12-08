@@ -565,7 +565,17 @@ impl<'a> LlvmFnGen<'a> {
                         }
                     }
                     let produces_rc = self.type_is_rc(&effective_ty) || self.expr_produces_rc(value);
-                    let mut v = if produces_rc {
+                    let borrow_view_ok = produces_rc
+                        && !*is_mut
+                        && name != "_"
+                        && !self.inout_vars.contains(name)
+                        && self.can_borrow_let_container_view(
+                            name,
+                            value,
+                            &blk.stmts[stmt_idx + 1..],
+                            blk.tail.as_deref(),
+                        );
+                    let mut v = if produces_rc && !borrow_view_ok {
                         self.lower_expr_owned(value, ty.as_ref().or(Some(&effective_ty)))?
                     } else {
                         let mut temps = Vec::new();
@@ -606,7 +616,9 @@ impl<'a> LlvmFnGen<'a> {
                     if is_known_flat_pod {
                         self.known_flat_pod_list_vars.insert(name.clone());
                     }
-                    if produces_rc {
+                    if borrow_view_ok {
+                        self.borrowed_rc_vars.insert(name.clone());
+                    } else if produces_rc {
                         self.owned_rc_vars.insert(name.clone());
                         self.rc_scopes[scope_idx].push((name.clone(), slot));
                     }
@@ -2728,4 +2740,229 @@ impl<'a> LlvmFnGen<'a> {
         Ok(last)
     }
 
+    /// Soundly checks whether `let <name> = <value>` can borrow its RC handle directly from
+    /// an existing live container/record (`owner[idx]` or `owner.field`) without `rc_inc`/`rc_dec`.
+    #[inline(never)]
+    fn can_borrow_let_container_view(
+        &self,
+        name: &str,
+        value: &Expr,
+        rem_stmts: &[Stmt],
+        tail: Option<&Expr>,
+    ) -> bool {
+        fn ident_root(e: &Expr) -> Option<&str> {
+            match &e.kind {
+                ExprKind::Ident(s) => Some(s.as_str()),
+                ExprKind::Index { target, .. }
+                | ExprKind::Field { target, .. }
+                | ExprKind::TupleIndex { target, .. } => ident_root(target),
+                _ => None,
+            }
+        }
+        fn expr_may_mutate(e: &Expr, var: &str) -> bool {
+            match &e.kind {
+                ExprKind::Ident(_)
+                | ExprKind::Int(_)
+                | ExprKind::Float(_)
+                | ExprKind::Str(_)
+                | ExprKind::Bool(_) => false,
+                ExprKind::Unary { expr, .. } | ExprKind::Try(expr) | ExprKind::Await(expr) => {
+                    expr_may_mutate(expr, var)
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    expr_may_mutate(left, var) || expr_may_mutate(right, var)
+                }
+                ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+                    expr_may_mutate(target, var)
+                }
+                ExprKind::Index { target, index } => {
+                    expr_may_mutate(target, var) || expr_may_mutate(index, var)
+                }
+                ExprKind::Call { callee, args } => {
+                    let is_readonly_builtin = matches!(
+                        &callee.kind,
+                        ExprKind::Ident(f) if f == "len" || f == "is_empty" || f == "byte_at"
+                    );
+                    if !is_readonly_builtin
+                        && args.iter().any(|a| ident_root(&a.value) == Some(var))
+                    {
+                        return true;
+                    }
+                    expr_may_mutate(callee, var)
+                        || args.iter().any(|a| expr_may_mutate(&a.value, var))
+                }
+                ExprKind::List(xs) | ExprKind::Tuple(xs) => {
+                    xs.iter().any(|x| expr_may_mutate(x, var))
+                }
+                ExprKind::RecordLit { fields, .. } => {
+                    fields.iter().any(|(_, v)| expr_may_mutate(v, var))
+                }
+                ExprKind::If { cond, then_block, else_branch } => {
+                    expr_may_mutate(cond, var)
+                        || block_may_mutate(then_block, var)
+                        || else_branch.as_deref().is_some_and(|eb| expr_may_mutate(eb, var))
+                }
+                ExprKind::Block(b) | ExprKind::Unsafe(b) => block_may_mutate(b, var),
+                ExprKind::Match { scrutinee, arms } => {
+                    expr_may_mutate(scrutinee, var)
+                        || arms.iter().any(|a| {
+                            a.guard.as_ref().is_some_and(|g| expr_may_mutate(g, var))
+                                || expr_may_mutate(&a.body, var)
+                        })
+                }
+                ExprKind::Cast { expr, .. } => expr_may_mutate(expr, var),
+                // Closures, pointers, or any other complex expression: reject conservatively if `var` is mentioned.
+                _ => expr_mentions_ident(var, e),
+            }
+        }
+        fn block_may_mutate(b: &Block, var: &str) -> bool {
+            b.stmts.iter().any(|s| stmt_may_mutate(s, var))
+                || b.tail.as_deref().is_some_and(|t| expr_may_mutate(t, var))
+        }
+        fn stmt_may_mutate(s: &Stmt, var: &str) -> bool {
+            match s {
+                Stmt::Let { name, value, .. } => name == var || expr_may_mutate(value, var),
+                Stmt::Assign { target, value, .. } => {
+                    ident_root(target) == Some(var)
+                        || expr_may_mutate(target, var)
+                        || expr_may_mutate(value, var)
+                }
+                Stmt::Mutate { target, body, .. } => {
+                    target == var || block_may_mutate(body, var)
+                }
+                Stmt::Expr { expr, .. } => expr_may_mutate(expr, var),
+                Stmt::Return { value, .. } => {
+                    value.as_ref().is_some_and(|v| expr_may_mutate(v, var))
+                }
+                Stmt::While { cond, body, .. } => {
+                    expr_may_mutate(cond, var) || block_may_mutate(body, var)
+                }
+                Stmt::For { iter, body, .. } => {
+                    expr_may_mutate(iter, var) || block_may_mutate(body, var)
+                }
+                Stmt::Phase { body, .. } => block_may_mutate(body, var),
+                Stmt::Break { value, .. } => {
+                    value.as_deref().is_some_and(|v| expr_may_mutate(v, var))
+                }
+                Stmt::Assert { cond, .. } => expr_may_mutate(cond, var),
+                Stmt::Continue { .. } | Stmt::Ghost { .. } => false,
+                Stmt::LetTuple { value, .. } => expr_may_mutate(value, var),
+                Stmt::Defer { body, .. } => block_may_mutate(body, var),
+            }
+        }
+        fn stmt_mentions(s: &Stmt, var: &str) -> bool {
+            match s {
+                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                    expr_mentions_ident(var, value)
+                }
+                Stmt::Assign { target, value, .. } => {
+                    expr_mentions_ident(var, target) || expr_mentions_ident(var, value)
+                }
+                Stmt::Mutate { target, body, .. } => {
+                    target == var || block_mentions_ident(var, body)
+                }
+                Stmt::Expr { expr, .. } => expr_mentions_ident(var, expr),
+                Stmt::Defer { body, .. } => block_mentions_ident(var, body),
+                Stmt::Return { value, .. } => {
+                    value.as_ref().is_some_and(|v| expr_mentions_ident(var, v))
+                }
+                Stmt::Break { value, .. } => {
+                    value.as_deref().is_some_and(|v| expr_mentions_ident(var, v))
+                }
+                Stmt::Assert { cond, .. } => expr_mentions_ident(var, cond),
+                Stmt::While { cond, body, .. } => {
+                    expr_mentions_ident(var, cond) || block_mentions_ident(var, body)
+                }
+                Stmt::For { iter, body, .. } => {
+                    expr_mentions_ident(var, iter) || block_mentions_ident(var, body)
+                }
+                Stmt::Phase { body, .. } => block_mentions_ident(var, body),
+                Stmt::Continue { .. } | Stmt::Ghost { .. } => false,
+            }
+        }
+
+        let owner: &str = match &value.kind {
+            ExprKind::Index { target, index } => {
+                let ExprKind::Ident(o) = &target.kind else {
+                    return false;
+                };
+                if o == name || !self.var_ptrs.contains_key(o) || expr_may_mutate(index, o) {
+                    return false;
+                }
+                let owner_ty = self.infer_expr_type(target);
+                let resolved = resolve_alias_ty(&owner_ty, self.alias_bases);
+                if !matches!(resolved, TypeExpr::Named { ref name, .. } if name == "List") {
+                    return false;
+                }
+                if self.array_layout(&owner_ty).is_some()
+                    || self.flat_simd_list_info(&owner_ty).is_some()
+                    || self.flat_scalar2_list_info(&owner_ty).is_some()
+                    || self.flat_scalar4_list_info(&owner_ty).is_some()
+                    || self.flat_pod_record_list_info(&owner_ty).is_some()
+                {
+                    return false;
+                }
+                o.as_str()
+            }
+            ExprKind::Field { target, field } => {
+                let ExprKind::Ident(o) = &target.kind else {
+                    return false;
+                };
+                if o == name
+                    || !self.var_ptrs.contains_key(o)
+                    || self.stack_cstruct_allocas.contains_key(o)
+                {
+                    return false;
+                }
+                let owner_ty = self.infer_expr_type(target);
+                let resolved = resolve_alias_ty(&owner_ty, self.alias_bases);
+                let TypeExpr::Named { name: rname, .. } = resolved else {
+                    return false;
+                };
+                let Some(layout) = self.records.get(&rname) else {
+                    return false;
+                };
+                if layout.c_layout.is_some() {
+                    return false;
+                }
+                let Some(fl) = layout.fields.iter().find(|f| f.name == *field) else {
+                    return false;
+                };
+                if !self.type_is_rc(&fl.ty) {
+                    return false;
+                }
+                o.as_str()
+            }
+            _ => return false,
+        };
+
+        // Determine the live range of `name` inside the remainder of this block (stopping on shadowing `let name`).
+        let mut last_use: Option<usize> = None;
+        let mut shadowed = false;
+        for (i, st) in rem_stmts.iter().enumerate() {
+            if stmt_mentions(st, name) {
+                last_use = Some(i);
+            }
+            if let Stmt::Let { name: ln, .. } = st {
+                if ln == name {
+                    shadowed = true;
+                    break;
+                }
+            }
+        }
+        let used_in_tail = !shadowed && tail.is_some_and(|t| expr_mentions_ident(name, t));
+        if used_in_tail {
+            if rem_stmts.iter().any(|s| stmt_may_mutate(s, owner)) {
+                return false;
+            }
+            if tail.is_some_and(|t| expr_may_mutate(t, owner)) {
+                return false;
+            }
+        } else if let Some(end_idx) = last_use {
+            if rem_stmts[..=end_idx].iter().any(|s| stmt_may_mutate(s, owner)) {
+                return false;
+            }
+        }
+        true
+    }
 }

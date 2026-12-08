@@ -255,6 +255,7 @@ fn ir_uses_portable_text(ir: &str) -> bool {
         "@taut_buf_push_slice(",
         "@taut_buf_push_bytes_range(",
         "@taut_buf_push_byte(",
+        "@taut_buf_push_int(",
     ];
     ir_calls_any_sym(ir, SYMS)
 }

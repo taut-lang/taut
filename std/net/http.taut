@@ -943,10 +943,147 @@ pub fn http_serve_multiplexed(
     served
 }
 
+pure fn http_addr_host_part(addr Text) Text {
+    let n = len(addr)
+    var i = n - 1
+    while i >= 0 {
+        if byte_at(addr, i) == b':' {
+            return addr[0..i]
+        }
+        i -= 1
+    }
+    addr
+}
+
+fn http_reuseport_worker(
+    my_lfd Int,
+    stop AtomicInt,
+    total_served AtomicInt,
+    handler fn(HttpRequest) HttpResponse
+) Int {
+    let wrfd = reactor_new()
+    // Token -1 identifies this worker's listener fd; client fds use token = cfd (>= 0).
+    reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
+    var conn_fds List[Int] = []
+    var conn_bufs List[Text] = []
+    var fd_slot List[Int] = List.filled(256, -1)
+    var local_served = 0
+    while stop.load(sync.ORDER_RELAXED) == 0 {
+        let evs = reactor_wait(wrfd, 15, 512)
+        var ei = 0
+        while ei < len(evs) {
+            let tok = reactor.event_token(evs[ei])
+            if tok < 0 {
+                var accepting = true
+                while accepting {
+                    let cfd = net_tcp_accept(my_lfd)
+                    if cfd >= 0 {
+                        net_set_nonblocking(cfd, true)
+                        reactor_add(wrfd, cfd, reactor.EVENT_READ, cfd)
+                        let slot_idx = len(conn_fds)
+                        conn_fds = push(conn_fds, cfd)
+                        conn_bufs = push(conn_bufs, "")
+                        while len(fd_slot) <= cfd {
+                            fd_slot = push(fd_slot, -1)
+                        }
+                        fd_slot[cfd] = slot_idx
+                    } else {
+                        accepting = false
+                    }
+                }
+            } else {
+                let slot = if tok < len(fd_slot) { fd_slot[tok] } else { -1 }
+                if slot >= 0 && slot < len(conn_fds) {
+                    var should_close = false
+                    var reading = true
+                    while reading {
+                        let chunk = net_read_text(tok, 8192)
+                        let clen = len(chunk)
+                        if clen > 0 {
+                            if len(conn_bufs[slot]) == 0 {
+                                conn_bufs[slot] = chunk
+                            } else {
+                                conn_bufs[slot] = conn_bufs[slot] ++ chunk
+                            }
+                            if clen < 8192 {
+                                reading = false
+                            }
+                        } else {
+                            if !net_last_would_block() {
+                                should_close = true
+                            }
+                            reading = false
+                        }
+                    }
+                    var draining = true
+                    while draining && !should_close {
+                        match parse_http_request(conn_bufs[slot]) {
+                            Some((req, consumed)) => {
+                                let req_ka = req.keep_alive
+                                var res = handler(req)
+                                if !req_ka {
+                                    res = HttpResponse { ..res, keep_alive = false }
+                                }
+                                let wire = encode_http_response(res)
+                                let wn = net_write_text(tok, wire)
+                                local_served += 1
+                                if wn < 0 || !res.keep_alive {
+                                    should_close = true
+                                } else {
+                                    let cur = conn_bufs[slot]
+                                    if consumed < len(cur) {
+                                        conn_bufs[slot] = cur[consumed..]
+                                    } else {
+                                        conn_bufs[slot] = ""
+                                    }
+                                }
+                            }
+                            None => {
+                                draining = false
+                            }
+                        }
+                    }
+                    if should_close {
+                        reactor_del(wrfd, tok)
+                        net_close(tok)
+                        let last = len(conn_fds) - 1
+                        if slot < last {
+                            let moved_fd = conn_fds[last]
+                            conn_fds[slot] = moved_fd
+                            conn_bufs[slot] = conn_bufs[last]
+                            if moved_fd >= 0 && moved_fd < len(fd_slot) {
+                                fd_slot[moved_fd] = slot
+                            }
+                        }
+                        fd_slot[tok] = -1
+                        discard conn_fds.pop()
+                        discard conn_bufs.pop()
+                    }
+                }
+            }
+            ei += 1
+        }
+    }
+    var ci = 0
+    while ci < len(conn_fds) {
+        let cfd = conn_fds[ci]
+        reactor_del(wrfd, cfd)
+        net_close(cfd)
+        ci += 1
+    }
+    reactor_del(wrfd, my_lfd)
+    reactor_close(wrfd)
+    net_close(my_lfd)
+    discard total_served.fetch_add(local_served, sync.ORDER_SEQ_CST)
+    local_served
+}
+
 /// Multi-Core Sharded C10K+ Event-Driven HTTP/1.1 Server:
 /// Spawns `workers` independent OS threads, each owning its own lock-free `kqueue`/`epoll`
-/// Reactor and O(1) per-fd buffer table. The acceptor distributes accepted Keep-Alive sockets
-/// round-robin across workers with zero cross-core lock contention on the request hot path.
+/// Reactor and O(1) per-fd buffer table. On Linux (`SO_REUSEPORT` kernel load-balancing),
+/// each worker binds its own listener socket and accepts connections directly in its own
+/// `epoll` loop with zero cross-core accept contention. On macOS/Windows, a dedicated
+/// acceptor distributes accepted Keep-Alive sockets round-robin across worker reactors.
 pub fn http_serve_sharded(
     addr Text,
     workers Int,
@@ -962,6 +1099,49 @@ pub fn http_serve_sharded(
     let port = net_tcp_local_port(lfd)
     net_set_nonblocking(lfd, true)
     let nw = if workers < 1 { 1 } else if workers > 64 { 64 } else { workers }
+
+    // Linux SO_REUSEPORT multi-acceptor fast path: each worker owns its own listener + epoll!
+    if nw > 1 && net_has_reuseport_lb() {
+        let host = http_addr_host_part(addr)
+        let bind_addr = f"{host}:{port}"
+        var reuse_lfds List[Int] = [lfd]
+        var ok = true
+        var li = 1
+        while li < nw {
+            let extra = net_tcp_listen(bind_addr)
+            if extra < 0 {
+                ok = false
+                break
+            }
+            net_set_nonblocking(extra, true)
+            reuse_lfds = push(reuse_lfds, extra)
+            li += 1
+        }
+        if ok {
+            var threads List[sync.Thread] = []
+            let total_served = atomic_new(0)
+            var wi = 0
+            while wi < nw {
+                let my_lfd = reuse_lfds[wi]
+                let t = sync.thread_start(|| http_reuseport_worker(my_lfd, stop, total_served, handler))
+                threads = push(threads, t)
+                wi += 1
+            }
+            port_out.store(port, sync.ORDER_SEQ_CST)
+            var ti = 0
+            while ti < len(threads) {
+                threads[ti].join()
+                ti += 1
+            }
+            return total_served.load(sync.ORDER_SEQ_CST)
+        } else {
+            var ci = 1
+            while ci < len(reuse_lfds) {
+                net_close(reuse_lfds[ci])
+                ci += 1
+            }
+        }
+    }
 
     var worker_rfds List[Int] = []
     var threads List[sync.Thread] = []

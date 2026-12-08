@@ -5,6 +5,67 @@ const os = require('os');
 const path = require('path');
 
 let client = null;
+let proofGoalsPanel = null;
+
+function escapeHtml(raw) {
+  return String(raw == null ? '' : raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderProofGoalsHtml(resp) {
+  if (!resp || !resp.inProof) {
+    return `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:12px;">
+      <h3 style="margin:0 0 8px 0;">Taut Layer-3 Proof Goals</h3>
+      <p style="opacity:0.75;">Place your cursor inside a <code>proof { ... }</code> tactic block to inspect live hypotheses, open goals (<code>⊢</code>), and kernel status.</p>
+    </body></html>`;
+  }
+  const status = resp.status || 'open';
+  const badgeColor = status === 'proved'
+    ? 'var(--vscode-testing-iconPassed, #2ea043)'
+    : status === 'error'
+      ? 'var(--vscode-errorForeground, #f85149)'
+      : 'var(--vscode-editorInfo-foreground, #3794ff)';
+  const badgeLabel = status === 'proved'
+    ? 'Q.E.D. (Kernel Verified)'
+    : status === 'error'
+      ? 'Tactic Error'
+      : `Open Goals (${(resp.goals || []).length})`;
+  const stepInfo = typeof resp.stepIndex === 'number'
+    ? ` · after tactic #${resp.stepIndex + 1}`
+    : ' · initial goal';
+  const errorBlock = resp.error
+    ? `<div style="margin:10px 0;padding:8px 10px;border-left:3px solid var(--vscode-errorForeground,#f85149);background:rgba(248,81,73,0.1);font-family:var(--vscode-editor-font-family);font-size:12px;">${escapeHtml(resp.error)}</div>`
+    : '';
+  const goals = Array.isArray(resp.goals) ? resp.goals : [];
+  let goalsHtml = '';
+  if (goals.length === 0 && status === 'proved') {
+    goalsHtml = `<div style="margin-top:12px;padding:10px 12px;border-radius:6px;border:1px solid ${badgeColor};font-weight:600;color:${badgeColor};">✓ No goals remaining — Q.E.D.</div>`;
+  } else {
+    goalsHtml = goals.map((g, i) => {
+      const hyps = Array.isArray(g.hyps) ? g.hyps : [];
+      const hypsHtml = hyps.length === 0
+        ? '<div style="opacity:0.6;font-style:italic;">(no local hypotheses)</div>'
+        : hyps.map((h) => `<div><span style="color:var(--vscode-symbolIcon-variableForeground,#9cdcfe);">${escapeHtml(h.name)}</span> : <span>${escapeHtml(h.ty)}</span></div>`).join('');
+      return `<div style="margin-top:10px;padding:10px 12px;border-radius:6px;border:1px solid var(--vscode-panel-border,#333);font-family:var(--vscode-editor-font-family);font-size:13px;">
+        <div style="font-size:11px;opacity:0.7;margin-bottom:6px;">Goal #${i + 1}</div>
+        ${hypsHtml}
+        <div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--vscode-panel-border,#444);font-weight:600;">⊢ ${escapeHtml(g.target)}</div>
+      </div>`;
+    }).join('');
+  }
+  return `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:12px;line-height:1.45;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <h3 style="margin:0;"><code>${escapeHtml(resp.theorem || 'proof')}</code><span style="font-weight:400;font-size:12px;opacity:0.75;">${escapeHtml(stepInfo)}</span></h3>
+      <span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid ${badgeColor};color:${badgeColor};">${escapeHtml(badgeLabel)}</span>
+    </div>
+    ${resp.goalType ? `<div style="margin-top:6px;font-family:var(--vscode-editor-font-family);font-size:12px;opacity:0.85;">Statement: <code>${escapeHtml(resp.goalType)}</code></div>` : ''}
+    ${errorBlock}
+    ${goalsHtml}
+  </body></html>`;
+}
 
 function resolveTautExecutable(vscode) {
   const cfg = vscode.workspace.getConfiguration('taut');
@@ -49,7 +110,7 @@ async function startClient(vscode, outputChannel) {
     debug: { command, args: ['lsp'] },
   };
 
-  const watcher = vscode.workspace.createFileSystemWatcher('**/*.{tn,toml}');
+  const watcher = vscode.workspace.createFileSystemWatcher('**/*.{taut,toml}');
   const clientOptions = {
     documentSelector: [{ scheme: 'file', language: 'taut' }],
     outputChannel,
@@ -167,6 +228,72 @@ async function activate(context) {
     await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn.Beside });
   });
   context.subscriptions.push(expandMacroCmd);
+
+  let proofGoalsTimer = null;
+  async function refreshProofGoals(editor) {
+    if (!proofGoalsPanel || !client || !editor || editor.document.languageId !== 'taut') {
+      return;
+    }
+    try {
+      const pos = editor.selection.active;
+      const resp = await client.sendRequest('taut/proofGoals', {
+        textDocument: { uri: editor.document.uri.toString() },
+        position: { line: pos.line, character: pos.character },
+      });
+      if (proofGoalsPanel) {
+        proofGoalsPanel.webview.html = renderProofGoalsHtml(resp);
+      }
+    } catch (err) {
+      outputChannel.appendLine(`[taut] taut/proofGoals request failed: ${err && err.message ? err.message : String(err)}`);
+    }
+  }
+
+  function scheduleRefreshProofGoals(editor) {
+    if (!proofGoalsPanel) return;
+    if (proofGoalsTimer) clearTimeout(proofGoalsTimer);
+    proofGoalsTimer = setTimeout(() => {
+      proofGoalsTimer = null;
+      refreshProofGoals(editor || vscode.window.activeTextEditor);
+    }, 60);
+  }
+
+  const showProofGoalsCmd = vscode.commands.registerCommand('taut.showProofGoals', async () => {
+    if (!proofGoalsPanel) {
+      proofGoalsPanel = vscode.window.createWebviewPanel(
+        'tautProofGoals',
+        'Taut Proof Goals',
+        { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+        { enableScripts: false, retainContextWhenHidden: true }
+      );
+      proofGoalsPanel.onDidDispose(() => {
+        proofGoalsPanel = null;
+      }, null, context.subscriptions);
+    } else {
+      proofGoalsPanel.reveal(vscode.ViewColumn.Beside, true);
+    }
+    proofGoalsPanel.webview.html = renderProofGoalsHtml(null);
+    await refreshProofGoals(vscode.window.activeTextEditor);
+  });
+  context.subscriptions.push(showProofGoalsCmd);
+
+  context.subscriptions.push(
+    vscode.window.onDidChangeTextEditorSelection((ev) => {
+      if (ev.textEditor && ev.textEditor.document.languageId === 'taut') {
+        scheduleRefreshProofGoals(ev.textEditor);
+      }
+    }),
+    vscode.window.onDidChangeActiveTextEditor((ed) => {
+      if (ed && ed.document.languageId === 'taut') {
+        scheduleRefreshProofGoals(ed);
+      }
+    }),
+    vscode.workspace.onDidChangeTextDocument((ev) => {
+      const ed = vscode.window.activeTextEditor;
+      if (ed && ev.document === ed.document && ed.document.languageId === 'taut') {
+        scheduleRefreshProofGoals(ed);
+      }
+    })
+  );
 }
 
 async function deactivate() {
@@ -178,4 +305,4 @@ async function deactivate() {
   return c.stop();
 }
 
-module.exports = { activate, deactivate, resolveTautExecutable };
+module.exports = { activate, deactivate, resolveTautExecutable, renderProofGoalsHtml };

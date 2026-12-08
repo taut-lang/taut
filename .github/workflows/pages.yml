@@ -120,3 +120,15 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Trigger org homepage sync (taut-lang/taut-lang.github.io)
+        if: github.ref == 'refs/heads/main' && env.ORG_PAGES_TOKEN != ''
+        env:
+          ORG_PAGES_TOKEN: ${{ secrets.ORG_PAGES_TOKEN }}
+        run: |
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${ORG_PAGES_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/taut-lang/taut-lang.github.io/actions/workflows/pages.yml/dispatches \
+            -d '{"ref":"main","inputs":{"ref":"main"}}'
+          echo "Dispatched Deploy Taut Site on taut-lang/taut-lang.github.io"

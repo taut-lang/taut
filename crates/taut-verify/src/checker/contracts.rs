@@ -181,7 +181,12 @@ impl CheckerCtx {
             }
         }
 
-        match check_env.check_predicate(&ens_for_l0, Some(&ret_sym)) {
+        let ens_self_var = if f.params.iter().any(|p| p.name == "self") {
+            None
+        } else {
+            Some(ret_sym.as_str())
+        };
+        match check_env.check_predicate(&ens_for_l0, ens_self_var) {
             L0Result::Proved => {
                 self.proofs.push(ProofRecord {
                     obligation: format!("ensures on `{}`", f.name),
@@ -2258,6 +2263,13 @@ impl CheckerCtx {
         }
         let first = &branch_envs[0];
         let rest = &branch_envs[1..];
+        // Compute exact affine linear equalities that hold across ALL control-flow branches!
+        let joined_linear_eqs: Vec<BTreeMap<String, i128>> = first
+            .linear_eqs
+            .iter()
+            .filter(|(_, row)| rest.iter().all(|b| b.linear_implies_zero(row)))
+            .map(|(_, row)| row.clone())
+            .collect();
         // Pre-pass: SSA-detach every active scalar mutated target BEFORE emitting any phi-node,
         // so conditions & RHS expressions referencing sibling mutated variables (e.g. `pos == 0 && cash >= px`)
         // consistently bind to pre-branch SSA symbols rather than post-branch mutated values.
@@ -2462,6 +2474,9 @@ impl CheckerCtx {
                     }
                 }
             }
+        }
+        for row in joined_linear_eqs {
+            env.add_linear_eq(row);
         }
     }
 

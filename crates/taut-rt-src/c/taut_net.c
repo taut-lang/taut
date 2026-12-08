@@ -86,6 +86,14 @@ int64_t taut_net_last_would_block(void) {
     return taut_last_eagain ? 1 : 0;
 }
 
+int64_t taut_net_has_reuseport_lb(void) {
+#if defined(__linux__) && defined(SO_REUSEPORT)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 static int taut_parse_ipv4_port(int64_t addr_text, struct sockaddr_in* sa) {
     if (addr_text == 0) return 0;
     TautObj* hdr = (TautObj*)(uintptr_t)addr_text;

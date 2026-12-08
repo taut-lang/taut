@@ -17,6 +17,7 @@ unsafe extern "C" {
     pub safe fn taut_buf_push_slice(handle: i64, s: i64, start: i64, end: i64) -> i64;
     pub safe fn taut_buf_push_bytes_range(handle: i64, bytes_obj: i64, start: i64, end: i64) -> i64;
     pub safe fn taut_buf_push_byte(handle: i64, b: i64) -> i64;
+    pub safe fn taut_buf_push_int(handle: i64, v: i64) -> i64;
     pub safe fn taut_buf_finish(handle: i64) -> i64;
 
     pub safe fn taut_byte_at(s: i64, idx: i64) -> i64;
