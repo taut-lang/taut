@@ -492,9 +492,9 @@ pub pure fn euf_rup_bad_{k}(x Int, y Int, p Bool, q Bool, r Bool) Int
             r#"pub ghost pure fn bad(n Int) ensures n == 0 { var x = 0; while x >= 0 invariant x >= 0 { x = 0 } }"#,
         ),
         (
-            "ghost_loop_forbidden",
+            "ghost_while_true_forbidden",
             r#"pub ghost pure fn ok(n Int) requires n >= 0 ensures n >= 0 { var i = 0; while i < n invariant i >= 0 && i <= n decreases n - i { i += 1 } }"#,
-            r#"pub ghost pure fn bad(n Int) ensures n == 0 { loop { if n == 0 { break } } }"#,
+            r#"pub ghost pure fn bad(n Int) ensures n == 0 { while true { if n == 0 { break } } }"#,
         ),
         (
             "rec_decreases_linear",

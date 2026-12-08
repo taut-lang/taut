@@ -24,6 +24,8 @@ examples, and documentation so regressions cannot silently re-enter the tree:
   12. Zero tracked compiled `.wasm` binary artifacts in Git (`H12`).
   13. Canonical stdlib OOP API discipline (`AGENTS.md` §3): zero retired procedural mirrors
       and zero top-level `pub fn <type>_new` free constructors for types defining `impl Type` (`H13`).
+  14. Single authoritative decisions governance (`H14`): `docs/DECISIONS.md` exists, is referenced by
+      `AGENTS.md`, and contains strictly finalized active decisions (zero comparisons/discussions/old proposals).
 """
 from __future__ import annotations
 
@@ -378,6 +380,32 @@ def check_stdlib_oop_api_norm(errors: list[str]) -> None:
             depth = max(0, depth + code.count("{") - code.count("}"))
 
 
+def check_decisions_governance(errors: list[str]) -> None:
+    """Enforce single authoritative final decisions document (`docs/DECISIONS.md`) referenced by `AGENTS.md` (`H14`)."""
+    decisions_path = ROOT / "docs/DECISIONS.md"
+    agents_path = ROOT / "AGENTS.md"
+    if not decisions_path.is_file():
+        errors.append("[H14:decisions-governance] missing sole authoritative decisions file `docs/DECISIONS.md`")
+        return
+    if not agents_path.is_file() or "docs/DECISIONS.md" not in agents_path.read_text(encoding="utf-8"):
+        errors.append("[H14:decisions-governance] `AGENTS.md` must explicitly reference `docs/DECISIONS.md`")
+    txt = decisions_path.read_text(encoding="utf-8")
+    if len(txt.strip()) < 200:
+        errors.append("[H14:decisions-governance] `docs/DECISIONS.md` appears empty or truncated")
+    # Headings inside DECISIONS.md must stay strictly normative (no pros/cons, debates, or old proposals).
+    forbidden_heading_rx = re.compile(
+        r"^#{1,6}\s+.*(?:\bpros\b|\bcons\b|\btrade[- ]?offs?\b|\bcomparison\b|\bdiscussion\b|\bdebate\b|"
+        r"\brejected\b|\bsuperseded\b|\bold proposal\b|\boption\s+[ab12]\b|优劣|对比|讨论|旧方案|已废弃方案)",
+        re.I | re.M,
+    )
+    for m in forbidden_heading_rx.finditer(txt):
+        lineno = txt.count("\n", 0, m.start()) + 1
+        errors.append(
+            f"[H14:decisions-governance] docs/DECISIONS.md:{lineno}: non-normative heading `{m.group(0).strip()}` "
+            "(move discussions/comparisons/old proposals to docs/decision-log.md)"
+        )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -393,6 +421,7 @@ def main() -> int:
     check_batch_d_single_source_rt_and_bpe(errors)
     check_no_tracked_wasm_binaries(errors)
     check_stdlib_oop_api_norm(errors)
+    check_decisions_governance(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -404,7 +433,7 @@ def main() -> int:
         "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
         "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
-        "0 tracked .wasm binaries, canonical stdlib OOP APIs)"
+        "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance)"
     )
     return 0
 

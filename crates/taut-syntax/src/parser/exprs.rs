@@ -1498,12 +1498,16 @@ impl Parser {
             TokenKind::Break => self.parse_break_expr(tok.span),
             TokenKind::Continue => self.parse_continue_expr(tok.span),
             TokenKind::Ident(s) => {
-                // Contextual `loop [invariant ...] { ... }` expression
+                // Retired `loop { ... }` syntax (D-02): guide users to canonical `while true { ... }`
+                // while keeping `loop` usable as a regular identifier.
                 if s == "loop"
                     && (self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
                         || matches!(&self.peek_ahead_non_nl(1).kind, TokenKind::Ident(k) if k == "invariant"))
                 {
-                    return self.parse_loop_expr(None, tok.span);
+                    return Err(ParseError {
+                        message: "`loop { ... }` has been retired (D-02); use `while true { ... }` instead".into(),
+                        span: tok.span,
+                    });
                 }
                 // Contextual postcondition `old(expr)` (ordinary variable `old` remains a plain Ident!).
                 if s == "old" && self.peek_ahead_non_nl(1).kind == TokenKind::LParen {

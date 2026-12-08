@@ -24,17 +24,34 @@ impl NodeId {
     }
 }
 
-/// Source and macro/comptime expansion provenance for a `NodeId`.
+/// Structured origin tag for synthetic AST nodes produced by frontend expansion or desugaring (`D-03`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DesugarOrigin {
+    MacroExpansion,
+    ComptimeEval,
+    Derive,
+    RecordUpdate,
+    CompoundAssign,
+    LetTuple,
+    ForLoop,
+    TryOp,
+    Bitfield,
+}
+
+/// Source and macro/comptime/desugar provenance for a `NodeId`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeProvenance {
     /// Original source span where this node's syntax came from.
     pub origin_span: Span,
-    /// When produced by macro / `comptime` / `@derive` expansion, the invocation/trigger span.
+    /// When produced by macro / `comptime` / `@derive` / desugar expansion, the invocation/trigger span.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expansion_call_span: Option<Span>,
     /// Parent expansion `NodeId` for nested macro expansions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expansion_parent: Option<NodeId>,
+    /// Structured frontend desugaring/expansion origin so diagnostics report user-authored syntax.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desugar_origin: Option<DesugarOrigin>,
 }
 
 /// Unique key attributing a verified safety proof to an exact AST operation AND (when generic)
@@ -215,6 +232,7 @@ struct NodeIdAssigner {
     new_prov: BTreeMap<NodeId, NodeProvenance>,
     active_expansion_call_span: Option<Span>,
     active_expansion_parent: Option<NodeId>,
+    active_desugar_origin: Option<DesugarOrigin>,
 }
 
 impl NodeIdAssigner {
@@ -225,6 +243,7 @@ impl NodeIdAssigner {
             new_prov: BTreeMap::new(),
             active_expansion_call_span: None,
             active_expansion_parent: None,
+            active_desugar_origin: None,
         }
     }
 
@@ -238,6 +257,7 @@ impl NodeIdAssigner {
                     origin_span: span,
                     expansion_call_span: Some(call_span),
                     expansion_parent: self.active_expansion_parent,
+                    desugar_origin: self.active_desugar_origin,
                 },
             );
         } else if prev_id.is_valid() {
@@ -584,14 +604,6 @@ impl NodeIdAssigner {
                     self.visit_expr(&mut arm.body);
                 }
             }
-            ExprKind::Loop {
-                invariants, body, ..
-            } => {
-                for inv in invariants {
-                    self.visit_expr(inv);
-                }
-                self.visit_block(body);
-            }
             ExprKind::Quantifier {
                 triggers,
                 lo,
@@ -641,12 +653,32 @@ pub fn mark_expanded_expr_provenance(
     prov_out: &mut BTreeMap<NodeId, NodeProvenance>,
     next_temp_id: &mut u32,
 ) {
+    mark_desugared_expr_provenance(
+        expr,
+        call_span,
+        parent,
+        Some(DesugarOrigin::MacroExpansion),
+        prov_out,
+        next_temp_id,
+    );
+}
+
+/// Tags every `Expr` and `Stmt::Assign` inside a desugared/expanded `Expr` with an explicit `DesugarOrigin`.
+pub fn mark_desugared_expr_provenance(
+    expr: &mut Expr,
+    call_span: Span,
+    parent: Option<NodeId>,
+    origin: Option<DesugarOrigin>,
+    prov_out: &mut BTreeMap<NodeId, NodeProvenance>,
+    next_temp_id: &mut u32,
+) {
     let mut assigner = NodeIdAssigner {
         next: *next_temp_id,
         old_prov: BTreeMap::new(),
         new_prov: BTreeMap::new(),
         active_expansion_call_span: Some(call_span),
         active_expansion_parent: parent,
+        active_desugar_origin: origin,
     };
     assigner.visit_expr(expr);
     *next_temp_id = assigner.next;
@@ -668,6 +700,7 @@ pub fn mark_expanded_items_provenance(
         new_prov: BTreeMap::new(),
         active_expansion_call_span: Some(call_span),
         active_expansion_parent: parent,
+        active_desugar_origin: Some(DesugarOrigin::MacroExpansion),
     };
     for it in items {
         assigner.visit_item(it);
@@ -1016,14 +1049,6 @@ impl NodeIdCollector {
                     }
                     self.visit_expr(&arm.body);
                 }
-            }
-            ExprKind::Loop {
-                invariants, body, ..
-            } => {
-                for inv in invariants {
-                    self.visit_expr(inv);
-                }
-                self.visit_block(body);
             }
             ExprKind::Quantifier {
                 triggers,

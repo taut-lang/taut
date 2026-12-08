@@ -1,0 +1,132 @@
+# Taut Architectural & Formal Verification Decisions
+
+> **Sole Authoritative Decisions Document** — Referenced by [`AGENTS.md`](../AGENTS.md).
+> Every rule below is an active, finalized, normative engineering decision enforced by the compiler, test suite, and CI hygiene gates. Any agent or contributor modifying Taut MUST conform to every rule in this file.
+
+---
+
+## 1. Language Core & Syntax Surface
+
+### D-01 · Minimal Core Keyword Set & Contextual Domain Syntax
+- The lexer reserves **36 core hard keywords** only:
+  - Declarations & modules: `import`, `as`, `pub`, `type`, `record`, `enum`, `interface`, `impl`, `fn`, `const`, `extern`, `union` (12)
+  - Effects & modifiers: `pure`, `async`, `await`, `unsafe`, `inout`, `comptime`, `dyn` (7)
+  - Control flow & bindings: `let`, `var`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `match`, `return`, `defer` (12)
+  - Contracts & literals: `where`, `assert`, `mutate`, `true`, `false` (5)
+- Contracts, quantifiers, metaprogramming, and Layer-3 proofs use **contextual keywords** (`requires`, `ensures`, `invariant`, `decreases`, `old`, `forall`, `exists`, `ghost`, `linear`, `macro`, `quote`, `attr`, `discard`, `proof`, `by`) and **namespaced attributes** (`@gpu.*`, `@mem.*`, `@ffi.*`, `@verify.*`, `@lock.*`, `@sync.*`, `@evolve.*`, `@proof.*`, `@web.*`, `@db.*`, `@ddl.*`).
+- Zero new lexer hard keywords may be added for domain libraries or formal proof extensions.
+
+### D-02 · Single Orthogonal Syntax & API Style Norm
+- **Infinite loops**: `while true { ... }` is the sole canonical form. `loop { ... }` (`ExprKind::Loop`) does not exist in the language AST or parser.
+- **Standalone discard**: `discard expr` is the sole canonical discard syntax.
+- **Bitfields**: C-style `: N` bit-width fields on `record` (with `@ffi.repr(UInt8|UInt16|UInt32|UInt64)` for register-packed bitfields or `@ffi.repr(C)` for mixed C-ABI records) are the sole syntax.
+- **OOP vs Procedural stdlib norm**:
+  - Type-owned and stateful APIs live in `impl Type` (`Type.new(...)`, `val.method(...)`). Never expose 1:1 procedural mirrors for types with an `impl` block (`H13`).
+  - Stateless pure algorithms (`math.*`, `algo.*`, `crypto.*`, `base64.*`) and cross-type generic entry points (`json.encode[T]`, `json.decode[T]`) stay free functions.
+  - Low-level `StdIntrinsic` builtins are restricted exclusively to `std/` (`H10`).
+  - `std/` remains minimal and additive-only; high-velocity domain frameworks live in `packages/*`.
+
+### D-03 · Post-Expansion AST Closure & Lossless Desugaring Provenance
+- `taut_syntax::expand_program()` is the mandatory single frontend expansion entrypoint (`@cfg` -> `comptime`/macros -> `@derive` -> frontend desugaring -> `assign_node_ids`).
+- After `expand_program()`, **post-expansion AST closure** is enforced fail-closed (`assert_post_expansion_closed`):
+  - Zero `Item::{Macro, MacroCall, ComptimeBlock}` may remain in `program.items` (definitions move to `program.comptime_items` for IDE/LSP navigation only).
+  - Zero `ExprKind::{Comptime, ComptimeIf, ComptimeFor, MacroCall, QuoteExpr, QuoteItems, RecordUpdate}` may remain in any concrete (non-generic) function, `const`, or `record` default.
+- Every AST node synthesized by macro expansion, `@derive`, or frontend desugaring carries exact source `Span` and structured `DesugarOrigin` metadata in `NodeProvenance` / MIR metadata so diagnostics always report the user-authored syntax and source location.
+
+---
+
+## 2. Compilation Pipeline & Single Semantic Chokepoint
+
+### D-04 · Strict Acyclic Crate Layering
+- Workspace dependency edges strictly flow downward:
+  - Roots (zero internal deps): `taut-syntax` (`serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`), `taut-wasm-client`, `taut-llm`.
+  - Front-end & IR: `taut-pkg`, `taut-mir` -> `[taut-syntax]`.
+  - Proof & Verification: `taut-prove` -> `[taut-syntax, taut-mir]`; `taut-verify` -> `[taut-syntax, taut-mir, taut-prove]`.
+  - Lowering & Targets: `taut-gpu` -> `[taut-syntax]`; `taut-lower` -> `[taut-syntax]`; `taut-rt` -> `[taut-rt-src]`; `taut-codegen` -> `[taut-syntax, taut-rt, taut-lower]`; `taut-llvm` -> `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]`.
+  - Tools & Entrypoints: `taut-wasm-playground` -> `[taut-syntax, taut-mir, taut-verify]` (stdlib loaded purely in-memory via `virtual_std`); `taut-cli` gates Cranelift behind `default = ["jit"]` so `--no-default-features` always builds cleanly.
+- Reverse edges (`taut-verify` in `taut-gpu`/`taut-lower`/`taut-codegen`, `taut-rt` in `taut-llvm`, filesystem/JSON/SHA2 in `taut-syntax`) are strictly prohibited.
+
+### D-05 · `VerifiedHir` as Frontend Semantic Source of Truth
+- `taut-verify` owns all name/method/generic/index/ghost resolution and stores it in `taut_syntax::VerifiedHir`.
+- Backends consume verified programs exclusively via `CheckReport::verified_hir()` (`ok == true`); LSP partial-program recovery consumes `CheckReport::semantic.hir`.
+- All safety proofs and liveness/ownership optimizations are keyed exclusively by `ProofKey { node_id, inst }` / `NodeId` (`NodeId::DUMMY` always fails closed). Raw `span.start` keys are strictly forbidden.
+
+### D-06 · Typed SSA MIR (`taut-mir`) as the Unified Post-Desugar Semantic Chokepoint
+- Frontend verification checks local typing, refinement surfaces, trait/module resolution, and C-ABI layout; path-sensitive CFG safety audits (`linear` resource consumption/leaks, unsealed `record ... where` escape, `Tot`/`Div` loop/call-graph termination), MIR verification (M3/M5), reference evaluation (`eval_mir_fn`), and progressive AOT codegen converge on **Typed SSA MIR** (`taut-mir`).
+- Pure syntax sugars (`RecordUpdate`, compound assignments `AssignOp::{AddSet..ShrSet}` with single lvalue subexpression evaluation, `Stmt::LetTuple`, and `Item::Bitfield` lowering) normalize cleanly before downstream MIR verification and codegen while preserving source `Span` and `DesugarOrigin`.
+- Progressive single-source **`taut-mir` -> LLVM AOT** lowering (`crates/taut-llvm/src/llvm_aot/mir_lower.rs`) is enabled by default for all supported MIR constructs (scalars, control flow, stack records, local lists, tuples, pure enums) and fails closed to AST lowering only outside that verified subset.
+
+### D-07 · Single-Source C11 Runtime & Cross-Platform Parity
+- Target C11 runtime files live exclusively in `crates/taut-rt-src/c/` (`H11`). `taut-rt` (JIT) and `taut-llvm` (AOT) compile and link the exact same C11 sources.
+- Native AOT codegen supports macOS, Linux, Windows MSVC (`.exe`, `/LIBPATH:`, `*.lib`, `/OPT:REF`, `ws2_32.lib`/`bcrypt.lib`), and Wasm32 (preserving exported entry points across dead-function pruning).
+- Compiled `.wasm` artifacts are never committed to Git (`H12`); CI and Pages build them from source.
+- Execution backends (`--backend auto|jit|aot|mir`) must maintain exact semantic parity; `--backend=mir` validates full eligibility upfront before executing any statement.
+
+---
+
+## 3. Arithmetic, Memory & Resource Semantics
+
+### D-08 · All-8-Width Checked Overflow & Ghost $\mathbb{Z}$ Separation
+- Runtime integer arithmetic across all 8 widths (`Int8`, `UInt8`, `Int16`, `UInt16`, `Int32`, `UInt32`, `Int64`/`Int`/`ISize`, `UInt64`/`USize`) defaults to **checked overflow (`checked_overflow = true`)** trapping deterministically on overflow, division by zero, `MIN / -1`, and out-of-range shifts, with identical semantics across MIR Eval, Cranelift JIT, LLVM AOT, and Wasm32.
+- Overflow/bounds/division checks are elided **only** when statically discharged by a verified `ProofKey`.
+- Explicit wraparound and saturating arithmetic use `.wrapping_add`/`.wrapping_sub`/`.wrapping_mul` and `.saturating_add`/`.saturating_sub`.
+- `UInt64` division (`/`), modulo (`%`), and right shift (`>>`) execute with native unsigned 64-bit semantics across all backends including `taut-mir::eval`.
+- Specification and `ghost` contexts reason over exact unbounded mathematical integers ($\mathbb{Z}$); runtime fixed-width integer bounds are enforced independently at runtime boundaries.
+
+### D-09 · MVS, Perceus RC & Zero-Leak Verification
+- Taut uses Mutable Value Semantics (MVS) with Perceus reference counting, `NodeId`-keyed Last-Use Move optimization, stack promotion / SROA, and FBIP drop-reuse pairing (`@mem.fip`).
+- All runtime execution parity suites enforce **zero reference-count leaks (`live_objects == 0`)** at program exit.
+- OS/network/database resource handles implement idempotent `ops.Drop` (guarded by `AtomicInt`), `is_open()`, and explicit `.close()`.
+
+### D-10 · Linear Types, Typestate & Stage-3 Linear IR Sealing Gate
+- `linear record` values (including values wrapped inside `enum` variants, `Result`/`Option`, tuples, `?` propagation, and loop `break`/`continue`) MUST be consumed exactly once along every CFG path (`E0821`).
+- Self-hosted Stage-3 IR emission enforces a live linear typestate gate (`UnsealedIrModule` -> `UnsealedIrModule::seal()` -> `SealedIrModule where ...` -> `finish_verified_ir`), maintaining bit-exact Stage-3 $\leftrightarrow$ Stage-4 fixed-point equivalence (`SHA-256(.ll)` and `SHA-256(.o)`).
+
+---
+
+## 4. Formal Verification & 4-Pillar Meta-Verification Stack
+
+### D-11 · Zero-Dep Fail-Closed L0 Proof Kernel (6 Theories, $\ge 95\%$ Certification)
+- `taut-prove::proof_kernel` is zero-external-dependency, WASM-compatible, and deterministically re-checkable without Z3 across 6 theories: `FarkasUnsat` (LIA), `EufUnsat` (congruence closure), `BvBoundsUnsat` (exact `i128` BV), `FloatIntervalUnsat` (IEEE-754 affine/interval envelopes), `ArraySelectStoreUnsat` (McCarthy read-over-write), and `AletheUnsat` (L1 proof checker).
+- Fake or placeholder proof certificates are strictly prohibited. Every L0 safety proof discharges through real kernel rules with an enforced $\ge 95\%$ real kernel certification floor.
+- Unproven obligations always fail closed; bounded model checking (`@verify.model_check`) fails closed with `Unknown` upon hitting `max_depth` or `max_states`.
+
+### D-12 · Zero-Solver L1 Alethe Replay & Self-Hosted Reference Kernel
+- L1 SMT proofs export in Alethe format and replay offline through `taut-prove::alethe` (`--solver alethe`) and an independent external auditor with zero Z3 dependency.
+- The standalone pure-Taut reference kernel (`packages/taut-math-proofs/proof_kernel_ref.taut`) is continuously differential-tested 3-way (Rust kernel $\equiv$ MIR Eval $\equiv$ AOT binary).
+- Completed Lean 4 proof exports (`taut verify-proofs --solver lean4`) reject `sorry`, `admit`, `axiom`, `unsafe`, `implemented_by`, `native_decide`, or tampered SHA-256 fail-closed.
+
+### D-13 · Layer-2 Ghost & Layer-3 Dependent Proof Isolation (0-Byte Runtime Erasure)
+- Layer-2 ghost primitives (`GhostSeq`, `GhostMap`, `GhostSet`, `GhostMultiset`, `ghost linear record`, `assert P by { ... }`, `reveal(...)`, bounded/unbounded quantifiers) enforce strict ghost non-interference (`E0703`), scoped `reveal(...)`, and `@verify.opaque` isolation.
+- Layer-3 dependent proofs (`proof fn`, `proof { ... }`, `by { ... }` LCF tactics, `@proof.inductive` with strict positivity and auto `<Name>.rec`, universe-polymorphic `Type[u]`, Iris-style concurrent separation logic `E0754`–`E0758`) strictly require `import std.proof` (`E0750`), re-check every tactic output through `taut-prove::dep_kernel`, and erase to **0 bytes / 0 symbols** in every runtime backend.
+
+### D-14 · Pre-`O2` & Post-`O2` LLVM Translation Validation
+- `taut build --validate-lowering` validates bit-for-bit `QF_BV` equivalence between MIR and LLVM IR both pre-optimization and post-`O2` (`opt`/`clang -O2`), covering exact 64-bit and narrow integer (`i8`/`u8`/`i16`/`u16`/`i32`/`u32`) casts and operations, failing closed with a concrete counterexample on any mismatch.
+
+### D-15 · GPU Static Safety Proofs
+- `@gpu.kernel` functions are statically verified before shader emission for:
+  - In-bounds buffer accesses;
+  - `E0842`: barrier uniformity (no `gpu_barrier()`/`gpu_simd_barrier()` under thread-divergent conditions);
+  - `E0843`: disjoint global writes across threads;
+  - `E0845`: intra-workgroup shared-memory race freedom across barrier epochs.
+- All host GPU dispatches route through `std/gpu/common/hal.taut` (`gpu_dispatch`); raw `tn_gpu_dispatch` calls outside the HAL are forbidden (`H2`).
+
+---
+
+## 5. Completeness Governance, Cache Soundness & CI Gates
+
+### D-16 · Layered Completeness Auditor v2
+- Compiler and formal-verification completeness is governed by a two-layer automated auditor (`taut audit-completeness` + `docs/completeness-matrix.md`):
+  1. **Frontend & Registry Layer (1-Way 100% Exhaustive + Positive/Negative Controls)**:
+     - Zero-wildcard (`#[deny(unreachable_patterns)]`) exhaustive classification of all core AST/IR/Kernel/SIMD enums (`Item`, `TypeExpr`, `ScalarKind`, `SimdKind`, `Stmt`, `AssignOp`, `ExprKind`, `Pattern`, `BinOp`, `UnOp`, `MirInst`, `MirTerminator`, `KernelRule`) across all compiler/verification layers;
+     - Full Cartesian `ScalarKind × Op` integer & float tables;
+     - All `BuiltinDecl` entries × backend targets, all `CoreSyscallSpec` entries $\leftrightarrow$ C11 runtime symbols & Perceus `returns_rc` parity, all domain attributes, live negative-control (`compile_fail`) coverage across diagnostic error code families, `GPU subset × 6 GPU backends`, `db.rs` incremental cache invalidation matrix, `taut fmt` AST round-trip idempotence, and the `std/` module coverage ledger.
+  2. **MIR Core Layer (2-Way Pairwise Covering Array + 4-Way Parity + Zero-Leak RC)**:
+     - Deterministic 2-way pairwise covering array across orthogonal MIR dimensions with an explicit mutual-exclusion table (illegal pairs assert `must_fail(expected_code)`).
+     - Legal pairs run in-process `AST Verify + MIR M3/M5 + MIR Eval == Cranelift JIT` with mandatory Perceus `live_objects == 0` plus single-batch `LLVM AOT -O2 + Post-O2 TV`, keeping PR CI overhead under 10 seconds.
+     - `taut audit-completeness --deep` provides deterministic seeded nested differential/metamorphic fuzzing.
+
+### D-17 · Fail-Closed Incremental Cache & Mandatory Hygiene Gates
+- Any change to serialized `VerifiedHir` or proof cache format MUST bump `VERIFY_CACHE_VERSION` / `FN_VERIFY_CACHE_VERSION` in `crates/taut-verify/src/db.rs`.
+- Upstream declaration mutations (`const`, `type ... where`, `record ... where`, `enum`, `interface`, `impl`, `extern fn`, inferred purity, and `modifies` frame summaries) MUST invalidate downstream verification caches.
+- Every PR MUST pass `scripts/audit_hygiene.py` (`H1`–`H14`), `scripts/sync_site.py --check`, `scripts/verify_site_and_examples.py`, `cargo check -p taut-cli --no-default-features`, `cargo test --workspace`, `taut check --workspace`, `taut fmt --check std packages`, `taut audit-completeness --check-doc docs/completeness-matrix.md`, and `examples/bootstrap/stage3/verify_fixed_point.sh`.

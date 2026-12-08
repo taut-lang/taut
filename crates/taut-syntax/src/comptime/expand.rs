@@ -199,7 +199,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
         }
     }
     program.items = kept;
-    expand_record_updates(program);
+    expand_record_updates(program, &mut prov_out, &mut next_prov_id);
     program.node_provenance = prov_out;
     crate::assign_node_ids(program);
     Ok(())
@@ -1168,12 +1168,6 @@ fn subst_spec_in_expr(
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             subst_spec_in_block(b, subst, csubst);
         }
-        ExprKind::Loop { invariants, body, .. } => {
-            for inv in invariants {
-                subst_spec_in_expr(inv, subst, csubst);
-            }
-            subst_spec_in_block(body, subst, csubst);
-        }
         ExprKind::ComptimeFor { iter, body, .. } => {
             subst_spec_in_expr(iter, subst, csubst);
             subst_spec_in_block(body, subst, csubst);
@@ -1322,7 +1316,11 @@ fn expand_gpu_specializations(program: &mut Program) -> Result<(), String> {
 /// once all record and bitfield definitions (including comptime-generated and imported ones)
 /// are present. Preserves single evaluation of `base`, full `where` invariant verification,
 /// LLVM stack promotion / SROA, Perceus RC balance, and GPU shader compatibility.
-fn expand_record_updates(program: &mut Program) {
+fn expand_record_updates(
+    program: &mut Program,
+    prov_out: &mut BTreeMap<NodeId, NodeProvenance>,
+    next_prov_id: &mut u32,
+) {
     struct RecFieldInfo {
         is_generic: bool,
         field_names: Vec<String>,
@@ -1353,6 +1351,8 @@ fn expand_record_updates(program: &mut Program) {
         rec_by_name: &BTreeMap<String, RecFieldInfo>,
         self_rec: Option<&str>,
         counter: &mut usize,
+        prov_out: &mut BTreeMap<NodeId, NodeProvenance>,
+        next_prov_id: &mut u32,
     ) {
         let sp = expr.span;
         match &mut expr.kind {
@@ -1372,9 +1372,9 @@ fn expand_record_updates(program: &mut Program) {
                 } else {
                     name
                 };
-                desugar_expr(&mut base, rec_by_name, self_rec, counter);
+                desugar_expr(&mut base, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 for (_, v) in &mut fields {
-                    desugar_expr(v, rec_by_name, self_rec, counter);
+                    desugar_expr(v, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 let tmp = format!("__rec_upd_{}", *counter);
                 *counter += 1;
@@ -1432,11 +1432,19 @@ fn expand_record_updates(program: &mut Program) {
                      id: Default::default() })),
                     span: sp,
                 });
+                crate::mark_desugared_expr_provenance(
+                    expr,
+                    sp,
+                    None,
+                    Some(crate::DesugarOrigin::RecordUpdate),
+                    prov_out,
+                    next_prov_id,
+                );
             }
             ExprKind::Binary { left, right, .. }
             | ExprKind::Range { start: left, end: right } => {
-                desugar_expr(left, rec_by_name, self_rec, counter);
-                desugar_expr(right, rec_by_name, self_rec, counter);
+                desugar_expr(left, rec_by_name, self_rec, counter, prov_out, next_prov_id);
+                desugar_expr(right, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             ExprKind::Unary { expr: inner, .. }
             | ExprKind::Old(inner)
@@ -1448,63 +1456,57 @@ fn expand_record_updates(program: &mut Program) {
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::TryCast { expr: inner, .. }
             | ExprKind::GenericInst { expr: inner, .. } => {
-                desugar_expr(inner, rec_by_name, self_rec, counter);
+                desugar_expr(inner, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             ExprKind::Index { target, index } => {
-                desugar_expr(target, rec_by_name, self_rec, counter);
-                desugar_expr(index, rec_by_name, self_rec, counter);
+                desugar_expr(target, rec_by_name, self_rec, counter, prov_out, next_prov_id);
+                desugar_expr(index, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             ExprKind::Call { callee, args } => {
-                desugar_expr(callee, rec_by_name, self_rec, counter);
+                desugar_expr(callee, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 for a in args {
-                    desugar_expr(&mut a.value, rec_by_name, self_rec, counter);
+                    desugar_expr(&mut a.value, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
             }
             ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::List(args) => {
                 for a in args {
-                    desugar_expr(a, rec_by_name, self_rec, counter);
+                    desugar_expr(a, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
             }
             ExprKind::RecordLit { fields, .. } => {
                 for (_, v) in fields {
-                    desugar_expr(v, rec_by_name, self_rec, counter);
+                    desugar_expr(v, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
             }
             ExprKind::Lambda { body, .. } => {
-                desugar_expr(body, rec_by_name, self_rec, counter);
+                desugar_expr(body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             ExprKind::If { cond, then_block, else_branch }
             | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-                desugar_expr(cond, rec_by_name, self_rec, counter);
-                desugar_block(then_block, rec_by_name, self_rec, counter);
+                desugar_expr(cond, rec_by_name, self_rec, counter, prov_out, next_prov_id);
+                desugar_block(then_block, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 if let Some(eb) = else_branch {
-                    desugar_expr(eb, rec_by_name, self_rec, counter);
+                    desugar_expr(eb, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                desugar_expr(scrutinee, rec_by_name, self_rec, counter);
+                desugar_expr(scrutinee, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 for arm in arms {
                     if let Some(g) = &mut arm.guard {
-                        desugar_expr(g, rec_by_name, self_rec, counter);
+                        desugar_expr(g, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                     }
-                    desugar_expr(&mut arm.body, rec_by_name, self_rec, counter);
+                    desugar_expr(&mut arm.body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-                desugar_block(b, rec_by_name, self_rec, counter);
-            }
-            ExprKind::Loop { invariants, body, .. } => {
-                for inv in invariants {
-                    desugar_expr(inv, rec_by_name, self_rec, counter);
-                }
-                desugar_block(body, rec_by_name, self_rec, counter);
+                desugar_block(b, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             ExprKind::ComptimeFor { iter, body, .. } => {
-                desugar_expr(iter, rec_by_name, self_rec, counter);
-                desugar_block(body, rec_by_name, self_rec, counter);
+                desugar_expr(iter, rec_by_name, self_rec, counter, prov_out, next_prov_id);
+                desugar_block(body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             ExprKind::Quantifier { body, .. } => {
-                desugar_expr(body, rec_by_name, self_rec, counter);
+                desugar_expr(body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             _ => {}
         }
@@ -1515,50 +1517,52 @@ fn expand_record_updates(program: &mut Program) {
         rec_by_name: &BTreeMap<String, RecFieldInfo>,
         self_rec: Option<&str>,
         counter: &mut usize,
+        prov_out: &mut BTreeMap<NodeId, NodeProvenance>,
+        next_prov_id: &mut u32,
     ) {
         for stmt in &mut blk.stmts {
             match stmt {
                 Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
-                    desugar_expr(value, rec_by_name, self_rec, counter);
+                    desugar_expr(value, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::Assign { target, value, .. } => {
-                    desugar_expr(target, rec_by_name, self_rec, counter);
-                    desugar_expr(value, rec_by_name, self_rec, counter);
+                    desugar_expr(target, rec_by_name, self_rec, counter, prov_out, next_prov_id);
+                    desugar_expr(value, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::Return { value: Some(v), .. } => {
-                    desugar_expr(v, rec_by_name, self_rec, counter);
+                    desugar_expr(v, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::Break { value: Some(v), .. } => {
-                    desugar_expr(v, rec_by_name, self_rec, counter);
+                    desugar_expr(v, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::Assert { cond, .. } => {
-                    desugar_expr(cond, rec_by_name, self_rec, counter);
+                    desugar_expr(cond, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::Expr { expr, .. } => {
-                    desugar_expr(expr, rec_by_name, self_rec, counter);
+                    desugar_expr(expr, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::Mutate { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Phase { body, .. }
                 | Stmt::Ghost { body, .. } => {
-                    desugar_block(body, rec_by_name, self_rec, counter);
+                    desugar_block(body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::While { cond, invariants, decreases, body, .. } => {
-                    desugar_expr(cond, rec_by_name, self_rec, counter);
+                    desugar_expr(cond, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                     for inv in invariants {
-                        desugar_expr(inv, rec_by_name, self_rec, counter);
+                        desugar_expr(inv, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                     }
                     if let Some(d) = decreases {
-                        desugar_expr(d, rec_by_name, self_rec, counter);
+                        desugar_expr(d, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                     }
-                    desugar_block(body, rec_by_name, self_rec, counter);
+                    desugar_block(body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::For { iter, step, body, .. } => {
-                    desugar_expr(iter, rec_by_name, self_rec, counter);
+                    desugar_expr(iter, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                     if let Some(st) = step {
-                        desugar_expr(st, rec_by_name, self_rec, counter);
+                        desugar_expr(st, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                     }
-                    desugar_block(body, rec_by_name, self_rec, counter);
+                    desugar_block(body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::Return { value: None, .. }
                 | Stmt::Break { value: None, .. }
@@ -1566,7 +1570,7 @@ fn expand_record_updates(program: &mut Program) {
             }
         }
         if let Some(tail) = &mut blk.tail {
-            desugar_expr(tail, rec_by_name, self_rec, counter);
+            desugar_expr(tail, rec_by_name, self_rec, counter, prov_out, next_prov_id);
         }
     }
 
@@ -1575,42 +1579,44 @@ fn expand_record_updates(program: &mut Program) {
         rec_by_name: &BTreeMap<String, RecFieldInfo>,
         self_rec: Option<&str>,
         counter: &mut usize,
+        prov_out: &mut BTreeMap<NodeId, NodeProvenance>,
+        next_prov_id: &mut u32,
     ) {
         for p in &mut f.params {
             if let Some(d) = &mut p.default {
-                desugar_expr(d, rec_by_name, self_rec, counter);
+                desugar_expr(d, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             if let Some(pr) = &mut p.predicate {
-                desugar_expr(pr, rec_by_name, self_rec, counter);
+                desugar_expr(pr, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
         }
         for r in &mut f.requires {
-            desugar_expr(r, rec_by_name, self_rec, counter);
+            desugar_expr(r, rec_by_name, self_rec, counter, prov_out, next_prov_id);
         }
         for e in &mut f.ensures {
-            desugar_expr(e, rec_by_name, self_rec, counter);
+            desugar_expr(e, rec_by_name, self_rec, counter, prov_out, next_prov_id);
         }
-        desugar_block(&mut f.body, rec_by_name, self_rec, counter);
+        desugar_block(&mut f.body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
     }
 
     let mut counter = 0usize;
     for item in &mut program.items {
         match item {
-            Item::Fn(f) => desugar_fn(f, &rec_by_name, None, &mut counter),
+            Item::Fn(f) => desugar_fn(f, &rec_by_name, None, &mut counter, prov_out, next_prov_id),
             Item::Impl(imp) => {
                 let sname = match &imp.target_ty {
                     TypeExpr::Named { name, .. } => Some(name.as_str()),
                     _ => None,
                 };
                 for m in &mut imp.methods {
-                    desugar_fn(m, &rec_by_name, sname, &mut counter);
+                    desugar_fn(m, &rec_by_name, sname, &mut counter, prov_out, next_prov_id);
                 }
             }
-            Item::Const(c) => desugar_expr(&mut c.value, &rec_by_name, None, &mut counter),
+            Item::Const(c) => desugar_expr(&mut c.value, &rec_by_name, None, &mut counter, prov_out, next_prov_id),
             Item::Record(r) => {
                 for f in &mut r.fields {
                     if let Some(d) = &mut f.default {
-                        desugar_expr(d, &rec_by_name, None, &mut counter);
+                        desugar_expr(d, &rec_by_name, None, &mut counter, prov_out, next_prov_id);
                     }
                 }
             }

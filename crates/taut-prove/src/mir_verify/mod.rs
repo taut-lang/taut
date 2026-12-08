@@ -524,12 +524,6 @@ pub(super) fn collect_direct_calls_in_expr(expr: &Expr, out: &mut BTreeSet<Strin
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             collect_direct_calls_in_block(b, out);
         }
-        ExprKind::Loop { invariants, body, .. } => {
-            for inv in invariants {
-                collect_direct_calls_in_expr(inv, out);
-            }
-            collect_direct_calls_in_block(body, out);
-        }
         ExprKind::Quantifier { lo, hi, body, .. } => {
             collect_direct_calls_in_expr(lo, out);
             collect_direct_calls_in_expr(hi, out);
@@ -933,9 +927,6 @@ pub(super) fn expr_has_loop_spec(expr: &Expr) -> bool {
         }
         ExprKind::Quantifier { lo, hi, body, .. } => {
             expr_has_loop_spec(lo) || expr_has_loop_spec(hi) || expr_has_loop_spec(body)
-        }
-        ExprKind::Loop { invariants, body, .. } => {
-            !invariants.is_empty() || block_has_loop_spec(body)
         }
         ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) => false,
     }

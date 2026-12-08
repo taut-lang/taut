@@ -792,9 +792,6 @@ fn walk_sep_expr(expr: &Expr, span: Span, state: &mut SepLogicState, diags: &mut
         ExprKind::Block(b) | ExprKind::Unsafe(b) => {
             walk_sep_block(b, state, diags);
         }
-        ExprKind::Loop { body, .. } => {
-            walk_sep_block(body, state, diags);
-        }
         _ => {}
     }
 }

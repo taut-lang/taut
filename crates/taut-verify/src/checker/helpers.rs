@@ -274,14 +274,6 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
             true
         }
         ExprKind::Block(blk) => rename_ident_in_block_checked(blk, old_name, new_name),
-        ExprKind::Loop { invariants, body, .. } => {
-            for inv in invariants {
-                if !rename_ident_in_expr_checked(inv, old_name, new_name) {
-                    return false;
-                }
-            }
-            rename_ident_in_block_checked(body, old_name, new_name)
-        }
         ExprKind::Match { scrutinee, arms } => {
             if !rename_ident_in_expr_checked(scrutinee, old_name, new_name) {
                 return false;

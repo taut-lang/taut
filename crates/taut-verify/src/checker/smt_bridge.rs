@@ -615,7 +615,6 @@ pub(super) fn block_has_unguarded_loop(blk: &Block) -> bool {
 
 fn expr_has_unguarded_loop(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Loop { .. } => true,
         ExprKind::Block(b) => block_has_unguarded_loop(b),
         ExprKind::If {
             cond,
@@ -799,9 +798,6 @@ fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 }
                 collect_direct_callees_expr(&a.body, out);
             }
-        }
-        ExprKind::Loop { body, .. } => {
-            collect_direct_callees_block(body, out);
         }
         ExprKind::Block(body) | ExprKind::Unsafe(body) => {
             collect_direct_callees_block(body, out);

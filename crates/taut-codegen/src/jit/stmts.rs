@@ -1098,60 +1098,8 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 self.lower_match(scrutinee, arms, true, expected_ty.or(fallback.as_ref()))
             }
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, true, expected_ty),
-            ExprKind::Loop { label, body, .. } => {
-                let is_rc = self.expr_produces_rc(expr)
-                    || expected_ty.is_some_and(|t| {
-                        is_rc_type_expr(t, self.alias_bases, self.record_names, self.enum_names)
-                    });
-                self.lower_loop(label.as_deref(), body, true, is_rc, expected_ty)
-            }
             _ => self.lower_expr_fresh(expr, expected_ty),
         }
-    }
-
-    pub(super) fn lower_loop(
-        &mut self,
-        label: Option<&str>,
-        body: &Block,
-        want_value: bool,
-        res_is_rc: bool,
-        expected_ty: Option<&TypeExpr>,
-    ) -> Result<Value, String> {
-        let res_var = if want_value {
-            let rv = self.builder.declare_var(types::I64);
-            let z = self.builder.ins().iconst(types::I64, 0);
-            self.builder.def_var(rv, z);
-            Some(rv)
-        } else {
-            None
-        };
-        let hdr = self.builder.create_block();
-        let exit_blk = self.builder.create_block();
-        self.builder.ins().jump(hdr, &[]);
-        self.builder.switch_to_block(hdr);
-        self.loop_stack.push(LoopCtx {
-            label: label.map(String::from),
-            hdr_blk: hdr,
-            exit_blk,
-            rc_scope_depth: self.rc_scopes.len(),
-            temp_scope_depth: self.temp_rc_scopes.len(),
-            res_var,
-            res_is_rc: want_value && res_is_rc,
-            res_expected: expected_ty.cloned(),
-        });
-        let _ = self.lower_block(body, false, None)?;
-        self.loop_stack.pop();
-        if !self.terminated {
-            self.builder.ins().jump(hdr, &[]);
-        }
-        self.terminated = false;
-        self.builder.seal_block(hdr);
-        self.builder.switch_to_block(exit_blk);
-        self.builder.seal_block(exit_blk);
-        Ok(match res_var {
-            Some(rv) => self.builder.use_var(rv),
-            None => self.builder.ins().iconst(types::I64, 0),
-        })
     }
 
     pub(super) fn lower_expr_discarded(&mut self, expr: &Expr) -> Result<Value, String> {
@@ -1163,7 +1111,6 @@ impl<'a, 'b> FnLower<'a, 'b> {
             } => self.lower_if(cond, then_block, else_branch.as_deref(), false, None),
             ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, false, None),
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, false, None),
-            ExprKind::Loop { label, body, .. } => self.lower_loop(label.as_deref(), body, false, false, None),
             _ => {
                 let mut temps = Vec::new();
                 let v = self.lower_expr_borrowed(expr, &mut temps)?;
@@ -1387,15 +1334,6 @@ impl<'a, 'b> FnLower<'a, 'b> {
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
                 let want_owned = self.expr_produces_rc(expr);
                 let v = self.lower_block(blk, want_owned, None)?;
-                if want_owned && !self.terminated {
-                    temps.push(v);
-                }
-                Ok(v)
-            }
-            ExprKind::Loop { label, body, .. } => {
-                let want_owned = self.expr_produces_rc(expr);
-                let inferred = want_owned.then(|| self.infer_expr_type(expr));
-                let v = self.lower_loop(label.as_deref(), body, true, want_owned, inferred.as_ref())?;
                 if want_owned && !self.terminated {
                     temps.push(v);
                 }

@@ -674,12 +674,6 @@ pub(super) fn rewrite_expr_bindings(
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             rewrite_block_bindings(b, bindings, vis, locals)
         }
-        ExprKind::Loop { invariants, body, .. } => {
-            for inv in invariants {
-                rewrite_expr_bindings(inv, bindings, vis, locals);
-            }
-            rewrite_block_bindings(body, bindings, vis, locals);
-        }
         _ => {}
     }
 }

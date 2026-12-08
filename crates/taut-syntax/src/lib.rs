@@ -3,6 +3,7 @@ pub mod builtins;
 pub mod cache;
 pub mod comptime;
 pub mod derive;
+pub mod desugar;
 pub mod fmt;
 pub mod gpu_ir;
 pub mod graph_calls;
@@ -23,6 +24,10 @@ pub use builtins::{
 };
 pub use comptime::{ComptimeContext, eval_comptime_in_fn, expand_comptime_and_macros};
 pub use derive::expand_derives;
+pub use desugar::{
+    assert_post_expansion_closed, compound_assign_binop, desugar_compound_assign,
+    desugar_let_tuple,
+};
 pub use fmt::format_taut_source;
 pub use gpu_ir::{
     GpuDispatchBinding, GpuDispatchContract, GpuFusionPlan, GpuGraphNode, GpuGraphPlan,
@@ -40,9 +45,9 @@ pub use literate::{
     is_literate_module_path, is_markdown_path,
 };
 pub use node_id::{
-    NodeId, NodeProvenance, ProofKey, ProofSet, assign_node_ids, collect_item_node_ids,
-    collect_program_node_spans, mark_expanded_expr_provenance, mark_expanded_items_provenance,
-    normalize_fn_node_ids,
+    DesugarOrigin, NodeId, NodeProvenance, ProofKey, ProofSet, assign_node_ids,
+    collect_item_node_ids, collect_program_node_spans, mark_desugared_expr_provenance,
+    mark_expanded_expr_provenance, mark_expanded_items_provenance, normalize_fn_node_ids,
 };
 pub use parser::{parse, parse_expr_str, parse_with_file_id, parse_with_recovery};
 pub use span::{ParseError, Span};
@@ -71,12 +76,13 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
 
 /// Canonical shared front-end expansion entrypoint used by `taut-pkg`, Playground, LSP, and lowering:
 /// evaluates `@cfg(...)`, expands `comptime`/macros (preserving provenance), expands `@derive(...)`,
-/// and assigns deterministic per-AST `NodeId`s.
+/// assigns deterministic per-AST `NodeId`s, and enforces post-expansion AST closure (`D-03`).
 pub fn expand_program(program: &mut Program) -> Result<(), String> {
     eval_cfg_attrs(program);
     comptime::expand_comptime_and_macros(program)?;
     expand_derives(program);
     assign_node_ids(program);
+    desugar::assert_post_expansion_closed(program)?;
     Ok(())
 }
 

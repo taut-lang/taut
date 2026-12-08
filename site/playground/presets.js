@@ -511,7 +511,7 @@ pub fn main() Int {
     title: "Modern Ergonomics & Bytes",
     pillar: "Systems & Comptime",
     defaultAction: "run",
-    description: "Zero-import `@derive(Eq, Default, Display)`, immortal `.rodata` `const` lookup tables, record shorthand (`Record { tag, label }`), `match` range (`b'0'..=b'9'`) & `@` binding patterns (`p @ Packet { tag = t, .. }`), labeled `'outer: loop { break 'outer val }`, nested in-place mutation (`mat[0].push(5)`, `mat[0][1] += 10`), `let ... else`, `??`, zero-import `Option`/`Result`/`List` combinators, `for (i, v) in xs.enumerate()` & `for` `invariant` contracts, bidirectional `Float32` literals, byte literals `b'A'`, `Bytes.{push,read}_u32_le`, open-ended slicing (`s[..5]`/`s[7..]`/`xs[1..]`), and `f\"{v:.2f}\"` live in-browser.",
+    description: "Zero-import `@derive(Eq, Default, Display)`, immortal `.rodata` `const` lookup tables, record shorthand (`Record { tag, label }`), `match` range (`b'0'..=b'9'`) & `@` binding patterns (`p @ Packet { tag = t, .. }`), labeled `'find: while true` breaks, nested in-place mutation (`mat[0].push(5)`, `mat[0][1] += 10`), `let ... else`, `??`, zero-import `Option`/`Result`/`List` combinators, `for (i, v) in xs.enumerate()` & `for` `invariant` contracts, bidirectional `Float32` literals, byte literals `b'A'`, `Bytes.{push,read}_u32_le`, open-ended slicing (`s[..5]`/`s[7..]`/`xs[1..]`), and `f\"{v:.2f}\"` live in-browser.",
     source: `// Modern Taut Ergonomics & Portable Systems Builtins (Zero Imports!)
 // Runs identically in Playground Shared-MIR, Cranelift JIT, LLVM AOT, and Wasm32!
 
@@ -554,7 +554,7 @@ pub fn main() Int {
         _ => 0
     }
     assert matched_bonus == 2
-    // Range & \`@\` patterns + labeled \`'find: loop { break 'find val }\` + nested in-place mutation
+    // Range & \`@\` patterns + labeled \`'find: while true\` + nested in-place mutation
     let cls = match b'7' as Int {
         b'0'..=b'9' => 1
         n @ 100..=110 => n - 90
@@ -566,12 +566,13 @@ pub fn main() Int {
     mat[0][1] += 10
     assert mat[0] == [1, 12, 5]
     var row_i = 0
-    let hit = 'find: loop {
+    var hit = -1
+    'find: while true {
         for j in 0..mat[row_i].len() {
-            if mat[row_i][j] == 12 { break 'find row_i * 10 + j }
+            if mat[row_i][j] == 12 { hit = row_i * 10 + j; break 'find }
         }
         row_i += 1
-        if row_i >= mat.len() { break 'find -1 }
+        if row_i >= mat.len() { break 'find }
     }
     assert hit == 1
     let opt Option[Text] = Some(plabel)

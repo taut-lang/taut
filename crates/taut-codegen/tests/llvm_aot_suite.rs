@@ -12244,19 +12244,22 @@ pure fn test_labeled_loops() Int {
     // i=2: j=0(20), j=1(21) => 41 (sum=63)
     // i=3: j=0(30), j=1 -> break 'outer! (sum=93)
 
-    // 2. `loop { break val }` expression returning an RC Text + nested labeled `'find: loop`
+    // 2. Labeled `'find: while true` assigning an RC Text + early labeled break
     var idx = 0
-    let found Text = 'find: loop {
+    var found Text = ""
+    'find: while true {
         var k = 0
         while k < 4 {
             if idx == 2 && k == 3 {
-                break 'find "hit"
+                found = "hit"
+                break 'find
             }
             k += 1
         }
         idx += 1
         if idx > 5 {
-            break 'find "miss"
+            found = "miss"
+            break 'find
         }
     }
     let found_score = if found == "hit" { 100 } else { -100 }

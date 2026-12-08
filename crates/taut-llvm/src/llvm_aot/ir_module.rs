@@ -1507,9 +1507,6 @@ fn compute_reachable_fn_names(
                     walk_expr(&arm.body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
                 }
             }
-            ExprKind::Loop { body, .. } => {
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
             ExprKind::Quantifier { lo, hi, body, .. } => {
                 walk_expr(lo, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
                 walk_expr(hi, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
