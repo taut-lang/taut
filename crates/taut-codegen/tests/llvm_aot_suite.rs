@@ -1697,12 +1697,23 @@ pub fn main() Int {
     });
     assert!(!bb0_moves_b0, "let y = b must NOT move b$0 when arm 0 reads b.v");
 
-    // Enum match: still Unsupported -> Fail-Closed empty move spans!
+    // Exhaustive enum match: lowered cleanly without Unsupported, and backward liveness MUST keep
+    // `b$0` live at `let y = b` (bb0) when arm A reads `b.v`!
     let f_en = ssa_mir.functions.iter().find(|f| f.name == "shadowed_rc_enum_match").unwrap();
-    assert!(taut_mir::has_unsupported_inst(f_en));
+    assert!(!taut_mir::has_unsupported_inst(f_en));
+    let en_bb0_moves_b0 = f_en.blocks[0].insts.iter().any(|inst| {
+        matches!(
+            inst,
+            taut_mir::MirInst::LoadLocal {
+                name,
+                is_last_use_move: true,
+                ..
+            } if name == "b$0"
+        )
+    });
     assert!(
-        f_en.last_use_move_spans.is_empty(),
-        "shadowed_rc_enum_match must not emit last-use move spans when MIR contains Unsupported"
+        !en_bb0_moves_b0,
+        "let y = b must NOT move b$0 when enum arm A reads b.v"
     );
 
     let pid = std::process::id();
@@ -6980,8 +6991,12 @@ pub fn main() Int {
         let _guard = PERCEUS_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let jit = taut_codegen::JitProgram::compile(&prog)
-            .unwrap_or_else(|e| panic!("JIT compile failed for phase3: {e}"));
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .unwrap_or_else(|e| panic!("JIT compile failed for phase3: {e}"));
         assert_eq!(jit.call_0("main").unwrap(), 1234);
     }
 
@@ -7200,8 +7215,12 @@ pub fn main() Int {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         taut_rt::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog)
-            .unwrap_or_else(|e| panic!("JIT compile failed for step1: {e}"));
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .unwrap_or_else(|e| panic!("JIT compile failed for step1: {e}"));
         assert_eq!(jit.call_0("main").unwrap(), 123);
         let stats = taut_rt::perceus::snapshot_stats();
         assert_eq!(stats.live_objects, 0, "step1 JIT leaked Perceus objects: {:?}", stats);
@@ -7415,8 +7434,12 @@ pub fn main() Int {{
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         taut_rt::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog)
-            .unwrap_or_else(|e| panic!("JIT compile failed for step2: {e}"));
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .unwrap_or_else(|e| panic!("JIT compile failed for step2: {e}"));
         assert_eq!(jit.call_0("main").unwrap(), 0);
         let stats = taut_rt::perceus::snapshot_stats();
         assert_eq!(stats.live_objects, 0, "step2 JIT leaked Perceus objects: {:?}", stats);
@@ -9216,22 +9239,22 @@ pub fn main() Int {{
     let eb_replay_src = format!(
         "{eb_base}
 pub fn main() Int {{
-    let r1 = replay(init_eb_reopen_bug(), {ce_reopen_lit})
+    let r1 = ops.replay(init_eb_reopen_bug(), {ce_reopen_lit})
     let hit_reopen = match r1 {{
         Ok(st) => if !st.rsv_settled && st.rsv_hold == 20 && st.available == 80 && is_eff_cancelled(st.effect_state) && is_rsv_active(st.rsv_status) {{ 1 }} else {{ 0 }}
         Err(_) => 0
     }}
-    let r2 = replay(init_eb_dup_settle_bug(), {ce_dup_lit})
+    let r2 = ops.replay(init_eb_dup_settle_bug(), {ce_dup_lit})
     let hit_dup = match r2 {{
         Ok(st) => if !ledger_sum_exact(st) && st.ledger_sum == 14 {{ 10 }} else {{ 0 }}
         Err(_) => 0
     }}
-    let r3 = replay(init_eb_safe(), {ce_dup_lit})
+    let r3 = ops.replay(init_eb_safe(), {ce_dup_lit})
     let safe_idemp = match r3 {{
         Ok(st) => if ledger_sum_exact(st) && balance_conservation(st) && st.ledger_sum == 7 {{ 100 }} else {{ 0 }}
         Err(_) => 0
     }}
-    let r4 = replay(init_eb_safe(), {ce_lasso_lit})
+    let r4 = ops.replay(init_eb_safe(), {ce_lasso_lit})
     let hit_lasso_non_terminal = match r4 {{
         Ok(st) => if effect_started(st) && !terminal_and_settled(st) && balance_conservation(st) {{ 1000 }} else {{ 0 }}
         Err(_) => 0
@@ -9248,11 +9271,18 @@ pub fn main() Int {{
     let eb_rprog = taut_pkg::load_package(&eb_tmp, taut_pkg::LoadMode::Production)
         .expect("load eb replay");
     let _ = fs::remove_file(&eb_tmp);
+    let eb_rep = taut_verify::check_program(&eb_rprog);
+    assert!(eb_rep.ok, "verify eb replay failed: {:?}", eb_rep.diagnostics);
     {
         let _guard = PERCEUS_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let jit = taut_codegen::JitProgram::compile(&eb_rprog).expect("JIT eb replay");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &eb_rprog,
+            Some(&eb_rep.mir.infallible_casts),
+            Some(&eb_rep.mir.hir),
+        )
+        .expect("JIT eb replay");
         assert_eq!(jit.call_0("main").unwrap(), 1111);
     }
     let eb_bin = std::env::temp_dir().join(format!("taut_eb_replay_{}", std::process::id()));
@@ -9446,7 +9476,12 @@ pub fn main() Int {{
         let _guard = PERCEUS_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("Cranelift JIT compile with ghost field");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&vrep.mir.infallible_casts),
+            vrep.verified_hir(),
+        )
+        .expect("Cranelift JIT compile with ghost field");
         let jit_fields = jit
             .runtime_record_fields("EffectBudget")
             .expect("EffectBudget runtime layout");
@@ -11227,7 +11262,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round5");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .expect("JIT compile round5");
         let ret = jit.call_0("main").expect("JIT main round5");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 100, "JIT returned wrong code {}", ret);
@@ -11384,7 +11424,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round6");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .expect("JIT compile round6");
         let ret = jit.call_0("main").expect("JIT main round6");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
@@ -11845,9 +11890,10 @@ pub fn main() Int {
 
     // 1. Lowered Shared-MIR interpreter
     {
-        let lowered = taut_lower::lower_interfaces::prepare_program_for_codegen_with_mir(
+        let lowered = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
             &prog,
-            Some(&rep.mir),
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
             |_| Ok(()),
         )
         .expect("prepare round8 batch A");
@@ -11861,7 +11907,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch A");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile round8 batch A");
         let ret = jit.call_0("main").expect("JIT main round8 batch A");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
@@ -12028,7 +12079,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch B");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(&rep.mir.hir),
+        )
+        .expect("JIT compile round8 batch B");
         let ret = jit.call_0("main").expect("JIT main round8 batch B");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 200, "JIT returned wrong code {}", ret);
@@ -12306,7 +12362,12 @@ pub fn main() Int {
     {
         let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         taut_codegen::perceus::reset_stats();
-        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile round8 batch C");
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile round8 batch C");
         let ret = jit.call_0("main").expect("JIT main round8 batch C");
         let stats = taut_codegen::perceus::snapshot_stats();
         assert_eq!(ret, 300, "JIT returned wrong code {}", ret);
@@ -12331,6 +12392,159 @@ pub fn main() Int {
         out,
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn milestone_l2_layer3_full_e2e_zero_byte_erasure_jit_aot_tv_and_lean4() {
+    let src = r#"
+import std.proof
+import std.proof.pcm
+
+pub proof fn nat_add_zero_e2e(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub pure fn order_atomic_step(a Int, b Int) Int
+    requires a >= 0 && a <= 10000
+    requires b >= 0 && b <= 10000
+    ensures result >= a
+{
+    ghost {
+        let p = pcm.new_prophecy()
+        pcm.pcm_auth_new("order_ledger", 100)
+        pcm.open_inv("order_inv")
+        pcm.pcm_auth_fpu_add("order_ledger", 1)
+        pcm.resolve_prophecy(p, 1)
+        pcm.close_inv("order_inv")
+    }
+    if a >= b { a + b } else { a + b + 1 }
+}
+
+pub fn main() Int {
+    order_atomic_step(10, 5) + order_atomic_step(3, 8)
+}
+"#;
+    let pid = std::process::id();
+    let tmp_dir = std::env::temp_dir().join(format!("taut_l2_e2e_{}", pid));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let src_path = tmp_dir.join("layer3_e2e.taut");
+    fs::write(&src_path, src).unwrap();
+
+    // 1. Load with full stdlib package resolution (`std.proof` + `std.proof.pcm`) and verify!
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let entry_path = repo_root
+        .join("target")
+        .join(format!("test_layer3_e2e_{}.taut", pid));
+    fs::write(&entry_path, src).unwrap();
+    let prog = taut_pkg::load_program_with_imports(&entry_path)
+        .expect("load Layer-3 E2E with std/proof");
+    let _ = fs::remove_file(&entry_path);
+    let rep = taut_verify::check_program(&prog);
+    assert!(
+        rep.ok,
+        "Layer-3 E2E verification failed: {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.proofs
+            .iter()
+            .any(|p| p.obligation.contains("dep-kernel LCF proof `nat_add_zero_e2e`")),
+        "expected De Bruijn LCF proof record"
+    );
+    assert!(
+        rep.proofs
+            .iter()
+            .any(|p| p.obligation.contains("Iris separation-logic")),
+        "expected Iris PCM/invariant/prophecy proof record"
+    );
+
+    // 2. Lean 4 export roundtrip!
+    let lean_dir = tmp_dir.join("lean4");
+    let man = taut_verify::write_lean4_export_dir(&lean_dir, &prog, "Layer3E2E")
+        .expect("export Lean 4 spec");
+    assert!(
+        man.obligations
+            .iter()
+            .any(|o| o.fn_name == "order_atomic_step"),
+        "expected Lean 4 obligation for order_atomic_step"
+    );
+
+    // 3. Emit LLVM IR -> verify 0-BYTE ERASURE + MIR-to-LLVM QF_BV Translation Validation!
+    let ll_path = tmp_dir.join("layer3_e2e.ll");
+    let aot_bin = tmp_dir.join("layer3_e2e_bin");
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ll_path.clone()),
+        validate_lowering: true,
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_, run) =
+        compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT build with --validate-lowering");
+    let ir = fs::read_to_string(&ll_path).expect("read emitted LLVM IR");
+    for forbidden in [
+        "nat_add_zero_e2e",
+        "new_prophecy",
+        "resolve_prophecy",
+        "open_inv",
+        "close_inv",
+        "pcm_auth_new",
+        "pcm_auth_fpu_add",
+        "ghost_cell",
+    ] {
+        assert!(
+            !ir.contains(forbidden),
+            "Layer-3 proof/PCM symbol `{}` leaked into emitted LLVM IR (violates 0-byte erasure)!",
+            forbidden
+        );
+    }
+    // Zero heap runtime calls needed at all (complete 0-byte erasure of all Layer-3 proof & PCM state!)
+    assert!(
+        !ir.contains("call i64 @taut_rc_alloc"),
+        "expected zero Perceus heap allocations in erased Layer-3 LLVM IR"
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    // order_atomic_step(10, 5) = 15, order_atomic_step(3, 8) = 12 -> total = 27
+    assert!(
+        run.status.success()
+            && out.contains("main() => 27")
+            && (!out.contains("live_objects=") || out.contains("live_objects=0")),
+        "AOT Layer-3 E2E failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // 4. Cranelift JIT execution + zero-leak parity!
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile Layer-3 E2E");
+        let ret = jit.call_0("main").expect("JIT main Layer-3 E2E");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 27);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    let _ = fs::remove_dir_all(&tmp_dir);
 }
 
 

@@ -109,7 +109,7 @@ pub extern "C" fn taut_rc_register_drop(tag: i64, fn_ptr: i64, is_inout: i64) {
 }
 
 
-/// JIT callback invoked by `crates/taut-rt/c/taut_perceus_core.c` during `taut_rc_free_slow`.
+/// JIT callback invoked by `crates/taut-rt-src/c/taut_perceus_core.c` during `taut_rc_free_slow`.
 #[unsafe(no_mangle)]
 pub extern "C" fn taut_jit_lookup_drop(tag: i64, out_is_inout: *mut i64) -> i64 {
     if let Some((fn_ptr, is_inout)) = lookup_active_drop(tag) {
@@ -122,16 +122,6 @@ pub extern "C" fn taut_jit_lookup_drop(tag: i64, out_is_inout: *mut i64) -> i64 
     } else {
         0
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_jit_drop_mutex(raw: i64) {
-    crate::systems::drop_mutex_handle(raw);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_jit_drop_channel(raw: i64, is_rc: i64) {
-    crate::systems::drop_channel_handle(raw, is_rc != 0);
 }
 
 // Core Perceus RC, Weak, Text, List, Cell, and AsyncFrame ABI implemented once in

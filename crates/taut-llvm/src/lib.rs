@@ -4,10 +4,10 @@ pub mod llvm_aot_rt;
 pub mod llvm_runtime;
 pub mod polyglot;
 pub mod targets;
+pub mod translation_validation;
 pub mod wasm_general;
 pub mod wasm_llvm;
 
-pub use llvm_aot::{compile_and_run_lowered_aot, emit_llvm_ir_from_lowered};
 pub use taut_gpu::gpu_shader;
 pub use taut_lower::{async_cfg, common, linear_graph, lower_interfaces};
 pub use taut_lower::common::*;
@@ -172,7 +172,7 @@ mod rt_asan_tests {
         );
 
         let wasm_c = manifest_dir.join("runtime/c/taut_wasm32_rt.c");
-        let wasm_out = Command::new("clang")
+        let wasm_out = Command::new(crate::wasm_llvm::resolve_wasm_clang())
             .args([
                 "--target=wasm32-unknown-unknown",
                 "-std=c11",

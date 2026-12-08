@@ -16,175 +16,7 @@ use crate::diag::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
-#[derive(Debug, Clone, Default)]
-pub struct GhostErasurePlan {
-    /// Record name -> set of `ghost` field names to erase from runtime layout and writes.
-    pub ghost_fields: BTreeMap<String, BTreeSet<String>>,
-    /// Top-level `ghost fn`s and specification-only `pure fn`s that observe ghost fields
-    /// (erased completely from runtime codegen).
-    pub erased_spec_fns: BTreeSet<String>,
-}
-
-impl GhostErasurePlan {
-    pub fn is_empty(&self) -> bool {
-        self.ghost_fields.is_empty() && self.erased_spec_fns.is_empty()
-    }
-
-    pub fn is_ghost_field(&self, record_name: &str, field_name: &str) -> bool {
-        self.ghost_fields
-            .get(record_name)
-            .is_some_and(|fs| fs.contains(field_name))
-    }
-}
-
-/// Checks whether an expression references any ghost field (used to strip ghost-only `where` clauses
-/// from runtime record checks in codegen).
-pub fn expr_references_ghost_field(
-    expr: &Expr,
-    ghost_fields: &BTreeMap<String, BTreeSet<String>>,
-    self_record: Option<&str>,
-) -> bool {
-    let is_any_ghost = |rec_hint: Option<&str>, fname: &str| -> bool {
-        if let Some(rn) = rec_hint {
-            if let Some(fs) = ghost_fields.get(rn) {
-                return fs.contains(fname);
-            }
-        }
-        ghost_fields.values().any(|fs| fs.contains(fname))
-    };
-    fn walk_block(
-        b: &Block,
-        ghost_fields: &BTreeMap<String, BTreeSet<String>>,
-        self_record: Option<&str>,
-    ) -> bool {
-        b.stmts.iter().any(|s| match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
-                expr_references_ghost_field(value, ghost_fields, self_record)
-            }
-            Stmt::Assign { target, value, .. } => {
-                expr_references_ghost_field(target, ghost_fields, self_record)
-                    || expr_references_ghost_field(value, ghost_fields, self_record)
-            }
-            Stmt::Return { value, .. } => value
-                .as_ref()
-                .is_some_and(|v| expr_references_ghost_field(v, ghost_fields, self_record)),
-            Stmt::Assert { cond, .. } => {
-                expr_references_ghost_field(cond, ghost_fields, self_record)
-            }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                walk_block(body, ghost_fields, self_record)
-            }
-            Stmt::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                expr_references_ghost_field(cond, ghost_fields, self_record)
-                    || invariants
-                        .iter()
-                        .any(|i| expr_references_ghost_field(i, ghost_fields, self_record))
-                    || decreases
-                        .as_ref()
-                        .is_some_and(|d| expr_references_ghost_field(d, ghost_fields, self_record))
-                    || walk_block(body, ghost_fields, self_record)
-            }
-            Stmt::For { iter, body, .. } => {
-                expr_references_ghost_field(iter, ghost_fields, self_record)
-                    || walk_block(body, ghost_fields, self_record)
-            }
-            Stmt::Expr { expr, .. } => {
-                expr_references_ghost_field(expr, ghost_fields, self_record)
-            }
-            Stmt::Break { .. } | Stmt::Continue { .. } => false,
-        }) || b
-            .tail
-            .as_ref()
-            .is_some_and(|t| expr_references_ghost_field(t, ghost_fields, self_record))
-    }
-
-    match &expr.kind {
-        ExprKind::Field { target, field } => {
-            let rec_hint = match &target.kind {
-                ExprKind::Ident(s) if s == "self" => self_record,
-                _ => None,
-            };
-            is_any_ghost(rec_hint, field)
-                || expr_references_ghost_field(target, ghost_fields, self_record)
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_references_ghost_field(left, ghost_fields, self_record)
-                || expr_references_ghost_field(right, ghost_fields, self_record)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => {
-            expr_references_ghost_field(e, ghost_fields, self_record)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_references_ghost_field(callee, ghost_fields, self_record)
-                || args
-                    .iter()
-                    .any(|a| expr_references_ghost_field(&a.value, ghost_fields, self_record))
-        }
-        ExprKind::Index { target, index } => {
-            expr_references_ghost_field(target, ghost_fields, self_record)
-                || expr_references_ghost_field(index, ghost_fields, self_record)
-        }
-        ExprKind::Range { start, end } => {
-            expr_references_ghost_field(start, ghost_fields, self_record)
-                || expr_references_ghost_field(end, ghost_fields, self_record)
-        }
-        ExprKind::Lambda { body, .. } => {
-            expr_references_ghost_field(body, ghost_fields, self_record)
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .any(|(_, e)| expr_references_ghost_field(e, ghost_fields, self_record)),
-        ExprKind::Tuple(es) | ExprKind::List(es) => es
-            .iter()
-            .any(|e| expr_references_ghost_field(e, ghost_fields, self_record)),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_references_ghost_field(cond, ghost_fields, self_record)
-                || walk_block(then_block, ghost_fields, self_record)
-                || else_branch
-                    .as_ref()
-                    .is_some_and(|e| expr_references_ghost_field(e, ghost_fields, self_record))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_references_ghost_field(scrutinee, ghost_fields, self_record)
-                || arms.iter().any(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_some_and(|g| expr_references_ghost_field(g, ghost_fields, self_record))
-                        || expr_references_ghost_field(&arm.body, ghost_fields, self_record)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-            walk_block(b, ghost_fields, self_record)
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_references_ghost_field(lo, ghost_fields, self_record)
-                || expr_references_ghost_field(hi, ghost_fields, self_record)
-                || expr_references_ghost_field(body, ghost_fields, self_record)
-        }
-        _ => false,
-    }
-}
+pub use taut_syntax::{GhostErasurePlan, expr_references_ghost_field};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ExprInfo {
@@ -205,6 +37,8 @@ struct GhostAnalyzer<'a> {
     program: &'a Program,
     /// Record name -> ghost field names.
     ghost_fields: BTreeMap<String, BTreeSet<String>>,
+    /// Whole `ghost record` / `ghost linear record` type names (0-byte erased at runtime).
+    ghost_records: BTreeSet<String>,
     /// Field names that appear ONLY as ghost fields across the entire program
     /// (safe fallback when an expression's record type cannot be inferred through generics).
     ghost_only_field_names: BTreeSet<String>,
@@ -226,12 +60,31 @@ struct GhostAnalyzer<'a> {
 impl<'a> GhostAnalyzer<'a> {
     fn new(program: &'a Program) -> Self {
         let mut ghost_fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut ghost_records: BTreeSet<String> = BTreeSet::new();
         let mut non_ghost_field_names: BTreeSet<String> = BTreeSet::new();
         let mut all_ghost_field_names: BTreeSet<String> = BTreeSet::new();
         let mut record_field_tys: BTreeMap<String, BTreeMap<String, TypeExpr>> = BTreeMap::new();
         let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
         let mut fns: BTreeMap<String, &'a FnDecl> = BTreeMap::new();
         let mut method_meta: BTreeMap<(String, String), (Option<TypeExpr>, bool)> = BTreeMap::new();
+
+        for item in &program.items {
+            if let Item::Record(r) = item {
+                if r.is_ghost {
+                    ghost_records.insert(r.name.clone());
+                }
+            }
+        }
+
+        let is_builtin_or_declared_ghost_ty = |ty: &TypeExpr, grecs: &BTreeSet<String>| -> bool {
+            if let TypeExpr::Named { name, .. } = ty {
+                return matches!(
+                    name.as_str(),
+                    "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                ) || grecs.contains(name);
+            }
+            false
+        };
 
         for item in &program.items {
             match item {
@@ -242,7 +95,10 @@ impl<'a> GhostAnalyzer<'a> {
                     let mut ftys = BTreeMap::new();
                     for f in &r.fields {
                         ftys.insert(f.name.clone(), f.ty.clone());
-                        if f.is_ghost {
+                        if r.is_ghost
+                            || f.is_ghost
+                            || is_builtin_or_declared_ghost_ty(&f.ty, &ghost_records)
+                        {
                             ghost_fields
                                 .entry(r.name.clone())
                                 .or_default()
@@ -293,6 +149,7 @@ impl<'a> GhostAnalyzer<'a> {
         Self {
             program,
             ghost_fields,
+            ghost_records,
             ghost_only_field_names,
             record_field_tys,
             aliases,
@@ -304,8 +161,36 @@ impl<'a> GhostAnalyzer<'a> {
         }
     }
 
+    fn is_ghost_type(&self, ty: &TypeExpr) -> bool {
+        let resolved = self.resolve_alias(ty);
+        match resolved {
+            TypeExpr::Named { name, .. } => {
+                self.ghost_records.contains(&name)
+                    || matches!(
+                        name.as_str(),
+                        "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    fn body_is_pure_tactic_proof(body: &Block) -> bool {
+        body.tail.is_none()
+            && !body.stmts.is_empty()
+            && body
+                .stmts
+                .iter()
+                .all(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }))
+    }
+
     fn has_any_ghost_fields(&self) -> bool {
         !self.ghost_fields.is_empty()
+            || !self.ghost_records.is_empty()
+            || self
+                .fns
+                .values()
+                .any(|f| f.is_ghost || Self::body_is_pure_tactic_proof(&f.body))
     }
 
     fn resolve_alias(&self, ty: &TypeExpr) -> TypeExpr {
@@ -514,7 +399,7 @@ impl<'a> GhostAnalyzer<'a> {
         for item in &self.program.items {
             match item {
                 Item::Fn(f) => {
-                    if f.is_ghost {
+                    if f.is_ghost || Self::body_is_pure_tactic_proof(&f.body) {
                         spec_roots.insert(f.name.clone());
                         self.ghost_observing_fns.insert(f.name.clone());
                     }
@@ -561,7 +446,7 @@ impl<'a> GhostAnalyzer<'a> {
                 continue;
             }
             if let Some(f) = self.fns.get(&name) {
-                if f.is_pure || f.is_ghost {
+                if f.is_pure || f.is_ghost || (!f.is_pub && !f.is_async && !f.params.iter().any(|p| p.is_inout)) {
                     let mut callees = BTreeSet::new();
                     collect_called_fn_names_block(&f.body, &mut callees);
                     for c in callees {
@@ -573,7 +458,7 @@ impl<'a> GhostAnalyzer<'a> {
             }
         }
 
-        // Fixed point: any pure spec-reachable function (not `main`, not `@verify.model_check` init/events)
+        // Fixed point: any pure (or private non-inout) spec-reachable function (not `main`, not `@verify.model_check` init/events)
         // that reads a ghost field or calls another ghost-observing function is classified as
         // `ghost_observing_fns` (spec-only, erased from runtime codegen).
         loop {
@@ -588,7 +473,7 @@ impl<'a> GhostAnalyzer<'a> {
                 let Some(f) = self.fns.get(name).copied() else {
                     continue;
                 };
-                if !f.is_pure {
+                if !f.is_pure && (f.is_pub || f.is_async || f.params.iter().any(|p| p.is_inout)) {
                     continue;
                 }
                 if self.fn_reads_ghost_or_calls_observer(f) {
@@ -862,10 +747,17 @@ impl<'a> GhostAnalyzer<'a> {
                         continue;
                     }
                     let mut var_tys = BTreeMap::new();
+                    let mut tainted = BTreeSet::new();
                     for p in &f.params {
+                        if self.is_ghost_type(&p.ty) {
+                            tainted.insert(p.name.clone());
+                        }
                         var_tys.insert(p.name.clone(), p.ty.clone());
                     }
-                    let mut tainted = BTreeSet::new();
+                    let returns_unit_or_ghost = match &f.ret_ty {
+                        None => true,
+                        Some(rt) => base_type_name(rt) == "Unit" || self.is_ghost_type(rt),
+                    };
                     let info = self.check_block(
                         &f.body,
                         &f.name,
@@ -874,7 +766,7 @@ impl<'a> GhostAnalyzer<'a> {
                         false,
                         false,
                     );
-                    if info.ghost {
+                    if info.ghost && !returns_unit_or_ghost {
                         let span = f.body.tail.as_ref().map(|t| t.span).unwrap_or(f.span);
                         self.emit_e0703(
                             span,
@@ -893,16 +785,23 @@ impl<'a> GhostAnalyzer<'a> {
                             continue;
                         }
                         let mut var_tys = BTreeMap::new();
+                        let mut tainted = BTreeSet::new();
                         for p in &m.params {
                             let pty = if p.name == "self" || p.ty.display_name() == "Self" {
                                 imp.target_ty.clone()
                             } else {
                                 p.ty.clone()
                             };
+                            if self.is_ghost_type(&pty) {
+                                tainted.insert(p.name.clone());
+                            }
                             var_tys.insert(p.name.clone(), pty);
                         }
                         let qname = format!("{}.{}", tname, m.name);
-                        let mut tainted = BTreeSet::new();
+                        let returns_unit_or_ghost = match &m.ret_ty {
+                            None => true,
+                            Some(rt) => base_type_name(rt) == "Unit" || self.is_ghost_type(rt),
+                        };
                         let info = self.check_block(
                             &m.body,
                             &qname,
@@ -911,7 +810,7 @@ impl<'a> GhostAnalyzer<'a> {
                             false,
                             false,
                         );
-                        if info.ghost {
+                        if info.ghost && !returns_unit_or_ghost {
                             let span = m.body.tail.as_ref().map(|t| t.span).unwrap_or(m.span);
                             self.emit_e0703(
                                 span,
@@ -1228,27 +1127,36 @@ impl<'a> GhostAnalyzer<'a> {
                         );
                     }
                 }
-                Stmt::Assert { cond, span } => {
-                    let cinfo = self.check_expr(
-                        cond,
-                        fn_name,
-                        var_tys,
-                        tainted,
-                        pc_ghost,
-                        in_ghost_sink,
-                        false,
-                    );
-                    if !in_ghost_sink {
-                        block_side_effect = true;
-                        if pc_ghost || cinfo.ghost {
-                            self.emit_e0703(
-                                *span,
-                                format!(
-                                    "runtime `assert` in `{}` cannot depend on a ghost field",
-                                    fn_name
-                                ),
-                                "wrap ghost assertions in `ghost { assert ... }` or check them via `@verify.model_check` invariants",
-                            );
+                Stmt::Assert { cond, proof, span } => {
+                    if let Some(pblk) = proof {
+                        // `assert P by { ... }` is statically verified and 0-byte erased at runtime
+                        // (identical non-interference domain to `ghost { ... }`).
+                        let mut gv = var_tys.clone();
+                        let mut gt = tainted.clone();
+                        let _ = self.check_block(pblk, fn_name, &mut gv, &mut gt, true, true);
+                        let _ = self.check_expr(cond, fn_name, &gv, &gt, true, true, false);
+                    } else {
+                        let cinfo = self.check_expr(
+                            cond,
+                            fn_name,
+                            var_tys,
+                            tainted,
+                            pc_ghost,
+                            in_ghost_sink,
+                            false,
+                        );
+                        if !in_ghost_sink {
+                            block_side_effect = true;
+                            if pc_ghost || cinfo.ghost {
+                                self.emit_e0703(
+                                    *span,
+                                    format!(
+                                        "runtime `assert` in `{}` cannot depend on a ghost field",
+                                        fn_name
+                                    ),
+                                    "wrap ghost assertions in `ghost { assert ... }` or `assert P by { ... }`",
+                                );
+                            }
                         }
                     }
                 }
@@ -1448,13 +1356,15 @@ impl<'a> GhostAnalyzer<'a> {
                 }
             }
             ExprKind::RecordLit { name, fields, .. } => {
+                let is_whole_ghost = self.ghost_records.contains(name);
                 let mut side_effect = false;
-                let mut runtime_tainted = false;
+                let mut runtime_tainted = is_whole_ghost;
                 for (fname, fval) in fields {
-                    let is_g = self
-                        .ghost_fields
-                        .get(name)
-                        .is_some_and(|fs| fs.contains(fname));
+                    let is_g = is_whole_ghost
+                        || self
+                            .ghost_fields
+                            .get(name)
+                            .is_some_and(|fs| fs.contains(fname));
                     if is_g {
                         let fv =
                             self.check_expr(fval, fn_name, var_tys, tainted, pc_ghost, true, false);
@@ -1566,23 +1476,55 @@ impl<'a> GhostAnalyzer<'a> {
                 acc
             }
             ExprKind::Call { callee, args } => {
+                let callee_decl = match &callee.kind {
+                    ExprKind::Ident(cname) => self.fns.get(cname).copied(),
+                    _ => None,
+                };
+                let is_reveal_call = matches!(&callee.kind, ExprKind::Ident(c) if c == "reveal");
+                let is_ghost_view_ctor = match &callee.kind {
+                    ExprKind::Field { target, .. } => {
+                        let tname = match &target.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            ExprKind::GenericInst { expr, .. } => match &expr.kind {
+                                ExprKind::Ident(n) => Some(n.as_str()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        matches!(
+                            tname,
+                            Some("GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset")
+                        )
+                    }
+                    _ => false,
+                };
                 let mut arg_acc = ExprInfo::default();
-                for a in args {
-                    arg_acc = arg_acc.merge(self.check_expr(
+                for (idx, a) in args.iter().enumerate() {
+                    let param_is_ghost_ty = is_reveal_call
+                        || callee_decl
+                            .and_then(|f| f.params.get(idx))
+                            .is_some_and(|p| self.is_ghost_type(&p.ty));
+                    let ai = self.check_expr(
                         &a.value,
                         fn_name,
                         var_tys,
                         tainted,
                         pc_ghost,
-                        in_ghost_sink,
+                        in_ghost_sink || param_is_ghost_ty,
                         false,
-                    ));
+                    );
+                    if param_is_ghost_ty {
+                        arg_acc.side_effect |= ai.side_effect;
+                    } else {
+                        arg_acc = arg_acc.merge(ai);
+                    }
                 }
                 let (callee_name, is_pure_call, is_ghost_observer_call, receiver_info) =
                     match &callee.kind {
                         ExprKind::Ident(cname) => {
                             let is_obs = self.ghost_observing_fns.contains(cname);
                             let is_pure = is_obs
+                                || is_reveal_call
                                 || self.fns.get(cname).is_some_and(|f| {
                                     (f.is_pure || f.is_ghost)
                                         && !f.params.iter().any(|p| p.is_inout)
@@ -1591,24 +1533,38 @@ impl<'a> GhostAnalyzer<'a> {
                             (cname.clone(), is_pure, is_obs, ExprInfo::default())
                         }
                         ExprKind::Field { target, field } => {
-                            let rinfo = self.check_expr(
-                                target,
-                                fn_name,
-                                var_tys,
-                                tainted,
-                                pc_ghost,
-                                in_ghost_sink,
-                                false,
-                            );
-                            let is_pure = if let Some(tty) = self.infer_ty(target, var_tys) {
-                                let rname = base_type_name(&self.resolve_alias(&tty));
-                                self.method_meta
-                                    .get(&(rname, field.clone()))
-                                    .is_some_and(|(_, p)| *p)
-                                    || is_pure_collection_method(field)
+                            let rinfo = if is_ghost_view_ctor {
+                                ExprInfo {
+                                    ghost: true,
+                                    side_effect: false,
+                                }
                             } else {
-                                is_pure_collection_method(field)
+                                self.check_expr(
+                                    target,
+                                    fn_name,
+                                    var_tys,
+                                    tainted,
+                                    pc_ghost,
+                                    in_ghost_sink,
+                                    false,
+                                )
                             };
+                            let is_pure = is_ghost_view_ctor
+                                || if let Some(tty) = self.infer_ty(target, var_tys) {
+                                    let rname = base_type_name(&self.resolve_alias(&tty));
+                                    self.ghost_records.contains(&rname)
+                                        || matches!(
+                                            rname.as_str(),
+                                            "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                        )
+                                        || self
+                                            .method_meta
+                                            .get(&(rname, field.clone()))
+                                            .is_some_and(|(_, p)| *p)
+                                        || is_pure_collection_method(field)
+                                } else {
+                                    is_pure_collection_method(field)
+                                };
                             (field.clone(), is_pure, false, rinfo)
                         }
                         _ => {
@@ -2104,35 +2060,37 @@ fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Runs compile-time ghost field non-interference checking once and returns both diagnostics
+/// and the verified runtime erasure plan (attached to `VerifiedHir.ghost_plan` when diagnostics are empty).
+pub fn analyze_ghost_fields(program: &Program) -> (Vec<Diagnostic>, GhostErasurePlan) {
+    let mut analyzer = GhostAnalyzer::new(program);
+    if !analyzer.has_any_ghost_fields() {
+        return (Vec::new(), GhostErasurePlan::default());
+    }
+    analyzer.classify_ghost_observing_fns();
+    analyzer.check_all_production_fns();
+    let plan = GhostErasurePlan {
+        ghost_fields: analyzer.ghost_fields,
+        ghost_records: analyzer.ghost_records,
+        erased_spec_fns: analyzer.ghost_observing_fns,
+    };
+    (analyzer.diagnostics, plan)
+}
+
 /// Runs compile-time ghost field non-interference checking across the program.
 pub fn check_ghost_field_non_interference(program: &Program) -> Vec<Diagnostic> {
-    let mut analyzer = GhostAnalyzer::new(program);
-    if analyzer.has_any_ghost_fields() {
-        analyzer.classify_ghost_observing_fns();
-        analyzer.check_all_production_fns();
-        analyzer.diagnostics
-    } else {
-        Vec::new()
-    }
+    analyze_ghost_fields(program).0
 }
 
 /// Validates ghost field non-interference (fail-closed) and returns the exact runtime erasure plan
 /// shared by Cranelift JIT, LLVM AOT, and Wasm codegen.
 pub fn collect_ghost_erasure_plan(program: &Program) -> Result<GhostErasurePlan, String> {
-    let mut analyzer = GhostAnalyzer::new(program);
-    if !analyzer.has_any_ghost_fields() {
-        return Ok(GhostErasurePlan::default());
-    }
-    analyzer.classify_ghost_observing_fns();
-    analyzer.check_all_production_fns();
-    if let Some(first) = analyzer.diagnostics.first() {
+    let (diags, plan) = analyze_ghost_fields(program);
+    if let Some(first) = diags.first() {
         return Err(format!(
             "[{}] {} (line {})",
             first.code, first.message, first.span.line
         ));
     }
-    Ok(GhostErasurePlan {
-        ghost_fields: analyzer.ghost_fields,
-        erased_spec_fns: analyzer.ghost_observing_fns,
-    })
+    Ok(plan)
 }

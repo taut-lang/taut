@@ -8,6 +8,8 @@ impl SmtQuery {
             type_aliases: Arc::new(BTreeMap::new()),
             precomputed_float_fns: None,
             precomputed_fn_param_sorts: None,
+            revealed_fns: BTreeSet::new(),
+            uninterpreted_rec_fns: BTreeSet::new(),
             vars: BTreeMap::new(),
             premises: Vec::new(),
             goal: "true".into(),
@@ -40,6 +42,110 @@ impl SmtQuery {
         self.precomputed_float_fns = Some(float_fns);
         self.precomputed_fn_param_sorts = Some(fn_param_sorts);
         self
+    }
+
+    pub fn with_revealed_fns(mut self, revealed: BTreeSet<String>) -> Self {
+        self.revealed_fns = revealed;
+        self
+    }
+
+    pub fn with_uninterpreted_rec_fns(mut self, rec_fns: BTreeSet<String>) -> Self {
+        self.uninterpreted_rec_fns = rec_fns;
+        self
+    }
+
+    /// Asserts the exact one-step defining unfolding equation for a well-founded recursive
+    /// pure function `fn_name` at `arg_exprs`:
+    /// `(= (fn_name a0 ...) (let ((p0 a0) ...) <body_with_direct_self_calls>))`.
+    pub fn add_rec_fn_unfolding_premise(
+        &mut self,
+        fn_name: &str,
+        arg_exprs: &[Expr],
+    ) -> Result<(), String> {
+        let f = self
+            .pure_fns
+            .get(fn_name)
+            .cloned()
+            .ok_or_else(|| format!("unknown pure function `{}`", fn_name))?;
+        if !f.is_pure || f.params.len() != arg_exprs.len() {
+            return Err(format!("arity mismatch unfolding `{}`", fn_name));
+        }
+        let fvars = self.float_var_sorts();
+        let ffns = self.float_fn_sorts();
+        let fps = self.fn_param_sorts();
+        let empty_subst = BTreeMap::new();
+        let mut enc_args = Vec::with_capacity(arg_exprs.len());
+        for a in arg_exprs {
+            let ca = self.canonicalize_expr_calls_with_subst(a, &empty_subst);
+            let s = encode_expr_with_float_env_and_aliases(
+                &ca,
+                &empty_subst,
+                &fvars,
+                &ffns,
+                &fps,
+                &self.type_aliases,
+                None,
+            )?;
+            enc_args.push(s);
+        }
+        let mut param_vars = BTreeMap::new();
+        for p in &f.params {
+            let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases)?;
+            if s_enum.is_float_like() || s_enum.is_ghost_view() {
+                param_vars.insert(p.name.clone(), s_enum);
+            }
+        }
+        let ret_sort = f
+            .ret_ty
+            .as_ref()
+            .and_then(|t| type_to_smt_sort_enum_with_aliases(t, &self.type_aliases).ok());
+        let default_fp = ret_sort
+            .filter(|s| s.is_fp())
+            .or_else(|| param_vars.values().copied().find(|s| s.is_fp()))
+            .or(Some(SmtSort::Float64));
+        let body_smt = encode_block_with_float_env_and_aliases(
+            &f.body,
+            &empty_subst,
+            &param_vars,
+            &ffns,
+            &fps,
+            &self.type_aliases,
+            default_fp,
+        )?;
+        let lhs = if enc_args.is_empty() {
+            smt_ident(&f.name)
+        } else {
+            format!("({} {})", smt_ident(&f.name), enc_args.join(" "))
+        };
+        let rhs = if f.params.is_empty() {
+            body_smt
+        } else {
+            let bindings: Vec<String> = f
+                .params
+                .iter()
+                .zip(enc_args.iter())
+                .map(|(p, a)| format!("({} {})", smt_ident(&p.name), a))
+                .collect();
+            format!("(let ({}) {})", bindings.join(" "), body_smt)
+        };
+        self.premises.push(format!("(= {} {})", lhs, rhs));
+        Ok(())
+    }
+
+    pub fn declare_int_seq(&mut self, name: impl Into<String>) {
+        self.vars.insert(name.into(), SmtSort::IntSeq);
+    }
+
+    pub fn declare_int_array(&mut self, name: impl Into<String>) {
+        self.vars.insert(name.into(), SmtSort::IntArray);
+    }
+
+    pub fn declare_int_set(&mut self, name: impl Into<String>) {
+        self.vars.insert(name.into(), SmtSort::IntSet);
+    }
+
+    pub fn declare_int_multiset(&mut self, name: impl Into<String>) {
+        self.vars.insert(name.into(), SmtSort::IntMultiset);
     }
 
     pub fn declare_int(&mut self, name: impl Into<String>) {
@@ -82,6 +188,11 @@ impl SmtQuery {
         }
         while let Some(cur) = stack.pop() {
             if let Some(f) = self.pure_fns.get(&cur) {
+                let is_opaque = (is_fn_opaque(f) && !self.revealed_fns.contains(&f.name))
+                    || self.uninterpreted_rec_fns.contains(&f.name);
+                if is_opaque {
+                    continue;
+                }
                 let mut deps = Vec::new();
                 collect_calls_in_block(&f.body, &mut deps);
                 for d in deps {
@@ -127,7 +238,13 @@ impl SmtQuery {
     pub fn float_var_sorts(&self) -> BTreeMap<String, SmtSort> {
         self.vars
             .iter()
-            .filter_map(|(k, v)| if v.is_float_like() { Some((k.clone(), *v)) } else { None })
+            .filter_map(|(k, v)| {
+                if v.is_float_like() || v.is_ghost_view() {
+                    Some((k.clone(), *v))
+                } else {
+                    None
+                }
+            })
             .collect()
     }
 
@@ -200,6 +317,20 @@ impl SmtQuery {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
+                    if is_ghost_view_ctor_target(target, field, args.len()) {
+                        return None;
+                    }
+                    if is_ghost_view_method_name(field, args.len()) {
+                        if let Some(m) = self.find_undefined_callee(target) {
+                            return Some(m);
+                        }
+                        for a in args {
+                            if let Some(m) = self.find_undefined_callee(&a.value) {
+                                return Some(m);
+                            }
+                        }
+                        return None;
+                    }
                     if matches!(field.as_str(), "len" | "byte_len")
                         && args.is_empty()
                         && matches!(
@@ -567,12 +698,29 @@ impl SmtQuery {
             ExprKind::Block(blk) => {
                 ExprKind::Block(self.canonicalize_block_calls_inner(blk, subst, local_sorts))
             }
-            ExprKind::Quantifier { is_forall, var, lo, hi, body } => {
+            ExprKind::Quantifier {
+                is_forall,
+                var,
+                var_ty,
+                triggers,
+                lo,
+                hi,
+                body,
+            } => {
                 let mut q_locals = local_sorts.clone();
-                q_locals.insert(var.clone(), SmtSort::Int);
+                let qsort = var_ty
+                    .as_deref()
+                    .and_then(|t| type_to_smt_sort_enum_with_aliases(t, &self.type_aliases).ok())
+                    .unwrap_or(SmtSort::Int);
+                q_locals.insert(var.clone(), qsort);
                 ExprKind::Quantifier {
                     is_forall: *is_forall,
                     var: var.clone(),
+                    var_ty: var_ty.clone(),
+                    triggers: triggers
+                        .iter()
+                        .map(|t| self.canonicalize_expr_calls_inner(t, subst, &q_locals))
+                        .collect(),
                     lo: Box::new(self.canonicalize_expr_calls_inner(lo, subst, local_sorts)),
                     hi: Box::new(self.canonicalize_expr_calls_inner(hi, subst, local_sorts)),
                     body: Box::new(self.canonicalize_expr_calls_inner(body, subst, &q_locals)),
@@ -630,8 +778,11 @@ impl SmtQuery {
                     is_discard: *is_discard,
                     span: *span,
                 }),
-                Stmt::Assert { cond, span } => stmts.push(Stmt::Assert {
+                Stmt::Assert { cond, proof, span } => stmts.push(Stmt::Assert {
                     cond: self.canonicalize_expr_calls_inner(cond, subst, &locals),
+                    proof: proof
+                        .as_ref()
+                        .map(|b| self.canonicalize_block_calls_inner(b, subst, &locals)),
                     span: *span,
                 }),
                 other => stmts.push(other.clone()),
@@ -1004,14 +1155,26 @@ impl SmtQuery {
                 self.expr_vars_declared(left, subst, bound)
                     && self.expr_vars_declared(right, subst, bound)
             }
-            ExprKind::Quantifier { var, lo, hi, body, .. } => {
-                if !self.expr_vars_declared(lo, subst, bound)
-                    || !self.expr_vars_declared(hi, subst, bound)
+            ExprKind::Quantifier {
+                var,
+                var_ty,
+                triggers,
+                lo,
+                hi,
+                body,
+                ..
+            } => {
+                if var_ty.is_none()
+                    && (!self.expr_vars_declared(lo, subst, bound)
+                        || !self.expr_vars_declared(hi, subst, bound))
                 {
                     return false;
                 }
                 let newly_inserted = bound.insert(var.clone());
-                let ok = self.expr_vars_declared(body, subst, bound);
+                let ok = triggers
+                    .iter()
+                    .all(|t| self.expr_vars_declared(t, subst, bound))
+                    && self.expr_vars_declared(body, subst, bound);
                 if newly_inserted {
                     bound.remove(var);
                 }
@@ -1019,6 +1182,15 @@ impl SmtQuery {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
+                    if is_ghost_view_ctor_target(target, field, args.len()) {
+                        return true;
+                    }
+                    if is_ghost_view_method_name(field, args.len()) {
+                        return self.expr_vars_declared(target, subst, bound)
+                            && args
+                                .iter()
+                                .all(|a| self.expr_vars_declared(&a.value, subst, bound));
+                    }
                     if matches!(field.as_str(), "len" | "byte_len")
                         && args.is_empty()
                         && matches!(
@@ -1119,6 +1291,16 @@ impl SmtQuery {
             let fn_param_sorts = self.fn_param_sorts();
             let mut emitted = BTreeSet::new();
             for f in ordered {
+                let is_opaque = (is_fn_opaque(&f) && !self.revealed_fns.contains(&f.name))
+                    || self.uninterpreted_rec_fns.contains(&f.name);
+                if is_opaque {
+                    if let Ok(decl) = encode_opaque_pure_fn_decl(&f, &self.type_aliases) {
+                        out.push_str(&decl);
+                        out.push('\n');
+                        emitted.insert(f.name.clone());
+                    }
+                    continue;
+                }
                 let mut deps = Vec::new();
                 collect_calls_in_block(&f.body, &mut deps);
                 let is_rec = deps.iter().any(|d| d == &f.name);
@@ -1238,6 +1420,17 @@ impl SmtQuery {
                 | "div"
                 | "mod"
                 | "abs"
+                | "Seq"
+                | "map"
+                | "!"
+                | ":pattern"
+                | "seq.empty"
+                | "seq.unit"
+                | "seq.++"
+                | "seq.nth"
+                | "seq.len"
+                | "seq.extract"
+                | "seq.update"
                 | "ite"
                 | "let"
                 | "forall"

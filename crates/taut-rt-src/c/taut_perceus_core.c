@@ -289,9 +289,11 @@ static inline int64_t taut_flat_pad_words(int64_t tag) {
 #ifdef TAUT_JIT_RUNTIME
 /* JIT Runtime Hooks implemented in Rust (`crates/taut-rt/src/perceus.rs`) */
 extern int64_t taut_jit_lookup_drop(int64_t tag, int64_t* out_is_inout);
-extern void taut_jit_drop_mutex(int64_t raw);
-extern void taut_jit_drop_channel(int64_t raw, int64_t is_rc);
 extern int64_t taut_rt_has_host_error(void);
+#ifdef TAUT_INCLUDE_SYNC
+void taut_drop_mutex_handle(int64_t raw);
+void taut_drop_channel_handle(int64_t raw, int is_rc);
+#endif
 
 static inline int64_t taut_total_live(void) { return TAUT_ATOMIC_LOAD64(&g_live); }
 static inline int taut_rc_is_unique_mt(TautObj* obj) { return TAUT_ATOMIC_LOAD64(&obj->rc) == 1; }
@@ -1103,7 +1105,7 @@ void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) {
 #endif
 
 /* ===== Weak Reference Registry (Shared JIT + AOT + Wasm32) ===== */
-#if defined(TAUT_TARGET_FREESTANDING)
+#if defined(TAUT_TARGET_FREESTANDING) || defined(TAUT_SKIP_WEAK)
 static inline void taut_weak_invalidate_target(int64_t target) { (void)target; }
 static inline void taut_weak_release_cb(int64_t cb_addr) { (void)cb_addr; }
 static inline void taut_weak_retain_cb(int64_t cb_addr) { (void)cb_addr; }
@@ -1375,11 +1377,13 @@ static void taut_rc_free_slow(TautObj* obj) {
         taut_weak_release_cb(obj->fields[0]);
     }
 #ifdef TAUT_JIT_RUNTIME
+#  ifdef TAUT_INCLUDE_SYNC
     if (obj->tag == 14) {
-        taut_jit_drop_mutex(obj->fields[0]);
+        taut_drop_mutex_handle(obj->fields[0]);
     } else if (obj->tag == 15) {
-        taut_jit_drop_channel(obj->fields[0], obj->fields[1] != 0 ? 1 : 0);
+        taut_drop_channel_handle(obj->fields[0], obj->fields[1] != 0);
     }
+#  endif
     TAUT_ATOMIC_SUB64(&g_live, 1);
     free(obj);
 #elif defined(TAUT_TARGET_WASM32)
@@ -1859,6 +1863,7 @@ int64_t taut_list_filled(int64_t len, int64_t init_val, int64_t elem_is_rc) {
     return (int64_t)(uintptr_t)fresh;
 }
 
+#ifndef TAUT_SKIP_EXT_LIST
 int64_t taut_flat_list_filled(int64_t len, int64_t elem_bytes, const void* init_ptr) {
     int64_t n = len < 0 ? 0 : len;
     int64_t stride = elem_bytes <= 0 ? 8 : elem_bytes;
@@ -2372,8 +2377,10 @@ int64_t taut_list_slice(int64_t ptr, int64_t start, int64_t end) {
     }
     return (int64_t)(uintptr_t)fresh;
 }
+#endif /* TAUT_SKIP_EXT_LIST */
 
 /* ===== Cell & Stackless AsyncFrame Runtime (Shared JIT + AOT) ===== */
+#ifndef TAUT_SKIP_ASYNC
 
 int64_t taut_async_frame_alloc(int64_t total_slots, int64_t poll_fn_ptr) {
     int64_t slots = total_slots < 4 ? 4 : total_slots;
@@ -2500,6 +2507,7 @@ int64_t taut_async_wait_hint(int64_t frame) {
     }
     return 0;
 }
+#endif /* TAUT_SKIP_ASYNC */
 
 #ifdef TAUT_INCLUDE_PORTABLE_CORE
 #  include "taut_portable_core.c"
@@ -2515,4 +2523,16 @@ int64_t taut_async_wait_hint(int64_t frame) {
 
 #ifdef TAUT_INCLUDE_NET
 #  include "taut_net.c"
+#endif
+
+#ifdef TAUT_INCLUDE_SYNC
+#  include "taut_sync.c"
+#endif
+
+#ifdef TAUT_INCLUDE_SIMD
+#  include "taut_simd_rt.c"
+#endif
+
+#ifdef TAUT_INCLUDE_HTTP
+#  include "taut_http.c"
 #endif

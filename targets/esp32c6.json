@@ -1,0 +1,16 @@
+{
+  "inherits": [
+    "riscv32"
+  ],
+  "cflags": [
+    "-march=rv32imac",
+    "-mabi=ilp32"
+  ],
+  "binary-format": "esp32c6",
+  "flash-method": "esptool",
+  "build-tags": [
+    "esp32c6",
+    "esp"
+  ],
+  "description": "Espressif ESP32-C6 Wi-Fi 6/BLE/Zigbee RISC-V MCU (RV32IMAC)"
+}

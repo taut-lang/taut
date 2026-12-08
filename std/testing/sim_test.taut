@@ -1,0 +1,100 @@
+// Tests for std/testing/sim.taut — Deterministic Simulation Testing (DST)
+
+import std.testing.sim
+
+record IdempotentInventory {
+    avail Int
+    reserved Int
+    total Int
+    last_seen_id Int
+} where avail >= 0 && reserved >= 0 && avail + reserved == total
+
+impl IdempotentInventory {
+    pub fn apply_reserve(inout self, req_id Int, qty Int)
+    requires qty > 0
+    {
+        if req_id <= self.last_seen_id {
+            return
+        }
+        if qty <= self.avail {
+            self.last_seen_id = req_id
+            self.avail -= qty
+            self.reserved += qty
+        }
+    }
+}
+
+@test
+pub fn test_dst_deterministic_replay_and_partition_heal() {
+    let cfg = sim.SimFaultConfig.custom(20, 35, 5)
+    var c1 = sim.SimCluster.new(42, cfg)
+    var c2 = sim.SimCluster.new(42, cfg)
+
+    var i = 1
+    while i <= 10 {
+        c1.send(1, 2, 100, i)
+        c2.send(1, 2, 100, i)
+        i += 1
+    }
+
+    var trace1 = 0
+    var trace2 = 0
+    while c1.pending_count() > 0 {
+        match c1.step() {
+            Some(p) => { trace1 = trace1 * 31 + p.payload * 7 + p.deliver_at }
+            None => {}
+        }
+    }
+    while c2.pending_count() > 0 {
+        match c2.step() {
+            Some(p) => { trace2 = trace2 * 31 + p.payload * 7 + p.deliver_at }
+            None => {}
+        }
+    }
+    assert trace1 == trace2
+    assert c1.delivered_count() == c2.delivered_count()
+    assert c1.dropped_count() == c2.dropped_count()
+
+    // Partition blocks traffic until heal()
+    var cp = sim.SimCluster.new(7, sim.SimFaultConfig.clean())
+    cp.partition(1, 2)
+    cp.send(1, 2, 1, 99)
+    assert cp.pending_count() == 0
+    assert cp.dropped_count() == 1
+    cp.heal()
+    cp.send(1, 2, 1, 99)
+    assert cp.pending_count() == 1
+    match cp.step() {
+        Some(p) => { assert p.payload == 99 }
+        None => { assert false }
+    }
+}
+
+@test
+pub fn test_dst_idempotent_saga_conservation_under_heavy_faults() {
+    let cfg = sim.SimFaultConfig.custom(15, 50, 4)
+    var cluster = sim.SimCluster.new(2026, cfg)
+    var inv = IdempotentInventory { avail = 100, reserved = 0, total = 100, last_seen_id = 0 }
+
+    // Order service sends 10 distinct reserve requests (with retries + network duplicates)
+    var req = 1
+    while req <= 10 {
+        cluster.send(1, 2, req, 5)
+        cluster.send(1, 2, req, 5)
+        req += 1
+    }
+
+    while cluster.pending_count() > 0 {
+        match cluster.step() {
+            Some(pkt) => {
+                if pkt.payload > 0 {
+                    inv.apply_reserve(pkt.kind, pkt.payload)
+                }
+                assert inv.avail + inv.reserved == inv.total
+                assert inv.avail >= 0 && inv.reserved >= 0
+            }
+            None => {}
+        }
+    }
+    assert inv.avail + inv.reserved == 100
+}

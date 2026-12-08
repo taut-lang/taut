@@ -612,6 +612,10 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 opts.emit_header_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--validate-lowering" => {
+                opts.validate_lowering = true;
+                i += 1;
+            }
             "--emit-abi-json" if i + 1 < args.len() => {
                 emit_abi_json = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
@@ -1043,7 +1047,14 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         if let Err(error) = fs::write(p, &mjs) { eprintln!("{}: {error}", p.display()); return ExitCode::from(1); }
         println!("Emitted Browser WebGPU ESM Host ({} bytes) -> `{}`", mjs.len(), p.display());
     }
-    if opts.resolved_target.as_ref().is_some_and(|t| t.is_wasm()) {
+    if opts.resolved_target.as_ref().is_some_and(|t| t.is_wasm())
+        && matches!(opts.output_kind, taut_llvm::llvm_aot::OutputKind::Executable)
+    {
+        let wasm_label = if opts.resolved_target.as_ref().is_some_and(|t| t.is_wasm64()) {
+            "Wasm64"
+        } else {
+            "Wasm32"
+        };
         if taut_llvm::wasm_llvm::has_llvm_wasm32_toolchain() {
             return match taut_llvm::wasm_llvm::compile_program_to_wasm32_llvm(
                 &prog,
@@ -1052,7 +1063,8 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             ) {
                 Ok(art) => {
                     println!(
-                        "Wasm32 (Full LLVM + Perceus) Built `{}` -> `{}` ({} bytes, {} proofs verified)",
+                        "{} (Full LLVM + Perceus) Built `{}` -> `{}` ({} bytes, {} proofs verified)",
+                        wasm_label,
                         file,
                         art.output_path,
                         art.binary_bytes,
@@ -1061,7 +1073,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("Wasm32 LLVM build failed: {}", e);
+                    eprintln!("{} LLVM build failed: {}", wasm_label, e);
                     ExitCode::from(1)
                 }
             };

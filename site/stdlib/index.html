@@ -46,7 +46,7 @@
   <main id="main">
     <section class="section" style="padding-bottom:1.5rem;">
       <div class="container">
-        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->27 namespaces &middot; 112 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
+        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->28 namespaces &middot; 120 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
         <h1>Pure-Taut Standard Library</h1>
         <p class="lead">Zero-GC modules written in Taut and verified with Perceus <code>live_objects = 0</code> (auto-generated from <code>std/</code> via <code>scripts/sync_site.py</code> and guarded in CI). Import any module via <code>import std.&lt;namespace&gt;.&lt;module&gt;</code> (default-qualified <code>module.symbol</code>, or explicit <code>.*</code> / <code>.{Name}</code>) — click any module chip below to open its source.</p>
       </div>
@@ -58,8 +58,8 @@
         <div class="filter-bar">
           <input class="filter-input" type="search" placeholder="Search namespaces, modules, or symbols (e.g. cyclic_graph, llm, map, farkas, http2, gpu)..." aria-label="Search standard library" data-filter-input>
           <div class="filter-chips" role="group" aria-label="Filter by category">
-            <button type="button" class="chip" aria-pressed="true" data-filter-chip="all">All (27)</button>
-            <button type="button" class="chip" aria-pressed="false" data-filter-chip="core">Core &amp; Data (9)</button>
+            <button type="button" class="chip" aria-pressed="true" data-filter-chip="all">All (28)</button>
+            <button type="button" class="chip" aria-pressed="false" data-filter-chip="core">Core &amp; Data (10)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="verify">Formal, Memory &amp; FFI (5)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="ai">GPU, SIMD &amp; AI (4)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="systems">OS, Net, Sync &amp; DB (6)</button>
@@ -84,7 +84,7 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/core/view.taut">view</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/collections collections algo binary_search contains_item dedup index_of_item is_sorted is_sorted_by lower_bound max_item min_item sort sort_by upper_bound bitvec all and_with any clear_all clear_bit count_ones count_zeros filled first_set get is_empty len new not_in_place or_with push_bit set set_all to_indices toggle with_bits xor_with bytes append append_range append_text as_ptr bytes_with_capacity bytes_zeroed clear equals find_byte from_hex from_text push push_text push_u16_be push_u16_le push_u32_be push_u32_le push_u64_be push_u64_le read_u16_be cyclic_graph CyclicGraph EdgeSlot NodeId NodeSlot add_edge add_node compact_node_edges edge_count get_or handle_to_node_id is_valid node_count node_gen node_id_to_handle node_slot pack_node_id remove_node set_val sum_2hop_from deque DequeIter back back_or capacity from_list front front_or iter next pop_back pop_back_or pop_front pop_front_or push_back push_front rotate_left rotate_right heap MaxHeap MinHeap into_sorted_list into_sorted_list_desc peek pop replace lru LruCache contains_key keys_mru put remove map extend for_each has insert keys keys_iter map_mix_hash map_next_pow2_cap map_random_seed rehash reserve retain ordered_map OrderedMap OrderedMapIter ceil_key floor_key max_entry min_entry range_keys values ordered_set OrderedSet OrderedSetIter ceil contains difference floor intersection range to_list union_with is_disjoint is_subset is_superset items symmetric_difference store Handle get_dense resolve_dense set_dense store_new">
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/collections collections algo binary_search contains_item dedup index_of_item is_sorted is_sorted_by lower_bound max_item min_item sort sort_by upper_bound bitvec all and_with any clear_all clear_bit count_ones count_zeros filled first_set get is_empty len new not_in_place or_with push_bit set set_all to_indices toggle with_bits xor_with bytes append append_range append_text as_ptr clear equals find_byte from_hex from_text push push_text push_u16_be push_u16_le push_u32_be push_u32_le push_u64_be push_u64_le read_u16_be read_u16_le read_u32_be cyclic_graph CyclicGraph EdgeSlot NodeId NodeSlot add_edge add_node compact_node_edges edge_count get_or handle_to_node_id is_valid node_count node_gen node_id_to_handle node_slot pack_node_id remove_node set_val sum_2hop_from deque DequeIter back back_or capacity from_list front front_or iter next pop_back pop_back_or pop_front pop_front_or push_back push_front rotate_left rotate_right heap MaxHeap MinHeap into_sorted_list into_sorted_list_desc peek pop replace lru LruCache contains_key keys_mru put remove map extend for_each has insert keys keys_iter map_mix_hash map_next_pow2_cap map_random_seed rehash reserve retain ordered_map OrderedMap OrderedMapIter ceil_key floor_key max_entry min_entry range_keys values ordered_set OrderedSet OrderedSetIter ceil contains difference floor intersection range to_list union_with is_disjoint is_subset is_superset items symmetric_difference store Handle get_dense resolve_dense set_dense">
             <div class="stdlib-head">
               <span class="language-token">std/collections</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/collections">12 modules &rarr;</a>
@@ -135,7 +135,7 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/math/sqrt.taut">sqrt</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/encoding encoding base64 base64_decode base64_decode_text base64_encode base64_encode_text base64_url_decode base64_url_encode base64_url_encode_no_pad compress adler32 crc32 crc32_range deflate_compress deflate_decompress deflate_decompress_from gzip_compress gzip_decompress zlib_compress zlib_decompress zlib_store csv csv_encode csv_encode_row csv_parse dotenv dotenv_lookup dotenv_parse lookup parse json FromJson JsonDeserializer JsonEntry JsonError JsonParsed JsonSchema JsonSerializer JsonValue ToJson append array as_bool as_float as_int as_str at begin_record begin_seq begin_variant codepoint_to_utf8 derive_from_json_impl derive_json_schema_impl derive_to_json_impl display serde Deserialize Deserializer SerdeError Serialize Serializer derive_deserialize_impl derive_serialize_impl rename serde_err skip skip_if_none tag toml TomlDeserializer TomlDoc TomlFrame TomlSerializer emit_bool emit_bytes emit_float emit_int emit_null emit_text end_record end_seq end_variant expect_bool expect_bytes expect_float expect_int expect_text finish from_toml_string get_bool url QueryPair query_encode query_parse url_decode url_encode wire WireDeserializer WireSerializer is_next_null new next_field next_seq_elem">
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/encoding encoding base64 base64_decode base64_decode_text base64_encode base64_encode_text base64_url_decode base64_url_encode base64_url_encode_no_pad compress adler32 crc32 crc32_range deflate_compress deflate_decompress deflate_decompress_from gzip_compress gzip_decompress zlib_compress zlib_decompress zlib_store csv csv_encode csv_encode_row csv_parse dotenv dotenv_lookup dotenv_parse lookup parse json FromJson JsonDeserializer JsonEntry JsonError JsonParsed JsonSchema JsonSerializer JsonValue ToJson append array as_bool as_float as_int as_str at begin_record begin_seq begin_variant codepoint_to_utf8 decode derive_from_json_impl derive_json_schema_impl derive_to_json_impl serde Deserialize Deserializer SerdeError Serialize Serializer derive_deserialize_impl derive_serialize_impl rename serde_err skip skip_if_none tag toml TomlDeserializer TomlDoc TomlFrame TomlSerializer emit_bool emit_bytes emit_float emit_int emit_null emit_text end_record end_seq end_variant expect_bool expect_bytes expect_float expect_int expect_text finish from_toml_string get_bool url QueryPair query_encode query_parse url_decode url_encode wire WireDeserializer WireSerializer is_next_null new next_field next_seq_elem">
             <div class="stdlib-head">
               <span class="language-token">std/encoding</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/encoding">9 modules &rarr;</a>
@@ -187,18 +187,19 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/random/rng.taut">rng</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/testing testing assert assert_approx_eq assert_contains_text assert_eq assert_eq_int assert_eq_text assert_err assert_false assert_list_eq assert_ne assert_none assert_ok assert_ok_eq assert_some assert_some_eq assert_true">
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/testing testing assert assert_approx_eq assert_contains_text assert_eq assert_eq_int assert_eq_text assert_err assert_false assert_list_eq assert_ne assert_none assert_ok assert_ok_eq assert_some assert_some_eq assert_true sim SimCluster SimFaultConfig SimPacket clean custom delivered_count dropped_count duplicated_count heal new now partition pending_count send step">
             <div class="stdlib-head">
               <span class="language-token">std/testing</span>
-              <a href="https://github.com/taut-lang/taut/tree/main/std/testing">1 module &rarr;</a>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/testing">2 modules &rarr;</a>
             </div>
             <h3>Assertions &amp; Test Harness</h3>
             <p class="stdlib-summary">Typed equality assertions, float tolerance checks, and stdlib regression helpers.</p>
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/testing/assert.taut">assert</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/testing/sim.taut">sim</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="verify" data-search="std/verify verify checkfree lemma model_check strict_match verify_model_check_metadata">
+          <article class="stdlib-card" data-filter-item data-category="verify" data-search="std/verify verify checkfree induct lemma model_check opaque strict_match trigger verify_model_check_metadata">
             <div class="stdlib-head">
               <span class="language-token">std/verify</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/verify">1 module &rarr;</a>
@@ -359,7 +360,7 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/net/ws.taut">ws</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="systems" data-search="std/db db ddl SqlDdl col derive_sql_ddl_impl primary_key sql_check_clause_for sql_create_table_for table unique pool ConnPool PooledConn acquire acquire_guard acquire_healthy active_count close conn_pool_new get is_checked_out release postgres PgClient PgFrame PgRow begin bytes_to_hex col_by_name col_index commit hmac_sha256 invalid is_open pbkdf2_hmac_sha256 pg_base64_decode pg_base64_encode pg_connect pg_decode_data_row pg_decode_frame pg_decode_row_desc pg_encode_bind pg_encode_data_row pg_encode_describe_portal pg_encode_execute sqlite SQLITE_DONE SQLITE_OK SQLITE_ROW SqliteDb exec query_int query_text sql_create_table_ddl sqlite_open">
+          <article class="stdlib-card" data-filter-item data-category="systems" data-search="std/db db ddl SqlDdl col derive_sql_ddl_impl primary_key sql_check_clause_for sql_create_table_for table unique pool ConnPool PooledConn acquire acquire_guard acquire_healthy active_count close get is_checked_out new release postgres PgClient PgFrame PgRow begin bytes_to_hex col_by_name col_index commit hmac_sha256 invalid is_open pbkdf2_hmac_sha256 pg_base64_decode pg_base64_encode pg_connect pg_decode_data_row pg_decode_frame pg_decode_row_desc pg_encode_bind pg_encode_data_row pg_encode_describe_portal pg_encode_execute sqlite SQLITE_DONE SQLITE_OK SQLITE_ROW SqliteDb exec query_int query_text sql_create_table_ddl sqlite_open">
             <div class="stdlib-head">
               <span class="language-token">std/db</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/db">4 modules &rarr;</a>
@@ -408,7 +409,7 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/log/log.taut">log</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="app" data-search="std/web web app RouteEntry WebApp delete dispatch_core get head infer_mime_type into_handler mount_annotated_routes patch post put route serve serve_static_with sse static_dir_with static_path_is_safe use_mw web_app_new with_openapi ws middleware Handler compose_middlewares cors_middleware format_access_log_json request_id_middleware security_headers_middleware structured_log_middleware timing_middleware router Context RadixEdge RadixLookup RadixMethodSlot RadixNode RadixRouter RouteMatch RouteParam bad_request body header insert json json_body json_raw lookup match_route_pattern not_found ok param param_int query radix_router_new text static serve_static_file">
+          <article class="stdlib-card" data-filter-item data-category="app" data-search="std/web web app RouteEntry WebApp delete dispatch_core get head infer_mime_type into_handler mount_annotated_routes new patch post put route serve serve_static_with sse static_dir_with static_path_is_safe use_mw with_openapi ws middleware Handler compose_middlewares cors_middleware format_access_log_json request_id_middleware security_headers_middleware structured_log_middleware timing_middleware router Context RadixEdge RadixLookup RadixMethodSlot RadixNode RadixRouter RouteMatch RouteParam bad_request body header insert json json_body json_raw lookup match_route_pattern not_found ok param param_int query text static serve_static_file">
             <div class="stdlib-head">
               <span class="language-token">std/web</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/web">4 modules &rarr;</a>
@@ -449,6 +450,23 @@
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/interop/objc.taut">objc</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/interop/python.taut">python</a>
+            </div>
+          </article>
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/proof proof algebra consensus list logic nat pcm trivial_true">
+            <div class="stdlib-head">
+              <span class="language-token">std/proof</span>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/proof">7 modules &rarr;</a>
+            </div>
+            <h3>std/proof</h3>
+            <p class="stdlib-summary">Monoid, group, and commutative ring laws (zero-byte erased ghost/proof theorems).</p>
+            <div class="mod-pills">
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/algebra.taut">algebra</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/consensus.taut">consensus</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/list.taut">list</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/logic.taut">logic</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/nat.taut">nat</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/pcm.taut">pcm</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/proof.taut">proof</a>
             </div>
           </article>
         </div>

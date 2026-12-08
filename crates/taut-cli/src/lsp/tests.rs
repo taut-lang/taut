@@ -1892,3 +1892,193 @@ pub fn use_box(inout b BoxVec[Int]) Int {
             "LSP semantic.hir must preserve resolved Index/IndexMut facts even on partially errored programs"
         );
     }
+
+    #[test]
+    fn lsp_hir_method_and_generic_call_hover_and_definition() {
+        let src = r#"pub record Meter {
+    v Int
+}
+
+impl Meter {
+    pub fn scale(self, k Int) Int {
+        self.v * k
+    }
+}
+
+pub pure fn identity[T](x T) T {
+    x
+}
+
+pub fn use_calls() Int {
+    let m = Meter { v = 7 }
+    let a = m.scale(3)
+    identity[Int](a)
+}
+"#;
+        let uri = "file:///tmp/hir_method_generic_lsp.taut";
+        let mut input = Vec::new();
+        for req in &[
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "capabilities": {} }
+            }),
+            json!({
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": { "textDocument": { "uri": uri, "languageId": "taut", "version": 1, "text": src } }
+            }),
+            // Hover on `scale` in `let a = m.scale(3)` (0-based line 16, col 15)
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 16, "character": 15 } }
+            }),
+            // Go-to-definition on `scale` (line 16, col 15) -> line 5 (`pub fn scale`)
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "textDocument/definition",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 16, "character": 15 } }
+            }),
+            // Hover on `identity` in `identity[Int](a)` (line 17, col 6)
+            json!({
+                "jsonrpc": "2.0", "id": 4, "method": "textDocument/hover",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 17, "character": 6 } }
+            }),
+            // Go-to-definition on `identity` (line 17, col 6) -> line 10 (`pub pure fn identity`)
+            json!({
+                "jsonrpc": "2.0", "id": 5, "method": "textDocument/definition",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 17, "character": 6 } }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": null }),
+            json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
+        ] {
+            input.extend_from_slice(&frame(req));
+        }
+        let mut out = Vec::new();
+        let mut srv = LspServer::new();
+        assert!(srv.run_loop(&mut input.as_slice(), &mut out));
+        let msgs = read_all_messages(&out);
+
+        let hover_scale = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .unwrap()["result"]["contents"]["value"]
+            .as_str()
+            .expect("expected method hover");
+        assert!(
+            hover_scale.contains("scale") && hover_scale.contains("Typed HIR"),
+            "expected Typed HIR method hover, got:\n{}",
+            hover_scale
+        );
+
+        let def_scale = &msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(3)))
+            .unwrap()["result"];
+        assert_eq!(
+            def_scale["range"]["start"]["line"],
+            json!(5),
+            "expected definition of `m.scale` to jump to line 5, got: {:?}",
+            def_scale
+        );
+
+        let hover_id = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(4)))
+            .unwrap()["result"]["contents"]["value"]
+            .as_str()
+            .expect("expected generic hover");
+        assert!(
+            hover_id.contains("identity[Int] -> Int") && hover_id.contains("Typed HIR"),
+            "expected Typed HIR generic instantiation hover, got:\n{}",
+            hover_id
+        );
+
+        let def_id = &msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(5)))
+            .unwrap()["result"];
+        assert_eq!(
+            def_id["range"]["start"]["line"],
+            json!(10),
+            "expected definition of `identity[Int](a)` to jump to line 10, got: {:?}",
+            def_id
+        );
+    }
+
+    #[test]
+    fn lsp_live_proof_goals_panel_and_hover_inside_proof_block() {
+        let src = concat!(
+            "import std.proof\n",
+            "\n",
+            "pub proof fn nat_add_zero(n Int)\n",
+            "    ensures n + 0 == n\n",
+            "{\n",
+            "    proof {\n",
+            "        intro n\n",
+            "        induction n\n",
+            "        refl\n",
+            "        rewrite ih\n",
+            "        refl\n",
+            "    }\n",
+            "}\n",
+        );
+        let uri = "file:///tmp/proof_goal_panel.taut";
+        let mut input = Vec::new();
+        for req in &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": { "textDocument": { "uri": uri, "languageId": "taut", "version": 1, "text": src } }
+            }),
+            // Line 7 (`        induction n`): right after induction, 2 open subgoals (base + step)!
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "taut/proofGoals",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 7, "character": 12 } }
+            }),
+            // Line 10 (`        refl`): Q.E.D. (0 open goals, status == "proved")!
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "taut/proofGoals",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 10, "character": 10 } }
+            }),
+            // Hover on line 7 renders live Markdown goal panel with `⊢`!
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "textDocument/hover",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 7, "character": 12 } }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": null }),
+            json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
+        ] {
+            input.extend_from_slice(&frame(req));
+        }
+        let mut out = Vec::new();
+        let mut srv = LspServer::new();
+        assert!(srv.run_loop(&mut input.as_slice(), &mut out));
+        let msgs = read_all_messages(&out);
+
+        let mid_goals = &msgs.iter().find(|m| m.get("id") == Some(&json!(2))).unwrap()["result"];
+        assert_eq!(mid_goals["inProof"], json!(true));
+        assert_eq!(mid_goals["theorem"], json!("nat_add_zero"));
+        assert_eq!(mid_goals["status"], json!("open"));
+        assert_eq!(mid_goals["goals"].as_array().unwrap().len(), 2);
+
+        let end_goals = &msgs.iter().find(|m| m.get("id") == Some(&json!(3))).unwrap()["result"];
+        assert_eq!(end_goals["status"], json!("proved"));
+        assert_eq!(end_goals["goals"].as_array().unwrap().len(), 0);
+
+        let hover = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(4)))
+            .unwrap()["result"]["contents"]["value"]
+            .as_str()
+            .expect("expected live proof goals hover");
+        assert!(
+            hover.contains("Live Proof Goals") && hover.contains("⊢"),
+            "expected live proof goals markdown in hover, got:\n{}",
+            hover
+        );
+    }

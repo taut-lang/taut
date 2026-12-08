@@ -1,0 +1,50 @@
+// Taut Standard Library — Layer-3: std/proof/algebra.taut
+// Monoid, group, and commutative ring laws (zero-byte erased ghost/proof theorems).
+
+import std.proof
+
+pub proof fn monoid_left_id(x Int)
+ensures 0 + x == x
+{
+    proof {
+        intro x
+        refl
+    }
+}
+
+pub proof fn monoid_right_id(x Int)
+ensures x + 0 == x
+{
+    proof {
+        intro x
+        induction x
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub ghost pure fn add_comm(a Int, b Int)
+ensures a + b == b + a
+{}
+
+pub ghost pure fn add_assoc(a Int, b Int, c Int)
+ensures (a + b) + c == a + (b + c)
+{}
+
+pub ghost pure fn mul_comm(a Int, b Int)
+ensures a * b == b * a
+{}
+
+pub ghost pure fn mul_assoc(a Int, b Int, c Int)
+ensures (a * b) * c == a * (b * c)
+{}
+
+pub ghost pure fn left_distrib(a Int, b Int, c Int)
+ensures a * (b + c) == a * b + a * c
+{}
+
+pub ghost pure fn add_left_cancel(a Int, b Int, c Int)
+requires a + b == a + c
+ensures b == c
+{}

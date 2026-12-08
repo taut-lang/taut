@@ -42,10 +42,44 @@ fn sanitize_wasm_sym(name: &str) -> String {
         .collect()
 }
 
+/// Resolves a `clang` executable that supports WebAssembly (`wasm32`/`wasm64`) targets.
+/// On macOS, Apple's `/usr/bin/clang` lacks WebAssembly backends, so prefer Homebrew LLVM
+/// when installed before falling back to `clang` on `PATH`.
+pub(crate) fn resolve_wasm_clang() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        for cand in [
+            "/opt/homebrew/opt/llvm/bin/clang",
+            "/usr/local/opt/llvm/bin/clang",
+        ] {
+            if Path::new(cand).is_file() {
+                return cand.to_string();
+            }
+        }
+    }
+    "clang".to_string()
+}
+
 /// Checks if LLVM `clang` + `wasm-ld` support compiling full `wasm32-unknown-unknown` binaries.
 pub fn has_llvm_wasm32_toolchain() -> bool {
-    Command::new("wasm-ld")
+    let has_ld = Command::new("wasm-ld")
         .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+        || Path::new("/opt/homebrew/opt/lld/bin/wasm-ld").is_file()
+        || Path::new("/usr/local/opt/lld/bin/wasm-ld").is_file();
+    if !has_ld {
+        return false;
+    }
+    Command::new(resolve_wasm_clang())
+        .args([
+            "--target=wasm32-unknown-unknown",
+            "-x",
+            "c",
+            "-fsyntax-only",
+            "-",
+        ])
+        .stdin(std::process::Stdio::null())
         .output()
         .is_ok_and(|o| o.status.success())
 }
@@ -58,8 +92,14 @@ pub fn compile_program_to_wasm32_llvm(
     output_wasm: &Path,
     opts: &BuildOptions,
 ) -> Result<BuildArtifact, String> {
+    let is_wasm64 = opts.resolved_target.as_ref().is_some_and(|t| t.is_wasm64());
+    let wasm_triple = if is_wasm64 {
+        "wasm64-unknown-unknown"
+    } else {
+        "wasm32-unknown-unknown"
+    };
     let mut wopts = opts.clone();
-    wopts.target_triple = Some("wasm32-unknown-unknown".into());
+    wopts.target_triple = Some(wasm_triple.into());
     wopts.debug_info = false;
     let (mut ir, prepared) = emit_llvm_ir_and_prepared(program, &wopts)?;
     // On wasm32, C `memcmp` takes 32-bit `size_t` (i32), while `__tn_text_eq` passes `i64 %la`.
@@ -167,7 +207,8 @@ pub fn compile_program_to_wasm32_llvm(
         rt_hash = rt_hash.wrapping_mul(0x100000001b3);
     }
     let wasm_rt_cache = std::env::temp_dir().join(format!(
-        "taut_wasm_rt_cache_{:016x}_{}_simd128.o",
+        "taut_wasm_rt_cache_{}_{:016x}_{}_simd128.o",
+        if is_wasm64 { "wasm64" } else { "wasm32" },
         rt_hash,
         opts.opt_level.trim_start_matches('-')
     ));
@@ -176,8 +217,9 @@ pub fn compile_program_to_wasm32_llvm(
         let rt_tmp_o = tmp_dir.join("runtime.o");
         fs::write(&rt_c_path, wasm_rt_c)
             .map_err(|e| format!("failed to write wasm runtime C: {}", e))?;
-        let built = Command::new("clang")
-            .arg("--target=wasm32-unknown-unknown")
+        let wasm_clang = resolve_wasm_clang();
+        let built = Command::new(&wasm_clang)
+            .arg(format!("--target={}", wasm_triple))
             .arg("-msimd128")
             .arg(&opt_flag)
             .arg("-fno-math-errno")
@@ -199,9 +241,30 @@ pub fn compile_program_to_wasm32_llvm(
         wasm_rt_cache.clone()
     };
 
-    // Standalone wasm32-unknown-unknown with built-in freestanding math (zero libc / WASI_SYSROOT needed).
-    let mut clang = Command::new("clang");
-    clang.arg("--target=wasm32-unknown-unknown")
+    // Standalone wasm32/wasm64-unknown-unknown with built-in freestanding math (zero libc / WASI_SYSROOT needed).
+    let mut clang = Command::new(resolve_wasm_clang());
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(orig_path) = std::env::var_os("PATH") {
+            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+            for p in [
+                "/opt/homebrew/opt/lld/bin",
+                "/opt/homebrew/opt/llvm/bin",
+                "/usr/local/opt/lld/bin",
+                "/usr/local/opt/llvm/bin",
+            ] {
+                if Path::new(p).is_dir() {
+                    dirs.push(std::path::PathBuf::from(p));
+                }
+            }
+            dirs.extend(std::env::split_paths(&orig_path));
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                clang.env("PATH", joined);
+            }
+        }
+    }
+    clang
+        .arg(format!("--target={}", wasm_triple))
         .arg(&opt_flag)
         .arg("-msimd128")
         .arg("-fno-math-errno")

@@ -172,7 +172,7 @@ pub fn main() Int {
     assert arr_sum == 100
 
     // 4. S1: Compact 1-byte `Bytes` + zero-copy `BytesSlice` + endian I/O
-    var buf = bytes.bytes_zeroed(16)
+    var buf = Bytes.zeroed(16)
     buf.write_u16_be(0, 0x1234)
     buf.write_u32_le(2, 0x04030201)
     buf.write_u64_be(6, 0x0102030405060708)
@@ -193,7 +193,7 @@ pub fn main() Int {
     assert hello_bytes.to_text() == "hello"
 
     // 5. S1: Generational `Store[T]` + `Handle`
-    var store = kvstore.store_new[Int]()
+    var store = kvstore.Store[Int].new()
     let h1 = store.insert(100)
     let h2 = store.insert(200)
     assert store.len() == 2

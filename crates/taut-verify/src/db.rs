@@ -174,6 +174,8 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 attrs,
                 is_pub,
                 is_pub_pkg,
+                is_ghost,
+                is_linear,
                 name,
                 type_params,
                 type_param_bounds,
@@ -184,9 +186,11 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "rec:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+                    "rec:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
                     is_pub,
                     is_pub_pkg,
+                    is_ghost,
+                    is_linear,
                     name,
                     attrs,
                     type_params,
@@ -508,11 +512,11 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v21";
+pub const VERIFY_CACHE_VERSION: &str = "v26";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v9";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v13";
 const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 2048;
@@ -798,7 +802,12 @@ fn collect_refs_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
                 collect_refs_expr(v, out);
             }
         }
-        Stmt::Assert { cond, .. } => collect_refs_expr(cond, out),
+        Stmt::Assert { cond, proof, .. } => {
+            collect_refs_expr(cond, out);
+            if let Some(p) = proof {
+                collect_refs_block(p, out);
+            }
+        }
         Stmt::Expr { expr, .. } => collect_refs_expr(expr, out),
         Stmt::While { cond, invariants, decreases, body, .. } => {
             collect_refs_expr(cond, out);
@@ -942,7 +951,16 @@ fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
             }
             collect_refs_expr(body, out);
         }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
+        ExprKind::Quantifier {
+            triggers,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            for t in triggers {
+                collect_refs_expr(t, out);
+            }
             collect_refs_expr(lo, out);
             collect_refs_expr(hi, out);
             collect_refs_expr(body, out);
@@ -1106,16 +1124,22 @@ pub(crate) fn compute_fn_env_index(
 
     let mut pure_by_sym: BTreeMap<String, Vec<PureDepEntry>> = BTreeMap::new();
     let mut fn_sig_refs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let fn_modifies = crate::checker::compute_program_fn_modifies(prog);
     let mut global_pure_roots: BTreeSet<String> = BTreeSet::new();
 
     for (item_idx, item) in prog.items.iter().enumerate() {
         match item {
             Item::Fn(f) => {
+                let effective_pure = f.is_pure
+                    || all_fns
+                        .get(&f.name)
+                        .is_some_and(|af| af.span == f.span && af.is_pure);
                 let sig = format!(
-                    "fn_sig:{} pub={} pure={} async={} ghost={} fid={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?}\n",
+                    "fn_sig:{} pub={} pure={} eff_pure={} async={} ghost={} fid={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
                     f.name,
                     f.is_pub,
                     f.is_pure,
+                    effective_pure,
                     f.is_async,
                     f.is_ghost,
                     f.span.file_id,
@@ -1126,7 +1150,8 @@ pub(crate) fn compute_fn_env_index(
                     f.ret_ty,
                     f.requires,
                     f.ensures,
-                    f.attrs
+                    f.attrs,
+                    fn_modifies.get(&f.name)
                 );
                 write_span_agnostic_debug(&mut w, &sig);
                 let mut srefs = BTreeSet::new();
@@ -1136,7 +1161,7 @@ pub(crate) fn compute_fn_env_index(
                         for ens in &af.ensures {
                             collect_refs_expr(ens, &mut srefs);
                         }
-                        if !f.is_pure {
+                        if !effective_pure {
                             write_span_agnostic_debug(
                                 &mut w,
                                 &format!("fn_inferred_ens:{}:{:?}\n", f.name, af.ensures),
@@ -1151,7 +1176,7 @@ pub(crate) fn compute_fn_env_index(
                         fn_sig_refs.entry(k).or_default().extend(srefs.iter().cloned());
                     }
                 }
-                if f.is_pure {
+                if effective_pure {
                     let mut bw = Sha256FmtWriter::new();
                     write_span_agnostic_debug(&mut bw, &format!("pure_body:{}:{:?}\n", f.name, f.body));
                     if let Some(af) = all_fns.get(&f.name) {
@@ -1189,9 +1214,14 @@ pub(crate) fn compute_fn_env_index(
                     imp.span.file_id
                 );
                 write_span_agnostic_debug(&mut w, &hdr);
+                let impl_head = match &imp.target_ty {
+                    TypeExpr::Named { name, .. } => name.as_str(),
+                    _ => "",
+                };
                 for (mi, m) in imp.methods.iter().enumerate() {
+                    let mod_key = format!("{}.{}", impl_head, m.name);
                     let msig = format!(
-                        "impl_m_sig:{} pub={} pure={} async={} ghost={} fid={} tp={:?} tpb={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?}\n",
+                        "impl_m_sig:{} pub={} pure={} async={} ghost={} fid={} tp={:?} tpb={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
                         m.name,
                         m.is_pub,
                         m.is_pure,
@@ -1204,7 +1234,8 @@ pub(crate) fn compute_fn_env_index(
                         m.ret_ty,
                         m.requires,
                         m.ensures,
-                        m.attrs
+                        m.attrs,
+                        fn_modifies.get(&mod_key)
                     );
                     write_span_agnostic_debug(&mut w, &msig);
                     let mut mrefs = BTreeSet::new();

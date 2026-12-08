@@ -3,7 +3,7 @@
 //! `Int`/`Float`/`Bool`, locals, arithmetic, bitwise, `if/else`, `while`, `break`/`continue`,
 //! `return`, direct & recursive calls) into valid LEB128 `.wasm` binaries runnable in V8/Node/browsers.
 
-use crate::lower_interfaces::prepare_program_for_codegen_with;
+use crate::lower_interfaces::prepare_program_for_codegen_with_hir;
 use std::collections::BTreeMap;
 use taut_syntax::*;
 
@@ -46,12 +46,13 @@ struct FnSigWasm {
 
 /// Compiles all scalar/numeric concrete functions in `program` into a standalone `.wasm` binary.
 pub fn compile_program_to_wasm(program: &Program) -> Result<Vec<u8>, String> {
-    let prepared = prepare_program_for_codegen_with(
+    let rep = taut_verify::check_program(program);
+    let gpu_analysis = rep.mir.gpu_analysis();
+    let prepared = prepare_program_for_codegen_with_hir(
         program,
-        |p| {
-            let ga = taut_verify::check_program(p).mir.gpu_analysis();
-            crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &ga)
-        },
+        Some(&rep.mir.infallible_casts),
+        Some(&rep.mir.hir),
+        |p| crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     let mut alias_bases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     for item in &prepared.program.items {

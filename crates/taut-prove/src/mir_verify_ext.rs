@@ -1033,7 +1033,7 @@ pub(crate) fn verify_single_fn_via_mir_ext(
     let mut loop_hdr_specs: BTreeMap<BlockId, (BTreeMap<String, String>, Vec<Expr>)> =
         BTreeMap::new();
 
-    for bid in topo {
+    'blocks: for bid in topo {
         let edges = std::mem::take(&mut incoming[bid.0 as usize]);
         if edges.is_empty() {
             continue;
@@ -1444,6 +1444,21 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                                 val_syms.insert(*dst, ExtSym::Int(r));
                             } else {
                                 return MirVerifyOutcome::Unsupported("clamp non-numeric".into());
+                            }
+                        }
+                        "__mir_assert" if arg_syms.len() == 1 => {
+                            let Some(cond_b) = arg_syms[0].as_bool() else {
+                                return MirVerifyOutcome::Unsupported("__mir_assert non-bool".into());
+                            };
+                            obligations.push((
+                                "MIR assertion / exhaustive match check".into(),
+                                path_cond.clone(),
+                                cond_b.to_string(),
+                            ));
+                            enc.asserts.push(format!("(=> {} {})", path_cond, cond_b));
+                            if cond_b == "false" {
+                                // Trap block is unreachable when exhaustive; skip its dummy Return(None).
+                                continue 'blocks;
                             }
                         }
                         other => {

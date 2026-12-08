@@ -20,7 +20,7 @@ impl<'a> LlvmFnGen<'a> {
         proved_no_overflow: &'a ProofSet,
         non_escaping_vars: &'a BTreeMap<String, BTreeSet<String>>,
         stack_promotable_vars: &'a BTreeMap<String, BTreeSet<String>>,
-        last_use_move_spans: &'a BTreeMap<String, BTreeSet<usize>>,
+        last_use_move_nodes: &'a BTreeMap<String, BTreeSet<NodeId>>,
         non_escaping_pod_params: &'a BTreeSet<(String, usize)>,
         sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
         opt_unboxed_fns: &'a BTreeSet<String>,
@@ -53,7 +53,7 @@ impl<'a> LlvmFnGen<'a> {
             proved_no_overflow,
             non_escaping_vars,
             stack_promotable_vars,
-            last_use_move_spans,
+            last_use_move_nodes,
             non_escaping_pod_params,
             sret_pod_fns,
             opt_unboxed_fns,
@@ -88,7 +88,7 @@ impl<'a> LlvmFnGen<'a> {
             stack_cstruct_allocas: BTreeMap::new(),
             interproc_uniqueness: &EMPTY_INTERPROC_UNIQUENESS,
             cur_stack_promotable: BTreeSet::new(),
-            cur_last_use_move_spans: BTreeSet::new(),
+            cur_last_use_move_nodes: BTreeSet::new(),
             active_arena_mark: None,
             rc_scopes: Vec::new(),
             stack_rc_scopes: Vec::new(),
@@ -4639,8 +4639,8 @@ impl<'a> LlvmFnGen<'a> {
             .get(&f.name)
             .cloned()
             .unwrap_or_default();
-        self.cur_last_use_move_spans = self
-            .last_use_move_spans
+        self.cur_last_use_move_nodes = self
+            .last_use_move_nodes
             .get(&f.name)
             .cloned()
             .unwrap_or_default();
@@ -4792,8 +4792,8 @@ impl<'a> LlvmFnGen<'a> {
             .get(&f.name)
             .cloned()
             .unwrap_or_default();
-        self.cur_last_use_move_spans = self
-            .last_use_move_spans
+        self.cur_last_use_move_nodes = self
+            .last_use_move_nodes
             .get(&f.name)
             .cloned()
             .unwrap_or_default();
@@ -4881,8 +4881,8 @@ impl<'a> LlvmFnGen<'a> {
             .get(&f.name)
             .cloned()
             .unwrap_or_default();
-        self.cur_last_use_move_spans = self
-            .last_use_move_spans
+        self.cur_last_use_move_nodes = self
+            .last_use_move_nodes
             .get(&f.name)
             .cloned()
             .unwrap_or_default();

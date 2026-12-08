@@ -635,31 +635,31 @@ pure fn parse_openai_req(meta pure_gguf.GgufModelMeta, body Text, is_comp Bool) 
     var max_toks = 64
     var stream = false
 
-    match json.json_parse(body) {
+    match json.JsonValue.parse(body) {
         Ok(root) => {
-            match json.json_get_int(root, "max_tokens") {
+            match root.get_int("max_tokens") {
                 Some(mt) => { if mt > 0 && mt <= 512 { max_toks = mt } }
                 None => {}
             }
-            match json.json_get_bool(root, "stream") {
+            match root.get_bool("stream") {
                 Some(st) => { stream = st }
                 None => {}
             }
             if is_comp {
-                match json.json_get_str(root, "prompt") {
+                match root.get_str("prompt") {
                     Some(pr) => { raw_prompt = pr }
                     None => {}
                 }
             } else {
-                match json.json_get(root, "messages") {
+                match root.get("messages") {
                     Some(msgs) => {
-                        let n = json.json_len(msgs)
+                        let n = msgs.len()
                         var i = 0
                         while i < n {
-                            match json.json_at(msgs, i) {
+                            match msgs.at(i) {
                                 Some(m) => {
-                                    let role = match json.json_get_str(m, "role") { Some(r) => r None => "" }
-                                    let content = match json.json_get_str(m, "content") { Some(c) => c None => "" }
+                                    let role = match m.get_str("role") { Some(r) => r None => "" }
+                                    let content = match m.get_str("content") { Some(c) => c None => "" }
                                     if role == "system" { sys_msg = content }
                                     if role == "user" { user_msg = content }
                                 }

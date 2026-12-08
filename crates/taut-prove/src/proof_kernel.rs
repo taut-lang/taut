@@ -36,6 +36,18 @@ pub struct FarkasLinearLe {
     pub rhs: i64,
 }
 
+/// Bit-vector operation audited by `KernelRule::BvBoundsUnsat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KernelBvOp {
+    Add,
+    Sub,
+    Mul,
+    BitAnd,
+    BitOr,
+    Shr,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rule", rename_all = "snake_case")]
 pub enum KernelRule {
@@ -102,6 +114,32 @@ pub enum KernelRule {
     FarkasUnsat {
         constraints: Vec<FarkasLinearLe>,
         multipliers: Vec<i64>,
+    },
+    /// Independent solver-free EUF (Equality & Uninterpreted Functions) Congruence Closure UNSAT
+    /// certificate. Proves `equalities` (each `lhs == rhs` over ground first-order terms `f(a, b)`)
+    /// entail `diseq.0 == diseq.1`, contradicting `diseq.0 != diseq.1`.
+    EufUnsat {
+        equalities: Vec<(String, String)>,
+        diseq: (String, String),
+    },
+    /// Independent solver-free fixed-width BitVector bounds & non-wraparound UNSAT certificate.
+    /// Proves that for `a in [a_lo, a_hi]` and `b in [b_lo, b_hi]` under `bits`-wide
+    /// signed/unsigned semantics (`bits in {8, 16, 32, 64}`), `op(a, b)` is strictly contained
+    /// in `[out_lo, out_hi]` (with zero wraparound when `require_no_wrap` is true) and disjoint
+    /// from any specified forbidden region `[forbid_lo, forbid_hi]`.
+    BvBoundsUnsat {
+        bits: u8,
+        signed: bool,
+        op: KernelBvOp,
+        a_lo: i128,
+        a_hi: i128,
+        b_lo: i128,
+        b_hi: i128,
+        out_lo: i128,
+        out_hi: i128,
+        require_no_wrap: bool,
+        forbid_lo: Option<i128>,
+        forbid_hi: Option<i128>,
     },
     /// Binds an L1/L2 SMT proof obligation to its exact SHA-256 `.smt2` certificate on disk.
     SmtCertIntegrity {
@@ -365,6 +403,36 @@ pub fn verify_kernel_rule(rule: &KernelRule, cert_dir: Option<&Path>) -> Result<
             }
             Ok(())
         }
+        KernelRule::EufUnsat { equalities, diseq } => {
+            verify_euf_congruence_unsat(equalities, diseq)
+        }
+        KernelRule::BvBoundsUnsat {
+            bits,
+            signed,
+            op,
+            a_lo,
+            a_hi,
+            b_lo,
+            b_hi,
+            out_lo,
+            out_hi,
+            require_no_wrap,
+            forbid_lo,
+            forbid_hi,
+        } => verify_bv_bounds_unsat(
+            *bits,
+            *signed,
+            *op,
+            *a_lo,
+            *a_hi,
+            *b_lo,
+            *b_hi,
+            *out_lo,
+            *out_hi,
+            *require_no_wrap,
+            *forbid_lo,
+            *forbid_hi,
+        ),
         KernelRule::SmtCertIntegrity { smt_file, sha256 } => {
             if Path::new(smt_file).file_name().and_then(|s| s.to_str()) != Some(smt_file.as_str()) {
                 return Err(format!("invalid certificate filename `{}`", smt_file));
@@ -558,4 +626,353 @@ pub fn verify_kernel_proof_bundle_dir(dir: &Path) -> Result<ProofAuditReport, St
         verified,
         failed,
     })
+}
+
+// =========================================================================
+// Independent EUF Congruence Closure & BitVector Bounds Auditors (Zero-Dep)
+// =========================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct EufTerm {
+    sym: String,
+    args: Vec<EufTerm>,
+}
+
+fn parse_euf_term(src: &str) -> Result<EufTerm, String> {
+    let bytes = src.as_bytes();
+    let mut pos = 0usize;
+
+    fn skip_ws(b: &[u8], p: &mut usize) {
+        while *p < b.len() && b[*p].is_ascii_whitespace() {
+            *p += 1;
+        }
+    }
+
+    fn parse_rec(b: &[u8], p: &mut usize, depth: usize) -> Result<EufTerm, String> {
+        if depth > 64 {
+            return Err("EufUnsat term nesting depth limit exceeded".into());
+        }
+        skip_ws(b, p);
+        let start = *p;
+        while *p < b.len()
+            && (b[*p].is_ascii_alphanumeric() || matches!(b[*p], b'_' | b'.' | b'-'))
+        {
+            *p += 1;
+        }
+        if *p == start {
+            return Err(format!("EufUnsat expected symbol at byte offset {}", *p));
+        }
+        let sym = std::str::from_utf8(&b[start..*p])
+            .map_err(|_| "EufUnsat non-UTF8 term".to_string())?
+            .to_string();
+        skip_ws(b, p);
+        let mut args = Vec::new();
+        if *p < b.len() && b[*p] == b'(' {
+            *p += 1;
+            skip_ws(b, p);
+            if *p < b.len() && b[*p] == b')' {
+                *p += 1;
+            } else {
+                loop {
+                    args.push(parse_rec(b, p, depth + 1)?);
+                    skip_ws(b, p);
+                    if *p < b.len() && b[*p] == b',' {
+                        *p += 1;
+                        continue;
+                    }
+                    if *p < b.len() && b[*p] == b')' {
+                        *p += 1;
+                        break;
+                    }
+                    return Err(format!(
+                        "EufUnsat expected `,` or `)` at byte offset {}",
+                        *p
+                    ));
+                }
+            }
+        }
+        Ok(EufTerm { sym, args })
+    }
+
+    let term = parse_rec(bytes, &mut pos, 0)?;
+    skip_ws(bytes, &mut pos);
+    if pos != bytes.len() {
+        return Err(format!(
+            "EufUnsat trailing garbage `{}` in term `{}`",
+            &src[pos..],
+            src
+        ));
+    }
+    Ok(term)
+}
+
+fn verify_euf_congruence_unsat(
+    equalities: &[(String, String)],
+    diseq: &(String, String),
+) -> Result<(), String> {
+    if equalities.is_empty() {
+        return Err("EufUnsat requires at least one ground equality premise".into());
+    }
+    let mut term_ids: std::collections::BTreeMap<EufTerm, usize> = std::collections::BTreeMap::new();
+    let mut apps: Vec<(usize, String, Vec<usize>)> = Vec::new();
+
+    fn intern(
+        t: &EufTerm,
+        term_ids: &mut std::collections::BTreeMap<EufTerm, usize>,
+        apps: &mut Vec<(usize, String, Vec<usize>)>,
+    ) -> usize {
+        if let Some(&id) = term_ids.get(t) {
+            return id;
+        }
+        let arg_ids: Vec<usize> = t.args.iter().map(|a| intern(a, term_ids, apps)).collect();
+        let id = term_ids.len();
+        term_ids.insert(t.clone(), id);
+        if !arg_ids.is_empty() {
+            apps.push((id, t.sym.clone(), arg_ids));
+        }
+        id
+    }
+
+    let mut eq_pairs = Vec::with_capacity(equalities.len());
+    for (lhs_s, rhs_s) in equalities {
+        let lt = parse_euf_term(lhs_s)?;
+        let rt = parse_euf_term(rhs_s)?;
+        let lid = intern(&lt, &mut term_ids, &mut apps);
+        let rid = intern(&rt, &mut term_ids, &mut apps);
+        eq_pairs.push((lid, rid));
+    }
+    let d_lhs = intern(&parse_euf_term(&diseq.0)?, &mut term_ids, &mut apps);
+    let d_rhs = intern(&parse_euf_term(&diseq.1)?, &mut term_ids, &mut apps);
+
+    let mut parent: Vec<usize> = (0..term_ids.len()).collect();
+    fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    fn uf_union(parent: &mut [usize], a: usize, b: usize) -> bool {
+        let ra = uf_find(parent, a);
+        let rb = uf_find(parent, b);
+        if ra == rb {
+            return false;
+        }
+        if ra < rb {
+            parent[rb] = ra;
+        } else {
+            parent[ra] = rb;
+        }
+        true
+    }
+
+    for (a, b) in eq_pairs {
+        uf_union(&mut parent, a, b);
+    }
+
+    // Fixed-point Congruence Closure: `args1 == args2 => f(args1) == f(args2)`.
+    loop {
+        let mut changed = false;
+        let mut sig_table: std::collections::BTreeMap<(&str, Vec<usize>), usize> =
+            std::collections::BTreeMap::new();
+        for (id, sym, arg_ids) in &apps {
+            let canon_args: Vec<usize> = arg_ids.iter().map(|&a| uf_find(&mut parent, a)).collect();
+            if let Some(&prev_id) = sig_table.get(&(sym.as_str(), canon_args.clone())) {
+                if uf_union(&mut parent, prev_id, *id) {
+                    changed = true;
+                }
+            } else {
+                sig_table.insert((sym.as_str(), canon_args), *id);
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    if uf_find(&mut parent, d_lhs) != uf_find(&mut parent, d_rhs) {
+        return Err(format!(
+            "EufUnsat failed: equalities do not entail `{} == {}`",
+            diseq.0, diseq.1
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_bv_bounds_unsat(
+    bits: u8,
+    signed: bool,
+    op: KernelBvOp,
+    a_lo: i128,
+    a_hi: i128,
+    b_lo: i128,
+    b_hi: i128,
+    out_lo: i128,
+    out_hi: i128,
+    require_no_wrap: bool,
+    forbid_lo: Option<i128>,
+    forbid_hi: Option<i128>,
+) -> Result<(), String> {
+    if !matches!(bits, 8 | 16 | 32 | 64) {
+        return Err(format!("BvBoundsUnsat unsupported bit-width {}", bits));
+    }
+    let (dom_lo, dom_hi): (i128, i128) = if signed {
+        let half = 1i128 << (bits - 1);
+        (-half, half - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    };
+    if a_lo > a_hi || b_lo > b_hi || out_lo > out_hi {
+        return Err("BvBoundsUnsat inverted interval".into());
+    }
+    if a_lo < dom_lo || a_hi > dom_hi || b_lo < dom_lo || b_hi > dom_hi {
+        return Err(format!(
+            "BvBoundsUnsat operand interval exceeds {}-bit {} domain [{}, {}]",
+            bits,
+            if signed { "signed" } else { "unsigned" },
+            dom_lo,
+            dom_hi
+        ));
+    }
+    if out_lo < dom_lo || out_hi > dom_hi {
+        return Err(format!(
+            "BvBoundsUnsat claimed output [{}, {}] exceeds {}-bit domain [{}, {}]",
+            out_lo, out_hi, bits, dom_lo, dom_hi
+        ));
+    }
+
+    let (exact_lo, exact_hi): (i128, i128) = match op {
+        KernelBvOp::Add => {
+            let lo = a_lo
+                .checked_add(b_lo)
+                .ok_or_else(|| "i128 overflow in BvBoundsUnsat Add lo".to_string())?;
+            let hi = a_hi
+                .checked_add(b_hi)
+                .ok_or_else(|| "i128 overflow in BvBoundsUnsat Add hi".to_string())?;
+            (lo, hi)
+        }
+        KernelBvOp::Sub => {
+            let lo = a_lo
+                .checked_sub(b_hi)
+                .ok_or_else(|| "i128 overflow in BvBoundsUnsat Sub lo".to_string())?;
+            let hi = a_hi
+                .checked_sub(b_lo)
+                .ok_or_else(|| "i128 overflow in BvBoundsUnsat Sub hi".to_string())?;
+            (lo, hi)
+        }
+        KernelBvOp::Mul => {
+            let corners = [
+                a_lo.checked_mul(b_lo),
+                a_lo.checked_mul(b_hi),
+                a_hi.checked_mul(b_lo),
+                a_hi.checked_mul(b_hi),
+            ];
+            let mut lo = i128::MAX;
+            let mut hi = i128::MIN;
+            for c in corners {
+                let v = c.ok_or_else(|| "i128 overflow in BvBoundsUnsat Mul".to_string())?;
+                if v < lo {
+                    lo = v;
+                }
+                if v > hi {
+                    hi = v;
+                }
+            }
+            (lo, hi)
+        }
+        KernelBvOp::BitAnd => {
+            if a_lo < 0 || b_lo < 0 {
+                return Err("BvBoundsUnsat BitAnd requires non-negative operand bounds".into());
+            }
+            if a_lo == a_hi && b_lo == b_hi {
+                let v = a_lo & b_lo;
+                (v, v)
+            } else {
+                (0, a_hi.min(b_hi))
+            }
+        }
+        KernelBvOp::BitOr => {
+            if a_lo < 0 || b_lo < 0 {
+                return Err("BvBoundsUnsat BitOr requires non-negative operand bounds".into());
+            }
+            if a_lo == a_hi && b_lo == b_hi {
+                let v = a_lo | b_lo;
+                (v, v)
+            } else {
+                let hi_bits = (a_hi as u128) | (b_hi as u128);
+                let upper_mask = if hi_bits == 0 {
+                    0i128
+                } else {
+                    let lead = 128 - hi_bits.leading_zeros();
+                    ((1u128 << lead) - 1) as i128
+                };
+                (a_lo.max(b_lo), upper_mask.min(dom_hi))
+            }
+        }
+        KernelBvOp::Shr => {
+            if a_lo < 0 || b_lo < 0 || b_hi >= i128::from(bits) {
+                return Err(format!(
+                    "BvBoundsUnsat Shr requires non-negative LHS and shift in [0, {})",
+                    bits
+                ));
+            }
+            (a_lo >> (b_hi as u32), a_hi >> (b_lo as u32))
+        }
+    };
+
+    let (wrapped_lo, wrapped_hi) = if exact_lo >= dom_lo && exact_hi <= dom_hi {
+        (exact_lo, exact_hi)
+    } else if require_no_wrap {
+        return Err(format!(
+            "BvBoundsUnsat wraparound detected: mathematical range [{}, {}] escapes {}-bit domain [{}, {}]",
+            exact_lo, exact_hi, bits, dom_lo, dom_hi
+        ));
+    } else if !signed && matches!(op, KernelBvOp::Add | KernelBvOp::Sub) {
+        let modulus = 1i128 << bits;
+        if exact_hi - exact_lo >= modulus {
+            return Err("BvBoundsUnsat modular interval spans full bit-width".into());
+        }
+        let w_lo = exact_lo.rem_euclid(modulus);
+        let w_hi = exact_hi.rem_euclid(modulus);
+        if w_lo > w_hi {
+            return Err(format!(
+                "BvBoundsUnsat wrapped interval splits across modulus boundary ({} > {})",
+                w_lo, w_hi
+            ));
+        }
+        (w_lo, w_hi)
+    } else {
+        return Err(format!(
+            "BvBoundsUnsat range [{}, {}] exceeds domain [{}, {}] without single-interval wrap proof",
+            exact_lo, exact_hi, dom_lo, dom_hi
+        ));
+    };
+
+    if out_lo > wrapped_lo || out_hi < wrapped_hi {
+        return Err(format!(
+            "BvBoundsUnsat unsound output bound: [{}, {}] does not contain [{}, {}]",
+            out_lo, out_hi, wrapped_lo, wrapped_hi
+        ));
+    }
+
+    match (forbid_lo, forbid_hi) {
+        (Some(flo), Some(fhi)) => {
+            if flo > fhi {
+                return Err("BvBoundsUnsat inverted forbidden region".into());
+            }
+            if !(out_hi < flo || out_lo > fhi) {
+                return Err(format!(
+                    "BvBoundsUnsat failed: output [{}, {}] overlaps forbidden region [{}, {}]",
+                    out_lo, out_hi, flo, fhi
+                ));
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return Err("BvBoundsUnsat must specify both forbid_lo and forbid_hi or neither".into());
+        }
+        (None, None) => {}
+    }
+
+    Ok(())
 }

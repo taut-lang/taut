@@ -751,7 +751,7 @@ impl Parser {
             | TokenKind::Comptime
             | TokenKind::Fn => vec![Item::Fn(self.parse_fn(attrs, is_pub)?)],
             TokenKind::Ident(ref s)
-                if s == "ghost"
+                if (s == "ghost" || s == "proof")
                     && matches!(
                         self.peek_ahead_non_nl(1).kind,
                         TokenKind::Pure
@@ -762,6 +762,32 @@ impl Parser {
                     ) =>
             {
                 vec![Item::Fn(self.parse_fn(attrs, is_pub)?)]
+            }
+            TokenKind::Ident(ref s)
+                if (s == "ghost" || s == "linear")
+                    && (self.peek_ahead_non_nl(1).kind == TokenKind::Record
+                        || (matches!(
+                            &self.peek_ahead_non_nl(1).kind,
+                            TokenKind::Ident(s2) if (s2 == "ghost" || s2 == "linear") && s2 != s
+                        ) && self.peek_ahead_non_nl(2).kind == TokenKind::Record)) =>
+            {
+                let mut is_ghost_rec = false;
+                let mut is_linear_rec = false;
+                while let TokenKind::Ident(m) = &self.peek().kind {
+                    if m == "ghost" && !is_ghost_rec {
+                        is_ghost_rec = true;
+                        self.bump();
+                    } else if m == "linear" && !is_linear_rec {
+                        is_linear_rec = true;
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                let mut rec = self.parse_record(attrs, is_pub)?;
+                rec.is_ghost = is_ghost_rec;
+                rec.is_linear = is_linear_rec;
+                vec![Item::Record(rec)]
             }
             _ => {
                 return Err(ParseError {
@@ -1364,11 +1390,20 @@ impl Parser {
         loop {
             self.skip_newlines();
             if self.peek().kind == TokenKind::RBrace {
-                let end = self.bump().span;
+                let mut end = self.bump().span;
+                while self.peek_non_nl().kind == TokenKind::Where {
+                    self.skip_newlines();
+                    self.bump();
+                    let wexpr = self.parse_expr()?;
+                    end = wexpr.span;
+                    where_clauses.push(wexpr);
+                }
                 return Ok(RecordDecl {
                     attrs,
                     is_pub,
                     is_pub_pkg: false,
+                    is_ghost: false,
+                    is_linear: false,
                     name,
                     type_params,
                     type_param_bounds,
@@ -1573,7 +1608,7 @@ impl Parser {
         }
     }
 
-    fn parse_fn(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<FnDecl, ParseError> {
+    fn parse_fn(&mut self, mut attrs: Vec<Attr>, is_pub: bool) -> Result<FnDecl, ParseError> {
         let start = self.peek().span;
         if let Some(ga) = attrs.iter().find(|a| a.name == "ghost") {
             return Err(ParseError {
@@ -1610,6 +1645,19 @@ impl Parser {
                 TokenKind::Ident(s) if s == "ghost" => {
                     self.bump();
                     is_ghost = true;
+                }
+                TokenKind::Ident(s) if s == "proof" => {
+                    let pspan = self.bump().span;
+                    is_ghost = true;
+                    is_pure = true;
+                    if !attrs.iter().any(|a| a.name == "proof.fn") {
+                        attrs.push(Attr {
+                            name: "proof.fn".into(),
+                            source_name: None,
+                            args: Vec::new(),
+                            span: pspan,
+                        });
+                    }
                 }
                 _ => break,
             }
@@ -1927,7 +1975,12 @@ impl Parser {
             name.push_str(&seg);
             end = sspan;
         }
-        let version = if self.peek().kind == TokenKind::At {
+        let version = if self.peek().kind == TokenKind::At
+            && !matches!(
+                self.peek_ahead_non_nl(2).kind,
+                TokenKind::Dot | TokenKind::LParen
+            )
+        {
             self.bump();
             let (v, vspan) = self.expect_ident()?;
             end = vspan;
@@ -2059,7 +2112,30 @@ impl Parser {
                 }
                 let body = self.parse_block()?;
                 let span = start.merge(body.span);
-                stmts.push(Stmt::Ghost { body, span });
+                stmts.push(Stmt::Ghost {
+                    body,
+                    proof_steps: None,
+                    span,
+                });
+                self.eat_sep();
+                continue;
+            }
+            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "proof" || s == "by")
+                && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
+            {
+                let start = self.bump().span;
+                self.skip_newlines();
+                let (steps, end_span) = self.parse_proof_tactic_block()?;
+                let span = start.merge(end_span);
+                stmts.push(Stmt::Ghost {
+                    body: Block {
+                        stmts: Vec::new(),
+                        tail: None,
+                        span,
+                    },
+                    proof_steps: Some(steps),
+                    span,
+                });
                 self.eat_sep();
                 continue;
             }
@@ -2503,8 +2579,18 @@ impl Parser {
             TokenKind::Assert => {
                 let start = self.bump().span;
                 let cond = self.parse_expr()?;
-                let span = start.merge(cond.span);
-                Ok(Stmt::Assert { cond, span })
+                let proof = if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "by")
+                    && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
+                {
+                    self.bump();
+                    self.skip_newlines();
+                    Some(self.parse_block()?)
+                } else {
+                    None
+                };
+                let end = proof.as_ref().map(|b| b.span).unwrap_or(cond.span);
+                let span = start.merge(end);
+                Ok(Stmt::Assert { cond, proof, span })
             }
             TokenKind::Mutate => {
                 let start = self.bump().span;
@@ -3053,7 +3139,9 @@ impl Parser {
                          id: Default::default() };
                         continue;
                     }
-                    if self.recover && !matches!(self.peek().kind, TokenKind::Ident(_)) {
+                    if self.recover
+                        && !matches!(self.peek().kind, TokenKind::Ident(_) | TokenKind::Union)
+                    {
                         self.errors.push(ParseError {
                             message: format!(
                                 "expected identifier after `.`, found {:?}",
@@ -3071,7 +3159,11 @@ impl Parser {
                          id: Default::default() };
                         break;
                     }
-                    let (field, fspan) = self.expect_ident()?;
+                    let (field, fspan) = if self.peek().kind == TokenKind::Union {
+                        ("union".to_string(), self.bump().span)
+                    } else {
+                        self.expect_ident()?
+                    };
                     let span = expr.span.merge(fspan);
                     // Qualified record literal: `subpkg.Point { x = 1, y = 2 }`
                     let is_upper = field.chars().next().is_some_and(|c| c.is_ascii_uppercase());
@@ -3464,6 +3556,110 @@ impl Parser {
         };
         let span = self.bump().span;
         Some((ty_name, span))
+    }
+
+    #[inline(never)]
+    fn parse_quantifier_expr(
+        &mut self,
+        is_forall: bool,
+        is_bounded_quant: bool,
+        start_span: Span,
+    ) -> Result<Expr, ParseError> {
+        self.bump();
+        let (var, _) = self.expect_ident()?;
+        let (var_ty, lo, hi) = if is_bounded_quant {
+            self.expect(TokenKind::In)?;
+            let range_expr = self.parse_range()?;
+            let (lo, hi) = match range_expr.kind {
+                ExprKind::Range { start, end } => (start, end),
+                _ => {
+                    return Err(ParseError {
+                        message: "quantifier requires a `lo..hi` range after `in`".into(),
+                        span: range_expr.span,
+                    });
+                }
+            };
+            (None, lo, hi)
+        } else {
+            let ty = self.parse_type_expr()?;
+            let dummy_lo = Box::new(Expr {
+                kind: ExprKind::Int(0),
+                span: start_span,
+                id: Default::default(),
+            });
+            let dummy_hi = Box::new(Expr {
+                kind: ExprKind::Int(0),
+                span: start_span,
+                id: Default::default(),
+            });
+            (Some(Box::new(ty)), dummy_lo, dummy_hi)
+        };
+        let mut triggers = Vec::new();
+        self.skip_newlines();
+        while self.peek().kind == TokenKind::At {
+            let attrs = self.parse_attrs()?;
+            for a in attrs {
+                if a.name == "verify.trigger"
+                    || a.name == "trigger"
+                    || a.name.ends_with(".trigger")
+                {
+                    for arg in a.args {
+                        triggers.push(arg.value);
+                    }
+                } else {
+                    return Err(ParseError {
+                        message: format!(
+                            "unexpected attribute `@{}` on quantifier (expected `@verify.trigger(...)`)",
+                            a.name
+                        ),
+                        span: a.span,
+                    });
+                }
+            }
+            self.skip_newlines();
+        }
+        let body = if self.peek().kind == TokenKind::Colon {
+            self.bump();
+            self.parse_expr()?
+        } else if self.peek().kind == TokenKind::LBrace {
+            let blk = self.parse_block()?;
+            if blk.stmts.is_empty() {
+                if let Some(tail) = blk.tail {
+                    *tail
+                } else {
+                    Expr {
+                        kind: ExprKind::Bool(true),
+                        span: blk.span,
+                        id: Default::default(),
+                    }
+                }
+            } else {
+                Expr {
+                    kind: ExprKind::Block(blk),
+                    span: start_span,
+                    id: Default::default(),
+                }
+            }
+        } else {
+            return Err(ParseError {
+                message: "quantifier expects `:` or `{ ... }` body".into(),
+                span: self.peek().span,
+            });
+        };
+        let end = body.span;
+        Ok(Expr {
+            kind: ExprKind::Quantifier {
+                is_forall,
+                var,
+                var_ty,
+                triggers,
+                lo,
+                hi,
+                body: Box::new(body),
+            },
+            span: start_span.merge(end),
+            id: Default::default(),
+        })
     }
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
@@ -3979,38 +4175,21 @@ impl Parser {
                         }
                     }
                 }
-                // First-class verification quantifiers: `forall i in lo..hi: pred` / `exists i in lo..hi: pred`
-                if (s == "forall" || s == "exists")
+                // First-class verification quantifiers:
+                // 1. Bounded:   `forall i in lo..hi [@verify.trigger(t)]: pred`
+                // 2. Unbounded: `forall x Type [@verify.trigger(t)] { pred }` or `forall x Type: pred`
+                let is_quant_kw = s == "forall" || s == "exists";
+                let is_bounded_quant = is_quant_kw
                     && matches!(self.peek_ahead_non_nl(1).kind, TokenKind::Ident(_))
-                    && self.peek_ahead_non_nl(2).kind == TokenKind::In
-                {
-                    let is_forall = s == "forall";
-                    self.bump();
-                    let (var, _) = self.expect_ident()?;
-                    self.expect(TokenKind::In)?;
-                    let range_expr = self.parse_range()?;
-                    let (lo, hi) = match range_expr.kind {
-                        ExprKind::Range { start, end } => (start, end),
-                        _ => {
-                            return Err(ParseError {
-                                message: "quantifier requires a `lo..hi` range after `in`".into(),
-                                span: range_expr.span,
-                            });
-                        }
-                    };
-                    self.expect(TokenKind::Colon)?;
-                    let body = self.parse_expr()?;
-                    let end = body.span;
-                    return Ok(Expr {
-                        kind: ExprKind::Quantifier {
-                            is_forall,
-                            var,
-                            lo,
-                            hi,
-                            body: Box::new(body),
-                        },
-                        span: tok.span.merge(end),
-                     id: Default::default() });
+                    && self.peek_ahead_non_nl(2).kind == TokenKind::In;
+                let is_unbounded_quant = is_quant_kw
+                    && matches!(self.peek_ahead_non_nl(1).kind, TokenKind::Ident(_))
+                    && matches!(
+                        &self.peek_ahead_non_nl(2).kind,
+                        TokenKind::Ident(tn) if tn.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    );
+                if is_bounded_quant || is_unbounded_quant {
+                    return self.parse_quantifier_expr(s == "forall", is_bounded_quant, tok.span);
                 }
                 self.bump();
                 // Check for versioned record literal `Order@v1 { ... }` or `Date { year = 2024, ... }`
@@ -5239,5 +5418,104 @@ impl Parser {
              id: Default::default() });
         }
         Ok(Self::fold_concat_balanced(parts))
+    }
+
+    /// Parses a Layer-3 `proof { ... }` LCF tactic block, capturing each tactic step (`tactic args...`)
+    /// with its exact source `Span` for the kernel elaborator and LSP Live Goal Panel.
+    fn parse_proof_tactic_block(&mut self) -> Result<(Vec<ProofTacticStep>, Span), ParseError> {
+        let _lbrace = self.expect(TokenKind::LBrace)?;
+        let mut steps = Vec::new();
+        loop {
+            while matches!(self.peek().kind, TokenKind::Newline | TokenKind::Semi) {
+                self.bump();
+            }
+            if self.peek().kind == TokenKind::RBrace {
+                let end = self.bump().span;
+                return Ok((steps, end));
+            }
+            if self.peek().kind == TokenKind::Eof {
+                return Err(ParseError {
+                    message: "unterminated `proof { ... }` block".into(),
+                    span: self.peek().span,
+                });
+            }
+            let first = self.bump();
+            let start_sp = first.span;
+            let mut end_sp = start_sp;
+            let tactic = match first.kind {
+                TokenKind::Ident(s) => s,
+                TokenKind::Type => "type".into(),
+                TokenKind::In => "in".into(),
+                TokenKind::True => "true".into(),
+                TokenKind::False => "false".into(),
+                other => {
+                    return Err(ParseError {
+                        message: format!("expected tactic name inside `proof {{ ... }}`, found `{:?}`", other),
+                        span: start_sp,
+                    });
+                }
+            };
+            let mut args: Vec<String> = Vec::new();
+            let mut paren_depth = 0usize;
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                if paren_depth == 0
+                    && matches!(self.peek().kind, TokenKind::Newline | TokenKind::Semi)
+                {
+                    break;
+                }
+                let tok = self.bump();
+                end_sp = tok.span;
+                // Handle `<-` arrow (`Lt` followed by `Minus`)
+                if tok.kind == TokenKind::Lt && self.peek().kind == TokenKind::Minus {
+                    let m = self.bump();
+                    end_sp = m.span;
+                    args.push("<-".into());
+                    continue;
+                }
+                // Handle qualified dotted names `Nat.zero` / `Eq.refl` / `And.intro`
+                if tok.kind == TokenKind::Dot {
+                    if let Some(prev) = args.last_mut() {
+                        prev.push('.');
+                        if let TokenKind::Ident(rhs) = &self.peek().kind {
+                            let rhs_s = rhs.clone();
+                            let rtok = self.bump();
+                            end_sp = rtok.span;
+                            prev.push_str(&rhs_s);
+                        }
+                        continue;
+                    }
+                }
+                match tok.kind {
+                    TokenKind::LParen => {
+                        paren_depth += 1;
+                        args.push("(".into());
+                    }
+                    TokenKind::RParen => {
+                        paren_depth = paren_depth.saturating_sub(1);
+                        args.push(")".into());
+                    }
+                    TokenKind::LBracket => args.push("[".into()),
+                    TokenKind::RBracket => args.push("]".into()),
+                    TokenKind::Comma => args.push(",".into()),
+                    TokenKind::Colon => args.push(":".into()),
+                    TokenKind::Eq => args.push("=".into()),
+                    TokenKind::EqEq => args.push("==".into()),
+                    TokenKind::Plus => args.push("+".into()),
+                    TokenKind::Minus => args.push("-".into()),
+                    TokenKind::Star => args.push("*".into()),
+                    TokenKind::Ident(s) => args.push(s),
+                    TokenKind::Int(n) => args.push(n.to_string()),
+                    TokenKind::True => args.push("True".into()),
+                    TokenKind::False => args.push("False".into()),
+                    TokenKind::Type => args.push("Type".into()),
+                    _ => {}
+                }
+            }
+            steps.push(ProofTacticStep {
+                tactic,
+                args,
+                span: start_sp.merge(end_sp),
+            });
+        }
     }
 }

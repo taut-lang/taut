@@ -9,7 +9,7 @@
 
 Taut is a compiled, zero-GC systems, GPU, and AI programming language. Everyday code looks clean and familiar with **no garbage collector, no lifetime annotations, and no proof ceremony**. When correctness matters, you add refinement types, executable state-machine model checking, erased `ghost` fields, or verified GPU kernels directly in the same file — checked and compiled from one shared IR.
 
-> **Why *Taut*?** **Taut** means *tight, with zero slack* (zero GC, 33 KB binaries, C-class speed) — and echoes **tautology** (invariants proved true in every reachable state).
+> **Why *Taut*?** **Taut** means *tight, with zero slack* (zero GC, 33 KB binaries, C-class speed) — and echoes **tautology** (invariants proved true in every reachable state). Its Chinese name is **饕餮** (*Tāotiè*, echoing the sound of *Taut*; English **Taut** remains the default primary name everywhere).
 
 **[Try Playground](https://taut-lang.github.io/playground/)** · **[Live AI Demo](https://taut-lang.github.io/ai-demo/)** · **[Guide](https://taut-lang.github.io/guide/)** · **[Spec](https://taut-lang.github.io/spec/)** · **[Cookbook](https://taut-lang.github.io/cookbook/)** · **[Stdlib](https://taut-lang.github.io/stdlib/)** · **[References](https://taut-lang.github.io/references/)**
 
@@ -393,8 +393,8 @@ pub fn main() Int {
 - **Memory, Layout & First-Class SIMD**: Deterministic Perceus RC with compile-time Functional-In-Place reuse (`@mem.fip`), escape-analyzed stack promotion & `@ffi.packed` SROA, `@mem.no_heap`, `@mem.arena`, Generational `Store`/`Handle` & flat-POD `CyclicGraph`, `@ffi.repr(C|UIntN)` + C-style `field Type : N` bitfields / `union`, and first-class hardware SIMD (`Float32x4`/`Float32x8`/`Float64x4`/`Int32x4`/`Int64x4`/`UInt8x16` + 16B bitmask probes) across **LLVM AOT, Cranelift JIT, and Wasm32 `v128`**.
 - **Multiple Backends & Shared Global Cache**: Fast **Cranelift JIT** (`taut run`), optimizing **LLVM 22 AOT** (`taut build --opt O3`), **WebAssembly** (`taut build-wasm`), **Go-style unified global cache** (`taut cache dir|status|gc|clean`) with detached zero-latency background GC, plus a **Stage-3 → Stage-4 bit-exact self-hosting compiler bootstrap (0% Rust)**.
 <!-- BEGIN AUTO-GENERATED:README_PERF -->
-- **Zero-Annotation Automatic Safety + C-Class Performance ([`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md) · [Issue #86](https://github.com/taut-lang/taut/issues/86))**: Geometric mean **0.91× C (`clang -O3`)**, **0.90× Rust (`-O3`)**, and **0.52× Go (1.94× faster than Go)** across **all 16 CPU, stdlib container (`0.81× C`), and zero-GC cyclic-graph workloads** on Apple M4 Max with **32.8–51.7 KB** native binaries (median `33.9 KB`), `live_objects = 0`, and **1,599 automatic safety proofs at `0.00%` annotations** (592 bounds checks elided, 909 `nsw` overflow-free ops, plus 811 in-process `FarkasUnsat` kernel-audited stdlib bounds).
-- **Hardware-Ceiling GPU Tile-IR & PEP 703 Free-Threaded Python 3.14t**: Compiler-generated Metal Tile-IR achieves **14.72 TFLOPS FP16 GEMM (98.4% of Apple MPS)**, **10.02 TFLOPS Causal FlashAttention-2**, and **461.9 GB/s fused RMSNorm (84.6% BW)** alongside CUDA SM89/SM90/SM120 codegen & persistent hardware autotune cache; `taut build --export python` builds self-contained **PEP 517 wheels** and **PEP 703 No-GIL** extensions (**219.7×** 1T vs Pure Python, **7.76×** 8-thread scaling, **44.8×** zero-copy dot).
+- **Zero-Annotation Automatic Safety + Faster-than-C Performance ([`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md) · [Issue #86](https://github.com/taut-lang/taut/issues/86))**: Geometric mean **1.11× faster than C (`clang -O3`, 0.90× runtime)**, **1.12× faster than Rust (`-O3`)**, and **1.91× faster than Go** across **all 16 CPU, stdlib container (`1.25×` faster than C), and zero-GC cyclic-graph workloads** on Apple M4 Max with **32.8–51.5 KB** native binaries (median `33.8 KB`), `live_objects = 0`, and **1,716 automatic safety proofs at `0.00%` annotations** (611 bounds checks elided, 1003 `nsw` overflow-free ops, plus 825 in-process `FarkasUnsat` kernel-audited stdlib bounds).
+- **Hardware-Ceiling GPU Tile-IR & PEP 703 Free-Threaded Python 3.14t**: Compiler-generated Metal Tile-IR achieves **14.71 TFLOPS FP16 GEMM (98.5% of Apple MPS)**, **10.06 TFLOPS Causal FlashAttention-2**, and **460.6 GB/s fused RMSNorm (84.4% BW)** alongside CUDA SM89/SM90/SM120 codegen & persistent hardware autotune cache; `taut build --export python` builds self-contained **PEP 517 wheels** and **PEP 703 No-GIL** extensions (**219.7×** 1T vs Pure Python, **7.76×** 8-thread scaling, **44.8×** zero-copy dot).
 <!-- END AUTO-GENERATED:README_PERF -->
 
 ![Taut vs C, Rust, and Go CPU benchmark runtime and binary size comparison](site/charts/bench_cpu_languages.svg)
@@ -413,7 +413,7 @@ pub fn main() Int {
 | **Speech Recognition (ASR)** | `Whisper-Tiny` | **28/28 & 91/91 exact tokens (0% WER)** | 275 ms | **102.4× RT** *(3.2× faster than whisper.cpp)* | 147.6 MiB |
 
 ### Standard Library, Tooling & Polyglot Interop
-<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **27 Pure-Taut `std/` Namespaces (112 modules)**: `core`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `random`, `testing`, `verify`, `lock`, `evolve`, `mem`, `ffi`, `ai`, `nn`, `gpu`, `simd`, `os`, `net`, `db`, `sync`, `crypto`, `log`, `web`, `ui`, `interop`.<!-- END AUTO-GENERATED:README_STDLIB -->
+<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **28 Pure-Taut `std/` Namespaces (120 modules)**: `core`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `random`, `testing`, `verify`, `lock`, `evolve`, `mem`, `ffi`, `ai`, `nn`, `gpu`, `simd`, `os`, `net`, `db`, `sync`, `crypto`, `log`, `web`, `ui`, `interop`, `proof`.<!-- END AUTO-GENERATED:README_STDLIB -->
 - **Polyglot Exports & Tooling**: Export C headers (`--emit-header`), ABI JSON (`--emit-abi-json`), self-contained **PEP 517 Python 3.14t No-GIL wheels** + zero-copy N-D DLPack, Node N-API, Swift, Java/Kotlin, C++17, Safe Rust, Zig, and Go via `taut build --export <lang>`; import C headers into Taut via `taut bindgen <header.h>`; first-class **Literate Markdown** (`.md` / `.taut.md`) & `taut doctest`; per-function proof-hover/inlay/codelens LSP (`taut lsp`), canonical formatter (`taut fmt`), and VS Code extension (`editors/vscode/`).
 
 ---
@@ -494,6 +494,7 @@ cargo build --release --bin taut
 ## Documentation & Links
 
 - **Website**: [Overview](https://taut-lang.github.io/) · [Getting Started Guide](https://taut-lang.github.io/guide/) · [Language Specification](https://taut-lang.github.io/spec/) · [Cookbook](https://taut-lang.github.io/cookbook/) · [Stdlib Reference](https://taut-lang.github.io/stdlib/) · [References (CLI / Errors / Attributes / ADRs)](https://taut-lang.github.io/references/)
+- **Formal Verification Best Practices**: [`docs/formal-verification-best-practices.md`](docs/formal-verification-best-practices.md) (`record ... where`, `assert { ...; P }`, `Tx`/`FailedTx` linear typestate, multi-repo Assume-Guarantee + DST)
 - **Design & Architecture**: [`docs/`](docs/) & [`docs/adr/`](docs/adr/) (`ADR-0001`–`ADR-0008`)
 - **Releases & Org Migration**: [`docs/org-migration-and-release.md`](docs/org-migration-and-release.md) · [`packaging/`](packaging/)
 

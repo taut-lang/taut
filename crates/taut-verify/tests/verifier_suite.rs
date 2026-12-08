@@ -11532,3 +11532,952 @@ pub pure fn wrong_dot_len(xs List[Int]) List[Int]
             dot_len_bad_rep.diagnostics
         );
     }
+
+    #[test]
+    fn e1_interprocedural_pure_relational_branch_and_length_summaries_zero_annotations() {
+        // Notice ZERO `ensures` annotations on `clamp_idx`, `abs_val`, `append_one`,
+        // `add_two`, or `add_one` (and `add_two` is declared BEFORE `add_one`!).
+        let src = r#"
+pub pure fn clamp_idx(x Int, lo Int, hi Int) Int
+    requires lo <= hi
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub pure fn abs_val(x Int) Int {
+    if x < 0 { -x } else { x }
+}
+
+pub pure fn append_one(xs List[Int], v Int) List[Int] {
+    push(xs, v)
+}
+
+pub pure fn add_two(x Int) Int {
+    add_one(x) + 1
+}
+
+pub pure fn add_one(x Int) Int {
+    x + 1
+}
+
+pub fn use_zero_annotation_summaries(xs List[Int], k Int, x Int) Int
+    requires len(xs) > 0
+    ensures result >= 0
+{
+    let idx = clamp_idx(k, 0, len(xs) - 1)
+    let v = xs[idx]
+    let ys = append_one(xs, v)
+    let last = ys[len(xs)]
+    let a = abs_val(last)
+    let b = add_two(a)
+    assert(b >= a + 2)
+    b
+}
+"#;
+        let prog = parse(src).expect("parse E1 zero-annotation summary program");
+        let rep = check_program(&prog);
+        assert!(
+            rep.ok,
+            "E1 zero-annotation interprocedural summaries failed: {:?}",
+            rep.diagnostics
+        );
+        assert!(
+            rep.proved_safe_indices.len() >= 2,
+            "expected BOTH `xs[idx]` (via clamp_idx) and `ys[len(xs)]` (via append_one) bounds checks proved safe, got: {:?}",
+            rep.proved_safe_indices
+        );
+    }
+
+    #[test]
+    fn f1_scoped_assert_by_opaque_and_reveal_positive_and_negative() {
+        // Positive: `@verify.opaque` hides body by default, `assert ... by { reveal(...) }`
+        // proves the fact inside the isolated scope and exports ONLY the proved assertion.
+        let ok_src = r#"
+import std.verify
+
+@verify.opaque
+pub pure fn fee_formula(amt Int) Int {
+    amt * 3 + 7
+}
+
+pub fn test_reveal_scoped() Int
+    ensures result == 37
+{
+    assert fee_formula(10) == 37 by {
+        reveal(fee_formula)
+    }
+    fee_formula(10)
+}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F1 positive `assert ... by {{ reveal(...) }}` failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative 1: without `reveal`, `@verify.opaque` body stays hidden -> MUST fail closed!
+        let hidden_src = r#"
+import std.verify
+
+@verify.opaque
+pub pure fn fee_formula(amt Int) Int {
+    amt * 3 + 7
+}
+
+pub ghost fn test_opaque_stays_hidden() {
+    assert fee_formula(10) == 37
+}
+"#;
+        let prog_hidden = parse(hidden_src).unwrap();
+        let rep_hidden = check_program(&prog_hidden);
+        assert!(
+            !rep_hidden.ok && rep_hidden.diagnostics.iter().any(|d| d.code == "E0434"),
+            "F1 negative: unrevealed `@verify.opaque` body MUST NOT leak to Z3: {:?}",
+            rep_hidden.diagnostics
+        );
+
+        // Negative 2: `reveal(fee_formula)` inside `assert ... by { ... }` MUST NOT leak out
+        // into subsequent assertions after the `by` block closes!
+        let scope_leak_src = r#"
+import std.verify
+
+@verify.opaque
+pub pure fn fee_formula(amt Int) Int {
+    amt * 3 + 7
+}
+
+pub ghost fn test_reveal_does_not_leak() {
+    assert fee_formula(10) == 37 by {
+        reveal(fee_formula)
+    }
+    assert fee_formula(20) == 67
+}
+"#;
+        let prog_leak = parse(scope_leak_src).unwrap();
+        let rep_leak = check_program(&prog_leak);
+        assert!(
+            !rep_leak.ok && rep_leak.diagnostics.iter().any(|d| d.code == "E0434"),
+            "F1 negative: `reveal` inside `assert ... by` MUST stay scoped and not leak: {:?}",
+            rep_leak.diagnostics
+        );
+    }
+
+    #[test]
+    fn f2_ghost_mathematical_views_seq_map_set_multiset_smt_and_non_interference() {
+        let ok_src = r#"
+pub record LedgerState {
+    total Int
+    ghost balances GhostMap[Int, Int]
+    ghost history GhostSeq[Int]
+    ghost seen GhostSet[Int]
+    ghost counts GhostMultiset[Int]
+}
+
+pub fn credit(inout st LedgerState, acct Int, amt Int)
+    requires amt > 0
+    ensures st.total == old(st.total) + amt
+    ensures st.balances.get(acct) == old(st.balances).get(acct) + amt
+    ensures st.seen.contains(acct)
+    ensures st.counts.count(acct) == old(st.counts).count(acct) + 1
+    ensures st.history.len() == old(st.history).len() + 1
+{
+    st.total = st.total + amt
+    ghost {
+        let cur = st.balances.get(acct)
+        st.balances = st.balances.insert(acct, cur + amt)
+        st.history = st.history.push(amt)
+        st.seen = st.seen.insert(acct)
+        st.counts = st.counts.insert(acct)
+    }
+}
+
+pub ghost fn verify_ghost_views_algebra() {
+    let m0 = GhostMap[Int, Int].empty()
+    let m1 = m0.insert(101, 50)
+    let m2 = m1.insert(202, 80)
+    assert m2.get(101) == 50
+    assert m2.get(202) == 80
+    assert m2.get(999) == 0
+
+    let s0 = GhostSeq[Int].empty()
+    let s1 = s0.push(10).push(20)
+    assert s1.len() == 2
+    assert s1.get(0) == 10
+    assert s1.get(1) == 20
+
+    let a = GhostSet[Int].empty().insert(7)
+    let b = a.union(GhostSet[Int].empty().insert(9))
+    assert b.contains(7) && b.contains(9)
+    assert a.subset(b)
+
+    let ms = GhostMultiset[Int].empty().insert(5).insert(5).remove(5)
+    assert ms.count(5) == 1
+}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F2 ghost mathematical views SMT verification failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative 1: false GhostMap assertion rejected fail-closed
+        let bad_val = parse(r#"
+pub ghost fn bad_map_assertion() {
+    let m = GhostMap[Int, Int].empty().insert(1, 42)
+    assert m.get(1) == 99
+}
+"#).unwrap();
+        let rep_bad = check_program(&bad_val);
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0434"),
+            "F2 negative: false GhostMap assertion MUST fail: {:?}",
+            rep_bad.diagnostics
+        );
+
+        // Negative 2: leaking GhostMap value into production return triggers E0703 non-interference!
+        let leak_src = parse(r#"
+pub record BoxM {
+    ghost m GhostMap[Int, Int]
+    x Int
+}
+
+pub fn leak_ghost_map(b BoxM) Int {
+    b.m.get(1)
+}
+"#).unwrap();
+        let rep_leak = check_program(&leak_src);
+        assert!(
+            !rep_leak.ok && rep_leak.diagnostics.iter().any(|d| d.code == "E0703"),
+            "F2 negative: leaking GhostMap into production return MUST emit E0703: {:?}",
+            rep_leak.diagnostics
+        );
+    }
+
+    #[test]
+    fn f3_unbounded_typed_quantifiers_and_triggers_positive_and_negative() {
+        let ok_src = r#"
+pub pure fn double_it(x Int) Int {
+    x + x
+}
+
+pub ghost fn test_unbounded_quantifiers_with_triggers(k Int) {
+    assert forall x Int @verify.trigger(double_it(x)) { double_it(x) == 2 * x }
+    assert exists y Int { y > k && y < k + 2 }
+}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F3 unbounded typed quantifiers + @verify.trigger failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative: false unbounded universal quantifier rejected fail-closed
+        let bad_src = parse(r#"
+pub ghost fn bad_unbounded_forall() {
+    assert forall x Int { x + 1 > 2 * x }
+}
+"#).unwrap();
+        let rep_bad = check_program(&bad_src);
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0434"),
+            "F3 negative: false unbounded forall MUST fail: {:?}",
+            rep_bad.diagnostics
+        );
+    }
+
+    #[test]
+    fn f4_ghost_linear_records_single_consumption_and_zero_drop() {
+        let ok_src = r#"
+pub ghost linear record ReservationToken {
+    sku Int
+    qty Int
+}
+
+impl ReservationToken {
+    pub fn consume(self) {}
+}
+
+pub fn valid_linear_flow(sku Int, qty Int) Int {
+    let tok = ReservationToken { sku = sku, qty = qty }
+    tok.consume()
+    qty
+}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F4 valid ghost linear record flow failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative 1: silent drop of `ghost linear` token -> E0821
+        let drop_src = parse(r#"
+pub ghost linear record ReservationToken {
+    sku Int
+    qty Int
+}
+
+pub fn dropped_token(sku Int, qty Int) Int {
+    let tok = ReservationToken { sku = sku, qty = qty }
+    qty
+}
+"#).unwrap();
+        let rep_drop = check_program(&drop_src);
+        assert!(
+            !rep_drop.ok && rep_drop.diagnostics.iter().any(|d| d.code == "E0821"),
+            "F4 negative: dropped ghost linear token MUST emit E0821: {:?}",
+            rep_drop.diagnostics
+        );
+
+        // Negative 2: double consumption of `ghost linear` token -> E0821
+        let double_src = parse(r#"
+pub ghost linear record ReservationToken {
+    sku Int
+    qty Int
+}
+
+impl ReservationToken {
+    pub fn consume(self) {}
+}
+
+pub fn double_consumed_token(sku Int, qty Int) {
+    let tok = ReservationToken { sku = sku, qty = qty }
+    tok.consume()
+    tok.consume()
+}
+"#).unwrap();
+        let rep_double = check_program(&double_src);
+        assert!(
+            !rep_double.ok && rep_double.diagnostics.iter().any(|d| d.code == "E0821"),
+            "F4 negative: double-consumed ghost linear token MUST emit E0821: {:?}",
+            rep_double.diagnostics
+        );
+    }
+
+    #[test]
+    fn f5_automatic_precise_modifies_frame_inference_and_verify_induct() {
+        // Part A: Automatic precise `modifies` frame inference — `debit_stock` ONLY mutates
+        // `w.available` and has NO `ensures w.warehouse_id == old(w.warehouse_id)` or
+        // `ensures w.capacity == old(w.capacity)`. Caller proves both preserved automatically!
+        // Part B: `@verify.induct` automatically proves `2 * sum_to(n) == n * (n + 1)` by
+        // well-founded natural-number induction (base n == 0 + inductive step n > 0)!
+        let ok_src = r#"
+import std.verify
+
+pub record Warehouse {
+    warehouse_id Int
+    capacity Int
+    available Int
+}
+
+pub fn debit_stock(inout w Warehouse, qty Int)
+    requires qty > 0 && w.available >= qty
+    ensures w.available == old(w.available) - qty
+{
+    w.available = w.available - qty
+}
+
+pub fn caller_gets_automatic_frame(inout w Warehouse) Int
+    requires w.warehouse_id == 42 && w.capacity == 1000 && w.available == 100
+    ensures result == 42 && w.capacity == 1000 && w.available == 95
+{
+    debit_stock(w, 5)
+    w.warehouse_id
+}
+
+pub pure fn sum_to(n Int) Int {
+    if n <= 0 { 0 } else { n + sum_to(n - 1) }
+}
+
+@verify.induct
+pub ghost fn lemma_sum_to(n Int)
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * (n + 1)
+{}
+"#;
+        let prog_ok = parse(ok_src).unwrap();
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "F5 automatic modifies frame + @verify.induct failed: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // Negative: false `@verify.induct` claim MUST fail closed!
+        let bad_induct = parse(r#"
+import std.verify
+
+pub pure fn sum_to(n Int) Int {
+    if n <= 0 { 0 } else { n + sum_to(n - 1) }
+}
+
+@verify.induct
+pub ghost fn bad_lemma_sum(n Int)
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * n
+{}
+"#).unwrap();
+        let rep_bad = check_program(&bad_induct);
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "V1004" || d.code == "V1005"),
+            "F5 negative: false @verify.induct lemma MUST fail closed: {:?}",
+            rep_bad.diagnostics
+        );
+    }
+
+    #[test]
+    fn milestone_i_relational_conservation_loop_and_affine_fp() {
+        // Zero-annotation inventory transfer loop: `stock -= 1; reserved += 1`
+        // Relational conservation synthesizer automatically proves `stock + reserved == total`!
+        let src = r#"
+pub pure fn transfer_inventory(total Int, steps Int) Int
+    requires total >= 0 && total <= 10000
+    requires steps >= 0 && steps <= total
+    ensures result == total
+{
+    var stock = total
+    var reserved = 0
+    var i = 0
+    while i < steps {
+        stock -= 1
+        reserved += 1
+        i += 1
+    }
+    stock + reserved
+}
+
+pub pure fn affine_fp_cancel(x Float) Float
+    requires x >= 0.0 && x <= 100.0
+    ensures result >= -0.0001 && result <= 0.0001
+{
+    x - x
+}
+"#;
+        let prog = parse(src).unwrap();
+        let rep = check_program(&prog);
+        assert!(
+            rep.ok,
+            "Milestone I relational conservation & affine FP failed: {:?}",
+            rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn milestone_k1_layer3_proof_tactics_and_import_isolation() {
+        // 1. Positive: `import std.proof` + `proof fn` with induction + rewrite + refl
+        let ok_src = r#"
+import std.proof
+
+pub proof fn nat_add_zero(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+"#;
+        let prog_ok = parse(ok_src).expect("parse layer-3 proof fn");
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "Layer-3 proof fn should pass dep-kernel LCF check: {:?}",
+            rep_ok.diagnostics
+        );
+        assert!(
+            rep_ok
+                .proofs
+                .iter()
+                .any(|p| p.obligation.contains("dep-kernel LCF proof `nat_add_zero`")),
+            "expected dep-kernel proof record"
+        );
+
+        // 2. Negative: using `proof fn` / `proof { ... }` WITHOUT `import std.proof` MUST fail with E0750!
+        let no_imp = r#"
+pub proof fn bad_unimported(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro n
+        omega
+    }
+}
+"#;
+        let prog_no_imp = parse(no_imp).expect("parse");
+        let rep_no_imp = check_program(&prog_no_imp);
+        assert!(
+            !rep_no_imp.ok && rep_no_imp.diagnostics.iter().any(|d| d.code == "E0750"),
+            "Layer-3 syntax without `import std.proof` MUST fail closed with E0750: {:?}",
+            rep_no_imp.diagnostics
+        );
+
+        // 3. Negative: incomplete `proof { intro n }` MUST fail with E0751 and open goal!
+        let incomplete = r#"
+import std.proof
+
+pub proof fn unfinished(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro n
+    }
+}
+"#;
+        let prog_inc = parse(incomplete).expect("parse");
+        let rep_inc = check_program(&prog_inc);
+        assert!(
+            !rep_inc.ok && rep_inc.diagnostics.iter().any(|d| d.code == "E0751"),
+            "incomplete proof script MUST fail with E0751: {:?}",
+            rep_inc.diagnostics
+        );
+    }
+
+    #[test]
+    fn milestone_k2_iris_sep_logic_pcm_invariants_and_prophecy() {
+        let prelude = r#"
+ghost fn new_prophecy() Int { 0 }
+ghost fn resolve_prophecy(p Int, v Int) {}
+ghost fn open_inv(name Text) {}
+ghost fn close_inv(name Text) {}
+ghost fn pcm_auth_new(name Text, init Int) {}
+ghost fn pcm_auth_fpu_add(name Text, delta Int) {}
+"#;
+        let ok_src = format!(
+            r#"{}
+pub fn atomic_inc(x Int) Int {{
+    ghost {{
+        let p = new_prophecy()
+        pcm_auth_new("ctr", 0)
+        open_inv("ctr_inv")
+        pcm_auth_fpu_add("ctr", 1)
+        resolve_prophecy(p, 1)
+        close_inv("ctr_inv")
+    }}
+    x + 1
+}}
+"#,
+            prelude
+        );
+        let rep_ok = check_program(&parse(&ok_src).expect("parse"));
+        assert!(rep_ok.ok, "valid Iris PCM+Invariant+Prophecy failed: {:?}", rep_ok.diagnostics);
+        assert!(
+            rep_ok
+                .proofs
+                .iter()
+                .any(|p| p.obligation.contains("Iris separation-logic")),
+            "expected Iris separation-logic proof record"
+        );
+
+        let bad_reent = format!(
+            r#"{}
+pub fn bad_reentrant(x Int) Int {{
+    ghost {{
+        open_inv("ctr_inv")
+        open_inv("ctr_inv")
+        close_inv("ctr_inv")
+    }}
+    x
+}}
+"#,
+            prelude
+        );
+        let rep_bad = check_program(&parse(&bad_reent).expect("parse"));
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0755"),
+            "re-entrant open_inv MUST fail with E0755: {:?}",
+            rep_bad.diagnostics
+        );
+    }
+
+    #[test]
+    fn milestone_m1_automatic_ergonomics_purity_mutate_induction_and_assert_block() {
+        // 1. Auto private purity + auto-mutate on `inout self` + auto-induction (zero @verify.induct)
+        //    + scoped `assert { ...; P }` forward proof + auto-ghost `by { ... }` shorthand!
+        let ok_src = r#"
+import std.proof
+
+// Private helper: NO `pure` keyword needed — automatically inferred pure!
+fn clamp_non_neg(x Int) Int {
+    if x < 0 { 0 } else { x }
+}
+
+pub pure fn doubled_non_neg(x Int) Int
+    ensures result >= 0
+{
+    clamp_non_neg(x) + clamp_non_neg(x)
+}
+
+pub record Inventory {
+    avail Int
+    reserved Int
+    shipped Int
+    total Int
+} where avail >= 0 && reserved >= 0 && shipped >= 0 &&
+    avail + reserved + shipped == total
+
+impl Inventory {
+    // NO `mutate self { ... }` boilerplate needed on `inout self` method!
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+}
+
+// Well-founded recursive pure fn + automatic induction fallback (NO `@verify.induct` needed!)
+pub pure fn tri_sum(n Int) Int {
+    if n <= 0 { 0 } else { n + tri_sum(n - 1) }
+}
+
+pub fn tri_sum_non_neg(n Int) Int
+    requires n >= 0
+    ensures tri_sum(n) >= 0
+{
+    0
+}
+
+// Scoped forward proof block `assert { ...; P }` (zero `by` needed!)
+pub fn discount_checkout(price Int, rate Int) Int
+    requires price >= 0 && price <= 10000
+    requires rate >= 0 && rate <= 100
+    ensures result >= 0 && result <= price
+{
+    let final_price = price * (100 - rate) / 100
+    assert {
+        let keep = 100 - rate
+        assert keep >= 0 && keep <= 100
+        assert price * keep <= price * 100
+        final_price <= price
+    }
+    final_price
+}
+
+// Auto-ghost theorem with `by { ... }` shorthand (NO `proof fn` or `ghost fn` needed!)
+pub fn add_zero_shorthand(n Int)
+    ensures n + 0 == n
+{
+    by {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+"#;
+        let prog_ok = parse(ok_src).expect("parse M1 ergonomics program");
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "M1 ergonomics positive program should verify cleanly: {:?}",
+            rep_ok.diagnostics
+        );
+        assert!(
+            rep_ok
+                .mir
+                .hir
+                .ghost_plan
+                .as_ref()
+                .is_some_and(|gp| gp.erased_spec_fns.contains("add_zero_shorthand")),
+            "auto-ghost `by {{ ... }}` fn must be in erased_spec_fns"
+        );
+
+        // 2. Negative: private impure helper is NOT inferred pure -> E0610
+        let bad_pure = r#"
+fn impure_helper() Text {
+    sys_cwd()
+}
+pub pure fn caller() Text {
+    impure_helper()
+}
+"#;
+        let rep_bp = check_program(&parse(bad_pure).expect("parse"));
+        assert!(
+            !rep_bp.ok && rep_bp.diagnostics.iter().any(|d| d.code == "E0610"),
+            "impure private helper must NOT be inferred pure: {:?}",
+            rep_bp.diagnostics
+        );
+
+        // 3. Negative: buggy `inout self` auto-mutate method violating `where` conservation -> E0421!
+        let bad_inv = r#"
+pub record Inventory {
+    avail Int
+    reserved Int
+    total Int
+} where avail >= 0 && reserved >= 0 && avail + reserved == total
+
+impl Inventory {
+    pub fn leak_stock(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+    }
+}
+"#;
+        let rep_bi = check_program(&parse(bad_inv).expect("parse"));
+        assert!(
+            !rep_bi.ok && rep_bi.diagnostics.iter().any(|d| d.code == "E0421"),
+            "buggy inout self auto-mutate MUST fail closed with E0421: {:?}",
+            rep_bi.diagnostics
+        );
+
+        // 4. Negative: buggy early-return inside `inout self` auto-mutate -> E0421!
+        let bad_early = r#"
+pub record Inventory {
+    avail Int
+    reserved Int
+    total Int
+} where avail >= 0 && reserved >= 0 && avail + reserved == total
+
+impl Inventory {
+    pub fn early_leak(inout self, qty Int, bail Bool)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        if bail {
+            return
+        }
+        self.reserved += qty
+    }
+}
+"#;
+        let rep_be = check_program(&parse(bad_early).expect("parse"));
+        assert!(
+            !rep_be.ok && rep_be.diagnostics.iter().any(|d| d.code == "E0421"),
+            "early return breaking auto-mutate invariant MUST fail closed with E0421: {:?}",
+            rep_be.diagnostics
+        );
+
+        // 5. Negative: mutating outer runtime var inside `assert { ... }` -> E0702, false tail -> E0434
+        let bad_assert = r#"
+pub fn bad_scoped_assert(x Int) Int {
+    var r = x
+    assert {
+        r = 0
+        x > x
+    }
+    r
+}
+"#;
+        let rep_ba = check_program(&parse(bad_assert).expect("parse"));
+        assert!(
+            !rep_ba.ok
+                && rep_ba.diagnostics.iter().any(|d| d.code == "E0702")
+                && rep_ba.diagnostics.iter().any(|d| d.code == "E0434"),
+            "mutating outer runtime var & false tail in `assert {{ ... }}` MUST fail with E0702+E0434: {:?}",
+            rep_ba.diagnostics
+        );
+    }
+
+    #[test]
+    fn milestone_m2_linear_tx_failed_tx_enum_tuple_and_try_safety() {
+        let base_types = r#"
+pub enum DbErr {
+    ConnectFailed
+    SqlError(Int)
+}
+
+pub record Db {
+    id Int
+}
+
+pub linear record Tx {
+    conn_id Int
+}
+
+pub linear record FailedTx {
+    conn_id Int
+}
+
+pub enum TxStep {
+    Continue(Tx)
+    Failed(FailedTx, DbErr)
+}
+
+impl Db {
+    pub fn begin(inout self) Result[Tx, DbErr] {
+        Ok(Tx { conn_id = self.id })
+    }
+}
+
+impl Tx {
+    pub fn exec(self, code Int) TxStep {
+        if code == 0 {
+            TxStep.Failed(FailedTx { conn_id = self.conn_id }, DbErr.SqlError(code))
+        } else {
+            TxStep.Continue(self)
+        }
+    }
+
+    pub fn commit(self) Result[Int, DbErr] {
+        Ok(self.conn_id)
+    }
+
+    pub fn rollback(self) {}
+}
+
+impl FailedTx {
+    pub fn rollback(self) {}
+}
+
+pub fn fallible_check(x Int) Result[Int, DbErr] {
+    if x < 0 { Err(DbErr.ConnectFailed) } else { Ok(x) }
+}
+"#;
+
+        // 1. Positive: valid begin -> exec -> match Continue/Failed(ft.rollback()) -> commit
+        let ok_src = format!(
+            r#"{}
+pub fn transfer_ok(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    let tx2 = match tx.exec(code) {{
+        TxStep.Continue(next_tx) => next_tx
+        TxStep.Failed(ft, err) => {{
+            ft.rollback()
+            return Err(err)
+        }}
+    }}
+    tx2.commit()
+}}
+"#,
+            base_types
+        );
+        let rep_ok = check_program(&parse(&ok_src).expect("parse tx ok"));
+        assert!(
+            rep_ok.ok,
+            "Valid Tx/FailedTx typestate workflow should pass cleanly: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // 2. Negative A: swallow error WITHOUT returning AND WITHOUT calling ft.rollback() -> E0821
+        let bad_swallow = format!(
+            r#"{}
+pub fn transfer_swallow(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    match tx.exec(code) {{
+        TxStep.Continue(next_tx) => {{
+            return next_tx.commit()
+        }}
+        TxStep.Failed(ft, _err) => {{
+            // Forgot ft.rollback() AND did not return!
+        }}
+    }}
+    Ok(0)
+}}
+"#,
+            base_types
+        );
+        let rep_swallow = check_program(&parse(&bad_swallow).expect("parse swallow"));
+        assert!(
+            !rep_swallow.ok && rep_swallow.diagnostics.iter().any(|d| d.code == "E0821"),
+            "Swallowing TxStep.Failed without ft.rollback() MUST emit E0821: {:?}",
+            rep_swallow.diagnostics
+        );
+
+        // 3. Negative B: trying to call `ft.commit()` on FailedTx -> rejected (FailedTx has no commit)
+        let bad_commit_failed = format!(
+            r#"{}
+pub fn transfer_bad_commit(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    match tx.exec(code) {{
+        TxStep.Continue(next_tx) => next_tx.commit()
+        TxStep.Failed(ft, _err) => ft.commit()
+    }}
+}}
+"#,
+            base_types
+        );
+        let rep_cf = check_program(&parse(&bad_commit_failed).expect("parse bad commit"));
+        assert!(
+            !rep_cf.ok,
+            "Calling commit() on FailedTx MUST fail typecheck: {:?}",
+            rep_cf.diagnostics
+        );
+
+        // 4. Negative C: rollback AFTER commit -> E0821 use-after-consume
+        let bad_double = format!(
+            r#"{}
+pub fn transfer_double(inout db Db) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    let r = tx.commit()
+    tx.rollback()
+    r
+}}
+"#,
+            base_types
+        );
+        let rep_dbl = check_program(&parse(&bad_double).expect("parse double"));
+        assert!(
+            !rep_dbl.ok && rep_dbl.diagnostics.iter().any(|d| d.code == "E0821"),
+            "Calling rollback() after commit() MUST emit E0821: {:?}",
+            rep_dbl.diagnostics
+        );
+
+        // 5. Negative D: `?` early return while `tx` is ALREADY live -> E0821!
+        let bad_try = format!(
+            r#"{}
+pub fn transfer_try_leak(inout db Db, x Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    let _v = fallible_check(x)?
+    tx.commit()
+}}
+"#,
+            base_types
+        );
+        let rep_try = check_program(&parse(&bad_try).expect("parse try leak"));
+        assert!(
+            !rep_try.ok && rep_try.diagnostics.iter().any(|d| d.code == "E0821"),
+            "`?` early return while `tx` is live MUST emit E0821: {:?}",
+            rep_try.diagnostics
+        );
+
+        // 6. Negative E: ignoring `tx.exec(code)` return value (unused transitive linear enum) -> E0821
+        let bad_ignore = format!(
+            r#"{}
+pub fn transfer_ignore_step(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    tx.exec(code)
+    Ok(0)
+}}
+"#,
+            base_types
+        );
+        let rep_ign = check_program(&parse(&bad_ignore).expect("parse ignore"));
+        assert!(
+            !rep_ign.ok && rep_ign.diagnostics.iter().any(|d| d.code == "E0821"),
+            "Ignoring linear enum `TxStep` return value MUST emit E0821: {:?}",
+            rep_ign.diagnostics
+        );
+
+        // 7. Negative F: discarding linear payload inside `TxStep.Failed(_, err)` -> E0821
+        let bad_wild = format!(
+            r#"{}
+pub fn transfer_wild_payload(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    match tx.exec(code) {{
+        TxStep.Continue(next_tx) => next_tx.commit()
+        TxStep.Failed(_, err) => Err(err)
+    }}
+}}
+"#,
+            base_types
+        );
+        let rep_wild = check_program(&parse(&bad_wild).expect("parse wild"));
+        assert!(
+            !rep_wild.ok && rep_wild.diagnostics.iter().any(|d| d.code == "E0821"),
+            "Wildcard-discarding FailedTx payload in `TxStep.Failed(_, err)` MUST emit E0821: {:?}",
+            rep_wild.diagnostics
+        );
+    }

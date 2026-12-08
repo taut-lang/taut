@@ -2599,6 +2599,8 @@ impl LowerCtx {
                     attrs: tmpl.attrs.clone(),
                     is_pub: tmpl.is_pub,
                     is_pub_pkg: tmpl.is_pub_pkg,
+                    is_ghost: tmpl.is_ghost,
+                    is_linear: tmpl.is_linear,
                     name: mono_name.clone(),
                     type_params: Vec::new(),
                     type_param_bounds: BTreeMap::new(),
@@ -3155,10 +3157,27 @@ impl LowerCtx {
     pub(super) fn is_ghost_call_expr(&self, expr: &Expr) -> bool {
         if let ExprKind::Call { callee, .. } = &expr.kind {
             match &callee.kind {
-                ExprKind::Ident(fname) => return self.ghost_fns.contains(fname),
+                ExprKind::Ident(fname) => {
+                    return fname == "reveal" || self.ghost_fns.contains(fname);
+                }
                 ExprKind::GenericInst { expr: inner, .. } => {
                     if let ExprKind::Ident(fname) = &inner.kind {
-                        return self.ghost_fns.contains(fname);
+                        return fname == "reveal" || self.ghost_fns.contains(fname);
+                    }
+                }
+                ExprKind::Field { target, .. } => {
+                    let tname = match &target.kind {
+                        ExprKind::Ident(n) => Some(n.as_str()),
+                        ExprKind::GenericInst { expr, .. } => match &expr.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(tn) = tname {
+                        if self.ghost_records.contains(tn) {
+                            return true;
+                        }
                     }
                 }
                 _ => {}
@@ -3204,10 +3223,10 @@ impl LowerCtx {
         {
             return true;
         }
-        matches!(
-            taut_verify::check_type_subsumption(&self.orig_program, src_ty, dst_ty),
-            taut_verify::CastVerdict::Infallible
-        )
+        // Pure widening to an unrefined base type with identical representation (e.g.
+        // `refine_cast[Int](x)` where `x: SmallPos`) is trivially infallible without SMT.
+        self.collect_type_predicates(dst_ty).is_empty()
+            && self.resolve_alias(src_ty).display_name() == self.resolve_alias(dst_ty).display_name()
     }
 
     pub(super) fn lower_fallible_refinement_check(

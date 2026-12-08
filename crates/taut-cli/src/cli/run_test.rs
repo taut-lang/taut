@@ -35,9 +35,10 @@ fn prepare_mir_for_exec(
     report: &taut_verify::CheckReport,
 ) -> Result<taut_mir::MirProgram, String> {
     let gpu_analysis = report.mir.gpu_analysis();
-    let prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_mir(
+    let prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
         prog,
-        Some(&report.mir),
+        Some(&report.mir.infallible_casts),
+        report.verified_hir(),
         |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     Ok(taut_mir::lower_program_to_ssa_mir(

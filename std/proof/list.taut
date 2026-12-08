@@ -1,0 +1,31 @@
+// Taut Standard Library — Layer-3: std/proof/list.taut
+// Mathematical sequence & list specification lemmas (0-byte runtime erasure).
+
+import std.proof
+
+pub ghost pure fn list_len_nonneg(xs List[Int])
+ensures len(xs) >= 0
+{}
+
+pub ghost pure fn seq_empty_len()
+ensures len(GhostSeq[Int].empty()) == 0
+{}
+
+pub ghost pure fn seq_push_len(s GhostSeq[Int], x Int)
+ensures len(s.push(x)) == len(s) + 1
+{}
+
+pub ghost pure fn seq_push_get_last(s GhostSeq[Int], x Int)
+ensures s.push(x).get(len(s)) == x
+{}
+
+pub ghost pure fn seq_push_preserves_prefix(s GhostSeq[Int], x Int, i Int)
+requires i >= 0
+requires i < len(s)
+ensures s.push(x).get(i) == s.get(i)
+{}
+
+pub ghost pure fn seq_len_sum_bound(a GhostSeq[Int], b GhostSeq[Int])
+ensures len(a) + len(b) >= len(a)
+ensures len(a) + len(b) >= len(b)
+{}

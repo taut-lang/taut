@@ -1,0 +1,71 @@
+// Taut Standard Library — Layer-3: std/proof/nat.taut
+// Peano natural number induction theorems checked by the zero-dependency De Bruijn kernel.
+
+import std.proof
+
+pub proof fn zero_add(n Int)
+ensures 0 + n == n
+{
+    proof {
+        intro n
+        refl
+    }
+}
+
+pub proof fn add_zero(n Int)
+ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub proof fn add_zero_omega(n Int)
+ensures n + 0 == n
+{
+    proof {
+        intro n
+        omega
+    }
+}
+
+pub proof fn mul_zero_left(n Int)
+ensures 0 * n == 0
+{
+    proof {
+        intro n
+        refl
+    }
+}
+
+pub proof fn one_plus_one()
+ensures 1 + 1 == 2
+{
+    proof {
+        refl
+    }
+}
+
+pub proof fn two_plus_three()
+ensures 2 + 3 == 5
+{
+    proof {
+        refl
+    }
+}
+
+pub ghost pure fn le_trans(a Int, b Int, c Int)
+requires a <= b
+requires b <= c
+ensures a <= c
+{}
+
+pub ghost pure fn add_mono(a Int, b Int, c Int, d Int)
+requires a <= b
+requires c <= d
+ensures a + c <= b + d
+{}

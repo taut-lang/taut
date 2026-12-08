@@ -186,7 +186,7 @@ impl<'a> Evaluator<'a> {
                     return Err(Flow::Break(Box::new((label.clone(), v))));
                 }
                 Stmt::Continue { label, .. } => return Err(Flow::Continue(label.clone())),
-                Stmt::Assert { cond, span } => {
+                Stmt::Assert { cond, span, .. } => {
                     let v = self.eval_expr_env(cond, env)?;
                     if !matches!(v, CtVal::Bool(true)) {
                         return Err(Flow::Err(format!("comptime assertion failed at {}", span)));

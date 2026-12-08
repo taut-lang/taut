@@ -1,23 +1,19 @@
-//! Zero-dependency Systems Programming Runtime Primitives (S1 + S2 + S3):
-//! - Compact 1-byte-per-element `Bytes` + zero-copy RC-backed `BytesSlice` + endian I/O
-//! - `@ffi.repr(C)` / `@ffi.packed` / `union` raw byte buffers & raw memory ops + C string interop
-//! - Bit intrinsics, overflow trap, `Float32` formatting/parsing
-//! - Real OS threads, explicit-ordering `AtomicInt`, `Mutex[T]`, MPMC `Channel[T]`
-//! - Non-blocking TCP sockets (`TcpListener` / `TcpStream`)
-//! - SIMD 4-lane/16-lane vector operations (`Float32x4`, `Float64x4`, `Int32x4`, `Int64x4`, `UInt8x16`)
-//! - Dynamic `dlsym` lookup for JIT `extern "C"` calls
+//! Zero-dependency Systems Programming Runtime Host Adapter (S1 + S2 + S3):
+//! - Dynamic `dlsym` lookup for Cranelift JIT `extern "C"` interop
+//! - `ActiveJitGuard` + C11 JIT context propagation hooks (`taut_jit_{capture,enter,leave,drop}_ctx`)
+//! - Thin `extern "C"` bindings to the single-source C11 runtime in `crates/taut-rt-src/c/`:
+//!   - `taut_portable_core.c` (Bitops, Float32, Bytes, BytesSlice, CStruct, GPU stubs)
+//!   - `taut_systems_core.c` (raw heap ops, CStr import, libm math)
+//!   - `taut_net.c` (cross-OS TCP/UDP/Unix sockets, kqueue/epoll/WSAPoll reactor, clocks)
+//!   - `taut_sync.c` (cross-OS threads, atomics, Mutex, MPMC Channel, select, M:N scheduler)
+//!   - `taut_simd_rt.c` (volatile memory ops, IEEE-754 Float16/BFloat16, 50 SIMD vector ops)
 
-use crate::perceus::{
-    ObjHeader, TAG_ATOMIC, TAG_CHANNEL, TAG_MUTEX, TAG_NONE, TAG_SIMD, TAG_SOME, fields_ptr,
-    taut_rc_alloc, taut_rc_dec, taut_rc_ensure_unique, taut_rc_inc, taut_rc_set_rc_mask,
-};
-use std::collections::{BTreeMap, VecDeque};
+#[cfg(unix)]
+use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::ffi::{CString, c_char, c_void};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+#[cfg(unix)]
+use std::sync::{Mutex, OnceLock};
 
 // =========================================================================
 // 0. Dynamic C Symbol Lookup (for Cranelift JIT `extern "C"` interop)
@@ -130,12 +126,117 @@ pub fn lookup_c_symbol_with_lib(name: &str, link_lib: Option<&str>) -> Option<*c
 }
 
 // =========================================================================
-// 1. Unified Portable Systems Core (Bitops, F32, Bytes, BytesSlice, CStruct, GPU Stubs)
-//    Implemented once in `crates/taut-rt/c/taut_perceus_core.c` + `taut_portable_core.c`
-//    and shared bit-for-bit across JIT, Native LLVM AOT, and Standalone Wasm32.
+// 1. JIT Executable Arena Lifetime & Context Propagation Hooks
+//    Invoked by `crates/taut-rt-src/c/taut_sync.c` under `-DTAUT_JIT_RUNTIME`.
+// =========================================================================
+
+type JitOwnerToken = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+
+thread_local! {
+    static ACTIVE_JIT_OWNER: std::cell::RefCell<Option<JitOwnerToken>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard binding the currently executing Cranelift JIT module's lifetime token
+/// to the active thread so any background thread or M:N scheduler task spawned while
+/// JIT code is running retains the module's executable arena until the task exits.
+///
+/// `!Send` and `!Sync` so the guard cannot be moved to another thread (dropping it
+/// MUST restore the originating thread's TLS slot):
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>() {}
+/// assert_send::<taut_rt::systems::ActiveJitGuard>();
+/// ```
+pub struct ActiveJitGuard {
+    prev: Option<JitOwnerToken>,
+    _not_send_sync: std::marker::PhantomData<*const ()>,
+}
+
+impl Drop for ActiveJitGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        ACTIVE_JIT_OWNER.with(|slot| {
+            *slot.borrow_mut() = prev;
+        });
+    }
+}
+
+pub fn enter_jit_owner(owner: JitOwnerToken) -> ActiveJitGuard {
+    let prev = ACTIVE_JIT_OWNER.with(|slot| slot.borrow_mut().replace(owner));
+    ActiveJitGuard {
+        prev,
+        _not_send_sync: std::marker::PhantomData,
+    }
+}
+
+fn current_jit_owner() -> Option<JitOwnerToken> {
+    ACTIVE_JIT_OWNER.with(|slot| slot.borrow().clone())
+}
+
+struct JitThreadCtx {
+    owner: Option<JitOwnerToken>,
+    exec: Option<crate::perceus::JitExecToken>,
+}
+
+struct JitActiveGuards {
+    _exec_guard: Option<crate::perceus::ActiveJitExecGuard>,
+    _owner_guard: Option<ActiveJitGuard>,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_jit_capture_ctx() -> *mut std::ffi::c_void {
+    let owner = current_jit_owner();
+    let exec = crate::perceus::current_jit_exec();
+    if owner.is_none() && exec.is_none() {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(JitThreadCtx { owner, exec })) as *mut std::ffi::c_void
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_jit_enter_ctx(ctx: *mut std::ffi::c_void) -> *mut std::ffi::c_void {
+    if ctx.is_null() {
+        return std::ptr::null_mut();
+    }
+    let boxed = unsafe { Box::from_raw(ctx as *mut JitThreadCtx) };
+    let owner_guard = boxed.owner.map(enter_jit_owner);
+    let exec_guard = boxed.exec.map(crate::perceus::enter_jit_exec);
+    Box::into_raw(Box::new(JitActiveGuards {
+        _exec_guard: exec_guard,
+        _owner_guard: owner_guard,
+    })) as *mut std::ffi::c_void
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_jit_leave_ctx(guard: *mut std::ffi::c_void) {
+    if !guard.is_null() {
+        unsafe {
+            drop(Box::from_raw(guard as *mut JitActiveGuards));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_jit_drop_ctx(ctx: *mut std::ffi::c_void) {
+    if !ctx.is_null() {
+        unsafe {
+            drop(Box::from_raw(ctx as *mut JitThreadCtx));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn taut_overflow_trap(line: i64) {
+    crate::perceus::taut_rt_overflow_trap(line);
+}
+
+// =========================================================================
+// 2. Single-Source C11 Runtime FFI Declarations (`crates/taut-rt-src/c/`)
 // =========================================================================
 
 unsafe extern "C" {
+    // Portable Core (`taut_portable_core.c`)
     pub safe fn taut_clz(x: i64) -> i64;
     pub safe fn taut_ctz(x: i64) -> i64;
     pub safe fn taut_popcnt(x: i64) -> i64;
@@ -223,7 +324,7 @@ unsafe extern "C" {
     pub safe fn taut_gpu_u8_to_i8_f32(b: i64) -> i64;
     pub safe fn taut_gpu_fma(a: i64, b: i64, c: i64) -> i64;
 
-    // Unified Host Systems Core (`crates/taut-rt/c/taut_systems_core.c`)
+    // Host Systems Core (`taut_systems_core.c`)
     pub safe fn taut_gpu_exp(bits: i64) -> i64;
     pub safe fn taut_gpu_sqrt(bits: i64) -> i64;
     pub safe fn taut_gpu_rsqrt(bits: i64) -> i64;
@@ -245,847 +346,41 @@ unsafe extern "C" {
     pub safe fn taut_raw_memcpy(dst: i64, src: i64, n: i64) -> i64;
     pub safe fn taut_raw_memset(dst: i64, val: i64, n: i64) -> i64;
     pub safe fn taut_raw_memcmp(a: i64, b: i64, n: i64) -> i64;
-}
 
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_overflow_trap(line: i64) {
-    crate::perceus::taut_rt_overflow_trap(line);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_volatile_read(ptr: i64, width_signed: i64) -> i64 {
-    if ptr == 0 {
-        return 0;
-    }
-    unsafe {
-        match width_signed {
-            1 => std::ptr::read_volatile(ptr as *const u8) as i64,
-            -1 => std::ptr::read_volatile(ptr as *const i8) as i64,
-            2 => std::ptr::read_volatile(ptr as *const u16) as i64,
-            -2 => std::ptr::read_volatile(ptr as *const i16) as i64,
-            4 => std::ptr::read_volatile(ptr as *const u32) as i64,
-            -4 => std::ptr::read_volatile(ptr as *const i32) as i64,
-            _ => std::ptr::read_volatile(ptr as *const i64),
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_volatile_write(ptr: i64, val: i64, width: i64) -> i64 {
-    if ptr == 0 {
-        return 0;
-    }
-    unsafe {
-        match width {
-            1 => std::ptr::write_volatile(ptr as *mut u8, val as u8),
-            2 => std::ptr::write_volatile(ptr as *mut u16, val as u16),
-            4 => std::ptr::write_volatile(ptr as *mut u32, val as u32),
-            _ => std::ptr::write_volatile(ptr as *mut i64, val),
-        }
-    }
-    0
-}
-
-// =========================================================================
-// 3b. Exact IEEE-754 Float16 (binary16) & BFloat16 scalar conversions
-// =========================================================================
-
-#[inline]
-pub fn f32_to_f16_bits(x: f32) -> u16 {
-    let bits = x.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xFF) as i32;
-    let frac = bits & 0x007F_FFFF;
-    if exp == 255 {
-        if frac == 0 {
-            return sign | 0x7C00;
-        }
-        return sign | 0x7E00 | ((frac >> 13) as u16);
-    }
-    let new_exp = exp - 127 + 15;
-    if new_exp >= 31 {
-        return sign | 0x7C00;
-    }
-    if new_exp <= 0 {
-        if new_exp < -10 {
-            return sign;
-        }
-        let mant = (frac | 0x0080_0000) >> (1 - new_exp);
-        let round_bit = 1u32 << 12;
-        let half = mant >> 13;
-        let rem = mant & 0x1FFF;
-        let rounded = if rem > round_bit || (rem == round_bit && (half & 1) != 0) {
-            half + 1
-        } else {
-            half
-        };
-        return sign | (rounded as u16);
-    }
-    let round_bit = 1u32 << 12;
-    let rem = frac & 0x1FFF;
-    let mut h_mant = frac >> 13;
-    let mut h_exp = new_exp as u32;
-    if rem > round_bit || (rem == round_bit && (h_mant & 1) != 0) {
-        h_mant += 1;
-        if h_mant == 0x400 {
-            h_mant = 0;
-            h_exp += 1;
-            if h_exp >= 31 {
-                return sign | 0x7C00;
-            }
-        }
-    }
-    sign | ((h_exp as u16) << 10) | (h_mant as u16)
-}
-
-#[inline]
-pub fn f16_bits_to_f32(h: u16) -> f32 {
-    let sign = ((h as u32) & 0x8000) << 16;
-    let exp = ((h >> 10) & 0x1F) as u32;
-    let frac = (h & 0x03FF) as u32;
-    if exp == 0 {
-        if frac == 0 {
-            return f32::from_bits(sign);
-        }
-        let mut f = frac;
-        let mut e: i32 = -14;
-        while (f & 0x0400) == 0 {
-            f <<= 1;
-            e -= 1;
-        }
-        f &= 0x03FF;
-        let f32_exp = ((e + 127) as u32) << 23;
-        return f32::from_bits(sign | f32_exp | (f << 13));
-    }
-    if exp == 31 {
-        if frac == 0 {
-            return f32::from_bits(sign | 0x7F80_0000);
-        }
-        return f32::from_bits(sign | 0x7FC0_0000 | (frac << 13));
-    }
-    let f32_exp = (exp + 127 - 15) << 23;
-    f32::from_bits(sign | f32_exp | (frac << 13))
-}
-
-#[inline]
-pub fn f32_to_bf16_bits(x: f32) -> u16 {
-    let bits = x.to_bits();
-    if (bits & 0x7FFF_FFFF) > 0x7F80_0000 {
-        return ((bits >> 16) | 0x0040) as u16;
-    }
-    let lsb = (bits >> 16) & 1;
-    let rounding_bias = 0x7FFF + lsb;
-    ((bits.wrapping_add(rounding_bias)) >> 16) as u16
-}
-
-#[inline]
-pub fn bf16_bits_to_f32(h: u16) -> f32 {
-    f32::from_bits((h as u32) << 16)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_f64_to_f16(bits: i64) -> i64 {
-    let v = f64::from_bits(bits as u64) as f32;
-    f32_to_f16_bits(v) as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_f16_to_f64(bits: i64) -> i64 {
-    let v = f16_bits_to_f32((bits & 0xFFFF) as u16) as f64;
-    v.to_bits() as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_f64_to_bf16(bits: i64) -> i64 {
-    let v = f64::from_bits(bits as u64) as f32;
-    f32_to_bf16_bits(v) as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_bf16_to_f64(bits: i64) -> i64 {
-    let v = bf16_bits_to_f32((bits & 0xFFFF) as u16) as f64;
-    v.to_bits() as i64
-}
-
-// =========================================================================
-// 4. Real OS Multi-Threading, Explicit-Ordering Atomics, Mutex & Channel
-// =========================================================================
-
-type JitOwnerToken = std::sync::Arc<dyn std::any::Any + Send + Sync>;
-
-thread_local! {
-    static ACTIVE_JIT_OWNER: std::cell::RefCell<Option<JitOwnerToken>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// RAII guard binding the currently executing Cranelift JIT module's lifetime token
-/// to the active thread so any background thread or M:N scheduler task spawned while
-/// JIT code is running retains the module's executable arena until the task exits.
-///
-/// `!Send` and `!Sync` so the guard cannot be moved to another thread (dropping it
-/// MUST restore the originating thread's TLS slot):
-///
-/// ```compile_fail
-/// fn assert_send<T: Send>() {}
-/// assert_send::<taut_rt::systems::ActiveJitGuard>();
-/// ```
-pub struct ActiveJitGuard {
-    prev: Option<JitOwnerToken>,
-    _not_send_sync: std::marker::PhantomData<*const ()>,
-}
-
-impl Drop for ActiveJitGuard {
-    fn drop(&mut self) {
-        let prev = self.prev.take();
-        ACTIVE_JIT_OWNER.with(|slot| {
-            *slot.borrow_mut() = prev;
-        });
-    }
-}
-
-pub fn enter_jit_owner(owner: JitOwnerToken) -> ActiveJitGuard {
-    let prev = ACTIVE_JIT_OWNER.with(|slot| slot.borrow_mut().replace(owner));
-    ActiveJitGuard {
-        prev,
-        _not_send_sync: std::marker::PhantomData,
-    }
-}
-
-fn current_jit_owner() -> Option<JitOwnerToken> {
-    ACTIVE_JIT_OWNER.with(|slot| slot.borrow().clone())
-}
-
-static NEXT_THREAD_ID: AtomicI64 = AtomicI64::new(1);
-
-fn thread_table() -> &'static Mutex<BTreeMap<i64, JoinHandle<i64>>> {
-    static TABLE: OnceLock<Mutex<BTreeMap<i64, JoinHandle<i64>>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_thread_spawn(closure_ptr: i64) -> i64 {
-    if closure_ptr == 0 {
-        return 0;
-    }
-    let retained = taut_rc_inc(closure_ptr);
-    let jit_owner = current_jit_owner();
-    let jit_exec = crate::perceus::current_jit_exec();
-    let handle = thread::spawn(move || {
-        // Keep the JIT arena mapped and propagate the invocation host-error context for the full
-        // duration of this OS thread (and any nested `thread_spawn` / `task_spawn` calls).
-        let _jit_guard = jit_owner.map(enter_jit_owner);
-        let _exec_guard = jit_exec.map(crate::perceus::enter_jit_exec);
-        let fn_addr = unsafe { *fields_ptr(retained as *mut ObjHeader) };
-        let res = if fn_addr != 0 {
-            let f: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(fn_addr as usize) };
-            f(retained)
-        } else {
-            0
-        };
-        taut_rc_dec(retained);
-        res
-    });
-    let id = NEXT_THREAD_ID.fetch_add(1, Ordering::SeqCst);
-    thread_table().lock().unwrap().insert(id, handle);
-    id
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_thread_join(handle_id: i64) -> i64 {
-    let jh = thread_table().lock().unwrap().remove(&handle_id);
-    match jh {
-        Some(h) => h.join().unwrap_or(0),
-        None => 0,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_thread_sleep_ms(ms: i64) -> i64 {
-    if ms > 0 {
-        thread::sleep(Duration::from_millis(ms as u64));
-    }
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_thread_hw_concurrency() -> i64 {
-    thread::available_parallelism()
-        .map(|n| n.get() as i64)
-        .unwrap_or(1)
-}
-
-// =========================================================================
-// 4b. M:N Preemptive Work-Stealing Scheduler (Cranelift JIT Runtime)
-// =========================================================================
-
-struct JitTask {
-    closure: i64,
-    jit_owner: Mutex<Option<JitOwnerToken>>,
-    jit_exec: Mutex<Option<crate::perceus::JitExecToken>>,
-    done: std::sync::atomic::AtomicBool,
-    result: AtomicI64,
-}
-
-struct JitSched {
-    num_workers: usize,
-    queue: Mutex<std::collections::VecDeque<std::sync::Arc<JitTask>>>,
-    cv: std::sync::Condvar,
-    completed: AtomicI64,
-    steals: AtomicI64,
-    preemptions: AtomicI64,
-}
-
-fn jit_sched() -> &'static JitSched {
-    static SCHED: OnceLock<JitSched> = OnceLock::new();
-    SCHED.get_or_init(|| {
-        let nw = thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 16))
-            .unwrap_or(4);
-        JitSched {
-            num_workers: nw,
-            queue: Mutex::new(std::collections::VecDeque::new()),
-            cv: std::sync::Condvar::new(),
-            completed: AtomicI64::new(0),
-            steals: AtomicI64::new(0),
-            preemptions: AtomicI64::new(0),
-        }
-    })
-}
-
-fn ensure_jit_workers_started() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        let s = jit_sched();
-        for _ in 0..s.num_workers {
-            thread::spawn(move || loop {
-                let task = {
-                    let mut q = s.queue.lock().unwrap();
-                    while q.is_empty() {
-                        q = s.cv.wait(q).unwrap();
-                    }
-                    q.pop_front()
-                };
-                if let Some(t) = task {
-                    run_jit_task(&t);
-                }
-            });
-        }
-    });
-}
-
-fn run_jit_task(t: &JitTask) {
-    // Take ownership of the JIT arena token & invocation host-error context for the full duration
-    // of this task (propagating both to nested spawns and releasing immediately after completion
-    // even if the caller never joins the handle).
-    let owner = t.jit_owner.lock().unwrap().take();
-    let exec = t.jit_exec.lock().unwrap().take();
-    let _jit_guard = owner.map(enter_jit_owner);
-    let _exec_guard = exec.map(crate::perceus::enter_jit_exec);
-    let cl = t.closure;
-    let fn_addr = unsafe { *fields_ptr(cl as *mut ObjHeader) };
-    let res = if fn_addr != 0 {
-        let f: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(fn_addr as usize) };
-        f(cl)
-    } else {
-        0
-    };
-    taut_rc_dec(cl);
-    // Release the JIT guards BEFORE signaling completion (`t.done = true`) so
-    // `taut_sched_join` observes a deterministic happens-after edge with arena/error publication.
-    drop(_exec_guard);
-    drop(_jit_guard);
-    t.result.store(res, Ordering::Release);
-    t.done.store(true, Ordering::Release);
-    jit_sched().completed.fetch_add(1, Ordering::Relaxed);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sched_spawn(closure_ptr: i64) -> i64 {
-    if closure_ptr == 0 {
-        return 0;
-    }
-    ensure_jit_workers_started();
-    let t = std::sync::Arc::new(JitTask {
-        closure: taut_rc_inc(closure_ptr),
-        jit_owner: Mutex::new(current_jit_owner()),
-        jit_exec: Mutex::new(crate::perceus::current_jit_exec()),
-        done: std::sync::atomic::AtomicBool::new(false),
-        result: AtomicI64::new(0),
-    });
-    let handle = std::sync::Arc::into_raw(t.clone()) as i64;
-    let s = jit_sched();
-    {
-        let mut q = s.queue.lock().unwrap();
-        q.push_back(t);
-    }
-    s.cv.notify_one();
-    handle
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sched_join(handle: i64) -> i64 {
-    if handle == 0 {
-        return 0;
-    }
-    let t = unsafe { std::sync::Arc::from_raw(handle as *const JitTask) };
-    let s = jit_sched();
-    while !t.done.load(Ordering::Acquire) {
-        let stolen = {
-            let mut q = s.queue.lock().unwrap();
-            q.pop_back()
-        };
-        if let Some(st) = stolen {
-            s.steals.fetch_add(1, Ordering::Relaxed);
-            run_jit_task(&st);
-        } else {
-            thread::yield_now();
-        }
-    }
-    t.result.load(Ordering::Acquire)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sched_yield() -> i64 {
-    let s = jit_sched();
-    let stolen = s.queue.lock().unwrap().pop_back();
-    if let Some(st) = stolen {
-        s.preemptions.fetch_add(1, Ordering::Relaxed);
-        run_jit_task(&st);
-    } else {
-        thread::yield_now();
-    }
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sched_workers() -> i64 {
-    ensure_jit_workers_started();
-    jit_sched().num_workers as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sched_preemptions() -> i64 {
-    jit_sched().preemptions.load(Ordering::Relaxed)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sched_steals() -> i64 {
-    jit_sched().steals.load(Ordering::Relaxed)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_sched_tasks_completed() -> i64 {
-    jit_sched().completed.load(Ordering::Relaxed)
-}
-
-fn decode_ordering(ord: i64) -> Ordering {
-    match ord {
-        0 => Ordering::Relaxed,
-        1 => Ordering::Acquire,
-        2 => Ordering::Release,
-        3 => Ordering::AcqRel,
-        _ => Ordering::SeqCst,
-    }
-}
-
-fn decode_load_ordering(ord: i64) -> Ordering {
-    match ord {
-        0 => Ordering::Relaxed,
-        1 | 3 => Ordering::Acquire,
-        _ => Ordering::SeqCst,
-    }
-}
-
-fn decode_store_ordering(ord: i64) -> Ordering {
-    match ord {
-        0 => Ordering::Relaxed,
-        2 | 3 => Ordering::Release,
-        _ => Ordering::SeqCst,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_atomic_new(init_val: i64) -> i64 {
-    let obj = taut_rc_alloc(TAG_ATOMIC, 1) as *mut ObjHeader;
-    unsafe {
-        let slot = fields_ptr(obj) as *mut AtomicI64;
-        slot.write(AtomicI64::new(init_val));
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_atomic_load(a: i64, ord: i64) -> i64 {
-    if a == 0 {
-        return 0;
-    }
-    unsafe {
-        let slot = &*(fields_ptr(a as *mut ObjHeader) as *const AtomicI64);
-        slot.load(decode_load_ordering(ord))
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_atomic_store(a: i64, val: i64, ord: i64) -> i64 {
-    if a == 0 {
-        return 0;
-    }
-    unsafe {
-        let slot = &*(fields_ptr(a as *mut ObjHeader) as *const AtomicI64);
-        slot.store(val, decode_store_ordering(ord));
-    }
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_atomic_fetch_add(a: i64, delta: i64, ord: i64) -> i64 {
-    if a == 0 {
-        return 0;
-    }
-    unsafe {
-        let slot = &*(fields_ptr(a as *mut ObjHeader) as *const AtomicI64);
-        slot.fetch_add(delta, decode_ordering(ord))
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_atomic_fetch_sub(a: i64, delta: i64, ord: i64) -> i64 {
-    if a == 0 {
-        return 0;
-    }
-    unsafe {
-        let slot = &*(fields_ptr(a as *mut ObjHeader) as *const AtomicI64);
-        slot.fetch_sub(delta, decode_ordering(ord))
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_atomic_cas(a: i64, expected: i64, desired: i64, ord: i64) -> i64 {
-    if a == 0 {
-        return 0;
-    }
-    unsafe {
-        let slot = &*(fields_ptr(a as *mut ObjHeader) as *const AtomicI64);
-        let succ = decode_ordering(ord);
-        let fail = decode_load_ordering(ord);
-        if slot.compare_exchange(expected, desired, succ, fail).is_ok() {
-            1
-        } else {
-            0
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_atomic_swap(a: i64, val: i64, ord: i64) -> i64 {
-    if a == 0 {
-        return 0;
-    }
-    unsafe {
-        let slot = &*(fields_ptr(a as *mut ObjHeader) as *const AtomicI64);
-        slot.swap(val, decode_ordering(ord))
-    }
-}
-
-struct TautMutexInner {
-    locked: Mutex<bool>,
-    cv: Condvar,
-}
-
-pub(crate) fn drop_mutex_handle(raw: i64) {
-    if raw != 0 {
-        unsafe {
-            let _ = Box::from_raw(raw as *mut TautMutexInner);
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_mutex_new(init_val: i64, elem_is_rc: i64) -> i64 {
-    let inner = Box::into_raw(Box::new(TautMutexInner {
-        locked: Mutex::new(false),
-        cv: Condvar::new(),
-    }));
-    let obj = taut_rc_alloc(TAG_MUTEX, 2) as *mut ObjHeader;
-    if elem_is_rc != 0 {
-        taut_rc_set_rc_mask(obj as i64, 2); // slot 1 is RC
-        taut_rc_inc(init_val);
-    }
-    unsafe {
-        let fp = fields_ptr(obj);
-        *fp = inner as i64;
-        *fp.add(1) = init_val;
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_mutex_lock(m: i64) -> i64 {
-    if m == 0 {
-        return 0;
-    }
-    unsafe {
-        let inner = &*(*fields_ptr(m as *mut ObjHeader) as *const TautMutexInner);
-        let mut g = inner.locked.lock().unwrap();
-        while *g {
-            g = inner.cv.wait(g).unwrap();
-        }
-        *g = true;
-    }
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_mutex_unlock(m: i64) -> i64 {
-    if m == 0 {
-        return 0;
-    }
-    unsafe {
-        let inner = &*(*fields_ptr(m as *mut ObjHeader) as *const TautMutexInner);
-        let mut g = inner.locked.lock().unwrap();
-        *g = false;
-        inner.cv.notify_one();
-    }
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_mutex_get(m: i64) -> i64 {
-    if m == 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = m as *mut ObjHeader;
-        let v = *fields_ptr(hdr).add(1);
-        if ((*hdr).rc_mask & 2) != 0 && v != 0 {
-            taut_rc_inc(v);
-        }
-        v
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_mutex_set(m: i64, val: i64) -> i64 {
-    if m == 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = m as *mut ObjHeader;
-        let is_rc = ((*hdr).rc_mask & 2) != 0;
-        let fp = fields_ptr(hdr);
-        let old = *fp.add(1);
-        if is_rc && val != 0 {
-            taut_rc_inc(val);
-        }
-        *fp.add(1) = val;
-        if is_rc && old != 0 {
-            taut_rc_dec(old);
-        }
-    }
-    0
-}
-
-struct TautChannelInner {
-    state: Mutex<(VecDeque<i64>, bool)>,
-    capacity: usize, // 0 = unbounded, >0 = bounded backpressure capacity
-    cv_not_empty: Condvar,
-    cv_not_full: Condvar,
-}
-
-pub(crate) fn drop_channel_handle(raw: i64, is_rc: bool) {
-    if raw != 0 {
-        unsafe {
-            let boxed = Box::from_raw(raw as *mut TautChannelInner);
-            if is_rc {
-                let mut g = boxed.state.lock().unwrap();
-                while let Some(v) = g.0.pop_front() {
-                    if v != 0 {
-                        taut_rc_dec(v);
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn alloc_channel_inner(capacity: usize, elem_is_rc: i64) -> i64 {
-    let inner = Box::into_raw(Box::new(TautChannelInner {
-        state: Mutex::new((VecDeque::new(), false)),
-        capacity,
-        cv_not_empty: Condvar::new(),
-        cv_not_full: Condvar::new(),
-    }));
-    let obj = taut_rc_alloc(TAG_CHANNEL, 2) as *mut ObjHeader;
-    unsafe {
-        let fp = fields_ptr(obj);
-        *fp = inner as i64;
-        *fp.add(1) = if elem_is_rc != 0 { 1 } else { 0 };
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_chan_new(elem_is_rc: i64) -> i64 {
-    alloc_channel_inner(0, elem_is_rc)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_chan_bounded(cap: i64, elem_is_rc: i64) -> i64 {
-    let bounded_cap = if cap <= 0 { 1usize } else { cap as usize };
-    alloc_channel_inner(bounded_cap, elem_is_rc)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_chan_send(ch: i64, val: i64) -> i64 {
-    if ch == 0 {
-        return 0;
-    }
-    unsafe {
-        let fp = fields_ptr(ch as *mut ObjHeader);
-        let inner = &*(*fp as *const TautChannelInner);
-        let is_rc = *fp.add(1) != 0;
-        let mut g = inner.state.lock().unwrap();
-        let in_jit = crate::perceus::current_jit_exec().is_some();
-        while inner.capacity > 0 && g.0.len() >= inner.capacity && !g.1 {
-            if in_jit {
-                if crate::perceus::taut_rt_has_host_error() != 0 {
-                    return 0;
-                }
-                let (guard, _) = inner
-                    .cv_not_full
-                    .wait_timeout(g, Duration::from_millis(5))
-                    .unwrap();
-                g = guard;
-            } else {
-                g = inner.cv_not_full.wait(g).unwrap();
-            }
-        }
-        if g.1 {
-            return 0;
-        }
-        if is_rc && val != 0 {
-            taut_rc_inc(val);
-        }
-        g.0.push_back(val);
-        inner.cv_not_empty.notify_one();
-        1
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_chan_try_send(ch: i64, val: i64) -> i64 {
-    if ch == 0 {
-        return 0;
-    }
-    unsafe {
-        let fp = fields_ptr(ch as *mut ObjHeader);
-        let inner = &*(*fp as *const TautChannelInner);
-        let is_rc = *fp.add(1) != 0;
-        let mut g = inner.state.lock().unwrap();
-        if g.1 || (inner.capacity > 0 && g.0.len() >= inner.capacity) {
-            return 0;
-        }
-        if is_rc && val != 0 {
-            taut_rc_inc(val);
-        }
-        g.0.push_back(val);
-        inner.cv_not_empty.notify_one();
-        1
-    }
-}
-
-fn make_option_val(val: Option<i64>, is_rc: bool) -> i64 {
-    match val {
-        Some(v) => {
-            let opt = taut_rc_alloc(TAG_SOME, 1) as *mut ObjHeader;
-            if is_rc {
-                taut_rc_set_rc_mask(opt as i64, 1);
-            }
-            unsafe {
-                *fields_ptr(opt) = v;
-            }
-            opt as i64
-        }
-        None => taut_rc_alloc(TAG_NONE, 0),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_chan_recv(ch: i64) -> i64 {
-    if ch == 0 {
-        return make_option_val(None, false);
-    }
-    unsafe {
-        let fp = fields_ptr(ch as *mut ObjHeader);
-        let inner = &*(*fp as *const TautChannelInner);
-        let is_rc = *fp.add(1) != 0;
-        let mut g = inner.state.lock().unwrap();
-        let in_jit = crate::perceus::current_jit_exec().is_some();
-        loop {
-            if let Some(v) = g.0.pop_front() {
-                if inner.capacity > 0 {
-                    inner.cv_not_full.notify_one();
-                }
-                return make_option_val(Some(v), is_rc);
-            }
-            if g.1 {
-                return make_option_val(None, is_rc);
-            }
-            if in_jit {
-                if crate::perceus::taut_rt_has_host_error() != 0 {
-                    return 0;
-                }
-                let (guard, _) = inner
-                    .cv_not_empty
-                    .wait_timeout(g, Duration::from_millis(5))
-                    .unwrap();
-                g = guard;
-            } else {
-                g = inner.cv_not_empty.wait(g).unwrap();
-            }
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_chan_try_recv(ch: i64) -> i64 {
-    if ch == 0 {
-        return make_option_val(None, false);
-    }
-    unsafe {
-        let fp = fields_ptr(ch as *mut ObjHeader);
-        let inner = &*(*fp as *const TautChannelInner);
-        let is_rc = *fp.add(1) != 0;
-        let mut g = inner.state.lock().unwrap();
-        let item = g.0.pop_front();
-        if item.is_some() && inner.capacity > 0 {
-            inner.cv_not_full.notify_one();
-        }
-        make_option_val(item, is_rc)
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_chan_close(ch: i64) -> i64 {
-    if ch == 0 {
-        return 0;
-    }
-    unsafe {
-        let inner = &*(*fields_ptr(ch as *mut ObjHeader) as *const TautChannelInner);
-        let mut g = inner.state.lock().unwrap();
-        g.1 = true;
-        inner.cv_not_empty.notify_all();
-        inner.cv_not_full.notify_all();
-    }
-    0
-}
-
-// =========================================================================
-// 5. Unified Cross-OS Non-Blocking Sockets, Event Reactor & Clock (30)
-//    Implemented once in `crates/taut-rt/c/taut_net.c` (shared with LLVM AOT).
-// =========================================================================
-
-unsafe extern "C" {
+    // Sync, Threads, Atomics, Mutex, Channel & M:N Work-Stealing Scheduler (`taut_sync.c`)
+    pub safe fn taut_thread_spawn(closure_ptr: i64) -> i64;
+    pub safe fn taut_thread_join(handle: i64) -> i64;
+    pub safe fn taut_thread_sleep_ms(ms: i64) -> i64;
+    pub safe fn taut_thread_hw_concurrency() -> i64;
+    pub safe fn taut_sched_spawn_owned(closure_ptr: i64) -> i64;
+    pub safe fn taut_sched_spawn(closure_ptr: i64) -> i64;
+    pub safe fn taut_sched_join(handle: i64) -> i64;
+    pub safe fn taut_sched_yield() -> i64;
+    pub safe fn taut_sched_workers() -> i64;
+    pub safe fn taut_sched_preemptions() -> i64;
+    pub safe fn taut_sched_steals() -> i64;
+    pub safe fn taut_sched_tasks_completed() -> i64;
+    pub safe fn taut_atomic_new(init_val: i64) -> i64;
+    pub safe fn taut_atomic_load(a: i64, ord: i64) -> i64;
+    pub safe fn taut_atomic_store(a: i64, val: i64, ord: i64) -> i64;
+    pub safe fn taut_atomic_fetch_add(a: i64, delta: i64, ord: i64) -> i64;
+    pub safe fn taut_atomic_fetch_sub(a: i64, delta: i64, ord: i64) -> i64;
+    pub safe fn taut_atomic_cas(a: i64, expected: i64, desired: i64, ord: i64) -> i64;
+    pub safe fn taut_atomic_swap(a: i64, val: i64, ord: i64) -> i64;
+    pub safe fn taut_mutex_new(init_val: i64, elem_is_rc: i64) -> i64;
+    pub safe fn taut_mutex_lock(m: i64) -> i64;
+    pub safe fn taut_mutex_unlock(m: i64) -> i64;
+    pub safe fn taut_mutex_get(m: i64) -> i64;
+    pub safe fn taut_mutex_set(m: i64, val: i64) -> i64;
+    pub safe fn taut_chan_new(elem_is_rc: i64) -> i64;
+    pub safe fn taut_chan_bounded(cap: i64, elem_is_rc: i64) -> i64;
+    pub safe fn taut_chan_send(ch: i64, val: i64) -> i64;
+    pub safe fn taut_chan_try_send(ch: i64, val: i64) -> i64;
+    pub safe fn taut_chan_recv(ch: i64) -> i64;
+    pub safe fn taut_chan_try_recv(ch: i64) -> i64;
+    pub safe fn taut_chan_close(ch: i64) -> i64;
+
+    // Cross-OS Non-Blocking Sockets, Event Reactor & Clocks (`taut_net.c`)
     pub safe fn taut_net_tcp_listen(addr_text: i64) -> i64;
     pub safe fn taut_net_tcp_local_port(handle: i64) -> i64;
     pub safe fn taut_net_tcp_accept(listener_handle: i64) -> i64;
@@ -1116,776 +411,96 @@ unsafe extern "C" {
     pub safe fn taut_reactor_del(rfd: i64, handle: i64) -> i64;
     pub safe fn taut_reactor_wait(rfd: i64, timeout_ms: i64, max_events: i64) -> i64;
     pub safe fn taut_reactor_close(rfd: i64) -> i64;
+
+    // Volatile Memory, IEEE-754 Float16/BFloat16 & SIMD Vector Primitives (`taut_simd_rt.c`)
+    pub safe fn taut_volatile_read(ptr: i64, width_signed: i64) -> i64;
+    pub safe fn taut_volatile_write(ptr: i64, val: i64, width: i64) -> i64;
+    pub safe fn taut_f64_to_f16(bits: i64) -> i64;
+    pub safe fn taut_f16_to_f64(bits: i64) -> i64;
+    pub safe fn taut_f64_to_bf16(bits: i64) -> i64;
+    pub safe fn taut_bf16_to_f64(bits: i64) -> i64;
+    pub safe fn taut_simd_f32x4_new(a: i64, b: i64, c: i64, d: i64) -> i64;
+    pub safe fn taut_simd_f32x4_splat(v: i64) -> i64;
+    pub safe fn taut_simd_f32x4_lane(vec: i64, idx: i64) -> i64;
+    pub safe fn taut_simd_f32x4_binop(a: i64, b: i64, op: i64) -> i64;
+    pub safe fn taut_simd_f32x4_fma(a: i64, b: i64, c: i64) -> i64;
+    pub safe fn taut_simd_f32x4_reduce_sum(v: i64) -> i64;
+    pub safe fn taut_simd_f32x4_dot(a: i64, b: i64) -> i64;
+    pub safe fn taut_simd_f64x4_new(a: i64, b: i64, c: i64, d: i64) -> i64;
+    pub safe fn taut_simd_f64x4_splat(v: i64) -> i64;
+    pub safe fn taut_simd_f64x4_lane(vec: i64, idx: i64) -> i64;
+    pub safe fn taut_simd_f64x4_binop(a: i64, b: i64, op: i64) -> i64;
+    pub safe fn taut_simd_f64x4_fma(a: i64, b: i64, c: i64) -> i64;
+    pub safe fn taut_simd_f64x4_reduce_sum(v: i64) -> i64;
+    pub safe fn taut_simd_f64x4_dot(a: i64, b: i64) -> i64;
+    pub safe fn taut_simd_i32x4_new(a: i64, b: i64, c: i64, d: i64) -> i64;
+    pub safe fn taut_simd_i32x4_splat(v: i64) -> i64;
+    pub safe fn taut_simd_i32x4_lane(vec: i64, idx: i64) -> i64;
+    pub safe fn taut_simd_i32x4_binop(a: i64, b: i64, op: i64) -> i64;
+    pub safe fn taut_simd_i32x4_reduce_sum(v: i64) -> i64;
+    pub safe fn taut_simd_i64x4_new(a: i64, b: i64, c: i64, d: i64) -> i64;
+    pub safe fn taut_simd_i64x4_splat(v: i64) -> i64;
+    pub safe fn taut_simd_i64x4_lane(vec: i64, idx: i64) -> i64;
+    pub safe fn taut_simd_i64x4_binop(a: i64, b: i64, op: i64) -> i64;
+    pub safe fn taut_simd_i64x4_reduce_sum(v: i64) -> i64;
+    pub safe fn taut_simd_u8x16_splat(v: i64) -> i64;
+    pub safe fn taut_simd_u8x16_lane(vec: i64, idx: i64) -> i64;
+    pub safe fn taut_simd_u8x16_set_lane(vec: i64, idx: i64, val: i64) -> i64;
+    pub safe fn taut_simd_u8x16_binop(a: i64, b: i64, op: i64) -> i64;
+    pub safe fn taut_simd_u8x16_reduce_sum(v: i64) -> i64;
+    pub safe fn taut_simd_bytes_cmpeq_mask16(buf: i64, off: i64, target: i64) -> i64;
+    pub safe fn taut_simd_bytes_cmplt_mask16(buf: i64, off: i64, bound: i64) -> i64;
+    pub safe fn taut_simd_bytes_cmpgt_mask16(buf: i64, off: i64, bound: i64) -> i64;
+    pub safe fn taut_simd_u8x16_load_bytes(buf: i64, off: i64) -> i64;
+    pub safe fn taut_simd_u8x16_cmpeq_mask(v: i64, target: i64) -> i64;
+    pub safe fn taut_simd_u8x16_cmpeq_vec_mask(a: i64, b: i64) -> i64;
+    pub safe fn taut_simd_u8x16_cmplt_mask(v: i64, bound: i64) -> i64;
+    pub safe fn taut_simd_u8x16_shuffle(table: i64, indices: i64) -> i64;
+    pub safe fn taut_simd_f32x4_load(xs: i64, off: i64) -> i64;
+    pub safe fn taut_simd_f64x4_load(xs: i64, off: i64) -> i64;
+    pub safe fn taut_simd_f32x4_select(mask: i64, a: i64, b: i64) -> i64;
+    pub safe fn taut_simd_f64x4_select(mask: i64, a: i64, b: i64) -> i64;
+    pub safe fn taut_simd_f32x8_splat(v: i64) -> i64;
+    pub safe fn taut_simd_f32x8_from_halves(lo: i64, hi: i64) -> i64;
+    pub safe fn taut_simd_f32x8_load(xs: i64, off: i64) -> i64;
+    pub safe fn taut_simd_f32x8_lane(vec: i64, idx: i64) -> i64;
+    pub safe fn taut_simd_f32x8_binop(a: i64, b: i64, op: i64) -> i64;
+    pub safe fn taut_simd_f32x8_fma(a: i64, b: i64, c: i64) -> i64;
+    pub safe fn taut_simd_f32x8_reduce_sum(v: i64) -> i64;
+    pub safe fn taut_simd_f32x8_dot(a: i64, b: i64) -> i64;
+    pub safe fn taut_simd_f32x8_select(mask: i64, a: i64, b: i64) -> i64;
 }
 
-// =========================================================================
-// 6. SIMD Vector Runtime Primitives (JIT & Shared Representation)
-// =========================================================================
-
-fn simd_alloc(byte_size: usize) -> *mut ObjHeader {
-    let words = byte_size.div_ceil(8).max(1);
-    let obj = taut_rc_alloc(TAG_SIMD, words as i64) as *mut ObjHeader;
-    unsafe {
-        (*obj).len = byte_size as i64;
-    }
-    obj
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_new(a: i64, b: i64, c: i64, d: i64) -> i64 {
-    let obj = simd_alloc(16);
-    unsafe {
-        let p = fields_ptr(obj) as *mut f32;
-        *p.add(0) = f32::from_bits(a as u32);
-        *p.add(1) = f32::from_bits(b as u32);
-        *p.add(2) = f32::from_bits(c as u32);
-        *p.add(3) = f32::from_bits(d as u32);
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_splat(v: i64) -> i64 {
-    taut_simd_f32x4_new(v, v, v, v)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_lane(vec: i64, idx: i64) -> i64 {
-    if vec == 0 || !(0..4).contains(&idx) {
-        return 0;
-    }
-    unsafe { (*(fields_ptr(vec as *mut ObjHeader) as *const u32).add(idx as usize)) as i64 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_binop(a: i64, b: i64, op: i64) -> i64 {
-    let out = simd_alloc(16);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f32;
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..4 {
-            let x = *pa.add(i);
-            let y = *pb.add(i);
-            *po.add(i) = match op {
-                0 => x + y,
-                1 => x - y,
-                2 => x * y,
-                3 => x / y,
-                4 => x.min(y),
-                _ => x.max(y),
-            };
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_fma(a: i64, b: i64, c: i64) -> i64 {
-    let out = simd_alloc(16);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f32;
-        let pc = fields_ptr(c as *mut ObjHeader) as *const f32;
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..4 {
-            *po.add(i) = (*pa.add(i)).mul_add(*pb.add(i), *pc.add(i));
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_reduce_sum(v: i64) -> i64 {
-    if v == 0 {
-        return 0;
-    }
-    unsafe {
-        let p = fields_ptr(v as *mut ObjHeader) as *const f32;
-        let s = *p + *p.add(1) + *p.add(2) + *p.add(3);
-        s.to_bits() as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_dot(a: i64, b: i64) -> i64 {
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f32;
-        let mut s = 0.0f32;
-        for i in 0..4 {
-            s += *pa.add(i) * *pb.add(i);
-        }
-        s.to_bits() as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_new(a: i64, b: i64, c: i64, d: i64) -> i64 {
-    let obj = simd_alloc(32);
-    unsafe {
-        let p = fields_ptr(obj) as *mut i64;
-        *p.add(0) = a;
-        *p.add(1) = b;
-        *p.add(2) = c;
-        *p.add(3) = d;
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_splat(v: i64) -> i64 {
-    taut_simd_f64x4_new(v, v, v, v)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_lane(vec: i64, idx: i64) -> i64 {
-    if vec == 0 || !(0..4).contains(&idx) {
-        return 0;
-    }
-    unsafe { *fields_ptr(vec as *mut ObjHeader).add(idx as usize) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_binop(a: i64, b: i64, op: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f64;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f64;
-        let po = fields_ptr(out) as *mut f64;
-        for i in 0..4 {
-            let x = *pa.add(i);
-            let y = *pb.add(i);
-            *po.add(i) = match op {
-                0 => x + y,
-                1 => x - y,
-                2 => x * y,
-                3 => x / y,
-                4 => x.min(y),
-                _ => x.max(y),
-            };
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_fma(a: i64, b: i64, c: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f64;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f64;
-        let pc = fields_ptr(c as *mut ObjHeader) as *const f64;
-        let po = fields_ptr(out) as *mut f64;
-        for i in 0..4 {
-            *po.add(i) = (*pa.add(i)).mul_add(*pb.add(i), *pc.add(i));
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_reduce_sum(v: i64) -> i64 {
-    if v == 0 {
-        return 0;
-    }
-    unsafe {
-        let p = fields_ptr(v as *mut ObjHeader) as *const f64;
-        let s = *p + *p.add(1) + *p.add(2) + *p.add(3);
-        s.to_bits() as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_dot(a: i64, b: i64) -> i64 {
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f64;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f64;
-        let s0 = (*pa.add(2)).mul_add(*pb.add(2), *pa * *pb);
-        let s1 = (*pa.add(3)).mul_add(*pb.add(3), *pa.add(1) * *pb.add(1));
-        (s0 + s1).to_bits() as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i32x4_new(a: i64, b: i64, c: i64, d: i64) -> i64 {
-    let obj = simd_alloc(16);
-    unsafe {
-        let p = fields_ptr(obj) as *mut i32;
-        *p.add(0) = a as i32;
-        *p.add(1) = b as i32;
-        *p.add(2) = c as i32;
-        *p.add(3) = d as i32;
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i32x4_splat(v: i64) -> i64 {
-    taut_simd_i32x4_new(v, v, v, v)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i32x4_lane(vec: i64, idx: i64) -> i64 {
-    if vec == 0 || !(0..4).contains(&idx) {
-        return 0;
-    }
-    unsafe { (*(fields_ptr(vec as *mut ObjHeader) as *const i32).add(idx as usize)) as i64 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i32x4_binop(a: i64, b: i64, op: i64) -> i64 {
-    let out = simd_alloc(16);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const i32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const i32;
-        let po = fields_ptr(out) as *mut i32;
-        for i in 0..4 {
-            let x = *pa.add(i);
-            let y = *pb.add(i);
-            *po.add(i) = match op {
-                0 => x.wrapping_add(y),
-                1 => x.wrapping_sub(y),
-                _ => x.wrapping_mul(y),
-            };
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i32x4_reduce_sum(v: i64) -> i64 {
-    if v == 0 {
-        return 0;
-    }
-    unsafe {
-        let p = fields_ptr(v as *mut ObjHeader) as *const i32;
-        (*p).wrapping_add(*p.add(1))
-            .wrapping_add(*p.add(2))
-            .wrapping_add(*p.add(3)) as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i64x4_new(a: i64, b: i64, c: i64, d: i64) -> i64 {
-    let obj = simd_alloc(32);
-    unsafe {
-        let p = fields_ptr(obj);
-        *p.add(0) = a;
-        *p.add(1) = b;
-        *p.add(2) = c;
-        *p.add(3) = d;
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i64x4_splat(v: i64) -> i64 {
-    taut_simd_i64x4_new(v, v, v, v)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i64x4_lane(vec: i64, idx: i64) -> i64 {
-    if vec == 0 || !(0..4).contains(&idx) {
-        return 0;
-    }
-    unsafe { *fields_ptr(vec as *mut ObjHeader).add(idx as usize) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i64x4_binop(a: i64, b: i64, op: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader);
-        let pb = fields_ptr(b as *mut ObjHeader);
-        let po = fields_ptr(out);
-        for i in 0..4 {
-            let x = *pa.add(i);
-            let y = *pb.add(i);
-            *po.add(i) = match op {
-                0 => x.wrapping_add(y),
-                1 => x.wrapping_sub(y),
-                _ => x.wrapping_mul(y),
-            };
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_i64x4_reduce_sum(v: i64) -> i64 {
-    if v == 0 {
-        return 0;
-    }
-    unsafe {
-        let p = fields_ptr(v as *mut ObjHeader);
-        (*p).wrapping_add(*p.add(1))
-            .wrapping_add(*p.add(2))
-            .wrapping_add(*p.add(3))
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_splat(v: i64) -> i64 {
-    let obj = simd_alloc(16);
-    unsafe {
-        std::ptr::write_bytes(fields_ptr(obj) as *mut u8, (v & 0xFF) as u8, 16);
-    }
-    obj as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_lane(vec: i64, idx: i64) -> i64 {
-    if vec == 0 || !(0..16).contains(&idx) {
-        return 0;
-    }
-    unsafe { (*(fields_ptr(vec as *mut ObjHeader) as *const u8).add(idx as usize)) as i64 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_set_lane(vec: i64, idx: i64, val: i64) -> i64 {
-    let uniq = taut_rc_ensure_unique(vec);
-    if uniq != 0 && (0..16).contains(&idx) {
-        unsafe {
-            *(fields_ptr(uniq as *mut ObjHeader) as *mut u8).add(idx as usize) = (val & 0xFF) as u8;
-        }
-    }
-    uniq
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_binop(a: i64, b: i64, op: i64) -> i64 {
-    let out = simd_alloc(16);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const u8;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const u8;
-        let po = fields_ptr(out) as *mut u8;
-        for i in 0..16 {
-            let x = *pa.add(i);
-            let y = *pb.add(i);
-            *po.add(i) = match op {
-                0 => x.wrapping_add(y),
-                1 => x.wrapping_sub(y),
-                _ => x ^ y,
-            };
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_reduce_sum(v: i64) -> i64 {
-    if v == 0 {
-        return 0;
-    }
-    unsafe {
-        let p = fields_ptr(v as *mut ObjHeader) as *const u8;
-        let mut s = 0i64;
-        for i in 0..16 {
-            s += *p.add(i) as i64;
-        }
-        s
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_bytes_cmpeq_mask16(buf: i64, off: i64, target: i64) -> i64 {
-    if buf == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = buf as *mut ObjHeader;
-        let len = (*hdr).len.max(0) as usize;
-        let o = off as usize;
-        if o.saturating_add(16) > len {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        let t = (target & 0xFF) as u8;
-        let mut mask = 0i64;
-        for i in 0..16 {
-            if *p.add(i) == t {
-                mask |= 1i64 << i;
-            }
-        }
-        mask
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_bytes_cmplt_mask16(buf: i64, off: i64, bound: i64) -> i64 {
-    if buf == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = buf as *mut ObjHeader;
-        let len = (*hdr).len.max(0) as usize;
-        let o = off as usize;
-        if o.saturating_add(16) > len {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        let b = (bound & 0xFF) as u8;
-        let mut mask = 0i64;
-        for i in 0..16 {
-            if *p.add(i) < b {
-                mask |= 1i64 << i;
-            }
-        }
-        mask
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_bytes_cmpgt_mask16(buf: i64, off: i64, bound: i64) -> i64 {
-    if buf == 0 || off < 0 {
-        return 0;
-    }
-    unsafe {
-        let hdr = buf as *mut ObjHeader;
-        let len = (*hdr).len.max(0) as usize;
-        let o = off as usize;
-        if o.saturating_add(16) > len {
-            return 0;
-        }
-        let p = (fields_ptr(hdr) as *const u8).add(o);
-        let b = (bound & 0xFF) as u8;
-        let mut mask = 0i64;
-        for i in 0..16 {
-            if *p.add(i) > b {
-                mask |= 1i64 << i;
-            }
-        }
-        mask
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_load_bytes(buf: i64, off: i64) -> i64 {
-    let out = simd_alloc(16);
-    unsafe {
-        let po = fields_ptr(out) as *mut u8;
-        std::ptr::write_bytes(po, 0, 16);
-        if buf != 0 && off >= 0 {
-            let hdr = buf as *mut ObjHeader;
-            let len = (*hdr).len.max(0) as usize;
-            let o = off as usize;
-            if o < len {
-                let avail = (len - o).min(16);
-                let src = (fields_ptr(hdr) as *const u8).add(o);
-                std::ptr::copy_nonoverlapping(src, po, avail);
-            }
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_cmpeq_mask(v: i64, target: i64) -> i64 {
-    if v == 0 {
-        return 0;
-    }
-    unsafe {
-        let p = fields_ptr(v as *mut ObjHeader) as *const u8;
-        let t = (target & 0xFF) as u8;
-        let mut mask = 0i64;
-        for i in 0..16 {
-            if *p.add(i) == t {
-                mask |= 1i64 << i;
-            }
-        }
-        mask
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_cmpeq_vec_mask(a: i64, b: i64) -> i64 {
-    if a == 0 || b == 0 {
-        return 0;
-    }
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const u8;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const u8;
-        let mut mask = 0i64;
-        for i in 0..16 {
-            if *pa.add(i) == *pb.add(i) {
-                mask |= 1i64 << i;
-            }
-        }
-        mask
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_cmplt_mask(v: i64, bound: i64) -> i64 {
-    if v == 0 {
-        return 0;
-    }
-    unsafe {
-        let p = fields_ptr(v as *mut ObjHeader) as *const u8;
-        let b = (bound & 0xFF) as u8;
-        let mut mask = 0i64;
-        for i in 0..16 {
-            if *p.add(i) < b {
-                mask |= 1i64 << i;
-            }
-        }
-        mask
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_u8x16_shuffle(table: i64, indices: i64) -> i64 {
-    let out = simd_alloc(16);
-    unsafe {
-        let po = fields_ptr(out) as *mut u8;
-        std::ptr::write_bytes(po, 0, 16);
-        if table != 0 && indices != 0 {
-            let pt = fields_ptr(table as *mut ObjHeader) as *const u8;
-            let pi = fields_ptr(indices as *mut ObjHeader) as *const u8;
-            for i in 0..16 {
-                let idx = *pi.add(i);
-                *po.add(i) = if idx < 16 { *pt.add(idx as usize) } else { 0 };
-            }
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_load(xs: i64, off: i64) -> i64 {
-    let out = simd_alloc(16);
-    unsafe {
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..4 {
-            *po.add(i) = 0.0f32;
-        }
-        if xs != 0 && off >= 0 {
-            let hdr = xs as *mut ObjHeader;
-            let len = (*hdr).len.max(0) as usize;
-            let o = off as usize;
-            if o < len {
-                let avail = (len - o).min(4);
-                if (*hdr).tag == 19 {
-                    let src = (fields_ptr(hdr) as *const f32).add(o);
-                    for i in 0..avail {
-                        *po.add(i) = *src.add(i);
-                    }
-                } else {
-                    let src = fields_ptr(hdr).add(o);
-                    for i in 0..avail {
-                        *po.add(i) = f32::from_bits(*src.add(i) as u32);
-                    }
-                }
-            }
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_load(xs: i64, off: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let po = fields_ptr(out) as *mut f64;
-        for i in 0..4 {
-            *po.add(i) = 0.0f64;
-        }
-        if xs != 0 && off >= 0 {
-            let hdr = xs as *mut ObjHeader;
-            let len = (*hdr).len.max(0) as usize;
-            let o = off as usize;
-            if o < len {
-                let avail = (len - o).min(4);
-                let src = (fields_ptr(hdr) as *const f64).add(o);
-                for i in 0..avail {
-                    *po.add(i) = *src.add(i);
-                }
-            }
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x4_select(mask: i64, a: i64, b: i64) -> i64 {
-    let out = simd_alloc(16);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f32;
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..4 {
-            *po.add(i) = if ((mask >> i) & 1) != 0 { *pa.add(i) } else { *pb.add(i) };
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f64x4_select(mask: i64, a: i64, b: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f64;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f64;
-        let po = fields_ptr(out) as *mut f64;
-        for i in 0..4 {
-            *po.add(i) = if ((mask >> i) & 1) != 0 { *pa.add(i) } else { *pb.add(i) };
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_splat(v: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let f = f32::from_bits(v as u32);
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..8 {
-            *po.add(i) = f;
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_from_halves(lo: i64, hi: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let plo = fields_ptr(lo as *mut ObjHeader) as *const f32;
-        let phi = fields_ptr(hi as *mut ObjHeader) as *const f32;
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..4 {
-            *po.add(i) = *plo.add(i);
-            *po.add(i + 4) = *phi.add(i);
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_load(xs: i64, off: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..8 {
-            *po.add(i) = 0.0f32;
-        }
-        if xs != 0 && off >= 0 {
-            let hdr = xs as *mut ObjHeader;
-            let len = (*hdr).len.max(0) as usize;
-            let o = off as usize;
-            if o < len {
-                let avail = (len - o).min(8);
-                if (*hdr).tag == 19 {
-                    let src = (fields_ptr(hdr) as *const f32).add(o);
-                    for i in 0..avail {
-                        *po.add(i) = *src.add(i);
-                    }
-                } else {
-                    let src = fields_ptr(hdr).add(o);
-                    for i in 0..avail {
-                        *po.add(i) = f32::from_bits(*src.add(i) as u32);
-                    }
-                }
-            }
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_lane(vec: i64, idx: i64) -> i64 {
-    if vec == 0 || !(0..8).contains(&idx) {
-        return 0;
-    }
-    unsafe { (*(fields_ptr(vec as *mut ObjHeader) as *const u32).add(idx as usize)) as i64 }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_binop(a: i64, b: i64, op: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f32;
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..8 {
-            let x = *pa.add(i);
-            let y = *pb.add(i);
-            *po.add(i) = match op {
-                0 => x + y,
-                1 => x - y,
-                2 => x * y,
-                3 => x / y,
-                4 => x.min(y),
-                _ => x.max(y),
-            };
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_fma(a: i64, b: i64, c: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f32;
-        let pc = fields_ptr(c as *mut ObjHeader) as *const f32;
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..8 {
-            *po.add(i) = (*pa.add(i)).mul_add(*pb.add(i), *pc.add(i));
-        }
-    }
-    out as i64
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_reduce_sum(v: i64) -> i64 {
-    if v == 0 {
-        return 0;
-    }
-    unsafe {
-        let p = fields_ptr(v as *mut ObjHeader) as *const f32;
-        let mut s = 0.0f32;
-        for i in 0..8 {
-            s += *p.add(i);
-        }
-        s.to_bits() as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_dot(a: i64, b: i64) -> i64 {
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f32;
-        let mut s = 0.0f32;
-        for i in 0..8 {
-            s += *pa.add(i) * *pb.add(i);
-        }
-        s.to_bits() as i64
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn taut_simd_f32x8_select(mask: i64, a: i64, b: i64) -> i64 {
-    let out = simd_alloc(32);
-    unsafe {
-        let pa = fields_ptr(a as *mut ObjHeader) as *const f32;
-        let pb = fields_ptr(b as *mut ObjHeader) as *const f32;
-        let po = fields_ptr(out) as *mut f32;
-        for i in 0..8 {
-            *po.add(i) = if ((mask >> i) & 1) != 0 { *pa.add(i) } else { *pb.add(i) };
-        }
-    }
-    out as i64
+// Shared with native AOT executables via the std/gpu/runtime.taut companion source.
+unsafe extern "C" {
+    pub fn tn_linear_backend_status() -> i64;
+    pub fn tn_linear_graph_run(
+        a: *const f64,
+        w: *const f64,
+        b: *const f64,
+        w2: *const f64,
+        b2: *const f64,
+        out: *mut f64,
+        shape: *const i64,
+    ) -> i64;
+    pub fn tn_linear_relu_last() -> i64;
+    pub fn tn_linear_relu_record(value: i64) -> i64;
+    pub fn tn_linear_relu_metal_status() -> i64;
+    pub fn tn_linear_relu_metal_run(
+        a: *const f64,
+        b: *const f64,
+        bias: *const f64,
+        out: *mut f64,
+        m: i64,
+        k: i64,
+        n: i64,
+    ) -> i64;
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod reactor_tests {
     use super::*;
-    use crate::perceus::make_text;
+    use crate::perceus::{ObjHeader, fields_ptr, make_text, taut_rc_dec};
     use std::net::TcpStream;
 
     #[test]
@@ -1954,15 +569,4 @@ mod reactor_tests {
         assert_eq!(std::sync::Arc::strong_count(&tok1), 1);
         assert!(current_jit_owner().is_none());
     }
-}
-
-// Shared with native AOT executables via the std/gpu/runtime.taut companion source.
-unsafe extern "C" {
-    pub fn tn_linear_backend_status() -> i64;
-    pub fn tn_linear_graph_run(a:*const f64,w:*const f64,b:*const f64,w2:*const f64,b2:*const f64,out:*mut f64,shape:*const i64) -> i64;
-    pub fn tn_linear_relu_last() -> i64;
-    pub fn tn_linear_relu_record(value: i64) -> i64;
-    pub fn tn_linear_relu_metal_status() -> i64;
-    pub fn tn_linear_relu_metal_run(a: *const f64, b: *const f64, bias: *const f64,
-        out: *mut f64, m: i64, k: i64, n: i64) -> i64;
 }

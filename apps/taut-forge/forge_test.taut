@@ -78,7 +78,7 @@ fn test_forge_rate_limiter_jwt_rbac_sqlite_and_protocols() {
     // 5. Full Live Multi-Worker TCP HTTP/1.1 Loopback Integration Test!
     let metrics = forge_metrics_new()
     let srv_lim = rate_limiter_new(6, 1)
-    let app = webapp.web_app_new()
+    let app = webapp.WebApp.new()
         .with_openapi("{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Taut Forge\",\"version\":\"1.0.0\"},\"paths\":{}}")
         .get("/", |ctx| http.http_response(200, "text/html; charset=utf-8", forge_dashboard_html()))
         .get("/health", |ctx| ctx.json_raw(200, "{\"status\":\"ok\"}"))

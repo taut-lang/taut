@@ -7,11 +7,11 @@
 //!     `VerifiedHir` ONLY from verified (`ok == true`) programs without re-inferring resolved impls.
 //!   - LSP may inspect partial-program semantic tables (`SemanticIndex`) even when `ok == false`.
 
-use crate::ast::{AssignOp, TypeExpr};
+use crate::ast::{AssignOp, Block, Expr, ExprKind, Stmt, TypeExpr};
 use crate::node_id::NodeId;
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Authoritative resolution of an indexing / slicing expression `target[index]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,6 +113,234 @@ pub struct ResolvedIndexAssignOp {
     pub writeback: IndexWritebackStrategy,
 }
 
+/// Authoritative HIR record for a resolved method, associated method, constructor (`T(...)`),
+/// or callable-object (`f(...)` via `call`) call expression.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedMethodCall {
+    pub node_id: NodeId,
+    pub span: Span,
+    /// Receiver or owner type (e.g. `Box[Int]`, `Grid`, `T`).
+    pub receiver_ty: TypeExpr,
+    /// Resolved method name (e.g. `"push"`, `"new"`, `"call"`).
+    pub method_name: String,
+    /// True for instance method calls (`x.foo(...)`), false for associated calls (`T.new(...)`).
+    pub has_self: bool,
+    /// Resolved return type (after substituting call-site type arguments; may still contain
+    /// enclosing generic function type parameters until monomorphized).
+    pub ret_ty: TypeExpr,
+    /// Explicit or inferred type arguments at this call site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_args: Vec<TypeExpr>,
+    /// Definition span of the resolved method declaration (for LSP go-to-definition).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method_def_span: Option<Span>,
+}
+
+/// Authoritative HIR record for a resolved direct or generic function call (`foo(...)`, `id[Int](x)`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedGenericCall {
+    pub node_id: NodeId,
+    pub span: Span,
+    /// Canonical resolved function name (including overloaded / package-mangled name).
+    pub callee_name: String,
+    /// Explicit or inferred type arguments at this call site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_args: Vec<TypeExpr>,
+    /// Resolved return type at this call site.
+    pub ret_ty: TypeExpr,
+    /// Definition span of the resolved function declaration (for LSP go-to-definition).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callee_def_span: Option<Span>,
+}
+
+/// Verified runtime erasure plan for `ghost` record fields and specification-only functions.
+/// Populated by `taut-verify` (via `taut-prove::ghost`) and consumed by `taut-lower` without
+/// coupling lowering to verification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GhostErasurePlan {
+    /// Record name -> set of `ghost` field names to erase from runtime layout and writes.
+    #[serde(default)]
+    pub ghost_fields: BTreeMap<String, BTreeSet<String>>,
+    /// Whole `ghost record` / `ghost linear record` type names erased completely from runtime layout & codegen.
+    #[serde(default)]
+    pub ghost_records: BTreeSet<String>,
+    /// Top-level `ghost fn`s and specification-only `pure fn`s that observe ghost fields
+    /// (erased completely from runtime codegen).
+    #[serde(default)]
+    pub erased_spec_fns: BTreeSet<String>,
+}
+
+impl GhostErasurePlan {
+    pub fn is_empty(&self) -> bool {
+        self.ghost_fields.is_empty()
+            && self.ghost_records.is_empty()
+            && self.erased_spec_fns.is_empty()
+    }
+
+    pub fn is_ghost_field(&self, record_name: &str, field_name: &str) -> bool {
+        self.ghost_fields
+            .get(record_name)
+            .is_some_and(|fs| fs.contains(field_name))
+    }
+}
+
+/// Checks whether an expression references any ghost field (used to strip ghost-only `where` clauses
+/// from runtime record checks in lowering/codegen).
+pub fn expr_references_ghost_field(
+    expr: &Expr,
+    ghost_fields: &BTreeMap<String, BTreeSet<String>>,
+    self_record: Option<&str>,
+) -> bool {
+    let is_any_ghost = |rec_hint: Option<&str>, fname: &str| -> bool {
+        if let Some(rn) = rec_hint {
+            if let Some(fs) = ghost_fields.get(rn) {
+                return fs.contains(fname);
+            }
+        }
+        ghost_fields.values().any(|fs| fs.contains(fname))
+    };
+    fn walk_block(
+        b: &Block,
+        ghost_fields: &BTreeMap<String, BTreeSet<String>>,
+        self_record: Option<&str>,
+    ) -> bool {
+        b.stmts.iter().any(|s| match s {
+            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                expr_references_ghost_field(value, ghost_fields, self_record)
+            }
+            Stmt::Assign { target, value, .. } => {
+                expr_references_ghost_field(target, ghost_fields, self_record)
+                    || expr_references_ghost_field(value, ghost_fields, self_record)
+            }
+            Stmt::Return { value, .. } => value
+                .as_ref()
+                .is_some_and(|v| expr_references_ghost_field(v, ghost_fields, self_record)),
+            Stmt::Assert { cond, proof, .. } => {
+                expr_references_ghost_field(cond, ghost_fields, self_record)
+                    || proof
+                        .as_ref()
+                        .is_some_and(|p| walk_block(p, ghost_fields, self_record))
+            }
+            Stmt::Mutate { body, .. }
+            | Stmt::Phase { body, .. }
+            | Stmt::Defer { body, .. }
+            | Stmt::Ghost { body, .. } => walk_block(body, ghost_fields, self_record),
+            Stmt::While {
+                cond,
+                invariants,
+                decreases,
+                body,
+                ..
+            } => {
+                expr_references_ghost_field(cond, ghost_fields, self_record)
+                    || invariants
+                        .iter()
+                        .any(|i| expr_references_ghost_field(i, ghost_fields, self_record))
+                    || decreases
+                        .as_ref()
+                        .is_some_and(|d| expr_references_ghost_field(d, ghost_fields, self_record))
+                    || walk_block(body, ghost_fields, self_record)
+            }
+            Stmt::For { iter, body, .. } => {
+                expr_references_ghost_field(iter, ghost_fields, self_record)
+                    || walk_block(body, ghost_fields, self_record)
+            }
+            Stmt::Expr { expr, .. } => expr_references_ghost_field(expr, ghost_fields, self_record),
+            Stmt::Break { .. } | Stmt::Continue { .. } => false,
+        }) || b
+            .tail
+            .as_ref()
+            .is_some_and(|t| expr_references_ghost_field(t, ghost_fields, self_record))
+    }
+
+    match &expr.kind {
+        ExprKind::Field { target, field } => {
+            let rec_hint = match &target.kind {
+                ExprKind::Ident(s) if s == "self" => self_record,
+                _ => None,
+            };
+            is_any_ghost(rec_hint, field)
+                || expr_references_ghost_field(target, ghost_fields, self_record)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_references_ghost_field(left, ghost_fields, self_record)
+                || expr_references_ghost_field(right, ghost_fields, self_record)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Await(e)
+        | ExprKind::Old(e)
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. } => {
+            expr_references_ghost_field(e, ghost_fields, self_record)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_references_ghost_field(callee, ghost_fields, self_record)
+                || args
+                    .iter()
+                    .any(|a| expr_references_ghost_field(&a.value, ghost_fields, self_record))
+        }
+        ExprKind::Index { target, index } => {
+            expr_references_ghost_field(target, ghost_fields, self_record)
+                || expr_references_ghost_field(index, ghost_fields, self_record)
+        }
+        ExprKind::Range { start, end } => {
+            expr_references_ghost_field(start, ghost_fields, self_record)
+                || expr_references_ghost_field(end, ghost_fields, self_record)
+        }
+        ExprKind::Lambda { body, .. } => {
+            expr_references_ghost_field(body, ghost_fields, self_record)
+        }
+        ExprKind::RecordLit { fields, .. } => fields
+            .iter()
+            .any(|(_, e)| expr_references_ghost_field(e, ghost_fields, self_record)),
+        ExprKind::Tuple(es) | ExprKind::List(es) => es
+            .iter()
+            .any(|e| expr_references_ghost_field(e, ghost_fields, self_record)),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_references_ghost_field(cond, ghost_fields, self_record)
+                || walk_block(then_block, ghost_fields, self_record)
+                || else_branch
+                    .as_ref()
+                    .is_some_and(|e| expr_references_ghost_field(e, ghost_fields, self_record))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_references_ghost_field(scrutinee, ghost_fields, self_record)
+                || arms.iter().any(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(|g| expr_references_ghost_field(g, ghost_fields, self_record))
+                        || expr_references_ghost_field(&arm.body, ghost_fields, self_record)
+                })
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            walk_block(b, ghost_fields, self_record)
+        }
+        ExprKind::Quantifier {
+            triggers,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            triggers
+                .iter()
+                .any(|t| expr_references_ghost_field(t, ghost_fields, self_record))
+                || expr_references_ghost_field(lo, ghost_fields, self_record)
+                || expr_references_ghost_field(hi, ghost_fields, self_record)
+                || expr_references_ghost_field(body, ghost_fields, self_record)
+        }
+        _ => false,
+    }
+}
+
 /// Typed HIR resolution side-table populated by `taut-verify` and consumed identically by
 /// `taut-lower`, `taut-mir`, `taut-llvm`, Cranelift JIT, and LSP.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -123,20 +351,41 @@ pub struct VerifiedHir {
     /// `Stmt::Assign` `NodeId` -> resolved indexed assignment / writeback operation.
     #[serde(default)]
     pub index_assigns: BTreeMap<NodeId, ResolvedIndexAssignOp>,
+    /// `ExprKind::Call` `NodeId` -> resolved method / associated / callable-object call.
+    #[serde(default)]
+    pub method_calls: BTreeMap<NodeId, ResolvedMethodCall>,
+    /// `ExprKind::Call` `NodeId` -> resolved direct / generic function call.
+    #[serde(default)]
+    pub generic_calls: BTreeMap<NodeId, ResolvedGenericCall>,
+    /// Verified ghost field & spec-fn erasure plan (`Some` iff ghost non-interference passed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghost_plan: Option<GhostErasurePlan>,
 }
 
 impl VerifiedHir {
     pub fn is_empty(&self) -> bool {
-        self.index_ops.is_empty() && self.index_assigns.is_empty()
+        self.index_ops.is_empty()
+            && self.index_assigns.is_empty()
+            && self.method_calls.is_empty()
+            && self.generic_calls.is_empty()
+            && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
 
     pub fn extend_from(&mut self, other: VerifiedHir) {
         self.index_ops.extend(other.index_ops);
         self.index_assigns.extend(other.index_assigns);
+        self.method_calls.extend(other.method_calls);
+        self.generic_calls.extend(other.generic_calls);
+        if other.ghost_plan.is_some() {
+            self.ghost_plan = other.ghost_plan;
+        }
     }
 
     pub fn remap_ids(&self, map: &BTreeMap<NodeId, NodeId>) -> VerifiedHir {
-        let mut out = VerifiedHir::default();
+        let mut out = VerifiedHir {
+            ghost_plan: self.ghost_plan.clone(),
+            ..VerifiedHir::default()
+        };
         for (k, v) in &self.index_ops {
             if let Some(&nk) = map.get(k) {
                 if nk.is_valid() {
@@ -156,11 +405,32 @@ impl VerifiedHir {
                 }
             }
         }
+        for (k, v) in &self.method_calls {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.method_calls.insert(nk, nv);
+                }
+            }
+        }
+        for (k, v) in &self.generic_calls {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.generic_calls.insert(nk, nv);
+                }
+            }
+        }
         out
     }
 
     pub fn reanchor_from_ordinals(&self, live_ids: &[NodeId]) -> Option<VerifiedHir> {
-        let mut out = VerifiedHir::default();
+        let mut out = VerifiedHir {
+            ghost_plan: self.ghost_plan.clone(),
+            ..VerifiedHir::default()
+        };
         for (k, v) in &self.index_ops {
             let idx = k.0.checked_sub(1)? as usize;
             let nk = *live_ids.get(idx)?;
@@ -183,6 +453,26 @@ impl VerifiedHir {
             nv.stmt_id = nk;
             nv.target_node_id = nt;
             out.index_assigns.insert(nk, nv);
+        }
+        for (k, v) in &self.method_calls {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.method_calls.insert(nk, nv);
+        }
+        for (k, v) in &self.generic_calls {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.generic_calls.insert(nk, nv);
         }
         Some(out)
     }
@@ -213,6 +503,38 @@ impl VerifiedHir {
                     && byte_offset <= op.span.end
             })
             .min_by_key(|op| op.span.end.saturating_sub(op.span.start))
+    }
+
+    /// Look up the tightest `ResolvedMethodCall` covering `(file_id, byte_offset)` (for LSP).
+    pub fn lookup_method_call_at(
+        &self,
+        file_id: u32,
+        byte_offset: usize,
+    ) -> Option<&ResolvedMethodCall> {
+        self.method_calls
+            .values()
+            .filter(|mc| {
+                mc.span.file_id == file_id
+                    && mc.span.start <= byte_offset
+                    && byte_offset <= mc.span.end
+            })
+            .min_by_key(|mc| mc.span.end.saturating_sub(mc.span.start))
+    }
+
+    /// Look up the tightest `ResolvedGenericCall` covering `(file_id, byte_offset)` (for LSP).
+    pub fn lookup_generic_call_at(
+        &self,
+        file_id: u32,
+        byte_offset: usize,
+    ) -> Option<&ResolvedGenericCall> {
+        self.generic_calls
+            .values()
+            .filter(|gc| {
+                gc.span.file_id == file_id
+                    && gc.span.start <= byte_offset
+                    && byte_offset <= gc.span.end
+            })
+            .min_by_key(|gc| gc.span.end.saturating_sub(gc.span.start))
     }
 }
 

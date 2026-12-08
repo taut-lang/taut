@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Execute freestanding Taut objects on a Cortex-M4 and RV32 machine in QEMU.
+# Execute freestanding Taut objects on Cortex-M4, RV32, and Espressif ESP32-C3 (RV32IMC) in QEMU.
 set -euo pipefail
 taut=${TAUT:-./target/release/taut}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for cpu in cortex-m4 riscv32; do
+for cpu in cortex-m4 riscv32 esp32c3; do
     "$taut" build tests/targets/wide_branches.taut --lib obj --opt O0 --target "$cpu" -o "$tmp/$cpu.o"
 done
 # Cortex-M semihosting SYS_EXIT_EXTENDED carries the return value to the host.
@@ -59,6 +59,8 @@ finish:
 ASM
 clang --target=riscv32-none-elf -march=rv32imac -mabi=ilp32 -c "$tmp/rv.s" -o "$tmp/rv.o"
 ld.lld -Ttext=0x80000000 -e _start "$tmp/rv.o" "$tmp/riscv32.o" -o "$tmp/rv.elf"
+clang --target=riscv32-none-elf -march=rv32imc -mabi=ilp32 -c "$tmp/rv.s" -o "$tmp/esp32c3_start.o"
+ld.lld -Ttext=0x80000000 -e _start "$tmp/esp32c3_start.o" "$tmp/esp32c3.o" -o "$tmp/esp32c3.elf"
 
 python3 - "$tmp" <<'PY'
 import subprocess
@@ -68,8 +70,9 @@ directory = sys.argv[1]
 for program, options, elf in (
     ("qemu-system-arm", ["-M", "mps2-an386", "-semihosting"], "arm.elf"),
     ("qemu-system-riscv32", ["-M", "virt", "-bios", "none"], "rv.elf"),
+    ("qemu-system-riscv32", ["-M", "virt", "-bios", "none"], "esp32c3.elf"),
 ):
     subprocess.run([program, *options, "-nographic", "-kernel", elf],
                    cwd=directory, check=True, timeout=20)
-    print(program, "passed signed 64-bit arithmetic, branch and call checks")
+    print(program, elf, "passed signed 64-bit arithmetic, branch and call checks")
 PY

@@ -376,12 +376,17 @@ impl<'a> AsyncCfgBuilder<'a> {
                     self.set_term(AsyncCfgTerm::Goto(hdr_bb));
                 }
             }
-            Stmt::Assert { cond, span } => {
-                let lc = self.lower_expr_to_sync(cond, rename);
-                self.push_stmt(Stmt::Assert {
-                    cond: lc,
-                    span: *span,
-                });
+            Stmt::Assert { cond, proof, span } => {
+                if proof.is_some() {
+                    // `assert P by { ... }` is statically verified and 0-byte erased at runtime.
+                } else {
+                    let lc = self.lower_expr_to_sync(cond, rename);
+                    self.push_stmt(Stmt::Assert {
+                        cond: lc,
+                        proof: None,
+                        span: *span,
+                    });
+                }
             }
             Stmt::While {
                 label,
@@ -1219,8 +1224,9 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             value: value.as_ref().map(|e| rename_expr(e, rename)),
             span: *span,
         },
-        Stmt::Assert { cond, span } => Stmt::Assert {
+        Stmt::Assert { cond, proof, span } => Stmt::Assert {
             cond: rename_expr(cond, rename),
+            proof: proof.clone(),
             span: *span,
         },
         Stmt::Expr {
@@ -1293,8 +1299,9 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             body: rename_block(body, rename),
             span: *span,
         },
-        Stmt::Ghost { body, span } => Stmt::Ghost {
+        Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
             body: rename_block(body, rename),
+            proof_steps: proof_steps.clone(),
             span: *span,
         },
         Stmt::Break { label, value, span } => Stmt::Break {

@@ -1,0 +1,16 @@
+{
+  "llvm-target": "wasm64-wasi",
+  "cpu": "generic",
+  "os": "wasi",
+  "arch": "wasm64",
+  "pointer-bits": 64,
+  "freestanding": false,
+  "binary-format": "wasm",
+  "build-tags": [
+    "wasm",
+    "wasm64",
+    "memory64",
+    "wasi"
+  ],
+  "description": "WebAssembly 64-bit WASI (Memory64 Cloud/Edge Component Runtime)"
+}

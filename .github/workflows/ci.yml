@@ -1,4 +1,4 @@
-name: Taut CI (macOS ARM64 & Linux x86_64)
+name: Taut CI (macOS ARM64, Linux x86_64 & Windows x86_64)
 
 on:
   push:
@@ -39,6 +39,7 @@ jobs:
         run: |
           cargo test --workspace
           cargo test --doc -p taut-rt
+          cargo check --release -p taut-cli --no-default-features
 
   build-release-linux:
     name: Build Release Binaries (ubuntu-latest)
@@ -134,6 +135,7 @@ jobs:
           bash tests/gpu/check_cross_target.sh
           bash tests/targets/check_riscv64.sh
           bash tests/targets/check_freestanding.sh
+          bash tests/targets/check_all_targets.sh
       - name: Execute one- and two-layer graphs through Cranelift and LLVM
         run: python3 tests/gpu/check_mlp.py --expect cpu
       - name: Check tensor reference results in JIT and LLVM AOT
@@ -198,7 +200,13 @@ jobs:
           ./target/release/taut test std/ui/gpui_app_test.taut
           ./target/release/taut test std/gpu/tensor_test.taut
           ./target/release/taut test std/sync
+          ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
+          for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
+          ./target/release/taut doctest docs/formal-verification-best-practices.md
+          ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
+          ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
+          rm -f "$RUNNER_TEMP/taut_tv_ci"
       - name: Verify std/stdlib_collections_test.taut & std/testing/stdlib_phase1_test.taut (Cranelift JIT + LLVM AOT, zero leaks)
         run: |
           set -euo pipefail
@@ -393,12 +401,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-build-macos-15
-      - name: Install Z3 & LLVM (macOS)
-        run: brew install z3 llvm
-      - name: Build release taut & run macOS runtime/kqueue/ASan/TSan unit tests
+      - name: Install Z3, LLVM & LLD (macOS)
+        run: brew install z3 llvm lld
+      - name: Build release taut & run macOS runtime/kqueue/ASan/TSan & cross-arch target tests
         run: |
           cargo build --release --bin taut
-          cargo test -p taut-rt -p taut-llvm --lib
+          cargo check --release -p taut-cli --no-default-features
+          cargo test -p taut-rt -p taut-prove -p taut-llvm --lib
+          bash tests/targets/check_all_targets.sh
+          ./target/release/taut test std/testing/sim_test.taut
+          for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
+          ./target/release/taut doctest docs/formal-verification-best-practices.md
+          ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_macos"
+          rm -f "$RUNNER_TEMP/taut_tv_macos"
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
         with:
@@ -435,8 +450,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: rust-tests-macos-15
-      - name: Install Z3 & LLVM (macOS)
-        run: brew install z3 llvm
+      - name: Install Z3, LLVM & LLD (macOS)
+        run: brew install z3 llvm lld
       - name: Run full Cargo workspace & doc tests (cold cache)
         env:
           TAUT_NO_DISK_CACHE: "1"
@@ -444,6 +459,7 @@ jobs:
         run: |
           cargo test --workspace
           cargo test --doc -p taut-rt
+          cargo check --release -p taut-cli --no-default-features
 
   build-release-macos:
     if: github.event_name != 'pull_request'
@@ -486,8 +502,8 @@ jobs:
         with:
           path: .taut-cache
           key: taut-cache-macos-metal-stdlib-${{ hashFiles('crates/**/*.rs', 'Cargo.toml', 'Cargo.lock') }}
-      - name: Install Z3 & LLVM (macOS)
-        run: brew install z3 llvm
+      - name: Install Z3, LLVM & LLD (macOS)
+        run: brew install z3 llvm lld
       - name: Execute Metal shader differential & dense stage tests
         shell: bash
         run: |
@@ -537,7 +553,13 @@ jobs:
           ./target/release/taut test std/ui/gpui_app_test.taut
           ./target/release/taut test std/gpu/tensor_test.taut
           ./target/release/taut test std/sync
+          ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
+          for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
+          ./target/release/taut doctest docs/formal-verification-best-practices.md
+          ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
+          ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
+          rm -f "$RUNNER_TEMP/taut_tv_ci"
 
           jit_out=$(./target/release/taut run std/stdlib_collections_test.taut)
           echo "$jit_out" | grep -q "main() => 6"
@@ -619,8 +641,8 @@ jobs:
         with:
           path: .taut-cache
           key: taut-cache-macos-ecosystem-${{ hashFiles('crates/**/*.rs', 'Cargo.toml', 'Cargo.lock') }}
-      - name: Install Z3 & LLVM (macOS)
-        run: brew install z3 llvm
+      - name: Install Z3, LLVM & LLD (macOS)
+        run: brew install z3 llvm lld
       - name: Verify ecosystem packages, industrial Metal/Pure-Taut AI apps, Polyglot, LSP & Site
         shell: bash
         run: |
@@ -716,9 +738,9 @@ jobs:
             bash tests/gpu/rocm_compile.sh
 
   windows-native-ci:
-    name: Windows Native Build, Core Tests & CLI Smoke (windows-latest)
+    name: Windows Native Build, Z3 + Clang AOT/JIT Parity & Stdlib (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       CARGO_PROFILE_DEV_SPLIT_DEBUGINFO: packed
     steps:
@@ -728,24 +750,70 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-native-ci
+      - name: Ensure LLVM/Clang & Install Z3 on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          choco install -y z3 --no-progress
+          $z3Dir = (Get-Command z3.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source | Split-Path -Parent)
+          if ($z3Dir) { $z3Dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          clang --version
+          z3 --version
       - name: Build Taut CLI natively on Windows
         run: cargo build --bin taut --locked
-      - name: Run core cross-platform unit tests on Windows
+      - name: Run core cross-platform & backend parity tests on Windows
         shell: bash
         run: |
           set -euo pipefail
+          cargo check --release -p taut-cli --no-default-features --locked
           cargo test -p taut-syntax --locked
           cargo test -p taut-mir --locked
+          cargo test -p taut-lower --locked
           cargo test -p taut-gpu --locked
-          cargo test -p taut-prove --test proof_kernel_and_quint --locked
-      - name: Smoke-test native Windows taut.exe (targets, modelcheck, doc)
+          cargo test -p taut-rt --locked
+          cargo test -p taut-prove --locked
+          cargo test -p taut-llvm --lib targets::tests --locked
+          cargo test -p taut-verify --test verifier_suite milestone_m1 --locked
+          cargo test -p taut-verify --test verifier_suite milestone_m2 --locked
+          cargo test -p taut-codegen --test distributed_multirepo_e2e --locked
+          cargo test -p taut-cli --test execution_backends_parity --locked
+      - name: Verify native Windows JIT + LLVM AOT build, cross-targets, formal & stdlib suites
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          .\target\debug\taut.exe targets
-          .\target\debug\taut.exe modelcheck --export-quint "$env:RUNNER_TEMP\taut_qnt_win"
-          .\target\debug\taut.exe doc std/core/types.taut -o "$env:RUNNER_TEMP\taut_doc_win"
+          $taut = ".\target\debug\taut.exe"
+          & $taut targets
+          & $taut check benchmarks/taut/01_fib.taut
+          & $taut run benchmarks/taut/01_fib.taut
+          & $taut build benchmarks/taut/01_fib.taut --opt O2 --validate-lowering -o "$env:RUNNER_TEMP\fib_win.exe"
+          $fibOut = & "$env:RUNNER_TEMP\fib_win.exe"
+          Write-Host $fibOut
+          if (-not ($fibOut -match "main\(\) => 0")) { throw "unexpected fib_win.exe output: $fibOut" }
+          & $taut build std/stdlib_collections_test.taut --opt O2 -o "$env:RUNNER_TEMP\coll_win.exe"
+          $collOut = & "$env:RUNNER_TEMP\coll_win.exe"
+          Write-Host $collOut
+          if (-not ($collOut -match "main\(\) => 6") -or -not ($collOut -match "live_objects=0")) {
+            throw "unexpected coll_win.exe output: $collOut"
+          }
+          & $taut test std/simd/simd_test.taut
+          & $taut test std/sync/sync_test.taut
+          & $taut test std/testing/sim_test.taut
+          & $taut test std/stdlib_r3_test.taut
+          & $taut check std/proof/proof.taut
+          & $taut check std/proof/nat.taut
+          & $taut doctest docs/formal-verification-best-practices.md
+          foreach ($t in @("linux-x86", "linux-x86_64", "windows-x86_64", "linux-arm", "linux-arm64", "windows-arm64", "cortex-m4", "riscv32", "esp32c3", "esp32c6", "wasm32-freestanding", "wasm64-freestanding")) {
+            $obj = Join-Path $env:RUNNER_TEMP "$t.o"
+            & $taut build tests/targets/wide_branches.taut --lib obj --opt O2 --target $t -o $obj
+            if (-not (Test-Path $obj) -or (Get-Item $obj).Length -eq 0) { throw "empty cross-target object for $t" }
+          }
+          & $taut modelcheck --export-quint "$env:RUNNER_TEMP\taut_qnt_win"
+          & $taut doc std/core/types.taut -o "$env:RUNNER_TEMP\taut_doc_win"
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_doc_win\index.html")) { throw "missing index.html" }
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_doc_win\API.md")) { throw "missing API.md" }
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_qnt_win\FencedExecution.qnt")) { throw "missing FencedExecution.qnt" }

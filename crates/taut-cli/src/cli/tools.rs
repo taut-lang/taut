@@ -77,7 +77,7 @@ pub(crate) fn cmd_new(args: &[String]) -> ExitCode {
         }
         "web" => {
             let web_src = format!(
-                "// {} — Taut Web Service\nimport \"std/web/app.taut\"\n\n@web.get(\"/health\")\npub pure fn health(ctx Context) HttpResponse {{\n    ctx.ok(\"ok\")\n}}\n\ngen!(mount_annotated_routes())\n\npub fn main() Int {{\n    let app = mount_routes(web_app_new())\n    let h = app.into_handler()\n    let req = HttpRequest {{ method = \"GET\", target = \"/health\", path = \"/health\", query = \"\", headers = [], body = \"\", keep_alive = true }}\n    h(req).status\n}}\n",
+                "// {} — Taut Web Service\nimport \"std/web/app.taut\"\n\n@web.get(\"/health\")\npub pure fn health(ctx Context) HttpResponse {{\n    ctx.ok(\"ok\")\n}}\n\ngen!(mount_annotated_routes())\n\npub fn main() Int {{\n    let app = mount_routes(WebApp.new())\n    let h = app.into_handler()\n    let req = HttpRequest {{ method = \"GET\", target = \"/health\", path = \"/health\", query = \"\", headers = [], body = \"\", keep_alive = true }}\n    h(req).status\n}}\n",
                 pkg_name
             );
             let test_src = "@test fn test_health() {\n    assert main() == 200\n}\n";

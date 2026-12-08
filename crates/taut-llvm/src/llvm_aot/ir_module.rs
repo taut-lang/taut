@@ -45,31 +45,36 @@ fn emit_llvm_ir_units_inner(
     let proved_no_overflow = &opts.proved_no_overflow;
     let non_escaping_vars = &opts.non_escaping_vars;
     let stack_promotable_vars = &opts.stack_promotable_vars;
-    let last_use_move_spans = &opts.last_use_move_spans;
+    let last_use_move_nodes = &opts.last_use_move_nodes;
     let checked_overflow = opts.checked_overflow;
     let target_triple = opts.target_triple.as_deref();
-    let precomputed_mir = opts.verified_mir.as_ref();
-    let prepared = crate::lower_interfaces::prepare_program_for_codegen_with_mir(
+    let fallback_rep = if opts.verified_mir.is_none() {
+        Some(taut_verify::check_program(program))
+    } else {
+        None
+    };
+    let effective_mir = opts
+        .verified_mir
+        .as_ref()
+        .or_else(|| fallback_rep.as_ref().map(|r| &r.mir));
+    let gpu_analysis = effective_mir.map(|m| m.gpu_analysis()).unwrap_or_default();
+    let prepared = crate::lower_interfaces::prepare_program_for_codegen_with_hir(
         program,
-        precomputed_mir,
-        |p| {
-            let ga = precomputed_mir
-                .map(|m| m.gpu_analysis())
-                .unwrap_or_else(|| taut_verify::check_program(p).mir.gpu_analysis());
-            crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &ga)
-        },
+        effective_mir.map(|m| &m.infallible_casts),
+        effective_mir.map(|m| &m.hir),
+        |p| crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     let program = &prepared.program;
     let layouts = LayoutTable::compute(&prepared);
     let ownership = OwnershipPlan::from_parts(
         non_escaping_vars.clone(),
         stack_promotable_vars.clone(),
-        last_use_move_spans.clone(),
+        last_use_move_nodes.clone(),
         &layouts,
     );
     let non_escaping_vars = &ownership.non_escaping_vars;
     let stack_promotable_vars = &ownership.stack_promotable_vars;
-    let last_use_move_spans = &ownership.last_use_move_spans;
+    let last_use_move_nodes = &ownership.last_use_move_nodes;
     let LayoutTable {
         layout_engine,
         alias_preds: _,
@@ -89,7 +94,7 @@ fn emit_llvm_ir_units_inner(
         .collect();
     let dyn_interfaces = &prepared.dyn_interfaces;
 
-    let sync_fns: Vec<&FnDecl> = program
+    let mut sync_fns: Vec<&FnDecl> = program
         .items
         .iter()
         .filter_map(|i| match i {
@@ -97,7 +102,7 @@ fn emit_llvm_ir_units_inner(
             _ => None,
         })
         .collect();
-    let async_fns: Vec<&FnDecl> = program
+    let mut async_fns: Vec<&FnDecl> = program
         .items
         .iter()
         .filter_map(|i| match i {
@@ -105,6 +110,57 @@ fn emit_llvm_ir_units_inner(
             _ => None,
         })
         .collect();
+
+    // B1: Reachable-function dead-code pruning BEFORE LLVM IR emission for executable builds.
+    // Eliminates ~85-95% of unused imported stdlib functions before interproc analysis & clang!
+    let is_freestanding = opts
+        .resolved_target
+        .as_ref()
+        .is_some_and(|t| t.freestanding);
+    let is_wasm_target = opts
+        .target_triple
+        .as_deref()
+        .is_some_and(|t| t.starts_with("wasm"))
+        || opts
+            .resolved_target
+            .as_ref()
+            .is_some_and(|t| t.arch.starts_with("wasm"));
+    let has_entry_root = !opts.test_harness_fns.is_empty()
+        || sync_fns.iter().any(|f| f.name == "main")
+        || async_fns.iter().any(|f| f.name == "main");
+    let prune_dead_fns = opts.output_kind == OutputKind::Executable
+        && !is_freestanding
+        && !is_wasm_target
+        && has_entry_root;
+    let mut reachable_vtables: Option<BTreeSet<String>> = None;
+    if prune_dead_fns {
+        let mut roots: BTreeSet<String> = BTreeSet::new();
+        roots.insert("main".to_string());
+        for t in &opts.test_harness_fns {
+            roots.insert(t.clone());
+        }
+        for ds in &prepared.drop_impls {
+            roots.insert(ds.fn_name.clone());
+        }
+        for cb in &prepared.c_callbacks {
+            roots.insert(cb.clone());
+        }
+        for f in sync_fns.iter().chain(async_fns.iter()) {
+            if extract_export_name(&f.attrs, &f.name).is_some() {
+                roots.insert(f.name.clone());
+            }
+        }
+        let vtable_by_sym: BTreeMap<&str, &[String]> = prepared
+            .vtables
+            .iter()
+            .map(|vt| (vt.sym_name.as_str(), vt.fn_names.as_slice()))
+            .collect();
+        let (reachable, used_vts) =
+            compute_reachable_fn_names(&sync_fns, &async_fns, &records, &vtable_by_sym, roots);
+        sync_fns.retain(|f| reachable.contains(&f.name));
+        async_fns.retain(|f| reachable.contains(&f.name));
+        reachable_vtables = Some(used_vts);
+    }
 
     let mut fn_metas: BTreeMap<String, LlvmFnMeta> = BTreeMap::new();
     let mut syscall_map: BTreeMap<String, &'static str> = BTreeMap::new();
@@ -455,7 +511,7 @@ fn emit_llvm_ir_units_inner(
             proved_no_overflow,
             non_escaping_vars,
             stack_promotable_vars,
-            last_use_move_spans,
+            last_use_move_nodes,
             &non_escaping_pod_params,
             &sret_pod_fns,
             &opt_unboxed_fns,
@@ -508,7 +564,7 @@ fn emit_llvm_ir_units_inner(
                 proved_no_overflow,
                 non_escaping_vars,
                 stack_promotable_vars,
-                last_use_move_spans,
+                last_use_move_nodes,
                 &non_escaping_pod_params,
                 &sret_pod_fns,
                 &opt_unboxed_fns,
@@ -551,7 +607,7 @@ fn emit_llvm_ir_units_inner(
                 proved_no_overflow,
                 non_escaping_vars,
                 stack_promotable_vars,
-                last_use_move_spans,
+                last_use_move_nodes,
                 &non_escaping_pod_params,
                 &sret_pod_fns,
                 &opt_unboxed_fns,
@@ -603,57 +659,6 @@ fn emit_llvm_ir_units_inner(
         }
     }
 
-    for (rname, layout) in &records {
-        if layout.fields.is_empty() || layout.c_layout.is_some() {
-            continue;
-        }
-        let acc = get_unit(&mut units, root_pkg_id, dbg_unit_md_start);
-        let spfx = if multi_unit {
-            format!(".u{}.str.", root_pkg_id)
-        } else {
-            ".str.".to_string()
-        };
-        let mut cg = LlvmFnGen::new(
-            &alias_bases,
-            &records,
-            &record_names,
-            &enum_names,
-            &field_to_idx,
-            &enum_tags,
-            &enum_variants,
-            &fn_metas,
-            &syscall_map,
-            &layout_engine,
-            &extern_fns,
-            dyn_interfaces,
-            &vtable_ifaces,
-            proved_safe_indices,
-            proved_no_overflow,
-            non_escaping_vars,
-            stack_promotable_vars,
-            last_use_move_spans,
-            &non_escaping_pod_params,
-            &sret_pod_fns,
-            &opt_unboxed_fns,
-            &opt_unboxed_methods,
-            checked_overflow,
-            &mut acc.string_globals,
-            &mut acc.string_intern,
-            &mut acc.unit_enum_tags,
-            &mut acc.rcmask_globals,
-            &mut acc.const_obj_globals,
-            None,
-            &mut acc.dbg_locs,
-            &mut acc.next_md_id,
-        );
-        cg.drop_tags = &drop_tags;
-        cg.c_abi_arch = c_abi_arch;
-        cg.cross_unit_linkage = multi_unit;
-        cg.string_prefix = spfx;
-        acc.fn_defs.push_str(&cg.emit_record_parser(rname, layout)?);
-        acc.fn_defs.push('\n');
-    }
-
     for f in &async_fns {
         let uid = if multi_unit { pkg_of_fn(f) } else { 0 };
         let spfx = if multi_unit {
@@ -680,7 +685,7 @@ fn emit_llvm_ir_units_inner(
             proved_no_overflow,
             non_escaping_vars,
             stack_promotable_vars,
-            last_use_move_spans,
+            last_use_move_nodes,
             &non_escaping_pod_params,
             &sret_pod_fns,
             &opt_unboxed_fns,
@@ -704,11 +709,76 @@ fn emit_llvm_ir_units_inner(
         acc.fn_defs.push('\n');
     }
 
+    // Emit `Record__parse` helpers only on demand when pruning executable builds (or always for libs).
+    for (rname, layout) in &records {
+        if layout.fields.is_empty() || layout.c_layout.is_some() {
+            continue;
+        }
+        if prune_dead_fns {
+            let needle = format!("@taut_fn_{}__parse(", sanitize(rname));
+            if !units.values().any(|u| u.fn_defs.contains(&needle)) {
+                continue;
+            }
+        }
+        let acc = get_unit(&mut units, root_pkg_id, dbg_unit_md_start);
+        let spfx = if multi_unit {
+            format!(".u{}.str.", root_pkg_id)
+        } else {
+            ".str.".to_string()
+        };
+        let mut cg = LlvmFnGen::new(
+            &alias_bases,
+            &records,
+            &record_names,
+            &enum_names,
+            &field_to_idx,
+            &enum_tags,
+            &enum_variants,
+            &fn_metas,
+            &syscall_map,
+            &layout_engine,
+            &extern_fns,
+            dyn_interfaces,
+            &vtable_ifaces,
+            proved_safe_indices,
+            proved_no_overflow,
+            non_escaping_vars,
+            stack_promotable_vars,
+            last_use_move_nodes,
+            &non_escaping_pod_params,
+            &sret_pod_fns,
+            &opt_unboxed_fns,
+            &opt_unboxed_methods,
+            checked_overflow,
+            &mut acc.string_globals,
+            &mut acc.string_intern,
+            &mut acc.unit_enum_tags,
+            &mut acc.rcmask_globals,
+            &mut acc.const_obj_globals,
+            None,
+            &mut acc.dbg_locs,
+            &mut acc.next_md_id,
+        );
+        cg.drop_tags = &drop_tags;
+        cg.c_abi_arch = c_abi_arch;
+        cg.cross_unit_linkage = multi_unit;
+        cg.string_prefix = spfx;
+        acc.fn_defs.push_str(&cg.emit_record_parser(rname, layout)?);
+        acc.fn_defs.push('\n');
+    }
+
     let uses_sync = units.values().any(|u| ir_uses_sync_runtime(&u.fn_defs))
         || matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
 
     let mut root_extra_defs = String::new();
+    let mut emitted_any_vtable = false;
     for vt in &prepared.vtables {
+        if let Some(ref used_vts) = reachable_vtables
+            && !used_vts.contains(&vt.sym_name)
+        {
+            continue;
+        }
+        emitted_any_vtable = true;
         let entries: Vec<String> = vt
             .fn_names
             .iter()
@@ -723,7 +793,7 @@ fn emit_llvm_ir_units_inner(
             entries.join(", ")
         ));
     }
-    if !prepared.vtables.is_empty() {
+    if emitted_any_vtable {
         root_extra_defs.push('\n');
     }
     if !drop_registrations.is_empty() {
@@ -873,6 +943,20 @@ fn emit_llvm_ir_units_inner(
         ir.push_str("declare i64 @taut_async_wait_hint(i64)\n");
         ir.push_str("declare i64 @taut_cstruct_alloc(i64)\n");
         ir.push_str("declare i64 @taut_cstruct_data_ptr(i64)\n");
+        // Compute on-demand inline helper IR (`@__tn_*`) first so we know every runtime symbol
+        // referenced by either user functions OR transitively-needed inline helpers.
+        let unit_extra = if uid == root_pkg_id {
+            root_extra_defs.as_str()
+        } else {
+            ""
+        };
+        let needed_helpers = collect_needed_inline_helpers(uses_sync, &acc.fn_defs, unit_extra);
+        let unit_uses_sym = |sym: &str| -> bool {
+            let needle = format!("@{}(", sym);
+            acc.fn_defs.contains(&needle)
+                || needed_helpers.contains(&needle)
+                || (!unit_extra.is_empty() && unit_extra.contains(&needle))
+        };
         if acc.fn_defs.contains("@taut_preempt_flag") {
             ir.push_str("@taut_preempt_flag = external global i32\n");
             ir.push_str("declare void @taut_sched_preempt_point() cold\n");
@@ -882,6 +966,9 @@ fn emit_llvm_ir_units_inner(
         }
         for spec in CORE_SYSCALLS {
             if spec.c_symbol.is_empty() {
+                continue;
+            }
+            if !unit_uses_sym(spec.c_symbol) {
                 continue;
             }
             let params = vec!["i64"; spec.arity].join(", ");
@@ -916,12 +1003,7 @@ fn emit_llvm_ir_units_inner(
                 }
             }
         }
-        if uses_sync {
-            ir.push_str(TAUT_ATOMIC_RC_IR_HELPERS);
-        } else {
-            ir.push_str(TAUT_NONATOMIC_RC_IR_HELPERS);
-        }
-        ir.push_str(TAUT_INLINE_IR_HELPERS);
+        ir.push_str(&needed_helpers);
         ir.push('\n');
 
         for (gname, text) in &acc.string_globals {
@@ -1048,5 +1130,374 @@ pub(super) fn escape_llvm_bytes(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+struct ParsedHelperIr {
+    globals: Vec<String>,
+    /// Ordered `(helper_name, full_ir_block, called_tn_helper_names)`.
+    defs: Vec<(String, String, Vec<String>)>,
+}
+
+fn scan_tn_helper_refs(text: &str, out: &mut BTreeSet<String>) {
+    let mut rest = text;
+    while let Some(pos) = rest.find("@__tn_") {
+        let after = &rest[pos + 1..];
+        let end = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        if end > 5 {
+            out.insert(after[..end].to_string());
+        }
+        rest = &after[end..];
+    }
+}
+
+fn parse_helper_ir(rc_helpers: &str, inline_helpers: &str) -> ParsedHelperIr {
+    let mut globals = Vec::new();
+    let mut defs = Vec::new();
+    for src in [rc_helpers, inline_helpers] {
+        let mut cur_name: Option<String> = None;
+        let mut cur_buf = String::new();
+        for line in src.lines() {
+            if cur_name.is_none() {
+                if line.starts_with("define ") {
+                    if let Some(at) = line.find("@__tn_") {
+                        let after = &line[at + 1..];
+                        let end = after
+                            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                            .unwrap_or(after.len());
+                        cur_name = Some(after[..end].to_string());
+                        cur_buf.clear();
+                        cur_buf.push_str(line);
+                        cur_buf.push('\n');
+                    }
+                } else if line.starts_with('@') {
+                    globals.push(format!("{}\n", line));
+                }
+            } else {
+                cur_buf.push_str(line);
+                cur_buf.push('\n');
+                if line == "}" {
+                    let name = cur_name.take().unwrap();
+                    let mut deps_set = BTreeSet::new();
+                    scan_tn_helper_refs(&cur_buf, &mut deps_set);
+                    deps_set.remove(&name);
+                    defs.push((name, std::mem::take(&mut cur_buf), deps_set.into_iter().collect()));
+                }
+            }
+        }
+    }
+    ParsedHelperIr { globals, defs }
+}
+
+fn collect_needed_inline_helpers(uses_sync: bool, fn_defs: &str, extra_defs: &str) -> String {
+    static NONATOMIC: std::sync::OnceLock<ParsedHelperIr> = std::sync::OnceLock::new();
+    static ATOMIC: std::sync::OnceLock<ParsedHelperIr> = std::sync::OnceLock::new();
+    let parsed = if uses_sync {
+        ATOMIC.get_or_init(|| parse_helper_ir(TAUT_ATOMIC_RC_IR_HELPERS, TAUT_INLINE_IR_HELPERS))
+    } else {
+        NONATOMIC
+            .get_or_init(|| parse_helper_ir(TAUT_NONATOMIC_RC_IR_HELPERS, TAUT_INLINE_IR_HELPERS))
+    };
+
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    scan_tn_helper_refs(fn_defs, &mut needed);
+    if !extra_defs.is_empty() {
+        scan_tn_helper_refs(extra_defs, &mut needed);
+    }
+    if needed.is_empty() {
+        return String::new();
+    }
+
+    // Transitive closure over helper -> helper `@__tn_*` calls.
+    let mut worklist: Vec<String> = needed.iter().cloned().collect();
+    while let Some(name) = worklist.pop() {
+        if let Some((_, _, deps)) = parsed.defs.iter().find(|(n, _, _)| n == &name) {
+            for dep in deps {
+                if needed.insert(dep.clone()) {
+                    worklist.push(dep.clone());
+                }
+            }
+        }
+    }
+
+    let mut out = String::new();
+    let mut emitted_blocks = String::new();
+    for (name, block, _) in &parsed.defs {
+        if needed.contains(name) {
+            emitted_blocks.push_str(block);
+            emitted_blocks.push('\n');
+        }
+    }
+    for g in &parsed.globals {
+        if let Some(sym) = g.split_whitespace().next() {
+            if emitted_blocks.contains(sym) {
+                out.push_str(g);
+            }
+        }
+    }
+    out.push_str(&emitted_blocks);
+    out
+}
+
+fn compute_reachable_fn_names(
+    sync_fns: &[&FnDecl],
+    async_fns: &[&FnDecl],
+    records: &BTreeMap<String, LlvmRecordLayout>,
+    vtable_by_sym: &BTreeMap<&str, &[String]>,
+    roots: BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut by_name: BTreeMap<&str, &FnDecl> = BTreeMap::new();
+    for f in sync_fns.iter().chain(async_fns.iter()) {
+        by_name.insert(f.name.as_str(), *f);
+    }
+
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut visited_records: BTreeSet<String> = BTreeSet::new();
+    let mut used_vtables: BTreeSet<String> = BTreeSet::new();
+    let mut queue: Vec<String> = Vec::new();
+    for r in roots {
+        if by_name.contains_key(r.as_str()) && visited.insert(r.clone()) {
+            queue.push(r);
+        }
+    }
+
+    fn walk_block(
+        b: &Block,
+        by_name: &BTreeMap<&str, &FnDecl>,
+        records: &BTreeMap<String, LlvmRecordLayout>,
+        vtable_by_sym: &BTreeMap<&str, &[String]>,
+        visited: &mut BTreeSet<String>,
+        visited_records: &mut BTreeSet<String>,
+        used_vtables: &mut BTreeSet<String>,
+        queue: &mut Vec<String>,
+    ) {
+        for s in &b.stmts {
+            walk_stmt(s, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+        }
+        if let Some(tail) = &b.tail {
+            walk_expr(tail, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+        }
+    }
+
+    fn walk_stmt(
+        s: &Stmt,
+        by_name: &BTreeMap<&str, &FnDecl>,
+        records: &BTreeMap<String, LlvmRecordLayout>,
+        vtable_by_sym: &BTreeMap<&str, &[String]>,
+        visited: &mut BTreeSet<String>,
+        visited_records: &mut BTreeSet<String>,
+        used_vtables: &mut BTreeSet<String>,
+        queue: &mut Vec<String>,
+    ) {
+        match s {
+            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                walk_expr(value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            Stmt::Assign { target, value, .. } => {
+                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_expr(value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    walk_expr(v, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+            }
+            Stmt::Assert { cond, .. } => {
+                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            Stmt::While { cond, body, .. } => {
+                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            Stmt::For {
+                iter, step, body, ..
+            } => {
+                walk_expr(iter, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                if let Some(st) = step {
+                    walk_expr(st, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            Stmt::Break { value, .. } => {
+                if let Some(v) = value {
+                    walk_expr(v, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+            }
+            Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
+            Stmt::Expr { expr, .. } => {
+                walk_expr(expr, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+        }
+    }
+
+    fn walk_expr(
+        e: &Expr,
+        by_name: &BTreeMap<&str, &FnDecl>,
+        records: &BTreeMap<String, LlvmRecordLayout>,
+        vtable_by_sym: &BTreeMap<&str, &[String]>,
+        visited: &mut BTreeSet<String>,
+        visited_records: &mut BTreeSet<String>,
+        used_vtables: &mut BTreeSet<String>,
+        queue: &mut Vec<String>,
+    ) {
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::UnitValue { .. }
+            | ExprKind::QuoteItems(_) => {}
+            ExprKind::Str(s) => {
+                if by_name.contains_key(s.as_str()) && visited.insert(s.clone()) {
+                    queue.push(s.clone());
+                }
+                if let Some(&fns) = vtable_by_sym.get(s.as_str()) {
+                    if used_vtables.insert(s.clone()) {
+                        for fn_name in fns {
+                            if by_name.contains_key(fn_name.as_str())
+                                && visited.insert(fn_name.clone())
+                            {
+                                queue.push(fn_name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Ident(name) => {
+                if by_name.contains_key(name.as_str()) && visited.insert(name.clone()) {
+                    queue.push(name.clone());
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                walk_expr(left, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_expr(right, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            ExprKind::Unary { expr, .. }
+            | ExprKind::TupleIndex { target: expr, .. }
+            | ExprKind::Try(expr)
+            | ExprKind::ArrayRepeat { value: expr, .. }
+            | ExprKind::Cast { expr, .. }
+            | ExprKind::TryCast { expr, .. }
+            | ExprKind::Await(expr)
+            | ExprKind::Old(expr)
+            | ExprKind::GenericInst { expr, .. } => {
+                walk_expr(expr, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            ExprKind::Call { callee, args } => {
+                walk_expr(callee, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                for a in args {
+                    walk_expr(&a.value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+            }
+            ExprKind::Field { target, field } => {
+                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                if field == "parse" {
+                    if let ExprKind::Ident(rname) = &target.kind {
+                        if visited_records.insert(rname.clone()) {
+                            if let Some(lay) = records.get(rname) {
+                                for inv in &lay.where_clauses {
+                                    walk_expr(inv, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                                }
+                                for fld in &lay.fields {
+                                    for wc in &fld.preds {
+                                        walk_expr(wc, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Index { target, index } => {
+                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_expr(index, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            ExprKind::Range { start, end } => {
+                walk_expr(start, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_expr(end, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            ExprKind::Lambda { body, .. } => {
+                walk_expr(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, fe) in fields {
+                    walk_expr(fe, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+            }
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                walk_expr(base, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                for (_, fe) in fields {
+                    walk_expr(fe, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+            }
+            ExprKind::Tuple(elems) | ExprKind::List(elems) | ExprKind::MacroCall { args: elems, .. } => {
+                for el in elems {
+                    walk_expr(el, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+            }
+            ExprKind::Unsafe(b)
+            | ExprKind::Comptime(b)
+            | ExprKind::QuoteExpr(b)
+            | ExprKind::Block(b) => {
+                walk_block(b, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            ExprKind::ComptimeIf {
+                cond,
+                then_block,
+                else_branch,
+            }
+            | ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_block(then_block, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                if let Some(eb) = else_branch {
+                    walk_expr(eb, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+            }
+            ExprKind::ComptimeFor { iter, body, .. } => {
+                walk_expr(iter, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                walk_expr(scrutinee, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        walk_expr(g, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                    }
+                    walk_expr(&arm.body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                }
+            }
+            ExprKind::Loop { body, .. } => {
+                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+            ExprKind::Quantifier { lo, hi, body, .. } => {
+                walk_expr(lo, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_expr(hi, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+                walk_expr(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
+            }
+        }
+    }
+
+    while let Some(fname) = queue.pop() {
+        if let Some(f) = by_name.get(fname.as_str()) {
+            walk_block(
+                &f.body,
+                &by_name,
+                records,
+                vtable_by_sym,
+                &mut visited,
+                &mut visited_records,
+                &mut used_vtables,
+                &mut queue,
+            );
+        }
+    }
+    (visited, used_vtables)
 }
 

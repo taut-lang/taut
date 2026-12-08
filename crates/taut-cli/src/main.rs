@@ -11,6 +11,25 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
+    // Windows binaries default to a 1 MiB main-thread stack (vs 8 MiB on Unix), which can
+    // overflow under deep recursive AST/MIR passes in debug builds; run on a 16 MiB stack.
+    #[cfg(windows)]
+    {
+        return std::thread::Builder::new()
+            .name("taut-main".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(run_main)
+            .expect("spawn taut-main thread")
+            .join()
+            .unwrap_or_else(|_| ExitCode::FAILURE);
+    }
+    #[cfg(not(windows))]
+    {
+        run_main()
+    }
+}
+
+fn run_main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         print_usage();
@@ -95,16 +114,16 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut> [--json] [--profile-proofs] [--emit-proofs <dir>] [--emit-repro-test <out.taut>]
+  taut check <file.taut> [--json] [--profile-proofs] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
-  taut verify-proofs <dir> [--solver z3|cvc5|auto]
-                                                  Independently audit exported SMT-LIB2 proof certificates
+  taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
+                                                  Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
   taut run <file.taut> [--backend auto|jit|aot|mir]
                                                   Verify and execute `main()` via JIT, cached AOT, or pure MIR
   taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--filter <substr>] [-r|--recursive] [--no-leak-check]
                                                   Verify and run `@test fn` tests with per-test Perceus zero-leak checks
   taut build <file.taut> -o <out> [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj]
-        [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--emit-header <h>] [--emit-llvm <ll>]
+        [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--validate-lowering] [--emit-header <h>] [--emit-llvm <ll>]
         [--export python|node|swift|java|kotlin|cpp|rust|zig|go|all] [--export-dir <dir>]
         [--emit-python <dir>] [--emit-napi <dir>] [--emit-cpp <hpp>] [--emit-jni <c>] [--emit-java <java>]
         [--emit-swift <sw>] [--emit-kotlin <kt>] [--emit-rust <rs>] [--emit-zig <zig>] [--emit-go <go>]

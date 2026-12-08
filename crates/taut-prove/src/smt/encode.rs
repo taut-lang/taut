@@ -166,6 +166,10 @@ pub fn type_to_smt_sort_enum_with_aliases(
         "Bool" => Ok(SmtSort::Bool),
         "Float" | "Float64" => Ok(SmtSort::Float64),
         "Float32" => Ok(SmtSort::Float32),
+        "GhostSeq" => Ok(SmtSort::IntSeq),
+        "GhostMap" => Ok(SmtSort::IntArray),
+        "GhostSet" => Ok(SmtSort::IntSet),
+        "GhostMultiset" => Ok(SmtSort::IntMultiset),
         "Float16" | "BFloat16" | "Text" | "String" | "Any" => {
             Err(format!("unsupported SMT sort `{}`", base_name))
         }
@@ -275,6 +279,165 @@ pub(super) fn collect_prefixed_symbols(s: &str, prefix: &str, out: &mut BTreeSet
     }
 }
 
+pub(super) fn is_fn_opaque(f: &FnDecl) -> bool {
+    f.attrs.iter().any(|a| {
+        let n = a.name.as_str();
+        n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+    })
+}
+
+pub(super) fn encode_opaque_pure_fn_decl(
+    f: &FnDecl,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<String, String> {
+    if !f.is_pure {
+        return Err("non-pure function".into());
+    }
+    let ret_sort_enum = match &f.ret_ty {
+        Some(t) => type_to_smt_sort_enum_with_aliases(t, type_aliases)?,
+        None => return Err("unit function".into()),
+    };
+    let mut param_sorts = Vec::with_capacity(f.params.len());
+    for p in &f.params {
+        let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
+        param_sorts.push(s_enum.as_str());
+    }
+    Ok(format!(
+        "(declare-fun {} ({}) {})",
+        smt_ident(&f.name),
+        param_sorts.join(" "),
+        ret_sort_enum.as_str()
+    ))
+}
+
+pub(super) fn is_ghost_view_ctor_target(target: &Expr, field: &str, arg_len: usize) -> bool {
+    if field != "empty" || arg_len != 0 {
+        return false;
+    }
+    ghost_view_kind_of_type_expr(target).is_some()
+}
+
+pub(super) fn ghost_view_kind_of_type_expr(target: &Expr) -> Option<SmtSort> {
+    let name = match &target.kind {
+        ExprKind::Ident(n) => n.as_str(),
+        ExprKind::GenericInst { expr, .. } => match &expr.kind {
+            ExprKind::Ident(n) => n.as_str(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match name {
+        "GhostSeq" => Some(SmtSort::IntSeq),
+        "GhostMap" => Some(SmtSort::IntArray),
+        "GhostSet" => Some(SmtSort::IntSet),
+        "GhostMultiset" => Some(SmtSort::IntMultiset),
+        _ => None,
+    }
+}
+
+pub(super) fn is_ghost_view_method_name(field: &str, arg_len: usize) -> bool {
+    matches!(
+        (field, arg_len),
+        ("push", 1)
+            | ("get", 1)
+            | ("set", 2)
+            | ("concat", 1)
+            | ("slice", 2)
+            | ("insert", 1 | 2)
+            | ("remove", 1)
+            | ("contains", 1)
+            | ("union", 1)
+            | ("intersect", 1)
+            | ("subset", 1)
+            | ("count", 1)
+    )
+}
+
+pub(super) fn infer_ghost_view_sort(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+    var_sorts: &BTreeMap<String, SmtSort>,
+) -> Option<SmtSort> {
+    match &expr.kind {
+        ExprKind::Ident(s) => {
+            if let Some(rep) = subst.get(s) {
+                if let Some(&sr) = var_sorts.get(rep).or_else(|| var_sorts.get(&smt_ident(rep))) {
+                    if sr.is_ghost_view() {
+                        return Some(sr);
+                    }
+                }
+            }
+            var_sorts
+                .get(s)
+                .or_else(|| var_sorts.get(&smt_ident(s)))
+                .copied()
+                .filter(|sr| sr.is_ghost_view())
+        }
+        ExprKind::Field { target, field } => {
+            if let Some((full, _)) = resolve_smt_field_path(expr, subst) {
+                if let Some(&sr) = var_sorts.get(&full).or_else(|| var_sorts.get(&smt_ident(&full))) {
+                    if sr.is_ghost_view() {
+                        return Some(sr);
+                    }
+                }
+            }
+            if let ExprKind::Ident(b) = &target.kind {
+                let raw = format!("{}.{}", b, field);
+                if let Some(&sr) = var_sorts.get(&raw).or_else(|| var_sorts.get(&smt_ident(&raw))) {
+                    if sr.is_ghost_view() {
+                        return Some(sr);
+                    }
+                }
+            }
+            None
+        }
+        ExprKind::Old(inner) => match &inner.kind {
+            ExprKind::Ident(s) => {
+                let old_k = format!("old__{}", s);
+                var_sorts
+                    .get(&old_k)
+                    .copied()
+                    .filter(|sr| sr.is_ghost_view())
+                    .or_else(|| infer_ghost_view_sort(inner, subst, var_sorts))
+            }
+            ExprKind::Field { target, field } => {
+                if let ExprKind::Ident(b) = &target.kind {
+                    let old_k = format!("old__{}__{}", b, field);
+                    if let Some(&sr) = var_sorts.get(&old_k) {
+                        if sr.is_ghost_view() {
+                            return Some(sr);
+                        }
+                    }
+                }
+                infer_ghost_view_sort(inner, subst, var_sorts)
+            }
+            _ => infer_ghost_view_sort(inner, subst, var_sorts),
+        },
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "empty" && args.is_empty() {
+                    return ghost_view_kind_of_type_expr(target);
+                }
+                match (field.as_str(), args.len()) {
+                    ("push" | "set" | "concat" | "slice", _) => {
+                        infer_ghost_view_sort(target, subst, var_sorts)
+                            .filter(|s| *s == SmtSort::IntSeq)
+                    }
+                    ("insert", 2) => infer_ghost_view_sort(target, subst, var_sorts)
+                        .filter(|s| *s == SmtSort::IntArray),
+                    ("insert" | "remove" | "union" | "intersect", 1) => {
+                        infer_ghost_view_sort(target, subst, var_sorts)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn encode_pure_fn_with_aliases(
     f: &FnDecl,
     float_fns: &BTreeMap<String, SmtSort>,
@@ -293,7 +456,7 @@ pub(super) fn encode_pure_fn_with_aliases(
     let mut float_vars = BTreeMap::new();
     for p in &f.params {
         let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
-        if s_enum.is_float_like() {
+        if s_enum.is_float_like() || s_enum.is_ghost_view() {
             float_vars.insert(p.name.clone(), s_enum);
         }
         params_str.push_str(&format!("({} {}) ", smt_ident(&p.name), s_enum.as_str()));
@@ -347,7 +510,7 @@ pub(super) fn encode_recursive_pure_fn_with_aliases(
     let mut float_vars = BTreeMap::new();
     for p in &f.params {
         let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
-        if s_enum.is_float_like() {
+        if s_enum.is_float_like() || s_enum.is_ghost_view() {
             float_vars.insert(p.name.clone(), s_enum);
         }
         param_sorts.push(s_enum.as_str().to_string());
@@ -1080,7 +1243,10 @@ pub(super) fn smt_term_float_sort(
         return None;
     }
     if let Some(&s) = float_vars.get(t).or_else(|| float_vars.get(&smt_ident(t))) {
-        return Some(s);
+        if s.is_float_like() {
+            return Some(s);
+        }
+        return None;
     }
     if t.contains('.') && t.parse::<f64>().is_ok() {
         return Some(SmtSort::Real);
@@ -1236,6 +1402,7 @@ pub(super) fn expr_float_sort_core(
                     .get(s)
                     .or_else(|| float_vars.get(&smt_ident(s)))
                     .copied()
+                    .filter(|sr| sr.is_float_like())
             }
         }
         ExprKind::Field { target, field } => {
@@ -1250,12 +1417,14 @@ pub(super) fn expr_float_sort_core(
                         return float_vars
                             .get(&resolved)
                             .or_else(|| float_vars.get(&smt_ident(&resolved)))
-                            .copied();
+                            .copied()
+                            .filter(|sr| sr.is_float_like());
                     }
                     return float_vars
                         .get(field)
                         .or_else(|| float_vars.get(&smt_ident(field)))
-                        .copied();
+                        .copied()
+                        .filter(|sr| sr.is_float_like());
                 }
                 if let Some(prefix) = subst.get(base) {
                     if !prefix.starts_with('(') {
@@ -1263,13 +1432,15 @@ pub(super) fn expr_float_sort_core(
                         return float_vars
                             .get(&resolved)
                             .or_else(|| float_vars.get(&smt_ident(&resolved)))
-                            .copied();
+                            .copied()
+                            .filter(|sr| sr.is_float_like());
                     }
                 }
                 return float_vars
                     .get(&full)
                     .or_else(|| float_vars.get(&smt_ident(&full)))
-                    .copied();
+                    .copied()
+                    .filter(|sr| sr.is_float_like());
             }
             if let Some((full, is_raw)) = resolve_smt_field_path(
                 &Expr {
@@ -1287,14 +1458,15 @@ pub(super) fn expr_float_sort_core(
                 return float_vars
                     .get(&full)
                     .or_else(|| float_vars.get(&smt_ident(&full)))
-                    .copied();
+                    .copied()
+                    .filter(|sr| sr.is_float_like());
             }
             None
         }
         ExprKind::Old(inner) => match &inner.kind {
             ExprKind::Ident(s) => {
                 let old_name = format!("old__{}", s);
-                float_vars.get(&old_name).copied().or_else(|| {
+                float_vars.get(&old_name).copied().filter(|sr| sr.is_float_like()).or_else(|| {
                     expr_float_sort_core(
                         inner,
                         subst,
@@ -1309,7 +1481,7 @@ pub(super) fn expr_float_sort_core(
             ExprKind::Field { target, field } => {
                 if let ExprKind::Ident(base) = &target.kind {
                     let old_name = format!("old__{}__{}", base, field);
-                    float_vars.get(&old_name).copied().or_else(|| {
+                    float_vars.get(&old_name).copied().filter(|sr| sr.is_float_like()).or_else(|| {
                         expr_float_sort_core(
                             inner,
                             subst,
@@ -2144,28 +2316,12 @@ pub(super) fn encode_expr_with_mode(
         ExprKind::Quantifier {
             is_forall,
             var,
+            var_ty,
+            triggers,
             lo,
             hi,
             body,
         } => {
-            let lo_s = encode_expr_with_float_env_and_aliases(
-                lo,
-                subst,
-                float_vars,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-            )?;
-            let hi_s = encode_expr_with_float_env_and_aliases(
-                hi,
-                subst,
-                float_vars,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-            )?;
             let mut inner_subst = subst.clone();
             inner_subst.remove(var);
             let raw_v_s = smt_ident(var);
@@ -2185,26 +2341,74 @@ pub(super) fn encode_expr_with_mode(
             } else {
                 raw_v_s
             };
+            let qsort = var_ty
+                .as_deref()
+                .map(|t| type_to_smt_sort_enum_with_aliases(t, type_aliases))
+                .transpose()?
+                .unwrap_or(SmtSort::Int);
+            let mut inner_sorts = float_vars.clone();
+            if qsort.is_float_like() || qsort.is_ghost_view() {
+                inner_sorts.insert(var.clone(), qsort);
+                inner_sorts.insert(v_s.clone(), qsort);
+            } else {
+                inner_sorts.remove(var);
+                inner_sorts.remove(&v_s);
+            }
             let body_s = encode_expr_with_float_env_and_aliases(
                 body,
                 &inner_subst,
-                float_vars,
+                &inner_sorts,
                 float_fns,
                 fn_param_sorts,
                 type_aliases,
                 default_fp,
             )?;
-            if *is_forall {
-                Ok(format!(
-                    "(forall (({} Int)) (=> (and (<= {} {}) (< {} {})) {}))",
-                    v_s, lo_s, v_s, v_s, hi_s, body_s
-                ))
+            let guarded_body = if var_ty.is_some() {
+                body_s
             } else {
-                Ok(format!(
-                    "(exists (({} Int)) (and (<= {} {}) (< {} {}) {}))",
-                    v_s, lo_s, v_s, v_s, hi_s, body_s
-                ))
-            }
+                let lo_s = encode_expr_with_float_env_and_aliases(
+                    lo,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                )?;
+                let hi_s = encode_expr_with_float_env_and_aliases(
+                    hi,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                )?;
+                if *is_forall {
+                    format!("(=> (and (<= {} {}) (< {} {})) {})", lo_s, v_s, v_s, hi_s, body_s)
+                } else {
+                    format!("(and (<= {} {}) (< {} {}) {})", lo_s, v_s, v_s, hi_s, body_s)
+                }
+            };
+            let final_body = if triggers.is_empty() {
+                guarded_body
+            } else {
+                let mut enc_trigs = Vec::with_capacity(triggers.len());
+                for t in triggers {
+                    enc_trigs.push(encode_expr_with_float_env_and_aliases(
+                        t,
+                        &inner_subst,
+                        &inner_sorts,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                    )?);
+                }
+                format!("(! {} :pattern ({}))", guarded_body, enc_trigs.join(" "))
+            };
+            let qkw = if *is_forall { "forall" } else { "exists" };
+            Ok(format!("({} (({} {})) {})", qkw, v_s, qsort.as_str(), final_body))
         }
         ExprKind::Call { callee, args } => {
             let len_target_opt = match &callee.kind {
@@ -2217,6 +2421,18 @@ pub(super) fn encode_expr_with_mode(
                 _ => None,
             };
             if let Some(len_target) = len_target_opt {
+                if infer_ghost_view_sort(len_target, subst, float_vars) == Some(SmtSort::IntSeq) {
+                    let t_s = encode_expr_with_float_env_and_aliases(
+                        len_target,
+                        subst,
+                        float_vars,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        None,
+                    )?;
+                    return Ok(format!("(seq.len {})", t_s));
+                }
                 if let ExprKind::List(elems) = &len_target.kind {
                     return Ok(elems.len().to_string());
                 }
@@ -2556,6 +2772,122 @@ pub(super) fn encode_expr_with_mode(
                 } else {
                     Ok(format!("({} {})", call_name, enc_args.join(" ")))
                 }
+            } else if let ExprKind::Field { target, field } = &callee.kind {
+                // Ghost Mathematical Views (`GhostSeq`, `GhostMap`, `GhostSet`, `GhostMultiset`) ->
+                // native SMT-LIB2 `(Seq Int)`, `(Array Int Int)`, `(Array Int Bool)` theories!
+                if field == "empty" && args.is_empty() {
+                    if let Some(gv) = ghost_view_kind_of_type_expr(target) {
+                        return Ok(match gv {
+                            SmtSort::IntSeq => "(as seq.empty (Seq Int))".into(),
+                            SmtSort::IntArray | SmtSort::IntMultiset => {
+                                "((as const (Array Int Int)) 0)".into()
+                            }
+                            SmtSort::IntSet => "((as const (Array Int Bool)) false)".into(),
+                            _ => unreachable!(),
+                        });
+                    }
+                }
+                if is_ghost_view_method_name(field, args.len()) {
+                    if let Some(t_sort) = infer_ghost_view_sort(target, subst, float_vars) {
+                        let t_s = encode_expr_with_float_env_and_aliases(
+                            target,
+                            subst,
+                            float_vars,
+                            float_fns,
+                            fn_param_sorts,
+                            type_aliases,
+                            None,
+                        )?;
+                        let mut a_s = Vec::with_capacity(args.len());
+                        for a in args {
+                            a_s.push(encode_expr_with_float_env_and_aliases(
+                                &a.value,
+                                subst,
+                                float_vars,
+                                float_fns,
+                                fn_param_sorts,
+                                type_aliases,
+                                None,
+                            )?);
+                        }
+                        match (field.as_str(), a_s.len(), t_sort) {
+                            ("push", 1, SmtSort::IntSeq) => {
+                                return Ok(format!("(seq.++ {} (seq.unit {}))", t_s, a_s[0]));
+                            }
+                            ("concat", 1, SmtSort::IntSeq) => {
+                                return Ok(format!("(seq.++ {} {})", t_s, a_s[0]));
+                            }
+                            ("slice", 2, SmtSort::IntSeq) => {
+                                return Ok(format!(
+                                    "(seq.extract {} {} (- {} {}))",
+                                    t_s, a_s[0], a_s[1], a_s[0]
+                                ));
+                            }
+                            ("set", 2, SmtSort::IntSeq) => {
+                                return Ok(format!(
+                                    "(seq.update {} {} (seq.unit {}))",
+                                    t_s, a_s[0], a_s[1]
+                                ));
+                            }
+                            ("get", 1, SmtSort::IntSeq) => {
+                                return Ok(format!("(seq.nth {} {})", t_s, a_s[0]));
+                            }
+                            ("get", 1, SmtSort::IntArray) => {
+                                return Ok(format!("(select {} {})", t_s, a_s[0]));
+                            }
+                            ("insert", 2, SmtSort::IntArray) => {
+                                return Ok(format!("(store {} {} {})", t_s, a_s[0], a_s[1]));
+                            }
+                            ("insert", 1, SmtSort::IntMultiset) => {
+                                return Ok(format!(
+                                    "(store {} {} (+ (select {} {}) 1))",
+                                    t_s, a_s[0], t_s, a_s[0]
+                                ));
+                            }
+                            ("insert", 1, SmtSort::IntSet) => {
+                                return Ok(format!("(store {} {} true)", t_s, a_s[0]));
+                            }
+                            ("remove", 1, SmtSort::IntMultiset) => {
+                                return Ok(format!(
+                                    "(store {} {} (ite (> (select {} {}) 0) (- (select {} {}) 1) 0))",
+                                    t_s, a_s[0], t_s, a_s[0], t_s, a_s[0]
+                                ));
+                            }
+                            ("remove", 1, SmtSort::IntArray) => {
+                                return Ok(format!("(store {} {} 0)", t_s, a_s[0]));
+                            }
+                            ("remove", 1, SmtSort::IntSet) => {
+                                return Ok(format!("(store {} {} false)", t_s, a_s[0]));
+                            }
+                            ("contains", 1, SmtSort::IntArray) => {
+                                return Ok(format!("(not (= (select {} {}) 0))", t_s, a_s[0]));
+                            }
+                            ("contains", 1, SmtSort::IntSet) => {
+                                return Ok(format!("(select {} {})", t_s, a_s[0]));
+                            }
+                            ("count", 1, SmtSort::IntMultiset) => {
+                                return Ok(format!("(select {} {})", t_s, a_s[0]));
+                            }
+                            ("union", 1, SmtSort::IntMultiset) => {
+                                return Ok(format!("((_ map +) {} {})", t_s, a_s[0]));
+                            }
+                            ("union", 1, SmtSort::IntSet) => {
+                                return Ok(format!("((_ map or) {} {})", t_s, a_s[0]));
+                            }
+                            ("intersect", 1, SmtSort::IntSet) => {
+                                return Ok(format!("((_ map and) {} {})", t_s, a_s[0]));
+                            }
+                            ("subset", 1, SmtSort::IntSet) => {
+                                return Ok(format!(
+                                    "(forall ((__tn_sub Int)) (=> (select {} __tn_sub) (select {} __tn_sub)))",
+                                    t_s, a_s[0]
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err("indirect call in SMT".into())
             } else {
                 Err("indirect call in SMT".into())
             }

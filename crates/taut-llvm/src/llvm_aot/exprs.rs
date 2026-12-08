@@ -34,8 +34,8 @@ impl<'a> LlvmFnGen<'a> {
                 if self.is_rc_ident(s) || any_into_rc {
                     if self.owned_rc_vars.contains(s)
                         && !self.inout_vars.contains(s)
-                        && expr.span.start > 0
-                        && self.cur_last_use_move_spans.contains(&expr.span.start)
+                        && expr.id.is_valid()
+                        && self.cur_last_use_move_nodes.contains(&expr.id)
                     {
                         if let Some(slot) = self.var_ptrs.get(s) {
                             self.code.push_str(&format!("  store i64 0, ptr {}\n", slot));

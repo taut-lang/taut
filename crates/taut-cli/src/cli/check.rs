@@ -15,6 +15,7 @@ use taut_verify::{
 pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let mut file_opt: Option<&str> = None;
     let mut emit_proofs: Option<PathBuf> = None;
+    let mut export_lean4: Option<PathBuf> = None;
     let mut emit_repro_test: Option<PathBuf> = None;
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
@@ -27,6 +28,10 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         match args[i].as_str() {
             "--emit-proofs" if i + 1 < args.len() => {
                 emit_proofs = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--export-lean4" if i + 1 < args.len() => {
+                export_lean4 = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--emit-repro-test" if i + 1 < args.len() => {
@@ -70,7 +75,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         return if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let Some(file) = file_opt else {
-        eprintln!("usage: taut check <file.taut|pkg_dir|--workspace> [--json] [--profile-proofs] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-repro-test <out.taut>]");
+        eprintln!("usage: taut check <file.taut|pkg_dir|--workspace> [--json] [--profile-proofs] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
         return ExitCode::from(2);
     };
 
@@ -124,6 +129,20 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 pdir.join("kernel_proofs.json").display()
             ),
             Err(e) => eprintln!("warning: failed to export kernel proof bundle: {}", e),
+        }
+    }
+    if let Some(ldir) = export_lean4 {
+        let mod_name = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("TautModule");
+        match taut_verify::write_lean4_export_dir(&ldir, &prog, mod_name) {
+            Ok(man) => println!(
+                "Exported {} Lean 4 theorem obligation(s) -> `{}` (`lean4_manifest.json`)",
+                man.obligations.len(),
+                ldir.join(&man.spec_file).display()
+            ),
+            Err(e) => eprintln!("warning: failed to export Lean 4 spec: {}", e),
         }
     }
     if let Some(rpath) = emit_repro_test {
@@ -673,7 +692,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
         }
     }
     let Some(dir) = dir_arg else {
-        eprintln!("usage: taut verify-proofs <proof_dir> [--solver kernel|z3|cvc5|all|auto]");
+        eprintln!("usage: taut verify-proofs <proof_dir> [--solver kernel|dep-kernel|lean4|z3|cvc5|all|auto]");
         return ExitCode::from(2);
     };
     match taut_verify::verify_proof_certificates_dir(Path::new(dir), solver) {

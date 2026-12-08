@@ -21,7 +21,7 @@ pub(crate) fn taut_aot_systems_core_c() -> &'static str {
     })
 }
 
-pub(crate) const TAUT_AOT_SYNC_C: &str = include_str!("../runtime/c/taut_sync.c");
+pub(crate) const TAUT_AOT_SYNC_C: &str = taut_rt_src::SYNC_C_SRC;
 
 pub(crate) const TAUT_AOT_NET_C: &str = taut_rt_src::NET_C_SRC;
 

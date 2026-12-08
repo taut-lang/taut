@@ -157,7 +157,14 @@ pub fn compile_with_options(
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e == "o" || e == "obj");
-    let split_by_package = opts.output_kind == OutputKind::Executable
+    // Content-addressed SHA-256 incremental object cache (respects TAUT_NO_CACHE=1 / TAUT_NO_DISK_CACHE=1).
+    // Resolve up-front: when caching is disabled (pure cold build), keep a single unified LLVM IR
+    // module with `internal` linkage so LLVM performs full intra-module -O3 inlining and skips
+    // spawning per-package `clang -c` subprocesses.
+    let cache_dir = resolve_build_cache_dir(opts);
+    let split_by_package = cache_dir.is_some()
+        && !opts.validate_lowering
+        && opts.output_kind == OutputKind::Executable
         && is_host_target
         && !is_freestanding
         && !emit_obj_only_early
@@ -249,6 +256,26 @@ pub fn compile_with_options(
         String::new()
     };
     if ir_units.len() == 1 {
+        if opts.validate_lowering {
+            let tv = crate::translation_validation::validate_program_lowering(program, &ir)?;
+            if !tv.ok {
+                let mut details = String::new();
+                for f in &tv.functions {
+                    if let crate::translation_validation::TvStatus::Mismatch { counterexample } =
+                        &f.status
+                    {
+                        details.push_str(&format!(
+                            "\n  function `{}` (`@{}`): {}",
+                            f.fn_name, f.llvm_symbol, counterexample
+                        ));
+                    }
+                }
+                return Err(format!(
+                    "MIR -> LLVM IR translation validation FAILED ({} mismatch(es)):{}",
+                    tv.failed, details
+                ));
+            }
+        }
         fs::write(&tmp_ll, &ir).map_err(|e| e.to_string())?;
     }
     let uses_os = ir_units.iter().any(|(_, u)| ir_uses_os_syscalls(u));
@@ -256,6 +283,30 @@ pub fn compile_with_options(
     let uses_sync = ir_units.iter().any(|(_, u)| ir_uses_sync_runtime(u));
     let uses_net = ir_units.iter().any(|(_, u)| ir_uses_net_runtime(u));
     let uses_sys_core = ir_units.iter().any(|(_, u)| ir_uses_systems_core(u));
+    let use_tiny_scalar_rt = opts.output_kind == OutputKind::Executable
+        && !is_freestanding
+        && !opts.debug_info
+        && !uses_os
+        && !uses_http
+        && !uses_sync
+        && !uses_net
+        && !uses_sys_core
+        && ir_units.iter().all(|(_, u)| ir_fits_tiny_scalar_rt(u));
+    let uses_portable_text = !use_tiny_scalar_rt
+        && (uses_os
+            || uses_http
+            || uses_net
+            || uses_sys_core
+            || ir_units.iter().any(|(_, u)| ir_uses_portable_text(u)));
+    let is_lib_export = matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
+    let uses_weak = is_lib_export || ir_units.iter().any(|(_, u)| ir_uses_weak_rt(u));
+    let uses_ext_list = is_lib_export
+        || uses_portable_text
+        || ir_units.iter().any(|(_, u)| ir_uses_ext_list_rt(u));
+    let uses_async = is_lib_export
+        || uses_sync
+        || uses_net
+        || ir_units.iter().any(|(_, u)| ir_uses_async_rt(u));
 
     let target_clang_args: Vec<String> = if let Some(rt) = &opts.resolved_target {
         rt.clang_compile_args()
@@ -265,21 +316,46 @@ pub fn compile_with_options(
         Vec::new()
     };
 
-    let aot_rt = taut_aot_runtime_c();
-    let mut rt_c = String::with_capacity(aot_rt.len() + 16384);
+    let mut rt_c = String::with_capacity(if use_tiny_scalar_rt { 4096 } else { 98304 });
     if is_freestanding {
         rt_c.push_str(taut_aot_freestanding_rt_c());
+    } else if use_tiny_scalar_rt {
+        rt_c.push_str(TAUT_AOT_TINY_SCALAR_RT_C);
+        if !opts.test_harness_fns.is_empty() {
+            let syms: Vec<String> = opts
+                .test_harness_fns
+                .iter()
+                .map(|name| format!("taut_fn_{}", sanitize(name)))
+                .collect();
+            rt_c.push_str(&generate_aot_test_harness_c(&syms));
+        } else if opts.force_run_stats_main {
+            rt_c.push_str(TAUT_AOT_MAIN_RUN_C);
+        } else {
+            rt_c.push_str(TAUT_AOT_MAIN_STATS_C);
+        }
     } else {
         if opts.optimize_size && !opts.debug_info {
             rt_c.push_str("#define TAUT_RT_MINIMAL_SIZE 1\n");
         }
-        let is_lib_export = matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
+        if !uses_weak {
+            rt_c.push_str("#define TAUT_SKIP_WEAK 1\n");
+        }
+        if !uses_ext_list {
+            rt_c.push_str("#define TAUT_SKIP_EXT_LIST 1\n");
+        }
+        if !uses_async {
+            rt_c.push_str("#define TAUT_SKIP_ASYNC 1\n");
+        }
         if uses_sync {
             rt_c.push_str("#define TAUT_THREAD_SAFE 1\n#define TAUT_USE_SYNC 1\n");
         } else if is_lib_export {
             rt_c.push_str("#define TAUT_THREAD_SAFE 1\n");
         }
-        rt_c.push_str(aot_rt);
+        if uses_portable_text {
+            rt_c.push_str(taut_aot_runtime_c());
+        } else {
+            rt_c.push_str(taut_aot_runtime_core_only_c());
+        }
         if uses_sys_core {
             rt_c.push_str(taut_aot_systems_core_c());
         }
@@ -410,10 +486,11 @@ pub fn compile_with_options(
     });
 
     let has_thin_lto_linker = cfg!(target_os = "macos")
-        || Command::new("ld.lld")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success());
+        || (!windows_target
+            && Command::new("ld.lld")
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success()));
     let use_thin_lto = opts.output_kind == OutputKind::Executable
         && (opt_flag == "-O3" || opts.optimize_size)
         && !opts.debug_info
@@ -421,8 +498,6 @@ pub fn compile_with_options(
         && !has_objc_sources
         && has_thin_lto_linker;
 
-    // Content-addressed SHA-256 incremental object cache (respects TAUT_NO_CACHE=1 / TAUT_NO_DISK_CACHE=1)
-    let cache_dir = resolve_build_cache_dir(opts);
     if let Some(cd) = &cache_dir {
         let _ = fs::create_dir_all(cd);
     }
@@ -440,71 +515,25 @@ pub fn compile_with_options(
             .unwrap_or_default()
     );
 
-    let rt_feat_mask: u8 = ((is_freestanding as u8) << 0)
-        | (((opts.optimize_size && !opts.debug_info) as u8) << 1)
-        | ((uses_sys_core as u8) << 2)
-        | ((uses_sync as u8) << 3)
-        | ((uses_net as u8) << 4)
-        | ((uses_os as u8) << 5)
-        | ((uses_http as u8) << 6);
+    let rt_feat_mask: u16 = ((is_freestanding as u16) << 0)
+        | (((opts.optimize_size && !opts.debug_info) as u16) << 1)
+        | ((uses_sys_core as u16) << 2)
+        | ((uses_sync as u16) << 3)
+        | ((uses_net as u16) << 4)
+        | ((uses_os as u16) << 5)
+        | ((uses_http as u16) << 6)
+        | ((use_tiny_scalar_rt as u16) << 7)
+        | ((uses_portable_text as u16) << 8)
+        | ((uses_weak as u16) << 9)
+        | ((uses_ext_list as u16) << 10)
+        | ((uses_async as u16) << 11);
 
     let flags_tag = taut_syntax::cache::short_stable_tag(&flags_sig);
 
     let mut cached_objects = 0usize;
     let mut compiled_objects = 0usize;
     let mut temp_objs_to_clean: Vec<PathBuf> = Vec::new();
-
-    let rt_input_path = if opts.output_kind == OutputKind::Executable && is_host_target {
-        if let Some(cd) = &cache_dir {
-            let rt_key = sha256_hex_parts(&[b"rt-v1", rt_c.as_bytes(), flags_sig.as_bytes()]);
-            let rt_cache_obj = cd.join(format!(
-                "rt_f{:02x}_{}__{}.o",
-                rt_feat_mask,
-                flags_tag,
-                &rt_key[..24]
-            ));
-            if rt_cache_obj.is_file() {
-                taut_syntax::cache::touch_if_stale(&rt_cache_obj);
-                cached_objects += 1;
-                rt_cache_obj
-            } else {
-                let rt_tmp_obj = cd.join(format!("rt_tmp_{}_{}.o", pid, seq));
-                let mut crt = Command::new("clang");
-                crt.arg(opt_flag).arg("-c");
-                if use_gc_sections {
-                    crt.args(["-ffunction-sections", "-fdata-sections"]);
-                }
-                if use_thin_lto {
-                    crt.arg("-flto=thin");
-                }
-                for ta in &target_clang_args {
-                    crt.arg(ta);
-                }
-                if let Some(sr) = &opts.sysroot {
-                    crt.arg("--sysroot").arg(sr);
-                }
-                if opts.debug_info {
-                    crt.arg("-g");
-                }
-                crt.args([tmp_rt.to_str().unwrap(), "-o", rt_tmp_obj.to_str().unwrap()]);
-                if crt.output().is_ok_and(|o| o.status.success()) {
-                    compiled_objects += 1;
-                    let _ = fs::rename(&rt_tmp_obj, &rt_cache_obj);
-                }
-                if rt_cache_obj.is_file() {
-                    rt_cache_obj
-                } else {
-                    tmp_rt.clone()
-                }
-            }
-        } else {
-            compiled_objects += 1;
-            tmp_rt.clone()
-        }
-    } else {
-        compiled_objects += 1;
-        tmp_rt.clone()
-    };
+    let mut rt_input_path = tmp_rt.clone();
 
     let res = match opts.output_kind {
         OutputKind::Object => {
@@ -759,15 +788,16 @@ pub fn compile_with_options(
                     Ok(())
                 }
             } else {
-            // Package-level & single-unit content-addressed `.o` incremental compilation
+            // Package-level & single-unit content-addressed `.o` incremental compilation.
+            // Compile `rt.c`, all uncached IR units, AND all companion C sources concurrently
+            // inside ONE single `std::thread::scope` so `rt.c` never stalls IR codegen!
             let mut compiled_ir_inputs: Vec<PathBuf> = Vec::new();
             let mut compiled_c_inputs: Vec<PathBuf> = Vec::new();
             let use_obj_cache = !emit_obj_only
                 && opts.output_kind == OutputKind::Executable
                 && is_host_target
                 && opts.pgo_gen.is_none()
-                && opts.pgo_use.is_none()
-                && (cache_dir.is_some() || ir_units.len() > 1);
+                && opts.pgo_use.is_none();
 
             if use_obj_cache {
                 // Precompute stable per-package logical buckets from canonical source file paths
@@ -796,20 +826,100 @@ pub fn compile_with_options(
                     })
                     .collect();
 
-                // Parallel compilation of uncached IR package units & companion C/ObjC sources!
-                let ir_results: Vec<Result<(PathBuf, bool, bool), String>> = std::thread::scope(|s| {
-                    let mut handles = Vec::with_capacity(ir_units.len());
+                // Single parallel compilation scope for `rt.c` + all IR units + all companion C/ObjC sources!
+                let (rt_res, ir_results, c_results): (
+                    (PathBuf, bool, bool),
+                    Vec<Result<(PathBuf, bool, bool), String>>,
+                    Vec<Result<(PathBuf, bool), String>>,
+                ) = std::thread::scope(|s| {
+                    let flags_sig_ref = flags_sig.as_str();
+                    let flags_tag_ref = flags_tag.as_str();
+                    let cache_dir_ref = cache_dir.as_ref();
+                    let target_args_ref = &target_clang_args;
+                    let sysroot_ref = opts.sysroot.as_ref();
+                    let debug_info = opts.debug_info;
+                    let tmp_rt_ref = &tmp_rt;
+                    let rt_c_ref = rt_c.as_str();
+
+                    let rt_opt_flag = if use_thin_lto && opt_flag == "-O3" { "-O1" } else { opt_flag };
+                    let rt_handle = s.spawn(move || -> (PathBuf, bool, bool) {
+                        if let Some(cd) = cache_dir_ref {
+                            let rt_key = sha256_hex_parts(&[
+                                b"rt-v3",
+                                rt_c_ref.as_bytes(),
+                                flags_sig_ref.as_bytes(),
+                            ]);
+                            let rt_cache_obj = cd.join(format!(
+                                "rt_f{:03x}_{}__{}.o",
+                                rt_feat_mask,
+                                flags_tag_ref,
+                                &rt_key[..24]
+                            ));
+                            if rt_cache_obj.is_file() {
+                                taut_syntax::cache::touch_if_stale(&rt_cache_obj);
+                                return (rt_cache_obj, true, false);
+                            }
+                            let rt_tmp_obj = cd.join(format!("rt_tmp_{}_{}.o", pid, seq));
+                            let mut crt = Command::new("clang");
+                            crt.arg(rt_opt_flag).arg("-c");
+                            if use_gc_sections {
+                                crt.args(["-ffunction-sections", "-fdata-sections"]);
+                            }
+                            if use_thin_lto {
+                                crt.arg("-flto=thin");
+                            }
+                            for ta in target_args_ref {
+                                crt.arg(ta);
+                            }
+                            if let Some(sr) = sysroot_ref {
+                                crt.arg("--sysroot").arg(sr);
+                            }
+                            if debug_info {
+                                crt.arg("-g");
+                            }
+                            crt.args([tmp_rt_ref.to_str().unwrap(), "-o", rt_tmp_obj.to_str().unwrap()]);
+                            if crt.output().is_ok_and(|o| o.status.success()) {
+                                let _ = fs::rename(&rt_tmp_obj, &rt_cache_obj);
+                            }
+                            if rt_cache_obj.is_file() {
+                                (rt_cache_obj, false, false)
+                            } else {
+                                (tmp_rt_ref.clone(), false, false)
+                            }
+                        } else {
+                            let rt_tmp_obj = std::env::temp_dir().join(format!("taut_rt_obj_{}_{}.o", pid, seq));
+                            let mut crt = Command::new("clang");
+                            crt.arg(rt_opt_flag).arg("-c");
+                            if use_gc_sections {
+                                crt.args(["-ffunction-sections", "-fdata-sections"]);
+                            }
+                            if use_thin_lto {
+                                crt.arg("-flto=thin");
+                            }
+                            for ta in target_args_ref {
+                                crt.arg(ta);
+                            }
+                            if let Some(sr) = sysroot_ref {
+                                crt.arg("--sysroot").arg(sr);
+                            }
+                            if debug_info {
+                                crt.arg("-g");
+                            }
+                            crt.args([tmp_rt_ref.to_str().unwrap(), "-o", rt_tmp_obj.to_str().unwrap()]);
+                            if crt.output().is_ok_and(|o| o.status.success()) && rt_tmp_obj.is_file() {
+                                (rt_tmp_obj, false, true)
+                            } else {
+                                (tmp_rt_ref.clone(), false, false)
+                            }
+                        }
+                    });
+
+                    let mut ir_handles = Vec::with_capacity(ir_units.len());
                     for (u_idx, (pkg_id, unit_ir)) in ir_units.iter().enumerate() {
                         let pkg_id = *pkg_id;
                         let unit_ir = unit_ir.as_str();
                         let unit_bucket = unit_buckets[u_idx].as_str();
-                        let flags_sig_ref = flags_sig.as_str();
-                        let flags_tag_ref = flags_tag.as_str();
-                        let cache_dir_ref = cache_dir.as_ref();
-                        let target_args_ref = &target_clang_args;
-                        let sysroot_ref = opts.sysroot.as_ref();
-                        let debug_info = opts.debug_info;
-                        handles.push(s.spawn(move || -> Result<(PathBuf, bool, bool), String> {
+                        ir_handles.push(s.spawn(move || -> Result<(PathBuf, bool, bool), String> {
                             let ukey = sha256_hex_parts(&[b"ir-v1", unit_ir.as_bytes(), flags_sig_ref.as_bytes()]);
                             if let Some(cd) = cache_dir_ref {
                                 // Distinguish distinct monomorphized generic instantiations across repos
@@ -898,31 +1008,10 @@ pub fn compile_with_options(
                             }
                         }));
                     }
-                    handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("unit compile thread panicked".into()))).collect()
-                });
-                for item in ir_results {
-                    let (obj_p, was_cached, is_tmp) = item?;
-                    if was_cached {
-                        cached_objects += 1;
-                    } else {
-                        compiled_objects += 1;
-                    }
-                    if is_tmp {
-                        temp_objs_to_clean.push(obj_p.clone());
-                    }
-                    compiled_ir_inputs.push(obj_p);
-                }
 
-                let c_results: Vec<Result<(PathBuf, bool), String>> = std::thread::scope(|s| {
-                    let mut handles = Vec::with_capacity(all_c_sources.len());
+                    let mut c_handles = Vec::with_capacity(all_c_sources.len());
                     for (c_idx, csrc) in all_c_sources.iter().enumerate() {
-                        let flags_sig_ref = flags_sig.as_str();
-                        let flags_tag_ref = flags_tag.as_str();
-                        let cache_dir_ref = cache_dir.as_ref();
-                        let target_args_ref = &target_clang_args;
-                        let sysroot_ref = opts.sysroot.as_ref();
-                        let debug_info = opts.debug_info;
-                        handles.push(s.spawn(move || -> Result<(PathBuf, bool), String> {
+                        c_handles.push(s.spawn(move || -> Result<(PathBuf, bool), String> {
                             if let Some(cd) = cache_dir_ref {
                                 let mut h = Sha256::new();
                                 h.update(b"csrc-v1\x00");
@@ -984,8 +1073,36 @@ pub fn compile_with_options(
                             }
                         }));
                     }
-                    handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("csrc compile thread panicked".into()))).collect()
+
+                    let rt_r = rt_handle.join().unwrap_or_else(|_| (tmp_rt_ref.clone(), false, false));
+                    let ir_r = ir_handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("unit compile thread panicked".into()))).collect();
+                    let c_r = c_handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("csrc compile thread panicked".into()))).collect();
+                    (rt_r, ir_r, c_r)
                 });
+
+                let (rt_path, rt_was_cached, rt_is_tmp) = rt_res;
+                rt_input_path = rt_path;
+                if rt_was_cached {
+                    cached_objects += 1;
+                } else {
+                    compiled_objects += 1;
+                }
+                if rt_is_tmp {
+                    temp_objs_to_clean.push(rt_input_path.clone());
+                }
+
+                for item in ir_results {
+                    let (obj_p, was_cached, is_tmp) = item?;
+                    if was_cached {
+                        cached_objects += 1;
+                    } else {
+                        compiled_objects += 1;
+                    }
+                    if is_tmp {
+                        temp_objs_to_clean.push(obj_p.clone());
+                    }
+                    compiled_ir_inputs.push(obj_p);
+                }
                 for item in c_results {
                     let (obj_p, was_cached) = item?;
                     if was_cached {
@@ -996,7 +1113,7 @@ pub fn compile_with_options(
                     compiled_c_inputs.push(obj_p);
                 }
             } else {
-                compiled_objects += 1 + all_c_sources.len();
+                compiled_objects += 2 + all_c_sources.len();
             }
 
             let mut cmd = Command::new("clang");
@@ -1023,7 +1140,10 @@ pub fn compile_with_options(
                 cmd.args(["-c", "-Wno-override-module", tmp_ll.to_str().unwrap()]);
             } else {
                 if opts.output_kind == OutputKind::SharedLib {
-                    cmd.args(["-shared", "-fPIC"]);
+                    cmd.arg("-shared");
+                    if !windows_target {
+                        cmd.arg("-fPIC");
+                    }
                 } else if use_thin_lto {
                     cmd.arg("-flto=thin");
                     if cfg!(target_os = "linux") && opts.linker.is_none() {
@@ -1039,6 +1159,8 @@ pub fn compile_with_options(
                 if use_gc_sections {
                     if apple_target {
                         cmd.arg("-Wl,-dead_strip");
+                    } else if windows_target {
+                        cmd.arg("-Wl,/OPT:REF");
                     } else {
                         cmd.arg("-Wl,--gc-sections");
                     }
@@ -1046,7 +1168,7 @@ pub fn compile_with_options(
                 if do_strip {
                     if apple_target {
                         cmd.args(["-Wl,-x", "-Wl,-S"]);
-                    } else {
+                    } else if !windows_target {
                         cmd.arg("-Wl,-s");
                     }
                 }
@@ -1071,8 +1193,13 @@ pub fn compile_with_options(
                 for dir in &opts.link_dirs {
                     cmd.arg(format!("-L{}", dir));
                 }
-                if is_target_win_bundle {
-                    cmd.arg("-lws2_32");
+                if windows_target || is_target_win_bundle {
+                    if uses_net || is_target_win_bundle {
+                        cmd.arg("-lws2_32");
+                    }
+                    if uses_http {
+                        cmd.arg("-lcurl");
+                    }
                 } else {
                     if uses_http {
                         cmd.args(["-lcurl", "-lpthread"]);
@@ -1156,9 +1283,19 @@ pub fn compile_with_options(
                         String::from_utf8_lossy(&out.stderr)
                     ))
                 } else {
+                    let produced_path = if windows_target
+                        && opts.output_kind == OutputKind::Executable
+                        && !emit_obj_only
+                        && !output_path.is_file()
+                        && output_path.with_extension("exe").is_file()
+                    {
+                        output_path.with_extension("exe")
+                    } else {
+                        output_path.to_path_buf()
+                    };
                     if let Some(ref cbin) = cached_bin_path {
                         let tmp_bin = cbin.with_extension(format!("{}.tmp", pid));
-                        if fs::copy(output_path, &tmp_bin).is_ok() {
+                        if fs::copy(&produced_path, &tmp_bin).is_ok() {
                             let _ = fs::rename(&tmp_bin, cbin);
                         }
                     }
@@ -1176,10 +1313,21 @@ pub fn compile_with_options(
     }
     res?;
 
+    let final_out_path = if windows_target
+        && opts.output_kind == OutputKind::Executable
+        && !emit_obj_only_early
+        && !output_path.is_file()
+        && output_path.with_extension("exe").is_file()
+    {
+        output_path.with_extension("exe")
+    } else {
+        output_path.to_path_buf()
+    };
+
     if let Some((ref fbin, ref fmeta)) = fast_bin_paths {
         let total_units = (cached_objects + compiled_objects).max(1);
         let tmp_fb = fbin.with_extension(format!("{}.{}.tmp", pid, seq));
-        if fs::copy(output_path, &tmp_fb).is_ok() {
+        if fs::copy(&final_out_path, &tmp_fb).is_ok() {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -1193,9 +1341,9 @@ pub fn compile_with_options(
         }
     }
 
-    let binary_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
+    let binary_bytes = fs::metadata(&final_out_path).map(|m| m.len()).unwrap_or(0);
     Ok(BuildArtifact {
-        output_path: output_path.display().to_string(),
+        output_path: final_out_path.display().to_string(),
         llvm_ir_bytes: total_ir_bytes,
         binary_bytes,
         opt_level: opt_flag.to_string(),
@@ -1289,7 +1437,7 @@ pub fn run_c_driver_against_taut_lib_for_test(
     let pid = std::process::id();
     let seq = AOT_TMP_SEQ.fetch_add(1, Ordering::SeqCst);
     let ir = emit_llvm_ir_with_build_options(taut_lib, opts)?;
-    if ir_uses_sync_runtime(&ir) {
+    if ir_uses_sync_runtime(&ir) || ir.contains("@taut_tls_owner_tid") {
         return Command::new(native_bin)
             .output()
             .map_err(|e| format!("failed to run {}: {}", native_bin.display(), e));

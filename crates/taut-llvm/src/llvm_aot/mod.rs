@@ -1,7 +1,8 @@
 use crate::llvm_aot_rt::{
     TAUT_AOT_HTTP_C, TAUT_AOT_MAIN_CLI_C, TAUT_AOT_MAIN_RUN_C, TAUT_AOT_MAIN_STATS_C,
-    TAUT_AOT_OS_C, TAUT_INLINE_IR_HELPERS, TAUT_NONATOMIC_RC_IR_HELPERS, TAUT_TBAA_METADATA,
-    generate_aot_test_harness_c, taut_aot_runtime_c,
+    TAUT_AOT_OS_C, TAUT_AOT_TINY_SCALAR_RT_C, TAUT_INLINE_IR_HELPERS,
+    TAUT_NONATOMIC_RC_IR_HELPERS, TAUT_TBAA_METADATA, generate_aot_test_harness_c,
+    taut_aot_runtime_c, taut_aot_runtime_core_only_c,
 };
 use crate::llvm_runtime::{
     TAUT_AOT_NET_C, TAUT_AOT_SYNC_C, TAUT_ATOMIC_RC_IR_HELPERS, taut_aot_systems_core_c,
@@ -53,8 +54,8 @@ pub struct BuildOptions {
     pub non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
     /// Per-function local immutable scalar-only records proved safe for zero-malloc LLVM stack `alloca` promotion.
     pub stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
-    /// Per-function span offsets of owned RC local reads proved by `taut-mir` liveness to be Last-Use Moves.
-    pub last_use_move_spans: BTreeMap<String, BTreeSet<usize>>,
+    /// Per-function `NodeId`s of owned RC local reads proved by `taut-mir` liveness to be Last-Use Moves.
+    pub last_use_move_nodes: BTreeMap<String, BTreeSet<NodeId>>,
     /// Emit checked signed integer overflow traps for arithmetic NOT statically proved overflow-free.
     pub checked_overflow: bool,
     /// Optional target triple override for cross-compilation (e.g. `x86_64-unknown-linux-gnu`).
@@ -82,6 +83,8 @@ pub struct BuildOptions {
     pub force_run_stats_main: bool,
     /// When non-empty, emits a single-binary multi-test AOT harness calling each listed `@test fn`.
     pub test_harness_fns: Vec<String>,
+    /// Run MIR -> LLVM IR SMT (`QF_BV`) translation validation before invoking clang (`--validate-lowering`).
+    pub validate_lowering: bool,
 }
 
 impl Default for BuildOptions {
@@ -99,7 +102,7 @@ impl Default for BuildOptions {
             proved_no_overflow: ProofSet::new(),
             non_escaping_vars: BTreeMap::new(),
             stack_promotable_vars: BTreeMap::new(),
-            last_use_move_spans: BTreeMap::new(),
+            last_use_move_nodes: BTreeMap::new(),
             checked_overflow: false,
             target_triple: None,
             resolved_target: None,
@@ -113,6 +116,7 @@ impl Default for BuildOptions {
             verified_mir: None,
             force_run_stats_main: false,
             test_harness_fns: Vec::new(),
+            validate_lowering: false,
         }
     }
 }
@@ -127,9 +131,9 @@ impl BuildOptions {
         self.verified_mir = Some(mir.clone());
     }
 
-    /// Applies SSA/CFG liveness Last-Use Move spans from `taut_mir::MirProgram`.
+    /// Applies SSA/CFG liveness Last-Use Move `NodeId`s from `taut_mir::MirProgram`.
     pub fn apply_ssa_mir(&mut self, mir: &taut_mir::MirProgram) {
-        self.last_use_move_spans = taut_mir::collect_last_use_move_spans(mir);
+        self.last_use_move_nodes = taut_mir::collect_last_use_move_nodes(mir);
     }
 }
 
@@ -171,6 +175,110 @@ fn ir_uses_net_runtime(ir: &str) -> bool {
     ir.contains("call i64 @taut_net_")
         || ir.contains("call i64 @taut_reactor_")
         || ir.contains("call i64 @taut_time_")
+}
+
+/// Sound whitelist check: returns `true` only if every `@taut_*` runtime symbol called in `ir`
+/// (ignoring user functions `@taut_fn_*` and top-level `declare` lines) is provided by
+/// `TAUT_AOT_TINY_SCALAR_RT_C`.
+fn ir_fits_tiny_scalar_rt(ir: &str) -> bool {
+    const ALLOWED: &[&str] = &[
+        "taut_rt_assert_fail",
+        "taut_rt_overflow_trap",
+        "taut_rt_panic",
+        "taut_trace_push",
+        "taut_trace_pop",
+        "taut_rt_print_int",
+        "taut_rt_print_float",
+        "taut_rt_print_bool",
+        "taut_rt_print_text",
+        "taut_rt_print_int_part",
+        "taut_rt_print_float_part",
+        "taut_rt_print_bool_part",
+        "taut_rt_print_text_part",
+    ];
+    for line in ir.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("declare ") || trimmed.starts_with(';') {
+            continue;
+        }
+        let mut rest = trimmed;
+        while let Some(pos) = rest.find("@taut_") {
+            let after = &rest[pos + 1..];
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            let sym = &after[..end];
+            if !sym.starts_with("taut_fn_") && !ALLOWED.contains(&sym) {
+                return false;
+            }
+            rest = &after[end..];
+        }
+    }
+    true
+}
+
+fn ir_calls_any_sym(ir: &str, syms: &[&str]) -> bool {
+    for line in ir.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("declare ") || trimmed.starts_with(';') {
+            continue;
+        }
+        if syms.iter().any(|s| trimmed.contains(s)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` if `ir` calls any symbol from `taut_portable_core.c`'s `TAUT_PORTABLE_TEXT`
+/// or `TAUT_PORTABLE_BUF` sections.
+fn ir_uses_portable_text(ir: &str) -> bool {
+    const SYMS: &[&str] = &[
+        "@taut_byte_at(",
+        "@taut_str_slice(",
+        "@taut_byte_to_text(",
+        "@taut_str_concat(",
+        "@taut_text_cstr_ptr(",
+        "@taut_int_to_float(",
+        "@taut_float_to_int(",
+        "@taut_float_is_nan(",
+        "@taut_float_is_finite(",
+        "@taut_float_bits(",
+        "@taut_float_to_text(",
+        "@taut_parse_float(",
+        "@taut_int_to_text(",
+        "@taut_float_fmt_fixed(",
+        "@taut_int_fmt_radix(",
+        "@taut_buf_new(",
+        "@taut_buf_finish(",
+        "@taut_buf_push_str(",
+        "@taut_buf_push_slice(",
+        "@taut_buf_push_bytes_range(",
+        "@taut_buf_push_byte(",
+    ];
+    ir_calls_any_sym(ir, SYMS)
+}
+
+fn ir_uses_weak_rt(ir: &str) -> bool {
+    const SYMS: &[&str] = &["@taut_weak_"];
+    ir_calls_any_sym(ir, SYMS)
+}
+
+fn ir_uses_ext_list_rt(ir: &str) -> bool {
+    const SYMS: &[&str] = &[
+        "@taut_flat_",
+        "@taut_cstruct_",
+        "@taut_list_pop_shrink(",
+        "@taut_list_clear(",
+        "@taut_list_extend(",
+        "@taut_list_slice(",
+    ];
+    ir_calls_any_sym(ir, SYMS)
+}
+
+fn ir_uses_async_rt(ir: &str) -> bool {
+    const SYMS: &[&str] = &["@taut_async_", "@taut_cell_"];
+    ir_calls_any_sym(ir, SYMS)
 }
 
 fn sha256_hex_parts(parts: &[&[u8]]) -> String {
@@ -395,7 +503,7 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
         opts.proved_no_overflow,
         opts.non_escaping_vars,
         opts.stack_promotable_vars,
-        opts.last_use_move_spans,
+        opts.last_use_move_nodes,
         opts.force_run_stats_main,
         opts.test_harness_fns,
     );
@@ -457,7 +565,6 @@ mod driver;
 mod exprs;
 mod fn_gen;
 mod ir_module;
-pub mod lowered_emit;
 mod stmts;
 
 pub use driver::{
@@ -466,7 +573,6 @@ pub use driver::{
 };
 pub use ir_module::{emit_llvm_ir, emit_llvm_ir_units_with_build_options, emit_llvm_ir_with_build_options, emit_llvm_ir_with_options};
 pub(crate) use ir_module::emit_llvm_ir_and_prepared;
-pub use lowered_emit::{compile_and_run_lowered_aot, emit_llvm_ir_from_lowered};
 use analysis::*;
 use c_abi::*;
 
@@ -509,7 +615,7 @@ struct LlvmFnGen<'a> {
     proved_no_overflow: &'a ProofSet,
     non_escaping_vars: &'a BTreeMap<String, BTreeSet<String>>,
     stack_promotable_vars: &'a BTreeMap<String, BTreeSet<String>>,
-    last_use_move_spans: &'a BTreeMap<String, BTreeSet<usize>>,
+    last_use_move_nodes: &'a BTreeMap<String, BTreeSet<NodeId>>,
     non_escaping_pod_params: &'a BTreeSet<(String, usize)>,
     sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
     opt_unboxed_fns: &'a BTreeSet<String>,
@@ -544,7 +650,7 @@ struct LlvmFnGen<'a> {
     stack_cstruct_allocas: BTreeMap<String, (String, usize)>,
     interproc_uniqueness: &'a InterprocUniqueness,
     cur_stack_promotable: BTreeSet<String>,
-    cur_last_use_move_spans: BTreeSet<usize>,
+    cur_last_use_move_nodes: BTreeSet<NodeId>,
     active_arena_mark: Option<String>,
     rc_scopes: Vec<Vec<(String, String)>>,
     stack_rc_scopes: Vec<Vec<(String, LlvmRecordLayout)>>,

@@ -648,6 +648,8 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
         ExprKind::Quantifier {
             is_forall,
             var,
+            var_ty,
+            triggers,
             lo,
             hi,
             body,
@@ -657,6 +659,11 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             ExprKind::Quantifier {
                 is_forall: *is_forall,
                 var: var.clone(),
+                var_ty: var_ty.clone(),
+                triggers: triggers
+                    .iter()
+                    .map(|t| substitute_expr_idents(t, &inner_map))
+                    .collect(),
                 lo: Box::new(substitute_expr_idents(lo, map)),
                 hi: Box::new(substitute_expr_idents(hi, map)),
                 body: Box::new(substitute_expr_idents(body, &inner_map)),
@@ -741,6 +748,8 @@ pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix:
             ExprKind::Quantifier {
                 is_forall,
                 var,
+                var_ty,
+                triggers,
                 lo,
                 hi,
                 body,
@@ -750,6 +759,11 @@ pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix:
                 ExprKind::Quantifier {
                     is_forall: *is_forall,
                     var: var.clone(),
+                    var_ty: var_ty.clone(),
+                    triggers: triggers
+                        .iter()
+                        .map(|t| rewrite(t, &inner_fields, prefix))
+                        .collect(),
                     lo: Box::new(rewrite(lo, fields, prefix)),
                     hi: Box::new(rewrite(hi, fields, prefix)),
                     body: Box::new(rewrite(body, &inner_fields, prefix)),
@@ -2335,6 +2349,10 @@ impl CheckerCtx {
         // `v = v - step`) with loop-invariant non-negative `step >= 0` and no `inout` escape,
         // soundly preserve every entry upper bound (`v <= hi`, `v < n`, `v < len(xs)`, `v <= len(xs)`).
         self.synthesize_monotonic_dec_invariants(body, mutated, pre_env, cond.span, &mut out);
+        // Bounded CHC / Relational Conservation & Difference Loop Invariant Synthesis:
+        // Automatically discovers pairwise conservation laws (`a + b == C`, `a + b == total`,
+        // `a - b == C`) across straight-line and `if/else` loop bodies with zero annotations!
+        self.synthesize_relational_conservation_invariants(body, mutated, pre_env, cond.span, &mut out);
         out
     }
 
@@ -2756,6 +2774,297 @@ impl CheckerCtx {
                         continue;
                     };
                     out.push(inv);
+                }
+            }
+        }
+    }
+
+    /// Bounded CHC / Relational Conservation & Difference Loop Invariant Synthesis:
+    /// Computes exact per-path symbolic affine deltas `(const_delta, sym_terms)` across all
+    /// control-flow paths of `body` (straight-line and `if/else`, up to 8 paths, returning `None`
+    /// on any unsupported/aliasing/loop/return statement for 100% soundness).
+    ///
+    /// Automatically discovers:
+    /// - Sum conservation: `Δu + Δv == 0` on every path => preserves `u + v == C` / `u + v == w`
+    ///   (e.g. inventory transfer `stock -= qty; reserved += qty`, two-pointer `lo += 1; hi -= 1`).
+    /// - Difference conservation: `Δu - Δv == 0` on every path => preserves `u - v == C` / `u - v == w`
+    ///   (e.g. lockstep counters `a += step; b += step`).
+    fn synthesize_relational_conservation_invariants(
+        &self,
+        body: &Block,
+        mutated: &BTreeSet<String>,
+        pre_env: &L0Env,
+        sp: Span,
+        out: &mut Vec<Expr>,
+    ) {
+        #[derive(Clone, Default)]
+        struct AffineDelta {
+            c: i128,
+            terms: BTreeMap<String, i128>,
+        }
+        impl AffineDelta {
+            fn add_assign(&mut self, other: &Self, sign: i128) {
+                self.c = self.c.saturating_add(other.c.saturating_mul(sign));
+                for (k, &v) in &other.terms {
+                    let e = self.terms.entry(k.clone()).or_insert(0);
+                    *e = e.saturating_add(v.saturating_mul(sign));
+                    if *e == 0 {
+                        self.terms.remove(k);
+                    }
+                }
+            }
+            fn is_zero(&self) -> bool {
+                self.c == 0 && self.terms.is_empty()
+            }
+        }
+
+        fn parse_loop_invar_affine(
+            e: &Expr,
+            mutated: &BTreeSet<String>,
+            sign: i128,
+            out: &mut AffineDelta,
+        ) -> bool {
+            match &e.kind {
+                ExprKind::Int(k) => {
+                    out.c = out.c.saturating_add((*k as i128).saturating_mul(sign));
+                    true
+                }
+                ExprKind::Ident(s) if !mutated.contains(s) => {
+                    let entry = out.terms.entry(s.clone()).or_insert(0);
+                    *entry = entry.saturating_add(sign);
+                    if *entry == 0 {
+                        out.terms.remove(s);
+                    }
+                    true
+                }
+                ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
+                    parse_loop_invar_affine(inner, mutated, -sign, out)
+                }
+                ExprKind::Binary { op: BinOp::Add, left, right } => {
+                    parse_loop_invar_affine(left, mutated, sign, out)
+                        && parse_loop_invar_affine(right, mutated, sign, out)
+                }
+                ExprKind::Binary { op: BinOp::Sub, left, right } => {
+                    parse_loop_invar_affine(left, mutated, sign, out)
+                        && parse_loop_invar_affine(right, mutated, -sign, out)
+                }
+                _ => false,
+            }
+        }
+
+        type PathMap = BTreeMap<String, AffineDelta>;
+
+        fn collect_paths(
+            blk: &Block,
+            mutated: &BTreeSet<String>,
+            paths: &mut Vec<PathMap>,
+            depth: usize,
+        ) -> bool {
+            if depth > 4 || paths.len() > 8 {
+                return false;
+            }
+            for s in &blk.stmts {
+                match s {
+                    Stmt::Assign { target, op, value, .. } => {
+                        let ExprKind::Ident(lhs) = &target.kind else {
+                            // Ignore field/index assignments that don't touch scalar mutated vars
+                            continue;
+                        };
+                        if !mutated.contains(lhs) {
+                            continue;
+                        }
+                        let mut delta = AffineDelta::default();
+                        let ok = match op {
+                            AssignOp::AddSet => parse_loop_invar_affine(value, mutated, 1, &mut delta),
+                            AssignOp::SubSet => parse_loop_invar_affine(value, mutated, -1, &mut delta),
+                            AssignOp::Set => match &value.kind {
+                                ExprKind::Binary { op: BinOp::Add, left, right } => {
+                                    if matches!(&left.kind, ExprKind::Ident(s) if s == lhs) {
+                                        parse_loop_invar_affine(right, mutated, 1, &mut delta)
+                                    } else if matches!(&right.kind, ExprKind::Ident(s) if s == lhs) {
+                                        parse_loop_invar_affine(left, mutated, 1, &mut delta)
+                                    } else {
+                                        false
+                                    }
+                                }
+                                ExprKind::Binary { op: BinOp::Sub, left, right } => {
+                                    if matches!(&left.kind, ExprKind::Ident(s) if s == lhs) {
+                                        parse_loop_invar_affine(right, mutated, -1, &mut delta)
+                                    } else {
+                                        false
+                                    }
+                                }
+                                _ => false,
+                            },
+                            _ => false,
+                        };
+                        if !ok {
+                            return false;
+                        }
+                        for p in paths.iter_mut() {
+                            p.entry(lhs.clone()).or_default().add_assign(&delta, 1);
+                        }
+                    }
+                    Stmt::Expr { expr, .. } => {
+                        if let ExprKind::If {
+                            then_block,
+                            else_branch,
+                            ..
+                        } = &expr.kind
+                        {
+                            let mut then_paths = paths.clone();
+                            if !collect_paths(then_block, mutated, &mut then_paths, depth + 1) {
+                                return false;
+                            }
+                            let mut else_paths = paths.clone();
+                            if let Some(eb) = else_branch {
+                                match &eb.kind {
+                                    ExprKind::Block(eblk) => {
+                                        if !collect_paths(eblk, mutated, &mut else_paths, depth + 1)
+                                        {
+                                            return false;
+                                        }
+                                    }
+                                    _ => return false,
+                                }
+                            }
+                            then_paths.extend(else_paths);
+                            if then_paths.len() > 8 {
+                                return false;
+                            }
+                            *paths = then_paths;
+                        } else if matches!(
+                            &expr.kind,
+                            ExprKind::Call { .. } | ExprKind::Match { .. } | ExprKind::Loop { .. }
+                        ) {
+                            return false;
+                        }
+                    }
+                    Stmt::Let { .. } | Stmt::Assert { .. } => {}
+                    _ => return false,
+                }
+            }
+            blk.tail.is_none()
+        }
+
+        let scalar_muts: Vec<&String> = mutated
+            .iter()
+            .filter(|v| !v.contains('.') && !v.starts_with("__"))
+            .collect();
+        if scalar_muts.len() < 2 {
+            return;
+        }
+        let mut paths = vec![PathMap::new()];
+        if !collect_paths(body, mutated, &mut paths, 0) || paths.is_empty() {
+            return;
+        }
+
+        // Collect immutable scalar integer variables from `pre_env` to anchor `u + v == total`
+        let immut_vars: Vec<String> = pre_env
+            .ints
+            .keys()
+            .filter(|k| !mutated.contains(*k) && !k.contains('.') && !k.starts_with("__"))
+            .cloned()
+            .collect();
+
+        for i in 0..scalar_muts.len() {
+            for j in (i + 1)..scalar_muts.len() {
+                let u = scalar_muts[i];
+                let v = scalar_muts[j];
+                let mut sum_conserved = true;
+                let mut diff_conserved = true;
+                let mut any_u_change = false;
+                let mut any_v_change = false;
+                for p in &paths {
+                    let du = p.get(u).cloned().unwrap_or_default();
+                    let dv = p.get(v).cloned().unwrap_or_default();
+                    if !du.is_zero() {
+                        any_u_change = true;
+                    }
+                    if !dv.is_zero() {
+                        any_v_change = true;
+                    }
+                    let mut s = du.clone();
+                    s.add_assign(&dv, 1);
+                    if !s.is_zero() {
+                        sum_conserved = false;
+                    }
+                    let mut d = du;
+                    d.add_assign(&dv, -1);
+                    if !d.is_zero() {
+                        diff_conserved = false;
+                    }
+                }
+                if !(any_u_change && any_v_change) {
+                    continue;
+                }
+                let u_expr = Expr { kind: ExprKind::Ident(u.clone()), span: sp, id: Default::default() };
+                let v_expr = Expr { kind: ExprKind::Ident(v.clone()), span: sp, id: Default::default() };
+                for (is_sum, conserved) in [(true, sum_conserved), (false, diff_conserved)] {
+                    if !conserved {
+                        continue;
+                    }
+                    let comb = Expr {
+                        kind: ExprKind::Binary {
+                            op: if is_sum { BinOp::Add } else { BinOp::Sub },
+                            left: Box::new(u_expr.clone()),
+                            right: Box::new(v_expr.clone()),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    };
+                    let iv = pre_env.eval_abs_int(&comb, None).interval;
+                    if iv.min == iv.max && (i64::MIN as i128..=i64::MAX as i128).contains(&iv.min) {
+                        out.push(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(comb.clone()),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Int(iv.min as i64),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        });
+                    }
+                    let u_iv = pre_env.eval_abs_int(&u_expr, None).interval;
+                    let v_iv = pre_env.eval_abs_int(&v_expr, None).interval;
+                    let diff_eq_const = |a: &str, b: &str, c: i128| -> bool {
+                        pre_env
+                            .diffs
+                            .get(&(a.to_string(), b.to_string()))
+                            .is_some_and(|&d1| d1 <= c)
+                            && pre_env
+                                .diffs
+                                .get(&(b.to_string(), a.to_string()))
+                                .is_some_and(|&d2| d2 <= -c)
+                    };
+                    for w in &immut_vars {
+                        let proved_via_diffs = if is_sum {
+                            (v_iv.min == v_iv.max && diff_eq_const(u, w, -v_iv.min))
+                                || (u_iv.min == u_iv.max && diff_eq_const(v, w, -u_iv.min))
+                        } else {
+                            v_iv.min == v_iv.max && diff_eq_const(u, w, v_iv.min)
+                        };
+                        let w_eq = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(comb.clone()),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Ident(w.clone()),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        };
+                        if proved_via_diffs || pre_env.check_predicate(&w_eq, None) == L0Result::Proved {
+                            out.push(w_eq);
+                        }
+                    }
                 }
             }
         }

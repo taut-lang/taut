@@ -3,7 +3,7 @@ import std.sync.sync
 @test
 fn task_scope_structured_concurrency_and_cancel() {
     let acc = atomic_new(0)
-    var scope = sync.task_scope_new()
+    var scope = sync.TaskScope.new()
     assert !scope.is_cancelled()
     assert scope.len() == 0
 
@@ -30,7 +30,7 @@ fn task_scope_structured_concurrency_and_cancel() {
     scope.cancel()
     assert scope.is_cancelled()
 
-    var cscope = sync.task_scope_new()
+    var cscope = sync.TaskScope.new()
     cscope.spawn(|| { 7 })
     let cres = cscope.cancel_and_join()
     assert cscope.is_cancelled()

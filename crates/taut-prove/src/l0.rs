@@ -449,6 +449,9 @@ pub struct L0Env {
     pub type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
     /// Higher-order function parameter/local return types (`f -> RetTy`) for L0 refinement summaries.
     pub fn_var_ret_tys: BTreeMap<String, TypeExpr>,
+    /// Functions explicitly revealed via `reveal(fn_name)` in the active proof scope,
+    /// overriding `@verify.opaque` for L0 CTFE as well as SMT.
+    pub revealed_fns: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,6 +572,12 @@ impl L0Env {
     }
 
     fn resolve_pure_fn_ctfe<'a>(&'a self, name: &str, vals: &[CtfeVal]) -> Option<&'a FnDecl> {
+        let is_opaque_hidden = |f: &FnDecl| {
+            f.attrs.iter().any(|a| {
+                let n = a.name.as_str();
+                n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+            }) && !self.revealed_fns.contains(&f.name)
+        };
         if let Some(cands) = self.pure_fn_overloads.get(name) {
             let mut matched: Option<&FnDecl> = None;
             for f in cands {
@@ -587,9 +596,9 @@ impl L0Env {
                     matched = Some(f);
                 }
             }
-            return matched;
+            return matched.filter(|f| !is_opaque_hidden(f));
         }
-        self.pure_fns.get(name)
+        self.pure_fns.get(name).filter(|f| !is_opaque_hidden(f))
     }
 
     pub fn set_int(&mut self, name: impl Into<String>, val: AbsInt) {
@@ -1848,7 +1857,83 @@ impl L0Env {
         self_var: Option<&str>,
         default_prec: Option<ScalarKind>,
     ) -> Option<(f64, f64)> {
-        self.eval_abs_float_with_prec_depth(expr, self_var, default_prec, 0)
+        let iv = self.eval_abs_float_with_prec_depth(expr, self_var, default_prec, 0)?;
+        if let Some(af) = self.eval_affine_float_with_prec(expr, self_var, default_prec) {
+            if let Some((alo, ahi)) = af.to_interval() {
+                if alo.is_finite() && ahi.is_finite() && iv.0.is_finite() && iv.1.is_finite() {
+                    let lo = iv.0.max(alo);
+                    let hi = iv.1.min(ahi);
+                    if lo <= hi {
+                        return Some((lo, hi));
+                    }
+                }
+            }
+        }
+        Some(iv)
+    }
+
+    /// Evaluates an expression in the Affine-Arithmetic floating-point domain (`c0 + Σ c_i ε_i ± err`),
+    /// tracking linear correlations between shared variables and conservative IEEE-754 rounding error.
+    pub fn eval_affine_float_with_prec(
+        &self,
+        expr: &Expr,
+        self_var: Option<&str>,
+        default_prec: Option<ScalarKind>,
+    ) -> Option<AffineFloat> {
+        let is_f32 = matches!(default_prec, Some(ScalarKind::F32));
+        if matches!(default_prec, Some(ScalarKind::F16 | ScalarKind::BF16)) {
+            return None;
+        }
+        let mut sym_ids: BTreeMap<String, usize> = BTreeMap::new();
+        self.eval_affine_float_rec(expr, self_var, is_f32, &mut sym_ids, 0)
+    }
+
+    fn eval_affine_float_rec(
+        &self,
+        expr: &Expr,
+        self_var: Option<&str>,
+        is_f32: bool,
+        sym_ids: &mut BTreeMap<String, usize>,
+        depth: usize,
+    ) -> Option<AffineFloat> {
+        if depth > 24 {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Float(x) if x.is_finite() => {
+                let v = if is_f32 { (*x as f32) as f64 } else { *x };
+                Some(AffineFloat::constant(v))
+            }
+            ExprKind::Int(n) => {
+                let v = if is_f32 { (*n as f32) as f64 } else { *n as f64 };
+                Some(AffineFloat::constant(v))
+            }
+            ExprKind::Ident(_) | ExprKind::Field { .. } => {
+                let k = expr_var_name(expr, self_var)?;
+                let (lo, hi) = *self.floats.get(&k)?;
+                if !lo.is_finite() || !hi.is_finite() || lo > hi {
+                    return None;
+                }
+                let next_id = sym_ids.len() + 1;
+                let id = *sym_ids.entry(k).or_insert(next_id);
+                AffineFloat::from_interval(lo, hi, id)
+            }
+            ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
+                let a = self.eval_affine_float_rec(inner, self_var, is_f32, sym_ids, depth + 1)?;
+                Some(a.neg())
+            }
+            ExprKind::Binary { op, left, right } => {
+                let a = self.eval_affine_float_rec(left, self_var, is_f32, sym_ids, depth + 1)?;
+                let b = self.eval_affine_float_rec(right, self_var, is_f32, sym_ids, depth + 1)?;
+                match op {
+                    BinOp::Add => a.add(&b, is_f32),
+                    BinOp::Sub => a.sub(&b, is_f32),
+                    BinOp::Mul => a.mul(&b, is_f32),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn eval_abs_float_with_prec_depth(
@@ -3745,5 +3830,197 @@ fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
             None
         }
         _ => None,
+    }
+}
+
+/// First-order Affine-Arithmetic form `center + Σ (coeff_i * ε_i) ± err` (`ε_i ∈ [-1, 1]`, `err >= 0`)
+/// with sound outward IEEE-754 rounding-error envelopes (`F64` or `F32`).
+///
+/// Eliminates the classical interval dependency problem (`x - x == [0, 0]`,
+/// `0.5 * x + 0.5 * (1 - x) == [0.5, 0.5]`) while tracking conservative FP rounding error.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AffineFloat {
+    pub center: f64,
+    pub terms: BTreeMap<usize, f64>,
+    pub err: f64,
+}
+
+impl AffineFloat {
+    pub fn constant(v: f64) -> Self {
+        Self {
+            center: v,
+            terms: BTreeMap::new(),
+            err: 0.0,
+        }
+    }
+
+    pub fn from_interval(lo: f64, hi: f64, noise_id: usize) -> Option<Self> {
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
+            return None;
+        }
+        if lo == hi {
+            return Some(Self::constant(lo));
+        }
+        let center = lo + 0.5 * (hi - lo);
+        let rad = (hi - center).max(center - lo);
+        if !center.is_finite() || !rad.is_finite() {
+            return None;
+        }
+        let mut terms = BTreeMap::new();
+        terms.insert(noise_id, rad);
+        Some(Self {
+            center,
+            terms,
+            err: 0.0,
+        })
+    }
+
+    pub fn radius(&self) -> f64 {
+        let mut r = self.err;
+        for &c in self.terms.values() {
+            r += c.abs();
+        }
+        r
+    }
+
+    pub fn max_rounding_error(&self) -> f64 {
+        self.err
+    }
+
+    pub fn to_interval(&self) -> Option<(f64, f64)> {
+        let r = self.radius();
+        if !self.center.is_finite() || !r.is_finite() {
+            return None;
+        }
+        let lo = self.center - r;
+        let hi = self.center + r;
+        if lo.is_finite() && hi.is_finite() {
+            Some((lo, hi))
+        } else {
+            None
+        }
+    }
+
+    pub fn neg(&self) -> Self {
+        let mut terms = BTreeMap::new();
+        for (&k, &v) in &self.terms {
+            terms.insert(k, -v);
+        }
+        Self {
+            center: -self.center,
+            terms,
+            err: self.err,
+        }
+    }
+
+    fn unit_roundoff(is_f32: bool) -> (f64, f64) {
+        if is_f32 {
+            ((f32::EPSILON as f64) * 0.5, 1.0e-35)
+        } else {
+            (f64::EPSILON * 0.5, 1.0e-300)
+        }
+    }
+
+    pub fn add(&self, other: &Self, is_f32: bool) -> Option<Self> {
+        let center = self.center + other.center;
+        if !center.is_finite() {
+            return None;
+        }
+        let mut terms = self.terms.clone();
+        for (&k, &v) in &other.terms {
+            let entry = terms.entry(k).or_insert(0.0);
+            *entry += v;
+            if *entry == 0.0 {
+                terms.remove(&k);
+            }
+        }
+        // Exact cancellation (`x + (-x)`) with zero prior error produces exact IEEE-754 `0.0`.
+        let exact_zero = center == 0.0 && terms.is_empty() && self.err == 0.0 && other.err == 0.0;
+        let mut err = self.err + other.err;
+        if !exact_zero {
+            let (u, eta) = Self::unit_roundoff(is_f32);
+            let mag = center.abs() + terms.values().map(|v| v.abs()).sum::<f64>() + err;
+            err += 2.0 * u * mag + eta;
+        }
+        if !err.is_finite() {
+            return None;
+        }
+        Some(Self { center, terms, err })
+    }
+
+    pub fn sub(&self, other: &Self, is_f32: bool) -> Option<Self> {
+        self.add(&other.neg(), is_f32)
+    }
+
+    pub fn mul(&self, other: &Self, is_f32: bool) -> Option<Self> {
+        let center = self.center * other.center;
+        if !center.is_finite() {
+            return None;
+        }
+        let mut terms = BTreeMap::new();
+        for (&k, &v) in &self.terms {
+            let scaled = v * other.center;
+            if scaled != 0.0 {
+                *terms.entry(k).or_insert(0.0) += scaled;
+            }
+        }
+        for (&k, &v) in &other.terms {
+            let scaled = v * self.center;
+            if scaled != 0.0 {
+                let e = terms.entry(k).or_insert(0.0);
+                *e += scaled;
+                if *e == 0.0 {
+                    terms.remove(&k);
+                }
+            }
+        }
+        let ra = self.radius();
+        let rb = other.radius();
+        let nonlin = ra * rb;
+        let cross_err = self.center.abs() * other.err + other.center.abs() * self.err;
+        let mut err = nonlin + cross_err;
+        let exact_zero = center == 0.0 && terms.is_empty() && err == 0.0;
+        if !exact_zero {
+            let (u, eta) = Self::unit_roundoff(is_f32);
+            let mag = center.abs() + terms.values().map(|v| v.abs()).sum::<f64>() + err;
+            err += 2.0 * u * mag + eta;
+        }
+        if !err.is_finite() {
+            return None;
+        }
+        Some(Self { center, terms, err })
+    }
+}
+
+#[cfg(test)]
+mod affine_fp_tests {
+    use super::*;
+
+    #[test]
+    fn affine_arithmetic_eliminates_dependency_and_bounds_fp_error() {
+        let mut env = L0Env::default();
+        env.set_float("x", 0.0, 100.0);
+
+        let prog = taut_syntax::parse(
+            "pure fn f(x Float) Float { x - x }\npure fn g(x Float) Float { 0.5 * x + 0.5 * (1.0 - x) }",
+        )
+        .expect("parse");
+        let Item::Fn(f_decl) = &prog.items[0] else { panic!() };
+        let Item::Fn(g_decl) = &prog.items[1] else { panic!() };
+        let x_minus_x = f_decl.body.tail.as_deref().unwrap();
+        let convex = g_decl.body.tail.as_deref().unwrap();
+
+        // Classical interval arithmetic would give `[-100, 100]` for `x - x`; affine gives `[0, 0]`!
+        let (lo, hi) = env.eval_abs_float(x_minus_x, None).expect("eval x - x");
+        assert_eq!(lo, 0.0);
+        assert_eq!(hi, 0.0);
+
+        // Convex combination `0.5*x + 0.5*(1 - x)` collapses to `0.5 ± tiny IEEE-754 rounding error`!
+        let (clo, chi) = env.eval_abs_float(convex, None).expect("eval convex");
+        assert!(clo > 0.499999 && chi < 0.500001, "got [{}, {}]", clo, chi);
+        let af = env
+            .eval_affine_float_with_prec(convex, None, Some(ScalarKind::F64))
+            .expect("affine");
+        assert!(af.max_rounding_error() > 0.0 && af.max_rounding_error() < 1e-12);
     }
 }

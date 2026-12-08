@@ -18,6 +18,135 @@ pub(crate) fn taut_aot_runtime_c() -> &'static str {
     })
 }
 
+/// Composes the Perceus core + AOT extensions WITHOUT `TAUT_PORTABLE_TEXT` (~635 LOC smaller)
+/// for heap/list/record programs that do not call portable text/float-formatting/TautBuf ops.
+pub(crate) fn taut_aot_runtime_core_only_c() -> &'static str {
+    static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMBINED.get_or_init(|| {
+        let core = taut_rt_src::PERCEUS_CORE_C_SRC;
+        let mut s = String::with_capacity(core.len() + TAUT_AOT_CORE_EXT_C.len() + 16);
+        s.push_str(core);
+        s.push('\n');
+        s.push_str(TAUT_AOT_CORE_EXT_C);
+        s
+    })
+}
+
+/// Ultra-minimal ~75-line C11 runtime for pure scalar/static-text executables with zero heap/RC,
+/// OS, sync, net, or systems-core runtime calls (cuts cold `clang` C compile from ~138ms to ~15ms).
+pub(crate) const TAUT_AOT_TINY_SCALAR_RT_C: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    int64_t rc;
+    int64_t tag;
+    int64_t len;
+    int64_t cap;
+    uint64_t rc_mask;
+    int64_t fields[];
+} TautObj;
+
+static int64_t g_reuse = 0;
+static int64_t g_cow = 0;
+static int64_t g_polls = 0;
+static int64_t g_suspends = 0;
+static inline int64_t taut_total_live(void) { return 0; }
+static inline int64_t taut_total_allocs(void) { return 0; }
+
+void taut_trace_push(int64_t fn_name_ptr, int64_t file_ptr, int64_t line) {
+    (void)fn_name_ptr; (void)file_ptr; (void)line;
+}
+void taut_trace_pop(void) {}
+
+int64_t taut_rt_panic(int64_t msg_obj, int64_t file_ptr, int64_t line) {
+    const char* file = file_ptr ? (const char*)(uintptr_t)file_ptr : "<unknown>";
+    if (msg_obj != 0) {
+        TautObj* s = (TautObj*)(uintptr_t)msg_obj;
+        fprintf(stderr, "TAUT PANIC: %.*s at %s:%lld\n", (int)s->len, (const char*)s->fields, file, (long long)line);
+    } else {
+        fprintf(stderr, "TAUT PANIC at %s:%lld\n", file, (long long)line);
+    }
+    fflush(stderr);
+    exit(101);
+    return 0;
+}
+
+void taut_rt_assert_fail(int64_t line) {
+    fprintf(stderr, "TAUT ASSERTION FAILED at <unknown>:%lld\n", (long long)line);
+    fflush(stderr);
+    exit(1);
+}
+
+void taut_rt_overflow_trap(int64_t line) {
+    fprintf(stderr, "TAUT INTEGER OVERFLOW TRAP at <unknown>:%lld\n", (long long)line);
+    fflush(stderr);
+    exit(1);
+}
+
+int64_t taut_rt_print_int(int64_t v) {
+    printf("%lld\n", (long long)v);
+    fflush(stdout);
+    return v;
+}
+
+int64_t taut_rt_print_float(int64_t bits) {
+    union { double d; int64_t i; } u;
+    u.i = bits;
+    double d = (u.d == 0.0) ? 0.0 : u.d;
+    printf("%.15g\n", d);
+    fflush(stdout);
+    return 0;
+}
+
+int64_t taut_rt_print_bool(int64_t v) {
+    fputs(v ? "true\n" : "false\n", stdout);
+    fflush(stdout);
+    return 0;
+}
+
+int64_t taut_rt_print_text(int64_t s) {
+    if (s != 0) {
+        TautObj* hdr = (TautObj*)(uintptr_t)s;
+        if (hdr->len > 0) fwrite((const void*)hdr->fields, 1, (size_t)hdr->len, stdout);
+    }
+    fputc('\n', stdout);
+    fflush(stdout);
+    return 0;
+}
+
+int64_t taut_rt_print_int_part(int64_t v) {
+    printf("%lld ", (long long)v);
+    return v;
+}
+
+int64_t taut_rt_print_float_part(int64_t bits) {
+    union { double d; int64_t i; } u;
+    u.i = bits;
+    double d = (u.d == 0.0) ? 0.0 : u.d;
+    printf("%.15g ", d);
+    return 0;
+}
+
+int64_t taut_rt_print_bool_part(int64_t v) {
+    fputs(v ? "true " : "false ", stdout);
+    return 0;
+}
+
+int64_t taut_rt_print_text_part(int64_t s) {
+    if (s != 0) {
+        TautObj* hdr = (TautObj*)(uintptr_t)s;
+        if (hdr->len > 0) fwrite((const void*)hdr->fields, 1, (size_t)hdr->len, stdout);
+    }
+    fputc(' ', stdout);
+    return 0;
+}
+
+extern int64_t taut_fn_main(void);
+"#;
+
 pub(crate) const TAUT_AOT_MAIN_STATS_C: &str = r#"
 int main(void) {
     int64_t res = taut_fn_main();
@@ -123,7 +252,7 @@ int main(int argc, char** argv) {{
 
 pub(crate) const TAUT_AOT_OS_C: &str = taut_rt_src::OS_C_SRC;
 
-pub(crate) const TAUT_AOT_HTTP_C: &str = include_str!("../runtime/c/taut_aot_http.c");
+pub(crate) const TAUT_AOT_HTTP_C: &str = taut_rt_src::HTTP_C_SRC;
 
 
 pub(crate) const TAUT_NONATOMIC_RC_IR_HELPERS: &str = include_str!("../runtime/ir/nonatomic_rc_helpers.ll");

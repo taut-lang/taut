@@ -4,35 +4,51 @@
 //! Purely depends on `taut-syntax` and `taut-mir` (zero circular dependency with
 //! `taut-verify`'s typechecker; 100% `wasm32-unknown-unknown` compatible).
 
+pub mod dep_kernel;
 pub mod diag;
 pub mod ghost;
 pub mod l0;
+pub mod lean4;
 pub mod mir_verify;
 pub(crate) mod mir_verify_ext;
 pub mod modelcheck;
 pub mod proof_kernel;
+pub mod sep_logic;
 pub mod smt;
 pub mod sync_solver;
+pub mod tactic;
 
+pub use dep_kernel::{
+    CtorDecl, DEP_KERNEL_CERT_FORMAT, DefDecl, DepKernelCertBundle, EnvEntry, InductiveDecl,
+    KernelDecl, KernelEnv, KernelError, Level, LocalCtx, RecursorInfo, RecursorRule, Term,
+    compute_dep_kernel_bundle_sha256, export_dep_kernel_bundle, verify_dep_kernel_bundle_dir,
+};
 pub use diag::{CastVerdict, Diagnostic, ProofRecord, ProofTier};
+pub use l0::AffineFloat;
+pub use lean4::{
+    LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportOutput, Lean4Manifest, Lean4ObligationEntry,
+    Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,
+    verify_lean4_certificates_dir, write_lean4_export_dir,
+};
 pub use mir_verify::{
     HybridVerifySummary, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,
     run_mir_hybrid_pass, verify_program_via_mir, verify_program_via_mir_m5,
 };
 pub use modelcheck::{
-    FairnessConstraint, FairnessKind, LabeledEdge, LassoCounterexample, LivenessCheckResult,
-    ModelCheckCaseResult, ModelCheckSuiteReport, ModelCheckVerdict, TraceEvent,
-    TraceRefinementReport, check_builtin_liveness, check_liveness_leads_to,
-    check_program_protocols, export_program_quint_specs, export_program_tla_specs,
-    export_quint_specs, export_tla_specs, find_fair_liveness_counterexample,
-    render_program_quint_specs, render_program_tla_specs, replay_trace_jsonl_file,
-    run_all_protocol_checks, verify_runtime_trace,
+    DporConfig, DporReport, DporStep, FairnessConstraint, FairnessKind, LabeledEdge,
+    LassoCounterexample, LivenessCheckResult, ModelCheckCaseResult, ModelCheckSuiteReport,
+    ModelCheckVerdict, TraceEvent, TraceRefinementReport, check_builtin_liveness,
+    check_liveness_leads_to, check_program_protocols, explore_concurrent_dpor,
+    export_program_quint_specs, export_program_tla_specs, export_quint_specs, export_tla_specs,
+    find_fair_liveness_counterexample, render_program_quint_specs, render_program_tla_specs,
+    replay_trace_jsonl_file, run_all_protocol_checks, verify_runtime_trace,
 };
 pub use proof_kernel::{
-    FarkasLinearLe, KERNEL_PROOF_FORMAT, KernelCmp, KernelProofBundle, KernelProofCert, KernelRule,
-    build_kernel_proof_bundle, build_kernel_proof_bundle_with_witnesses, compute_kernel_cert_sha256,
-    export_kernel_proof_bundle, export_kernel_proof_bundle_with_witnesses, verify_kernel_cert,
-    verify_kernel_proof_bundle_dir, verify_kernel_rule,
+    FarkasLinearLe, KERNEL_PROOF_FORMAT, KernelBvOp, KernelCmp, KernelProofBundle, KernelProofCert,
+    KernelRule, build_kernel_proof_bundle, build_kernel_proof_bundle_with_witnesses,
+    compute_kernel_cert_sha256, export_kernel_proof_bundle,
+    export_kernel_proof_bundle_with_witnesses, verify_kernel_cert, verify_kernel_proof_bundle_dir,
+    verify_kernel_rule,
 };
 pub use smt::{
     ExportedProofCert, ProofAuditReport, begin_proof_recording, end_proof_recording,
