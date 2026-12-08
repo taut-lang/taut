@@ -1,0 +1,108 @@
+// Hero Case · Distributed Systems: Multi-Repo Assume-Guarantee Role Contracts + Seeded DST Replay
+//
+// Demonstrates how independent services verify against a shared protocol contract (`InventoryRole`)
+// via Liskov interface refinement and then replay exact production structs under seeded packet drops,
+// duplicates, reordering, and network partitions via `std.testing.sim`.
+//
+// Run: taut test examples/distributed/multirepo_order_sim.taut
+
+import std.testing.sim
+
+pub record ReserveCmd {
+    req_id Int where self > 0
+    qty    Int where self > 0
+}
+
+pub record ReserveAck {
+    req_id    Int where self > 0
+    accepted  Bool
+    remaining Int where self >= 0
+}
+
+pub interface InventoryRole {
+    fn handle_reserve(inout self, cmd ReserveCmd) ReserveAck
+        requires cmd.qty > 0 && cmd.req_id > 0
+        ensures result.remaining >= 0 && result.req_id == cmd.req_id
+}
+
+pub record InventoryService {
+    avail        Int
+    reserved     Int
+    total        Int
+    last_seen_id Int
+} where avail >= 0 && reserved >= 0 && avail + reserved == total
+
+impl InventoryRole for InventoryService {
+    pub fn handle_reserve(inout self, cmd ReserveCmd) ReserveAck
+        requires cmd.qty > 0 && cmd.req_id > 0
+        ensures result.remaining >= 0 && result.req_id == cmd.req_id
+    {
+        // Idempotent deduplication absorbs network duplicates & rolling-upgrade retries
+        if cmd.req_id <= self.last_seen_id {
+            return ReserveAck {
+                req_id = cmd.req_id,
+                accepted = true,
+                remaining = self.avail,
+            }
+        }
+        if cmd.qty <= self.avail {
+            self.last_seen_id = cmd.req_id
+            self.avail -= cmd.qty
+            self.reserved += cmd.qty
+            ReserveAck {
+                req_id = cmd.req_id,
+                accepted = true,
+                remaining = self.avail,
+            }
+        } else {
+            ReserveAck {
+                req_id = cmd.req_id,
+                accepted = false,
+                remaining = self.avail,
+            }
+        }
+    }
+}
+
+@test
+fn test_assume_guarantee_and_dst_fault_injection() {
+    let faults = sim.SimFaultConfig.custom(15, 50, 6)
+    var cluster = sim.SimCluster.new(20260401, faults)
+    var inv = InventoryService { avail = 100, reserved = 0, total = 100, last_seen_id = 0 }
+
+    // Order service issues 12 reserve commands (each retried twice over a lossy/duplicating network)
+    var id = 1
+    while id <= 12 {
+        cluster.send(1, 2, id, 10)
+        cluster.send(1, 2, id, 10)
+        id += 1
+    }
+
+    // Inject transient network partition, drop traffic, then heal
+    cluster.partition(1, 2)
+    cluster.send(1, 2, 13, 10)
+    cluster.heal()
+    cluster.send(1, 2, 13, 10)
+
+    var accepted_acks = 0
+    while cluster.pending_count() > 0 {
+        match cluster.step() {
+            Some(pkt) => {
+                if pkt.kind > 0 && pkt.payload > 0 {
+                    let cmd = ReserveCmd { req_id = pkt.kind, qty = pkt.payload }
+                    let ack = inv.handle_reserve(cmd)
+                    if ack.accepted {
+                        accepted_acks += 1
+                    }
+                    // Conservation holds at EVERY virtual-clock delivery step
+                    assert inv.avail + inv.reserved == inv.total
+                    assert inv.avail >= 0 && inv.reserved >= 0
+                }
+            }
+            None => {}
+        }
+    }
+    assert accepted_acks > 0
+    assert inv.avail + inv.reserved == 100
+    assert inv.reserved <= 100
+}

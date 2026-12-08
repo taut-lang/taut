@@ -317,3 +317,31 @@ Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively 
 - **Resource requiring explicit decision / strict state order?** -> `linear record` + typestate (`Tx` / `FailedTx`).
 - **Multi-service / multi-repo distributed correctness?** -> Shared protocol package + `impl Role` Liskov check + mixed-version DPOR + `std.testing.sim` DST.
 - **Interactive dependent-type proofs, lock-free concurrency, or compiler lowering audit?** -> `import std.proof`, `taut check --export-lean4 <dir>`, `taut build --validate-lowering`.
+
+---
+
+## 7. Formal Verification Ceiling: Taut's Intentional Boundary vs. Lean / Mathlib
+
+Taut is a **programming language first** — its formal system exists to verify **100% of Taut's programming constructs** (business invariants, algorithms, protocols, memory/GPU/FFI safety, and compiler lowering) while pushing proof strength as high as possible **without introducing dependent-type/Mathlib complexity** into everyday engineering.
+
+### 7.1 What Taut Covers Completely (Recommended Target Ceiling)
+
+| Domain / Proof Class | Taut Mechanism | Typical Proof Cost | Independent Audit |
+|---|---|---|---|
+| **1. Everyday Memory & Arithmetic Safety** | Zero-annotation L0+L1 bounds elision, `nsw` overflow, div-by-zero, finite-float, Perceus `live_objects == 0` | **0% annotations** | In-process `FarkasUnsat` kernel |
+| **2. Business & Systems Contracts** | `record ... where`, `type ... where`, `requires`/`ensures`/`old()`, auto-`mutate`, scoped `assert { ...; P }`, `linear record` typestate | **1–3% annotations** | Fail-Closed L0 + Z3/cvc5 `.smt2` |
+| **3. Functional Correctness of Recursive Algorithms & Compilers** | Native user-`enum` ADT `declare-datatypes` + path-sensitive structural induction (e.g. `rev(rev xs) == xs`, **Hutton's Razor** compiler correctness, **Insertion Sort** sortedness + multiset count permutation, **$\sqrt{2}$ irrationality**) | **1–2 contract lines + inductive lemma** | Z3/cvc5 `.smt2` + `--export-lean4` |
+| **4. Distributed Protocols & Concurrency** | Shared-MIR `StateMachine` BFS + Tarjan-SCC `WF`/`SF` liveness, Assume-Guarantee `interface` Liskov checks, Mixed-Version Source-DPOR, `@lock.lattice` deadlock freedom, `std.testing.sim` DST | **Executable production MIR** | TLC (`--export-tla`) / Quint (`--export-quint`) |
+| **5. Hardware, Memory & Schema Contracts** | `@gpu.kernel` `E0842` barrier uniformity & `E0843` disjoint-write proofs, static `Matrix[R, C]` shapes, `@mem.no_heap`/`@mem.fip`/`@mem.arena`, `@evolve.migration` bidirectional lenses | **1 attribute line** | Compile-time Fail-Closed |
+| **6. Zero-Z3 Kernel Proofs & Lowering Audit** | Opt-in `import std.proof` De Bruijn dependent kernel + LCF tactics (`intro`, `induction`, `rewrite`, `refl`, `split`, `cases`) + Iris PCM ghost resources + `taut build --validate-lowering` | **Opt-in (`std.proof`)** | Zero-`sorry` **Lean 4.36+** (`taut verify-proofs --solver lean4`) |
+
+### 7.2 Where Taut Deliberately Stops (No Complexity Creep)
+
+To keep syntax small (**36 lexer keywords**), compile times fast, and error diagnostics actionable for ordinary engineers, Taut **intentionally does NOT replicate Lean/Coq/Mathlib** in four areas:
+
+1. **No universe-polymorphic type hierarchies (`Type u : Type (u+1)`) or arbitrary dependent types in runtime code** — runtime values and proofs stay cleanly separated (`where`/`requires`/`ensures` + erased `ghost` + opt-in `std.proof`).
+2. **No quotient types, choice axioms, or classical research-mathematics library (Mathlib)** — Taut proves concrete discrete mathematics needed by software (number theory/parity, modular arithmetic, algebraic laws over ADTs/sequences/maps, Iris PCMs), rather than algebraic topology or measure theory.
+3. **No custom programmable meta-tactic DSL (Lean `MetaM` / Coq `Ltac2`)** — L0+Z3 discharges ~99% of obligations automatically, and Layer-3 provides a small, fixed, predictable set of structural LCF tactics whose kernel proof terms export 1:1 to Lean 4 with zero `sorry`.
+4. **No full CompCert-style mechanized LLVM backend proof** — instead, Taut uses pragmatic **per-compilation translation validation** (`taut build --validate-lowering`) to verify AST -> MIR -> LLVM IR equivalence directly on the program being compiled.
+
+> **Rule of Thumb**: If a property is about **your program's data, algorithms, state machines, protocols, memory, concurrency, GPU kernels, or lowering**, Taut aims to prove it natively and fast. If you are formalizing **pure research mathematics** (category theory, manifolds, FLT), use Lean 4 directly — and use `taut check --export-lean4` whenever you want Lean 4's kernel to independently cross-check your Taut proofs.

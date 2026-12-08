@@ -1,0 +1,315 @@
+// Hero Case · Formal Proofs & Compiler Verification (Lean-Strength Proofs in Taut)
+//
+// Proves five classic formal-methods benchmarks natively in Taut — zero `sorry`:
+//   1. Irrationality of sqrt(2): no positive integers p, q with !(2|p && 2|q) satisfy p^2 == 2*q^2
+//   2. Recursive List ADT induction: `irev(irev(xs)) == xs`
+//   3. Hutton's Razor Stack-Machine Compiler Correctness: `exec(compile(e), s) == IList.ICons(aeval(e), s)`
+//   4. Insertion Sort Full Functional Correctness: BOTH `is_sorted(isort(xs))` AND multiset permutation
+//      `icount(isort(xs), k) == icount(xs, k)` for every key `k`
+//   5. Layer-3 Zero-Z3 De Bruijn Kernel Peano Arithmetic (`import std.proof`) exportable to Lean 4.36+
+//      with 0 `sorry` via `taut check --export-lean4 /tmp/lean_out examples/formal_proofs/math_and_compiler_proofs.taut`
+//
+// Run: taut check examples/formal_proofs/math_and_compiler_proofs.taut
+//      taut test  examples/formal_proofs/math_and_compiler_proofs.taut
+
+import std.proof
+
+// =========================================================================
+// 1. Classical Mathematics: Irrationality of sqrt(2) (Z3 NIA + Parity)
+// =========================================================================
+
+pub pure fn sqrt2_even_step(p Int, q Int)
+    requires p > 0 && q > 0
+    requires p * p == 2 * q * q
+    ensures p % 2 == 0 && q % 2 == 0
+{
+    assert p % 2 == 0
+    assert (p / 2) * 2 == p
+    assert q % 2 == 0
+}
+
+pub pure fn sqrt2_irrational(p Int, q Int)
+    requires p > 0 && q > 0
+    requires !(p % 2 == 0 && q % 2 == 0)
+    ensures p * p != 2 * q * q
+{}
+
+// =========================================================================
+// 2. Recursive User-ADT Induction: List Reversal (`irev(irev(xs)) == xs`)
+// =========================================================================
+
+pub enum IList {
+    INil
+    ICons(Int, IList)
+}
+
+pub pure fn iappend(xs IList, ys IList) IList {
+    match xs {
+        IList.INil => ys
+        IList.ICons(h, t) => IList.ICons(h, iappend(t, ys))
+    }
+}
+
+pub pure fn irev(xs IList) IList {
+    match xs {
+        IList.INil => IList.INil
+        IList.ICons(h, t) => iappend(irev(t), IList.ICons(h, IList.INil))
+    }
+}
+
+pub pure fn lemma_iappend_nil(xs IList)
+    ensures iappend(xs, IList.INil) == xs
+{
+    match xs {
+        IList.INil => {}
+        IList.ICons(_, t) => lemma_iappend_nil(t)
+    }
+}
+
+pub pure fn lemma_iappend_assoc(xs IList, ys IList, zs IList)
+    ensures iappend(iappend(xs, ys), zs) == iappend(xs, iappend(ys, zs))
+{
+    match xs {
+        IList.INil => {}
+        IList.ICons(_, t) => lemma_iappend_assoc(t, ys, zs)
+    }
+}
+
+pub pure fn lemma_irev_append(xs IList, ys IList)
+    ensures irev(iappend(xs, ys)) == iappend(irev(ys), irev(xs))
+{
+    match xs {
+        IList.INil => lemma_iappend_nil(irev(ys))
+        IList.ICons(h, t) => {
+            lemma_irev_append(t, ys)
+            lemma_iappend_assoc(irev(ys), irev(t), IList.ICons(h, IList.INil))
+        }
+    }
+}
+
+pub pure fn theorem_irev_involutive(xs IList)
+    ensures irev(irev(xs)) == xs
+{
+    match xs {
+        IList.INil => {}
+        IList.ICons(h, t) => {
+            lemma_irev_append(irev(t), IList.ICons(h, IList.INil))
+            theorem_irev_involutive(t)
+        }
+    }
+}
+
+// =========================================================================
+// 3. Hutton's Razor Stack-Machine Compiler Correctness
+// =========================================================================
+
+pub enum AExpr {
+    ALit(Int)
+    AAdd(AExpr, AExpr)
+}
+
+pub enum Op {
+    OpPush(Int)
+    OpAdd
+}
+
+pub enum Code {
+    CNil
+    CCons(Op, Code)
+}
+
+pub pure fn cappend(c1 Code, c2 Code) Code {
+    match c1 {
+        Code.CNil => c2
+        Code.CCons(op, rest) => Code.CCons(op, cappend(rest, c2))
+    }
+}
+
+pub pure fn aeval(e AExpr) Int {
+    match e {
+        AExpr.ALit(n) => n
+        AExpr.AAdd(l, r) => aeval(l) + aeval(r)
+    }
+}
+
+pub pure fn compile(e AExpr) Code {
+    match e {
+        AExpr.ALit(n) => Code.CCons(Op.OpPush(n), Code.CNil)
+        AExpr.AAdd(l, r) => cappend(compile(l), cappend(compile(r), Code.CCons(Op.OpAdd, Code.CNil)))
+    }
+}
+
+pub pure fn exec(c Code, stk IList) IList {
+    match c {
+        Code.CNil => stk
+        Code.CCons(op, rest) => match op {
+            Op.OpPush(n) => exec(rest, IList.ICons(n, stk))
+            Op.OpAdd => match stk {
+                IList.ICons(b, s1) => match s1 {
+                    IList.ICons(a, s2) => exec(rest, IList.ICons(a + b, s2))
+                    IList.INil => exec(rest, stk)
+                }
+                IList.INil => exec(rest, stk)
+            }
+        }
+    }
+}
+
+pub pure fn lemma_exec_append(c1 Code, c2 Code, s IList)
+    ensures exec(cappend(c1, c2), s) == exec(c2, exec(c1, s))
+{
+    match c1 {
+        Code.CNil => {}
+        Code.CCons(op, rest) => match op {
+            Op.OpPush(n) => lemma_exec_append(rest, c2, IList.ICons(n, s))
+            Op.OpAdd => match s {
+                IList.ICons(b, s1) => match s1 {
+                    IList.ICons(a, s2) => lemma_exec_append(rest, c2, IList.ICons(a + b, s2))
+                    IList.INil => lemma_exec_append(rest, c2, s)
+                }
+                IList.INil => lemma_exec_append(rest, c2, s)
+            }
+        }
+    }
+}
+
+pub pure fn theorem_compiler_correct(e AExpr, s IList)
+    ensures exec(compile(e), s) == IList.ICons(aeval(e), s)
+{
+    match e {
+        AExpr.ALit(_) => {}
+        AExpr.AAdd(l, r) => {
+            lemma_exec_append(compile(l), cappend(compile(r), Code.CCons(Op.OpAdd, Code.CNil)), s)
+            theorem_compiler_correct(l, s)
+            lemma_exec_append(compile(r), Code.CCons(Op.OpAdd, Code.CNil), IList.ICons(aeval(l), s))
+            theorem_compiler_correct(r, IList.ICons(aeval(l), s))
+        }
+    }
+}
+
+// =========================================================================
+// 4. Insertion Sort Full Correctness (Sortedness + Multiset Permutation)
+// =========================================================================
+
+pub pure fn is_sorted(xs IList) Bool {
+    match xs {
+        IList.INil => true
+        IList.ICons(x, rest) => match rest {
+            IList.INil => true
+            IList.ICons(y, _) => x <= y && is_sorted(rest)
+        }
+    }
+}
+
+pub pure fn insert_sorted(x Int, xs IList) IList {
+    match xs {
+        IList.INil => IList.ICons(x, IList.INil)
+        IList.ICons(y, ys) => if x <= y { IList.ICons(x, IList.ICons(y, ys)) } else { IList.ICons(y, insert_sorted(x, ys)) }
+    }
+}
+
+pub pure fn isort(xs IList) IList {
+    match xs {
+        IList.INil => IList.INil
+        IList.ICons(x, ys) => insert_sorted(x, isort(ys))
+    }
+}
+
+pub pure fn icount(xs IList, k Int) Int {
+    match xs {
+        IList.INil => 0
+        IList.ICons(x, rest) => if x == k { 1 + icount(rest, k) } else { icount(rest, k) }
+    }
+}
+
+pub pure fn lemma_insert_sorted(x Int, xs IList)
+    requires is_sorted(xs)
+    ensures is_sorted(insert_sorted(x, xs))
+{
+    match xs {
+        IList.INil => {}
+        IList.ICons(y, ys) => if x <= y {} else { lemma_insert_sorted(x, ys) }
+    }
+}
+
+pub pure fn theorem_isort_sorted(xs IList)
+    ensures is_sorted(isort(xs))
+{
+    match xs {
+        IList.INil => {}
+        IList.ICons(x, ys) => {
+            theorem_isort_sorted(ys)
+            lemma_insert_sorted(x, isort(ys))
+        }
+    }
+}
+
+pub pure fn lemma_insert_count(x Int, xs IList, k Int)
+    ensures icount(insert_sorted(x, xs), k) == icount(xs, k) + (if x == k { 1 } else { 0 })
+{
+    match xs {
+        IList.INil => {}
+        IList.ICons(y, ys) => if x <= y {} else { lemma_insert_count(x, ys, k) }
+    }
+}
+
+pub pure fn theorem_isort_permutation(xs IList, k Int)
+    ensures icount(isort(xs), k) == icount(xs, k)
+{
+    match xs {
+        IList.INil => {}
+        IList.ICons(x, ys) => {
+            theorem_isort_permutation(ys, k)
+            lemma_insert_count(x, isort(ys), k)
+        }
+    }
+}
+
+// =========================================================================
+// 5. Layer-3 Zero-Z3 De Bruijn Kernel Proofs (0-`sorry` Lean 4.36 Export!)
+// =========================================================================
+
+pub fn kernel_add_zero_right(n Int)
+    ensures n + 0 == n
+{
+    by {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub fn kernel_add_succ_right(a Int, b Int)
+    ensures a + (b + 1) == (a + b) + 1
+{
+    by {
+        intro a
+        intro b
+        induction a
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+@test
+fn test_verified_compiler_and_isort_execution() {
+    // Execute the exact proved Hutton's Razor compiler & Insertion Sort!
+    let expr = AExpr.AAdd(AExpr.ALit(17), AExpr.AAdd(AExpr.ALit(20), AExpr.ALit(5)))
+    assert aeval(expr) == 42
+    let res_stk = exec(compile(expr), IList.INil)
+    let top = match res_stk {
+        IList.ICons(v, _) => v
+        IList.INil => -1
+    }
+    assert top == 42
+
+    let unsorted = IList.ICons(5, IList.ICons(2, IList.ICons(8, IList.ICons(2, IList.INil))))
+    let sorted = isort(unsorted)
+    assert is_sorted(sorted)
+    assert icount(sorted, 2) == 2
+    assert icount(sorted, 5) == 1
+    assert icount(sorted, 8) == 1
+}

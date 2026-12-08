@@ -1,0 +1,66 @@
+// Hero Case · Edge & WebAssembly (Wasm32 / Wasm64 Freestanding):
+// Zero-Heap Deterministic Telemetry Rate-Limiter & Checksum Filter
+//
+// Host test: taut test examples/embedded/wasm64_edge_filter.taut
+// Wasm32:    taut build --target wasm32-freestanding --lib obj -o /tmp/edge32.o examples/embedded/wasm64_edge_filter.taut
+// Wasm64:    taut build --target wasm64-freestanding --lib obj -o /tmp/edge64.o examples/embedded/wasm64_edge_filter.taut
+
+import std.mem
+
+pub record TokenBucket {
+    tokens   Int
+    capacity Int
+} where capacity > 0 && tokens >= 0 && tokens <= capacity
+
+impl TokenBucket {
+    pub pure fn new(cap Int where self > 0) TokenBucket {
+        TokenBucket { tokens = cap, capacity = cap }
+    }
+
+    @mem.no_heap
+    pub fn allow(inout self, cost Int) Bool
+        requires cost > 0
+    {
+        if cost > self.tokens {
+            return false
+        }
+        self.tokens -= cost
+        true
+    }
+
+    @mem.no_heap
+    pub fn refill(inout self, delta Int)
+        requires delta >= 0
+    {
+        let next = self.tokens + delta
+        if next > self.capacity {
+            self.tokens = self.capacity
+        } else {
+            self.tokens = next
+        }
+    }
+}
+
+/// Zero-heap deterministic streaming packet digest across `n` synthetic words.
+@mem.no_heap
+pub pure fn edge_packet_digest(seed Int, n Int where 0 <= self && self <= 4096) Int {
+    var h = seed ^ 0x9e3779b9
+    var i = 0
+    while i < n {
+        h = (h ^ (i * 131 + 17)) * 1103515245 + 12345
+        i += 1
+    }
+    h
+}
+
+@test
+fn test_wasm_edge_bucket_and_digest() {
+    var b = TokenBucket.new(100)
+    assert b.allow(40)
+    assert b.tokens == 60
+    assert !b.allow(80)
+    assert b.tokens == 60
+    b.refill(500)
+    assert b.tokens == 100
+    assert edge_packet_digest(7, 64) == edge_packet_digest(7, 64)
+}

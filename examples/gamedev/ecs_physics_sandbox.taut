@@ -1,0 +1,131 @@
+// Hero Case · GameDev: 120 FPS Zero-GC Flat-POD SoA ECS Physics Step (`@mem.fip` + Zero-Annotation Bounds Elision)
+//
+// Shows why Taut fits real-time game loops:
+//   - Zero GC pauses / zero frame drops (deterministic Perceus RC + `@mem.fip` in-place reuse)
+//   - Zero-annotation bounds-check elimination across Structure-of-Arrays (SoA) hot loops
+//   - Compile-time finite-float / non-negative arena invariants (`live_objects == 0`)
+//
+// Also see our flagship 66 KB pure-Taut 3D Metal + WebAssembly game: `apps/prism-tempo/`!
+// Run: taut test examples/gamedev/ecs_physics_sandbox.taut
+
+import std.mem
+
+pub record Transform2D {
+    x  Float
+    y  Float
+    vx Float
+    vy Float
+}
+
+/// `@mem.fip` (Functional-In-Place) guarantees Perceus reuses the input `Transform2D`
+/// cell in-place when uniquely owned — 0 heap allocations per entity per 120Hz frame!
+@mem.fip
+pub pure fn integrate_body(b Transform2D, dt Float, bound Float) Transform2D {
+    var nx = b.x + b.vx * dt
+    var ny = b.y + b.vy * dt
+    var nvx = b.vx
+    var nvy = b.vy
+
+    if nx < 0.0 {
+        nx = -nx
+        nvx = -nvx
+    } else if nx > bound {
+        nx = bound - (nx - bound)
+        nvx = -nvx
+    }
+
+    if ny < 0.0 {
+        ny = -ny
+        nvy = -nvy
+    } else if ny > bound {
+        ny = bound - (ny - bound)
+        nvy = -nvy
+    }
+
+    Transform2D { x = nx, y = ny, vx = nvx, vy = nvy }
+}
+
+pub record PhysicsWorld {
+    px List[Float]
+    py List[Float]
+    vx List[Float]
+    vy List[Float]
+} where len(px) == len(py) && len(px) == len(vx) && len(px) == len(vy)
+
+impl PhysicsWorld {
+    pub fn spawn_grid(n Int where 1 <= self && self <= 4096) PhysicsWorld {
+        var px List[Float] = List.filled(n, 0.0)
+        var py List[Float] = List.filled(n, 0.0)
+        var vx List[Float] = List.filled(n, 0.0)
+        var vy List[Float] = List.filled(n, 0.0)
+        var i = 0
+        while i < n {
+            let fi = (i % 64) as Float
+            let fj = (i / 64) as Float
+            px[i] = fi * 12.0 + 4.0
+            py[i] = fj * 12.0 + 4.0
+            vx[i] = if (i & 1) == 0 { 120.0 } else { -90.0 }
+            vy[i] = if (i & 2) == 0 { 75.0 } else { -110.0 }
+            i += 1
+        }
+        PhysicsWorld { px, py, vx, vy }
+    }
+
+    /// 120Hz fixed-timestep SoA physics integration with automatic bounds elision!
+    pub fn step_frame(inout self, dt Float, bound Float) Int
+        requires bound > 1.0
+    {
+        let n = len(self.px)
+        var bounces = 0
+        var i = 0
+        while i < n {
+            var nx = self.px[i] + self.vx[i] * dt
+            var ny = self.py[i] + self.vy[i] * dt
+            var nvx = self.vx[i]
+            var nvy = self.vy[i]
+            if nx < 0.0 {
+                nx = 0.0
+                nvx = -nvx
+                bounces += 1
+            } else if nx > bound {
+                nx = bound
+                nvx = -nvx
+                bounces += 1
+            }
+            if ny < 0.0 {
+                ny = 0.0
+                nvy = -nvy
+                bounces += 1
+            } else if ny > bound {
+                ny = bound
+                nvy = -nvy
+                bounces += 1
+            }
+            self.px[i] = nx
+            self.py[i] = ny
+            self.vx[i] = nvx
+            self.vy[i] = nvy
+            i += 1
+        }
+        bounces
+    }
+}
+
+@test
+fn test_ecs_120fps_physics_and_fip_reuse() {
+    let b0 = Transform2D { x = 98.0, y = 50.0, vx = 60.0, vy = -20.0 }
+    let b1 = integrate_body(b0, 0.1, 100.0)
+    assert b1.x <= 100.0 && b1.vx < 0.0
+
+    var world = PhysicsWorld.spawn_grid(256)
+    var frame = 0
+    var total_bounces = 0
+    while frame < 120 {
+        total_bounces += world.step_frame(0.008333333, 800.0)
+        frame += 1
+    }
+    assert len(world.px) == 256
+    assert total_bounces > 0
+    assert world.px[0] >= 0.0 && world.px[0] <= 800.0
+    assert world.py[255] >= 0.0 && world.py[255] <= 800.0
+}

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Taut Cookbook: 11 practical copy-ready recipes for refinement types, executable StateMachine + ghost proofs, WF/SF liveness, zero-GC systems, GPU kernels, schema evolution lenses, PyTorch-style std/nn Transformers, Llama inference & training, and Python interop.">
+  <meta name="description" content="Taut Cookbook (Python Cookbook style): From-X-to-Taut Rosetta, Part I Everyday Engineering recipes (text, collections, JSON/CSV, errors, files/crypto, concurrency, HTTP/testing), and Part II Advanced recipes (business contracts, linear Tx, distributed DST/DPOR/C10K, ESP32/Wasm64, GameDev ECS, GPUI, GPU/PyTorch/Llama, and Lean 4 proofs).">
   <meta name="theme-color" content="#f8f7f3">
   <title>Cookbook — Taut</title>
   <link rel="icon" href="../mark.png" type="image/png">
@@ -44,33 +44,361 @@
   </header>
 
   <main id="main" class="container guide-layout">
-    <aside class="guide-aside" aria-label="Cookbook recipes">
+    <aside class="guide-aside" aria-label="Cookbook chapters">
       <nav>
-        <h2>Recipes</h2>
-        <a href="#refinements">1. Dependent Date &amp; Refinements</a>
-        <a href="#state-machine">2. StateMachine + ghost Proof</a>
-        <a href="#ghost-e0703">3. Enforcing Ghost Non-Interference</a>
-        <a href="#liveness">4. WF vs SF Crash-Loop Liveness</a>
-        <a href="#zero-gc">5. Zero-GC @ffi.repr(C) &amp; @mem.no_heap</a>
-        <a href="#gpu">6. Single-Source @gpu.kernel GPU</a>
-        <a href="#evolution">7. Lossless Schema Evolution Lens</a>
-        <a href="#locks-ffi">8. Lock Lattice &amp; Polyglot FFI</a>
-        <a href="#pytorch-nn">9. PyTorch-Style Transformer (std/nn)</a>
-        <a href="#llama-llm">10. Llama-3 Inference, LoRA &amp; Training</a>
-        <a href="#python-interop">11. Calling Python &amp; Zero-Copy NumPy</a>
-        <a href="#python-wheel">12. PEP 703 No-GIL Wheel &amp; 0-Annot. Safety</a>
+        <h2>Quick Rosetta</h2>
+        <a href="#rosetta">From Python / Go / Rust / TS</a>
+
+        <h2 style="margin-top:1rem;">Part I · Everyday</h2>
+        <a href="#part1-text">1. Text, F-Strings &amp; Regex</a>
+        <a href="#part1-collections">2. Collections, Map &amp; Sorting</a>
+        <a href="#part1-data">3. JSON, CSV &amp; Serde</a>
+        <a href="#part1-errors">4. Errors (<code>?</code>) &amp; RAII <code>Drop</code></a>
+        <a href="#part1-io">5. Files, Env &amp; Crypto/JWT</a>
+        <a href="#part1-concurrency">6. Threads, Channels &amp; Atomics</a>
+        <a href="#part1-http-test">7. HTTP Server &amp; <code>@test</code></a>
+
+        <h2 style="margin-top:1rem;">Part II · Advanced</h2>
+        <a href="#refinements">8. Refinements &amp; Calendar <code>Date</code></a>
+        <a href="#business-tx">9. Ledger Conservation &amp; Linear <code>Tx</code></a>
+        <a href="#state-machine">10. <code>StateMachine</code>, <code>ghost</code> &amp; DST</a>
+        <a href="#ghost-e0703">11. <code>E0703</code> Non-Interference</a>
+        <a href="#liveness">12. <code>WF</code> vs <code>SF</code> Liveness</a>
+        <a href="#evolution">13. Schema Evolution Lenses</a>
+        <a href="#locks-ffi">14. Lock Lattice &amp; Polyglot FFI</a>
+        <a href="#zero-gc">15. Embedded (ESP32) &amp; Wasm64</a>
+        <a href="#gamedev-gpui">16. GameDev ECS &amp; GPUI Desktop</a>
+        <a href="#gpu">17. Single-Source <code>@gpu.kernel</code></a>
+        <a href="#pytorch-nn">18. PyTorch-Style <code>std/nn</code></a>
+        <a href="#llama-llm">19. Llama-3 Inference &amp; Training</a>
+        <a href="#python-interop">20. Python Interop &amp; NumPy</a>
+        <a href="#python-wheel">21. No-GIL Wheels &amp; 0-Annot. Safety</a>
+        <a href="#formal-proofs">22. ADT Induction &amp; Lean 4 Export</a>
       </nav>
     </aside>
 
     <div class="guide-content">
       <div class="guide-intro">
-        <p class="eyebrow">Practical Cookbook</p>
-        <h1>Real patterns across every orthogonal pillar</h1>
-        <p>Focused, self-contained recipes you can copy directly into your project or run immediately in the <a href="../playground/">Playground</a>.</p>
+        <p class="eyebrow">Taut Cookbook · Practical Recipes</p>
+        <h1>Everyday idioms first. Formal &amp; GPU superpowers when you want them.</h1>
+        <p>Modeled after the <em>Python Cookbook</em>: start with the <strong>From X to Taut</strong> Rosetta and <strong>Part I</strong> to get productive in minutes with zero formal-methods ceremony, then turn to <strong>Part II</strong> for business invariants, linear typestate, C10K networking, embedded/Wasm64, GameDev/GPUI, GPU kernels, and Lean 4 proof export. Every Taut snippet below is verified by <code>taut doctest</code> in CI.</p>
+      </div>
+
+      <!-- ================================================================= -->
+      <!-- ROSETTA: FROM PYTHON / GO / RUST / TS TO TAUT                      -->
+      <!-- ================================================================= -->
+      <section class="guide-section" id="rosetta">
+        <h2>From Python / Go / Rust / TypeScript to Taut (60-Second Rosetta)</h2>
+        <p>Taut looks immediately familiar if you have written Python, Go, Rust, or TypeScript — value semantics by default, Perceus zero-GC memory management (no lifetime annotations like <code>'a</code> and no GC pauses), explicit <code>var</code> / <code>inout</code> mutation, and <code>Option</code> / <code>Result</code> with <code>?</code>.</p>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Language idiom translation table">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr><th>Everyday Task</th><th>Python / TS</th><th>Go / Rust</th><th>Taut Idiom</th></tr>
+            </thead>
+            <tbody>
+              <tr><td data-label="Task">Bindings &amp; mutation</td><td data-label="Py/TS"><code>x = 1</code> / <code>let x = 1</code></td><td data-label="Go/Rust"><code>x := 1</code> / <code>let mut x = 1</code></td><td data-label="Taut"><code>let x = 1</code> (immutable) · <code>var n = 0</code> (mutable)</td></tr>
+              <tr><td data-label="Task">In-place mutation arg</td><td data-label="Py/TS">mutate object ref</td><td data-label="Go/Rust"><code>*T</code> / <code>&amp;mut T</code></td><td data-label="Taut"><code>fn bump(inout x Int)</code> · called as <code>bump(x)</code></td></tr>
+              <tr><td data-label="Task">String interpolation</td><td data-label="Py/TS"><code>f"{k}={v:.2f}"</code> / <code>`${k}`</code></td><td data-label="Go/Rust"><code>fmt.Sprintf</code> / <code>format!</code></td><td data-label="Taut"><code>f"{k}={v:.2f}"</code> · concat <code>a ++ b</code></td></tr>
+              <tr><td data-label="Task">Null / optional fallback</td><td data-label="Py/TS"><code>opt ?? "default"</code></td><td data-label="Go/Rust"><code>opt.unwrap_or("default")</code></td><td data-label="Taut"><code>opt ?? "default"</code> · <code>if let Some(v) = opt { ... }</code></td></tr>
+              <tr><td data-label="Task">Error propagation</td><td data-label="Py/TS"><code>try / catch</code></td><td data-label="Go/Rust"><code>if err != nil</code> / <code>expr?</code></td><td data-label="Taut"><code>Result[T, E]</code> + <code>let v = fallible()?</code></td></tr>
+              <tr><td data-label="Task">Data structs &amp; JSON</td><td data-label="Py/TS"><code>@dataclass</code> / <code>interface</code></td><td data-label="Go/Rust"><code>struct</code> + <code>#[derive(Serialize)]</code></td><td data-label="Taut"><code>@derive(Serialize, Deserialize) record User { ... }</code></td></tr>
+              <tr><td data-label="Task">List / Map / Loop</td><td data-label="Py/TS"><code>for i, x in enumerate(xs)</code></td><td data-label="Go/Rust"><code>for i, x := range xs</code></td><td data-label="Taut"><code>for (i, x) in xs.enumerate() { ... }</code></td></tr>
+              <tr><td data-label="Task">Concurrency</td><td data-label="Py/TS"><code>asyncio</code> / Workers</td><td data-label="Go/Rust">goroutines + <code>chan</code> / <code>mpsc</code></td><td data-label="Taut"><code>sync.thread_start(|| ...)</code> + <code>Channel.new()</code> + <code>http_serve_sharded</code></td></tr>
+              <tr><td data-label="Task">Resource cleanup</td><td data-label="Py/TS"><code>with open(...)</code></td><td data-label="Go/Rust"><code>defer f.Close()</code> / <code>Drop</code></td><td data-label="Taut"><code>impl ops.Drop</code> (auto) or <code>linear record</code> (must choose)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ================================================================= -->
+      <!-- PART I: EVERYDAY ENGINEERING COOKBOOK                              -->
+      <!-- ================================================================= -->
+      <div class="callout callout-info" style="margin:2rem 0 1.25rem;">
+        <strong>Part I · Everyday Engineering Cookbook (Zero Formal Ceremony)</strong>
+        <p>All seven chapters below use plain, idiomatic Taut — zero <code>requires</code>, zero <code>ensures</code>, zero solver knowledge required — while still earning automatic bounds safety and zero-leak Perceus memory management behind the scenes.</p>
+      </div>
+
+      <section class="guide-section" id="part1-text">
+        <h2>1. Text, F-Strings, Slicing &amp; ReDoS-Proof Regex</h2>
+        <p>Format strings with Python-style <code>f"..."</code> specifiers, slice ranges cleanly, and match patterns with Taut's linear-time Thompson NFA regex engine (<code>std.regex.regex</code> — immune to catastrophic backtracking).</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>text_and_regex.taut</span>
+            <button class="copy-button" type="button" data-copy="cb-p1-1" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-p1-1" data-lang="taut">import std.text.text
+import std.regex.regex as re
+
+pub fn format_log_entry(service Text, latency_ms Float, code Int) Text {
+    f"[{service}] status={code} latency={latency_ms:.2f}ms"
+}
+
+pub fn is_valid_order_id(s Text) Bool {
+    match re.regex_compile("^ORD-[0-9]+$") {
+        Ok(pat) => re.regex_full_match(pat, s)
+        Err(_) => false
+    }
+}
+
+pub fn main() Int {
+    let line = format_log_entry("gateway", 1.25, 200)
+    assert line == "[gateway] status=200 latency=1.25ms"
+    assert is_valid_order_id("ORD-42019")
+    assert !is_valid_order_id("BAD-123")
+    0
+}</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="part1-collections">
+        <h2>2. Collections: <code>List</code>, <code>Map</code>, <code>Deque</code> &amp; Sorting</h2>
+        <p>Work with value-semantic lists (zero-import <code>.map</code>, <code>.filter</code>, <code>.fold</code>, <code>.enumerate()</code>), SwissTable <code>Map</code>, ring-buffer <code>Deque</code>, and <code>pdqsort</code> (<code>std.collections.algo.sort</code>) — faster than C/Rust/Go with zero GC pauses.</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>collections_everyday.taut</span>
+            <button class="copy-button" type="button" data-copy="cb-p1-2" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-p1-2" data-lang="taut">import std.collections.algo
+import std.collections.map as hmap
+
+pub fn top_scores_summary() Int {
+    // 1. Functional List combinators (zero imports needed!)
+    let raw List[Int] = [42, 7, 99, 15, 73]
+    let big = raw.filter(|x| x >= 20).map(|x| x * 2)
+    let sum_big = big.fold(0, |acc, x| acc + x)
+
+    // 2. In-place introsort/pdqsort
+    var sorted = raw
+    algo.sort(sorted)
+    assert sorted[0] == 7 && sorted[4] == 99
+
+    // 3. SwissTable Map (string -&gt; int word counts)
+    var counts = hmap.Map[Text, Int].new()
+    counts.set("apples", 3)
+    counts.set("pears", 5)
+    let apples = counts.get("apples") ?? 0
+    sum_big + apples
+}
+
+pub fn main() Int {
+    assert top_scores_summary() == 431
+    0
+}</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="part1-data">
+        <h2>3. Structured Data: Zero-AST JSON Serde &amp; CSV</h2>
+        <p>Derive <code>@derive(Serialize, Deserialize)</code> once on any record to stream directly to/from JSON (<code>std.encoding.json</code>), compact binary wire format (<code>std.encoding.wire</code>), or TOML with zero intermediate DOM allocation, or parse CSV tables with <code>std.encoding.csv</code>.</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>json_and_csv.taut</span>
+            <button class="copy-button" type="button" data-copy="cb-p1-3" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-p1-3" data-lang="taut">import std.encoding.serde
+import std.encoding.json
+import std.encoding.csv
+
+@derive(Eq, Serialize, Deserialize)
+pub record ApiUser {
+    id     Int
+    name   Text
+    active Bool = true
+}
+
+pub fn roundtrip_user() Result[ApiUser, serde.SerdeError] {
+    let u = ApiUser { id = 42, name = "Ada", active = true }
+    let encoded = json.to_json_string(u)
+    json.from_json_string[ApiUser](encoded)
+}
+
+pub fn main() Int {
+    match roundtrip_user() {
+        Ok(u) => { assert u.id == 42 && u.name == "Ada" && u.active }
+        Err(_) => { assert false }
+    }
+    let rows = csv.csv_parse("sku,qty\nA1,10\nB2,25\n")
+    assert len(rows) == 3 && rows[1][0] == "A1"
+    0
+}</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="part1-errors">
+        <h2>4. Idiomatic Error Handling (<code>?</code>, <code>??</code>) &amp; RAII Cleanup (<code>Drop</code>)</h2>
+        <p>Propagate errors concisely with <code>?</code>, provide default values lazily with <code>??</code>, and attach deterministic scope-exit cleanup via <code>impl ops.Drop</code> (like C++/Rust RAII or Go's <code>defer</code>, enforced automatically on every exit path).</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>errors_and_drop.taut</span>
+            <button class="copy-button" type="button" data-copy="cb-p1-4" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-p1-4" data-lang="taut">import std.core.ops
+import std.text.text
+
+pub enum ConfigErr {
+    MissingKey(Text)
+    BadPort(Text)
+}
+
+pub fn parse_port(raw Option[Text]) Result[Int, ConfigErr] {
+    let s = raw.ok_or(ConfigErr.MissingKey("PORT"))?
+    match s.parse_int() {
+        Ok(p) => if p &gt; 0 &amp;&amp; p &lt;= 65535 { Ok(p) } else { Err(ConfigErr.BadPort(s)) }
+        Err(_) => Err(ConfigErr.BadPort(s))
+    }
+}
+
+pub record TempHandle {
+    id Int
+}
+
+impl ops.Drop for TempHandle {
+    pub fn drop(inout self) {
+        // Deterministic cleanup executed automatically at end of scope
+        self.id = -1
+    }
+}
+
+pub fn main() Int {
+    let p = parse_port(Some("8080")).unwrap_or(3000)
+    assert p == 8080
+    let fallback = parse_port(None).unwrap_or(3000)
+    assert fallback == 3000
+    let _h = TempHandle { id = 1 }
+    0
+}</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="part1-io">
+        <h2>5. Files, Environment Variables, SHA-256 &amp; HS256 JWT</h2>
+        <p>Read environment variables with safe <code>Option</code> fallbacks, work with filesystem paths via <code>std.os.fs</code>, and compute constant-time SHA-256 / HMAC / HS256 JWT tokens out of the box with zero third-party packages.</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>env_and_crypto.taut</span>
+            <button class="copy-button" type="button" data-copy="cb-p1-5" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-p1-5" data-lang="taut">import std.os.env
+import std.crypto.crypto as crypto
+
+pub fn main() Int {
+    let env_name = env.Env.get("TAUT_ENV") ?? "dev"
+    assert len(env_name) &gt; 0
+
+    let digest = crypto.crypto_sha256_hex("hello taut")
+    assert len(digest) == 64
+
+    let mac = crypto.crypto_hmac_sha256_hex("secret-key", "order:42")
+    assert crypto.ct_eq(mac, crypto.crypto_hmac_sha256_hex("secret-key", "order:42"))
+    0
+}</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="part1-concurrency">
+        <h2>6. Concurrency: OS Threads, MPMC Channels &amp; Atomic Counters</h2>
+        <p>Spawn parallel workers with <code>sync.thread_start</code>, communicate cleanly across threads using typed <code>Channel[T]</code>, and coordinate lock-free counters with <code>AtomicInt</code>. <em>Pro tip:</em> construct shared immutable collections in a helper returning <code>let data = build(...)</code> before spawning threads so closures capture read-only references with zero COW copies.</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>threads_and_channels.taut</span>
+            <button class="copy-button" type="button" data-copy="cb-p1-6" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-p1-6" data-lang="taut">import std.sync.sync as sync
+
+pub fn parallel_sum_4_workers() Int {
+    let ch Channel[Int] = Channel.new()
+    let done = AtomicInt.new(0)
+
+    var threads List[sync.Thread] = []
+    var w = 0
+    while w &lt; 4 {
+        let wid = w
+        let t = sync.thread_start(|| {
+            var acc = 0
+            var i = 1
+            while i &lt;= 100 {
+                acc += wid * 100 + i
+                i += 1
+            }
+            discard done.fetch_add(1, sync.ORDER_SEQ_CST)
+            ch.send(acc)
+            acc
+        })
+        threads = push(threads, t)
+        w += 1
+    }
+
+    var total = 0
+    var r = 0
+    while r &lt; 4 {
+        match ch.recv() {
+            Some(v) => { total += v }
+            None => {}
+        }
+        r += 1
+    }
+    var ti = 0
+    while ti &lt; len(threads) {
+        threads[ti].join()
+        ti += 1
+    }
+    assert done.load(sync.ORDER_SEQ_CST) == 4
+    total
+}
+
+pub fn main() Int {
+    // Sum of 1..=400 == 80,200
+    assert parallel_sum_4_workers() == 80200
+    0
+}</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="part1-http-test">
+        <h2>7. HTTP/1.1 Server, C10K Sharded Reactors &amp; Zero-Leak <code>@test</code></h2>
+        <p>Build a zero-GC HTTP/1.1 Keep-Alive microservice in ~20 lines using <code>std.net.http.http_serve_sharded</code> (measured at <strong>6.31 MB Peak RSS for 10,000 live sockets</strong> — <strong>43.9&times; lower than Go</strong>, <strong>114k req/s</strong>), and verify your code with built-in <code>@test fn</code> + automatic Perceus <code>live_objects == 0</code> checks.</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>http_handler_and_test.taut (full C10K server: <code>benchmarks/concurrency/c10k_http_taut.taut</code>)</span>
+            <button class="copy-button" type="button" data-copy="cb-p1-7" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-p1-7" data-lang="taut">import std.net.http as http
+
+pub pure fn route_request(req http.HttpRequest) http.HttpResponse {
+    if req.path == "/health" {
+        http.http_response(200, "application/json", "{\"status\":\"ok\"}")
+    } else if req.path == "/order" {
+        http.http_response(200, "application/json", "{\"ok\":true,\"book\":\"BTC-USD\"}")
+    } else {
+        http.http_response(404, "application/json", "{\"error\":\"not_found\"}")
+    }
+}
+
+@test
+fn test_router_and_wire_encoding() {
+    let raw = "GET /order HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n"
+    match http.parse_http_request(raw) {
+        Some((req, _)) => {
+            let res = route_request(req)
+            assert res.status == 200
+            assert res.body == "{\"ok\":true,\"book\":\"BTC-USD\"}"
+        }
+        None => { assert false }
+    }
+}</code></pre>
+        </div>
+      </section>
+
+      <!-- ================================================================= -->
+      <!-- PART II: ADVANCED TAUT COOKBOOK                                    -->
+      <!-- ================================================================= -->
+      <div class="callout callout-ok" style="margin:2.25rem 0 1.25rem;">
+        <strong>Part II · Advanced Taut Cookbook (Verification, Systems, GameDev, GPUI, GPU &amp; Proofs)</strong>
+        <p>Ready to unlock Taut's superpowers? Adopt any pillar orthogonally — from 4-keyword business conservation and linear typestate to distributed model checking, ESP32/Wasm64, 120 FPS GameDev &amp; GPUI, multi-vendor GPU kernels, and zero-<code>sorry</code> Lean 4 export.</p>
       </div>
 
       <section class="guide-section" id="refinements">
-        <h2>1. Dependent Record Invariants (Calendar <code>Date</code>)</h2>
+        <h2>8. Dependent Record Invariants (Calendar <code>Date</code>)</h2>
         <p>Encode cross-field invariants directly in a record so invalid dates like <code>2023-02-29</code> are rejected at compile time in L0 without writing a single runtime validation branch.</p>
         <div class="command-card">
           <div class="command-header">
@@ -104,9 +432,59 @@ pub fn valid_leap() Date { Date { year = 2024, month = 2, day = 29 } }</code></p
         </div>
       </section>
 
+      <section class="guide-section" id="business-tx">
+        <h2>9. Business Correctness: Conservation Laws, Scoped <code>assert { ...; P }</code> &amp; Linear <code>Tx</code>/<code>FailedTx</code></h2>
+        <p>Enforce double-entry ledger / warehouse stock conservation on <code>inout self</code> methods (zero <code>mutate</code> wrapper needed) and guarantee mandatory database rollback on SQL failure with <code>linear record Tx</code> + <code>FailedTx</code> (<a href="https://github.com/taut-lang/taut/blob/main/examples/business/ledger_double_entry.taut"><code>ledger_double_entry.taut</code></a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/examples/business/linear_tx_protocol.taut"><code>linear_tx_protocol.taut</code></a>).</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>inventory_and_linear_tx.taut</span>
+            <div style="display:flex;gap:.45rem;">
+              <a class="term-btn" href="../playground/#preset=inventory-conservation">Open in Playground &rarr;</a>
+              <button class="copy-button" type="button" data-copy="cb-biz" hidden>Copy</button>
+            </div>
+          </div>
+          <pre><code id="cb-biz" data-lang="taut">pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+} where avail &gt;= 0 &amp;&amp; reserved &gt;= 0 &amp;&amp; avail + reserved == total
+
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty &gt; 0 &amp;&amp; qty &lt;= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+}
+
+// Linear typestate: FailedTx exposes ONLY rollback(self) — forgetting rollback is E0821!
+pub linear record Tx { id Int }
+pub linear record FailedTx { id Int }
+pub enum TxStep { Continue(Tx), Failed(FailedTx) }
+
+impl Tx {
+    pub fn exec(self, ok Bool) TxStep {
+        if ok { TxStep.Continue(self) } else { TxStep.Failed(FailedTx { id = self.id }) }
+    }
+    pub fn commit(self) Int { self.id }
+}
+impl FailedTx { pub fn rollback(self) Int { -1 } }
+
+pub fn run_tx(ok Bool) Int {
+    let tx = Tx { id = 7 }
+    match tx.exec(ok) {
+        TxStep.Continue(next) =&gt; next.commit()
+        TxStep.Failed(ft) =&gt; ft.rollback()
+    }
+}</code></pre>
+        </div>
+      </section>
+
       <section class="guide-section" id="state-machine">
-        <h2>2. Code-as-Verification: <code>StateMachine</code> + <code>ghost</code> + Negative Control</h2>
-        <p>Verify safety invariants directly on the executable <code>step</code> method, track historical state with an erased <code>ghost</code> field, and pair a mutated init with <code>baseline = ...</code> to prove your invariant catches real bugs (<code>fault_traversed = true</code>).</p>
+        <h2>10. Code-as-Verification: <code>StateMachine</code> + <code>ghost</code> + Assume-Guarantee DST</h2>
+        <p>Verify safety invariants directly on the executable <code>step</code> MIR, track historical state with erased <code>ghost</code> fields, pair negative controls with <code>baseline = ...</code>, and replay production service structs under seeded packet drops/dups/partitions with <code>std.testing.sim</code> (<a href="https://github.com/taut-lang/taut/blob/main/examples/distributed/multirepo_order_sim.taut"><code>multirepo_order_sim.taut</code></a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>lease_state_machine.taut</span>
@@ -149,7 +527,7 @@ pub pure fn verify_lease_reopen_bug_caught() Bool { true }</code></pre>
       </section>
 
       <section class="guide-section" id="ghost-e0703">
-        <h2>3. Guaranteeing Zero Runtime Coupling with <code>E0703</code></h2>
+        <h2>11. Guaranteeing Zero Runtime Coupling with <code>E0703</code></h2>
         <p>Because <code>ghost</code> fields do not exist in compiled binaries, Taut's non-interference checker forbids production code from branching on, returning, or writing non-ghost state derived from a <code>ghost</code> field.</p>
         <div class="command-card">
           <div class="command-header">
@@ -178,7 +556,7 @@ pub pure fn bad_branch(l Ledger) Int {
       </section>
 
       <section class="guide-section" id="liveness">
-        <h2>4. Debugging Crash-Loop Liveness: <code>weak_fair</code> vs <code>strong_fair</code></h2>
+        <h2>12. Debugging Crash-Loop Liveness: <code>weak_fair</code> vs <code>strong_fair</code></h2>
         <p>In two-phase crash-recovery protocols, Weak Fairness (<code>WF</code>) is often insufficient when a crash can repeatedly disable the completion action. Taut's Tarjan-SCC checker finds the exact lasso cycle under <code>WF</code> and proves termination under <code>SF</code>.</p>
         <div class="command-card">
           <div class="command-header">
@@ -217,69 +595,8 @@ pub pure fn verify_wf_catches_crash_loop() Bool { true }</code></pre>
         </div>
       </section>
 
-      <section class="guide-section" id="zero-gc">
-        <h2>5. Zero-GC Systems: <code>@ffi.repr(C)</code>, <code>@mem.no_heap</code> &amp; <code>@mem.fip</code></h2>
-        <p>Combine deterministic C-ABI struct layouts with statically checked zero-allocation functions for kernels, network parsers, and real-time audio/DSP loops.</p>
-        <div class="command-card">
-          <div class="command-header">
-            <span>packet_header.taut</span>
-            <div style="display:flex;gap:.45rem;">
-              <a class="term-btn" href="../playground/#preset=zero-gc-systems">Run in Playground &rarr;</a>
-              <button class="copy-button" type="button" data-copy="cb-5" hidden>Copy</button>
-            </div>
-          </div>
-          <pre><code id="cb-5" data-lang="taut">import std.ffi
-import std.mem
-
-@ffi.repr(C)
-pub record PacketHeader {
-    magic Int
-    length Int
-    checksum Int
-}
-
-@mem.no_heap
-pub pure fn checksum_series(n Int where 0 &lt;= self &amp;&amp; self &lt;= 1000) Int {
-    var acc Int = 0
-    var i Int = 1
-    while i &lt;= n {
-        acc = acc + (i * 31)
-        i = i + 1
-    }
-    acc
-}</code></pre>
-        </div>
-      </section>
-
-      <section class="guide-section" id="gpu">
-        <h2>6. Single-Source Verified <code>@gpu.kernel</code> GPU Compute</h2>
-        <p>Write a GPU compute kernel once in Taut (optionally parameterized by dtype via <code>@gpu.specialize(k_f16 = Float16, k_f32 = Float32)</code> with zero runtime dispatch). The compiler checks thread-indexed memory safety and emits Metal (MSL), CUDA, Vulkan SPIR-V, WGSL, and ROCm HIP from the exact same source — the foundation powering Taut's 123-kernel LLM/Whisper/Kokoro/SmolVLM2 engine.</p>
-        <div class="command-card">
-          <div class="command-header">
-            <span>saxpy_kernel.taut (see <code>apps/taut-ai-bench/kernels/ai_kernels.taut</code>)</span>
-            <button class="copy-button" type="button" data-copy="cb-6" hidden>Copy</button>
-          </div>
-          <pre><code id="cb-6" data-lang="taut">import std.nn.gpu
-
-@gpu.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
-pub fn k_saxpy_f32(
-    x List[Float32],
-    y List[Float32],
-    inout out List[Float32],
-    alpha Float32
-) {
-    let i = gpu_global_id_x()
-    out[i] = alpha * x[i] + y[i]
-}
-
-// Compile to Metal, CUDA, SPIR-V, WGSL, or HIP:
-// taut check --mir-verify saxpy_kernel.taut
-// taut build --opt O3 saxpy_kernel.taut</code></pre>
-        </div>
-      </section>
-
       <section class="guide-section" id="evolution">
-        <h2>7. Lossless Schema Evolution Lenses</h2>
+        <h2>13. Lossless Schema Evolution Lenses</h2>
         <p>Declare bidirectional schema migrations directly in Taut so SMT verifies round-trip equivalence and the CLI can generate expand/contract SQL migrations.</p>
         <div class="command-card">
           <div class="command-header">
@@ -309,8 +626,8 @@ pub pure fn downgrade_account(b Account@v2) Account@v1 {
       </section>
 
       <section class="guide-section" id="locks-ffi">
-        <h2>8. Deadlock-Free <code>@lock.lattice</code> &amp; Polyglot FFI</h2>
-        <p>Eliminate lock-order inversions statically at compile time with <code>@lock.lattice</code>, and export verified functions cleanly to Python (N-D DLPack), C++17, or Safe Rust.</p>
+        <h2>14. Deadlock-Free <code>@lock.lattice</code> &amp; Polyglot FFI</h2>
+        <p>Eliminate lock-order inversions statically at compile time with <code>@lock.lattice</code>, and export verified functions cleanly to Python (N-D DLPack), C++17, Go, Swift, Kotlin, Zig, or Safe Rust.</p>
         <div class="command-card">
           <div class="command-header">
             <span>locks_and_export.taut</span>
@@ -341,9 +658,112 @@ pub fn commit_turn_safely(epoch Int) Int {
         </div>
       </section>
 
+      <section class="guide-section" id="zero-gc">
+        <h2>15. Zero-GC Systems, Embedded MCUs (ESP32-C3/C6) &amp; Wasm64</h2>
+        <p>Combine deterministic C-ABI struct layouts (<code>@ffi.repr(C)</code>) with statically verified zero-heap functions (<code>@mem.no_heap</code>) for bare-metal firmware, real-time DSP, and Wasm32/Wasm64 edge filters (<a href="https://github.com/taut-lang/taut/blob/main/examples/embedded/esp32_linear_dma.taut"><code>esp32_linear_dma.taut</code></a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/examples/embedded/wasm64_edge_filter.taut"><code>wasm64_edge_filter.taut</code></a>).</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>packet_header.taut</span>
+            <div style="display:flex;gap:.45rem;">
+              <a class="term-btn" href="../playground/#preset=zero-gc-systems">Run in Playground &rarr;</a>
+              <button class="copy-button" type="button" data-copy="cb-5" hidden>Copy</button>
+            </div>
+          </div>
+          <pre><code id="cb-5" data-lang="taut">import std.ffi
+import std.mem
+
+@ffi.repr(C)
+pub record PacketHeader {
+    magic Int
+    length Int
+    checksum Int
+}
+
+@mem.no_heap
+pub pure fn checksum_series(n Int where 0 &lt;= self &amp;&amp; self &lt;= 1000) Int {
+    var acc Int = 0
+    var i Int = 1
+    while i &lt;= n {
+        acc = acc + (i * 31)
+        i = i + 1
+    }
+    acc
+}
+// Cross-compile to ESP32-C3, ESP32-C6, Cortex-M4, Wasm32 or Wasm64 (32 built-in targets):
+// taut build --target esp32c3 --lib obj -o fw.o examples/embedded/esp32_linear_dma.taut
+// taut build --target wasm64-freestanding --lib obj -o edge.o examples/embedded/wasm64_edge_filter.taut</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="gamedev-gpui">
+        <h2>16. GameDev (120 FPS <code>@mem.fip</code> ECS) &amp; Native GPUI Desktop Apps</h2>
+        <p>Write stutter-free game physics with <code>@mem.fip</code> (Functional-In-Place zero-alloc struct reuse) and zero-annotation bounds elision on SoA entity loops, or build GPU-accelerated desktop interfaces with <code>std.ui.{vdom,openui,layout,scene,gpui_app}</code> where every layout box is statically proved finite and non-negative. Explore our full apps: <a href="https://github.com/taut-lang/taut/tree/main/apps/prism-tempo"><code>apps/prism-tempo/</code></a> (3D Metal + Wasm game), <a href="https://github.com/taut-lang/taut/blob/main/examples/gamedev/ecs_physics_sandbox.taut"><code>ecs_physics_sandbox.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/examples/gpui/virtual_log_viewer_gpui.taut"><code>virtual_log_viewer_gpui.taut</code></a>, and <a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/quant_kline_gpui.taut"><code>quant_kline_gpui.taut</code></a>.</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>gamedev_and_gpui.taut</span>
+            <button class="copy-button" type="button" data-copy="cb-gd" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-gd" data-lang="taut">import std.mem
+import std.ui.vdom as vd
+import std.ui.openui as oui
+import std.ui.layout
+import std.ui.scene as scn
+
+pub record Body2D { x Float, y Float, vx Float, vy Float }
+
+// @mem.fip guarantees Perceus reuses Body2D in-place (0 allocations at 120 FPS!)
+@mem.fip
+pub pure fn step_body(b Body2D, dt Float) Body2D {
+    Body2D { x = b.x + b.vx * dt, y = b.y + b.vy * dt, vx = b.vx, vy = b.vy }
+}
+
+pub fn render_hud_quads(fps Int) Int {
+    let ui = f"root = Card([hdr, m1])\nhdr = Header(\"HUD\", \"120 FPS Zero-GC\")\nm1 = Metric(\"FPS\", \"{fps}\", \"live=0\")\n"
+    let tree = oui.openui_to_vdom(oui.openui_parse_stream(ui, true), vd.ui_store_new())
+    let boxes = layout.layout_vdom(tree, 800.0, 600.0)
+    assert len(boxes) == 3
+    len(scn.vdom_to_scene(tree, 800, 600).quads)
+}
+
+pub fn main() Int {
+    let b1 = step_body(Body2D { x = 1.0, y = 2.0, vx = 10.0, vy = -4.0 }, 0.5)
+    assert b1.x == 6.0 &amp;&amp; b1.y == 0.0
+    assert render_hud_quads(120) &gt; 0
+    0
+}</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="gpu">
+        <h2>17. Single-Source Verified <code>@gpu.kernel</code> GPU Compute</h2>
+        <p>Write a GPU compute kernel once in Taut (optionally parameterized by dtype via <code>@gpu.specialize(k_f16 = Float16, k_f32 = Float32)</code> with zero runtime dispatch). The compiler checks thread-indexed memory safety (<code>E0842</code> barrier uniformity &amp; <code>E0843</code> disjoint writes) and emits Metal (MSL), CUDA, Vulkan SPIR-V, WGSL, and ROCm HIP from the exact same source.</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>saxpy_kernel.taut (see <code>apps/taut-ai-bench/kernels/ai_kernels.taut</code>)</span>
+            <button class="copy-button" type="button" data-copy="cb-6" hidden>Copy</button>
+          </div>
+          <pre><code id="cb-6" data-lang="taut">import std.nn.gpu
+
+@gpu.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
+pub fn k_saxpy_f32(
+    x List[Float32],
+    y List[Float32],
+    inout out List[Float32],
+    alpha Float32
+) {
+    let i = gpu_global_id_x()
+    out[i] = alpha * x[i] + y[i]
+}
+
+// Compile to Metal, CUDA, SPIR-V, WGSL, or HIP:
+// taut check --mir-verify saxpy_kernel.taut
+// taut build --opt O3 saxpy_kernel.taut</code></pre>
+        </div>
+      </section>
+
       <section class="guide-section" id="pytorch-nn">
-        <h2>9. PyTorch-Style ML &amp; Transformer Training (<code>std/nn</code>)</h2>
-        <p>Taut's <code>std/nn</code> mirrors PyTorch's <code>nn.Linear</code>, <code>nn.TransformerEncoderLayer</code>, callable layers (<code>head(blk(seq))</code>), operator-overloaded <code>x @ w</code>, <code>loss.backward()</code>, and <code>opt.step()</code> — plus <strong>compile-time shape proofs</strong> on <code>Matrix[R, C]</code>, <code>nn.Tensor[R, C]</code>, and layer composition (<code>head(blk(seq))</code>), with zero-GC Perceus memory management (<code>live_objects = 0</code>). Full tests including FP16 AMP (<code>MixedPrecisionLinear</code> + <code>GradScaler</code>) live in <a href="https://github.com/taut-lang/taut/blob/main/std/nn/nn_test.taut"><code>std/nn/nn_test.taut</code></a>.</p>
+        <h2>18. PyTorch-Style ML &amp; Transformer Training (<code>std/nn</code>)</h2>
+        <p>Taut's <code>std/nn</code> mirrors PyTorch's <code>nn.Linear</code>, <code>nn.TransformerEncoderLayer</code>, callable layers (<code>head(blk(seq))</code>), operator-overloaded <code>x @ w</code>, <code>loss.backward()</code>, and <code>opt.step()</code> — plus <strong>compile-time shape proofs</strong> on <code>Matrix[R, C]</code>, <code>nn.Tensor[R, C]</code>, and layer composition with zero-GC Perceus memory management (<code>live_objects = 0</code>). Full tests live in <a href="https://github.com/taut-lang/taut/blob/main/std/nn/nn_test.taut"><code>std/nn/nn_test.taut</code></a>.</p>
         <div class="compare-grid">
           <div class="command-card">
             <div class="command-header">
@@ -410,8 +830,8 @@ pub fn train_transformer() Float {
       </section>
 
       <section class="guide-section" id="llama-llm">
-        <h2>10. Llama-3 Inference, LoRA &amp; LLM Training (<code>gpu_nn</code>, <code>std/nn/train</code>)</h2>
-        <p>Compose PyTorch/Candle-style GPU modules (<code>GpuModule</code>, <code>Sequential</code>, <code>VarBuilder</code>, <code>RMSNorm</code>, <code>PagedGQAAttn</code>, <code>SwiGLUMLP</code>, <code>LoRALinear</code>, <code>LlamaModel</code>) over zero-copy mmap'd GGUF weights (<a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/gpu_nn.taut"><code>gpu_nn.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/pure_vllm.taut"><code>pure_vllm.taut</code></a>) — and pair them with declarative <code>@gpu.graph</code> FP16 AdamW and verified reverse-mode VJP training (<a href="https://github.com/taut-lang/taut/blob/main/std/nn/train.taut"><code>std/nn/train.taut</code></a>).</p>
+        <h2>19. Llama-3 Inference, LoRA &amp; LLM Training (<code>std/ai/llm</code>, <code>std/nn/train</code>)</h2>
+        <p>Compose PyTorch/Candle-style GPU modules over zero-copy mmap'd GGUF weights (<a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/gpu_nn.taut"><code>gpu_nn.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/pure_vllm.taut"><code>pure_vllm.taut</code></a>) — and pair them with declarative <code>@gpu.graph</code> FP16 AdamW and verified reverse-mode VJP training (<a href="https://github.com/taut-lang/taut/blob/main/std/nn/train.taut"><code>std/nn/train.taut</code></a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>pure_taut_llm.taut (<code>std/ai/llm.taut</code> — 100% Pure-Taut Metal / CUDA GGUF inference)</span>
@@ -473,7 +893,7 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
       </section>
 
       <section class="guide-section" id="python-interop">
-        <h2>11. Calling Python, NumPy &amp; PyTorch from Taut (<code>std/interop/python</code>)</h2>
+        <h2>20. Calling Python, NumPy &amp; PyTorch from Taut (<code>std/interop/python</code>)</h2>
         <p>Load CPython dynamically at runtime with <strong>zero linker flags</strong>, call any Python module (<code>math</code>, <code>numpy</code>, <code>torch</code>), share <code>List[Float32]</code> buffers <strong>zero-copy</strong> via <code>memoryview</code>, and subclass Python classes with native LLVM-compiled <code>@ffi.export</code> Taut methods (<a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/python_and_objc_interop.taut"><code>python_and_objc_interop.taut</code></a>).</p>
         <div class="command-card">
           <div class="command-header">
@@ -520,7 +940,7 @@ pub fn main() Int {
       </section>
 
       <section class="guide-section" id="python-wheel">
-        <h2>12. Zero-Annotation Bounds Safety &amp; PEP 703 Python 3.14t No-GIL Wheels</h2>
+        <h2>21. Zero-Annotation Bounds Safety &amp; PEP 703 Python 3.14t No-GIL Wheels</h2>
         <p>Write ordinary numeric loops with <strong>zero proof annotations</strong> — Taut automatically eliminates forward and countdown bounds checks, proves overflow-free (<code>nsw</code>) arithmetic, and exports a self-contained <strong>PEP 517 Python wheel</strong> (<code>pyproject.toml</code>, <code>setup.py</code>, <code>MANIFEST.in</code>, <code>.pyi</code>) with <strong>PEP 703 No-GIL</strong> multi-threaded scaling (<code>7.94&times;</code> on 8 threads, <code>212.6&times;</code> vs pure Python, <code>live_objects = 0</code>).</p>
         <div class="command-card">
           <div class="command-header">
@@ -557,6 +977,38 @@ pub fn main() Int {
           <pre><code id="cb-12-sh" data-lang="shell">taut build fast_stats.taut --export python --export-dir dist/fast_stats
 uv pip install --no-build-isolation ./dist/fast_stats
 # Generates fast_stats.so, fast_stats.pyi, pyproject.toml, setup.py, MANIFEST.in</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="formal-proofs">
+        <h2>22. Recursive ADT Induction, Layer-3 De Bruijn Kernel &amp; Zero-<code>sorry</code> Lean 4 Export</h2>
+        <p>Prove full functional correctness of recursive algorithms and compilers via native Z3 ADT induction (see <a href="https://github.com/taut-lang/taut/blob/main/examples/formal_proofs/math_and_compiler_proofs.taut"><code>math_and_compiler_proofs.taut</code></a> for &radic;2 irrationality, Hutton's Razor stack-machine compiler correctness, and Insertion Sort sortedness + multiset permutation), or opt into <code>import std.proof</code> for zero-Z3 De Bruijn kernel proofs exportable to <strong>Lean 4.36+ with 0 <code>sorry</code></strong> and compiler lowering validation (<code>taut build --validate-lowering</code>).</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>kernel_peano_proof.taut</span>
+            <div style="display:flex;gap:.45rem;">
+              <a class="term-btn" href="../playground/#preset=layer3-peano-proof">Check in Playground &rarr;</a>
+              <button class="copy-button" type="button" data-copy="cb-l3" hidden>Copy</button>
+            </div>
+          </div>
+          <pre><code id="cb-l3" data-lang="taut">import std.proof
+
+// Zero-Z3 De Bruijn dependent kernel proof (0 runtime bytes, 0-sorry Lean 4 export!)
+pub fn add_zero_right(n Int)
+    ensures n + 0 == n
+{
+    by {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+// Export to Lean 4 &amp; independently audit with the real Lean 4 kernel:
+// taut check --export-lean4 /tmp/lean_out kernel_peano_proof.taut
+// taut verify-proofs --solver lean4 /tmp/lean_out</code></pre>
         </div>
       </section>
     </div>
