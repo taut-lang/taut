@@ -2002,3 +2002,83 @@ pub fn use_calls() Int {
             def_id
         );
     }
+
+    #[test]
+    fn lsp_live_proof_goals_panel_and_hover_inside_proof_block() {
+        let src = concat!(
+            "import std.proof\n",
+            "\n",
+            "pub proof fn nat_add_zero(n Int)\n",
+            "    ensures n + 0 == n\n",
+            "{\n",
+            "    proof {\n",
+            "        intro n\n",
+            "        induction n\n",
+            "        refl\n",
+            "        rewrite ih\n",
+            "        refl\n",
+            "    }\n",
+            "}\n",
+        );
+        let uri = "file:///tmp/proof_goal_panel.taut";
+        let mut input = Vec::new();
+        for req in &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": { "textDocument": { "uri": uri, "languageId": "taut", "version": 1, "text": src } }
+            }),
+            // Line 7 (`        induction n`): right after induction, 2 open subgoals (base + step)!
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "taut/proofGoals",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 7, "character": 12 } }
+            }),
+            // Line 10 (`        refl`): Q.E.D. (0 open goals, status == "proved")!
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "taut/proofGoals",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 10, "character": 10 } }
+            }),
+            // Hover on line 7 renders live Markdown goal panel with `⊢`!
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "textDocument/hover",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": 7, "character": 12 } }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": null }),
+            json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
+        ] {
+            input.extend_from_slice(&frame(req));
+        }
+        let mut out = Vec::new();
+        let mut srv = LspServer::new();
+        assert!(srv.run_loop(&mut input.as_slice(), &mut out));
+        let msgs = read_all_messages(&out);
+
+        let mid_goals = &msgs.iter().find(|m| m.get("id") == Some(&json!(2))).unwrap()["result"];
+        assert_eq!(mid_goals["inProof"], json!(true));
+        assert_eq!(mid_goals["theorem"], json!("nat_add_zero"));
+        assert_eq!(mid_goals["status"], json!("open"));
+        assert_eq!(mid_goals["goals"].as_array().unwrap().len(), 2);
+
+        let end_goals = &msgs.iter().find(|m| m.get("id") == Some(&json!(3))).unwrap()["result"];
+        assert_eq!(end_goals["status"], json!("proved"));
+        assert_eq!(end_goals["goals"].as_array().unwrap().len(), 0);
+
+        let hover = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(4)))
+            .unwrap()["result"]["contents"]["value"]
+            .as_str()
+            .expect("expected live proof goals hover");
+        assert!(
+            hover.contains("Live Proof Goals") && hover.contains("⊢"),
+            "expected live proof goals markdown in hover, got:\n{}",
+            hover
+        );
+    }

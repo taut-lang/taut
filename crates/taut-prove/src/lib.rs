@@ -15,6 +15,7 @@ pub mod modelcheck;
 pub mod proof_kernel;
 pub mod smt;
 pub mod sync_solver;
+pub mod tactic;
 
 pub use dep_kernel::{
     CtorDecl, DEP_KERNEL_CERT_FORMAT, DefDecl, DepKernelCertBundle, EnvEntry, InductiveDecl,

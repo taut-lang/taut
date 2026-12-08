@@ -493,8 +493,9 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     body: subst_block_types(body, subst),
                     span: *span,
                 },
-                Stmt::Ghost { body, span } => Stmt::Ghost {
+                Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
                     body: subst_block_types(body, subst),
+                    proof_steps: proof_steps.clone(),
                     span: *span,
                 },
                 Stmt::While {

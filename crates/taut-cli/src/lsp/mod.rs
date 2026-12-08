@@ -475,6 +475,17 @@ impl LspServer {
                         return false;
                     }
                 }
+                "taut/proofGoals" => {
+                    let result = self.handle_proof_goals(&params);
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap_or(Value::Null),
+                        "result": result
+                    });
+                    if write_lsp_message(writer, &resp).is_err() {
+                        return false;
+                    }
+                }
                 _ => {
                     // Respond with null/method-not-found for unknown requests that expect a response
                     if let Some(req_id) = id {

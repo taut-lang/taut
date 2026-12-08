@@ -751,7 +751,7 @@ impl Parser {
             | TokenKind::Comptime
             | TokenKind::Fn => vec![Item::Fn(self.parse_fn(attrs, is_pub)?)],
             TokenKind::Ident(ref s)
-                if s == "ghost"
+                if (s == "ghost" || s == "proof")
                     && matches!(
                         self.peek_ahead_non_nl(1).kind,
                         TokenKind::Pure
@@ -1601,7 +1601,7 @@ impl Parser {
         }
     }
 
-    fn parse_fn(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<FnDecl, ParseError> {
+    fn parse_fn(&mut self, mut attrs: Vec<Attr>, is_pub: bool) -> Result<FnDecl, ParseError> {
         let start = self.peek().span;
         if let Some(ga) = attrs.iter().find(|a| a.name == "ghost") {
             return Err(ParseError {
@@ -1638,6 +1638,19 @@ impl Parser {
                 TokenKind::Ident(s) if s == "ghost" => {
                     self.bump();
                     is_ghost = true;
+                }
+                TokenKind::Ident(s) if s == "proof" => {
+                    let pspan = self.bump().span;
+                    is_ghost = true;
+                    is_pure = true;
+                    if !attrs.iter().any(|a| a.name == "proof.fn") {
+                        attrs.push(Attr {
+                            name: "proof.fn".into(),
+                            source_name: None,
+                            args: Vec::new(),
+                            span: pspan,
+                        });
+                    }
                 }
                 _ => break,
             }
@@ -2092,7 +2105,30 @@ impl Parser {
                 }
                 let body = self.parse_block()?;
                 let span = start.merge(body.span);
-                stmts.push(Stmt::Ghost { body, span });
+                stmts.push(Stmt::Ghost {
+                    body,
+                    proof_steps: None,
+                    span,
+                });
+                self.eat_sep();
+                continue;
+            }
+            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "proof")
+                && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
+            {
+                let start = self.bump().span;
+                self.skip_newlines();
+                let (steps, end_span) = self.parse_proof_tactic_block()?;
+                let span = start.merge(end_span);
+                stmts.push(Stmt::Ghost {
+                    body: Block {
+                        stmts: Vec::new(),
+                        tail: None,
+                        span,
+                    },
+                    proof_steps: Some(steps),
+                    span,
+                });
                 self.eat_sep();
                 continue;
             }
@@ -5375,5 +5411,104 @@ impl Parser {
              id: Default::default() });
         }
         Ok(Self::fold_concat_balanced(parts))
+    }
+
+    /// Parses a Layer-3 `proof { ... }` LCF tactic block, capturing each tactic step (`tactic args...`)
+    /// with its exact source `Span` for the kernel elaborator and LSP Live Goal Panel.
+    fn parse_proof_tactic_block(&mut self) -> Result<(Vec<ProofTacticStep>, Span), ParseError> {
+        let _lbrace = self.expect(TokenKind::LBrace)?;
+        let mut steps = Vec::new();
+        loop {
+            while matches!(self.peek().kind, TokenKind::Newline | TokenKind::Semi) {
+                self.bump();
+            }
+            if self.peek().kind == TokenKind::RBrace {
+                let end = self.bump().span;
+                return Ok((steps, end));
+            }
+            if self.peek().kind == TokenKind::Eof {
+                return Err(ParseError {
+                    message: "unterminated `proof { ... }` block".into(),
+                    span: self.peek().span,
+                });
+            }
+            let first = self.bump();
+            let start_sp = first.span;
+            let mut end_sp = start_sp;
+            let tactic = match first.kind {
+                TokenKind::Ident(s) => s,
+                TokenKind::Type => "type".into(),
+                TokenKind::In => "in".into(),
+                TokenKind::True => "true".into(),
+                TokenKind::False => "false".into(),
+                other => {
+                    return Err(ParseError {
+                        message: format!("expected tactic name inside `proof {{ ... }}`, found `{:?}`", other),
+                        span: start_sp,
+                    });
+                }
+            };
+            let mut args: Vec<String> = Vec::new();
+            let mut paren_depth = 0usize;
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                if paren_depth == 0
+                    && matches!(self.peek().kind, TokenKind::Newline | TokenKind::Semi)
+                {
+                    break;
+                }
+                let tok = self.bump();
+                end_sp = tok.span;
+                // Handle `<-` arrow (`Lt` followed by `Minus`)
+                if tok.kind == TokenKind::Lt && self.peek().kind == TokenKind::Minus {
+                    let m = self.bump();
+                    end_sp = m.span;
+                    args.push("<-".into());
+                    continue;
+                }
+                // Handle qualified dotted names `Nat.zero` / `Eq.refl` / `And.intro`
+                if tok.kind == TokenKind::Dot {
+                    if let Some(prev) = args.last_mut() {
+                        prev.push('.');
+                        if let TokenKind::Ident(rhs) = &self.peek().kind {
+                            let rhs_s = rhs.clone();
+                            let rtok = self.bump();
+                            end_sp = rtok.span;
+                            prev.push_str(&rhs_s);
+                        }
+                        continue;
+                    }
+                }
+                match tok.kind {
+                    TokenKind::LParen => {
+                        paren_depth += 1;
+                        args.push("(".into());
+                    }
+                    TokenKind::RParen => {
+                        paren_depth = paren_depth.saturating_sub(1);
+                        args.push(")".into());
+                    }
+                    TokenKind::LBracket => args.push("[".into()),
+                    TokenKind::RBracket => args.push("]".into()),
+                    TokenKind::Comma => args.push(",".into()),
+                    TokenKind::Colon => args.push(":".into()),
+                    TokenKind::Eq => args.push("=".into()),
+                    TokenKind::EqEq => args.push("==".into()),
+                    TokenKind::Plus => args.push("+".into()),
+                    TokenKind::Minus => args.push("-".into()),
+                    TokenKind::Star => args.push("*".into()),
+                    TokenKind::Ident(s) => args.push(s),
+                    TokenKind::Int(n) => args.push(n.to_string()),
+                    TokenKind::True => args.push("True".into()),
+                    TokenKind::False => args.push("False".into()),
+                    TokenKind::Type => args.push("Type".into()),
+                    _ => {}
+                }
+            }
+            steps.push(ProofTacticStep {
+                tactic,
+                args,
+                span: start_sp.merge(end_sp),
+            });
+        }
     }
 }

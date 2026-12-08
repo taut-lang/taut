@@ -1299,8 +1299,9 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             body: rename_block(body, rename),
             span: *span,
         },
-        Stmt::Ghost { body, span } => Stmt::Ghost {
+        Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
             body: rename_block(body, rename),
+            proof_steps: proof_steps.clone(),
             span: *span,
         },
         Stmt::Break { label, value, span } => Stmt::Break {

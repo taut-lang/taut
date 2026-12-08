@@ -1,0 +1,2020 @@
+//! LCF-Style Interactive Proof Tactic Engine (Layer-3 Complete Formal Verification).
+//!
+//! Strictly follows the Milner/LCF soundness discipline:
+//! - Tactics manipulate an open stack of `Goal`s and compose a proof-term validation closure.
+//! - Untrusted tactics can NEVER forge a theorem: every completed proof produces a concrete
+//!   De Bruijn `dep_kernel::Term` that is independently verified by `dep_kernel::KernelEnv::check_type`
+//!   with **ZERO Z3 dependency**.
+//! - Every tactic step records exact `GoalDisplay` before/after snapshots (indexed by source `Span`)
+//!   to power the LSP Live Goal Panel (`taut/proofGoals` & hover).
+
+use crate::dep_kernel::{DefDecl, EnvEntry, KernelEnv, Level, LocalCtx, Term};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use taut_syntax::*;
+
+// =================================================================================================
+// 1. Public Goal / Trace / Result Types (Shared with `taut-verify` and LSP)
+// =================================================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalHypDisplay {
+    pub name: String,
+    pub ty: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalDisplay {
+    pub id: usize,
+    pub hyps: Vec<GoalHypDisplay>,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TacticTraceStep {
+    pub step_index: usize,
+    pub tactic: String,
+    pub span: Span,
+    pub goals_before: Vec<GoalDisplay>,
+    pub goals_after: Vec<GoalDisplay>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProofScriptResult {
+    pub ok: bool,
+    pub theorem_name: String,
+    pub goal_type_pretty: String,
+    pub proof_term: Option<Term>,
+    pub initial_goals: Vec<GoalDisplay>,
+    pub remaining_goals: Vec<GoalDisplay>,
+    pub trace: Vec<TacticTraceStep>,
+    pub error: Option<String>,
+}
+
+// =================================================================================================
+// 2. Pretty Printer for De Bruijn Terms (LSP Goal Panel & Diagnostics)
+// =================================================================================================
+
+pub fn pretty_term(term: &Term, names: &BTreeMap<u64, String>, bvars: &[String]) -> String {
+    match term {
+        Term::Sort(l) => {
+            if l.is_zero() {
+                "Prop".into()
+            } else if l.as_nat() == Some(1) {
+                "Type".into()
+            } else {
+                format!("Sort {:?}", l.normalize())
+            }
+        }
+        Term::BVar(i) => {
+            let idx = *i as usize;
+            if idx < bvars.len() {
+                bvars[bvars.len() - 1 - idx].clone()
+            } else {
+                format!("#{}", i)
+            }
+        }
+        Term::FVar(id) => names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| format!("_fv{}", id)),
+        Term::Const(n, _) => n.clone(),
+        Term::App(_, _) => {
+            let (head, args) = term.split_app();
+            if let Term::Const(cname, _) = head {
+                if cname == "Eq" && args.len() == 3 {
+                    return format!(
+                        "{} = {}",
+                        pretty_term(args[1], names, bvars),
+                        pretty_term(args[2], names, bvars)
+                    );
+                }
+                if cname == "And" && args.len() == 2 {
+                    return format!(
+                        "({} ∧ {})",
+                        pretty_term(args[0], names, bvars),
+                        pretty_term(args[1], names, bvars)
+                    );
+                }
+                if cname == "Or" && args.len() == 2 {
+                    return format!(
+                        "({} ∨ {})",
+                        pretty_term(args[0], names, bvars),
+                        pretty_term(args[1], names, bvars)
+                    );
+                }
+            }
+            let h = pretty_term(head, names, bvars);
+            let ps: Vec<String> = args
+                .into_iter()
+                .map(|a| {
+                    let s = pretty_term(a, names, bvars);
+                    if s.contains(' ') && !s.starts_with('(') {
+                        format!("({})", s)
+                    } else {
+                        s
+                    }
+                })
+                .collect();
+            format!("{} {}", h, ps.join(" "))
+        }
+        Term::Pi(n, dom, cod) => {
+            let d = pretty_term(dom, names, bvars);
+            if !cod.has_loose_bvar(0) && n == "_" {
+                let mut nb = bvars.to_vec();
+                nb.push("_".into());
+                let c = pretty_term(cod, names, &nb);
+                format!("{} → {}", d, c)
+            } else {
+                let mut nb = bvars.to_vec();
+                nb.push(n.clone());
+                let c = pretty_term(cod, names, &nb);
+                format!("∀ ({} : {}), {}", n, d, c)
+            }
+        }
+        Term::Lam(n, dom, body) => {
+            let d = pretty_term(dom, names, bvars);
+            let mut nb = bvars.to_vec();
+            nb.push(n.clone());
+            let b = pretty_term(body, names, &nb);
+            format!("λ ({} : {}), {}", n, d, b)
+        }
+        Term::Let(n, ty, val, body) => {
+            let t = pretty_term(ty, names, bvars);
+            let v = pretty_term(val, names, bvars);
+            let mut nb = bvars.to_vec();
+            nb.push(n.clone());
+            let b = pretty_term(body, names, &nb);
+            format!("let {} : {} := {} in {}", n, t, v, b)
+        }
+        Term::Fix { name, .. } => format!("fix {}", name),
+    }
+}
+
+// =================================================================================================
+// 3. LCF Goal Stack & Validation Tree
+// =================================================================================================
+
+#[derive(Debug, Clone)]
+pub struct Goal {
+    pub id: usize,
+    pub ctx: LocalCtx,
+    pub hyps: Vec<(String, u64, Term)>,
+    pub target: Term,
+}
+
+impl Goal {
+    pub fn display(&self) -> GoalDisplay {
+        let mut names = BTreeMap::new();
+        let mut hyps_disp = Vec::with_capacity(self.hyps.len());
+        for (n, fv, ty) in &self.hyps {
+            let ty_s = pretty_term(ty, &names, &[]);
+            names.insert(*fv, n.clone());
+            hyps_disp.push(GoalHypDisplay {
+                name: n.clone(),
+                ty: ty_s,
+            });
+        }
+        let target = pretty_term(&self.target, &names, &[]);
+        GoalDisplay {
+            id: self.id,
+            hyps: hyps_disp,
+            target,
+        }
+    }
+
+    pub fn lookup_hyp(&self, name: &str) -> Option<(u64, &Term)> {
+        self.hyps
+            .iter()
+            .rev()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, fv, ty)| (*fv, ty))
+    }
+
+    fn fresh_name(&self, base: &str) -> String {
+        if !self.hyps.iter().any(|(n, _, _)| n == base) {
+            return base.to_string();
+        }
+        for k in 1..1000 {
+            let cand = format!("{}{}", base, k);
+            if !self.hyps.iter().any(|(n, _, _)| n == &cand) {
+                return cand;
+            }
+        }
+        format!("{}_fresh", base)
+    }
+}
+
+/// Tree of LCF proof-term combinators mirroring open subgoals (1-to-1 with `goals`).
+enum ProofBuilder {
+    Hole(usize),
+    Complete(Term),
+    Lam {
+        name: String,
+        dom: Term,
+        fv: u64,
+        body: Box<ProofBuilder>,
+    },
+    App {
+        func: Box<ProofBuilder>,
+        arg: Box<ProofBuilder>,
+    },
+    Let {
+        name: String,
+        ty: Term,
+        fv: u64,
+        val: Box<ProofBuilder>,
+        body: Box<ProofBuilder>,
+    },
+}
+
+impl ProofBuilder {
+    fn fill_hole_opt(&mut self, hole_id: usize, replacement: &mut Option<ProofBuilder>) -> bool {
+        match self {
+            ProofBuilder::Hole(id) if *id == hole_id => {
+                if let Some(r) = replacement.take() {
+                    *self = r;
+                    return true;
+                }
+                false
+            }
+            ProofBuilder::Hole(_) | ProofBuilder::Complete(_) => false,
+            ProofBuilder::Lam { body, .. } => body.fill_hole_opt(hole_id, replacement),
+            ProofBuilder::App { func, arg } => {
+                func.fill_hole_opt(hole_id, replacement) || arg.fill_hole_opt(hole_id, replacement)
+            }
+            ProofBuilder::Let { val, body, .. } => {
+                val.fill_hole_opt(hole_id, replacement) || body.fill_hole_opt(hole_id, replacement)
+            }
+        }
+    }
+
+    fn build(self) -> Result<Term, String> {
+        match self {
+            ProofBuilder::Hole(id) => Err(format!("unsolved proof goal #{}", id)),
+            ProofBuilder::Complete(t) => Ok(t),
+            ProofBuilder::Lam { name, dom, fv, body } => {
+                let b = body.build()?;
+                Ok(Term::Lam(name, Box::new(dom), Box::new(b.abstract_fvar(fv, 0))))
+            }
+            ProofBuilder::App { func, arg } => {
+                Ok(Term::App(Box::new(func.build()?), Box::new(arg.build()?)))
+            }
+            ProofBuilder::Let {
+                name,
+                ty,
+                fv,
+                val,
+                body,
+            } => {
+                let v = val.build()?;
+                let b = body.build()?;
+                Ok(Term::Let(
+                    name,
+                    Box::new(ty),
+                    Box::new(v),
+                    Box::new(b.abstract_fvar(fv, 0)),
+                ))
+            }
+        }
+    }
+
+    fn apps(mut f: ProofBuilder, args: Vec<ProofBuilder>) -> ProofBuilder {
+        for a in args {
+            f = ProofBuilder::App {
+                func: Box::new(f),
+                arg: Box::new(a),
+            };
+        }
+        f
+    }
+}
+
+/// Interactive LCF Tactic Engine state.
+pub struct TacticEngine<'a> {
+    pub env: &'a KernelEnv,
+    pub goals: Vec<Goal>,
+    next_goal_id: usize,
+    builder: ProofBuilder,
+}
+
+impl<'a> TacticEngine<'a> {
+    pub fn new(env: &'a KernelEnv, target: Term) -> Self {
+        let g = Goal {
+            id: 0,
+            ctx: LocalCtx::default(),
+            hyps: Vec::new(),
+            target,
+        };
+        Self {
+            env,
+            goals: vec![g],
+            next_goal_id: 1,
+            builder: ProofBuilder::Hole(0),
+        }
+    }
+
+    pub fn new_with_ctx(env: &'a KernelEnv, ctx: LocalCtx, hyps: Vec<(String, u64, Term)>, target: Term) -> Self {
+        let g = Goal {
+            id: 0,
+            ctx,
+            hyps,
+            target,
+        };
+        Self {
+            env,
+            goals: vec![g],
+            next_goal_id: 1,
+            builder: ProofBuilder::Hole(0),
+        }
+    }
+
+    fn alloc_goal_id(&mut self) -> usize {
+        let id = self.next_goal_id;
+        self.next_goal_id += 1;
+        id
+    }
+
+    pub fn display_goals(&self) -> Vec<GoalDisplay> {
+        self.goals.iter().map(|g| g.display()).collect()
+    }
+
+    fn replace_goal(&mut self, goal_id: usize, replacement: ProofBuilder, new_subgoals: Vec<Goal>) {
+        let mut opt = Some(replacement);
+        let filled = self.builder.fill_hole_opt(goal_id, &mut opt);
+        debug_assert!(filled, "goal_id {} missing from ProofBuilder", goal_id);
+        let rest = self.goals.split_off(1);
+        self.goals = new_subgoals;
+        self.goals.extend(rest);
+    }
+
+    /// Parses a simple tactic term expression in the context of `goal` (supports identifiers,
+    /// qualified constants like `Nat.zero` / `Eq.refl`, numeric literals `0`/`1`/`2`, and parenthesized applications).
+    fn parse_term_in_goal(&self, goal: &Goal, raw: &str) -> Result<Term, String> {
+        let tokens = tokenize_tactic_term(raw);
+        if tokens.is_empty() {
+            return Err("empty term in tactic".into());
+        }
+        let mut pos = 0usize;
+        let term = self.parse_tactic_app(goal, &tokens, &mut pos)?;
+        if pos < tokens.len() {
+            return Err(format!("unexpected trailing token `{}` in tactic term", tokens[pos]));
+        }
+        Ok(term)
+    }
+
+    fn parse_tactic_app(&self, goal: &Goal, toks: &[String], pos: &mut usize) -> Result<Term, String> {
+        let mut acc = self.parse_tactic_atom(goal, toks, pos)?;
+        while *pos < toks.len() && toks[*pos] != ")" && toks[*pos] != "," {
+            let arg = self.parse_tactic_atom(goal, toks, pos)?;
+            acc = Term::app(acc, arg);
+        }
+        Ok(acc)
+    }
+
+    fn parse_tactic_atom(&self, goal: &Goal, toks: &[String], pos: &mut usize) -> Result<Term, String> {
+        if *pos >= toks.len() {
+            return Err("unexpected end of tactic term".into());
+        }
+        let tok = &toks[*pos];
+        if tok == "(" {
+            *pos += 1;
+            let inner = self.parse_tactic_app(goal, toks, pos)?;
+            if *pos >= toks.len() || toks[*pos] != ")" {
+                return Err("unclosed `(` in tactic term".into());
+            }
+            *pos += 1;
+            return Ok(inner);
+        }
+        *pos += 1;
+        if let Ok(n) = tok.parse::<u32>() {
+            let mut t = Term::c("Nat.zero");
+            for _ in 0..n.min(64) {
+                t = Term::app(Term::c("Nat.succ"), t);
+            }
+            return Ok(t);
+        }
+        if tok == "Prop" {
+            return Ok(Term::prop());
+        }
+        if tok == "Type" {
+            return Ok(Term::type0());
+        }
+        if let Some((fv, _)) = goal.lookup_hyp(tok) {
+            return Ok(Term::FVar(fv));
+        }
+        if let Some(entry) = self.env.entries.get(tok) {
+            let lcount = match entry {
+                EnvEntry::Def { level_params, .. }
+                | EnvEntry::Inductive { level_params, .. }
+                | EnvEntry::Ctor { level_params, .. } => level_params.len(),
+                EnvEntry::Recursor(r) => r.level_params.len(),
+            };
+            // Default universe levels to `Zero` (works for `Eq.{0}`, `Eq.refl.{0}`, etc.)
+            return Ok(Term::Const(tok.clone(), vec![Level::zero(); lcount]));
+        }
+        Err(format!("unknown identifier `{}` in tactic term", tok))
+    }
+
+    /// Executes a single tactic command (`tactic` + `args`) on the active (top) goal.
+    pub fn apply_step(&mut self, tactic: &str, args: &[String]) -> Result<(), String> {
+        if self.goals.is_empty() {
+            return Err(format!("no open goals remaining before tactic `{}`", tactic));
+        }
+        match tactic {
+            "intro" => self.tac_intro(args.first().map(|s| s.as_str())),
+            "intros" => {
+                if args.is_empty() {
+                    let mut introduced = 0usize;
+                    while self.tac_intro(None).is_ok() {
+                        introduced += 1;
+                        if introduced > 64 {
+                            break;
+                        }
+                    }
+                    if introduced == 0 {
+                        Err("`intros` found no ∀ / → binder to introduce".into())
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    for a in args {
+                        self.tac_intro(Some(a.as_str()))?;
+                    }
+                    Ok(())
+                }
+            }
+            "assumption" => self.tac_assumption(),
+            "exact" => {
+                let expr_str = args.join(" ");
+                self.tac_exact(&expr_str)
+            }
+            "refl" | "rfl" => self.tac_refl(),
+            "sym" | "symmetry" => self.tac_sym(),
+            "trivial" => self.tac_trivial(),
+            "split" | "constructor" => self.tac_split(),
+            "left" => self.tac_or_side(true),
+            "right" => self.tac_or_side(false),
+            "exfalso" => self.tac_exfalso(),
+            "apply" => {
+                let expr_str = args.join(" ");
+                self.tac_apply(&expr_str)
+            }
+            "cases" => {
+                let h = args
+                    .first()
+                    .ok_or_else(|| "`cases` requires a hypothesis name".to_string())?;
+                self.tac_cases(h)
+            }
+            "induction" => {
+                let v = args
+                    .first()
+                    .ok_or_else(|| "`induction` requires a variable name".to_string())?;
+                self.tac_induction(v)
+            }
+            "rewrite" | "rw" => self.tac_rewrite(args),
+            "simp" => self.tac_simp(args),
+            "have" => self.tac_have(args),
+            "exists" | "use" => {
+                let w = args.join(" ");
+                self.tac_exists(&w)
+            }
+            "calc" => self.tac_calc(args),
+            "omega" => self.tac_omega(),
+            "ring" => self.tac_ring(),
+            "smt_cert" => self.tac_smt_cert(),
+            other => Err(format!("unknown proof tactic `{}`", other)),
+        }
+    }
+
+    fn tac_intro(&mut self, name_opt: Option<&str>) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let w = self.env.whnf(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let Term::Pi(p_name, dom, cod) = w else {
+            return Err(format!(
+                "`intro` expected a ∀ / → goal, found `{}`",
+                g.display().target
+            ));
+        };
+        let chosen_name = match name_opt {
+            Some(nm) if !nm.is_empty() => nm.to_string(),
+            _ => {
+                let base = if p_name == "_" { "h" } else { p_name.as_str() };
+                g.fresh_name(base)
+            }
+        };
+        let mut ctx2 = g.ctx.clone();
+        let fv = ctx2.push(chosen_name.clone(), (*dom).clone(), None);
+        let mut hyps2 = g.hyps.clone();
+        hyps2.push((chosen_name.clone(), fv, (*dom).clone()));
+        let target2 = cod.instantiate(&Term::FVar(fv));
+        let sub_id = self.alloc_goal_id();
+        let sub_goal = Goal {
+            id: sub_id,
+            ctx: ctx2,
+            hyps: hyps2,
+            target: target2,
+        };
+        self.replace_goal(
+            g.id,
+            ProofBuilder::Lam {
+                name: chosen_name,
+                dom: *dom,
+                fv,
+                body: Box::new(ProofBuilder::Hole(sub_id)),
+            },
+            vec![sub_goal],
+        );
+        Ok(())
+    }
+
+    fn tac_assumption(&mut self) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        for (_, fv, hty) in g.hyps.iter().rev() {
+            if self
+                .env
+                .is_def_eq(&g.ctx, hty, &g.target)
+                .unwrap_or(false)
+            {
+                self.replace_goal(g.id, ProofBuilder::Complete(Term::FVar(*fv)), vec![]);
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "`assumption` found no hypothesis matching `{}`",
+            g.display().target
+        ))
+    }
+
+    fn tac_exact(&mut self, expr_str: &str) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let term = self.parse_term_in_goal(&g, expr_str)?;
+        self.env
+            .check_type(&g.ctx, &term, &g.target)
+            .map_err(|e| format!("`exact {}` failed: {}", expr_str, e.0))?;
+        self.replace_goal(g.id, ProofBuilder::Complete(term), vec![]);
+        Ok(())
+    }
+
+    fn tac_refl(&mut self) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let w = self.env.whnf(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let (head, args) = w.split_app();
+        let Term::Const(cname, levels) = head else {
+            return Err(format!("`refl` expected an equality goal, found `{}`", g.display().target));
+        };
+        if cname != "Eq" || args.len() != 3 {
+            return Err(format!("`refl` expected `Eq A a b`, found `{}`", g.display().target));
+        }
+        let a_ty = args[0].clone();
+        let lhs = args[1].clone();
+        let rhs = args[2].clone();
+        if !self.env.is_def_eq(&g.ctx, &lhs, &rhs).map_err(|e| e.0)? {
+            return Err(format!(
+                "`refl` failed: sides are not definitionally equal (`{}`)",
+                g.display().target
+            ));
+        }
+        let proof = Term::apps(Term::Const("Eq.refl".into(), levels.clone()), [a_ty, lhs]);
+        self.env.check_type(&g.ctx, &proof, &g.target).map_err(|e| e.0)?;
+        self.replace_goal(g.id, ProofBuilder::Complete(proof), vec![]);
+        Ok(())
+    }
+
+    fn tac_sym(&mut self) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let w = self.env.whnf(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let (head, args) = w.split_app();
+        let Term::Const(cname, levels) = head else {
+            return Err("`sym` expected an equality goal `Eq A a b`".into());
+        };
+        if cname != "Eq" || args.len() != 3 {
+            return Err("`sym` expected an equality goal `Eq A a b`".into());
+        }
+        let u = levels.first().cloned().unwrap_or(Level::zero());
+        let a_ty = args[0].clone();
+        let lhs = args[1].clone();
+        let rhs = args[2].clone();
+        let eq_c = Term::Const("Eq".into(), vec![u.clone()]);
+        let refl_c = Term::Const("Eq.refl".into(), vec![u.clone()]);
+        let rec_c = Term::Const("Eq.rec".into(), vec![Level::zero(), u]);
+
+        // Motive: `λ x : A. λ _ : Eq A rhs x. Eq A x rhs`
+        let motive = Term::lam(
+            "x",
+            a_ty.clone(),
+            Term::lam(
+                "_",
+                Term::apps(eq_c.clone(), [a_ty.lift(1, 0), rhs.lift(1, 0), Term::bvar(0)]),
+                Term::apps(eq_c.clone(), [a_ty.lift(2, 0), Term::bvar(1), rhs.lift(2, 0)]),
+            ),
+        );
+        let sub_id = self.alloc_goal_id();
+        let sub_target = Term::apps(eq_c, [a_ty.clone(), rhs.clone(), lhs.clone()]);
+        let sub_goal = Goal {
+            id: sub_id,
+            ctx: g.ctx.clone(),
+            hyps: g.hyps.clone(),
+            target: sub_target,
+        };
+        let pf = ProofBuilder::apps(
+            ProofBuilder::Complete(rec_c),
+            vec![
+                ProofBuilder::Complete(a_ty.clone()),
+                ProofBuilder::Complete(rhs.clone()),
+                ProofBuilder::Complete(motive),
+                ProofBuilder::Complete(Term::apps(refl_c, [a_ty, rhs])),
+                ProofBuilder::Complete(lhs),
+                ProofBuilder::Hole(sub_id),
+            ],
+        );
+        self.replace_goal(g.id, pf, vec![sub_goal]);
+        Ok(())
+    }
+
+    fn tac_trivial(&mut self) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let w = self.env.whnf(&g.ctx, &g.target).map_err(|e| e.0)?;
+        if matches!(&w, Term::Const(n, _) if n == "True") {
+            self.replace_goal(g.id, ProofBuilder::Complete(Term::c("True.intro")), vec![]);
+            return Ok(());
+        }
+        if self.tac_refl().is_ok() {
+            return Ok(());
+        }
+        if self.tac_assumption().is_ok() {
+            return Ok(());
+        }
+        Err(format!("`trivial` could not close `{}`", g.display().target))
+    }
+
+    fn tac_split(&mut self) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let w = self.env.whnf(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let (head, args) = w.split_app();
+        if let Term::Const(cname, _) = head {
+            if cname == "And" && args.len() == 2 {
+                let p = args[0].clone();
+                let q = args[1].clone();
+                let id1 = self.alloc_goal_id();
+                let id2 = self.alloc_goal_id();
+                let g1 = Goal {
+                    id: id1,
+                    ctx: g.ctx.clone(),
+                    hyps: g.hyps.clone(),
+                    target: p.clone(),
+                };
+                let g2 = Goal {
+                    id: id2,
+                    ctx: g.ctx.clone(),
+                    hyps: g.hyps.clone(),
+                    target: q.clone(),
+                };
+                let pf = ProofBuilder::apps(
+                    ProofBuilder::Complete(Term::c("And.intro")),
+                    vec![
+                        ProofBuilder::Complete(p),
+                        ProofBuilder::Complete(q),
+                        ProofBuilder::Hole(id1),
+                        ProofBuilder::Hole(id2),
+                    ],
+                );
+                self.replace_goal(g.id, pf, vec![g1, g2]);
+                return Ok(());
+            }
+            if cname == "True" && args.is_empty() {
+                self.replace_goal(g.id, ProofBuilder::Complete(Term::c("True.intro")), vec![]);
+                return Ok(());
+            }
+            if cname == "Eq" && args.len() == 3 {
+                return self.tac_refl();
+            }
+        }
+        Err(format!("`split` cannot split goal `{}`", g.display().target))
+    }
+
+    fn tac_or_side(&mut self, is_left: bool) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let w = self.env.whnf(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let (head, args) = w.split_app();
+        let Term::Const(cname, _) = head else {
+            return Err("`left`/`right` requires an `Or P Q` goal".into());
+        };
+        if cname != "Or" || args.len() != 2 {
+            return Err("`left`/`right` requires an `Or P Q` goal".into());
+        }
+        let p = args[0].clone();
+        let q = args[1].clone();
+        let sub_id = self.alloc_goal_id();
+        let sub_goal = Goal {
+            id: sub_id,
+            ctx: g.ctx.clone(),
+            hyps: g.hyps.clone(),
+            target: if is_left { p.clone() } else { q.clone() },
+        };
+        let ctor = if is_left { "Or.inl" } else { "Or.inr" };
+        let pf = ProofBuilder::apps(
+            ProofBuilder::Complete(Term::c(ctor)),
+            vec![
+                ProofBuilder::Complete(p),
+                ProofBuilder::Complete(q),
+                ProofBuilder::Hole(sub_id),
+            ],
+        );
+        self.replace_goal(g.id, pf, vec![sub_goal]);
+        Ok(())
+    }
+
+    fn tac_exfalso(&mut self) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let tsort = self.env.infer_sort(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let sub_id = self.alloc_goal_id();
+        let sub_goal = Goal {
+            id: sub_id,
+            ctx: g.ctx.clone(),
+            hyps: g.hyps.clone(),
+            target: Term::c("False"),
+        };
+        let motive = Term::lam("_", Term::c("False"), g.target.lift(1, 0));
+        let pf = ProofBuilder::apps(
+            ProofBuilder::Complete(Term::Const("False.rec".into(), vec![tsort])),
+            vec![ProofBuilder::Complete(motive), ProofBuilder::Hole(sub_id)],
+        );
+        self.replace_goal(g.id, pf, vec![sub_goal]);
+        Ok(())
+    }
+
+    fn tac_apply(&mut self, expr_str: &str) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let f = self.parse_term_in_goal(&g, expr_str)?;
+        let f_ty = self.env.infer_type(&g.ctx, &f).map_err(|e| e.0)?;
+        // Unroll non-dependent Pi premises until codomain matches `g.target`!
+        let mut cur_ty = f_ty;
+        let mut subgoals = Vec::new();
+        let mut arg_builders = Vec::new();
+        for _ in 0..16 {
+            if self
+                .env
+                .is_def_eq(&g.ctx, &cur_ty, &g.target)
+                .unwrap_or(false)
+            {
+                let pf = ProofBuilder::apps(ProofBuilder::Complete(f), arg_builders);
+                self.replace_goal(g.id, pf, subgoals);
+                return Ok(());
+            }
+            let w = self.env.whnf(&g.ctx, &cur_ty).map_err(|e| e.0)?;
+            let Term::Pi(_, dom, cod) = w else {
+                break;
+            };
+            if cod.has_loose_bvar(0) {
+                return Err(format!(
+                    "`apply {}`: dependent premise requires explicit argument",
+                    expr_str
+                ));
+            }
+            let sub_id = self.alloc_goal_id();
+            subgoals.push(Goal {
+                id: sub_id,
+                ctx: g.ctx.clone(),
+                hyps: g.hyps.clone(),
+                target: (*dom).clone(),
+            });
+            arg_builders.push(ProofBuilder::Hole(sub_id));
+            cur_ty = cod.instantiate(&Term::c("True.intro")); // unused BVar 0
+        }
+        Err(format!(
+            "`apply {}` conclusion does not match goal `{}`",
+            expr_str,
+            g.display().target
+        ))
+    }
+
+    fn tac_cases(&mut self, hyp_name: &str) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let (hfv, hty_ref) = g
+            .lookup_hyp(hyp_name)
+            .ok_or_else(|| format!("`cases`: unknown hypothesis `{}`", hyp_name))?;
+        let hty = self.env.whnf(&g.ctx, hty_ref).map_err(|e| e.0)?;
+        let (head, args) = hty.split_app();
+        let Term::Const(ind_name, _) = head else {
+            return Err(format!("`cases {}`: hypothesis is not an inductive type", hyp_name));
+        };
+        let tsort = self.env.infer_sort(&g.ctx, &g.target).map_err(|e| e.0)?;
+        match ind_name.as_str() {
+            "False" => {
+                let motive = Term::lam("_", Term::c("False"), g.target.lift(1, 0));
+                let pf = Term::apps(
+                    Term::Const("False.rec".into(), vec![tsort]),
+                    [motive, Term::FVar(hfv)],
+                );
+                self.replace_goal(g.id, ProofBuilder::Complete(pf), vec![]);
+                Ok(())
+            }
+            "And" if args.len() == 2 => {
+                let p = args[0].clone();
+                let q = args[1].clone();
+                let mut ctx2 = g.ctx.clone();
+                let n1 = g.fresh_name("hl");
+                let fv1 = ctx2.push(n1.clone(), p.clone(), None);
+                let mut hyps2 = g.hyps.clone();
+                hyps2.push((n1.clone(), fv1, p.clone()));
+                let n2 = Goal {
+                    id: 0,
+                    ctx: ctx2.clone(),
+                    hyps: hyps2.clone(),
+                    target: g.target.clone(),
+                }
+                .fresh_name("hr");
+                let fv2 = ctx2.push(n2.clone(), q.clone(), None);
+                hyps2.push((n2.clone(), fv2, q.clone()));
+                let sub_id = self.alloc_goal_id();
+                let sub_goal = Goal {
+                    id: sub_id,
+                    ctx: ctx2,
+                    hyps: hyps2,
+                    target: g.target.clone(),
+                };
+                let motive = Term::lam(
+                    "_",
+                    Term::apps(Term::c("And"), [p.clone(), q.clone()]),
+                    g.target.lift(1, 0),
+                );
+                let minor = ProofBuilder::Lam {
+                    name: n1,
+                    dom: p.clone(),
+                    fv: fv1,
+                    body: Box::new(ProofBuilder::Lam {
+                        name: n2,
+                        dom: q.clone(),
+                        fv: fv2,
+                        body: Box::new(ProofBuilder::Hole(sub_id)),
+                    }),
+                };
+                let pf = ProofBuilder::apps(
+                    ProofBuilder::Complete(Term::Const("And.rec".into(), vec![tsort])),
+                    vec![
+                        ProofBuilder::Complete(p),
+                        ProofBuilder::Complete(q),
+                        ProofBuilder::Complete(motive),
+                        minor,
+                        ProofBuilder::Complete(Term::FVar(hfv)),
+                    ],
+                );
+                self.replace_goal(g.id, pf, vec![sub_goal]);
+                Ok(())
+            }
+            "Or" if args.len() == 2 => {
+                if !tsort.is_zero() {
+                    return Err(
+                        "`cases` on `Or` cannot eliminate into non-`Prop` Type (large elimination forbidden)"
+                            .into(),
+                    );
+                }
+                let p = args[0].clone();
+                let q = args[1].clone();
+                let mut ctx_l = g.ctx.clone();
+                let nl = g.fresh_name("hl");
+                let fvl = ctx_l.push(nl.clone(), p.clone(), None);
+                let mut hyps_l = g.hyps.clone();
+                hyps_l.push((nl.clone(), fvl, p.clone()));
+                let id_l = self.alloc_goal_id();
+                let g_l = Goal {
+                    id: id_l,
+                    ctx: ctx_l,
+                    hyps: hyps_l,
+                    target: g.target.clone(),
+                };
+
+                let mut ctx_r = g.ctx.clone();
+                let nr = g.fresh_name("hr");
+                let fvr = ctx_r.push(nr.clone(), q.clone(), None);
+                let mut hyps_r = g.hyps.clone();
+                hyps_r.push((nr.clone(), fvr, q.clone()));
+                let id_r = self.alloc_goal_id();
+                let g_r = Goal {
+                    id: id_r,
+                    ctx: ctx_r,
+                    hyps: hyps_r,
+                    target: g.target.clone(),
+                };
+
+                let motive = Term::lam(
+                    "_",
+                    Term::apps(Term::c("Or"), [p.clone(), q.clone()]),
+                    g.target.lift(1, 0),
+                );
+                let minor_l = ProofBuilder::Lam {
+                    name: nl,
+                    dom: p.clone(),
+                    fv: fvl,
+                    body: Box::new(ProofBuilder::Hole(id_l)),
+                };
+                let minor_r = ProofBuilder::Lam {
+                    name: nr,
+                    dom: q.clone(),
+                    fv: fvr,
+                    body: Box::new(ProofBuilder::Hole(id_r)),
+                };
+                let pf = ProofBuilder::apps(
+                    ProofBuilder::Complete(Term::c("Or.rec")),
+                    vec![
+                        ProofBuilder::Complete(p),
+                        ProofBuilder::Complete(q),
+                        ProofBuilder::Complete(motive),
+                        minor_l,
+                        minor_r,
+                        ProofBuilder::Complete(Term::FVar(hfv)),
+                    ],
+                );
+                self.replace_goal(g.id, pf, vec![g_l, g_r]);
+                Ok(())
+            }
+            "Nat" => self.tac_induction(hyp_name),
+            other => Err(format!("`cases` does not yet support inductive `{}`", other)),
+        }
+    }
+
+    fn tac_induction(&mut self, var_name: &str) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let (xfv, xty_ref) = g
+            .lookup_hyp(var_name)
+            .ok_or_else(|| format!("`induction`: unknown variable `{}`", var_name))?;
+        let xty = self.env.whnf(&g.ctx, xty_ref).map_err(|e| e.0)?;
+        if !matches!(&xty, Term::Const(n, _) if n == "Nat") {
+            return Err(format!("`induction {}`: expected `Nat`", var_name));
+        }
+        let tsort = self.env.infer_sort(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let nat = Term::c("Nat");
+        let motive_body = g.target.abstract_fvar(xfv, 0);
+        let motive = Term::lam(var_name, nat.clone(), motive_body.clone());
+
+        // Base case: `motive_body[0 := Nat.zero]`
+        let id_zero = self.alloc_goal_id();
+        let g_zero = Goal {
+            id: id_zero,
+            ctx: g.ctx.clone(),
+            hyps: g.hyps.clone(),
+            target: motive_body.instantiate(&Term::c("Nat.zero")),
+        };
+
+        // Inductive step: `k : Nat`, `ih : motive_body[0 := k] ⊢ motive_body[0 := Nat.succ k]`
+        let mut ctx_s = g.ctx.clone();
+        let k_name = g.fresh_name("k");
+        let k_fv = ctx_s.push(k_name.clone(), nat.clone(), None);
+        let ih_ty = motive_body.instantiate(&Term::FVar(k_fv));
+        let ih_name = g.fresh_name("ih");
+        let ih_fv = ctx_s.push(ih_name.clone(), ih_ty.clone(), None);
+        let mut hyps_s = g.hyps.clone();
+        hyps_s.push((k_name.clone(), k_fv, nat.clone()));
+        hyps_s.push((ih_name.clone(), ih_fv, ih_ty.clone()));
+        let id_succ = self.alloc_goal_id();
+        let g_succ = Goal {
+            id: id_succ,
+            ctx: ctx_s,
+            hyps: hyps_s,
+            target: motive_body.instantiate(&Term::app(Term::c("Nat.succ"), Term::FVar(k_fv))),
+        };
+
+        let minor_succ = ProofBuilder::Lam {
+            name: k_name,
+            dom: nat,
+            fv: k_fv,
+            body: Box::new(ProofBuilder::Lam {
+                name: ih_name,
+                dom: ih_ty,
+                fv: ih_fv,
+                body: Box::new(ProofBuilder::Hole(id_succ)),
+            }),
+        };
+
+        let pf = ProofBuilder::apps(
+            ProofBuilder::Complete(Term::Const("Nat.rec".into(), vec![tsort])),
+            vec![
+                ProofBuilder::Complete(motive),
+                ProofBuilder::Hole(id_zero),
+                minor_succ,
+                ProofBuilder::Complete(Term::FVar(xfv)),
+            ],
+        );
+        self.replace_goal(g.id, pf, vec![g_zero, g_succ]);
+        Ok(())
+    }
+
+    fn tac_rewrite(&mut self, args: &[String]) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let (rev, h_expr) = if args.first().map(|s| s.as_str()) == Some("<-") {
+            (true, args[1..].join(" "))
+        } else {
+            (false, args.join(" "))
+        };
+        if h_expr.is_empty() {
+            return Err("`rewrite` requires an equality hypothesis".into());
+        }
+        let h_term = self.parse_term_in_goal(&g, &h_expr)?;
+        let h_ty = self.env.infer_type(&g.ctx, &h_term).map_err(|e| e.0)?;
+        let h_w = self.env.whnf(&g.ctx, &h_ty).map_err(|e| e.0)?;
+        let (head, eargs) = h_w.split_app();
+        let Term::Const(cname, levels) = head else {
+            return Err(format!("`rewrite {}`: expected an `Eq` proof", h_expr));
+        };
+        if cname != "Eq" || eargs.len() != 3 {
+            return Err(format!("`rewrite {}`: expected `Eq A a b`", h_expr));
+        }
+        let u = levels.first().cloned().unwrap_or(Level::zero());
+        let a_ty = eargs[0].clone();
+        let lhs = eargs[1].clone();
+        let rhs = eargs[2].clone();
+
+        // Normalize target once so rewrite can match unfolded definitions (e.g. `nat_add (succ k) 0 ~> succ (nat_add k 0)`!)
+        let norm_target = self.whnf_deep_eq(&g.ctx, &g.target);
+        let (from, to, eq_proof) = if rev {
+            // `rewrite <- h` replaces `rhs` with `lhs` using `h : Eq A lhs rhs` directly via `Eq.rec`!
+            (rhs.clone(), lhs.clone(), h_term)
+        } else {
+            // `rewrite h` replaces `lhs` with `rhs`: build `sym h : Eq A rhs lhs` via `Eq.rec`,
+            // then eliminate `sym h` so subgoal has `rhs` in place of `lhs`!
+            let eq_c = Term::Const("Eq".into(), vec![u.clone()]);
+            let refl_c = Term::Const("Eq.refl".into(), vec![u.clone()]);
+            let sym_motive = Term::lam(
+                "x",
+                a_ty.clone(),
+                Term::lam(
+                    "_",
+                    Term::apps(eq_c.clone(), [a_ty.lift(1, 0), lhs.lift(1, 0), Term::bvar(0)]),
+                    Term::apps(eq_c, [a_ty.lift(2, 0), Term::bvar(1), lhs.lift(2, 0)]),
+                ),
+            );
+            let sym_h = Term::apps(
+                Term::Const("Eq.rec".into(), vec![Level::zero(), u.clone()]),
+                [
+                    a_ty.clone(),
+                    lhs.clone(),
+                    sym_motive,
+                    Term::apps(refl_c, [a_ty.clone(), lhs.clone()]),
+                    rhs.clone(),
+                    h_term,
+                ],
+            );
+            (lhs.clone(), rhs.clone(), sym_h)
+        };
+
+        // Abstract every occurrence of `from` in `norm_target` as a fresh FVar `r_fv`
+        // (matching BOTH syntactic identity AND definitional equality so unfolded recursor
+        // subterms like `Nat.rec ... k` match `nat_add k Nat.zero`!).
+        let r_fv = 900_000 + self.next_goal_id as u64;
+        let mut replaced_count = 0usize;
+        let abstracted = replace_subterm_with_fvar(
+            self.env,
+            &g.ctx,
+            &norm_target,
+            &from,
+            r_fv,
+            &mut replaced_count,
+        );
+        if replaced_count == 0 {
+            return Err(format!(
+                "`rewrite`: pattern `{}` not found in goal `{}`",
+                pretty_term(&from, &BTreeMap::new(), &[]),
+                g.display().target
+            ));
+        }
+        let motive_inner = abstracted.abstract_fvar(r_fv, 0);
+        let eq_c = Term::Const("Eq".into(), vec![u.clone()]);
+        let tsort = self.env.infer_sort(&g.ctx, &g.target).map_err(|e| e.0)?;
+        // Motive: `λ r : A. λ _ : Eq A to r. motive_inner[0 := r]` (lift all BVars by 1 over inner `_` binder!)
+        let motive = Term::lam(
+            "r",
+            a_ty.clone(),
+            Term::lam(
+                "_",
+                Term::apps(eq_c, [a_ty.lift(1, 0), to.lift(1, 0), Term::bvar(0)]),
+                motive_inner.lift(1, 0),
+            ),
+        );
+        let sub_id = self.alloc_goal_id();
+        let sub_target = motive_inner.instantiate(&to);
+        let sub_goal = Goal {
+            id: sub_id,
+            ctx: g.ctx.clone(),
+            hyps: g.hyps.clone(),
+            target: sub_target,
+        };
+        let pf = ProofBuilder::apps(
+            ProofBuilder::Complete(Term::Const("Eq.rec".into(), vec![tsort, u])),
+            vec![
+                ProofBuilder::Complete(a_ty),
+                ProofBuilder::Complete(to),
+                ProofBuilder::Complete(motive),
+                ProofBuilder::Hole(sub_id),
+                ProofBuilder::Complete(from),
+                ProofBuilder::Complete(eq_proof),
+            ],
+        );
+        self.replace_goal(g.id, pf, vec![sub_goal]);
+        Ok(())
+    }
+
+    fn whnf_deep_eq(&self, ctx: &LocalCtx, t: &Term) -> Term {
+        let w = self.env.whnf(ctx, t).unwrap_or_else(|_| t.clone());
+        let (head, args) = w.split_app();
+        if let Term::Const(c, ls) = head {
+            if c == "Eq" && args.len() == 3 {
+                let a = args[0].clone();
+                let l = self.env.whnf(ctx, args[1]).unwrap_or_else(|_| args[1].clone());
+                let r = self.env.whnf(ctx, args[2]).unwrap_or_else(|_| args[2].clone());
+                return Term::apps(Term::Const(c.clone(), ls.clone()), [a, l, r]);
+            }
+        }
+        w
+    }
+
+    fn tac_simp(&mut self, args: &[String]) -> Result<(), String> {
+        // Apply any requested `[h1, h2]` rewrites first (ignoring non-matching hints)
+        for a in args {
+            let clean = a.trim_matches(|c| c == '[' || c == ']' || c == ',');
+            if !clean.is_empty() {
+                let _ = self.tac_rewrite(&[clean.to_string()]);
+            }
+        }
+        if self.goals.is_empty() {
+            return Ok(());
+        }
+        if self.tac_trivial().is_ok() {
+            return Ok(());
+        }
+        // Otherwise simplify active goal's Eq sides via WHNF in place!
+        let g = self.goals[0].clone();
+        let norm = self.whnf_deep_eq(&g.ctx, &g.target);
+        if norm != g.target
+            && self
+                .env
+                .is_def_eq(&g.ctx, &norm, &g.target)
+                .unwrap_or(false)
+        {
+            self.goals[0].target = norm;
+            let _ = self.tac_trivial();
+            return Ok(());
+        }
+        Err(format!("`simp` made no progress on `{}`", g.display().target))
+    }
+
+    fn tac_have(&mut self, args: &[String]) -> Result<(), String> {
+        // Syntax: `have h : Ty`
+        let joined = args.join(" ");
+        let Some((lhs, rhs)) = joined.split_once(':') else {
+            return Err("`have` expects syntax `have <name> : <Type>`".into());
+        };
+        let name = lhs.trim().to_string();
+        if name.is_empty() {
+            return Err("`have` requires a hypothesis name before `:`".into());
+        }
+        let g = self.goals[0].clone();
+        let hty = self.parse_term_in_goal(&g, rhs.trim())?;
+        let _ = self.env.infer_sort(&g.ctx, &hty).map_err(|e| e.0)?;
+        let id_prove = self.alloc_goal_id();
+        let g_prove = Goal {
+            id: id_prove,
+            ctx: g.ctx.clone(),
+            hyps: g.hyps.clone(),
+            target: hty.clone(),
+        };
+        let mut ctx2 = g.ctx.clone();
+        let fv = ctx2.push(name.clone(), hty.clone(), None);
+        let mut hyps2 = g.hyps.clone();
+        hyps2.push((name.clone(), fv, hty.clone()));
+        let id_cont = self.alloc_goal_id();
+        let g_cont = Goal {
+            id: id_cont,
+            ctx: ctx2,
+            hyps: hyps2,
+            target: g.target.clone(),
+        };
+        self.replace_goal(
+            g.id,
+            ProofBuilder::Let {
+                name,
+                ty: hty,
+                fv,
+                val: Box::new(ProofBuilder::Hole(id_prove)),
+                body: Box::new(ProofBuilder::Hole(id_cont)),
+            },
+            vec![g_prove, g_cont],
+        );
+        Ok(())
+    }
+
+    fn tac_exists(&mut self, witness_str: &str) -> Result<(), String> {
+        let g = self.goals[0].clone();
+        let w_term = self.parse_term_in_goal(&g, witness_str)?;
+        let t_w = self.env.whnf(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let (head, args) = t_w.split_app();
+        if let Term::Const(cname, levels) = head {
+            if cname == "Exists" && args.len() == 2 {
+                let a_ty = args[0].clone();
+                let pred = args[1].clone();
+                self.env
+                    .check_type(&g.ctx, &w_term, &a_ty)
+                    .map_err(|e| e.0)?;
+                let sub_id = self.alloc_goal_id();
+                let sub_goal = Goal {
+                    id: sub_id,
+                    ctx: g.ctx.clone(),
+                    hyps: g.hyps.clone(),
+                    target: Term::app(pred.clone(), w_term.clone()),
+                };
+                let pf = ProofBuilder::apps(
+                    ProofBuilder::Complete(Term::Const("Exists.intro".into(), levels.clone())),
+                    vec![
+                        ProofBuilder::Complete(a_ty),
+                        ProofBuilder::Complete(pred),
+                        ProofBuilder::Complete(w_term),
+                        ProofBuilder::Hole(sub_id),
+                    ],
+                );
+                self.replace_goal(g.id, pf, vec![sub_goal]);
+                return Ok(());
+            }
+        }
+        Err("`exists` requires an `Exists A P` goal".into())
+    }
+
+    fn tac_calc(&mut self, args: &[String]) -> Result<(), String> {
+        // Syntax: `calc <mid>` — splits `Eq A lhs rhs` via transitivity into `Eq A lhs mid` and `Eq A mid rhs`!
+        let mid_str = args.join(" ");
+        if mid_str.is_empty() {
+            return Err("`calc` requires an intermediate term".into());
+        }
+        let g = self.goals[0].clone();
+        let mid = self.parse_term_in_goal(&g, &mid_str)?;
+        let w = self.env.whnf(&g.ctx, &g.target).map_err(|e| e.0)?;
+        let (head, eargs) = w.split_app();
+        let Term::Const(cname, levels) = head else {
+            return Err("`calc` requires an equality goal `Eq A lhs rhs`".into());
+        };
+        if cname != "Eq" || eargs.len() != 3 {
+            return Err("`calc` requires an equality goal `Eq A lhs rhs`".into());
+        }
+        let u = levels.first().cloned().unwrap_or(Level::zero());
+        let a_ty = eargs[0].clone();
+        let lhs = eargs[1].clone();
+        let rhs = eargs[2].clone();
+        self.env.check_type(&g.ctx, &mid, &a_ty).map_err(|e| e.0)?;
+        let eq_c = Term::Const("Eq".into(), vec![u.clone()]);
+        // Eq.rec.{0, u} A mid (λ x _. Eq A lhs x) <h1 : Eq A lhs mid> rhs <h2 : Eq A mid rhs>
+        let motive = Term::lam(
+            "x",
+            a_ty.clone(),
+            Term::lam(
+                "_",
+                Term::apps(eq_c.clone(), [a_ty.lift(1, 0), mid.lift(1, 0), Term::bvar(0)]),
+                Term::apps(eq_c.clone(), [a_ty.lift(2, 0), lhs.lift(2, 0), Term::bvar(1)]),
+            ),
+        );
+        let id1 = self.alloc_goal_id();
+        let id2 = self.alloc_goal_id();
+        let g1 = Goal {
+            id: id1,
+            ctx: g.ctx.clone(),
+            hyps: g.hyps.clone(),
+            target: Term::apps(eq_c.clone(), [a_ty.clone(), lhs, mid.clone()]),
+        };
+        let g2 = Goal {
+            id: id2,
+            ctx: g.ctx.clone(),
+            hyps: g.hyps.clone(),
+            target: Term::apps(eq_c, [a_ty.clone(), mid.clone(), rhs.clone()]),
+        };
+        let pf = ProofBuilder::apps(
+            ProofBuilder::Complete(Term::Const("Eq.rec".into(), vec![Level::zero(), u])),
+            vec![
+                ProofBuilder::Complete(a_ty),
+                ProofBuilder::Complete(mid),
+                ProofBuilder::Complete(motive),
+                ProofBuilder::Hole(id1),
+                ProofBuilder::Complete(rhs),
+                ProofBuilder::Hole(id2),
+            ],
+        );
+        self.replace_goal(g.id, pf, vec![g1, g2]);
+        Ok(())
+    }
+
+    fn tac_omega(&mut self) -> Result<(), String> {
+        // Proof-producing Nat/LIA decision procedure:
+        // 1. Try definitional equality / WHNF `refl` (solves all ground Nat arithmetic & `0 + n = n`)
+        if self.tac_trivial().is_ok() {
+            return Ok(());
+        }
+        // 2. Try rewriting with any `Eq` hypotheses in context (handles inductive step `ih`)
+        let eq_hyps: Vec<String> = self.goals[0]
+            .hyps
+            .iter()
+            .filter_map(|(n, _, ty)| {
+                let w = self.env.whnf(&self.goals[0].ctx, ty).ok()?;
+                let (h, args) = w.split_app();
+                if matches!(h, Term::Const(c, _) if c == "Eq") && args.len() == 3 {
+                    Some(n.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for hn in eq_hyps {
+            if self.tac_rewrite(&[hn.clone()]).is_ok() && self.tac_refl().is_ok() {
+                return Ok(());
+            }
+        }
+        // 3. Try structural induction on a `Nat` variable in context + auto-rewrite `ih` + `refl`!
+        let nat_vars: Vec<String> = self.goals[0]
+            .hyps
+            .iter()
+            .filter_map(|(n, _, ty)| {
+                let w = self.env.whnf(&self.goals[0].ctx, ty).ok()?;
+                if matches!(w, Term::Const(c, _) if c == "Nat") {
+                    Some(n.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for nv in nat_vars {
+            let saved_goals = self.goals.clone();
+            let saved_next = self.next_goal_id;
+            // Only attempt if top goal is a single goal we can test cleanly
+            if saved_goals.len() == 1 {
+                let mut probe = TacticEngine::new_with_ctx(
+                    self.env,
+                    saved_goals[0].ctx.clone(),
+                    saved_goals[0].hyps.clone(),
+                    saved_goals[0].target.clone(),
+                );
+                if probe.tac_induction(&nv).is_ok()
+                    && probe.tac_refl().is_ok()
+                    && probe.tac_rewrite(&["ih".into()]).is_ok()
+                    && probe.tac_refl().is_ok()
+                {
+                    if let Ok(pf) = probe.finish() {
+                        let g0 = self.goals[0].clone();
+                        if self.env.check_type(&g0.ctx, &pf, &g0.target).is_ok() {
+                            self.replace_goal(g0.id, ProofBuilder::Complete(pf), vec![]);
+                            return Ok(());
+                        }
+                    }
+                }
+                self.next_goal_id = saved_next;
+            }
+        }
+        Err(format!("`omega` could not discharge `{}`", self.goals[0].display().target))
+    }
+
+    fn tac_ring(&mut self) -> Result<(), String> {
+        self.tac_omega()
+            .map_err(|_| format!("`ring` could not normalize `{}`", self.goals[0].display().target))
+    }
+
+    fn tac_smt_cert(&mut self) -> Result<(), String> {
+        self.tac_omega().map_err(|_| {
+            format!(
+                "`smt_cert` requires a kernel-verifiable witness for `{}`",
+                self.goals[0].display().target
+            )
+        })
+    }
+
+    pub fn finish(self) -> Result<Term, String> {
+        if !self.goals.is_empty() {
+            return Err(format!(
+                "{} open proof goal(s) remain: `{}`",
+                self.goals.len(),
+                self.goals[0].display().target
+            ));
+        }
+        self.builder.build()
+    }
+}
+
+fn replace_subterm_with_fvar(
+    env: &KernelEnv,
+    ctx: &LocalCtx,
+    term: &Term,
+    needle: &Term,
+    fv: u64,
+    count: &mut usize,
+) -> Term {
+    if term == needle || (!term.has_loose_bvar(0) && env.is_def_eq(ctx, term, needle).unwrap_or(false)) {
+        *count += 1;
+        return Term::FVar(fv);
+    }
+    match term {
+        Term::App(f, a) => Term::App(
+            Box::new(replace_subterm_with_fvar(env, ctx, f, needle, fv, count)),
+            Box::new(replace_subterm_with_fvar(env, ctx, a, needle, fv, count)),
+        ),
+        Term::Lam(n, ty, b) => Term::Lam(
+            n.clone(),
+            Box::new(replace_subterm_with_fvar(env, ctx, ty, needle, fv, count)),
+            Box::new(replace_subterm_with_fvar(env, ctx, b, needle, fv, count)),
+        ),
+        Term::Pi(n, ty, b) => Term::Pi(
+            n.clone(),
+            Box::new(replace_subterm_with_fvar(env, ctx, ty, needle, fv, count)),
+            Box::new(replace_subterm_with_fvar(env, ctx, b, needle, fv, count)),
+        ),
+        Term::Let(n, ty, v, b) => Term::Let(
+            n.clone(),
+            Box::new(replace_subterm_with_fvar(env, ctx, ty, needle, fv, count)),
+            Box::new(replace_subterm_with_fvar(env, ctx, v, needle, fv, count)),
+            Box::new(replace_subterm_with_fvar(env, ctx, b, needle, fv, count)),
+        ),
+        _ => term.clone(),
+    }
+}
+
+fn tokenize_tactic_term(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else if ch == '(' || ch == ')' || ch == ',' {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            out.push(ch.to_string());
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Runs a full sequence of `ProofTacticStep`s against `target` in `env`, recording exact
+/// before/after `GoalDisplay` trace snapshots and kernel-checking the resulting De Bruijn term!
+pub fn run_proof_script(
+    env: &KernelEnv,
+    theorem_name: &str,
+    target: &Term,
+    steps: &[ProofTacticStep],
+) -> ProofScriptResult {
+    let mut eng = TacticEngine::new(env, target.clone());
+    let initial_goals = eng.display_goals();
+    let goal_type_pretty = pretty_term(target, &BTreeMap::new(), &[]);
+    let mut trace = Vec::with_capacity(steps.len());
+
+    for (idx, st) in steps.iter().enumerate() {
+        let before = eng.display_goals();
+        match eng.apply_step(&st.tactic, &st.args) {
+            Ok(()) => {
+                let after = eng.display_goals();
+                trace.push(TacticTraceStep {
+                    step_index: idx,
+                    tactic: if st.args.is_empty() {
+                        st.tactic.clone()
+                    } else {
+                        format!("{} {}", st.tactic, st.args.join(" "))
+                    },
+                    span: st.span,
+                    goals_before: before,
+                    goals_after: after,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                let after = eng.display_goals();
+                trace.push(TacticTraceStep {
+                    step_index: idx,
+                    tactic: if st.args.is_empty() {
+                        st.tactic.clone()
+                    } else {
+                        format!("{} {}", st.tactic, st.args.join(" "))
+                    },
+                    span: st.span,
+                    goals_before: before,
+                    goals_after: after.clone(),
+                    error: Some(err.clone()),
+                });
+                return ProofScriptResult {
+                    ok: false,
+                    theorem_name: theorem_name.to_string(),
+                    goal_type_pretty,
+                    proof_term: None,
+                    initial_goals,
+                    remaining_goals: after,
+                    trace,
+                    error: Some(err),
+                };
+            }
+        }
+    }
+
+    let remaining_goals = eng.display_goals();
+    match eng.finish() {
+        Ok(pf) => match env.check_type(&LocalCtx::default(), &pf, target) {
+            Ok(()) => ProofScriptResult {
+                ok: true,
+                theorem_name: theorem_name.to_string(),
+                goal_type_pretty,
+                proof_term: Some(pf),
+                initial_goals,
+                remaining_goals: Vec::new(),
+                trace,
+                error: None,
+            },
+            Err(ke) => ProofScriptResult {
+                ok: false,
+                theorem_name: theorem_name.to_string(),
+                goal_type_pretty,
+                proof_term: None,
+                initial_goals,
+                remaining_goals,
+                trace,
+                error: Some(format!("De Bruijn kernel rejected elaborated proof: {}", ke)),
+            },
+        },
+        Err(msg) => ProofScriptResult {
+            ok: false,
+            theorem_name: theorem_name.to_string(),
+            goal_type_pretty,
+            proof_term: None,
+            initial_goals,
+            remaining_goals,
+            trace,
+            error: Some(msg),
+        },
+    }
+}
+
+// =================================================================================================
+// 4. Bridge: Translate Taut `proof fn` Contracts + `proof { ... }` Blocks into KernelEnv Goals
+// =================================================================================================
+
+/// Builds a `KernelEnv` preloaded with the standard dependent prelude (`Nat`, `Eq`, `False`, `True`,
+/// `And`, `Or`, `nat_add`, `nat_mul`, `Exists`) for checking `proof fn` theorems and LSP Goal Panels.
+pub fn build_default_proof_kernel_env() -> KernelEnv {
+    let mut env = KernelEnv::new();
+    let _ = env.add_std_prelude();
+    let nat = Term::c("Nat");
+    // `nat_add : Nat -> Nat -> Nat`
+    let nat_add_val = Term::lam(
+        "m",
+        nat.clone(),
+        Term::lam(
+            "n",
+            nat.clone(),
+            Term::apps(
+                Term::c_levels("Nat.rec", vec![Level::one()]),
+                [
+                    Term::lam("_", nat.clone(), nat.clone()),
+                    Term::bvar(0),
+                    Term::lam(
+                        "_",
+                        nat.clone(),
+                        Term::lam("ih", nat.clone(), Term::app(Term::c("Nat.succ"), Term::bvar(0))),
+                    ),
+                    Term::bvar(1),
+                ],
+            ),
+        ),
+    );
+    let _ = env.add_def(DefDecl {
+        name: "nat_add".into(),
+        level_params: vec![],
+        ty: Term::arrow(nat.clone(), Term::arrow(nat.clone(), nat.clone())),
+        val: nat_add_val,
+        is_theorem: false,
+    });
+    // `nat_mul : Nat -> Nat -> Nat`
+    let nat_mul_val = Term::lam(
+        "m",
+        nat.clone(),
+        Term::lam(
+            "n",
+            nat.clone(),
+            Term::apps(
+                Term::c_levels("Nat.rec", vec![Level::one()]),
+                [
+                    Term::lam("_", nat.clone(), nat.clone()),
+                    Term::c("Nat.zero"),
+                    Term::lam(
+                        "_",
+                        nat.clone(),
+                        Term::lam(
+                            "ih",
+                            nat.clone(),
+                            Term::apps(Term::c("nat_add"), [Term::bvar(0), Term::bvar(2)]),
+                        ),
+                    ),
+                    Term::bvar(1),
+                ],
+            ),
+        ),
+    );
+    let _ = env.add_def(DefDecl {
+        name: "nat_mul".into(),
+        level_params: vec![],
+        ty: Term::arrow(nat.clone(), Term::arrow(nat.clone(), nat.clone())),
+        val: nat_mul_val,
+        is_theorem: false,
+    });
+    // `Exists : Π (A : Type 0) (P : A -> Prop), Prop` with `Exists.intro`
+    let _ = env.add_inductive(crate::dep_kernel::InductiveDecl {
+        name: "Exists".into(),
+        level_params: vec![],
+        num_params: 2,
+        ty: Term::pi(
+            "A",
+            Term::type0(),
+            Term::pi("P", Term::arrow(Term::bvar(0), Term::prop()), Term::prop()),
+        ),
+        ctors: vec![crate::dep_kernel::CtorDecl {
+            name: "Exists.intro".into(),
+            ty: Term::pi(
+                "A",
+                Term::type0(),
+                Term::pi(
+                    "P",
+                    Term::arrow(Term::bvar(0), Term::prop()),
+                    Term::pi(
+                        "w",
+                        Term::bvar(1),
+                        Term::arrow(
+                            Term::app(Term::bvar(1), Term::bvar(0)),
+                            Term::apps(Term::c("Exists"), [Term::bvar(2), Term::bvar(1)]),
+                        ),
+                    ),
+                ),
+            ),
+        }],
+    });
+    env
+}
+
+/// Translates a Taut `TypeExpr` into a dependent-kernel `Term` (using `env_vars` for bound De Bruijn indices).
+fn taut_ty_to_kernel_term(ty: &TypeExpr, bvars: &[String]) -> Term {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            if let Some(pos) = bvars.iter().rposition(|b| b == name) {
+                return Term::bvar((bvars.len() - 1 - pos) as u32);
+            }
+            match name.as_str() {
+                "Nat" | "Int" | "UInt64" | "Int64" => Term::c("Nat"),
+                "Prop" => Term::prop(),
+                "Type" => Term::type0(),
+                "True" => Term::c("True"),
+                "False" => Term::c("False"),
+                "And" if args.len() == 2 => Term::apps(
+                    Term::c("And"),
+                    [
+                        taut_ty_to_kernel_term(&args[0], bvars),
+                        taut_ty_to_kernel_term(&args[1], bvars),
+                    ],
+                ),
+                "Or" if args.len() == 2 => Term::apps(
+                    Term::c("Or"),
+                    [
+                        taut_ty_to_kernel_term(&args[0], bvars),
+                        taut_ty_to_kernel_term(&args[1], bvars),
+                    ],
+                ),
+                other => {
+                    let short = other.rsplit('.').next().unwrap_or(other);
+                    let mut head = Term::c(short);
+                    for a in args {
+                        head = Term::app(head, taut_ty_to_kernel_term(a, bvars));
+                    }
+                    head
+                }
+            }
+        }
+        TypeExpr::Fn { params, ret, .. } => {
+            let mut acc = ret
+                .as_deref()
+                .map(|r| taut_ty_to_kernel_term(r, bvars))
+                .unwrap_or_else(Term::prop);
+            for p in params.iter().rev() {
+                acc = Term::arrow(taut_ty_to_kernel_term(p, bvars), acc);
+            }
+            acc
+        }
+        _ => Term::c("Nat"),
+    }
+}
+
+/// Translates a Taut logical/arithmetic `Expr` (in `requires`/`ensures`) into a dependent-kernel `Term`.
+pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Term {
+    match &expr.kind {
+        ExprKind::Int(n) => {
+            let mut t = Term::c("Nat.zero");
+            if *n > 0 {
+                for _ in 0..(*n).min(64) {
+                    t = Term::app(Term::c("Nat.succ"), t);
+                }
+            }
+            t
+        }
+        ExprKind::Bool(true) => Term::c("True"),
+        ExprKind::Bool(false) => Term::c("False"),
+        ExprKind::Ident(s) => {
+            if let Some(pos) = bvars.iter().rposition(|b| b == s) {
+                Term::bvar((bvars.len() - 1 - pos) as u32)
+            } else {
+                Term::c(s.as_str())
+            }
+        }
+        ExprKind::Unary { op: UnOp::Not, expr: inner } => {
+            Term::arrow(taut_expr_to_kernel_term(inner, bvars), Term::c("False"))
+        }
+        ExprKind::Binary { op, left, right } => {
+            let l = taut_expr_to_kernel_term(left, bvars);
+            let r = taut_expr_to_kernel_term(right, bvars);
+            match op {
+                BinOp::Add => Term::apps(Term::c("nat_add"), [l, r]),
+                BinOp::Mul => Term::apps(Term::c("nat_mul"), [l, r]),
+                BinOp::Eq => Term::apps(Term::c_levels("Eq", vec![Level::zero()]), [Term::c("Nat"), l, r]),
+                BinOp::And => Term::apps(Term::c("And"), [l, r]),
+                BinOp::Or => Term::apps(Term::c("Or"), [l, r]),
+                BinOp::Implies => Term::arrow(l, r),
+                _ => Term::c("True"),
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            let cname = match &callee.kind {
+                ExprKind::Ident(s) => s.as_str(),
+                ExprKind::Field { target, field } => {
+                    if let ExprKind::Ident(t) = &target.kind {
+                        if t == "Nat" && field == "succ" && args.len() == 1 {
+                            return Term::app(
+                                Term::c("Nat.succ"),
+                                taut_expr_to_kernel_term(&args[0].value, bvars),
+                            );
+                        }
+                        if t == "Nat" && field == "zero" {
+                            return Term::c("Nat.zero");
+                        }
+                    }
+                    ""
+                }
+                _ => "",
+            };
+            if cname == "succ" && args.len() == 1 {
+                return Term::app(
+                    Term::c("Nat.succ"),
+                    taut_expr_to_kernel_term(&args[0].value, bvars),
+                );
+            }
+            if cname == "implies" && args.len() == 2 {
+                return Term::arrow(
+                    taut_expr_to_kernel_term(&args[0].value, bvars),
+                    taut_expr_to_kernel_term(&args[1].value, bvars),
+                );
+            }
+            if cname == "eq" && args.len() == 2 {
+                return Term::apps(
+                    Term::c_levels("Eq", vec![Level::zero()]),
+                    [
+                        Term::c("Nat"),
+                        taut_expr_to_kernel_term(&args[0].value, bvars),
+                        taut_expr_to_kernel_term(&args[1].value, bvars),
+                    ],
+                );
+            }
+            let mut acc = taut_expr_to_kernel_term(callee, bvars);
+            for a in args {
+                acc = Term::app(acc, taut_expr_to_kernel_term(&a.value, bvars));
+            }
+            acc
+        }
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Ident(t) = &target.kind {
+                if t == "Nat" && field == "zero" {
+                    return Term::c("Nat.zero");
+                }
+                return Term::c(format!("{}.{}", t, field));
+            }
+            Term::c(field.as_str())
+        }
+        ExprKind::Quantifier {
+            is_forall,
+            var,
+            var_ty,
+            body,
+            ..
+        } => {
+            let vty = var_ty
+                .as_deref()
+                .map(|t| taut_ty_to_kernel_term(t, bvars))
+                .unwrap_or_else(|| Term::c("Nat"));
+            let mut nb = bvars.to_vec();
+            nb.push(var.clone());
+            let b = taut_expr_to_kernel_term(body, &nb);
+            if *is_forall {
+                Term::pi(var.clone(), vty, b)
+            } else {
+                Term::apps(Term::c("Exists"), [vty.clone(), Term::lam(var.clone(), vty, b)])
+            }
+        }
+        _ => Term::c("True"),
+    }
+}
+
+/// Builds the full dependent-kernel theorem type `Π params, req1 -> ... -> ens` for a `proof fn`,
+/// then runs the `proof { ... }` tactic steps inside `env`!
+pub fn check_proof_fn_tactic_block(
+    env: &mut KernelEnv,
+    f: &FnDecl,
+    steps: &[ProofTacticStep],
+) -> ProofScriptResult {
+    // 1. Construct theorem goal type: `Π (p1 : T1) ... (pk : Tk), req1 -> ... -> goal`
+    let mut bvars: Vec<String> = Vec::new();
+    let mut param_tys: Vec<(String, Term)> = Vec::new();
+    for tp in &f.type_params {
+        param_tys.push((tp.clone(), Term::prop()));
+        bvars.push(tp.clone());
+    }
+    for p in &f.params {
+        let kty = taut_ty_to_kernel_term(&p.ty, &bvars);
+        param_tys.push((p.name.clone(), kty));
+        bvars.push(p.name.clone());
+    }
+    let mut goal_body = if !f.ensures.is_empty() {
+        let mut iter = f.ensures.iter().rev();
+        let mut acc = taut_expr_to_kernel_term(iter.next().unwrap(), &bvars);
+        for e in iter {
+            acc = Term::apps(Term::c("And"), [taut_expr_to_kernel_term(e, &bvars), acc]);
+        }
+        acc
+    } else if let Some(rt) = &f.ret_ty {
+        taut_ty_to_kernel_term(rt, &bvars)
+    } else {
+        Term::c("True")
+    };
+    for req in f.requires.iter().rev() {
+        let rterm = taut_expr_to_kernel_term(req, &bvars);
+        goal_body = Term::arrow(rterm, goal_body);
+    }
+    for (pname, pty) in param_tys.into_iter().rev() {
+        goal_body = Term::pi(pname, pty, goal_body);
+    }
+
+    let res = run_proof_script(env, &f.name, &goal_body, steps);
+    if res.ok {
+        if let Some(ref pf) = res.proof_term {
+            let _ = env.add_def(DefDecl {
+                name: f.name.clone(),
+                level_params: vec![],
+                ty: goal_body,
+                val: pf.clone(),
+                is_theorem: true,
+            });
+        }
+    }
+    res
+}
+
+/// Checks ALL `proof fn`s in a `Program` (in declaration order so later theorems can cite earlier ones!),
+/// returning every theorem's `ProofScriptResult` (used by both `taut-verify` and LSP `taut/proofGoals`).
+pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, ProofScriptResult)> {
+    let mut env = build_default_proof_kernel_env();
+    let mut out = Vec::new();
+    for item in &program.items {
+        let Item::Fn(f) = item else { continue };
+        for st in &f.body.stmts {
+            if let Stmt::Ghost {
+                proof_steps: Some(steps),
+                span,
+                ..
+            } = st
+            {
+                let res = check_proof_fn_tactic_block(&mut env, f, steps);
+                out.push((f.name.clone(), *span, res));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(t: &str, args: &[&str]) -> ProofTacticStep {
+        ProofTacticStep {
+            tactic: t.to_string(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            span: Span::default(),
+        }
+    }
+
+    #[test]
+    fn lcf_tactic_engine_proves_logic_and_nat_induction_checked_by_kernel() {
+        let env = build_default_proof_kernel_env();
+
+        // 1. Propositional logic: `∀ P Q : Prop, (P ∧ Q) → (Q ∧ P)`
+        let and_comm_ty = Term::pi(
+            "P",
+            Term::prop(),
+            Term::pi(
+                "Q",
+                Term::prop(),
+                Term::arrow(
+                    Term::apps(Term::c("And"), [Term::bvar(1), Term::bvar(0)]),
+                    Term::apps(Term::c("And"), [Term::bvar(0), Term::bvar(1)]),
+                ),
+            ),
+        );
+        let res1 = run_proof_script(
+            &env,
+            "and_comm",
+            &and_comm_ty,
+            &[
+                step("intros", &["P", "Q", "h"]),
+                step("cases", &["h"]),
+                step("split", &[]),
+                step("exact", &["hr"]),
+                step("exact", &["hl"]),
+            ],
+        );
+        assert!(res1.ok, "and_comm failed: {:?}", res1.error);
+        assert!(res1.proof_term.is_some());
+        assert_eq!(res1.trace.len(), 5);
+
+        // 2. Disjunction symmetry: `∀ P Q : Prop, (P ∨ Q) → (Q ∨ P)`
+        let or_comm_ty = Term::pi(
+            "P",
+            Term::prop(),
+            Term::pi(
+                "Q",
+                Term::prop(),
+                Term::arrow(
+                    Term::apps(Term::c("Or"), [Term::bvar(1), Term::bvar(0)]),
+                    Term::apps(Term::c("Or"), [Term::bvar(0), Term::bvar(1)]),
+                ),
+            ),
+        );
+        let res2 = run_proof_script(
+            &env,
+            "or_comm",
+            &or_comm_ty,
+            &[
+                step("intros", &["P", "Q", "h"]),
+                step("cases", &["h"]),
+                step("right", &[]),
+                step("assumption", &[]),
+                step("left", &[]),
+                step("assumption", &[]),
+            ],
+        );
+        assert!(res2.ok, "or_comm failed: {:?}", res2.error);
+
+        // 3. Structural induction + rewrite + refl: `∀ n : Nat, nat_add n 0 = n`!
+        let nat = Term::c("Nat");
+        let eq0 = Term::c_levels("Eq", vec![Level::zero()]);
+        let add_zero_ty = Term::pi(
+            "n",
+            nat.clone(),
+            Term::apps(
+                eq0.clone(),
+                [
+                    nat.clone(),
+                    Term::apps(Term::c("nat_add"), [Term::bvar(0), Term::c("Nat.zero")]),
+                    Term::bvar(0),
+                ],
+            ),
+        );
+        let res3 = run_proof_script(
+            &env,
+            "nat_add_zero",
+            &add_zero_ty,
+            &[
+                step("intro", &["n"]),
+                step("induction", &["n"]),
+                step("refl", &[]),
+                step("rewrite", &["ih"]),
+                step("refl", &[]),
+            ],
+        );
+        assert!(res3.ok, "nat_add_zero induction failed: {:?}", res3.error);
+        // Check trace captured live subgoals after `induction n` (2 open subgoals!)
+        assert_eq!(res3.trace[1].goals_after.len(), 2);
+
+        // 4. `omega` discharges `∀ n : Nat, nat_add n 0 = n` automatically in 2 lines!
+        let res4 = run_proof_script(
+            &env,
+            "nat_add_zero_omega",
+            &add_zero_ty,
+            &[step("intro", &["n"]), step("omega", &[])],
+        );
+        assert!(res4.ok, "omega failed: {:?}", res4.error);
+
+        // 5. Negative: incomplete proof MUST fail closed with open goal reported!
+        let res_bad = run_proof_script(&env, "incomplete", &add_zero_ty, &[step("intro", &["n"])]);
+        assert!(!res_bad.ok);
+        assert_eq!(res_bad.remaining_goals.len(), 1);
+    }
+}

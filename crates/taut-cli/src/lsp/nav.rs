@@ -143,6 +143,40 @@ impl LspServer {
         let Some(doc) = self.docs.get(&uri) else {
             return Value::Null;
         };
+        // Live Proof Goal Panel in Hover whenever cursor is inside a Layer-3 `proof { ... }` block!
+        if let Some(pg) = self.proof_goals_at(&uri, line, ch) {
+            let thm = pg["theorem"].as_str().unwrap_or("theorem");
+            let status = pg["status"].as_str().unwrap_or("open");
+            let mut md = format!("### Live Proof Goals — `{}` ({})\n\n", thm, status);
+            if let Some(goals) = pg["goals"].as_array() {
+                if goals.is_empty() && status == "proved" {
+                    md.push_str("**✓ No goals remaining (Q.E.D. — verified by zero-dep De Bruijn kernel)**");
+                } else {
+                    for g in goals {
+                        md.push_str("```text\n");
+                        if let Some(hyps) = g["hyps"].as_array() {
+                            for h in hyps {
+                                md.push_str(&format!(
+                                    "{} : {}\n",
+                                    h["name"].as_str().unwrap_or("_"),
+                                    h["ty"].as_str().unwrap_or("_")
+                                ));
+                            }
+                        }
+                        md.push_str(&format!("⊢ {}\n```\n", g["target"].as_str().unwrap_or("_")));
+                    }
+                }
+            }
+            if let Some(err) = pg["error"].as_str() {
+                md.push_str(&format!("\n> Error: {}\n", err));
+            }
+            return json!({
+                "contents": {
+                    "kind": "markdown",
+                    "value": md
+                }
+            });
+        }
         let analyzed = self.analysis.get(&uri);
         let prog = analyzed.and_then(|a| a.full_program.as_ref().or(a.raw_program.as_ref()));
         let report = analyzed.and_then(|a| a.report.as_ref());

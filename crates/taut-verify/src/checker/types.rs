@@ -1659,8 +1659,9 @@ impl CheckerCtx {
                     body: self.alpha_rename_block(body, &local_map, old_map, used_names),
                     span: *span,
                 },
-                Stmt::Ghost { body, span } => Stmt::Ghost {
+                Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
                     body: self.alpha_rename_block(body, &local_map, old_map, used_names),
+                    proof_steps: proof_steps.clone(),
                     span: *span,
                 },
                 Stmt::Expr { expr, is_discard, span } => Stmt::Expr {

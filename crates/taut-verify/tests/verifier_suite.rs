@@ -11968,3 +11968,76 @@ pub pure fn affine_fp_cancel(x Float) Float
             rep.diagnostics
         );
     }
+
+    #[test]
+    fn milestone_k1_layer3_proof_tactics_and_import_isolation() {
+        // 1. Positive: `import std.proof` + `proof fn` with induction + rewrite + refl
+        let ok_src = r#"
+import std.proof
+
+pub proof fn nat_add_zero(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+"#;
+        let prog_ok = parse(ok_src).expect("parse layer-3 proof fn");
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "Layer-3 proof fn should pass dep-kernel LCF check: {:?}",
+            rep_ok.diagnostics
+        );
+        assert!(
+            rep_ok
+                .proofs
+                .iter()
+                .any(|p| p.obligation.contains("dep-kernel LCF proof `nat_add_zero`")),
+            "expected dep-kernel proof record"
+        );
+
+        // 2. Negative: using `proof fn` / `proof { ... }` WITHOUT `import std.proof` MUST fail with E0750!
+        let no_imp = r#"
+pub proof fn bad_unimported(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro n
+        omega
+    }
+}
+"#;
+        let prog_no_imp = parse(no_imp).expect("parse");
+        let rep_no_imp = check_program(&prog_no_imp);
+        assert!(
+            !rep_no_imp.ok && rep_no_imp.diagnostics.iter().any(|d| d.code == "E0750"),
+            "Layer-3 syntax without `import std.proof` MUST fail closed with E0750: {:?}",
+            rep_no_imp.diagnostics
+        );
+
+        // 3. Negative: incomplete `proof { intro n }` MUST fail with E0751 and open goal!
+        let incomplete = r#"
+import std.proof
+
+pub proof fn unfinished(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro n
+    }
+}
+"#;
+        let prog_inc = parse(incomplete).expect("parse");
+        let rep_inc = check_program(&prog_inc);
+        assert!(
+            !rep_inc.ok && rep_inc.diagnostics.iter().any(|d| d.code == "E0751"),
+            "incomplete proof script MUST fail with E0751: {:?}",
+            rep_inc.diagnostics
+        );
+    }

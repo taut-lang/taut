@@ -8,6 +8,16 @@ impl CheckerCtx {
         if f.is_evolution_lens_fn() {
             return;
         }
+        // Layer-3 `proof fn` / `proof { ... }` blocks are verified by the zero-dep De Bruijn LCF
+        // kernel pass in `check_program_with_options` (gated behind `import std.proof`).
+        let is_layer3_proof_fn = f.attrs.iter().any(|a| a.name == "proof.fn")
+            || f.body
+                .stmts
+                .iter()
+                .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }));
+        if is_layer3_proof_fn {
+            return;
+        }
         let f = named.as_ref().unwrap_or(f);
         let prev_tp = self.cur_type_params.clone();
         let prev_bounds = self.cur_type_param_bounds.clone();

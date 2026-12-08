@@ -1,5 +1,5 @@
 use super::format::{format_expanded_impl, format_fn_sig};
-use super::protocol::compute_import_insert_pos;
+use super::protocol::{compute_import_insert_pos, extract_text_doc_pos, line_col_to_offset};
 use super::LspServer;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -385,6 +385,69 @@ impl LspServer {
             "implCount": impl_count,
             "expanded": body
         })
+    }
+
+    /// Computes live LCF proof goal state at cursor `(line0, ch0)` for `taut/proofGoals` and hover.
+    pub(super) fn proof_goals_at(&self, uri: &str, line0: usize, ch0: usize) -> Option<Value> {
+        let doc = self.docs.get(uri)?;
+        let an = self.analysis.get(uri)?;
+        let prog = an.full_program.as_ref().or(an.raw_program.as_ref())?;
+        let cursor_off = line_col_to_offset(&doc.text, line0, ch0);
+        let results = taut_verify::tactic::evaluate_program_proof_scripts(prog);
+        for (fn_name, block_span, res) in results {
+            if cursor_off >= block_span.start && cursor_off <= block_span.end {
+                let mut active_step_idx: Option<usize> = None;
+                let mut active_goals = res.initial_goals.clone();
+                let mut step_error: Option<String> = None;
+                for tr in &res.trace {
+                    if cursor_off >= tr.span.start {
+                        active_step_idx = Some(tr.step_index);
+                        active_goals = tr.goals_after.clone();
+                        step_error = tr.error.clone();
+                    }
+                }
+                let status = if step_error.is_some() {
+                    "error"
+                } else if active_goals.is_empty() && res.ok {
+                    "proved"
+                } else {
+                    "open"
+                };
+                let goals_json: Vec<Value> = active_goals
+                    .iter()
+                    .map(|g| {
+                        let hyps: Vec<Value> = g
+                            .hyps
+                            .iter()
+                            .map(|h| json!({ "name": h.name, "ty": h.ty }))
+                            .collect();
+                        json!({
+                            "id": g.id,
+                            "hyps": hyps,
+                            "target": g.target
+                        })
+                    })
+                    .collect();
+                return Some(json!({
+                    "inProof": true,
+                    "theorem": fn_name,
+                    "goalType": res.goal_type_pretty,
+                    "stepIndex": active_step_idx,
+                    "status": status,
+                    "goals": goals_json,
+                    "error": step_error.or(res.error)
+                }));
+            }
+        }
+        None
+    }
+
+    pub(super) fn handle_proof_goals(&self, params: &Value) -> Value {
+        let Some((uri, line, ch)) = extract_text_doc_pos(params) else {
+            return json!({ "inProof": false, "goals": [] });
+        };
+        self.proof_goals_at(&uri, line, ch)
+            .unwrap_or_else(|| json!({ "inProof": false, "goals": [] }))
     }
 
 }

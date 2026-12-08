@@ -299,6 +299,111 @@ pub(crate) fn check_program_with_options(
     } else {
         ctx.diagnostics.extend(ghost_diags);
     }
+
+    // Layer-3 Complete Formal Verification (`proof fn` & `proof { ... }` LCF tactics):
+    // Strictly isolated behind `import std.proof` (or inside `std/proof/*.taut` itself) so Layer 0–1
+    // code incurs zero complexity or syntax pollution. Every completed proof is independently
+    // checked by the zero-dependency De Bruijn dependent type kernel (`taut_prove::dep_kernel`).
+    let mut layer3_proof_spans: Vec<(String, Span)> = Vec::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            let has_proof_attr = f.attrs.iter().any(|a| a.name == "proof.fn");
+            let has_proof_block = f
+                .body
+                .stmts
+                .iter()
+                .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }));
+            if has_proof_attr || has_proof_block {
+                layer3_proof_spans.push((f.name.clone(), f.span));
+            }
+        }
+    }
+    if !layer3_proof_spans.is_empty() {
+        let imports_std_proof = program.items.iter().any(|it| match it {
+            Item::Import { path, kind, .. } => {
+                path.contains("std/proof")
+                    || path == "std.proof"
+                    || path.starts_with("std.proof.")
+                    || match kind {
+                        Some(ImportKind::Package(segs)) => {
+                            segs.first().map(|s| s.as_str()) == Some("std")
+                                && segs.get(1).map(|s| s.as_str()) == Some("proof")
+                        }
+                        Some(ImportKind::FilePath(p)) => p.contains("std/proof"),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }) || program
+            .source_files
+            .iter()
+            .any(|sf| sf.contains("std/proof/") || sf.ends_with("std/proof.taut"));
+
+        if !imports_std_proof {
+            for (fname, sp) in &layer3_proof_spans {
+                ctx.diagnostics.push(Diagnostic {
+                    code: "E0750".into(),
+                    message: format!(
+                        "Layer-3 proof syntax in `{}` requires explicit `import std.proof`",
+                        fname
+                    ),
+                    span: *sp,
+                    notes: vec![
+                        "add `import std.proof` at the top of the file to opt into Layer-3 dependent proofs"
+                            .into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        } else {
+            let results = crate::tactic::evaluate_program_proof_scripts(program);
+            for (fn_name, block_span, res) in results {
+                if res.ok {
+                    ctx.proofs.push(ProofRecord {
+                        obligation: format!(
+                            "dep-kernel LCF proof `{}`: {}",
+                            fn_name, res.goal_type_pretty
+                        ),
+                        tier: ProofTier::L0Fast,
+                        span: block_span,
+                    });
+                } else {
+                    let fail_span = res
+                        .trace
+                        .iter()
+                        .rev()
+                        .find(|t| t.error.is_some())
+                        .map(|t| t.span)
+                        .unwrap_or(block_span);
+                    let mut notes = Vec::new();
+                    for g in &res.remaining_goals {
+                        let hyps_s: Vec<String> = g
+                            .hyps
+                            .iter()
+                            .map(|h| format!("{} : {}", h.name, h.ty))
+                            .collect();
+                        notes.push(format!(
+                            "open goal #{}: [{}] ⊢ {}",
+                            g.id,
+                            hyps_s.join(", "),
+                            g.target
+                        ));
+                    }
+                    ctx.diagnostics.push(Diagnostic {
+                        code: "E0751".into(),
+                        message: format!(
+                            "proof script in `{}` failed: {}",
+                            fn_name,
+                            res.error.unwrap_or_else(|| "incomplete proof".into())
+                        ),
+                        span: fail_span,
+                        notes,
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+    }
     let mut f64_shader_items = BTreeSet::new();
     for item in &program.items {
         match item {
@@ -1587,8 +1692,9 @@ fn subst_block_self(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                 body: subst_block_self(body, subst),
                 span: *span,
             },
-            Stmt::Ghost { body, span } => Stmt::Ghost {
+            Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
                 body: subst_block_self(body, subst),
+                proof_steps: proof_steps.clone(),
                 span: *span,
             },
             Stmt::Expr { expr, is_discard, span } => Stmt::Expr {
@@ -3010,12 +3116,14 @@ impl CheckerCtx {
                         }
                     }
                 }
-            } else if !taut_syntax::is_builtin_attr_name(&attr.name) {
+            } else if attr.name != "proof.fn" && !taut_syntax::is_builtin_attr_name(&attr.name) {
                 let span_key = (attr.span.file_id, attr.span.start, attr.span.end);
                 if already_reported_spans.contains(&span_key) {
                     continue;
                 }
-                let hint = if attr.name.starts_with("gpu.") {
+                let hint = if attr.name.starts_with("proof.") {
+                    "add `import std.proof` to bring `@proof.*` Layer-3 formal attributes into scope".to_string()
+                } else if attr.name.starts_with("gpu.") {
                     "add `import std.nn.gpu` (or `import std.gpu.attr as gpu`) to bring `@gpu.*` into scope".to_string()
                 } else if attr.name.starts_with("mem.") {
                     "add `import std.mem` to bring `@mem.no_heap` / `@mem.arena` / `@mem.fip` into scope".to_string()

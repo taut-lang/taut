@@ -663,6 +663,13 @@ impl TypeExpr {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProofTacticStep {
+    pub tactic: String,
+    pub args: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub tail: Option<Box<Expr>>,
@@ -768,6 +775,10 @@ pub enum Stmt {
     },
     Ghost {
         body: Block,
+        /// When `Some`, this is a Layer-3 `proof { ... }` LCF tactic block (gated behind `import std.proof`
+        /// and 100% 0-byte erased at runtime).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof_steps: Option<Vec<ProofTacticStep>>,
         span: Span,
     },
     Expr {
