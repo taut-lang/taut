@@ -1,0 +1,103 @@
+// packages/taut-math-proofs/algebraic_structures.taut
+// Verified Ring/Polynomial Identities & Exact Positive-Denominator Rational Arithmetic (`Rat`).
+
+/// Binomial square identity: `(a + b)^2 == a^2 + 2*a*b + b^2`.
+pub ghost pure fn lemma_binomial_square(a Int, b Int)
+ensures (a + b) * (a + b) == a * a + 2 * a * b + b * b
+{}
+
+/// Difference of squares identity: `(a - b) * (a + b) == a^2 - b^2`.
+pub ghost pure fn lemma_diff_of_squares(a Int, b Int)
+ensures (a - b) * (a + b) == a * a - b * b
+{}
+
+/// Additive group inverse uniqueness: if `x + y == 0` and `x + z == 0`, then `y == z`.
+pub ghost pure fn lemma_group_inv_unique(x Int, y Int, z Int)
+requires x + y == 0 && x + z == 0
+ensures y == z
+{}
+
+/// Exact rational number `num / den` with compile-time invariant `den > 0`.
+pub record Rat {
+    num Int
+    den Int
+} where den > 0
+
+impl Rat {
+    pub pure fn new(num Int, den Int where self > 0) Rat {
+        Rat { num, den }
+    }
+
+    pub pure fn from_int(n Int) Rat
+    ensures result.num == n && result.den == 1
+    {
+        Rat { num = n, den = 1 }
+    }
+
+    pub pure fn neg(self) Rat
+    ensures result.num == -self.num && result.den == self.den
+    {
+        Rat { num = -self.num, den = self.den }
+    }
+
+    pub pure fn add(self, other Rat) Rat
+    ensures result.num == self.num * other.den + other.num * self.den
+    ensures result.den == self.den * other.den
+    {
+        Rat {
+            num = self.num * other.den + other.num * self.den,
+            den = self.den * other.den,
+        }
+    }
+
+    pub pure fn mul(self, other Rat) Rat
+    ensures result.num == self.num * other.num
+    ensures result.den == self.den * other.den
+    {
+        Rat {
+            num = self.num * other.num,
+            den = self.den * other.den,
+        }
+    }
+
+    /// Exact cross-multiplication equivalence (`a/b == c/d <=> a*d == c*b`, since `b, d > 0`).
+    pub pure fn equiv(self, other Rat) Bool
+    ensures result == (self.num * other.den == other.num * self.den)
+    {
+        self.num * other.den == other.num * self.den
+    }
+
+    /// Exact order comparison (`a/b < c/d <=> a*d < c*b`, valid strictly because `b > 0 && d > 0`).
+    pub pure fn lt(self, other Rat) Bool
+    ensures result == (self.num * other.den < other.num * self.den)
+    {
+        self.num * other.den < other.num * self.den
+    }
+}
+
+/// Proves rational addition is equivalent-commutative (`(a + b) ~ (b + a)`).
+pub ghost pure fn lemma_rat_add_comm(a Rat, b Rat) Bool
+ensures result
+{
+    let lhs = a.add(b)
+    let rhs = b.add(a)
+    lhs.equiv(rhs)
+}
+
+/// Proves rational multiplication is equivalent-commutative (`(a * b) ~ (b * a)`).
+pub ghost pure fn lemma_rat_mul_comm(a Rat, b Rat) Bool
+ensures result
+{
+    let lhs = a.mul(b)
+    let rhs = b.mul(a)
+    lhs.equiv(rhs)
+}
+
+/// Proves rational additive inverse yields zero (`(a + (-a)) ~ 0`).
+pub ghost pure fn lemma_rat_add_neg_zero(a Rat) Bool
+ensures result
+{
+    let sum = a.add(a.neg())
+    let zero = Rat.from_int(0)
+    sum.equiv(zero)
+}

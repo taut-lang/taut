@@ -1,0 +1,97 @@
+// packages/taut-math-proofs/number_theory.taut
+// Verified Number Theory: Euclidean Division, Divisibility Algebra, Modular Congruences,
+// Pythagorean `sqrt(2)` Parity Descent Step, and Terminating Euclidean GCD.
+
+/// Euclidean division identity: `a == (a / b) * b + (a % b)` with non-negative remainder `< b`.
+pub ghost pure fn lemma_div_mod_euclid(a Int, b Int)
+requires a >= 0 && b > 0
+ensures a == (a / b) * b + (a % b)
+ensures 0 <= a % b && a % b < b
+{}
+
+/// Reflexivity of divisibility (`d | d`).
+pub ghost pure fn lemma_divides_refl(d Int)
+requires d > 0
+ensures d % d == 0
+{}
+
+/// Linear combination preservation: if `a == k1 * d` and `b == k2 * d`, then `a * x + b * y == (k1 * x + k2 * y) * d`.
+pub ghost pure fn lemma_divides_linear_comb(d Int, a Int, b Int, k1 Int, k2 Int, x Int, y Int)
+requires d > 0
+requires a == k1 * d && b == k2 * d
+ensures a * x + b * y == (k1 * x + k2 * y) * d
+{}
+
+/// Modular addition congruence: if `a1 - a2 == k1 * m` and `b1 - b2 == k2 * m`, then
+/// `(a1 + b1) - (a2 + b2) == (k1 + k2) * m`.
+pub ghost pure fn lemma_mod_add_compat(m Int, a1 Int, a2 Int, b1 Int, b2 Int, k1 Int, k2 Int)
+requires m > 0
+requires a1 - a2 == k1 * m
+requires b1 - b2 == k2 * m
+ensures (a1 + b1) - (a2 + b2) == (k1 + k2) * m
+{}
+
+/// Modular multiplication congruence witness.
+pub ghost pure fn lemma_mod_mul_compat(m Int, a1 Int, a2 Int, b1 Int, b2 Int, k1 Int, k2 Int)
+requires m > 0
+requires a1 == a2 + k1 * m
+requires b1 == b2 + k2 * m
+ensures a1 * b1 - a2 * b2 == (a2 * k2 + b2 * k1 + k1 * k2 * m) * m
+{}
+
+/// Parity theorem: if `n * n` is even, then `n` itself must be even (key lemma for irrationality of `sqrt(2)`).
+pub ghost pure fn lemma_square_even_implies_even(n Int)
+requires n >= 0
+requires (n * n) % 2 == 0
+ensures n % 2 == 0
+{}
+
+/// Pythagorean descent step for irrationality of `sqrt(2)`:
+/// If `p^2 == 2 * q^2` for positive integers `p, q`, then BOTH `p` and `q` are even,
+/// yielding strictly smaller `(p / 2, q / 2)` satisfying the identical equation (infinite descent contradiction).
+pub ghost pure fn lemma_sqrt2_descent_step(p Int, q Int)
+requires p > 0 && q > 0
+requires p * p == 2 * q * q
+ensures p % 2 == 0 && q % 2 == 0
+ensures (p / 2) > 0 && (q / 2) > 0
+ensures (p / 2) < p && (q / 2) < q
+ensures (p / 2) * (p / 2) == 2 * (q / 2) * (q / 2)
+{
+    lemma_square_even_implies_even(p)
+    let p2 = p / 2
+    assert p == 2 * p2
+    assert 2 * p2 * p2 == q * q
+    lemma_square_even_implies_even(q)
+    let q2 = q / 2
+    assert q == 2 * q2
+    assert p2 * p2 == 2 * q2 * q2
+}
+
+/// Terminating executable Euclidean GCD with explicit well-founded `decreases y` termination proof
+/// and proven bounds `0 < result <= min(a, b)` for positive integers.
+pub pure fn gcd(a Int, b Int) Int
+requires a > 0 && b > 0
+ensures result > 0 && result <= a && result <= b
+{
+    let hi = if a >= b { a } else { b }
+    let lo = if a >= b { b } else { a }
+    var x = lo
+    var y = hi % lo
+    while y > 0
+    invariant x > 0 && y >= 0 && y < x && x <= a && x <= b
+    decreases y
+    {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+/// Verified LCM computed via division-first to prevent intermediate overflow.
+pub pure fn lcm(a Int where self > 0 && self <= 1000000, b Int where self > 0 && self <= 1000000) Int
+ensures result > 0
+{
+    let g = gcd(a, b)
+    (a / g) * b
+}

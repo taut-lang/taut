@@ -1,0 +1,108 @@
+// packages/taut-math-proofs/peano_ring.taut
+// Layer-3 Zero-Z3 De Bruijn Kernel Proofs: Peano Arithmetic & Propositional Logic Combinators.
+// All `proof fn` theorems are checked purely inside Taut's tiny LCF kernel with zero Z3 dependency
+// and zero runtime footprint (100% erased from native binaries).
+
+import std.proof
+
+pub proof fn peano_zero_add(n Int)
+ensures 0 + n == n
+{
+    proof {
+        intro n
+        refl
+    }
+}
+
+pub proof fn peano_add_zero(n Int)
+ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub proof fn peano_add_succ(a Int, b Int)
+ensures a + succ(b) == succ(a + b)
+{
+    proof {
+        intros a b
+        induction a
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub proof fn peano_add_comm(a Int, b Int)
+ensures a + b == b + a
+{
+    proof {
+        intros a b
+        induction a
+        rewrite peano_add_zero
+        refl
+        rewrite ih
+        rewrite peano_add_succ
+        refl
+    }
+}
+
+pub proof fn peano_add_assoc(a Int, b Int, c Int)
+ensures (a + b) + c == a + (b + c)
+{
+    proof {
+        intros a b c
+        induction a
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub proof fn peano_mul_zero_left(n Int)
+ensures 0 * n == 0
+{
+    proof {
+        intro n
+        refl
+    }
+}
+
+pub proof fn prop_imp_trans[P, Q, R](f fn(P) Q, g fn(Q) R, hp P) R {
+    proof {
+        intros P Q R f g hp
+        apply g
+        apply f
+        exact hp
+    }
+}
+
+pub proof fn prop_and_assoc_lr[P, Q, R](h And[And[P, Q], R]) And[P, And[Q, R]] {
+    proof {
+        intros P Q R h
+        cases h
+        cases hl
+        split
+        assumption
+        split
+        assumption
+        assumption
+    }
+}
+
+pub proof fn prop_eq_trans(a Int, b Int, c Int)
+requires a == b
+requires b == c
+ensures a == c
+{
+    proof {
+        intros a b c h1 h2
+        rewrite h1
+        exact h2
+    }
+}
