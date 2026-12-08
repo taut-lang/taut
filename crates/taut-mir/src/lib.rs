@@ -16,9 +16,11 @@
 //! 5. Applies optional side-table proof annotations (`MirProofHints`) and runs liveness
 //!    (`run_last_use_move_pass`), constant folding, DCE, and FBIP drop-reuse pairing.
 
+pub mod cfg_audit;
 pub mod eval;
 pub mod verify;
 
+pub use cfg_audit::{CfgAuditDiagnostic, CfgAuditSpec, audit_mir_function_cfg, audit_program_cfg};
 pub use eval::{MirValue, eval_mir_fn, eval_mir_fn_with_output};
 pub use verify::{MirVerifyError, verify_mir_fn, verify_mir_program};
 
@@ -246,6 +248,18 @@ pub struct MirFunction {
     /// Source line numbers for SSA value definitions (exact trap line numbers for MIR -> LLVM lowering).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub val_lines: BTreeMap<MirVal, u32>,
+    /// Exact source spans for SSA value definitions (`D-03`/`D-06` lossless MIR diagnostics).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub val_spans: BTreeMap<MirVal, Span>,
+    /// Per-instruction source spans keyed by `(BlockId, inst_idx)` for CFG safety audits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inst_spans: BTreeMap<(BlockId, usize), Span>,
+    /// Per-block terminator source spans.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub term_spans: BTreeMap<BlockId, Span>,
+    /// Optional frontend desugar origin per SSA value for lossless user-facing diagnostics.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub val_origins: BTreeMap<MirVal, DesugarOrigin>,
     /// SSA value definitions (e.g. unary negation `-x`) statically proved overflow-free.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub proved_no_overflow_vals: BTreeSet<MirVal>,
@@ -276,7 +290,7 @@ pub fn eval_cast_int(v: i64, bits: u8, signed: bool) -> Result<i64, String> {
         (16, false) => Ok((v as u16) as i64),
         (32, true) => Ok((v as i32) as i64),
         (32, false) => Ok((v as u32) as i64),
-        (64, true) => Ok(v),
+        (64, true) | (64, false) => Ok(v),
         _ => Err(format!(
             "unsupported MIR CastInt width={} signed={}",
             bits, signed
@@ -295,6 +309,7 @@ fn resolve_int_cast_spec(
         match cur {
             TypeExpr::Named { name, args, .. } if args.is_empty() => match name.as_str() {
                 "Int" | "Int64" | "ISize" => return Some((64, true)),
+                "UInt64" | "USize" => return Some((64, false)),
                 "Int32" | "CInt" => return Some((32, true)),
                 "UInt32" | "CUInt" => return Some((32, false)),
                 "Int16" => return Some((16, true)),
@@ -501,16 +516,27 @@ pub fn check_mir_exec_eligibility_for_entries<S: AsRef<str>>(
 /// Lowers an AST `Program` directly into unoptimized base Typed SSA/CFG MIR (zero verifier dependency).
 /// Suitable as input to `verify_mir_program`, `eval_mir_fn`, and MIR-based static verification!
 pub fn lower_program_to_mir(program: &Program) -> MirProgram {
-    lower_program_core(program, &MirProofHints::default(), false)
+    lower_program_core(program, &MirProofHints::default(), false, false)
+}
+
+/// Lowers `program` including `ghost` functions for CFG safety verification (`cfg_audit`).
+/// Never used for runtime codegen (runtime backends use `lower_program_to_mir` / `lower_program_to_ssa_mir`).
+pub fn lower_program_to_mir_for_audit(program: &Program) -> MirProgram {
+    lower_program_core(program, &MirProofHints::default(), false, true)
 }
 
 /// Lowers a `Program` into Typed SSA/CFG MIR with optional proof hints and runs optimization passes
 /// (Last-Use Move liveness, constant folding, DCE, FBIP drop-reuse pairing).
 pub fn lower_program_to_ssa_mir(program: &Program, hints: &MirProofHints) -> MirProgram {
-    lower_program_core(program, hints, true)
+    lower_program_core(program, hints, true, false)
 }
 
-fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) -> MirProgram {
+fn lower_program_core(
+    program: &Program,
+    hints: &MirProofHints,
+    run_opts: bool,
+    include_ghost: bool,
+) -> MirProgram {
     let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut refined_aliases: BTreeSet<String> = BTreeSet::new();
     for item in &program.items {
@@ -799,7 +825,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
     for item in &program.items {
         match item {
             Item::Fn(f) => {
-                if !f.is_ghost && f.type_params.is_empty() {
+                if (include_ghost || !f.is_ghost) && f.type_params.is_empty() {
                     let mir_name = if fn_name_counts.get(&f.name).copied().unwrap_or(0) > 1 {
                         let sig = overload_sig_key(&f.params, &f.type_params, &full_type_aliases);
                         mangled_overload_name(&f.name, &sig)
@@ -819,7 +845,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
                     continue;
                 }
                 for m in &imp.methods {
-                    if !m.is_ghost && m.type_params.is_empty() {
+                    if (include_ghost || !m.is_ghost) && m.type_params.is_empty() {
                         let base_qname = format!("{}.{}", tname, m.name);
                         let qname = if method_name_counts.get(&base_qname).copied().unwrap_or(0) > 1 {
                             let sig = overload_sig_key(&m.params, &m.type_params, &full_type_aliases);
@@ -871,6 +897,7 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             &fn_inout_params,
             &from_impls,
             &fn_ret_ast,
+            &program.node_provenance,
             self_record_ty.clone(),
             cur_ret_ast,
         );
@@ -930,8 +957,13 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             };
             lowerer.set_term(MirTerminator::Return(ret_v));
         }
-        let (pruned_blocks, pruned_loops) =
-            prune_unreachable_blocks(lowerer.blocks, lowerer.loops);
+        let (pruned_blocks, pruned_loops, pruned_inst_spans, pruned_term_spans) =
+            prune_unreachable_blocks(
+                lowerer.blocks,
+                lowerer.loops,
+                lowerer.inst_spans,
+                lowerer.term_spans,
+            );
         let mut mf = MirFunction {
             name: full_name.clone(),
             params: f
@@ -962,6 +994,10 @@ fn lower_program_core(program: &Program, hints: &MirProofHints, run_opts: bool) 
             loops: pruned_loops,
             val_types: lowerer.val_types,
             val_lines: lowerer.val_lines,
+            val_spans: lowerer.val_spans,
+            inst_spans: pruned_inst_spans,
+            term_spans: pruned_term_spans,
+            val_origins: lowerer.val_origins,
             proved_no_overflow_vals: lowerer.proved_no_overflow_vals,
             local_types: lowerer.local_types,
             last_use_move_nodes: BTreeSet::new(),

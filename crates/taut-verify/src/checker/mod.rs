@@ -340,6 +340,42 @@ pub fn check_program_with_strict_overflow(
     ctx.check_all_with_options(program, force_serial, bypass_fn_cache);
     ctx.check_generic_instantiation_proofs();
 
+    // Unified Typed SSA MIR CFG Safety Chokepoint (`D-06`):
+    // Runs path-sensitive CFG totality (`E0433`), linear consumption (`E0821`), and unsealed
+    // `record ... where` escape (`E0412`) audits over lowered MIR CFGs and merges any findings
+    // not already reported by the frontend pass (deduplicated by `(code, line)`).
+    if ctx.diagnostics.iter().all(|d| !d.code.starts_with("E01") && !d.code.starts_with("E02")) {
+        let cfg_spec = taut_mir::CfgAuditSpec::from_program(program);
+        let has_cfg_targets = !cfg_spec.total_fns.is_empty()
+            || !cfg_spec.linear_records.is_empty()
+            || !cfg_spec.linear_enums.is_empty()
+            || (!cfg_spec.invariant_records.is_empty() && !cfg_spec.mutate_windows.is_empty());
+        if has_cfg_targets {
+            let mir_audit_prog = taut_mir::lower_program_to_mir_for_audit(program);
+            let cfg_diags = taut_mir::audit_program_cfg(&mir_audit_prog, &cfg_spec);
+            for cd in cfg_diags {
+                // Merge pure CFG safety diagnostics (`E0433` totality and `E0821` linear resource
+                // consumption) when not already emitted at the same site. Note: `E0412` unsealed-
+                // escape sites are semantic (allowed if the `where` invariant was already restored
+                // before the escape point, which L0/L1 checks directly on every escape sink).
+                let already_reported = ctx.diagnostics.iter().any(|existing| {
+                    existing.code == cd.code
+                        && (existing.span.file_id == cd.span.file_id
+                            && existing.span.line.abs_diff(cd.span.line) <= 2)
+                });
+                if !already_reported && matches!(cd.code.as_str(), "E0433" | "E0821") {
+                    ctx.diagnostics.push(Diagnostic {
+                        code: cd.code,
+                        message: cd.message,
+                        span: cd.span,
+                        notes: cd.notes,
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+    }
+
     // Compile-time ghost field non-interference check (`E0703`):
     // ensures `ghost` record fields cannot influence production branches, loops, non-ghost writes,
     // return values, or side effects before Cranelift/LLVM runtime layout erasure, and attaches

@@ -674,6 +674,36 @@ impl CheckerCtx {
                                 var_name,
                                 AbsInt::top().refine_interval(Interval { min: lo, max: hi }),
                             );
+                            if var_name != "_" {
+                                if let Ok(lo64) = i64::try_from(lo) {
+                                    smt_premises.push((
+                                        Expr {
+                                            kind: ExprKind::Binary {
+                                                op: BinOp::Ge,
+                                                left: Box::new(Expr { kind: ExprKind::Ident(var_name.to_string()), span: *span, id: Default::default() }),
+                                                right: Box::new(Expr { kind: ExprKind::Int(lo64), span: *span, id: Default::default() }),
+                                            },
+                                            span: *span,
+                                            id: Default::default(),
+                                        },
+                                        BTreeMap::new(),
+                                    ));
+                                }
+                                if let Ok(hi64) = i64::try_from(hi) {
+                                    smt_premises.push((
+                                        Expr {
+                                            kind: ExprKind::Binary {
+                                                op: BinOp::Le,
+                                                left: Box::new(Expr { kind: ExprKind::Ident(var_name.to_string()), span: *span, id: Default::default() }),
+                                                right: Box::new(Expr { kind: ExprKind::Int(hi64), span: *span, id: Default::default() }),
+                                            },
+                                            span: *span,
+                                            id: Default::default(),
+                                        },
+                                        BTreeMap::new(),
+                                    ));
+                                }
+                            }
                         }
                     }
                 } else if sk.is_float() {

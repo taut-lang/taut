@@ -228,6 +228,7 @@ impl CheckerCtx {
                     "UInt32" => Some((0, u32::MAX as i128)),
                     "Int32" => Some((i32::MIN as i128, i32::MAX as i128)),
                     "Int" | "Int64" | "ISize" => Some((i64::MIN as i128, i64::MAX as i128)),
+                    "UInt64" | "USize" => Some((0, u64::MAX as i128)),
                     _ => None,
                 };
                 if let Some((dom_lo, dom_hi)) = dom_bounds {

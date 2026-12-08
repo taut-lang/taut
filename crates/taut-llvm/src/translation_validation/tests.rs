@@ -521,23 +521,40 @@ if f > 0.0 { s } else { 0 }
         rep_brk
     );
 
-    // Fault Injection #2: corrupt enum payload extraction `@__tn_slot_get(..., i64 1)` -> `i64 0` in `enum_option_result_and_adt`!
+    // Fault Injection #2: corrupt enum payload extraction (either heap `@__tn_slot_get(..., i64 1)`
+    // or stack-allocated single-source MIR `getelementptr inbounds [3 x i64], ..., i64 0, i64 2`)!
     let enum_start = ir.find("@taut_fn_enum_option_result_and_adt").expect("enum fn");
     let (eh, et) = ir.split_at(enum_start);
     let mut did_corrupt_slot = false;
-    let bad_et: String = et
-        .lines()
-        .map(|l| {
+    let et_lines: Vec<&str> = et.lines().collect();
+    let bad_et: String = et_lines
+        .iter()
+        .enumerate()
+        .map(|(idx, &l)| {
+            let next_is_load = et_lines
+                .get(idx + 1)
+                .is_some_and(|nl| nl.contains("= load i64, ptr "));
             if !did_corrupt_slot && l.contains("@__tn_slot_get(") && l.contains(", i64 1)") {
                 did_corrupt_slot = true;
                 l.replacen(", i64 1)", ", i64 0)", 1)
+            } else if !did_corrupt_slot
+                && next_is_load
+                && l.contains("getelementptr inbounds [3 x i64],")
+                && l.ends_with(", i64 0, i64 2")
+            {
+                did_corrupt_slot = true;
+                l.replacen(", i64 0, i64 2", ", i64 0, i64 1", 1)
             } else {
                 l.to_string()
             }
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(did_corrupt_slot, "expected @__tn_slot_get(..., i64 1) in enum_option_result_and_adt");
+    assert!(
+        did_corrupt_slot,
+        "expected enum payload slot load in enum_option_result_and_adt, got:\n{}",
+        et
+    );
     let bad_enum_ir = format!("{}{}", eh, bad_et);
     let rep_enum = validate_program_lowering(&prog, &bad_enum_ir).expect("TV on bad enum");
     assert!(
@@ -737,5 +754,202 @@ pub fn main() Int {
         !bad_rep.ok && bad_rep.failed >= 1,
         "corrupted Post-O2 IR MUST fail TV closed as Mismatch: {:?}",
         bad_rep
+    );
+}
+
+#[test]
+fn translation_validation_proves_narrow_ints_u64_and_casts_pre_and_post_o2() {
+    let src = r#"
+pub pure fn narrow_i8(a Int8, b Int8) Int8 {
+    let s = a + b
+    s - 1
+}
+
+pub pure fn narrow_u8(a UInt8, b UInt8) UInt8 {
+    let m = (a & 15) + (b & 15)
+    m ^ 3
+}
+
+pub pure fn narrow_i16(a Int16, b Int16) Int16 {
+    if a > b { a - b } else { b - a }
+}
+
+pub pure fn narrow_u16(a UInt16, b UInt16) UInt16 {
+    (a & 1023) + (b & 1023)
+}
+
+pub pure fn narrow_i32(a Int32, b Int32) Int32 {
+    (a + b) ^ (a - b)
+}
+
+pub pure fn narrow_u32(a UInt32, b UInt32) UInt32 {
+    if a >= b { a - b } else { b - a }
+}
+
+pub pure fn u64_div_shift(a UInt64, b UInt64) UInt64 {
+    let d = b | 1
+    let q = a / d
+    let s = a >> 3
+    if q >= s { q + s } else { q ^ s }
+}
+
+pub pure fn u64_mod_cmp(a UInt64, b UInt64) UInt64 {
+    let d = b | 1
+    let r = a % d
+    if r < b { r + 1 } else { r }
+}
+
+pub pure fn cast_mix(x Int) Int {
+    let b = (x as UInt8) as Int
+    let s = (x as Int8) as Int
+    let w = (x as UInt16) as Int
+    let i16v = (x as Int16) as Int
+    let u32v = (x as UInt32) as Int
+    let i32v = (x as Int32) as Int
+    let u64v = (x as UInt64) as Int
+    b + s + w + i16v + u32v + i32v + (u64v & 255)
+}
+
+pub fn main() Int {
+    let s1 = (narrow_i8(10, 20) as Int) + (narrow_u8(12, 7) as Int)
+    let s2 = (narrow_i16(300, 120) as Int) + (narrow_u16(40, 50) as Int)
+    let s3 = (narrow_i32(100, 33) as Int) + (narrow_u32(90, 40) as Int)
+    s1 + s2 + s3 + (u64_div_shift(1000, 7) as Int) + (u64_mod_cmp(1000, 7) as Int) + cast_mix(42)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let pre_ir = emit_llvm_ir_with_options(&prog, false).expect("emit pre-opt IR");
+    let pre_rep = validate_program_lowering(&prog, &pre_ir).expect("Pre-O2 TV");
+    assert!(
+        pre_rep.ok && pre_rep.failed == 0,
+        "Pre-O2 TV failed for narrow ints / UInt64 / casts: {:?}\nIR:\n{}",
+        pre_rep,
+        pre_ir
+    );
+    let expected_fns = [
+        "narrow_i8",
+        "narrow_u8",
+        "narrow_i16",
+        "narrow_u16",
+        "narrow_i32",
+        "narrow_u32",
+        "u64_div_shift",
+        "u64_mod_cmp",
+        "cast_mix",
+    ];
+    for fname in expected_fns {
+        let r = pre_rep
+            .functions
+            .iter()
+            .find(|f| f.fn_name == fname)
+            .unwrap_or_else(|| panic!("missing Pre-O2 TV result for {}", fname));
+        assert_eq!(
+            r.status,
+            TvStatus::ProvedEquivalent,
+            "Pre-O2 TV must prove `{}` equivalent, got {:?}",
+            fname,
+            r
+        );
+    }
+
+    // Fault injection on `u64_div_shift`: corrupt `udiv i64` -> `sdiv i64` (signed/unsigned confusion)!
+    let u64_start = pre_ir.find("@taut_fn_u64_div_shift").expect("u64_div_shift in IR");
+    let (uh, ut) = pre_ir.split_at(u64_start);
+    assert!(ut.contains("udiv i64"), "u64_div_shift must emit `udiv i64`, got:\n{}", ut);
+    let bad_u64_ir = format!("{}{}", uh, ut.replacen("udiv i64", "sdiv i64", 1));
+    let bad_u64_rep = validate_program_lowering(&prog, &bad_u64_ir).expect("TV on bad udiv");
+    assert!(
+        !bad_u64_rep.ok
+            && bad_u64_rep
+                .functions
+                .iter()
+                .any(|f| f.fn_name == "u64_div_shift" && matches!(f.status, TvStatus::Mismatch { .. })),
+        "corrupting `udiv` -> `sdiv` in UInt64 MUST fail TV closed as Mismatch: {:?}",
+        bad_u64_rep
+    );
+
+    if crate::llvm_aot::has_clang() {
+        let (post_ir, tool) = optimize_llvm_ir(&pre_ir, "O2").expect("LLVM -O2 optimize IR");
+        let post_rep = validate_post_opt_ir(&prog, &pre_ir, &post_ir, "O2", &tool)
+            .expect("Post-O2 TV");
+        assert!(
+            post_rep.ok && post_rep.failed == 0,
+            "Post-O2 TV failed for narrow ints / UInt64 / casts ({}): {:?}\nPOST-O2 IR:\n{}",
+            tool,
+            post_rep,
+            post_ir
+        );
+        for fname in expected_fns {
+            let r = post_rep
+                .functions
+                .iter()
+                .find(|f| f.fn_name == fname)
+                .unwrap_or_else(|| panic!("missing Post-O2 TV result for {}", fname));
+            assert_eq!(
+                r.status,
+                TvStatus::ProvedEquivalent,
+                "Post-O2 TV must prove `{}` equivalent ({}), got {:?}",
+                fname,
+                tool,
+                r
+            );
+        }
+    }
+}
+
+#[test]
+fn single_source_mir_lowers_pure_scalar_tuples_and_enums_directly() {
+    let src = r#"
+pub enum Kind {
+    Zero
+    One(Int)
+    Pair(Int, Int)
+}
+
+pub pure fn tuple_swap_sum(a Int, b Int) Int {
+    let t = (a + 1, b * 2)
+    let (x, y) = t
+    x + y
+}
+
+pub pure fn enum_dispatch_sum(k Int, x Int) Int {
+    let e = if k == 0 {
+        Kind.Zero
+    } else if k == 1 {
+        Kind.One(x + 5)
+    } else {
+        Kind.Pair(x, x + 1)
+    }
+    match e {
+        Kind.Zero => 0
+        Kind.One(v) => v * 3
+        Kind.Pair(a, b) => a + b
+    }
+}
+
+pub fn main() Int {
+    tuple_swap_sum(3, 4) + enum_dispatch_sum(2, 10)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let ir = emit_llvm_ir_with_options(&prog, false).expect("emit llvm ir");
+    for fname in ["tuple_swap_sum", "enum_dispatch_sum"] {
+        let marker = format!("; lowered from single-source taut-mir\ndefine internal i64 @taut_fn_{}(", fname);
+        assert!(
+            ir.contains(&marker),
+            "expected `{}` to be lowered directly from single-source MIR (`{}`), got IR:\n{}",
+            fname,
+            marker,
+            ir
+        );
+    }
+    // Also verify the emitted IR for `tuple_swap_sum` and `enum_dispatch_sum` does NOT call heap allocator!
+    let start = ir.find("@taut_fn_tuple_swap_sum").expect("tuple fn");
+    let end = ir.find("@taut_fn_main").unwrap_or(ir.len());
+    let slice = &ir[start..end];
+    assert!(
+        !slice.contains("@taut_rc_alloc"),
+        "pure non-escaping scalar tuple/enum lowered from MIR should be 100% stack-allocated (no @taut_rc_alloc):\n{}",
+        slice
     );
 }

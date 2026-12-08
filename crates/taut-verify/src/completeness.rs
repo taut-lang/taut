@@ -598,23 +598,17 @@ pub fn classify_scalar_kind(sk: ScalarKind) -> CapabilityRow {
     match sk {
         ScalarKind::I8 => CapabilityRow::new(
             "ScalarKind", "I8",
-            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
-            C::partial("I64 TV verified; narrow i8/i16/i32 TV normalization planned"),
-            C::full(),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             Some(("pub pure fn add_i8(a Int8, b Int8) Int8 requires a >= -50 && a <= 50 && b >= -50 && b <= 50 ensures result == a + b { a + b }\n", "add_i8")),
         ),
         ScalarKind::I16 => CapabilityRow::new(
             "ScalarKind", "I16",
-            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
-            C::partial("I64 TV verified; narrow i8/i16/i32 TV normalization planned"),
-            C::full(),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             Some(("pub pure fn add_i16(a Int16, b Int16) Int16 requires a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000 ensures result == a + b { a + b }\n", "add_i16")),
         ),
         ScalarKind::I32 => CapabilityRow::new(
             "ScalarKind", "I32",
-            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
-            C::partial("I64 TV verified; narrow i8/i16/i32 TV normalization planned"),
-            C::full(),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             Some(("pub pure fn add_i32(a Int32, b Int32) Int32 requires a >= -10000 && a <= 10000 && b >= -10000 && b <= 10000 ensures result == a + b { a + b }\n", "add_i32")),
         ),
         ScalarKind::I64 => CapabilityRow::new(
@@ -624,34 +618,23 @@ pub fn classify_scalar_kind(sk: ScalarKind) -> CapabilityRow {
         ),
         ScalarKind::U8 => CapabilityRow::new(
             "ScalarKind", "U8",
-            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
-            C::partial("I64 TV verified; unsigned narrow TV planned"),
-            C::full(),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             Some(("pub pure fn add_u8(a UInt8, b UInt8) UInt8 requires a <= 120 && b <= 120 ensures result == a + b { a + b }\n", "add_u8")),
         ),
         ScalarKind::U16 => CapabilityRow::new(
             "ScalarKind", "U16",
-            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
-            C::partial("I64 TV verified; unsigned narrow TV planned"),
-            C::full(),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             Some(("pub pure fn add_u16(a UInt16, b UInt16) UInt16 requires a <= 10000 && b <= 10000 ensures result == a + b { a + b }\n", "add_u16")),
         ),
         ScalarKind::U32 => CapabilityRow::new(
             "ScalarKind", "U32",
-            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
-            C::partial("I64 TV verified; unsigned narrow TV planned"),
-            C::full(),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             Some(("pub pure fn add_u32(a UInt32, b UInt32) UInt32 requires a <= 100000 && b <= 100000 ensures result == a + b { a + b }\n", "add_u32")),
         ),
         ScalarKind::U64 => CapabilityRow::new(
             "ScalarKind", "U64",
-            C::full(),
-            C::partial("MIR M3 omits `as UInt64` CastInt (u64 arithmetic verified via JIT/LLVM/Wasm)"),
-            C::partial("MIR CastInt/SMT models signed 63-bit subrange of UInt64; full 64-bit unsigned SMT BV planned"),
-            C::full(), C::full(), C::full(), C::full(),
-            C::partial("unsigned uadd/usub/umul.with.overflow TV lowering planned"),
-            C::full(),
-            None,
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
+            Some(("pub pure fn u64_ops(a UInt64, b UInt64) UInt64 requires b >= 1 && b <= 16 ensures result >= 0 { (a / b) >> 1 }\n", "u64_ops")),
         ),
         ScalarKind::F16 => CapabilityRow::new(
             "ScalarKind", "F16",
@@ -729,12 +712,12 @@ pub fn classify_stmt(stmt: &Stmt) -> CapabilityRow {
             "Stmt", "LetTuple",
             C::partial("type-checked; tuple-literal equality premise propagation to L1 SMT planned"),
             C::full(),
-            C::partial("MIR M3/M5 LetTuple statement verification planned in P2-7"),
+            C::full(),
             C::full(), C::full(), C::full(),
             C::partial("MVP WasmDirect omits tuple destructuring (use LLVM wasm32 AOT)"),
             C::partial("tuple destructuring outside scalar TV subset"),
             C::na("structural binding"),
-            Some(("pub pure fn s_lettup(a Int, b Int) Int requires a >= 0 && a <= 100 && b >= 0 && b <= 100 { let (x, y) = (a, b)\n x + y }\n", "s_lettup")),
+            Some(("pub pure fn s_lettup(a Int, b Int) Int requires a >= 0 && a <= 100 && b >= 0 && b <= 100 ensures result == a + b { let (x, y) = (a, b)\n x + y }\n", "s_lettup")),
         ),
         Stmt::Assign { .. } => CapabilityRow::new(
             "Stmt", "Assign",
@@ -895,27 +878,27 @@ pub fn classify_assign_op(op: AssignOp) -> CapabilityRow {
         ),
         AssignOp::BitAndSet => CapabilityRow::new(
             "AssignOp", "BitAndSet (&=)",
-            C::full(), C::full(), C::partial("bitwise compound ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise AND cannot overflow"),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise AND cannot overflow"),
             Some(("pub pure fn ao_band(x Int where self >= 0 && self <= 255) Int ensures result >= 0 && result <= 15 { var y = x\n y &= 15\n y }\n", "ao_band")),
         ),
         AssignOp::BitOrSet => CapabilityRow::new(
             "AssignOp", "BitOrSet (|=)",
-            C::full(), C::full(), C::partial("bitwise compound ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise OR cannot overflow"),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise OR cannot overflow"),
             Some(("pub pure fn ao_bor(x Int where self >= 0 && self <= 15) Int ensures result >= 1 { var y = x\n y |= 1\n y }\n", "ao_bor")),
         ),
         AssignOp::BitXorSet => CapabilityRow::new(
             "AssignOp", "BitXorSet (^=)",
-            C::full(), C::full(), C::partial("bitwise compound ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise XOR cannot overflow"),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise XOR cannot overflow"),
             Some(("pub pure fn ao_bxor(x Int where self >= 0 && self <= 15) Int ensures result >= 0 { var y = x\n y ^= 7\n y }\n", "ao_bxor")),
         ),
         AssignOp::ShlSet => CapabilityRow::new(
             "AssignOp", "ShlSet (<<=)",
-            C::full(), C::full(), C::partial("bitwise compound ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             Some(("pub pure fn ao_shl(x Int where self >= 0 && self <= 100) Int ensures result >= 0 { var y = x\n y <<= 1\n y }\n", "ao_shl")),
         ),
         AssignOp::ShrSet => CapabilityRow::new(
             "AssignOp", "ShrSet (>>=)",
-            C::full(), C::full(), C::partial("bitwise compound ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             Some(("pub pure fn ao_shr(x Int where self >= 0 && self <= 100) Int ensures result >= 0 && result <= 50 { var y = x\n y >>= 1\n y }\n", "ao_shr")),
         ),
     }
@@ -1048,8 +1031,8 @@ pub fn classify_expr_kind(ek: &ExprKind) -> CapabilityRow {
         ExprKind::Lambda { .. } => CapabilityRow::new(
             "ExprKind", "Lambda",
             C::full(),
-            C::partial("closures lower to MirInst::Unsupported (P2-7 adds pure closure M5)"),
-            C::partial("P2-7 adds pure closure M5 verification"),
+            C::partial("pure local capture-by-value closures lower directly to SSA MIR; escaping higher-order closures fail-closed to Unsupported"),
+            C::partial("M5 verifies pure local capture-by-value closures; escaping higher-order closures checked by AST"),
             C::na("higher-order closure"),
             C::full(), C::full(),
             C::partial("MVP WasmDirect omits closures (use LLVM wasm32 AOT)"),
@@ -1102,8 +1085,7 @@ pub fn classify_expr_kind(ek: &ExprKind) -> CapabilityRow {
         ),
         ExprKind::Cast { .. } => CapabilityRow::new(
             "ExprKind", "Cast (as)",
-            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
-            C::partial("I64/F64 casts verified; narrow-int TV casts planned"),
+            C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             C::na("explicit truncation/widening cast (modular by definition)"),
             Some(("pub pure fn e_cast(x Int) Int ensures result >= 0 && result <= 255 { (x as UInt8) as Int }\n", "e_cast")),
         ),
@@ -1333,11 +1315,11 @@ pub fn classify_binop(op: BinOp) -> CapabilityRow {
         BinOp::Mod => CapabilityRow::new("BinOp", "Mod (%)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), Some(("pub pure fn b_mod(a Int) Int requires a >= 0 && a <= 100 ensures result >= 0 && result < 4 { a % 4 }\n", "b_mod"))),
         BinOp::MatMul => CapabilityRow::new("BinOp", "MatMul (@)", C::full(), C::partial("Matrix/Tensor GPU operator lowered via runtime/GPU pipeline"), C::na("dimension-checked statically in AST verifier"), C::full(), C::full(), C::full(), C::na("GPU/BLAS matmul omitted in MVP WasmDirect"), C::na("external BLAS/GPU dispatch"), C::na("floating-point matrix op"), None),
         BinOp::Concat => CapabilityRow::new("BinOp", "Concat (++)", C::full(), C::full(), C::partial("MIR lowers Concat; M5 models strings/lists opaquely"), C::na("string/list concat"), C::full(), C::full(), C::partial("MVP WasmDirect omits heap strings/lists"), C::partial("heap concat outside scalar TV"), C::na("concatenation"), None),
-        BinOp::BitOr => CapabilityRow::new("BinOp", "BitOr (|)", C::full(), C::full(), C::partial("bitwise ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise OR cannot overflow"), Some(("pub pure fn b_bor(a Int, b Int) Int requires a >= 0 && a <= 15 && b >= 0 && b <= 15 ensures result >= 0 { a | b }\n", "b_bor"))),
-        BinOp::BitXor => CapabilityRow::new("BinOp", "BitXor (^)", C::full(), C::full(), C::partial("bitwise ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise XOR cannot overflow"), Some(("pub pure fn b_bxor(a Int) Int ensures result == 0 { a ^ a }\n", "b_bxor"))),
-        BinOp::BitAnd => CapabilityRow::new("BinOp", "BitAnd (&)", C::full(), C::full(), C::partial("bitwise ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise AND cannot overflow"), Some(("pub pure fn b_band(a Int) Int ensures result >= 0 && result <= 15 { a & 15 }\n", "b_band"))),
-        BinOp::Shl => CapabilityRow::new("BinOp", "Shl (<<)", C::full(), C::full(), C::partial("bitwise ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), Some(("pub pure fn b_shl(a Int where self >= 0 && self <= 100) Int ensures result >= 0 { a << 1 }\n", "b_shl"))),
-        BinOp::Shr => CapabilityRow::new("BinOp", "Shr (>>)", C::full(), C::full(), C::partial("bitwise ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), Some(("pub pure fn b_shr(a Int where self >= 0 && self <= 100) Int ensures result >= 0 && result <= 50 { a >> 1 }\n", "b_shr"))),
+        BinOp::BitOr => CapabilityRow::new("BinOp", "BitOr (|)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise OR cannot overflow"), Some(("pub pure fn b_bor(a Int, b Int) Int requires a >= 0 && a <= 15 && b >= 0 && b <= 15 ensures result >= 0 { a | b }\n", "b_bor"))),
+        BinOp::BitXor => CapabilityRow::new("BinOp", "BitXor (^)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise XOR cannot overflow"), Some(("pub pure fn b_bxor(a Int) Int ensures result == 0 { a ^ a }\n", "b_bxor"))),
+        BinOp::BitAnd => CapabilityRow::new("BinOp", "BitAnd (&)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise AND cannot overflow"), Some(("pub pure fn b_band(a Int) Int ensures result >= 0 && result <= 15 { a & 15 }\n", "b_band"))),
+        BinOp::Shl => CapabilityRow::new("BinOp", "Shl (<<)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), Some(("pub pure fn b_shl(a Int where self >= 0 && self <= 100) Int ensures result >= 0 { a << 1 }\n", "b_shl"))),
+        BinOp::Shr => CapabilityRow::new("BinOp", "Shr (>>)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), Some(("pub pure fn b_shr(a Int where self >= 0 && self <= 100) Int ensures result >= 0 && result <= 50 { a >> 1 }\n", "b_shr"))),
     }
 }
 
@@ -1358,7 +1340,7 @@ pub fn classify_unop(op: UnOp) -> CapabilityRow {
     match op {
         UnOp::Neg => CapabilityRow::new("UnOp", "Neg (-)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), Some(("pub pure fn u_neg(x Int where self >= -100 && self <= 100) Int ensures result == -x { -x }\n", "u_neg"))),
         UnOp::Not => CapabilityRow::new("UnOp", "Not (!)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("boolean negation"), Some(("pub pure fn u_not(b Bool) Bool ensures result == !b { !b }\n", "u_not"))),
-        UnOp::BitNot => CapabilityRow::new("UnOp", "BitNot (~)", C::full(), C::full(), C::partial("bitwise ops outside M3 linear-int subset"), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise complement cannot overflow"), Some(("pub pure fn u_bnot(x Int where self >= 0 && self <= 1000) Int ensures result == x { ~~x }\n", "u_bnot"))),
+        UnOp::BitNot => CapabilityRow::new("UnOp", "BitNot (~)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("bitwise complement cannot overflow"), Some(("pub pure fn u_bnot(x Int where self >= 0 && self <= 1000) Int ensures result == x { ~~x }\n", "u_bnot"))),
     }
 }
 
@@ -1384,11 +1366,11 @@ pub fn classify_mir_inst(inst: &MirInst) -> CapabilityRow {
         MirInst::StoreIndex { .. } => CapabilityRow::new("MirInst", "StoreIndex", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("bounds flag"), None),
         MirInst::CastInt { .. } => CapabilityRow::new("MirInst", "CastInt", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("explicit cast"), None),
         MirInst::AllocRecord { .. } => CapabilityRow::new("MirInst", "AllocRecord", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("alloc"), None),
-        MirInst::AllocEnum { .. } => CapabilityRow::new("MirInst", "AllocEnum", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::partial("AST->LLVM fallback"), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("alloc"), None),
-        MirInst::EnumTagEq { .. } => CapabilityRow::new("MirInst", "EnumTagEq", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::partial("AST->LLVM fallback"), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("tag test"), None),
-        MirInst::EnumFieldLoad { .. } => CapabilityRow::new("MirInst", "EnumFieldLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::partial("AST->LLVM fallback"), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("field load"), None),
-        MirInst::AllocTuple { .. } => CapabilityRow::new("MirInst", "AllocTuple", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::partial("AST->LLVM fallback"), C::na("AST->JIT"), C::na("AST->Wasm"), C::partial("tuple TV"), C::na("alloc"), None),
-        MirInst::TupleLoad { .. } => CapabilityRow::new("MirInst", "TupleLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::partial("AST->LLVM fallback"), C::na("AST->JIT"), C::na("AST->Wasm"), C::partial("tuple TV"), C::na("field load"), None),
+        MirInst::AllocEnum { .. } => CapabilityRow::new("MirInst", "AllocEnum", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("alloc"), None),
+        MirInst::EnumTagEq { .. } => CapabilityRow::new("MirInst", "EnumTagEq", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("tag test"), None),
+        MirInst::EnumFieldLoad { .. } => CapabilityRow::new("MirInst", "EnumFieldLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("field load"), None),
+        MirInst::AllocTuple { .. } => CapabilityRow::new("MirInst", "AllocTuple", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::partial("tuple TV"), C::na("alloc"), None),
+        MirInst::TupleLoad { .. } => CapabilityRow::new("MirInst", "TupleLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::partial("tuple TV"), C::na("field load"), None),
         MirInst::AllocList { .. } => CapabilityRow::new("MirInst", "AllocList", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("alloc"), None),
         MirInst::FieldLoad { .. } => CapabilityRow::new("MirInst", "FieldLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("field load"), None),
         MirInst::FieldStore { .. } => CapabilityRow::new("MirInst", "FieldStore", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("field store"), None),
@@ -1514,11 +1496,7 @@ pub fn build_scalar_op_matrix() -> Vec<ScalarOpCell> {
             } else {
                 C::full()
             };
-            let mir_status = if sk == ScalarKind::U64 && matches!(op, "/" | "%" | "/=" | ">>" | ">>=") {
-                C::partial("MIR oracle models UInt64 in i64 carrier; unsigned 64-bit div/shr parity via LLVM/JIT")
-            } else {
-                C::full()
-            };
+            let mir_status = C::full();
             out.push(ScalarOpCell {
                 scalar: format!("{:?}", sk),
                 op: op.to_string(),
@@ -1643,7 +1621,7 @@ pub fn build_verification_property_matrix() -> Vec<VerificationPropertyRow> {
             l2_modelcheck: C::na("codegen"),
             l3_dep_kernel: C::na("codegen"),
             mir_m5: C::full(),
-            llvm_tv: C::partial("live by default for pure scalar, control-flow, float, stack-record & local-list fns; RC/async/enum/FFI fail-closed to AST emitter"),
+            llvm_tv: C::partial("live by default for pure scalar, control-flow, float, stack-record, stack-tuple, stack-enum & local-list fns; RC/async/FFI fail-closed to AST emitter"),
         },
         VerificationPropertyRow {
             property: "Concurrency, Distributed Protocols & Fair Liveness (DPOR/TLA+/Quint)".into(),

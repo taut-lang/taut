@@ -1120,29 +1120,66 @@ pub(crate) fn can_lower_scalar_match(sv_ty: MirType, arms: &[MatchArm]) -> bool 
 }
 
 pub(crate) fn assign_op_name(op: AssignOp) -> &'static str {
+    assign_op_mir_name(op, false)
+}
+
+pub(crate) fn assign_op_mir_name(op: AssignOp, is_u64: bool) -> &'static str {
     match op {
         AssignOp::Set => "Set",
         AssignOp::AddSet => "Add",
         AssignOp::SubSet => "Sub",
         AssignOp::MulSet => "Mul",
-        AssignOp::DivSet => "Div",
+        AssignOp::DivSet => if is_u64 { "UDiv" } else { "Div" },
         AssignOp::BitAndSet => "BitAnd",
         AssignOp::BitOrSet => "BitOr",
         AssignOp::BitXorSet => "BitXor",
         AssignOp::ShlSet => "Shl",
-        AssignOp::ShrSet => "Shr",
+        AssignOp::ShrSet => if is_u64 { "UShr" } else { "Shr" },
+    }
+}
+
+pub(crate) fn binop_mir_name(op: BinOp, is_u64: bool) -> &'static str {
+    match op {
+        BinOp::Add => "Add",
+        BinOp::Sub => "Sub",
+        BinOp::Mul => "Mul",
+        BinOp::Div => if is_u64 { "UDiv" } else { "Div" },
+        BinOp::Mod => if is_u64 { "UMod" } else { "Mod" },
+        BinOp::MatMul => "MatMul",
+        BinOp::Eq => "Eq",
+        BinOp::Ne => "Ne",
+        BinOp::Lt => if is_u64 { "ULt" } else { "Lt" },
+        BinOp::Le => if is_u64 { "ULe" } else { "Le" },
+        BinOp::Gt => if is_u64 { "UGt" } else { "Gt" },
+        BinOp::Ge => if is_u64 { "UGe" } else { "Ge" },
+        BinOp::And => "And",
+        BinOp::Or => "Or",
+        BinOp::Implies => "Implies",
+        BinOp::Concat => "Concat",
+        BinOp::BitAnd => "BitAnd",
+        BinOp::BitOr => "BitOr",
+        BinOp::BitXor => "BitXor",
+        BinOp::Shl => "Shl",
+        BinOp::Shr => if is_u64 { "UShr" } else { "Shr" },
     }
 }
 
 /// Removes basic blocks unreachable from `bb0`, compacts remaining `BlockId`s, and remaps
-/// `MirLoopInfo` block references accordingly (dropping unreachable loops).
+/// `MirLoopInfo`, `inst_spans`, and `term_spans` block references accordingly.
 pub(crate) fn prune_unreachable_blocks(
     blocks: Vec<BasicBlock>,
     loops: Vec<MirLoopInfo>,
-) -> (Vec<BasicBlock>, Vec<MirLoopInfo>) {
+    inst_spans: BTreeMap<(BlockId, usize), Span>,
+    term_spans: BTreeMap<BlockId, Span>,
+) -> (
+    Vec<BasicBlock>,
+    Vec<MirLoopInfo>,
+    BTreeMap<(BlockId, usize), Span>,
+    BTreeMap<BlockId, Span>,
+) {
     let n = blocks.len();
     if n == 0 {
-        return (blocks, Vec::new());
+        return (blocks, Vec::new(), BTreeMap::new(), BTreeMap::new());
     }
     let mut reachable = vec![false; n];
     let mut q = VecDeque::new();
@@ -1227,7 +1264,19 @@ pub(crate) fn prune_unreachable_blocks(
             decreases: lp.decreases,
         });
     }
-    (out, out_loops)
+    let mut out_inst_spans = BTreeMap::new();
+    for ((old_bb, idx), sp) in inst_spans {
+        if let Some(new_bb) = remap.get(old_bb.0 as usize).copied().flatten() {
+            out_inst_spans.insert((new_bb, idx), sp);
+        }
+    }
+    let mut out_term_spans = BTreeMap::new();
+    for (old_bb, sp) in term_spans {
+        if let Some(new_bb) = remap.get(old_bb.0 as usize).copied().flatten() {
+            out_term_spans.insert(new_bb, sp);
+        }
+    }
+    (out, out_loops, out_inst_spans, out_term_spans)
 }
 
 /// Collects the **resolved lexical slot IDs** (via `var_map`, never raw source spellings) of all

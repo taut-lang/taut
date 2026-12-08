@@ -456,15 +456,25 @@ pub(super) fn try_eval_llvm_overflow_op(
         let at_pos = rhs.find("@llvm.")?;
         let open = at_pos + rhs[at_pos..].find('(')?;
         let close = find_matching_paren(rhs, open)?;
+        let sym = &rhs[at_pos + 1..open];
+        let bits = sym
+            .rsplit(".i")
+            .next()
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(64);
+        let is_signed = sym.contains(".sadd.") || sym.contains(".ssub.") || sym.contains(".smul.");
         let arg_str = &rhs[open + 1..close];
         let parts: Vec<&str> = arg_str.split(',').map(|s| s.trim()).collect();
         if parts.len() == 2 {
             let a_tok = parts[0].split_whitespace().last()?;
             let b_tok = parts[1].split_whitespace().last()?;
             return Some((|| {
-                let a = parse_llvm_operand(a_tok, regs)?;
-                let b = parse_llvm_operand(b_tok, regs)?;
-                Ok(BvExpr::Bin(bv_op, Box::new(a), Box::new(b)))
+                let raw_a = parse_llvm_operand(a_tok, regs)?;
+                let raw_b = parse_llvm_operand(b_tok, regs)?;
+                let a = norm_width(raw_a, bits, is_signed);
+                let b = norm_width(raw_b, bits, is_signed);
+                let res = BvExpr::Bin(bv_op, Box::new(a), Box::new(b));
+                Ok(norm_width(res, bits, is_signed))
             })());
         }
     }
@@ -477,12 +487,44 @@ pub(super) fn eval_llvm_block(
     blocks: &BTreeMap<String, Vec<String>>,
     label_init: &str,
     prev_label_init: Option<&str>,
+    regs: BTreeMap<String, BvExpr>,
+    mem: LlvmMemState,
+    visits: &BTreeMap<String, usize>,
+    depth: usize,
+    call_depth: usize,
+    sym_branches: &mut usize,
+) -> Result<BvExpr, String> {
+    let mut ignored = Vec::new();
+    eval_llvm_block_with_assumes(
+        llvm_fns,
+        blocks,
+        label_init,
+        prev_label_init,
+        regs,
+        mem,
+        visits,
+        depth,
+        call_depth,
+        sym_branches,
+        BvExpr::Const(1),
+        &mut ignored,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_llvm_block_with_assumes(
+    llvm_fns: &BTreeMap<String, TvLlvmFn>,
+    blocks: &BTreeMap<String, Vec<String>>,
+    label_init: &str,
+    prev_label_init: Option<&str>,
     mut regs: BTreeMap<String, BvExpr>,
     mut mem: LlvmMemState,
     visits: &BTreeMap<String, usize>,
     mut depth: usize,
     call_depth: usize,
     sym_branches: &mut usize,
+    path_cond: BvExpr,
+    no_trap_assumes: &mut Vec<BvExpr>,
 ) -> Result<BvExpr, String> {
     let mut cur_label = label_init.to_string();
     let mut prev_label_owned: Option<String> = prev_label_init.map(str::to_string);
@@ -627,12 +669,36 @@ pub(super) fn eval_llvm_block(
                 .strip_prefix("label %")
                 .ok_or_else(|| format!("bad br target `{}`", parts[2]))?;
             if is_llvm_overflow_trap_block(blocks, t_lbl) && !is_llvm_overflow_trap_block(blocks, e_lbl) {
+                if call_depth == 0 {
+                    // Alive2 refinement: non-trapping path assumes `path_cond => (c == 0)`.
+                    let guard = BvExpr::Ite(
+                        Box::new(path_cond.clone()),
+                        Box::new(BvExpr::BoolNot(Box::new(c))),
+                        Box::new(BvExpr::Const(1)),
+                    )
+                    .simplify();
+                    if guard != BvExpr::Const(1) {
+                        no_trap_assumes.push(guard);
+                    }
+                }
                 prev_label_owned = Some(cur_label);
                 cur_label = e_lbl.to_string();
                 depth += 1;
                 continue 'cfg;
             }
             if is_llvm_overflow_trap_block(blocks, e_lbl) && !is_llvm_overflow_trap_block(blocks, t_lbl) {
+                if call_depth == 0 {
+                    // Alive2 refinement: non-trapping path assumes `path_cond => (c != 0)`.
+                    let guard = BvExpr::Ite(
+                        Box::new(path_cond.clone()),
+                        Box::new(BvExpr::Cmp("ne", Box::new(c), Box::new(BvExpr::Const(0)))),
+                        Box::new(BvExpr::Const(1)),
+                    )
+                    .simplify();
+                    if guard != BvExpr::Const(1) {
+                        no_trap_assumes.push(guard);
+                    }
+                }
                 prev_label_owned = Some(cur_label);
                 cur_label = t_lbl.to_string();
                 depth += 1;
@@ -649,8 +715,20 @@ pub(super) fn eval_llvm_block(
             if *sym_branches > MAX_TV_SYM_BRANCHES {
                 return Err(format!("symbolic branch budget exceeded at `%{}`", label));
             }
-            let tv = eval_llvm_block(llvm_fns, blocks, t_lbl, Some(label), regs.clone(), mem.clone(), &next_vis, depth + 1, call_depth, sym_branches)?;
-            let ev = eval_llvm_block(llvm_fns, blocks, e_lbl, Some(label), regs, mem, &next_vis, depth + 1, call_depth, sym_branches)?;
+            let then_path = BvExpr::Ite(
+                Box::new(path_cond.clone()),
+                Box::new(c.clone()),
+                Box::new(BvExpr::Const(0)),
+            )
+            .simplify();
+            let else_path = BvExpr::Ite(
+                Box::new(path_cond),
+                Box::new(BvExpr::BoolNot(Box::new(c.clone()))),
+                Box::new(BvExpr::Const(0)),
+            )
+            .simplify();
+            let tv = eval_llvm_block_with_assumes(llvm_fns, blocks, t_lbl, Some(label), regs.clone(), mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, then_path, no_trap_assumes)?;
+            let ev = eval_llvm_block_with_assumes(llvm_fns, blocks, e_lbl, Some(label), regs, mem, &next_vis, depth + 1, call_depth, sym_branches, else_path, no_trap_assumes)?;
             return Ok(BvExpr::Ite(Box::new(c), Box::new(tv), Box::new(ev)));
         }
         if let Some(rest) = line.strip_prefix("switch ") {
@@ -709,7 +787,12 @@ pub(super) fn eval_llvm_block(
             if *sym_branches > MAX_TV_SYM_BRANCHES {
                 return Err(format!("symbolic branch budget exceeded in switch at `%{}`", label));
             }
-            let mut acc = eval_llvm_block(
+            let mut def_path = path_cond.clone();
+            for (k, _) in &cases {
+                let ne_k = BvExpr::Cmp("ne", Box::new(scrut.clone()), Box::new(BvExpr::Const(*k)));
+                def_path = BvExpr::Ite(Box::new(def_path), Box::new(ne_k), Box::new(BvExpr::Const(0))).simplify();
+            }
+            let mut acc = eval_llvm_block_with_assumes(
                 llvm_fns,
                 blocks,
                 def_lbl,
@@ -720,9 +803,18 @@ pub(super) fn eval_llvm_block(
                 depth + 1,
                 call_depth,
                 sym_branches,
+                def_path,
+                no_trap_assumes,
             )?;
             for (k, clbl) in cases.into_iter().rev() {
-                let arm_v = eval_llvm_block(
+                let cond = BvExpr::Cmp("eq", Box::new(scrut.clone()), Box::new(BvExpr::Const(k)));
+                let arm_path = BvExpr::Ite(
+                    Box::new(path_cond.clone()),
+                    Box::new(cond.clone()),
+                    Box::new(BvExpr::Const(0)),
+                )
+                .simplify();
+                let arm_v = eval_llvm_block_with_assumes(
                     llvm_fns,
                     blocks,
                     &clbl,
@@ -733,8 +825,9 @@ pub(super) fn eval_llvm_block(
                     depth + 1,
                     call_depth,
                     sym_branches,
+                    arm_path,
+                    no_trap_assumes,
                 )?;
-                let cond = BvExpr::Cmp("eq", Box::new(scrut.clone()), Box::new(BvExpr::Const(k)));
                 acc = BvExpr::Ite(Box::new(cond), Box::new(arm_v), Box::new(acc));
             }
             return Ok(acc);
@@ -1242,10 +1335,10 @@ pub(super) fn eval_llvm_block(
     }
 }
 
-pub(super) fn encode_llvm_fn(
+pub(super) fn encode_llvm_fn_with_assumes(
     llvm_fns: &BTreeMap<String, TvLlvmFn>,
     sym: &str,
-) -> Result<BvExpr, String> {
+) -> Result<(BvExpr, Vec<BvExpr>), String> {
     let f = llvm_fns
         .get(sym)
         .ok_or_else(|| format!("LLVM function `@{}` not found in IR", sym))?;
@@ -1254,7 +1347,8 @@ pub(super) fn encode_llvm_fn(
         regs.insert(p.clone(), BvExpr::Param(idx));
     }
     let mut sym_branches: usize = 0;
-    eval_llvm_block(
+    let mut assumes = Vec::new();
+    let expr = eval_llvm_block_with_assumes(
         llvm_fns,
         &f.blocks,
         &f.entry_lbl,
@@ -1265,6 +1359,17 @@ pub(super) fn encode_llvm_fn(
         0,
         0,
         &mut sym_branches,
-    )
+        BvExpr::Const(1),
+        &mut assumes,
+    )?;
+    Ok((expr, assumes))
+}
+
+#[allow(dead_code)]
+pub(super) fn encode_llvm_fn(
+    llvm_fns: &BTreeMap<String, TvLlvmFn>,
+    sym: &str,
+) -> Result<BvExpr, String> {
+    encode_llvm_fn_with_assumes(llvm_fns, sym).map(|(e, _)| e)
 }
 

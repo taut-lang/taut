@@ -14,6 +14,7 @@ pub(super) fn mir_ty_to_scalar_spec(ty: MirType) -> Result<ScalarSpec, String> {
 pub(super) fn encode_cast_int_smt(ov: &str, bits: u8, signed: bool) -> Result<String, String> {
     match (bits, signed) {
         (64, true) => Ok(ov.to_string()),
+        (64, false) => Ok(format!("(mod {} 18446744073709551616)", ov)),
         (8, false) => Ok(format!("(mod {} 256)", ov)),
         (16, false) => Ok(format!("(mod {} 65536)", ov)),
         (32, false) => Ok(format!("(mod {} 4294967296)", ov)),

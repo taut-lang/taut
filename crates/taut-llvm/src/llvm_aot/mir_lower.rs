@@ -69,13 +69,20 @@ fn ty_allowed_in_mir_body(
     if is_pure_i64_scalar_ty(ty, alias_bases) || is_local_int_list_ty(ty, alias_bases) {
         return true;
     }
-    if let TypeExpr::Named { name, args, .. } = resolve_alias_ty(ty, alias_bases)
-        && args.is_empty()
-        && is_pure_scalar_record(&name, records, alias_bases)
-    {
-        return true;
+    match resolve_alias_ty(ty, alias_bases) {
+        TypeExpr::Tuple(elems, _)
+            if !elems.is_empty()
+                && elems.iter().all(|et| is_pure_i64_scalar_ty(et, alias_bases)) =>
+        {
+            true
+        }
+        TypeExpr::Named { name, args, .. }
+            if args.is_empty() && is_pure_scalar_record(&name, records, alias_bases) =>
+        {
+            true
+        }
+        _ => false,
     }
-    false
 }
 
 fn expr_uses_only_mir_llvm_types(
@@ -88,7 +95,21 @@ fn expr_uses_only_mir_llvm_types(
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Ident(_) => true,
-        ExprKind::Tuple(elems) if elems.is_empty() => true,
+        ExprKind::Tuple(elems) => elems
+            .iter()
+            .all(|el| expr_uses_only_mir_llvm_types(el, records, alias_bases)),
+        ExprKind::TupleIndex { target, .. } => {
+            expr_uses_only_mir_llvm_types(target, records, alias_bases)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_only_mir_llvm_types(scrutinee, records, alias_bases)
+                && arms.iter().all(|a| {
+                    a.guard
+                        .as_ref()
+                        .is_none_or(|g| expr_uses_only_mir_llvm_types(g, records, alias_bases))
+                        && expr_uses_only_mir_llvm_types(&a.body, records, alias_bases)
+                })
+        }
         ExprKind::Unary { expr, .. } => expr_uses_only_mir_llvm_types(expr, records, alias_bases),
         ExprKind::Binary { left, right, .. } => {
             expr_uses_only_mir_llvm_types(left, records, alias_bases)
@@ -118,7 +139,12 @@ fn expr_uses_only_mir_llvm_types(
         }
         ExprKind::Block(b) => block_uses_only_mir_llvm_types(b, records, alias_bases),
         ExprKind::Call { callee, args, .. } => {
-            matches!(callee.kind, ExprKind::Ident(_))
+            let callee_ok = match &callee.kind {
+                ExprKind::Ident(_) => true,
+                ExprKind::Field { target, .. } => matches!(target.kind, ExprKind::Ident(_)),
+                _ => false,
+            };
+            callee_ok
                 && args
                     .iter()
                     .all(|a| expr_uses_only_mir_llvm_types(&a.value, records, alias_bases))
@@ -155,6 +181,15 @@ fn block_uses_only_mir_llvm_types(
                 ty.as_ref()
                     .is_none_or(|t| ty_allowed_in_mir_body(t, records, alias_bases))
                     && expr_uses_only_mir_llvm_types(value, records, alias_bases)
+            }
+            Stmt::LetTuple { ty, value, .. } => {
+                let ty_ok = ty.as_ref().is_none_or(|t| match resolve_alias_ty(t, alias_bases) {
+                    TypeExpr::Tuple(ts, _) => ts
+                        .iter()
+                        .all(|et| is_pure_i64_scalar_ty(et, alias_bases)),
+                    _ => false,
+                });
+                ty_ok && expr_uses_only_mir_llvm_types(value, records, alias_bases)
             }
             Stmt::Assign { target, value, .. } => {
                 expr_uses_only_mir_llvm_types(target, records, alias_bases)
@@ -196,6 +231,7 @@ struct MirLlvmLowerer<'a> {
     alias_bases: &'a BTreeMap<String, TypeExpr>,
     records: &'a BTreeMap<String, LlvmRecordLayout>,
     fn_metas: &'a BTreeMap<String, LlvmFnMeta>,
+    enum_tags: &'a BTreeMap<String, i64>,
     syscall_map: &'a BTreeMap<String, &'static str>,
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
     sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
@@ -209,11 +245,20 @@ struct MirLlvmLowerer<'a> {
     val_operands: BTreeMap<MirVal, String>,
     val_record_names: BTreeMap<MirVal, String>,
     local_record_names: BTreeMap<String, String>,
+    /// Stack-allocated pure-scalar non-escaping tuples (`AllocTuple` -> `TupleLoad`).
+    val_tuple_elem_tys: BTreeMap<MirVal, Vec<MirType>>,
+    local_tuple_elem_tys: BTreeMap<String, Vec<MirType>>,
+    /// Stack-allocated pure-scalar non-escaping enums (`AllocEnum` -> `EnumTagEq` / `EnumFieldLoad`).
+    val_enum_names: BTreeMap<MirVal, String>,
+    local_enum_names: BTreeMap<String, String>,
+    /// Per-enum max payload slot count across reachable `AllocEnum` instructions.
+    enum_max_arities: BTreeMap<String, usize>,
     /// Owned local `List[Int]` slots allocated once at function entry / straight-line scope,
     /// guaranteed non-escaping so every `Return` emits a balanced `@__tn_rc_dec`.
     owned_list_locals: BTreeSet<String>,
     val_is_list: BTreeSet<MirVal>,
     inferred_val_ty: BTreeMap<MirVal, MirType>,
+    local_scalar_tys: BTreeMap<String, MirType>,
 }
 
 impl<'a> MirLlvmLowerer<'a> {
@@ -247,6 +292,35 @@ impl<'a> MirLlvmLowerer<'a> {
             .get(&v)
             .cloned()
             .unwrap_or_else(|| format!("%mv_{}", v.0))
+    }
+
+    fn val_is_aggregate(&self, v: &MirVal) -> bool {
+        self.val_record_names.contains_key(v)
+            || self.val_is_list.contains(v)
+            || self.val_tuple_elem_tys.contains_key(v)
+            || self.val_enum_names.contains_key(v)
+    }
+
+    fn resolve_enum_tag_id(&self, enum_name: &str, variant: &str) -> i64 {
+        let qk = format!("{}.{}", enum_name, variant);
+        if let Some(&t) = self.enum_tags.get(&qk) {
+            return t;
+        }
+        if let Some(&t) = self.enum_tags.get(variant) {
+            return t;
+        }
+        match variant {
+            "None" | "Err" => 0,
+            "Some" | "Ok" => 1,
+            other => {
+                let mut h: u64 = 1469598103934665603;
+                for b in other.as_bytes() {
+                    h ^= *b as u64;
+                    h = h.wrapping_mul(1099511628211);
+                }
+                (h & 0x7FFF_FFFF) as i64
+            }
+        }
     }
 
     fn val_line(&self, v: MirVal) -> usize {
@@ -350,6 +424,47 @@ impl<'a> MirLlvmLowerer<'a> {
                                 changed = true;
                             }
                         }
+                        MirInst::AllocTuple { dst, elems } => {
+                            let etys: Vec<MirType> = elems
+                                .iter()
+                                .map(|el| self.eff_val_ty(*el, MirType::Int))
+                                .collect();
+                            if self.val_tuple_elem_tys.get(dst) != Some(&etys) {
+                                self.val_tuple_elem_tys.insert(*dst, etys);
+                                changed = true;
+                            }
+                        }
+                        MirInst::TupleLoad { dst, target, index, .. } => {
+                            if let Some(etys) = self.val_tuple_elem_tys.get(target)
+                                && let Some(&ety) = etys.get(*index)
+                                && ety != MirType::Any
+                                && self.inferred_val_ty.insert(*dst, ety) != Some(ety)
+                            {
+                                changed = true;
+                            }
+                        }
+                        MirInst::AllocEnum { dst, enum_name, fields, .. } => {
+                            let entry = self.enum_max_arities.entry(enum_name.clone()).or_insert(0);
+                            if fields.len() > *entry {
+                                *entry = fields.len();
+                            }
+                            if self.val_enum_names.insert(*dst, enum_name.clone()).as_deref()
+                                != Some(enum_name.as_str())
+                            {
+                                changed = true;
+                            }
+                        }
+                        MirInst::EnumTagEq { dst, .. } => {
+                            if self.inferred_val_ty.insert(*dst, MirType::Bool) != Some(MirType::Bool) {
+                                changed = true;
+                            }
+                        }
+                        MirInst::EnumFieldLoad { dst, ty, .. } => {
+                            let fty = if *ty != MirType::Any { *ty } else { MirType::Int };
+                            if self.inferred_val_ty.insert(*dst, fty) != Some(fty) {
+                                changed = true;
+                            }
+                        }
                         MirInst::StoreLocal { name, val } => {
                             if let Some(rn) = self.val_record_names.get(val).cloned() {
                                 if self.local_record_names.insert(name.clone(), rn.clone()).as_deref()
@@ -358,8 +473,28 @@ impl<'a> MirLlvmLowerer<'a> {
                                     changed = true;
                                 }
                             }
+                            if let Some(etys) = self.val_tuple_elem_tys.get(val).cloned() {
+                                if self.local_tuple_elem_tys.get(name) != Some(&etys) {
+                                    self.local_tuple_elem_tys.insert(name.clone(), etys);
+                                    changed = true;
+                                }
+                            }
+                            if let Some(en) = self.val_enum_names.get(val).cloned() {
+                                if self.local_enum_names.insert(name.clone(), en.clone()).as_deref()
+                                    != Some(en.as_str())
+                                {
+                                    changed = true;
+                                }
+                            }
                             if self.val_is_list.contains(val) {
                                 if self.owned_list_locals.insert(name.clone()) {
+                                    changed = true;
+                                }
+                            } else if !self.val_is_aggregate(val) {
+                                let vty = self.eff_val_ty(*val, MirType::Any);
+                                if vty != MirType::Any
+                                    && self.local_scalar_tys.insert(name.clone(), vty) != Some(vty)
+                                {
                                     changed = true;
                                 }
                             }
@@ -372,8 +507,25 @@ impl<'a> MirLlvmLowerer<'a> {
                                     changed = true;
                                 }
                             }
+                            if let Some(etys) = self.local_tuple_elem_tys.get(name).cloned() {
+                                if self.val_tuple_elem_tys.get(dst) != Some(&etys) {
+                                    self.val_tuple_elem_tys.insert(*dst, etys);
+                                    changed = true;
+                                }
+                            }
+                            if let Some(en) = self.local_enum_names.get(name).cloned() {
+                                if self.val_enum_names.insert(*dst, en.clone()).as_deref()
+                                    != Some(en.as_str())
+                                {
+                                    changed = true;
+                                }
+                            }
                             if self.owned_list_locals.contains(name) {
                                 if self.val_is_list.insert(*dst) {
+                                    changed = true;
+                                }
+                            } else if let Some(&sty) = self.local_scalar_tys.get(name) {
+                                if self.inferred_val_ty.insert(*dst, sty) != Some(sty) {
                                     changed = true;
                                 }
                             }
@@ -414,8 +566,9 @@ impl<'a> MirLlvmLowerer<'a> {
                             let lt = self.eff_val_ty(*lhs, *ty);
                             let rt = self.eff_val_ty(*rhs, *ty);
                             let res_ty = match op.as_str() {
-                                "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "And" | "Or"
-                                | "Implies" => MirType::Bool,
+                                "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge"
+                                | "ULt" | "ULe" | "UGt" | "UGe"
+                                | "And" | "Or" | "Implies" => MirType::Bool,
                                 _ => lt.unify(rt),
                             };
                             if res_ty != MirType::Any
@@ -427,6 +580,55 @@ impl<'a> MirLlvmLowerer<'a> {
                         _ => {}
                     }
                 }
+                // Propagate aggregate/scalar kinds across CFG Jump/Branch block arguments to target block params.
+                let edge_targets: Vec<(u32, &[MirVal])> = match &bb.term {
+                    MirTerminator::Jump { target, args } => vec![(target.0, args.as_slice())],
+                    MirTerminator::Branch {
+                        then_bb,
+                        then_args,
+                        else_bb,
+                        else_args,
+                        ..
+                    } => vec![
+                        (then_bb.0, then_args.as_slice()),
+                        (else_bb.0, else_args.as_slice()),
+                    ],
+                    MirTerminator::Return(_) | MirTerminator::Unreachable => Vec::new(),
+                };
+                for (tgt_id, args) in edge_targets {
+                    if let Some(tbb) = self.mfn.blocks.iter().find(|b| b.id.0 == tgt_id) {
+                        for (bp, arg) in tbb.params.iter().zip(args.iter()) {
+                            if let Some(rn) = self.val_record_names.get(arg).cloned() {
+                                if self.val_record_names.insert(bp.val, rn.clone()).as_deref()
+                                    != Some(rn.as_str())
+                                {
+                                    changed = true;
+                                }
+                            }
+                            if let Some(etys) = self.val_tuple_elem_tys.get(arg).cloned() {
+                                if self.val_tuple_elem_tys.get(&bp.val) != Some(&etys) {
+                                    self.val_tuple_elem_tys.insert(bp.val, etys);
+                                    changed = true;
+                                }
+                            }
+                            if let Some(en) = self.val_enum_names.get(arg).cloned() {
+                                if self.val_enum_names.insert(bp.val, en.clone()).as_deref()
+                                    != Some(en.as_str())
+                                {
+                                    changed = true;
+                                }
+                            }
+                            if !self.val_is_aggregate(arg) {
+                                let aty = self.eff_val_ty(*arg, bp.ty);
+                                if aty != MirType::Any
+                                    && self.inferred_val_ty.insert(bp.val, aty) != Some(aty)
+                                {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -435,10 +637,14 @@ impl<'a> MirLlvmLowerer<'a> {
         for &bi in reachable {
             let bb = &self.mfn.blocks[bi];
             for bp in &bb.params {
-                if !matches!(
-                    bp.ty,
+                let is_scalar = matches!(
+                    self.eff_val_ty(bp.val, bp.ty),
                     MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
-                ) {
+                );
+                let is_stack_agg = self.val_record_names.contains_key(&bp.val)
+                    || self.val_tuple_elem_tys.contains_key(&bp.val)
+                    || self.val_enum_names.contains_key(&bp.val);
+                if !is_scalar && !is_stack_agg {
                     return false;
                 }
             }
@@ -449,13 +655,15 @@ impl<'a> MirLlvmLowerer<'a> {
                     | MirInst::ConstBool { .. }
                     | MirInst::ConstUnit { .. }
                     | MirInst::RcMove { .. } => {}
-                    MirInst::LoadLocal { name, ty, .. } => {
+                    MirInst::LoadLocal { dst, name, ty, .. } => {
                         let is_scalar = matches!(
-                            ty,
+                            self.eff_val_ty(*dst, *ty),
                             MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
                         );
                         if !is_scalar
                             && !self.local_record_names.contains_key(name)
+                            && !self.local_tuple_elem_tys.contains_key(name)
+                            && !self.local_enum_names.contains_key(name)
                             && !self.owned_list_locals.contains(name)
                         {
                             return false;
@@ -490,11 +698,7 @@ impl<'a> MirLlvmLowerer<'a> {
                     MirInst::BinOp {
                         op, lhs, rhs, ty, ..
                     } => {
-                        if self.val_record_names.contains_key(lhs)
-                            || self.val_record_names.contains_key(rhs)
-                            || self.val_is_list.contains(lhs)
-                            || self.val_is_list.contains(rhs)
-                        {
+                        if self.val_is_aggregate(lhs) || self.val_is_aggregate(rhs) {
                             return false;
                         }
                         let lt = self.eff_val_ty(*lhs, *ty);
@@ -507,7 +711,8 @@ impl<'a> MirLlvmLowerer<'a> {
                         let op_ok = match op.as_str() {
                             "Add" | "Sub" | "Mul" | "Div" | "Lt" | "Le" | "Gt" | "Ge" | "Eq"
                             | "Ne" => true,
-                            "Mod" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" => {
+                            "UDiv" | "UMod" | "UShr" | "ULt" | "ULe" | "UGt" | "UGe"
+                            | "Mod" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" => {
                                 lt != MirType::Float && rt != MirType::Float
                             }
                             "And" | "Or" | "Implies" => {
@@ -560,6 +765,52 @@ impl<'a> MirLlvmLowerer<'a> {
                         }
                         if self.val_record_names.contains_key(val) || self.val_is_list.contains(val)
                         {
+                            return false;
+                        }
+                    }
+                    MirInst::AllocTuple { elems, .. } => {
+                        if elems.is_empty()
+                            || elems.iter().any(|el| {
+                                self.val_is_aggregate(el)
+                                    || !matches!(
+                                        self.eff_val_ty(*el, MirType::Any),
+                                        MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
+                                    )
+                            })
+                        {
+                            return false;
+                        }
+                    }
+                    MirInst::TupleLoad { target, index, .. } => {
+                        let Some(etys) = self.val_tuple_elem_tys.get(target) else {
+                            return false;
+                        };
+                        if *index >= etys.len() {
+                            return false;
+                        }
+                    }
+                    MirInst::AllocEnum { fields, .. } => {
+                        if fields.iter().any(|fv| {
+                            self.val_is_aggregate(fv)
+                                || !matches!(
+                                    self.eff_val_ty(*fv, MirType::Any),
+                                    MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
+                                )
+                        }) {
+                            return false;
+                        }
+                    }
+                    MirInst::EnumTagEq { target, .. } => {
+                        if !self.val_enum_names.contains_key(target) {
+                            return false;
+                        }
+                    }
+                    MirInst::EnumFieldLoad { target, index, .. } => {
+                        let Some(en) = self.val_enum_names.get(target) else {
+                            return false;
+                        };
+                        let max_a = self.enum_max_arities.get(en).copied().unwrap_or(0);
+                        if *index >= max_a {
                             return false;
                         }
                     }
@@ -630,9 +881,7 @@ impl<'a> MirLlvmLowerer<'a> {
                         ) {
                             return false;
                         }
-                        if args.iter().any(|a| {
-                            self.val_record_names.contains_key(a) || self.val_is_list.contains(a)
-                        }) {
+                        if args.iter().any(|a| self.val_is_aggregate(a)) {
                             return false;
                         }
                     }
@@ -641,9 +890,7 @@ impl<'a> MirLlvmLowerer<'a> {
             }
             match &bb.term {
                 MirTerminator::Jump { args, .. } => {
-                    if args.iter().any(|a| {
-                        self.val_record_names.contains_key(a) || self.val_is_list.contains(a)
-                    }) {
+                    if args.iter().any(|a| self.val_is_list.contains(a)) {
                         return false;
                     }
                 }
@@ -660,13 +907,13 @@ impl<'a> MirLlvmLowerer<'a> {
                     if then_args
                         .iter()
                         .chain(else_args.iter())
-                        .any(|a| self.val_record_names.contains_key(a) || self.val_is_list.contains(a))
+                        .any(|a| self.val_is_list.contains(a))
                     {
                         return false;
                     }
                 }
                 MirTerminator::Return(Some(v)) => {
-                    if self.val_record_names.contains_key(v) || self.val_is_list.contains(v) {
+                    if self.val_is_aggregate(v) {
                         return false;
                     }
                 }
@@ -858,20 +1105,37 @@ impl<'a> MirLlvmLowerer<'a> {
                                 let iop = if is_rem { "srem" } else { "sdiv" };
                                 code.push_str(&format!("  %mv_{} = {} i64 {}, {}\n", dst.0, iop, lr, rr));
                             }
-                            "Shl" | "Shr" => {
-                                let is_shl = op == "Shl";
+                            "UDiv" | "UMod" => {
+                                let is_rem = op == "UMod";
+                                if self.checked_overflow && !*proved_no_overflow {
+                                    let is_z = self.fresh_tmp();
+                                    let ok_lbl = self.fresh_lbl(if is_rem { "urem_ok" } else { "udiv_ok" });
+                                    let trap_lbl = self.fresh_lbl(if is_rem { "urem_trap" } else { "udiv_trap" });
+                                    code.push_str(&format!(
+                                        "  {} = icmp eq i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
+                                        is_z, rr, is_z, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
+                                    ));
+                                    cur_lbl = ok_lbl;
+                                }
+                                let iop = if is_rem { "urem" } else { "udiv" };
+                                code.push_str(&format!("  %mv_{} = {} i64 {}, {}\n", dst.0, iop, lr, rr));
+                            }
+                            "Shl" | "Shr" | "UShr" => {
+                                let iop = match op.as_str() {
+                                    "Shl" => "shl",
+                                    "UShr" => "lshr",
+                                    _ => "ashr",
+                                };
                                 if self.checked_overflow && !*proved_no_overflow {
                                     let bad = self.fresh_tmp();
-                                    let ok_lbl = self.fresh_lbl(if is_shl { "shl_ok" } else { "shr_ok" });
-                                    let trap_lbl =
-                                        self.fresh_lbl(if is_shl { "shl_trap" } else { "shr_trap" });
+                                    let ok_lbl = self.fresh_lbl("shift_ok");
+                                    let trap_lbl = self.fresh_lbl("shift_trap");
                                     code.push_str(&format!(
                                         "  {} = icmp uge i64 {}, 64\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
                                         bad, rr, bad, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
                                     ));
                                     cur_lbl = ok_lbl;
                                 }
-                                let iop = if is_shl { "shl" } else { "ashr" };
                                 code.push_str(&format!("  %mv_{} = {} i64 {}, {}\n", dst.0, iop, lr, rr));
                             }
                             "BitAnd" => {
@@ -894,14 +1158,18 @@ impl<'a> MirLlvmLowerer<'a> {
                                     lb, lpred, lr, rb, rr, comb, lop, lb, rb, dst.0, comb
                                 ));
                             }
-                            "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" => {
+                            "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt" | "UGe" => {
                                 let pred = match op.as_str() {
                                     "Eq" => "eq",
                                     "Ne" => "ne",
                                     "Lt" => "slt",
                                     "Le" => "sle",
                                     "Gt" => "sgt",
-                                    _ => "sge",
+                                    "Ge" => "sge",
+                                    "ULt" => "ult",
+                                    "ULe" => "ule",
+                                    "UGt" => "ugt",
+                                    _ => "uge",
                                 };
                                 let c = self.fresh_tmp();
                                 code.push_str(&format!(
@@ -1031,6 +1299,93 @@ impl<'a> MirLlvmLowerer<'a> {
                         }
                     }
                     code.push_str(&format!("  %mv_{} = ptrtoint ptr {} to i64\n", dst.0, new_p));
+                }
+                MirInst::AllocTuple { dst, elems } => {
+                    let n = elems.len();
+                    let sptr = self.fresh_tmp();
+                    self.entry_allocas.push_str(&format!(
+                        "  {} = alloca [{} x i64], align 8\n",
+                        sptr, n
+                    ));
+                    for (i, el) in elems.iter().enumerate() {
+                        let gep = self.fresh_tmp();
+                        let vr = self.val_reg(*el);
+                        code.push_str(&format!(
+                            "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  store i64 {}, ptr {}\n",
+                            gep, n, sptr, i, vr, gep
+                        ));
+                    }
+                    code.push_str(&format!("  %mv_{} = ptrtoint ptr {} to i64\n", dst.0, sptr));
+                }
+                MirInst::TupleLoad { dst, target, index, .. } => {
+                    let n = self
+                        .val_tuple_elem_tys
+                        .get(target)
+                        .map(|v| v.len())
+                        .ok_or_else(|| "TupleLoad target missing tuple arity".to_string())?;
+                    let tr = self.val_reg(*target);
+                    let p = self.fresh_tmp();
+                    let gep = self.fresh_tmp();
+                    code.push_str(&format!(
+                        "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  %mv_{} = load i64, ptr {}\n",
+                        p, tr, gep, n, p, index, dst.0, gep
+                    ));
+                }
+                MirInst::AllocEnum { dst, enum_name, variant, fields } => {
+                    let slots = 1 + self.enum_max_arities.get(enum_name).copied().unwrap_or(fields.len());
+                    let tag_id = self.resolve_enum_tag_id(enum_name, variant);
+                    let sptr = self.fresh_tmp();
+                    self.entry_allocas.push_str(&format!(
+                        "  {} = alloca [{} x i64], align 8\n",
+                        sptr, slots
+                    ));
+                    let tgep = self.fresh_tmp();
+                    code.push_str(&format!(
+                        "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n  store i64 {}, ptr {}\n",
+                        tgep, slots, sptr, tag_id, tgep
+                    ));
+                    for (i, fv) in fields.iter().enumerate() {
+                        let fgep = self.fresh_tmp();
+                        let vr = self.val_reg(*fv);
+                        code.push_str(&format!(
+                            "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  store i64 {}, ptr {}\n",
+                            fgep, slots, sptr, i + 1, vr, fgep
+                        ));
+                    }
+                    code.push_str(&format!("  %mv_{} = ptrtoint ptr {} to i64\n", dst.0, sptr));
+                }
+                MirInst::EnumTagEq { dst, target, variant } => {
+                    let en = self
+                        .val_enum_names
+                        .get(target)
+                        .cloned()
+                        .ok_or_else(|| "EnumTagEq target missing enum type".to_string())?;
+                    let slots = 1 + self.enum_max_arities.get(&en).copied().unwrap_or(0);
+                    let expected_tag = self.resolve_enum_tag_id(&en, variant);
+                    let tr = self.val_reg(*target);
+                    let p = self.fresh_tmp();
+                    let tgep = self.fresh_tmp();
+                    let tv = self.fresh_tmp();
+                    let c = self.fresh_tmp();
+                    code.push_str(&format!(
+                        "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n  {} = load i64, ptr {}\n  {} = icmp eq i64 {}, {}\n  %mv_{} = zext i1 {} to i64\n",
+                        p, tr, tgep, slots, p, tv, tgep, c, tv, expected_tag, dst.0, c
+                    ));
+                }
+                MirInst::EnumFieldLoad { dst, target, index, .. } => {
+                    let en = self
+                        .val_enum_names
+                        .get(target)
+                        .cloned()
+                        .ok_or_else(|| "EnumFieldLoad target missing enum type".to_string())?;
+                    let slots = 1 + self.enum_max_arities.get(&en).copied().unwrap_or(index + 1);
+                    let tr = self.val_reg(*target);
+                    let p = self.fresh_tmp();
+                    let fgep = self.fresh_tmp();
+                    code.push_str(&format!(
+                        "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  %mv_{} = load i64, ptr {}\n",
+                        p, tr, fgep, slots, p, index + 1, dst.0, fgep
+                    ));
                 }
                 MirInst::AllocList { dst, elems } => {
                     code.push_str(&format!(
@@ -1252,6 +1607,7 @@ pub(super) fn try_emit_sync_fn_from_mir(
         alias_bases: cg.alias_bases,
         records: cg.records,
         fn_metas: cg.fn_metas,
+        enum_tags: cg.enum_tags,
         syscall_map: cg.syscall_map,
         extern_fns: cg.extern_fns,
         sret_pod_fns: cg.sret_pod_fns,
@@ -1265,9 +1621,15 @@ pub(super) fn try_emit_sync_fn_from_mir(
         val_operands: BTreeMap::new(),
         val_record_names: BTreeMap::new(),
         local_record_names: BTreeMap::new(),
+        val_tuple_elem_tys: BTreeMap::new(),
+        local_tuple_elem_tys: BTreeMap::new(),
+        val_enum_names: BTreeMap::new(),
+        local_enum_names: BTreeMap::new(),
+        enum_max_arities: BTreeMap::new(),
         owned_list_locals: BTreeSet::new(),
         val_is_list: BTreeSet::new(),
         inferred_val_ty: BTreeMap::new(),
+        local_scalar_tys: BTreeMap::new(),
     };
 
     let reachable = lowerer.compute_reachable_blocks();

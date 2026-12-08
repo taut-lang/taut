@@ -357,3 +357,114 @@ pub fn bump_counter_buggy_refuted(inout c Counter, delta Int) Int
         rep.outcome_of("bump_counter_buggy_refuted")
     );
 }
+
+#[test]
+fn mir_m5_bitwise_u64_let_tuple_and_pure_closures() {
+    let src = r#"
+pub pure fn bitwise_ok(a Int, b Int) Int
+    requires a >= 0 && a <= 255 && b >= 0 && b <= 15
+    ensures result >= 0
+{
+    var x = (a & 15) | (b & 7)
+    x ^= 3
+    x <<= 1
+    x >>= 1
+    let inv = ~~x
+    inv
+}
+
+pub pure fn bitwise_buggy_refuted(a Int) Int
+    requires a >= 0 && a <= 255
+    ensures result == 0
+{
+    a | 1
+}
+
+pub pure fn u64_ops_ok(a UInt64, b UInt64) UInt64
+    requires b >= 1 && b <= 16
+    ensures result >= 0
+{
+    let q = a / b
+    let r = a % b
+    let s = a >> 2
+    if q >= r { q } else { s }
+}
+
+pub pure fn u64_cast_ok(x Int) UInt64
+    requires x >= 0 && x <= 1000
+    ensures result == x
+{
+    x as UInt64
+}
+
+pub pure fn u64_buggy_refuted(a UInt64, b UInt64) UInt64
+    requires b >= 2
+    ensures result > a
+{
+    a / b
+}
+
+pub pure fn let_tuple_ok(a Int, b Int) Int
+    requires a >= 0 && a <= 100 && b >= 0 && b <= 100
+    ensures result == a + b
+{
+    let (x, y) = (a, b)
+    x + y
+}
+
+pub pure fn let_tuple_buggy_refuted(a Int, b Int) Int
+    requires a >= 0 && a <= 100 && b >= 0 && b <= 100
+    ensures result == a + b + 1
+{
+    let (x, y) = (a, b)
+    x + y
+}
+
+pub pure fn pure_closure_capture_ok(k Int, x Int) Int
+    requires k >= 0 && k <= 50 && x >= 0 && x <= 50
+    ensures result == x + k + 2
+{
+    let add_k = |v Int| v + k
+    let imm = (|z Int| z + 2)(x)
+    add_k(imm)
+}
+
+pub pure fn pure_closure_buggy_refuted(k Int, x Int) Int
+    requires k >= 1 && k <= 50 && x >= 0 && x <= 50
+    ensures result == x
+{
+    let add_k = |v Int| v + k
+    add_k(x)
+}
+"#;
+    let prog = parse(src).expect("parse wave B M5 suite");
+    let rep = verify_program_via_mir_m5(&prog);
+    for ok_fn in [
+        "bitwise_ok",
+        "u64_ops_ok",
+        "u64_cast_ok",
+        "let_tuple_ok",
+        "pure_closure_capture_ok",
+    ] {
+        assert_eq!(
+            rep.outcome_of(ok_fn),
+            Some(&MirVerifyOutcome::Proved),
+            "M5 MUST prove `{}`: {:?}",
+            ok_fn,
+            rep.outcome_of(ok_fn)
+        );
+    }
+    for bad_fn in [
+        "bitwise_buggy_refuted",
+        "u64_buggy_refuted",
+        "let_tuple_buggy_refuted",
+        "pure_closure_buggy_refuted",
+    ] {
+        assert!(
+            matches!(rep.outcome_of(bad_fn), Some(MirVerifyOutcome::Refuted { .. })),
+            "M5 MUST refute `{}`: {:?}",
+            bad_fn,
+            rep.outcome_of(bad_fn)
+        );
+    }
+}

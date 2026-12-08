@@ -45,6 +45,8 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) from_impls: &'a BTreeMap<(String, String), String>,
     /// AST return types for functions and methods (for `?` `From` conversion and `.into()`).
     pub(crate) fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
+    /// Program-wide AST provenance table for propagating `DesugarOrigin` into MIR metadata.
+    pub(crate) node_provenance: &'a BTreeMap<NodeId, NodeProvenance>,
     /// Enclosing `impl` target type name for `Self` substitution.
     pub(crate) self_type_name: Option<String>,
     /// Current concrete function name (for instantiation-specific proof queries).
@@ -63,6 +65,13 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) cur_terminated: bool,
     pub(crate) val_types: BTreeMap<MirVal, MirType>,
     pub(crate) val_lines: BTreeMap<MirVal, u32>,
+    pub(crate) val_spans: BTreeMap<MirVal, Span>,
+    pub(crate) inst_spans: BTreeMap<(BlockId, usize), Span>,
+    pub(crate) term_spans: BTreeMap<BlockId, Span>,
+    pub(crate) val_origins: BTreeMap<MirVal, DesugarOrigin>,
+    pub(crate) cur_span: Span,
+    /// Pure capture-by-value local lambdas (`let f = |x| ...`) inlined at direct call sites.
+    pub(crate) local_lambdas: BTreeMap<String, (Vec<String>, Expr, BTreeMap<String, MirVal>)>,
     pub(crate) proved_no_overflow_vals: BTreeSet<MirVal>,
     pub(crate) val_int_specs: BTreeMap<MirVal, (u8, bool)>,
     pub(crate) val_is_int_lit: BTreeSet<MirVal>,
@@ -105,6 +114,7 @@ impl<'a> FnLowerer<'a> {
         fn_inout_params: &'a BTreeMap<String, Vec<usize>>,
         from_impls: &'a BTreeMap<(String, String), String>,
         fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
+        node_provenance: &'a BTreeMap<NodeId, NodeProvenance>,
         self_type_name: Option<String>,
         cur_fn_ret_ast: Option<TypeExpr>,
     ) -> Self {
@@ -140,6 +150,7 @@ impl<'a> FnLowerer<'a> {
             fn_inout_params,
             from_impls,
             fn_ret_ast,
+            node_provenance,
             self_type_name,
             fn_name: fn_name.to_string(),
             cur_fn_ret_ast,
@@ -154,6 +165,12 @@ impl<'a> FnLowerer<'a> {
             cur_terminated: false,
             val_types: BTreeMap::new(),
             val_lines: BTreeMap::new(),
+            val_spans: BTreeMap::new(),
+            inst_spans: BTreeMap::new(),
+            term_spans: BTreeMap::new(),
+            val_origins: BTreeMap::new(),
+            cur_span: Span::default(),
+            local_lambdas: BTreeMap::new(),
             proved_no_overflow_vals: BTreeSet::new(),
             val_int_specs: BTreeMap::new(),
             val_is_int_lit: BTreeSet::new(),
@@ -225,12 +242,21 @@ impl<'a> FnLowerer<'a> {
 
     pub(crate) fn emit(&mut self, inst: MirInst) {
         if !self.cur_terminated {
+            let idx = self.blocks[self.cur_bb].insts.len();
+            if self.cur_span.line > 0 {
+                let bid = self.blocks[self.cur_bb].id;
+                self.inst_spans.insert((bid, idx), self.cur_span);
+            }
             self.blocks[self.cur_bb].insts.push(inst);
         }
     }
 
     pub(crate) fn set_term(&mut self, term: MirTerminator) {
         if !self.cur_terminated {
+            if self.cur_span.line > 0 {
+                let bid = self.blocks[self.cur_bb].id;
+                self.term_spans.insert(bid, self.cur_span);
+            }
             self.blocks[self.cur_bb].term = term;
             self.cur_terminated = true;
         }
@@ -472,7 +498,35 @@ impl<'a> FnLowerer<'a> {
                 break;
             }
             match stmt {
-                Stmt::Let { name, ty, value, .. } => {
+                Stmt::Let { name, ty, value, span, .. } => {
+                    self.cur_span = *span;
+                    if let ExprKind::Lambda { params, body, .. } = &value.kind {
+                        if name != "_" {
+                            // Capture in-scope local slots by value (MVS) so pure local lambdas
+                            // (`let f = |x| x + k; f(5)`) lower cleanly to SSA MIR without `Unsupported`.
+                            let mut captured = BTreeMap::new();
+                            let pnames: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+                            let mut needed_slots = BTreeSet::new();
+                            let mut inner_map = self.var_map.clone();
+                            for pn in &pnames {
+                                inner_map.remove(pn);
+                            }
+                            collect_bound_slots_in_expr(&inner_map, body, &mut needed_slots);
+                            let mut orig_by_slot: BTreeMap<String, String> = BTreeMap::new();
+                            for (orig, sl) in &inner_map {
+                                if needed_slots.contains(sl) {
+                                    orig_by_slot.insert(sl.clone(), orig.clone());
+                                }
+                            }
+                            for (sl, orig) in orig_by_slot {
+                                let cv = self.record_load(&orig, NodeId::DUMMY);
+                                captured.insert(orig, cv);
+                                self.non_movable.insert(sl);
+                            }
+                            self.local_lambdas.insert(name.clone(), (pnames, (**body).clone(), captured));
+                            continue;
+                        }
+                    }
                     let prev_exp = self.pending_expected_ast.take();
                     if let Some(t) = ty {
                         self.pending_expected_ast = Some(self.resolve_self_ty(t));
@@ -484,6 +538,7 @@ impl<'a> FnLowerer<'a> {
                         break;
                     };
                     if name != "_" {
+                        self.local_lambdas.remove(name);
                         let resolved_ty = ty.as_ref().map(|t| self.resolve_self_ty(t));
                         let mty = resolved_ty
                             .as_ref()
@@ -562,6 +617,7 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 Stmt::Assign { id: stmt_id, target, op, value, span: assign_span } => {
+                    self.cur_span = *assign_span;
                     match &target.kind {
                         ExprKind::Ident(n) => {
                             // Evaluate RHS BEFORE loading LHS for compound assignment (`x += rhs`),
@@ -573,7 +629,8 @@ impl<'a> FnLowerer<'a> {
                             let slot_int_spec = self.local_int_specs.get(&slot).copied();
                             let mut store_val = if *op != AssignOp::Set {
                                 let lhs = self.record_load(n, target.id);
-                                let bop = assign_op_name(*op);
+                                let is_u64 = slot_int_spec == Some((64, false));
+                                let bop = assign_op_mir_name(*op, is_u64);
                                 let ty = self.val_ty(lhs).unify(self.val_ty(rhs));
                                 let d = self.fresh_val(ty);
                                 let nsw = self
@@ -581,6 +638,7 @@ impl<'a> FnLowerer<'a> {
                                     .proved_no_overflow
                                     .contains_for(*stmt_id, Some(&self.fn_name));
                                 self.val_lines.insert(d, assign_span.line as u32);
+                                self.val_spans.insert(d, *assign_span);
                                 self.emit(MirInst::BinOp {
                                     dst: d,
                                     op: bop.to_string(),
@@ -631,7 +689,8 @@ impl<'a> FnLowerer<'a> {
                                         field: field.clone(),
                                         ty: field_ty,
                                     });
-                                    let bop = assign_op_name(*op);
+                                    let is_u64 = field_int_spec == Some((64, false));
+                                    let bop = assign_op_mir_name(*op, is_u64);
                                     let ty = self.val_ty(old_f).unify(self.val_ty(rhs));
                                     let d = self.fresh_val(ty);
                                     let nsw = self
@@ -1324,6 +1383,28 @@ impl<'a> FnLowerer<'a> {
         if self.cur_terminated {
             return None;
         }
+        let prev_span = self.cur_span;
+        if expr.span.line > 0 {
+            self.cur_span = expr.span;
+        }
+        let res = self.lower_expr_inner(expr, bind_name);
+        if let Some(v) = res {
+            if expr.span.line > 0 {
+                self.val_spans.entry(v).or_insert(expr.span);
+            }
+            if expr.id.is_valid() {
+                if let Some(prov) = self.node_provenance.get(&expr.id) {
+                    if let Some(orig) = prov.desugar_origin {
+                        self.val_origins.entry(v).or_insert(orig);
+                    }
+                }
+            }
+        }
+        self.cur_span = prev_span;
+        res
+    }
+
+    fn lower_expr_inner(&mut self, expr: &Expr, bind_name: Option<&str>) -> Option<MirVal> {
         match &expr.kind {
             ExprKind::Int(n) => {
                 let d = self.fresh_val(MirType::Int);
@@ -1475,6 +1556,20 @@ impl<'a> FnLowerer<'a> {
                     BinOp::Concat => MirType::Text,
                     _ => self.val_ty(l).unify(self.val_ty(r)),
                 };
+                let ls = self.val_int_specs.get(&l).copied();
+                let rs = self.val_int_specs.get(&r).copied();
+                let eff = match (ls, rs) {
+                    (None, Some(k)) if k.0 < 64 && self.val_is_int_lit.contains(&l) => Some(k),
+                    (Some((64, true)), Some(k)) if k.0 < 64 && self.val_is_int_lit.contains(&l) => Some(k),
+                    (None, Some((64, false))) if self.val_is_int_lit.contains(&l) => Some((64, false)),
+                    (Some((64, true)), Some((64, false))) if self.val_is_int_lit.contains(&l) => Some((64, false)),
+                    (Some(k), _) => Some(k),
+                    (None, k) => k,
+                };
+                let is_u64 = eff == Some((64, false))
+                    && self.val_ty(l) != MirType::Float
+                    && self.val_ty(r) != MirType::Float;
+                let op_name = binop_mir_name(*op, is_u64);
                 let d = self.fresh_val(ty);
                 let nsw = self
                     .hints
@@ -1483,21 +1578,13 @@ impl<'a> FnLowerer<'a> {
                 self.val_lines.insert(d, expr.span.line as u32);
                 self.emit(MirInst::BinOp {
                     dst: d,
-                    op: format!("{:?}", op),
+                    op: op_name.to_string(),
                     lhs: l,
                     rhs: r,
                     ty,
                     proved_no_overflow: nsw,
                 });
                 if !is_cmp && ty == MirType::Int {
-                    let ls = self.val_int_specs.get(&l).copied();
-                    let rs = self.val_int_specs.get(&r).copied();
-                    let eff = match (ls, rs) {
-                        (None, Some(k)) if k.0 < 64 && self.val_is_int_lit.contains(&l) => Some(k),
-                        (Some((64, true)), Some(k)) if k.0 < 64 && self.val_is_int_lit.contains(&l) => Some(k),
-                        (Some(k), _) => Some(k),
-                        (None, k) => k,
-                    };
                     if let Some(spec) = eff {
                         if spec.0 < 64 {
                             return Some(self.maybe_normalize_int(d, spec));
@@ -1730,6 +1817,75 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::Call { callee, args } => {
+                // 0. Direct call to an immediately-invoked or local pure capture-by-value lambda
+                if let ExprKind::Lambda { params, body, .. } = &callee.kind {
+                    if params.len() == args.len() {
+                        let mut arg_vals = Vec::with_capacity(args.len());
+                        for a in args {
+                            arg_vals.push(self.lower_expr(&a.value, None)?);
+                        }
+                        let saved_vars = self.var_map.clone();
+                        for (p, av) in params.iter().zip(arg_vals.into_iter()) {
+                            let pty = self.val_ty(av);
+                            let slot = self.alloc_local_slot(&p.name, pty);
+                            if let Some(&spec) = self.val_int_specs.get(&av) {
+                                self.local_int_specs.insert(slot.clone(), spec);
+                            }
+                            if let Some(rn) = self.val_records.get(&av).cloned() {
+                                self.local_records.insert(slot.clone(), rn);
+                            }
+                            if let Some(at) = self.val_ast_types.get(&av).cloned() {
+                                self.local_ast_types.insert(slot.clone(), at);
+                            }
+                            self.emit(MirInst::StoreLocal { name: slot, val: av });
+                        }
+                        let out = self.lower_expr(body, bind_name);
+                        self.var_map = saved_vars;
+                        return out;
+                    }
+                }
+                if let ExprKind::Ident(s) = &callee.kind {
+                    if let Some((lparams, lbody, captured)) = self.local_lambdas.get(s).cloned() {
+                        if lparams.len() == args.len() {
+                            let mut arg_vals = Vec::with_capacity(args.len());
+                            for a in args {
+                                arg_vals.push(self.lower_expr(&a.value, None)?);
+                            }
+                            let saved_vars = self.var_map.clone();
+                            for (cname, cval) in captured {
+                                let cty = self.val_ty(cval);
+                                let slot = self.alloc_local_slot(&cname, cty);
+                                if let Some(&spec) = self.val_int_specs.get(&cval) {
+                                    self.local_int_specs.insert(slot.clone(), spec);
+                                }
+                                if let Some(rn) = self.val_records.get(&cval).cloned() {
+                                    self.local_records.insert(slot.clone(), rn);
+                                }
+                                if let Some(at) = self.val_ast_types.get(&cval).cloned() {
+                                    self.local_ast_types.insert(slot.clone(), at);
+                                }
+                                self.emit(MirInst::StoreLocal { name: slot, val: cval });
+                            }
+                            for (pname, av) in lparams.into_iter().zip(arg_vals.into_iter()) {
+                                let pty = self.val_ty(av);
+                                let slot = self.alloc_local_slot(&pname, pty);
+                                if let Some(&spec) = self.val_int_specs.get(&av) {
+                                    self.local_int_specs.insert(slot.clone(), spec);
+                                }
+                                if let Some(rn) = self.val_records.get(&av).cloned() {
+                                    self.local_records.insert(slot.clone(), rn);
+                                }
+                                if let Some(at) = self.val_ast_types.get(&av).cloned() {
+                                    self.local_ast_types.insert(slot.clone(), at);
+                                }
+                                self.emit(MirInst::StoreLocal { name: slot, val: av });
+                            }
+                            let out = self.lower_expr(&lbody, bind_name);
+                            self.var_map = saved_vars;
+                            return out;
+                        }
+                    }
+                }
                 // 1. Direct payload enum constructor (`Ok(x)`, `Err(e)`, `Some(x)`, `Takeover(w)`)
                 if let ExprKind::Ident(s) = &callee.kind {
                     if !self.var_map.contains_key(s) && !self.fn_ret_types.contains_key(s) {

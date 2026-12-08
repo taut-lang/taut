@@ -1,0 +1,918 @@
+//! Unified Typed SSA MIR CFG Semantic Safety Chokepoint (`D-06`).
+//!
+//! Performs path-sensitive control-flow safety audits directly over lowered `MirFunction` CFGs
+//! (`BasicBlock`, `MirInst`, `MirTerminator`, `inst_spans`, `term_spans`, `val_spans`),
+//! collapsing surface-syntax combinatorial drift (`if`/`else`, `match`, `while`, `for`, `defer`,
+//! `let ... else`, `?`, `RecordUpdate`, `LetTuple`) onto one canonical SSA CFG representation:
+//!
+//! 1. **Linear resource consumption & leak verification (`E0821`)**:
+//!    Forward CFG dataflow fixpoint (`Live` / `Consumed` / `MaybeLive`) across branches, merges,
+//!    `defer` cleanup blocks, `Return`, and loop back-edges for `linear record` values and
+//!    `enum`/tuple wrappers carrying linear resources.
+//! 2. **Unsealed `record ... where` escape tracking (`E0412`)**:
+//!    Tracks slots mutated via `FieldStore` inside active `mutate` windows and rejects any
+//!    CFG path where an unsealed value escapes into a `Call`, non-mutating `MethodCall`,
+//!    `Return`, or `StoreIndex` sink before invariant restoration.
+//! 3. **`Tot`/`Div` termination & `ghost` totality (`E0433`)**:
+//!    Detects every CFG back-edge cycle in `ghost` / total functions via DFS and requires a
+//!    matching `MirLoopInfo` with an explicit `decreases` measure, while rejecting calls to
+//!    known non-terminating (`Div`) callees.
+
+use crate::verify::terminator_edges;
+use crate::{BlockId, MirFunction, MirInst, MirProgram, MirTerminator, MirVal};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use taut_syntax::Span;
+
+/// Diagnostic produced by the MIR CFG safety chokepoint with exact source span.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CfgAuditDiagnostic {
+    pub fn_name: String,
+    pub code: String,
+    pub message: String,
+    pub span: Span,
+    pub notes: Vec<String>,
+}
+
+/// Program-level type/contract metadata supplied by the frontend (`taut-verify` or tests)
+/// so `taut-mir` stays strictly independent of `taut-verify` (`D-04`).
+#[derive(Debug, Clone, Default)]
+pub struct CfgAuditSpec {
+    /// Names of `linear record` types (single-consumption obligations).
+    pub linear_records: BTreeSet<String>,
+    /// Names of `enum` types that have at least one variant payload containing a linear record.
+    pub linear_enums: BTreeSet<String>,
+    /// Names of invariant-bearing `record ... where` types.
+    pub invariant_records: BTreeSet<String>,
+    /// Function names subject to totality (`ghost` functions, `@verify.total` lemmas).
+    pub total_fns: BTreeSet<String>,
+    /// Function names known to potentially diverge (unbounded loops or unguarded recursion).
+    pub diverging_fns: BTreeSet<String>,
+    /// Per-function active `mutate <target> { ... }` source byte ranges `(target_slot_prefix, start, end)`.
+    pub mutate_windows: BTreeMap<String, Vec<(String, usize, usize)>>,
+    /// Method names that borrow `self` without consuming it (e.g. inspection methods on linear handles).
+    pub non_consuming_methods: BTreeSet<String>,
+}
+
+impl CfgAuditSpec {
+    /// Builds a `CfgAuditSpec` directly from a parsed/expanded `taut_syntax::Program`.
+    pub fn from_program(program: &taut_syntax::Program) -> Self {
+        let mut spec = Self::default();
+        for item in &program.items {
+            match item {
+                taut_syntax::Item::Record(r) => {
+                    if r.is_linear {
+                        spec.linear_records.insert(r.name.clone());
+                    }
+                    if !r.where_clauses.is_empty()
+                        || r.fields.iter().any(|f| f.predicate.is_some())
+                    {
+                        spec.invariant_records.insert(r.name.clone());
+                    }
+                }
+                taut_syntax::Item::Fn(f) => {
+                    if f.is_ghost || f.attrs.iter().any(|a| a.name == "verify.total") {
+                        spec.total_fns.insert(f.name.clone());
+                    }
+                    let mut wins = Vec::new();
+                    collect_mutate_windows_block(&f.body, &mut wins);
+                    if !wins.is_empty() {
+                        spec.mutate_windows.insert(f.name.clone(), wins);
+                    }
+                }
+                taut_syntax::Item::Impl(imp) => {
+                    let tname = imp.target_ty.display_name();
+                    for m in &imp.methods {
+                        let full = format!("{}.{}", tname, m.name);
+                        if m.is_ghost || m.attrs.iter().any(|a| a.name == "verify.total") {
+                            spec.total_fns.insert(full.clone());
+                        }
+                        let mut wins = Vec::new();
+                        collect_mutate_windows_block(&m.body, &mut wins);
+                        if !wins.is_empty() {
+                            spec.mutate_windows.insert(full, wins);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Transitive closure for enums carrying linear record payloads.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for item in &program.items {
+                if let taut_syntax::Item::Enum(e) = item {
+                    if spec.linear_enums.contains(&e.name) {
+                        continue;
+                    }
+                    let has_lin = e.variants.iter().any(|v| {
+                        v.fields.iter().any(|f| {
+                            type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                        })
+                    });
+                    if has_lin {
+                        spec.linear_enums.insert(e.name.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        spec
+    }
+
+    fn is_linear_type_str(&self, ty_str: &str) -> bool {
+        let base = ty_str.split('[').next().unwrap_or(ty_str).trim();
+        if self.linear_records.contains(base) || self.linear_enums.contains(base) {
+            return true;
+        }
+        for lin in self.linear_records.iter().chain(self.linear_enums.iter()) {
+            if ty_str.contains(lin.as_str()) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn type_mentions_any(
+    ty: &taut_syntax::TypeExpr,
+    records: &BTreeSet<String>,
+    enums: &BTreeSet<String>,
+) -> bool {
+    match ty {
+        taut_syntax::TypeExpr::Named { name, args, .. } => {
+            records.contains(name)
+                || enums.contains(name)
+                || args.iter().any(|a| type_mentions_any(a, records, enums))
+        }
+        taut_syntax::TypeExpr::Tuple(es, _) => {
+            es.iter().any(|e| type_mentions_any(e, records, enums))
+        }
+        taut_syntax::TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(|p| type_mentions_any(p, records, enums))
+                || ret
+                    .as_deref()
+                    .is_some_and(|r| type_mentions_any(r, records, enums))
+        }
+        taut_syntax::TypeExpr::Array { elem, .. } => type_mentions_any(elem, records, enums),
+        taut_syntax::TypeExpr::Dyn { args, .. } => {
+            args.iter().any(|a| type_mentions_any(a, records, enums))
+        }
+    }
+}
+
+fn collect_mutate_windows_block(blk: &taut_syntax::Block, out: &mut Vec<(String, usize, usize)>) {
+    for st in &blk.stmts {
+        match st {
+            taut_syntax::Stmt::Mutate { target, body, span } => {
+                out.push((target.clone(), span.start, span.end));
+                collect_mutate_windows_block(body, out);
+            }
+            taut_syntax::Stmt::While { body, .. }
+            | taut_syntax::Stmt::For { body, .. }
+            | taut_syntax::Stmt::Defer { body, .. }
+            | taut_syntax::Stmt::Phase { body, .. }
+            | taut_syntax::Stmt::Ghost { body, .. } => collect_mutate_windows_block(body, out),
+            taut_syntax::Stmt::Expr { expr, .. } => collect_mutate_windows_expr(expr, out),
+            taut_syntax::Stmt::Let { value, .. } | taut_syntax::Stmt::LetTuple { value, .. } => {
+                collect_mutate_windows_expr(value, out)
+            }
+            taut_syntax::Stmt::Assign { target, value, .. } => {
+                collect_mutate_windows_expr(target, out);
+                collect_mutate_windows_expr(value, out);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        collect_mutate_windows_expr(t, out);
+    }
+}
+
+fn collect_mutate_windows_expr(e: &taut_syntax::Expr, out: &mut Vec<(String, usize, usize)>) {
+    match &e.kind {
+        taut_syntax::ExprKind::Block(b) | taut_syntax::ExprKind::Unsafe(b) => {
+            collect_mutate_windows_block(b, out)
+        }
+        taut_syntax::ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            collect_mutate_windows_block(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_mutate_windows_expr(eb, out);
+            }
+        }
+        taut_syntax::ExprKind::Match { arms, .. } => {
+            for a in arms {
+                collect_mutate_windows_expr(&a.body, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Runs all three CFG safety audits across every function in `mir_prog`.
+pub fn audit_program_cfg(mir_prog: &MirProgram, spec: &CfgAuditSpec) -> Vec<CfgAuditDiagnostic> {
+    let mut full_spec = spec.clone();
+    // Pre-pass: discover diverging functions (those with unguarded CFG cycles) to feed call-graph totality.
+    for mf in &mir_prog.functions {
+        if has_unguarded_cfg_cycle(mf).is_some() {
+            full_spec.diverging_fns.insert(mf.name.clone());
+        }
+    }
+    let mut diags = Vec::new();
+    for mf in &mir_prog.functions {
+        diags.extend(audit_mir_function_cfg(mf, &full_spec));
+    }
+    diags
+}
+
+/// Runs all three CFG safety audits on a single `MirFunction`.
+pub fn audit_mir_function_cfg(mf: &MirFunction, spec: &CfgAuditSpec) -> Vec<CfgAuditDiagnostic> {
+    let mut diags = Vec::new();
+    audit_totality_cfg(mf, spec, &mut diags);
+    audit_linear_cfg(mf, spec, &mut diags);
+    audit_unsealed_escape_cfg(mf, spec, &mut diags);
+    diags
+}
+
+// =========================================================================
+// 1. CFG-Level `Tot`/`Div` Termination & `ghost` Totality Audit (`E0433`)
+// =========================================================================
+
+fn has_unguarded_cfg_cycle(mf: &MirFunction) -> Option<(BlockId, BlockId)> {
+    if mf.blocks.is_empty() {
+        return None;
+    }
+    let guarded_hdrs: BTreeSet<BlockId> = mf
+        .loops
+        .iter()
+        .filter(|lp| lp.decreases.is_some())
+        .map(|lp| lp.hdr_bb)
+        .collect();
+    let idx_by_id: BTreeMap<BlockId, usize> = mf
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    // Standard 3-color DFS (0 = unvisited, 1 = on recursion stack, 2 = finished)
+    let mut color = vec![0u8; mf.blocks.len()];
+    fn dfs(
+        u_idx: usize,
+        mf: &MirFunction,
+        idx_by_id: &BTreeMap<BlockId, usize>,
+        guarded_hdrs: &BTreeSet<BlockId>,
+        color: &mut [u8],
+    ) -> Option<(BlockId, BlockId)> {
+        color[u_idx] = 1;
+        let u_bb = &mf.blocks[u_idx];
+        for (tgt, _) in terminator_edges(&u_bb.term) {
+            if let Some(&v_idx) = idx_by_id.get(&tgt) {
+                if color[v_idx] == 1 {
+                    if !guarded_hdrs.contains(&tgt) {
+                        return Some((u_bb.id, tgt));
+                    }
+                } else if color[v_idx] == 0 {
+                    if let Some(hit) = dfs(v_idx, mf, idx_by_id, guarded_hdrs, color) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+        color[u_idx] = 2;
+        None
+    }
+    dfs(0, mf, &idx_by_id, &guarded_hdrs, &mut color)
+}
+
+fn audit_totality_cfg(
+    mf: &MirFunction,
+    spec: &CfgAuditSpec,
+    diags: &mut Vec<CfgAuditDiagnostic>,
+) {
+    if !spec.total_fns.contains(&mf.name) {
+        return;
+    }
+    if let Some((src_bb, hdr_bb)) = has_unguarded_cfg_cycle(mf) {
+        let span = mf
+            .term_spans
+            .get(&src_bb)
+            .or_else(|| mf.term_spans.get(&hdr_bb))
+            .copied()
+            .unwrap_or_default();
+        diags.push(CfgAuditDiagnostic {
+            fn_name: mf.name.clone(),
+            code: "E0433".into(),
+            message: format!(
+                "MIR CFG totality violation in `{}`: unguarded loop back-edge `bb{} -> bb{}` lacks a `decreases` measure",
+                mf.name, src_bb.0, hdr_bb.0
+            ),
+            span,
+            notes: vec![
+                "ghost/total functions must terminate on every CFG path; add `decreases <measure>`".into(),
+            ],
+        });
+    }
+    for bb in &mf.blocks {
+        for (inst_idx, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::Call { callee, .. } = inst {
+                if spec.diverging_fns.contains(callee) && callee != &mf.name {
+                    let span = mf
+                        .inst_spans
+                        .get(&(bb.id, inst_idx))
+                        .copied()
+                        .unwrap_or_default();
+                    diags.push(CfgAuditDiagnostic {
+                        fn_name: mf.name.clone(),
+                        code: "E0433".into(),
+                        message: format!(
+                            "MIR CFG totality violation in `{}`: call to potentially diverging function `{}` is forbidden in total/ghost context",
+                            mf.name, callee
+                        ),
+                        span,
+                        notes: vec![
+                            "annotate callee loops with `decreases` or avoid calling non-total functions from ghost/total code".into(),
+                        ],
+                    });
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 2. CFG-Level Linear Resource Consumption & Leak Audit (`E0821`)
+// =========================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinearSlotState {
+    /// Definitely holds an unconsumed linear resource allocated/bound at `Span`.
+    Live(Span),
+    /// Definitely consumed (moved into a consuming call, returned, or destructured).
+    Consumed,
+    /// Live on at least one incoming CFG path and consumed on another (branch mismatch).
+    MaybeLive(Span),
+}
+
+impl LinearSlotState {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (LinearSlotState::Live(s), LinearSlotState::Live(_)) => LinearSlotState::Live(s),
+            (LinearSlotState::Consumed, LinearSlotState::Consumed) => LinearSlotState::Consumed,
+            (LinearSlotState::Live(s), LinearSlotState::Consumed)
+            | (LinearSlotState::Consumed, LinearSlotState::Live(s))
+            | (LinearSlotState::MaybeLive(s), _)
+            | (_, LinearSlotState::MaybeLive(s)) => LinearSlotState::MaybeLive(s),
+        }
+    }
+
+    fn live_span(self) -> Option<Span> {
+        match self {
+            LinearSlotState::Live(s) | LinearSlotState::MaybeLive(s) => Some(s),
+            LinearSlotState::Consumed => None,
+        }
+    }
+}
+
+fn audit_linear_cfg(
+    mf: &MirFunction,
+    spec: &CfgAuditSpec,
+    diags: &mut Vec<CfgAuditDiagnostic>,
+) {
+    if spec.linear_records.is_empty() && spec.linear_enums.is_empty() {
+        return;
+    }
+    if mf.blocks.is_empty() {
+        return;
+    }
+    // Bail out conservatively on functions with `MirInst::Unsupported` (incomplete CFG).
+    if mf
+        .blocks
+        .iter()
+        .any(|bb| bb.insts.iter().any(|i| matches!(i, MirInst::Unsupported { .. })))
+    {
+        return;
+    }
+
+    let inout_set: BTreeSet<usize> = mf.inout_params.iter().copied().collect();
+    let mut entry_state: BTreeMap<String, LinearSlotState> = BTreeMap::new();
+    for (idx, (pname, pty)) in mf.params.iter().enumerate() {
+        if !inout_set.contains(&idx) && spec.is_linear_type_str(pty) {
+            entry_state.insert(pname.clone(), LinearSlotState::Live(Span::default()));
+        }
+    }
+
+    // Track whether this function even touches any linear type at all (fast O(1) skip for non-linear fns).
+    let touches_linear = !entry_state.is_empty()
+        || mf.blocks.iter().any(|bb| {
+            bb.insts.iter().any(|inst| match inst {
+                MirInst::AllocRecord { record, .. } => spec.linear_records.contains(record),
+                MirInst::AllocEnum { enum_name, .. } => spec.linear_enums.contains(enum_name),
+                _ => false,
+            })
+        });
+    if !touches_linear {
+        return;
+    }
+
+    let idx_by_id: BTreeMap<BlockId, usize> = mf
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    let n = mf.blocks.len();
+    let mut block_in: Vec<Option<BTreeMap<String, LinearSlotState>>> = vec![None; n];
+    block_in[0] = Some(entry_state);
+
+    // Fixed-point forward dataflow over CFG basic blocks.
+    let mut worklist = std::collections::VecDeque::new();
+    worklist.push_back(0usize);
+    let mut iter_budget = n.saturating_mul(16).max(32);
+    let mut reported: BTreeSet<(String, usize, String)> = BTreeSet::new();
+
+    while let Some(bi) = worklist.pop_front() {
+        if iter_budget == 0 {
+            break;
+        }
+        iter_budget -= 1;
+        let Some(mut slots) = block_in[bi].clone() else {
+            continue;
+        };
+        let bb = &mf.blocks[bi];
+        // Map SSA value -> originating linear slot (if loaded from a tracked linear local) or newly allocated linear resource.
+        let mut val_linear_src: BTreeMap<MirVal, Option<String>> = BTreeMap::new();
+
+        for (inst_idx, inst) in bb.insts.iter().enumerate() {
+            let sp = mf
+                .inst_spans
+                .get(&(bb.id, inst_idx))
+                .copied()
+                .unwrap_or_default();
+            match inst {
+                MirInst::AllocRecord { dst, record, .. } if spec.linear_records.contains(record) => {
+                    val_linear_src.insert(*dst, None);
+                }
+                MirInst::AllocEnum {
+                    dst,
+                    enum_name,
+                    fields,
+                    ..
+                } => {
+                    let carries_lin = spec.linear_enums.contains(enum_name)
+                        || fields.iter().any(|fv| val_linear_src.contains_key(fv));
+                    for fv in fields {
+                        if let Some(Some(src_slot)) = val_linear_src.get(fv).cloned() {
+                            slots.insert(src_slot, LinearSlotState::Consumed);
+                        }
+                    }
+                    if carries_lin {
+                        val_linear_src.insert(*dst, None);
+                    }
+                }
+                MirInst::AllocTuple { dst, elems } => {
+                    let carries_lin = elems.iter().any(|ev| val_linear_src.contains_key(ev));
+                    for ev in elems {
+                        if let Some(Some(src_slot)) = val_linear_src.get(ev).cloned() {
+                            slots.insert(src_slot, LinearSlotState::Consumed);
+                        }
+                    }
+                    if carries_lin {
+                        val_linear_src.insert(*dst, None);
+                    }
+                }
+                MirInst::LoadLocal { dst, name, .. } => {
+                    if let Some(&st) = slots.get(name) {
+                        if st == LinearSlotState::Consumed {
+                            let key = (name.clone(), sp.start, "use-after-consume".into());
+                            if reported.insert(key) {
+                                diags.push(CfgAuditDiagnostic {
+                                    fn_name: mf.name.clone(),
+                                    code: "E0821".into(),
+                                    message: format!(
+                                        "linear resource `{}` used after already being consumed in `{}`",
+                                        name, mf.name
+                                    ),
+                                    span: sp,
+                                    notes: vec![
+                                        "MIR CFG linear audit: linear values must be consumed exactly once".into(),
+                                    ],
+                                });
+                            }
+                        }
+                        val_linear_src.insert(*dst, Some(name.clone()));
+                    }
+                }
+                MirInst::StoreLocal { name, val } => {
+                    if let Some(prev_st) = slots.get(name).copied() {
+                        if let Some(prev_sp) = prev_st.live_span() {
+                            // Overwriting an unconsumed linear slot leaks the previous resource unless moving itself.
+                            let moving_self =
+                                val_linear_src.get(val).and_then(|o| o.as_deref()) == Some(name.as_str());
+                            if !moving_self {
+                                let key = (name.clone(), sp.start, "overwrite-leak".into());
+                                if reported.insert(key) {
+                                    diags.push(CfgAuditDiagnostic {
+                                        fn_name: mf.name.clone(),
+                                        code: "E0821".into(),
+                                        message: format!(
+                                            "linear resource `{}` overwritten without being consumed in `{}`",
+                                            name, mf.name
+                                        ),
+                                        span: if sp.line > 0 { sp } else { prev_sp },
+                                        notes: vec![
+                                            "consume the existing linear value before reassigning this binding".into(),
+                                        ],
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if let Some(src_opt) = val_linear_src.get(val).cloned() {
+                        if let Some(src_slot) = src_opt {
+                            if src_slot != *name {
+                                slots.insert(src_slot, LinearSlotState::Consumed);
+                            }
+                        }
+                        slots.insert(name.clone(), LinearSlotState::Live(sp));
+                    }
+                }
+                MirInst::Call { args, .. } => {
+                    for av in args {
+                        if let Some(Some(src_slot)) = val_linear_src.get(av).cloned() {
+                            slots.insert(src_slot, LinearSlotState::Consumed);
+                        }
+                    }
+                }
+                MirInst::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    inout_slot,
+                    ..
+                } => {
+                    if inout_slot.is_none() && !spec.non_consuming_methods.contains(method) {
+                        if let Some(Some(src_slot)) = val_linear_src.get(receiver).cloned() {
+                            slots.insert(src_slot, LinearSlotState::Consumed);
+                        }
+                    }
+                    for av in args {
+                        if let Some(Some(src_slot)) = val_linear_src.get(av).cloned() {
+                            slots.insert(src_slot, LinearSlotState::Consumed);
+                        }
+                    }
+                }
+                MirInst::EnumFieldLoad { target, .. } | MirInst::TupleLoad { target, .. } => {
+                    if let Some(Some(src_slot)) = val_linear_src.get(target).cloned() {
+                        slots.insert(src_slot, LinearSlotState::Consumed);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        match &bb.term {
+            MirTerminator::Return(ret_opt) => {
+                if let Some(rv) = ret_opt {
+                    if let Some(Some(src_slot)) = val_linear_src.get(rv).cloned() {
+                        slots.insert(src_slot, LinearSlotState::Consumed);
+                    }
+                }
+                let term_sp = mf.term_spans.get(&bb.id).copied().unwrap_or_default();
+                for (sname, st) in &slots {
+                    if let Some(live_sp) = st.live_span() {
+                        let key = (sname.clone(), term_sp.start, "return-leak".into());
+                        if reported.insert(key) {
+                            let qualifier = match st {
+                                LinearSlotState::MaybeLive(_) => "may escape unconsumed on some branch",
+                                _ => "dropped without being consumed",
+                            };
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0821".into(),
+                                message: format!(
+                                    "linear resource `{}` {} before return from `{}`",
+                                    sname, qualifier, mf.name
+                                ),
+                                span: if live_sp.line > 0 { live_sp } else { term_sp },
+                                notes: vec![
+                                    "MIR CFG linear audit: every linear resource must be consumed on all exit paths".into(),
+                                ],
+                            });
+                        }
+                    }
+                }
+            }
+            MirTerminator::Unreachable => {}
+            MirTerminator::Jump { .. } | MirTerminator::Branch { .. } => {
+                for (tgt, _) in terminator_edges(&bb.term) {
+                    if let Some(&tidx) = idx_by_id.get(&tgt) {
+                        let changed = match &mut block_in[tidx] {
+                            None => {
+                                block_in[tidx] = Some(slots.clone());
+                                true
+                            }
+                            Some(existing) => {
+                                let mut diff = false;
+                                for (k, &st) in &slots {
+                                    let next = match existing.get(k).copied() {
+                                        Some(prev) => prev.join(st),
+                                        None => st,
+                                    };
+                                    if existing.get(k).copied() != Some(next) {
+                                        existing.insert(k.clone(), next);
+                                        diff = true;
+                                    }
+                                }
+                                diff
+                            }
+                        };
+                        if changed {
+                            worklist.push_back(tidx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. CFG-Level Unsealed `record ... where` Escape Audit (`E0412`)
+// =========================================================================
+
+fn audit_unsealed_escape_cfg(
+    mf: &MirFunction,
+    spec: &CfgAuditSpec,
+    diags: &mut Vec<CfgAuditDiagnostic>,
+) {
+    let Some(windows) = spec.mutate_windows.get(&mf.name) else {
+        return;
+    };
+    if windows.is_empty() || spec.invariant_records.is_empty() {
+        return;
+    }
+    let mut reported: BTreeSet<(String, usize)> = BTreeSet::new();
+
+    for bb in &mf.blocks {
+        // Track slots temporarily modified by `FieldStore` inside an active `mutate` byte span.
+        let mut unsealed_slots: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        let mut val_slot_src: BTreeMap<MirVal, String> = BTreeMap::new();
+
+        for (inst_idx, inst) in bb.insts.iter().enumerate() {
+            let sp = mf
+                .inst_spans
+                .get(&(bb.id, inst_idx))
+                .copied()
+                .unwrap_or_default();
+            // Expire any unsealed slot once execution has exited its `mutate` window span.
+            if sp.start > 0 {
+                unsealed_slots.retain(|_, &mut (ws, we)| sp.start >= ws && sp.end <= we);
+            }
+            match inst {
+                MirInst::LoadLocal { dst, name, .. } => {
+                    val_slot_src.insert(*dst, name.clone());
+                }
+                MirInst::FieldStore { dst, target, .. } => {
+                    if let Some(src) = val_slot_src.get(target).cloned() {
+                        val_slot_src.insert(*dst, src.clone());
+                        let base = src.split('$').next().unwrap_or(&src);
+                        if let Some(&(_, ws, we)) = windows
+                            .iter()
+                            .find(|(t, ws, we)| t == base && sp.start >= *ws && sp.end <= *we)
+                        {
+                            unsealed_slots.insert(src, (ws, we));
+                        }
+                    }
+                }
+                MirInst::StoreLocal { name, val } => {
+                    if let Some(src) = val_slot_src.get(val).cloned() {
+                        if let Some(&win) = unsealed_slots.get(&src) {
+                            unsealed_slots.insert(name.clone(), win);
+                        }
+                    }
+                }
+                MirInst::Call { callee, args, .. } if callee != "__mir_assert" => {
+                    for av in args {
+                        if let Some(src) = val_slot_src.get(av) {
+                            if unsealed_slots.contains_key(src) && reported.insert((src.clone(), sp.start)) {
+                                diags.push(CfgAuditDiagnostic {
+                                    fn_name: mf.name.clone(),
+                                    code: "E0412".into(),
+                                    message: format!(
+                                        "unsealed invariant-bearing record `{}` escapes into call `{}` before `mutate` exits",
+                                        src, callee
+                                    ),
+                                    span: sp,
+                                    notes: vec![
+                                        "MIR CFG unsealed-escape audit: complete all field mutations and exit `mutate` before passing the record externally".into(),
+                                    ],
+                                });
+                            }
+                        }
+                    }
+                }
+                MirInst::StoreIndex { val, .. } => {
+                    if let Some(src) = val_slot_src.get(val) {
+                        if unsealed_slots.contains_key(src) && reported.insert((src.clone(), sp.start)) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0412".into(),
+                                message: format!(
+                                    "unsealed invariant-bearing record `{}` escapes into indexed container before `mutate` exits",
+                                    src
+                                ),
+                                span: sp,
+                                notes: vec![
+                                    "MIR CFG unsealed-escape audit: restore record invariant before storing into a collection".into(),
+                                ],
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let MirTerminator::Return(Some(rv)) = &bb.term {
+            let sp = mf.term_spans.get(&bb.id).copied().unwrap_or_default();
+            if sp.start > 0 {
+                unsealed_slots.retain(|_, &mut (ws, we)| sp.start >= ws && sp.end <= we);
+            }
+            if let Some(src) = val_slot_src.get(rv) {
+                if unsealed_slots.contains_key(src) && reported.insert((src.clone(), sp.start)) {
+                    diags.push(CfgAuditDiagnostic {
+                        fn_name: mf.name.clone(),
+                        code: "E0412".into(),
+                        message: format!(
+                            "unsealed invariant-bearing record `{}` returned before `mutate` block sealed its invariant",
+                            src
+                        ),
+                        span: sp,
+                        notes: vec![
+                            "MIR CFG unsealed-escape audit: restore record invariant before returning".into(),
+                        ],
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MirValue, eval_mir_fn, lower_program_to_mir, lower_program_to_mir_for_audit};
+    use taut_syntax::{expand_program, parse};
+
+    fn run_audit(src: &str) -> Vec<CfgAuditDiagnostic> {
+        let mut prog = parse(src).expect("parse");
+        expand_program(&mut prog).expect("expand");
+        let spec = CfgAuditSpec::from_program(&prog);
+        let mir = lower_program_to_mir_for_audit(&prog);
+        audit_program_cfg(&mir, &spec)
+    }
+
+    #[test]
+    fn mir_cfg_linear_audit_detects_branch_leak_and_accepts_balanced_consumption() {
+        let bad = r#"
+pub linear record Token { id Int }
+pub fn consume(t Token) Int { t.id }
+pub fn leaky(flag Bool) Int {
+    let tok = Token { id = 1 }
+    if flag {
+        return consume(tok)
+    }
+    0
+}
+"#;
+        let diags = run_audit(bad);
+        assert!(
+            diags.iter().any(|d| d.code == "E0821" && d.fn_name == "leaky"),
+            "expected E0821 on leaky branch, got {:?}",
+            diags
+        );
+
+        let good = r#"
+pub linear record Token { id Int }
+pub fn consume(t Token) Int { t.id }
+pub fn balanced(flag Bool) Int {
+    let tok = Token { id = 1 }
+    if flag {
+        consume(tok)
+    } else {
+        consume(tok)
+    }
+}
+"#;
+        let ok_diags = run_audit(good);
+        assert!(
+            ok_diags.iter().all(|d| d.fn_name != "balanced"),
+            "balanced linear consumption must produce 0 E0821 diagnostics, got {:?}",
+            ok_diags
+        );
+    }
+
+    #[test]
+    fn mir_cfg_totality_audit_rejects_unguarded_ghost_cycle_and_accepts_decreases() {
+        let bad = r#"
+pub ghost pure fn bad_ghost(n Int) Int {
+    var i = n
+    while i > 0 {
+        i -= 1
+    }
+    i
+}
+"#;
+        let diags = run_audit(bad);
+        assert!(
+            diags.iter().any(|d| d.code == "E0433" && d.fn_name == "bad_ghost"),
+            "expected E0433 on unguarded ghost CFG cycle, got {:?}",
+            diags
+        );
+
+        let good = r#"
+pub ghost pure fn good_ghost(n Int) Int {
+    var i = n
+    while i > 0 decreases i {
+        i -= 1
+    }
+    i
+}
+"#;
+        let ok_diags = run_audit(good);
+        assert!(
+            ok_diags.iter().all(|d| d.fn_name != "good_ghost"),
+            "decreases-guarded ghost loop must pass MIR CFG totality audit, got {:?}",
+            ok_diags
+        );
+    }
+
+    #[test]
+    fn mir_cfg_unsealed_escape_audit_rejects_call_inside_mutate() {
+        let bad = r#"
+pub record Pair { a Int, b Int } where a + b == 10
+pub fn observe(p Pair) Int { p.a + p.b }
+pub fn escape_unsealed(inout p Pair) Int {
+    mutate p {
+        p.a = 3
+        let bad = observe(p)
+        p.b = 7
+        bad
+    }
+}
+"#;
+        let diags = run_audit(bad);
+        assert!(
+            diags.iter().any(|d| d.code == "E0412" && d.fn_name == "escape_unsealed"),
+            "expected E0412 on unsealed record escape inside mutate, got {:?}",
+            diags
+        );
+    }
+
+    #[test]
+    fn mir_native_u64_div_mod_shr_cmp_and_pure_local_closure_eval() {
+        let src = r#"
+pub pure fn test_u64_high_bit() Int {
+    let hi UInt64 = (-1) as UInt64
+    let half UInt64 = hi / (2 as UInt64)
+    let rem UInt64 = hi % (10 as UInt64)
+    let shifted UInt64 = hi >> (63 as UInt64)
+    var mut_u UInt64 = hi
+    mut_u /= (2 as UInt64)
+    mut_u >>= (62 as UInt64)
+    let cmp_ok = hi > (0 as UInt64) && (0 as UInt64) < hi
+    if cmp_ok && half == (9223372036854775807 as UInt64) && rem == (5 as UInt64) && shifted == (1 as UInt64) && mut_u == (1 as UInt64) {
+        1
+    } else {
+        0
+    }
+}
+
+pub pure fn test_pure_closure(x Int) Int {
+    let bias = 10
+    let add_bias = |v Int| v + bias
+    add_bias(x) + (|z Int| z * 2)(x)
+}
+"#;
+        let mut prog = parse(src).expect("parse");
+        expand_program(&mut prog).expect("expand");
+        let mir = lower_program_to_mir(&prog);
+        for mf in &mir.functions {
+            assert!(
+                !mf.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, MirInst::Unsupported { .. }))),
+                "unexpected MirInst::Unsupported in `{}`: {:?}",
+                mf.name,
+                mf.blocks
+            );
+        }
+        assert_eq!(eval_mir_fn(&mir, "test_u64_high_bit", &[]).unwrap(), MirValue::Int(1));
+        assert_eq!(
+            eval_mir_fn(&mir, "test_pure_closure", &[MirValue::Int(5)]).unwrap(),
+            MirValue::Int(25)
+        );
+    }
+}

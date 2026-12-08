@@ -2391,6 +2391,13 @@ fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirValue, String
                 Ok(MirValue::Int(a.wrapping_div(b)))
             }
         }
+        ("UDiv", MirValue::Int(a), MirValue::Int(b)) => {
+            if b == 0 {
+                Err(format!("invalid unsigned 64-bit division {} / 0 in MIR evaluator", a as u64))
+            } else {
+                Ok(MirValue::Int(((a as u64) / (b as u64)) as i64))
+            }
+        }
         ("Mod", MirValue::Int(a), MirValue::Int(b)) => {
             if b == 0 || (a == i64::MIN && b == -1) {
                 Err(format!("invalid integer modulo {} % {} in MIR evaluator", a, b))
@@ -2398,15 +2405,29 @@ fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirValue, String
                 Ok(MirValue::Int(a.wrapping_rem(b)))
             }
         }
+        ("UMod", MirValue::Int(a), MirValue::Int(b)) => {
+            if b == 0 {
+                Err(format!("invalid unsigned 64-bit modulo {} % 0 in MIR evaluator", a as u64))
+            } else {
+                Ok(MirValue::Int(((a as u64) % (b as u64)) as i64))
+            }
+        }
         ("BitAnd", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a & b)),
         ("BitOr", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a | b)),
         ("BitXor", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a ^ b)),
         ("Shl", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a.wrapping_shl(b as u32))),
         ("Shr", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a.wrapping_shr(b as u32))),
+        ("UShr", MirValue::Int(a), MirValue::Int(b)) => {
+            Ok(MirValue::Int(((a as u64).wrapping_shr(b as u32)) as i64))
+        }
         ("Lt", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool(a < b)),
         ("Le", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool(a <= b)),
         ("Gt", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool(a > b)),
         ("Ge", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool(a >= b)),
+        ("ULt", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool((a as u64) < (b as u64))),
+        ("ULe", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool((a as u64) <= (b as u64))),
+        ("UGt", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool((a as u64) > (b as u64))),
+        ("UGe", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool((a as u64) >= (b as u64))),
         ("And", MirValue::Bool(a), MirValue::Bool(b)) => Ok(MirValue::Bool(a && b)),
         ("Or", MirValue::Bool(a), MirValue::Bool(b)) => Ok(MirValue::Bool(a || b)),
         ("Implies", MirValue::Bool(a), MirValue::Bool(b)) => Ok(MirValue::Bool(!a || b)),
