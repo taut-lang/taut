@@ -11,6 +11,25 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
+    // Windows binaries default to a 1 MiB main-thread stack (vs 8 MiB on Unix), which can
+    // overflow under deep recursive AST/MIR passes in debug builds; run on a 16 MiB stack.
+    #[cfg(windows)]
+    {
+        return std::thread::Builder::new()
+            .name("taut-main".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(run_main)
+            .expect("spawn taut-main thread")
+            .join()
+            .unwrap_or_else(|_| ExitCode::FAILURE);
+    }
+    #[cfg(not(windows))]
+    {
+        run_main()
+    }
+}
+
+fn run_main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         print_usage();

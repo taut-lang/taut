@@ -172,7 +172,7 @@ mod rt_asan_tests {
         );
 
         let wasm_c = manifest_dir.join("runtime/c/taut_wasm32_rt.c");
-        let wasm_out = Command::new("clang")
+        let wasm_out = Command::new(crate::wasm_llvm::resolve_wasm_clang())
             .args([
                 "--target=wasm32-unknown-unknown",
                 "-std=c11",

@@ -81,7 +81,7 @@ pub fn main() Int {
         );
         // sum_{i=1..10} 3*i = 165
         assert!(
-            stdout.contains("165\n") && stdout.contains("main() => 165"),
+            stdout.lines().any(|l| l.trim() == "165") && stdout.contains("main() => 165"),
             "backend={} output mismatch:\n{}",
             backend,
             stdout
