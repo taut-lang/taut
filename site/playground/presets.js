@@ -637,5 +637,89 @@ pub fn main() Int {
     total
 }
 `
+  },
+  {
+    id: "inventory-conservation",
+    title: "Business Bounds & Linear Tx",
+    pillar: "Business Contracts",
+    defaultAction: "run",
+    description: "Refined business domain types (`StockQty`, `OrderSlot`) + `linear record Tx`/`FailedTx` mandatory compile-time rollback (`E0821`) proved 100% in-browser in L0.",
+    source: `// Business Correctness: Refined Domain Types + Linear Transaction Typestate (100% L0!)
+// Try deleting \`ft.rollback()\` or calling \`tx.commit()\` twice to trigger compile-time E0821!
+
+pub type StockQty = Int where 0 <= self && self <= 10000
+
+pub pure fn reserve_stock(avail StockQty, qty Int where 1 <= self && self <= 1000) StockQty {
+    if qty <= avail { avail - qty } else { avail }
+}
+
+pub linear record Tx { id Int }
+pub linear record FailedTx { id Int }
+pub enum TxStep { Continue(Tx), Failed(FailedTx) }
+
+impl Tx {
+    pub fn exec(self, ok Bool) TxStep {
+        if ok { TxStep.Continue(self) } else { TxStep.Failed(FailedTx { id = self.id }) }
+    }
+    pub fn commit(self) Int { self.id }
+}
+
+impl FailedTx {
+    pub fn rollback(self) Int { -1 }
+}
+
+pub fn run_tx(ok Bool) Int {
+    let tx = Tx { id = 7 }
+    match tx.exec(ok) {
+        TxStep.Continue(next) => next.commit()
+        TxStep.Failed(ft) => ft.rollback()
+    }
+}
+
+pub fn main() Int {
+    let left StockQty = reserve_stock(500, 120)
+    let ok_id = run_tx(true)
+    let rolled = run_tx(false)
+    print(left)
+    print(ok_id)
+    print(rolled)
+    left + ok_id + rolled
+}
+`
+  },
+  {
+    id: "layer3-peano-proof",
+    title: "Layer-3 Kernel Proof (std.proof)",
+    pillar: "Formal Proofs",
+    defaultAction: "check",
+    description: "Zero-Z3 De Bruijn dependent kernel proof (`import std.proof`) with LCF tactics (`intro`, `induction`, `rewrite`, `refl`) — 0 runtime bytes, 0-sorry Lean 4 export.",
+    source: `// Layer-3 Zero-Z3 Dependent Kernel Proof (0 runtime bytes, exports to Lean 4 with 0 sorry!)
+import std.proof
+
+pub fn add_zero_right(n Int)
+    ensures n + 0 == n
+{
+    by {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub fn add_succ_right(a Int, b Int)
+    ensures a + (b + 1) == (a + b) + 1
+{
+    by {
+        intro a
+        intro b
+        induction a
+        refl
+        rewrite ih
+        refl
+    }
+}
+`
   }
 ];

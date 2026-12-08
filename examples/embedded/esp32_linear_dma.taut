@@ -1,0 +1,82 @@
+// Hero Case · Embedded / MCU (ESP32-C3 / ESP32-C6 / Cortex-M / RISC-V):
+// Zero-Heap C-ABI Register Layout + Linear DMA Descriptor Ownership (`@mem.no_heap` + `linear record`)
+//
+// Compile-time guarantees:
+//   - `@mem.no_heap`: statically proves ZERO dynamic heap allocations (safe for 400KB SRAM MCUs)
+//   - `@ffi.repr(C)`: deterministic C-ABI layout matching hardware DMA peripheral descriptors
+//   - `linear record DmaToken`: every claimed DMA descriptor MUST be either `submit()`ed or `cancel()`ed
+//     — leaking or double-submitting a hardware buffer is a compile-time error (`E0821`)!
+//
+// Host test:  taut test examples/embedded/esp32_linear_dma.taut
+// ESP32-C3:   taut build --target esp32c3 --lib obj -o /tmp/esp32_dma.o examples/embedded/esp32_linear_dma.taut
+// ESP32-C6:   taut build --target esp32c6 --lib obj -o /tmp/esp32c6_dma.o examples/embedded/esp32_linear_dma.taut
+
+import std.ffi
+import std.mem
+
+@ffi.repr(C)
+pub record SensorFrame {
+    channel   Int
+    raw_adc   Int where 0 <= self && self <= 4095
+    timestamp Int where self >= 0
+}
+
+@ffi.repr(C)
+pub linear record DmaToken {
+    slot_id Int where 0 <= self && self < 8
+    bytes   Int where 0 <= self && self <= 256
+}
+
+impl DmaToken {
+    @mem.no_heap
+    pub pure fn submit(self) Int
+        ensures result == self.bytes
+    {
+        self.bytes
+    }
+
+    @mem.no_heap
+    pub pure fn cancel(self) Int
+        ensures result == 0
+    {
+        0
+    }
+}
+
+pub pure fn acquire_dma(slot Int where 0 <= self && self < 8, n Int where 0 <= self && self <= 256) DmaToken {
+    DmaToken { slot_id = slot, bytes = n }
+}
+
+/// Zero-heap fixed-point millivolt conversion (3300 mV reference, 12-bit ADC 0..4095).
+@mem.no_heap
+pub pure fn adc_to_millivolts(raw Int where 0 <= self && self <= 4095) Int
+    ensures 0 <= result && result <= 3300
+{
+    (raw * 3300) / 4095
+}
+
+pub pure fn process_sensor_dma(frame SensorFrame, slot Int where 0 <= self && self < 8) Int
+    ensures result >= 0 && result <= 256
+{
+    let mv = adc_to_millivolts(frame.raw_adc)
+    let tok = acquire_dma(slot, 64)
+    if mv < 100 {
+        // Under-voltage fault: linear token MUST be explicitly cancelled
+        tok.cancel()
+    } else {
+        tok.submit()
+    }
+}
+
+@test
+fn test_esp32_zero_heap_dma_and_adc() {
+    assert adc_to_millivolts(0) == 0
+    assert adc_to_millivolts(4095) == 3300
+    assert adc_to_millivolts(2048) == 1650
+
+    let ok_frame = SensorFrame { channel = 1, raw_adc = 2048, timestamp = 1200 }
+    assert process_sensor_dma(ok_frame, 3) == 64
+
+    let low_frame = SensorFrame { channel = 1, raw_adc = 10, timestamp = 1201 }
+    assert process_sensor_dma(low_frame, 3) == 0
+}

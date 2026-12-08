@@ -1,0 +1,113 @@
+// Hero Case · Business / Data Access: Linear Transaction Typestate (`Tx` / `FailedTx`)
+//
+// Compile-time guarantees (enforced with E0821, zero runtime overhead):
+//   1. Must call `db.begin()` to obtain a `Tx`
+//   2. Mutual exclusion: `commit(self)` and `rollback(self)` consume `self` (no double commit/rollback)
+//   3. Mandatory rollback on failure: `Tx.exec` transitions failures to `linear record FailedTx`,
+//      which exposes ONLY `rollback(self)` — forgetting rollback or attempting commit is a compile error!
+//   4. `?` early return cannot silently leak an active linear `Tx`
+//
+// Run: taut test examples/business/linear_tx_protocol.taut
+
+pub enum DbErr {
+    ConnectFailed
+    SqlError(Int)
+}
+
+pub record Db {
+    id        Int
+    committed Int
+    rolled    Int
+}
+
+pub linear record Tx {
+    conn_id Int
+}
+
+pub linear record FailedTx {
+    conn_id Int
+}
+
+pub enum TxStep {
+    Continue(Tx)
+    Failed(FailedTx, DbErr)
+}
+
+impl Db {
+    pub fn begin(inout self) Result[Tx, DbErr] {
+        if self.id <= 0 {
+            Err(DbErr.ConnectFailed)
+        } else {
+            Ok(Tx { conn_id = self.id })
+        }
+    }
+}
+
+impl Tx {
+    pub fn exec(self, sql_code Int) TxStep {
+        if sql_code < 0 {
+            TxStep.Failed(FailedTx { conn_id = self.conn_id }, DbErr.SqlError(sql_code))
+        } else {
+            TxStep.Continue(self)
+        }
+    }
+
+    pub fn commit(self, inout db Db) Result[Int, DbErr] {
+        db.committed += 1
+        Ok(self.conn_id)
+    }
+
+    pub fn rollback(self, inout db Db) {
+        db.rolled += 1
+    }
+}
+
+impl FailedTx {
+    pub fn rollback(self, inout db Db) {
+        db.rolled += 1
+    }
+}
+
+pub fn run_settlement(inout db Db, debit_sql Int, credit_sql Int) Result[Int, DbErr] {
+    let tx = db.begin()?
+
+    let tx = match tx.exec(debit_sql) {
+        TxStep.Continue(next_tx) => next_tx
+        TxStep.Failed(ft, err) => {
+            ft.rollback(db)
+            return Err(err)
+        }
+    }
+
+    let tx = match tx.exec(credit_sql) {
+        TxStep.Continue(next_tx) => next_tx
+        TxStep.Failed(ft, err) => {
+            ft.rollback(db)
+            return Err(err)
+        }
+    }
+
+    tx.commit(db)
+}
+
+@test
+fn test_linear_tx_commit_and_mandatory_rollback() {
+    var db = Db { id = 7, committed = 0, rolled = 0 }
+
+    let ok_res = run_settlement(db, 1, 2)
+    let ok_id = match ok_res {
+        Ok(v) => v
+        Err(_) => -1
+    }
+    assert ok_id == 7
+    assert db.committed == 1 && db.rolled == 0
+
+    let fail_res = run_settlement(db, 1, -42)
+    let fail_code = match fail_res {
+        Ok(_) => 0
+        Err(DbErr.SqlError(c)) => c
+        Err(DbErr.ConnectFailed) => -1
+    }
+    assert fail_code == -42
+    assert db.committed == 1 && db.rolled == 1
+}

@@ -1,0 +1,165 @@
+// Benchmark C10K-2 (Taut): C10K In-Flight Request Window over a 500k Live-Heap Session Store
+// Models a real production service: 500,000 long-lived pointer-rich session records in memory +
+// 10,000 active connection slots (1,250 per worker x 8 cores) storing escaping response envelopes
+// across 160 waves (1,600,000 real escaping heap allocations/reclamations).
+// Perceus RC reclaims evicted slots in O(1) without ever tracing the 500k live heap!
+
+import std.core.ops
+import std.os.io
+import std.text.text
+import std.time.time as tm
+import std.sync.sync as sync
+import std.collections.algo as algo
+
+pub record SessionNode {
+    id      Int
+    account Int
+    balance Int
+    epoch   Int
+    tag     Text
+    region  Text
+}
+
+pub record RespEnvelope {
+    req_id  Int
+    sess_id Int
+    digest  Int
+    payload Text
+}
+
+pub pure fn mix64(x Int) Int {
+    var z = x.wrapping_add(-7046029254386353131)
+    z = (z ^ (z >> 30)).wrapping_mul(-4658895280553007687)
+    z = (z ^ (z >> 27)).wrapping_mul(-7723592293110705685)
+    z ^ (z >> 31)
+}
+
+pub fn build_sessions(live_n Int) List[SessionNode] {
+    let regions = ["us-east", "eu-west", "ap-sgp", "ap-tok"]
+    var sessions List[SessionNode] = []
+    var i = 0
+    while i < live_n {
+        let h = mix64(i + 1)
+        let tag = f"sess-{i & 1023}-{(h >> 8) & 255}"
+        let reg = regions[i & 3]
+        sessions = push(sessions, SessionNode {
+            id = i,
+            account = (h & 65535) + 1000,
+            balance = ((h >> 16) & 1048575) + 500,
+            epoch = i & 63,
+            tag,
+            region = reg
+        })
+        i += 1
+    }
+    sessions
+}
+
+pub fn main() Int {
+    let live_n = 500000
+    let workers = 8
+    let streams_per_worker = 1250 // 8 * 1250 = 10,000 concurrent in-flight slots (C10K!)
+    let waves = 120               // 10,000 * 120 = 1,200,000 real escaping request/response cycles
+
+    let sessions = build_sessions(live_n)
+    let total_chk = AtomicInt.new(0)
+    let lat_ch Channel[List[Int]] = Channel.new()
+    let t_start = tm.monotonic_ns()
+
+    var threads List[sync.Thread] = []
+    var wi = 0
+    while wi < workers {
+        let wid = wi
+        let t = sync.thread_start(|| {
+                let total_local = streams_per_worker * waves
+                var local_lats List[Int] = List.filled(total_local, 0)
+                // Active C10K in-flight response window (1,250 escaping heap envelopes per worker)
+                let empty_env = RespEnvelope { req_id = 0, sess_id = 0, digest = 0, payload = "" }
+                var inflight List[RespEnvelope] = List.filled(streams_per_worker, empty_env)
+                var chk = 0
+                var pos = 0
+                var w = 0
+                while w < waves {
+                    var s = 0
+                    while s < streams_per_worker {
+                        let t0 = tm.monotonic_ns()
+                        let stream_id = wid * streams_per_worker + s
+                        let sid = (stream_id * 37 + w * 997) % 500000
+                        let sess = sessions[sid]
+                        let req_id = stream_id * 1000 + w
+                        let payload = f"{{\"r\":{req_id},\"u\":{sess.account},\"reg\":\"{sess.region}\",\"t\":\"{sess.tag}\"}}"
+                        let dig = mix64(req_id ^ sess.balance ^ (len(payload) * 31) ^ (payload.byte_at(len(payload) - 2) * 17))
+                        let prev = inflight[s]
+                        chk = chk.wrapping_add(dig ^ prev.digest)
+                        inflight[s] = RespEnvelope {
+                            req_id,
+                            sess_id = sess.id,
+                            digest = dig,
+                            payload
+                        }
+                        let dt = tm.monotonic_ns() - t0
+                        local_lats[pos] = dt
+                        pos += 1
+                        s += 1
+                    }
+                    w += 1
+                }
+                // Drain final in-flight digests into checksum so nothing can be DCE'd
+                var k = 0
+                while k < streams_per_worker {
+                    chk = chk.wrapping_add(inflight[k].digest ^ len(inflight[k].payload))
+                    k += 1
+                }
+                discard total_chk.fetch_add(chk, sync.ORDER_SEQ_CST)
+                lat_ch.send(local_lats)
+                pos
+        })
+        threads = push(threads, t)
+        wi += 1
+    }
+
+    var lat_batches List[List[Int]] = []
+    var ci = 0
+    while ci < workers {
+        match lat_ch.recv() {
+            Some(batch) => {
+                lat_batches = push(lat_batches, batch)
+            }
+            None => {}
+        }
+        ci += 1
+    }
+    var ti = 0
+    while ti < len(threads) {
+        threads[ti].join()
+        ti += 1
+    }
+    let elapsed_ns = tm.monotonic_ns() - t_start
+
+    var all_lats List[Int] = []
+    var li = 0
+    while li < len(lat_batches) {
+        let batch = lat_batches[li]
+        var bi = 0
+        while bi < len(batch) {
+            all_lats = push(all_lats, batch[bi])
+            bi += 1
+        }
+        li += 1
+    }
+    let total_ops = len(all_lats)
+    algo.sort(all_lats)
+
+    let p50 = all_lats[(total_ops - 1) * 50 / 100]
+    let p99 = all_lats[(total_ops - 1) * 99 / 100]
+    let p999 = all_lats[(total_ops - 1) * 999 / 1000]
+    let p9999 = all_lats[(total_ops - 1) * 9999 / 10000]
+    let pmax = all_lats[total_ops - 1]
+    let elapsed_us = elapsed_ns / 1000
+    let chk_val = total_chk.load(sync.ORDER_SEQ_CST)
+
+    io.println(
+        f"RESULT {{\"checksum\":{chk_val},\"live_objs\":{live_n},\"ops\":{total_ops},\"elapsed_us\":{elapsed_us},\"p50_ns\":{p50},\"p99_ns\":{p99},\"p999_ns\":{p999},\"p9999_ns\":{p9999},\"max_ns\":{pmax}}}"
+    )
+    0
+}

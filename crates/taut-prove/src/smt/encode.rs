@@ -44,7 +44,30 @@ pub fn smt_ident(name: &str) -> String {
     if name == "_" {
         return "__tn_discard".into();
     }
-    name.replace('.', "__")
+    let flat = name.replace('.', "__");
+    if matches!(
+        flat.as_str(),
+        "is" | "as"
+            | "let"
+            | "match"
+            | "forall"
+            | "exists"
+            | "select"
+            | "store"
+            | "ite"
+            | "par"
+            | "assert"
+            | "div"
+            | "mod"
+            | "abs"
+            | "not"
+            | "and"
+            | "or"
+            | "xor"
+    ) {
+        return format!("__tn_kw_{}", flat);
+    }
+    flat
 }
 
 pub(super) fn order_pure_fns(fns: &BTreeMap<String, FnDecl>) -> Vec<FnDecl> {
@@ -1807,6 +1830,13 @@ pub(super) fn encode_expr_with_mode(
                     Ok(smt_ident(rep))
                 }
             } else {
+                if let Some(reg) = super::adt::active_adt_registry() {
+                    if let Some(vi) = reg.lookup_variant(s) {
+                        if vi.field_sorts.is_empty() {
+                            return Ok(vi.ctor_sym.clone());
+                        }
+                    }
+                }
                 Ok(smt_ident(s))
             }
         }
@@ -1916,6 +1946,13 @@ pub(super) fn encode_expr_with_mode(
                 if let Some(prefix) = subst.get(base) {
                     if !prefix.starts_with('(') {
                         return Ok(smt_ident(&format!("{}.{}", prefix, field)));
+                    }
+                }
+                if let Some(reg) = super::adt::active_adt_registry() {
+                    if let Some(vi) = reg.lookup_qualified(base, field) {
+                        if vi.field_sorts.is_empty() {
+                            return Ok(vi.ctor_sym.clone());
+                        }
                     }
                 }
                 return Ok(smt_ident(&full));
@@ -2661,6 +2698,29 @@ pub(super) fn encode_expr_with_mode(
                     )?;
                     return Ok(format!("(TN_Err {})", v_s));
                 }
+                // User-defined Algebraic Datatype constructors (`Cons(h, t)`, `Add(l, r)`, `Lit(n)`, ...)
+                if let Some(reg) = super::adt::active_adt_registry() {
+                    if let Some(vi) = reg.lookup_variant(fname) {
+                        if vi.field_sorts.len() == args.len() {
+                            if args.is_empty() {
+                                return Ok(vi.ctor_sym.clone());
+                            }
+                            let mut enc_args = Vec::with_capacity(args.len());
+                            for a in args {
+                                enc_args.push(encode_expr_with_float_env_and_aliases(
+                                    &a.value,
+                                    subst,
+                                    float_vars,
+                                    float_fns,
+                                    fn_param_sorts,
+                                    type_aliases,
+                                    None,
+                                )?);
+                            }
+                            return Ok(format!("({} {})", vi.ctor_sym, enc_args.join(" ")));
+                        }
+                    }
+                }
                 // Z3 Set / Map theories (`(Array Int Bool)` & `(Array Int Int)`)
                 if fname == "set_contains" && args.len() == 2 {
                     if let ExprKind::Ident(svar) = &args[0].value.kind {
@@ -2887,6 +2947,30 @@ pub(super) fn encode_expr_with_mode(
                         }
                     }
                 }
+                if let ExprKind::Ident(ename) = &target.kind {
+                    if let Some(reg) = super::adt::active_adt_registry() {
+                        if let Some(vi) = reg.lookup_qualified(ename, field) {
+                            if vi.field_sorts.len() == args.len() {
+                                if args.is_empty() {
+                                    return Ok(vi.ctor_sym.clone());
+                                }
+                                let mut enc_args = Vec::with_capacity(args.len());
+                                for a in args {
+                                    enc_args.push(encode_expr_with_float_env_and_aliases(
+                                        &a.value,
+                                        subst,
+                                        float_vars,
+                                        float_fns,
+                                        fn_param_sorts,
+                                        type_aliases,
+                                        None,
+                                    )?);
+                                }
+                                return Ok(format!("({} {})", vi.ctor_sym, enc_args.join(" ")));
+                            }
+                        }
+                    }
+                }
                 Err("indirect call in SMT".into())
             } else {
                 Err("indirect call in SMT".into())
@@ -2944,6 +3028,32 @@ pub(super) fn encode_match_arms(
                     last_floats.retain(|k, _| !smt_key_matches_var(k, b));
                 }
             }
+            Pattern::Variant { name, binding: Some(b), .. } => {
+                if let Some(reg) = super::adt::active_adt_registry() {
+                    if let Some(vi) = reg.lookup_variant(name) {
+                        if vi.field_selectors.len() == 1 && b != "_" {
+                            last_subst.insert(b.clone(), format!("({} {})", vi.field_selectors[0], scrutinee));
+                            last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                        }
+                    }
+                }
+            }
+            Pattern::VariantMulti { name, patterns, .. } => {
+                if let Some(reg) = super::adt::active_adt_registry() {
+                    if let Some(vi) = reg.lookup_variant(name) {
+                        if vi.field_selectors.len() == patterns.len() {
+                            for (sel, sp) in vi.field_selectors.iter().zip(patterns.iter()) {
+                                if let Pattern::Ident(b, _) = sp {
+                                    if b != "_" {
+                                        last_subst.insert(b.clone(), format!("({} {})", sel, scrutinee));
+                                        last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Pattern::Wildcard(_) | Pattern::Ident(_, _) | Pattern::Bool(_, _) | Pattern::Variant { .. } => {}
             _ if arms.len() == 1 => return Err("non-exhaustive single-arm match in SMT".into()),
             _ => {}
@@ -2981,6 +3091,23 @@ pub(super) fn encode_match_arms(
                 Pattern::Ident(v, _) if v == "None" => {
                     conds.push(format!("((_ is TN_None) {})", scrutinee))
                 }
+                Pattern::Ident(v, _)
+                    if super::adt::active_adt_registry()
+                        .and_then(|reg| {
+                            reg.lookup_variant(v)
+                                .filter(|vi| vi.field_sorts.is_empty())
+                                .map(|vi| vi.ctor_sym.clone())
+                        })
+                        .is_some() =>
+                {
+                    let ctor = super::adt::active_adt_registry()
+                        .unwrap()
+                        .lookup_variant(v)
+                        .unwrap()
+                        .ctor_sym
+                        .clone();
+                    conds.push(format!("((_ is {}) {})", ctor, scrutinee));
+                }
                 Pattern::Ident(v, _) if arm.patterns.len() == 1 => {
                     conds.push("true".into());
                     arm_subst.insert(v.clone(), scrutinee.to_string());
@@ -3017,6 +3144,66 @@ pub(super) fn encode_match_arms(
                             arm_subst.insert(b.clone(), format!("(tn_err_val {})", scrutinee));
                             arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
                         }
+                    }
+                }
+                Pattern::Variant { name, binding, .. } => {
+                    let Some(reg) = super::adt::active_adt_registry() else {
+                        return Err(format!("unsupported variant pattern `{}` in SMT match", name));
+                    };
+                    let Some(vi) = reg.lookup_variant(name) else {
+                        return Err(format!("unknown ADT variant pattern `{}` in SMT match", name));
+                    };
+                    conds.push(format!("((_ is {}) {})", vi.ctor_sym, scrutinee));
+                    if let Some(b) = binding {
+                        if vi.field_selectors.len() != 1 {
+                            return Err(format!("ADT variant `{}` arity mismatch in SMT match", name));
+                        }
+                        if b != "_" {
+                            arm_subst.insert(b.clone(), format!("({} {})", vi.field_selectors[0], scrutinee));
+                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                        }
+                    }
+                }
+                Pattern::VariantMulti { name, patterns, .. } => {
+                    let Some(reg) = super::adt::active_adt_registry() else {
+                        return Err(format!("unsupported multi-field variant `{}` in SMT match", name));
+                    };
+                    let Some(vi) = reg.lookup_variant(name) else {
+                        return Err(format!("unknown ADT variant `{}` in SMT match", name));
+                    };
+                    if vi.field_selectors.len() != patterns.len() {
+                        return Err(format!("ADT variant `{}` arity mismatch in SMT match", name));
+                    }
+                    let mut parts = vec![format!("((_ is {}) {})", vi.ctor_sym, scrutinee)];
+                    for (sel, sp) in vi.field_selectors.iter().zip(patterns.iter()) {
+                        let sel_expr = format!("({} {})", sel, scrutinee);
+                        match sp {
+                            Pattern::Wildcard(_) => {}
+                            Pattern::Ident(b, _) if b == "_" => {}
+                            Pattern::Ident(b, _) => {
+                                if let Some(svi) = reg.lookup_variant(b) {
+                                    if svi.field_sorts.is_empty() {
+                                        parts.push(format!("((_ is {}) {})", svi.ctor_sym, sel_expr));
+                                        continue;
+                                    }
+                                }
+                                arm_subst.insert(b.clone(), sel_expr);
+                                arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            }
+                            Pattern::Int(n, _) => {
+                                let lit = if *n < 0 { format!("(- {})", -(*n as i128)) } else { n.to_string() };
+                                parts.push(format!("(= {} {})", sel_expr, lit));
+                            }
+                            Pattern::Bool(b, _) => {
+                                parts.push(format!("(= {} {})", sel_expr, if *b { "true" } else { "false" }));
+                            }
+                            _ => return Err("nested complex pattern inside ADT variant in SMT match".into()),
+                        }
+                    }
+                    if parts.len() == 1 {
+                        conds.push(parts.pop().unwrap());
+                    } else {
+                        conds.push(format!("(and {})", parts.join(" ")));
                     }
                 }
                 _ => return Err("unsupported pattern in SMT match".into()),

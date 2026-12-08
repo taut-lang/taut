@@ -10,6 +10,8 @@ impl SmtQuery {
             precomputed_fn_param_sorts: None,
             revealed_fns: BTreeSet::new(),
             uninterpreted_rec_fns: BTreeSet::new(),
+            adt_registry: Arc::new(SmtAdtRegistry::default()),
+            adt_vars: BTreeMap::new(),
             vars: BTreeMap::new(),
             premises: Vec::new(),
             goal: "true".into(),
@@ -54,6 +56,15 @@ impl SmtQuery {
         self
     }
 
+    pub fn with_adt_registry(mut self, adt_registry: Arc<SmtAdtRegistry>) -> Self {
+        self.adt_registry = adt_registry;
+        self
+    }
+
+    pub fn declare_adt(&mut self, name: impl Into<String>, enum_name: impl Into<String>) {
+        self.adt_vars.insert(name.into(), enum_name.into());
+    }
+
     /// Asserts the exact one-step defining unfolding equation for a well-founded recursive
     /// pure function `fn_name` at `arg_exprs`:
     /// `(= (fn_name a0 ...) (let ((p0 a0) ...) <body_with_direct_self_calls>))`.
@@ -75,60 +86,64 @@ impl SmtQuery {
         let fps = self.fn_param_sorts();
         let empty_subst = BTreeMap::new();
         let mut enc_args = Vec::with_capacity(arg_exprs.len());
-        for a in arg_exprs {
-            let ca = self.canonicalize_expr_calls_with_subst(a, &empty_subst);
-            let s = encode_expr_with_float_env_and_aliases(
-                &ca,
+        let eq_premise = with_active_adt_registry(&self.adt_registry, || -> Result<String, String> {
+            for a in arg_exprs {
+                let ca = self.canonicalize_expr_calls_with_subst(a, &empty_subst);
+                let s = encode_expr_with_float_env_and_aliases(
+                    &ca,
+                    &empty_subst,
+                    &fvars,
+                    &ffns,
+                    &fps,
+                    &self.type_aliases,
+                    None,
+                )?;
+                enc_args.push(s);
+            }
+            let mut param_vars = BTreeMap::new();
+            for p in &f.params {
+                if let Ok(s_enum) = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases) {
+                    if s_enum.is_float_like() || s_enum.is_ghost_view() {
+                        param_vars.insert(p.name.clone(), s_enum);
+                    }
+                }
+            }
+            let ret_sort = f
+                .ret_ty
+                .as_ref()
+                .and_then(|t| type_to_smt_sort_enum_with_aliases(t, &self.type_aliases).ok());
+            let default_fp = ret_sort
+                .filter(|s| s.is_fp())
+                .or_else(|| param_vars.values().copied().find(|s| s.is_fp()))
+                .or(Some(SmtSort::Float64));
+            let body_smt = encode_block_with_float_env_and_aliases(
+                &f.body,
                 &empty_subst,
-                &fvars,
+                &param_vars,
                 &ffns,
                 &fps,
                 &self.type_aliases,
-                None,
+                default_fp,
             )?;
-            enc_args.push(s);
-        }
-        let mut param_vars = BTreeMap::new();
-        for p in &f.params {
-            let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases)?;
-            if s_enum.is_float_like() || s_enum.is_ghost_view() {
-                param_vars.insert(p.name.clone(), s_enum);
-            }
-        }
-        let ret_sort = f
-            .ret_ty
-            .as_ref()
-            .and_then(|t| type_to_smt_sort_enum_with_aliases(t, &self.type_aliases).ok());
-        let default_fp = ret_sort
-            .filter(|s| s.is_fp())
-            .or_else(|| param_vars.values().copied().find(|s| s.is_fp()))
-            .or(Some(SmtSort::Float64));
-        let body_smt = encode_block_with_float_env_and_aliases(
-            &f.body,
-            &empty_subst,
-            &param_vars,
-            &ffns,
-            &fps,
-            &self.type_aliases,
-            default_fp,
-        )?;
-        let lhs = if enc_args.is_empty() {
-            smt_ident(&f.name)
-        } else {
-            format!("({} {})", smt_ident(&f.name), enc_args.join(" "))
-        };
-        let rhs = if f.params.is_empty() {
-            body_smt
-        } else {
-            let bindings: Vec<String> = f
-                .params
-                .iter()
-                .zip(enc_args.iter())
-                .map(|(p, a)| format!("({} {})", smt_ident(&p.name), a))
-                .collect();
-            format!("(let ({}) {})", bindings.join(" "), body_smt)
-        };
-        self.premises.push(format!("(= {} {})", lhs, rhs));
+            let lhs = if enc_args.is_empty() {
+                smt_ident(&f.name)
+            } else {
+                format!("({} {})", smt_ident(&f.name), enc_args.join(" "))
+            };
+            let rhs = if f.params.is_empty() {
+                body_smt
+            } else {
+                let bindings: Vec<String> = f
+                    .params
+                    .iter()
+                    .zip(enc_args.iter())
+                    .map(|(p, a)| format!("({} {})", smt_ident(&p.name), a))
+                    .collect();
+                format!("(let ({}) {})", bindings.join(" "), body_smt)
+            };
+            Ok(format!("(= {} {})", lhs, rhs))
+        })?;
+        self.premises.push(eq_premise);
         Ok(())
     }
 
@@ -317,6 +332,16 @@ impl SmtQuery {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
+                    if let ExprKind::Ident(ename) = &target.kind {
+                        if self.adt_registry.lookup_qualified(ename, field).is_some() {
+                            for a in args {
+                                if let Some(m) = self.find_undefined_callee(&a.value) {
+                                    return Some(m);
+                                }
+                            }
+                            return None;
+                        }
+                    }
                     if is_ghost_view_ctor_target(target, field, args.len()) {
                         return None;
                     }
@@ -345,7 +370,10 @@ impl SmtQuery {
                     }
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
-                    if !Self::is_builtin_smt_fn(fname) && !self.pure_fns.contains_key(fname) {
+                    if !Self::is_builtin_smt_fn(fname)
+                        && !self.pure_fns.contains_key(fname)
+                        && self.adt_registry.lookup_variant(fname).is_none()
+                    {
                         return Some(fname.clone());
                     }
                 }
@@ -843,15 +871,17 @@ impl SmtQuery {
         } else {
             subst
         };
-        encode_expr_with_float_env_and_aliases(
-            expr,
-            eff_subst,
-            &fvars,
-            &ffns,
-            &fparams,
-            &self.type_aliases,
-            eff_default,
-        )
+        with_active_adt_registry(&self.adt_registry, || {
+            encode_expr_with_float_env_and_aliases(
+                expr,
+                eff_subst,
+                &fvars,
+                &ffns,
+                &fparams,
+                &self.type_aliases,
+                eff_default,
+            )
+        })
     }
 
     pub fn encode_block(
@@ -899,15 +929,17 @@ impl SmtQuery {
         } else {
             subst
         };
-        encode_block_with_float_env_and_aliases(
-            blk,
-            eff_subst,
-            &fvars,
-            &ffns,
-            &fparams,
-            &self.type_aliases,
-            eff_default,
-        )
+        with_active_adt_registry(&self.adt_registry, || {
+            encode_block_with_float_env_and_aliases(
+                blk,
+                eff_subst,
+                &fvars,
+                &ffns,
+                &fparams,
+                &self.type_aliases,
+                eff_default,
+            )
+        })
     }
 
     /// Adds a structural assignment binding `(= <lhs> <rhs>)` — ALWAYS safe for IEEE-754 `NaN`/`-0.0`!
@@ -1095,9 +1127,15 @@ impl SmtQuery {
                         || bound.contains(rep)
                         || rep.starts_with("__len__")
                         || rep.starts_with("__arr__")
-                        || self.vars.contains_key(rep);
+                        || self.vars.contains_key(rep)
+                        || self.adt_vars.contains_key(rep);
                 }
                 self.vars.contains_key(s)
+                    || self.adt_vars.contains_key(s)
+                    || self
+                        .adt_registry
+                        .lookup_variant(s)
+                        .is_some_and(|vi| vi.field_sorts.is_empty())
             }
             ExprKind::Old(inner) => match &inner.kind {
                 ExprKind::Ident(s) => self.vars.contains_key(&format!("old__{}", s)),
@@ -1124,6 +1162,13 @@ impl SmtQuery {
                             return subst.contains_key(&resolved)
                                 || self.vars.contains_key(&resolved);
                         }
+                    }
+                    if self
+                        .adt_registry
+                        .lookup_qualified(base, field)
+                        .is_some_and(|vi| vi.field_sorts.is_empty())
+                    {
+                        return true;
                     }
                     return false;
                 }
@@ -1182,6 +1227,13 @@ impl SmtQuery {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
+                    if let ExprKind::Ident(ename) = &target.kind {
+                        if self.adt_registry.lookup_qualified(ename, field).is_some() {
+                            return args
+                                .iter()
+                                .all(|a| self.expr_vars_declared(&a.value, subst, bound));
+                        }
+                    }
                     if is_ghost_view_ctor_target(target, field, args.len()) {
                         return true;
                     }
@@ -1278,9 +1330,35 @@ impl SmtQuery {
         out.push_str("(set-option :smt.random_seed 42)\n");
 
         // Topologically emit ONLY pure functions referenced by premises or goal;
-        // recursive pure functions get sound bounded fuel unrolling (k=4).
+        // recursive pure functions get sound bounded fuel unrolling (k=4), and ADT pure functions
+        // get Z3 `declare-datatypes` + constructor-triggered defining equations.
         let query_tokens = self.collect_query_tokens();
         let ref_pure_fns = self.referenced_pure_fns_from_tokens(&query_tokens);
+
+        // Emit user-defined ADT `(declare-datatypes ...)` BEFORE any pure functions or constants.
+        if !self.adt_registry.is_empty() {
+            let mut needed_adts: BTreeSet<String> = self.adt_vars.values().cloned().collect();
+            for s in self.premises.iter().chain(std::iter::once(&self.goal)) {
+                self.adt_registry.collect_referenced_enums_in_str(s, &mut needed_adts);
+            }
+            for fname in &ref_pure_fns {
+                if let Some(f) = self.pure_fns.get(fname) {
+                    for p in &f.params {
+                        if let Some(en) = self.adt_registry.adt_name_for_type(&p.ty, &self.type_aliases) {
+                            needed_adts.insert(en);
+                        }
+                    }
+                    if let Some(rt) = &f.ret_ty {
+                        if let Some(en) = self.adt_registry.adt_name_for_type(rt, &self.type_aliases) {
+                            needed_adts.insert(en);
+                        }
+                    }
+                }
+            }
+            let dt_decl = self.adt_registry.render_declare_datatypes(&needed_adts);
+            out.push_str(&dt_decl);
+        }
+
         if !ref_pure_fns.is_empty() {
             let subset: BTreeMap<String, FnDecl> = ref_pure_fns
                 .iter()
@@ -1290,47 +1368,85 @@ impl SmtQuery {
             let float_fns = self.float_fn_sorts();
             let fn_param_sorts = self.fn_param_sorts();
             let mut emitted = BTreeSet::new();
-            for f in ordered {
-                let is_opaque = (is_fn_opaque(&f) && !self.revealed_fns.contains(&f.name))
-                    || self.uninterpreted_rec_fns.contains(&f.name);
-                if is_opaque {
-                    if let Ok(decl) = encode_opaque_pure_fn_decl(&f, &self.type_aliases) {
-                        out.push_str(&decl);
-                        out.push('\n');
-                        emitted.insert(f.name.clone());
+            with_active_adt_registry(&self.adt_registry, || {
+                for f in ordered {
+                    let is_opaque = (is_fn_opaque(&f) && !self.revealed_fns.contains(&f.name))
+                        || self.uninterpreted_rec_fns.contains(&f.name);
+                    if is_opaque {
+                        if self.adt_registry.fn_uses_adt(&f, &self.type_aliases) {
+                            if let (Ok(ps), Some(Ok(rs))) = (
+                                f.params
+                                    .iter()
+                                    .map(|p| self.adt_registry.smt_sort_str_for_type(&p.ty, &self.type_aliases))
+                                    .collect::<Result<Vec<_>, _>>(),
+                                f.ret_ty
+                                    .as_ref()
+                                    .map(|rt| self.adt_registry.smt_sort_str_for_type(rt, &self.type_aliases)),
+                            ) {
+                                out.push_str(&format!(
+                                    "(declare-fun {} ({}) {})\n",
+                                    smt_ident(&f.name),
+                                    ps.join(" "),
+                                    rs
+                                ));
+                                emitted.insert(f.name.clone());
+                            }
+                        } else if let Ok(decl) = encode_opaque_pure_fn_decl(&f, &self.type_aliases) {
+                            out.push_str(&decl);
+                            out.push('\n');
+                            emitted.insert(f.name.clone());
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                let mut deps = Vec::new();
-                collect_calls_in_block(&f.body, &mut deps);
-                let is_rec = deps.iter().any(|d| d == &f.name);
-                let other_deps_ready = deps.iter().all(|d| d == &f.name || emitted.contains(d));
-                if !other_deps_ready {
-                    continue;
-                }
-                if !is_rec {
-                    if let Ok(def) = encode_pure_fn_with_aliases(
+                    let mut deps = Vec::new();
+                    collect_calls_in_block(&f.body, &mut deps);
+                    let is_rec = deps.iter().any(|d| d == &f.name);
+                    let other_deps_ready = deps.iter().all(|d| {
+                        d == &f.name
+                            || emitted.contains(d)
+                            || self.adt_registry.lookup_variant(d).is_some()
+                    });
+                    if !other_deps_ready {
+                        continue;
+                    }
+                    if self.adt_registry.fn_uses_adt(&f, &self.type_aliases) {
+                        if let Ok(def) = self.adt_registry.encode_adt_pure_fn(
+                            &f,
+                            is_rec,
+                            &float_fns,
+                            &fn_param_sorts,
+                            &self.type_aliases,
+                        ) {
+                            out.push_str(&def);
+                            out.push('\n');
+                            emitted.insert(f.name.clone());
+                        }
+                        continue;
+                    }
+                    if !is_rec {
+                        if let Ok(def) = encode_pure_fn_with_aliases(
+                            &f,
+                            &float_fns,
+                            &fn_param_sorts,
+                            &self.type_aliases,
+                        ) {
+                            out.push_str(&def);
+                            out.push('\n');
+                            emitted.insert(f.name.clone());
+                        }
+                    } else if let Ok(defs) = encode_recursive_pure_fn_with_aliases(
                         &f,
+                        4,
                         &float_fns,
                         &fn_param_sorts,
                         &self.type_aliases,
                     ) {
-                        out.push_str(&def);
+                        out.push_str(&defs);
                         out.push('\n');
                         emitted.insert(f.name.clone());
                     }
-                } else if let Ok(defs) = encode_recursive_pure_fn_with_aliases(
-                    &f,
-                    4,
-                    &float_fns,
-                    &fn_param_sorts,
-                    &self.type_aliases,
-                ) {
-                    out.push_str(&defs);
-                    out.push('\n');
-                    emitted.insert(f.name.clone());
                 }
-            }
+            });
         }
 
         // Auto-declare non-negative `__len__*`, `(Array Int Int)` `__arr__*`, `(Array Int Bool)` `__set__*`,
@@ -1373,6 +1489,14 @@ impl SmtQuery {
         }
 
         let mut emitted_consts: BTreeSet<String> = BTreeSet::new();
+        for (name, ename) in &self.adt_vars {
+            if let Some(decl) = self.adt_registry.enums.get(ename) {
+                let sym = smt_ident(name);
+                if emitted_consts.insert(sym.clone()) {
+                    out.push_str(&format!("(declare-const {} {})\n", sym, decl.sort_sym));
+                }
+            }
+        }
         for (name, sort) in &all_vars {
             let sym = smt_ident(name);
             if sort.is_fp() && !query_tokens.contains(&sym) {

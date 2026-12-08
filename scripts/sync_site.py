@@ -1001,6 +1001,61 @@ def render_index_benchmarks(perf: dict) -> dict[str, str]:
         '            </div>',
     ])
 
+    c10k_panel = ""
+    c10k_row = ""
+    c10k = perf.get("c10k_vs_go")
+    if isinstance(c10k, dict) and "http_c10k" in c10k:
+        ht = c10k["http_c10k"]["taut"]
+        hg = c10k["http_c10k"]["go"]
+        tt = c10k["live_heap_tail_latency"]["taut"]
+        tg = c10k["live_heap_tail_latency"]["go"]
+        pt = c10k["c50k_parallel_tasks"]["taut"]
+        pg = c10k["c50k_parallel_tasks"]["go"]
+        c10k_panel = "\n".join([
+            '            <div class="chart-grid">',
+            bar_card(
+                "C10K Live HTTP/1.1 Server Peak RSS (10,000 Live Conns)",
+                "MB resident memory (lower is smaller &middot; 0 errors on both servers)",
+                [
+                    ("Taut Sharded Reactor (-O3)", f'{ht["peak_rss_mb"]:.2f} MB ({hg["peak_rss_mb"]/ht["peak_rss_mb"]:.1f}&times; lower than Go)', ht["peak_rss_mb"], "is-taut"),
+                    ("Taut Idle (0 conns)", f'{ht["idle_0_rss_mb"]:.2f} MB ({hg["idle_0_rss_mb"]/ht["idle_0_rss_mb"]:.1f}&times; lower)', ht["idle_0_rss_mb"], "is-c"),
+                    ("Go 1.27 Idle (0 conns)", f'{hg["idle_0_rss_mb"]:.2f} MB', hg["idle_0_rss_mb"], ""),
+                    ("Go 1.27 net/http (10k conns)", f'{hg["peak_rss_mb"]:.2f} MB', hg["peak_rss_mb"], "is-go"),
+                ],
+            ),
+            bar_card(
+                "C10K Live-Heap Tail-Latency &amp; GC Spike (500k Live Objs, 1.2M Reqs)",
+                "Worst-case max latency spike in &micro;s (lower is tighter &middot; exact checksum)",
+                [
+                    ("Taut P99.99 (Perceus RC)", f'{tt["p9999_ns"]/1000.0:.2f} &micro;s ({tg["p9999_ns"]/tt["p9999_ns"]:.1f}&times; lower)', tt["p9999_ns"] / 1000.0, "is-taut"),
+                    ("Taut Max Spike", f'{tt["max_ns"]/1000.0:.1f} &micro;s ({tg["max_ns"]/tt["max_ns"]:.1f}&times; lower)', tt["max_ns"] / 1000.0, "is-c"),
+                    ("Go 1.27 P99.99", f'{tg["p9999_ns"]/1000.0:.1f} &micro;s', tg["p9999_ns"] / 1000.0, ""),
+                    ("Go 1.27 Max GC Spike", f'{tg["max_ns"]/1000.0:.1f} &micro;s', tg["max_ns"] / 1000.0, "is-go"),
+                ],
+            ),
+            '            </div>',
+            '            <div class="table-wrapper" tabindex="0" role="region" aria-label="Taut vs Go low-concurrency RSS, C10K HTTP, GC jitter and C50K parallel tasks" style="margin-top:1rem;">',
+            '              <table class="data-table stack-mobile">',
+            '                <thead><tr><th>Workload</th><th class="num-col">Taut (-O3)</th><th class="num-col">Go 1.27</th><th>Taut Advantage</th></tr></thead>',
+            '                <tbody>',
+            f'                  <tr class="highlight-row"><td data-label="Workload"><strong>HTTP Binary &amp; Low RSS (0 / 100 conns)</strong></td><td data-label="Taut" class="num-col"><strong>{ht["binary_kb"]:.1f} KB</strong> &middot; {ht["idle_0_rss_mb"]:.2f} / {ht["low_100_rss_mb"]:.2f} MB</td><td data-label="Go" class="num-col">{hg["binary_kb"]:.1f} KB &middot; {hg["idle_0_rss_mb"]:.2f} / {hg["low_100_rss_mb"]:.2f} MB</td><td data-label="Advantage"><strong>{hg["binary_kb"]/ht["binary_kb"]:.0f}&times; smaller</strong> &middot; <strong>{hg["idle_0_rss_mb"]/ht["idle_0_rss_mb"]:.1f}&times;&ndash;{hg["low_100_rss_mb"]/ht["low_100_rss_mb"]:.1f}&times; lower RSS</strong></td></tr>',
+            f'                  <tr class="highlight-row"><td data-label="Workload"><strong>C10K HTTP (10,000 live conns, 50k reqs)</strong></td><td data-label="Taut" class="num-col"><strong>{ht["peak_rss_mb"]:.2f} MB</strong> &middot; <strong>{ht["c10k"]["qps"]:,.0f} req/s</strong> &middot; P99 {ht["c10k"]["p99_us"]/1000.0:.1f} ms</td><td data-label="Go" class="num-col">{hg["peak_rss_mb"]:.2f} MB &middot; {hg["c10k"]["qps"]:,.0f} req/s &middot; P99 {hg["c10k"]["p99_us"]/1000.0:.1f} ms</td><td data-label="Advantage"><strong>{hg["peak_rss_mb"]/ht["peak_rss_mb"]:.1f}&times; lower RSS</strong> &middot; <strong>{ht["c10k"]["qps"]/hg["c10k"]["qps"]:.2f}&times; QPS</strong> &middot; <strong>{hg["c10k"]["p99_us"]/ht["c10k"]["p99_us"]:.1f}&times; lower P99</strong></td></tr>',
+            f'                  <tr><td data-label="Workload"><strong>C10K Live-Heap (500k objs, 1.2M reqs)</strong></td><td data-label="Taut" class="num-col">P99.99 <strong>{tt["p9999_ns"]/1000.0:.2f} &micro;s</strong> &middot; Max <strong>{tt["max_ns"]/1000.0:.1f} &micro;s</strong></td><td data-label="Go" class="num-col">P99.99 {tg["p9999_ns"]/1000.0:.1f} &micro;s &middot; Max {tg["max_ns"]/1000.0:.1f} &micro;s</td><td data-label="Advantage"><strong>{tg["p9999_ns"]/tt["p9999_ns"]:.1f}&times; lower P99.99</strong> &middot; <strong>{tg["max_ns"]/tt["max_ns"]:.1f}&times; lower max GC spike</strong></td></tr>',
+            f'                  <tr><td data-label="Workload"><strong>C50K Parallel Tasks (50,000 tasks)</strong></td><td data-label="Taut" class="num-col"><strong>{pt["elapsed_us"]/1000.0:.2f} ms</strong> &middot; <strong>{pt["peak_rss_mb"]:.2f} MB</strong></td><td data-label="Go" class="num-col">{pg["elapsed_us"]/1000.0:.2f} ms &middot; {pg["peak_rss_mb"]:.2f} MB</td><td data-label="Advantage"><strong>{pg["elapsed_us"]/pt["elapsed_us"]:.2f}&times; faster</strong> &middot; <strong>{pg["peak_rss_mb"]/pt["peak_rss_mb"]:.2f}&times; lower RSS</strong></td></tr>',
+            '                </tbody>',
+            '              </table>',
+            '            </div>',
+        ])
+        c10k_row = (
+            f'                  <tr class="highlight-row"><td data-label="Workload"><strong>C10K+ vs Go (RSS &amp; Jitter)</strong></td>'
+            f'<td data-label="Model"><code>benchmarks/concurrency/</code> (10k conns / 50k tasks)</td>'
+            f'<td data-label="Parity">0 errors &middot; exact checksums &middot; <code>live=0</code></td>'
+            f'<td data-label="Cold" class="num-col">{tt["p9999_ns"]/1000.0:.2f} &micro;s P99.99</td>'
+            f'<td data-label="Warm" class="num-col"><strong>{ht["c10k"]["qps"]:,.0f} req/s</strong> ({ht["c10k"]["qps"]/hg["c10k"]["qps"]:.2f}&times; Go)</td>'
+            f'<td data-label="Size" class="num-col"><strong>{ht["peak_rss_mb"]:.2f} MB</strong> (vs {hg["peak_rss_mb"]:.1f} MB)</td>'
+            f'<td data-label="Comparison"><strong>{hg["peak_rss_mb"]/ht["peak_rss_mb"]:.1f}&times; lower C10K RSS</strong> &middot; <strong>{tg["max_ns"]/tt["max_ns"]:.1f}&times; lower GC spike</strong> &middot; <strong>{pg["elapsed_us"]/pt["elapsed_us"]:.2f}&times; C50K</strong></td></tr>'
+        )
+
     full_table = "\n".join([
         '            <div class="table-wrapper" tabindex="0" role="region" aria-label="Full systems, compiler, formal verification, GPU, Python and AI benchmarks">',
         '              <table class="data-table stack-mobile">',
@@ -1017,6 +1072,7 @@ def render_index_benchmarks(perf: dict) -> dict[str, str]:
         '                </thead>',
         '                <tbody>',
         f'                  <tr class="highlight-row"><td data-label="Workload"><strong>CPU + Stdlib (16x)</strong></td><td data-label="Model"><code>benchmarks/</code> (Core 9 + 7 Containers)</td><td data-label="Parity">Exact checksums · <strong>{fc_b["zero_annotation_proofs"]:,}</strong> auto proofs · <code>live=0</code></td><td data-label="Cold" class="num-col">{comp["per_lang_ms"]["taut_check"]["median_ms"]:.1f} ms check</td><td data-label="Warm" class="num-col"><strong>{1.0 / a16["taut_vs_c_geomean"]:.2f}&times; faster than C</strong> ({1.0 / c7["taut_vs_c_geomean"]:.2f}&times; containers)</td><td data-label="Size" class="num-col">{bs["taut"]["min_kb"]:.1f}&ndash;{bs["taut"]["max_kb"]:.1f} KB (med {bs["taut"]["median_kb"]:.1f})</td><td data-label="Comparison"><strong>{1.0 / a16["taut_vs_rust_geomean"]:.2f}&times; faster than Rust</strong> · <strong>{1.0 / a16["taut_vs_go_geomean"]:.2f}&times; faster than Go</strong> · HTTP C10K {http_app["size_kb"]:.1f} KB</td></tr>',
+        *([c10k_row] if c10k_row else []),
         f'                  <tr class="highlight-row"><td data-label="Workload"><strong>Metal Tile-IR GPU</strong></td><td data-label="Model"><code>tile_*_generated.h</code> (Apple M4 Max)</td><td data-label="Parity">err <code>0.0000</code> GEMM / <code>0.00002</code> FlashAttn-2</td><td data-label="Cold" class="num-col">{gemm2k["taut_ms"]:.2f} ms (2048&sup3;)</td><td data-label="Warm" class="num-col"><strong>{gemm2k["taut_tflops"]:.2f} TFLOPS</strong> GEMM · <strong>{fa128["tflops"]:.2f}</strong> FlashAttn-2</td><td data-label="Size" class="num-col">{rms["gbps"]:.1f} / {q4["gbps"]:.1f} GB/s</td><td data-label="Comparison"><strong>{gemm2k["pct_of_mps"]:.1f}% of Apple MPS</strong> · <strong>{rms["gbps"]/546.0*100.0:.1f}% BW</strong> RMSNorm · CUDA SM89/90/120</td></tr>',
         f'                  <tr><td data-label="Workload"><strong>Python 3.14t No-GIL</strong></td><td data-label="Model"><code>--export python</code> (PEP 703 + PEP 517)</td><td data-label="Parity"><code>gil_not_used=True</code> · <code>live=0</code></td><td data-label="Cold" class="num-col">{py["extension_build_ms"]:.0f} ms build</td><td data-label="Warm" class="num-col"><strong>{py["compute_1t_speedup_vs_python"]:.1f}&times;</strong> 1T · <strong>{py["scaling_compute"]["8"]["scaling_vs_1t"]:.2f}&times;</strong> 8T</td><td data-label="Size" class="num-col">{py["extension_so_kb"]:.1f} KB <code>.so</code></td><td data-label="Comparison"><strong>{py["dot_f64_speedup_vs_python"]:.1f}&times;</strong> zero-copy dot · self-contained <code>pyproject.toml</code> wheel</td></tr>',
         '                  <tr><td data-label="Workload"><strong>LLM Serving (B=16)</strong></td><td data-label="Model"><code>Llama-3.2-1B-Q8</code> (Pure-Taut Metal)</td><td data-label="Parity">100% char-identical SSE</td><td data-label="Cold" class="num-col">574 ms</td><td data-label="Warm" class="num-col"><strong>612.9 tok/s</strong> (415+ Q4_0 1-req)</td><td data-label="Size" class="num-col">315 MiB</td><td data-label="Comparison"><strong>1.47&times; faster</strong> &amp; <strong>5.5&times; lower RSS</strong> than <code>llama.cpp</code></td></tr>',
@@ -1033,6 +1089,7 @@ def render_index_benchmarks(perf: dict) -> dict[str, str]:
     return {
         "BENCH_INTRO": intro_html,
         "BENCH_CPU_CARDS": cpu_cards,
+        "BENCH_C10K_GO_PANEL": c10k_panel,
         "BENCH_GPU_PYTHON_PANEL": gpu_python_panel,
         "BENCH_FULL_TABLE": full_table,
     }
@@ -1050,10 +1107,21 @@ def render_readme_blocks(perf: dict, std_ns: list[dict]) -> tuple[str, str]:
     fa128 = [f for f in gpu["flash_attn_f16"] if f["shape"].endswith("128")][0]
     rms = gpu["rmsnorm_f32"]
 
-    perf_md = "\n".join([
+    perf_lines = [
         f'- **Zero-Annotation Automatic Safety + Faster-than-C Performance ([`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md) · [Issue #86]({REPO_URL}/issues/86))**: Geometric mean **{1.0 / a16["taut_vs_c_geomean"]:.2f}× faster than C (`clang -O3`, {a16["taut_vs_c_geomean"]:.2f}× runtime)**, **{1.0 / a16["taut_vs_rust_geomean"]:.2f}× faster than Rust (`-O3`)**, and **{1.0 / a16["taut_vs_go_geomean"]:.2f}× faster than Go** across **all {a16["count"]} CPU, stdlib container (`{1.0 / c7["taut_vs_c_geomean"]:.2f}×` faster than C), and zero-GC cyclic-graph workloads** on Apple M4 Max with **{bs["taut"]["min_kb"]:.1f}–{bs["taut"]["max_kb"]:.1f} KB** native binaries (median `{bs["taut"]["median_kb"]:.1f} KB`), `live_objects = 0`, and **{fc_b["zero_annotation_proofs"]:,} automatic safety proofs at `0.00%` annotations** ({fc_b["bounds_checks_elided"]} bounds checks elided, {fc_b["overflow_free_ops"]} `nsw` overflow-free ops, plus {fc_s["farkas_kernel_audited"]} in-process `FarkasUnsat` kernel-audited stdlib bounds).',
-        f'- **Hardware-Ceiling GPU Tile-IR & PEP 703 Free-Threaded Python 3.14t**: Compiler-generated Metal Tile-IR achieves **{gemm2k["taut_tflops"]:.2f} TFLOPS FP16 GEMM ({gemm2k["pct_of_mps"]:.1f}% of Apple MPS)**, **{fa128["tflops"]:.2f} TFLOPS Causal FlashAttention-2**, and **{rms["gbps"]:.1f} GB/s fused RMSNorm ({rms["gbps"] / 546.0 * 100.0:.1f}% BW)** alongside CUDA SM89/SM90/SM120 codegen & persistent hardware autotune cache; `taut build --export python` builds self-contained **PEP 517 wheels** and **PEP 703 No-GIL** extensions (**{py["compute_1t_speedup_vs_python"]:.1f}×** 1T vs Pure Python, **{py["scaling_compute"]["8"]["scaling_vs_1t"]:.2f}×** 8-thread scaling, **{py["dot_f64_speedup_vs_python"]:.1f}×** zero-copy dot).',
-    ])
+    ]
+    c10k = perf.get("c10k_vs_go")
+    if isinstance(c10k, dict) and "http_c10k" in c10k:
+        ht, hg = c10k["http_c10k"]["taut"], c10k["http_c10k"]["go"]
+        tt, tg = c10k["live_heap_tail_latency"]["taut"], c10k["live_heap_tail_latency"]["go"]
+        pt, pg = c10k["c50k_parallel_tasks"]["taut"], c10k["c50k_parallel_tasks"]["go"]
+        perf_lines.append(
+            f'- **Low-Concurrency RSS & C10K+ Concurrency / Tail-Latency vs Go ([`benchmarks/concurrency/`](benchmarks/concurrency/README.md))**: **{hg["idle_0_rss_mb"]/ht["idle_0_rss_mb"]:.1f}× lower Idle RSS** (`{ht["idle_0_rss_mb"]:.2f} MB` vs Go `{hg["idle_0_rss_mb"]:.2f} MB`), **{hg["peak_rss_mb"]/ht["peak_rss_mb"]:.1f}× lower C10K Peak RSS** across 10,000 live Keep-Alive TCP sockets (`{ht["peak_rss_mb"]:.2f} MB` vs Go `{hg["peak_rss_mb"]:.2f} MB`) at **{ht["c10k"]["qps"]/hg["c10k"]["qps"]:.2f}× higher QPS** (`{ht["c10k"]["qps"]:,.0f}` vs `{hg["c10k"]["qps"]:,.0f} req/s`) and **{hg["c10k"]["p99_us"]/ht["c10k"]["p99_us"]:.1f}× lower P99**, **{tg["p9999_ns"]/tt["p9999_ns"]:.1f}× lower live-heap P99.99** & **{tg["max_ns"]/tt["max_ns"]:.1f}× lower worst-case GC spike** (`{tt["max_ns"]/1000.0:.1f} µs` vs `{tg["max_ns"]/1000.0:.1f} µs` over 500k live objs), and **{pg["elapsed_us"]/pt["elapsed_us"]:.2f}× faster C50K parallel tasks** (`{pt["elapsed_us"]/1000.0:.2f} ms` vs `{pg["elapsed_us"]/1000.0:.2f} ms`).'
+        )
+    perf_lines.append(
+        f'- **Hardware-Ceiling GPU Tile-IR & PEP 703 Free-Threaded Python 3.14t**: Compiler-generated Metal Tile-IR achieves **{gemm2k["taut_tflops"]:.2f} TFLOPS FP16 GEMM ({gemm2k["pct_of_mps"]:.1f}% of Apple MPS)**, **{fa128["tflops"]:.2f} TFLOPS Causal FlashAttention-2**, and **{rms["gbps"]:.1f} GB/s fused RMSNorm ({rms["gbps"] / 546.0 * 100.0:.1f}% BW)** alongside CUDA SM89/SM90/SM120 codegen & persistent hardware autotune cache; `taut build --export python` builds self-contained **PEP 517 wheels** and **PEP 703 No-GIL** extensions (**{py["compute_1t_speedup_vs_python"]:.1f}×** 1T vs Pure Python, **{py["scaling_compute"]["8"]["scaling_vs_1t"]:.2f}×** 8-thread scaling, **{py["dot_f64_speedup_vs_python"]:.1f}×** zero-copy dot).'
+    )
+    perf_md = "\n".join(perf_lines)
 
     total_ns = len(std_ns)
     total_mods = sum(len(x["modules"]) for x in std_ns)

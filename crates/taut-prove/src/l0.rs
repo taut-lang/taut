@@ -452,6 +452,10 @@ pub struct L0Env {
     /// Functions explicitly revealed via `reveal(fn_name)` in the active proof scope,
     /// overriding `@verify.opaque` for L0 CTFE as well as SMT.
     pub revealed_fns: BTreeSet<String>,
+    /// Functions in the current function's recursive / mutually-recursive call-graph SCC.
+    /// L0 MUST NEVER assume `ensures` or refined return types for calls inside this set
+    /// (soundness: recursive hypotheses may only be assumed after proving termination).
+    pub rec_cycle_fns: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1790,6 +1794,9 @@ impl L0Env {
             }
         }
 
+        if self.rec_cycle_fns.contains(&fdecl.name) {
+            return None;
+        }
         // 1. Return type alias refinement predicate
         if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) = &fdecl.ret_ty {
             if let Some(alias) = self.type_aliases.get(rty) {
@@ -2249,72 +2256,78 @@ impl L0Env {
             }
             ExprKind::Binary { op, left, right } => {
                 if let Some(v) = expr_var_name(left, self_var) {
+                    let v_is_float = !self.ints.contains_key(&v)
+                        && (self.float_precisions.contains_key(&v)
+                            || self.floats.contains_key(&v)
+                            || self.expr_is_float(right, self_var));
                     let v_sk = self.float_precisions.get(&v).copied();
-                    if matches!(v_sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
-                        return;
-                    }
-                    if let Some((r0_raw, r1_raw)) = self.eval_abs_float_with_prec(right, self_var, v_sk) {
-                        // In `Float32` comparisons (`x <= 16777219.0`), runtime rounds the RHS
-                        // literal to `f32` (`16777220.0_f32`) BEFORE comparing; ensure outward
-                        // rounding in `f32` so `x <= 16777219.0` records upper bound `16777220.0`!
-                        let (r0, r1) = if v_sk == Some(ScalarKind::F32) {
-                            (f64_to_f32_down(r0_raw) as f64, f64_to_f32_up(r1_raw) as f64)
-                        } else {
-                            (r0_raw, r1_raw)
-                        };
-                        let (cur_lo, cur_hi) = self.floats.get(&v).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-                        let (nlo, nhi) = match op {
-                            BinOp::Ge | BinOp::Gt => {
-                                if (*op == BinOp::Gt && r0 >= 0.0) || (*op == BinOp::Ge && r0 > 0.0) {
-                                    self.nonzero_floats.insert(v.clone());
+                    if v_is_float && !matches!(v_sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
+                        if let Some((r0_raw, r1_raw)) = self.eval_abs_float_with_prec(right, self_var, v_sk) {
+                            // In `Float32` comparisons (`x <= 16777219.0`), runtime rounds the RHS
+                            // literal to `f32` (`16777220.0_f32`) BEFORE comparing; ensure outward
+                            // rounding in `f32` so `x <= 16777219.0` records upper bound `16777220.0`!
+                            let (r0, r1) = if v_sk == Some(ScalarKind::F32) {
+                                (f64_to_f32_down(r0_raw) as f64, f64_to_f32_up(r1_raw) as f64)
+                            } else {
+                                (r0_raw, r1_raw)
+                            };
+                            let (cur_lo, cur_hi) = self.floats.get(&v).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+                            let (nlo, nhi) = match op {
+                                BinOp::Ge | BinOp::Gt => {
+                                    if (*op == BinOp::Gt && r0 >= 0.0) || (*op == BinOp::Ge && r0 > 0.0) {
+                                        self.nonzero_floats.insert(v.clone());
+                                    }
+                                    (cur_lo.max(r0), cur_hi)
                                 }
-                                (cur_lo.max(r0), cur_hi)
-                            }
-                            BinOp::Le | BinOp::Lt => {
-                                if (*op == BinOp::Lt && r1 <= 0.0) || (*op == BinOp::Le && r1 < 0.0) {
-                                    self.nonzero_floats.insert(v.clone());
+                                BinOp::Le | BinOp::Lt => {
+                                    if (*op == BinOp::Lt && r1 <= 0.0) || (*op == BinOp::Le && r1 < 0.0) {
+                                        self.nonzero_floats.insert(v.clone());
+                                    }
+                                    (cur_lo, cur_hi.min(r1))
                                 }
-                                (cur_lo, cur_hi.min(r1))
+                                BinOp::Eq => (cur_lo.max(r0), cur_hi.min(r1)),
+                                _ => (cur_lo, cur_hi),
+                            };
+                            if nlo <= nhi {
+                                self.floats.insert(v, (nlo, nhi));
                             }
-                            BinOp::Eq => (cur_lo.max(r0), cur_hi.min(r1)),
-                            _ => (cur_lo, cur_hi),
-                        };
-                        if nlo <= nhi {
-                            self.floats.insert(v, (nlo, nhi));
+                            return;
                         }
-                        return;
                     }
                 }
                 if let Some(v) = expr_var_name(right, self_var) {
+                    let v_is_float = !self.ints.contains_key(&v)
+                        && (self.float_precisions.contains_key(&v)
+                            || self.floats.contains_key(&v)
+                            || self.expr_is_float(left, self_var));
                     let v_sk = self.float_precisions.get(&v).copied();
-                    if matches!(v_sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
-                        return;
-                    }
-                    if let Some((l0_raw, l1_raw)) = self.eval_abs_float_with_prec(left, self_var, v_sk) {
-                        let (l0, l1) = if v_sk == Some(ScalarKind::F32) {
-                            (f64_to_f32_down(l0_raw) as f64, f64_to_f32_up(l1_raw) as f64)
-                        } else {
-                            (l0_raw, l1_raw)
-                        };
-                        let (cur_lo, cur_hi) = self.floats.get(&v).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-                        let (nlo, nhi) = match op {
-                            BinOp::Le | BinOp::Lt => {
-                                if (*op == BinOp::Lt && l0 >= 0.0) || (*op == BinOp::Le && l0 > 0.0) {
-                                    self.nonzero_floats.insert(v.clone());
+                    if v_is_float && !matches!(v_sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
+                        if let Some((l0_raw, l1_raw)) = self.eval_abs_float_with_prec(left, self_var, v_sk) {
+                            let (l0, l1) = if v_sk == Some(ScalarKind::F32) {
+                                (f64_to_f32_down(l0_raw) as f64, f64_to_f32_up(l1_raw) as f64)
+                            } else {
+                                (l0_raw, l1_raw)
+                            };
+                            let (cur_lo, cur_hi) = self.floats.get(&v).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+                            let (nlo, nhi) = match op {
+                                BinOp::Le | BinOp::Lt => {
+                                    if (*op == BinOp::Lt && l0 >= 0.0) || (*op == BinOp::Le && l0 > 0.0) {
+                                        self.nonzero_floats.insert(v.clone());
+                                    }
+                                    (cur_lo.max(l0), cur_hi)
                                 }
-                                (cur_lo.max(l0), cur_hi)
-                            }
-                            BinOp::Ge | BinOp::Gt => {
-                                if (*op == BinOp::Gt && l1 <= 0.0) || (*op == BinOp::Ge && l1 < 0.0) {
-                                    self.nonzero_floats.insert(v.clone());
+                                BinOp::Ge | BinOp::Gt => {
+                                    if (*op == BinOp::Gt && l1 <= 0.0) || (*op == BinOp::Ge && l1 < 0.0) {
+                                        self.nonzero_floats.insert(v.clone());
+                                    }
+                                    (cur_lo, cur_hi.min(l1))
                                 }
-                                (cur_lo, cur_hi.min(l1))
+                                BinOp::Eq => (cur_lo.max(l0), cur_hi.min(l1)),
+                                _ => (cur_lo, cur_hi),
+                            };
+                            if nlo <= nhi {
+                                self.floats.insert(v, (nlo, nhi));
                             }
-                            BinOp::Eq => (cur_lo.max(l0), cur_hi.min(l1)),
-                            _ => (cur_lo, cur_hi),
-                        };
-                        if nlo <= nhi {
-                            self.floats.insert(v, (nlo, nhi));
                         }
                     }
                 }
@@ -3002,25 +3015,28 @@ impl L0Env {
                             return AbsInt::exact(v);
                         }
                     }
-                    // 2. Otherwise use callee return-type refinement & `ensures` summary bounds on `result`!
+                    // 2. Otherwise use callee return-type refinement & `ensures` summary bounds on `result`
+                    // (strictly gated outside the caller's recursive SCC to prevent circular soundness bugs!).
                     if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
-                        let mut summary_env = L0Env {
-                            pure_fns: self.pure_fns.clone(),
-                            pure_fn_overloads: self.pure_fn_overloads.clone(),
-                            type_aliases: self.type_aliases.clone(),
-                            ..Default::default()
-                        };
-                        if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) = &fdecl.ret_ty {
-                            if let Some(alias) = self.type_aliases.get(rty) {
-                                if let Some(pred) = instantiate_alias_predicate(alias, rargs) {
-                                    summary_env.assume_expr(&pred, Some("result"));
+                        if !self.rec_cycle_fns.contains(&fdecl.name) {
+                            let mut summary_env = L0Env {
+                                pure_fns: self.pure_fns.clone(),
+                                pure_fn_overloads: self.pure_fn_overloads.clone(),
+                                type_aliases: self.type_aliases.clone(),
+                                ..Default::default()
+                            };
+                            if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) = &fdecl.ret_ty {
+                                if let Some(alias) = self.type_aliases.get(rty) {
+                                    if let Some(pred) = instantiate_alias_predicate(alias, rargs) {
+                                        summary_env.assume_expr(&pred, Some("result"));
+                                    }
                                 }
                             }
+                            for ens in &fdecl.ensures {
+                                summary_env.assume_expr(ens, Some("result"));
+                            }
+                            return summary_env.get_int("result");
                         }
-                        for ens in &fdecl.ensures {
-                            summary_env.assume_expr(ens, Some("result"));
-                        }
-                        return summary_env.get_int("result");
                     }
                     // 3. Higher-order function value call `f(args)` -> apply declared return refinement!
                     if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) =

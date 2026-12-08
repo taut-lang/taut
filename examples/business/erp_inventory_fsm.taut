@@ -1,0 +1,84 @@
+// Hero Case · Business / ERP: Inventory Conservation + Scoped Forward Proof `assert { ...; P }`
+//
+// Shows how everyday ERP/WMS business logic enforces stock conservation (`avail + reserved + shipped == total`)
+// and proves bounded promotional pricing with 0-byte erased forward proof blocks `assert { ...; P }`.
+//
+// Run: taut test examples/business/erp_inventory_fsm.taut
+
+pub record WarehouseStock {
+    avail    Int
+    reserved Int
+    shipped  Int
+    total    Int
+} where avail >= 0 && reserved >= 0 && shipped >= 0 &&
+    avail + reserved + shipped == total
+
+impl WarehouseStock {
+    pub pure fn new(initial Int) WarehouseStock
+        requires initial >= 0
+        ensures result.avail == initial
+        ensures result.reserved == 0
+        ensures result.shipped == 0
+        ensures result.total == initial
+    {
+        WarehouseStock { avail = initial, reserved = 0, shipped = 0, total = initial }
+    }
+
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+        ensures self.avail == old(self.avail) - qty
+        ensures self.reserved == old(self.reserved) + qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+
+    pub fn cancel_reservation(inout self, qty Int)
+        requires qty > 0 && qty <= self.reserved
+        ensures self.avail == old(self.avail) + qty
+        ensures self.reserved == old(self.reserved) - qty
+    {
+        self.reserved -= qty
+        self.avail += qty
+    }
+
+    pub fn ship(inout self, qty Int)
+        requires qty > 0 && qty <= self.reserved
+        ensures self.reserved == old(self.reserved) - qty
+        ensures self.shipped == old(self.shipped) + qty
+    {
+        self.reserved -= qty
+        self.shipped += qty
+    }
+}
+
+pub pure fn apply_discount_cents(unit_cents Int, discount_pct Int) Int
+    requires unit_cents >= 0 && unit_cents <= 1000000
+    requires discount_pct >= 0 && discount_pct <= 100
+    ensures result >= 0 && result <= unit_cents
+{
+    let final_cents = unit_cents * (100 - discount_pct) / 100
+    assert {
+        let keep_pct = 100 - discount_pct
+        assert keep_pct >= 0 && keep_pct <= 100
+        assert unit_cents * keep_pct <= unit_cents * 100
+        final_cents <= unit_cents
+    }
+    final_cents
+}
+
+@test
+fn test_erp_stock_lifecycle_and_discount_bounds() {
+    var stock = WarehouseStock.new(500)
+    stock.reserve(120)
+    stock.cancel_reservation(20)
+    stock.ship(100)
+    assert stock.avail == 400
+    assert stock.reserved == 0
+    assert stock.shipped == 100
+    assert stock.avail + stock.reserved + stock.shipped == 500
+
+    assert apply_discount_cents(25000, 15) == 21250
+    assert apply_discount_cents(25000, 100) == 0
+    assert apply_discount_cents(25000, 0) == 25000
+}

@@ -529,7 +529,7 @@ typedef struct {
     uint8_t* data;
     size_t len;
     size_t cap;
-    uint8_t inline_buf[128];
+    uint8_t inline_buf[256];
 } TautBuf;
 
 #if defined(TAUT_THREAD_SAFE) && !defined(TAUT_LLI_MODE)

@@ -10,7 +10,7 @@
 
 use crate::dep_kernel::{DefDecl, EnvEntry, KernelEnv, Level, LocalCtx, Term};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
 // =================================================================================================
@@ -389,11 +389,20 @@ impl<'a> TacticEngine<'a> {
         }
         *pos += 1;
         if let Ok(n) = tok.parse::<u32>() {
+            if n > 64 {
+                return Err(format!(
+                    "Nat literal `{}` exceeds De Bruijn Peano encoding limit (64) — fail-closed",
+                    n
+                ));
+            }
             let mut t = Term::c("Nat.zero");
-            for _ in 0..n.min(64) {
+            for _ in 0..n {
                 t = Term::app(Term::c("Nat.succ"), t);
             }
             return Ok(t);
+        }
+        if tok == "succ" {
+            return Ok(Term::c("Nat.succ"));
         }
         if tok == "Prop" {
             return Ok(Term::prop());
@@ -1011,9 +1020,71 @@ impl<'a> TacticEngine<'a> {
         if h_expr.is_empty() {
             return Err("`rewrite` requires an equality hypothesis".into());
         }
-        let h_term = self.parse_term_in_goal(&g, &h_expr)?;
-        let h_ty = self.env.infer_type(&g.ctx, &h_term).map_err(|e| e.0)?;
-        let h_w = self.env.whnf(&g.ctx, &h_ty).map_err(|e| e.0)?;
+        let mut h_term = self.parse_term_in_goal(&g, &h_expr)?;
+        let h_ty_raw = self.env.infer_type(&g.ctx, &h_term).map_err(|e| e.0)?;
+        let mut h_w = self.env.whnf(&g.ctx, &h_ty_raw).map_err(|e| e.0)?;
+
+        // Normalize target once so rewrite can match BOTH folded (`nat_add a b`) and unfolded
+        // (`nat_add (succ k) b ~> succ (nat_add k b)`) forms!
+        let norm_target = self.whnf_deep_eq(&g.ctx, &g.target);
+
+        // If `h_term` is a universally quantified equality lemma `∀ (x1 : T1) ... (xk : Tk), Eq A lhs rhs`,
+        // automatically instantiate its leading binders by matching `lhs` (or `rhs` for `<-`) against
+        // subterms of `g.target` (first folded, then WHNF-unfolded)!
+        if matches!(h_w, Term::Pi(_, _, _)) {
+            let mut meta_ids: Vec<u64> = Vec::new();
+            let mut meta_tys: Vec<Term> = Vec::new();
+            let mut cur_ty = h_w.clone();
+            let mut base_meta = 800_000 + (self.next_goal_id as u64) * 16;
+            while let Term::Pi(_, dom, cod) = cur_ty {
+                let mid = base_meta;
+                base_meta += 1;
+                meta_ids.push(mid);
+                meta_tys.push(*dom);
+                cur_ty = self
+                    .env
+                    .whnf(&g.ctx, &cod.instantiate(&Term::FVar(mid)))
+                    .unwrap_or_else(|_| cod.instantiate(&Term::FVar(mid)));
+            }
+            let (phead, pargs) = cur_ty.split_app();
+            if matches!(phead, Term::Const(c, _) if c == "Eq") && pargs.len() == 3 {
+                let pat = if rev { pargs[2] } else { pargs[1] };
+                let meta_set: BTreeSet<u64> = meta_ids.iter().copied().collect();
+                let mut found_inst: Option<Vec<Term>> = None;
+                for search_root in [&g.target, &norm_target] {
+                    if let Some(bindings) =
+                        find_pattern_instantiation(self.env, &g.ctx, pat, search_root, &meta_set)
+                    {
+                        if meta_ids.iter().all(|id| bindings.contains_key(id)) {
+                            let args_vec: Vec<Term> =
+                                meta_ids.iter().map(|id| bindings[id].clone()).collect();
+                            let cand = Term::apps(h_term.clone(), args_vec.clone());
+                            if let Ok(cty) = self.env.infer_type(&g.ctx, &cand) {
+                                if let Ok(cw) = self.env.whnf(&g.ctx, &cty) {
+                                    let (ch, ca) = cw.split_app();
+                                    if matches!(ch, Term::Const(c, _) if c == "Eq") && ca.len() == 3 {
+                                        h_term = cand;
+                                        h_w = cw;
+                                        found_inst = Some(args_vec);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if found_inst.is_none() {
+                    let _ = meta_tys;
+                    return Err(format!(
+                        "`rewrite {}`: could not infer arguments for quantified equality lemma against `{}` (try explicit args like `rewrite ({} ...)`)",
+                        h_expr,
+                        g.display().target,
+                        h_expr
+                    ));
+                }
+            }
+        }
+
         let (head, eargs) = h_w.split_app();
         let Term::Const(cname, levels) = head else {
             return Err(format!("`rewrite {}`: expected an `Eq` proof", h_expr));
@@ -1026,8 +1097,6 @@ impl<'a> TacticEngine<'a> {
         let lhs = eargs[1].clone();
         let rhs = eargs[2].clone();
 
-        // Normalize target once so rewrite can match unfolded definitions (e.g. `nat_add (succ k) 0 ~> succ (nat_add k 0)`!)
-        let norm_target = self.whnf_deep_eq(&g.ctx, &g.target);
         let (from, to, eq_proof) = if rev {
             // `rewrite <- h` replaces `rhs` with `lhs` using `h : Eq A lhs rhs` directly via `Eq.rec`!
             (rhs.clone(), lhs.clone(), h_term)
@@ -1059,19 +1128,28 @@ impl<'a> TacticEngine<'a> {
             (lhs.clone(), rhs.clone(), sym_h)
         };
 
-        // Abstract every occurrence of `from` in `norm_target` as a fresh FVar `r_fv`
-        // (matching BOTH syntactic identity AND definitional equality so unfolded recursor
-        // subterms like `Nat.rec ... k` match `nat_add k Nat.zero`!).
+        // Abstract every occurrence of `from` first in folded `g.target`, and if not found,
+        // in WHNF-unfolded `norm_target` (matching BOTH syntactic identity AND definitional equality!).
         let r_fv = 900_000 + self.next_goal_id as u64;
         let mut replaced_count = 0usize;
-        let abstracted = replace_subterm_with_fvar(
+        let mut abstracted = replace_subterm_with_fvar(
             self.env,
             &g.ctx,
-            &norm_target,
+            &g.target,
             &from,
             r_fv,
             &mut replaced_count,
         );
+        if replaced_count == 0 {
+            abstracted = replace_subterm_with_fvar(
+                self.env,
+                &g.ctx,
+                &norm_target,
+                &from,
+                r_fv,
+                &mut replaced_count,
+            );
+        }
         if replaced_count == 0 {
             return Err(format!(
                 "`rewrite`: pattern `{}` not found in goal `{}`",
@@ -1115,15 +1193,76 @@ impl<'a> TacticEngine<'a> {
         Ok(())
     }
 
+    fn simplify_nat_term(&self, ctx: &LocalCtx, t: &Term) -> Term {
+        match t {
+            Term::App(_, _) => {
+                let (head, args) = t.split_app();
+                let s_args: Vec<Term> = args
+                    .iter()
+                    .map(|a| self.simplify_nat_term(ctx, a))
+                    .collect();
+                if let Term::Const(c, _) = head {
+                    if c == "nat_add" && s_args.len() == 2 {
+                        match &s_args[0] {
+                            Term::Const(z, _) if z == "Nat.zero" => return s_args[1].clone(),
+                            Term::App(sf, inner)
+                                if matches!(sf.as_ref(), Term::Const(s, _) if s == "Nat.succ") =>
+                            {
+                                let rec = self.simplify_nat_term(
+                                    ctx,
+                                    &Term::apps(
+                                        Term::c("nat_add"),
+                                        [inner.as_ref().clone(), s_args[1].clone()],
+                                    ),
+                                );
+                                return Term::app(Term::c("Nat.succ"), rec);
+                            }
+                            _ => return Term::apps(head.clone(), s_args),
+                        }
+                    }
+                    if c == "nat_mul" && s_args.len() == 2 {
+                        match &s_args[0] {
+                            Term::Const(z, _) if z == "Nat.zero" => return Term::c("Nat.zero"),
+                            Term::App(sf, inner)
+                                if matches!(sf.as_ref(), Term::Const(s, _) if s == "Nat.succ") =>
+                            {
+                                let prod = self.simplify_nat_term(
+                                    ctx,
+                                    &Term::apps(
+                                        Term::c("nat_mul"),
+                                        [inner.as_ref().clone(), s_args[1].clone()],
+                                    ),
+                                );
+                                return self.simplify_nat_term(
+                                    ctx,
+                                    &Term::apps(Term::c("nat_add"), [prod, s_args[1].clone()]),
+                                );
+                            }
+                            _ => return Term::apps(head.clone(), s_args),
+                        }
+                    }
+                }
+                let s_head = self.simplify_nat_term(ctx, head);
+                Term::apps(s_head, s_args)
+            }
+            other => other.clone(),
+        }
+    }
+
     fn whnf_deep_eq(&self, ctx: &LocalCtx, t: &Term) -> Term {
         let w = self.env.whnf(ctx, t).unwrap_or_else(|_| t.clone());
         let (head, args) = w.split_app();
         if let Term::Const(c, ls) = head {
             if c == "Eq" && args.len() == 3 {
                 let a = args[0].clone();
-                let l = self.env.whnf(ctx, args[1]).unwrap_or_else(|_| args[1].clone());
-                let r = self.env.whnf(ctx, args[2]).unwrap_or_else(|_| args[2].clone());
-                return Term::apps(Term::Const(c.clone(), ls.clone()), [a, l, r]);
+                let l = self.simplify_nat_term(ctx, args[1]);
+                let r = self.simplify_nat_term(ctx, args[2]);
+                if l != *args[1] || r != *args[2] {
+                    return Term::apps(Term::Const(c.clone(), ls.clone()), [a, l, r]);
+                }
+                let lw = self.env.whnf(ctx, args[1]).unwrap_or_else(|_| args[1].clone());
+                let rw = self.env.whnf(ctx, args[2]).unwrap_or_else(|_| args[2].clone());
+                return Term::apps(Term::Const(c.clone(), ls.clone()), [a, lw, rw]);
             }
         }
         w
@@ -1394,6 +1533,71 @@ impl<'a> TacticEngine<'a> {
     }
 }
 
+fn match_pattern_meta(
+    env: &KernelEnv,
+    ctx: &LocalCtx,
+    pat: &Term,
+    target: &Term,
+    metas: &BTreeSet<u64>,
+    bindings: &mut BTreeMap<u64, Term>,
+) -> bool {
+    if let Term::FVar(id) = pat {
+        if metas.contains(id) {
+            if let Some(prev) = bindings.get(id) {
+                return prev == target || env.is_def_eq(ctx, prev, target).unwrap_or(false);
+            }
+            bindings.insert(*id, target.clone());
+            return true;
+        }
+    }
+    if pat == target {
+        return true;
+    }
+    match (pat, target) {
+        (Term::App(pf, pa), Term::App(tf, ta)) => {
+            let saved = bindings.clone();
+            if match_pattern_meta(env, ctx, pf, tf, metas, bindings)
+                && match_pattern_meta(env, ctx, pa, ta, metas, bindings)
+            {
+                return true;
+            }
+            *bindings = saved;
+            false
+        }
+        (Term::Const(pn, _), Term::Const(tn, _)) if pn == tn => true,
+        _ => false,
+    }
+}
+
+fn find_pattern_instantiation(
+    env: &KernelEnv,
+    ctx: &LocalCtx,
+    pat: &Term,
+    root: &Term,
+    metas: &BTreeSet<u64>,
+) -> Option<BTreeMap<u64, Term>> {
+    if !root.has_loose_bvar(0) {
+        let mut bindings = BTreeMap::new();
+        if match_pattern_meta(env, ctx, pat, root, metas, &mut bindings)
+            && metas.iter().all(|m| bindings.contains_key(m))
+        {
+            return Some(bindings);
+        }
+    }
+    match root {
+        Term::App(f, a) => find_pattern_instantiation(env, ctx, pat, f, metas)
+            .or_else(|| find_pattern_instantiation(env, ctx, pat, a, metas)),
+        Term::Lam(_, ty, b) | Term::Pi(_, ty, b) => {
+            find_pattern_instantiation(env, ctx, pat, ty, metas)
+                .or_else(|| find_pattern_instantiation(env, ctx, pat, b, metas))
+        }
+        Term::Let(_, ty, v, b) => find_pattern_instantiation(env, ctx, pat, ty, metas)
+            .or_else(|| find_pattern_instantiation(env, ctx, pat, v, metas))
+            .or_else(|| find_pattern_instantiation(env, ctx, pat, b, metas)),
+        _ => None,
+    }
+}
+
 fn replace_subterm_with_fvar(
     env: &KernelEnv,
     ctx: &LocalCtx,
@@ -1652,95 +1856,172 @@ pub fn build_default_proof_kernel_env() -> KernelEnv {
             ),
         }],
     });
+    // `nat_le : Nat -> Nat -> Prop := λ a b, Exists Nat (λ k, Eq Nat (nat_add a k) b)`
+    let nat_le_val = Term::lam(
+        "a",
+        nat.clone(),
+        Term::lam(
+            "b",
+            nat.clone(),
+            Term::apps(
+                Term::c("Exists"),
+                [
+                    nat.clone(),
+                    Term::lam(
+                        "k",
+                        nat.clone(),
+                        Term::apps(
+                            Term::c_levels("Eq", vec![Level::zero()]),
+                            [
+                                nat.clone(),
+                                Term::apps(Term::c("nat_add"), [Term::bvar(2), Term::bvar(0)]),
+                                Term::bvar(1),
+                            ],
+                        ),
+                    ),
+                ],
+            ),
+        ),
+    );
+    let _ = env.add_def(DefDecl {
+        name: "nat_le".into(),
+        level_params: vec![],
+        ty: Term::arrow(nat.clone(), Term::arrow(nat.clone(), Term::prop())),
+        val: nat_le_val,
+        is_theorem: false,
+    });
     env
 }
 
-/// Translates a Taut `TypeExpr` into a dependent-kernel `Term` (using `env_vars` for bound De Bruijn indices).
-fn taut_ty_to_kernel_term(ty: &TypeExpr, bvars: &[String]) -> Term {
+/// Translates a Taut `TypeExpr` into a dependent-kernel `Term` (using `bvars` for bound De Bruijn indices).
+/// Strictly Fail-Closed: returns `Err` on any type outside the Layer-3 dependent kernel universe.
+fn taut_ty_to_kernel_term(ty: &TypeExpr, bvars: &[String]) -> Result<Term, String> {
     match ty {
         TypeExpr::Named { name, args, .. } => {
             if let Some(pos) = bvars.iter().rposition(|b| b == name) {
-                return Term::bvar((bvars.len() - 1 - pos) as u32);
+                return Ok(Term::bvar((bvars.len() - 1 - pos) as u32));
             }
             match name.as_str() {
-                "Nat" | "Int" | "UInt64" | "Int64" => Term::c("Nat"),
-                "Prop" => Term::prop(),
-                "Type" => Term::type0(),
-                "True" => Term::c("True"),
-                "False" => Term::c("False"),
-                "And" if args.len() == 2 => Term::apps(
+                "Nat" | "Int" | "UInt64" | "Int64" => Ok(Term::c("Nat")),
+                "Prop" => Ok(Term::prop()),
+                "Type" => Ok(Term::type0()),
+                "True" => Ok(Term::c("True")),
+                "False" => Ok(Term::c("False")),
+                "And" if args.len() == 2 => Ok(Term::apps(
                     Term::c("And"),
                     [
-                        taut_ty_to_kernel_term(&args[0], bvars),
-                        taut_ty_to_kernel_term(&args[1], bvars),
+                        taut_ty_to_kernel_term(&args[0], bvars)?,
+                        taut_ty_to_kernel_term(&args[1], bvars)?,
                     ],
-                ),
-                "Or" if args.len() == 2 => Term::apps(
+                )),
+                "Or" if args.len() == 2 => Ok(Term::apps(
                     Term::c("Or"),
                     [
-                        taut_ty_to_kernel_term(&args[0], bvars),
-                        taut_ty_to_kernel_term(&args[1], bvars),
+                        taut_ty_to_kernel_term(&args[0], bvars)?,
+                        taut_ty_to_kernel_term(&args[1], bvars)?,
                     ],
-                ),
+                )),
                 other => {
                     let short = other.rsplit('.').next().unwrap_or(other);
                     let mut head = Term::c(short);
                     for a in args {
-                        head = Term::app(head, taut_ty_to_kernel_term(a, bvars));
+                        head = Term::app(head, taut_ty_to_kernel_term(a, bvars)?);
                     }
-                    head
+                    Ok(head)
                 }
             }
         }
         TypeExpr::Fn { params, ret, .. } => {
-            let mut acc = ret
-                .as_deref()
-                .map(|r| taut_ty_to_kernel_term(r, bvars))
-                .unwrap_or_else(Term::prop);
+            let mut acc = match ret.as_deref() {
+                Some(r) => taut_ty_to_kernel_term(r, bvars)?,
+                None => Term::prop(),
+            };
             for p in params.iter().rev() {
-                acc = Term::arrow(taut_ty_to_kernel_term(p, bvars), acc);
+                acc = Term::arrow(taut_ty_to_kernel_term(p, bvars)?, acc);
             }
-            acc
+            Ok(acc)
         }
-        _ => Term::c("Nat"),
+        other => Err(format!(
+            "unsupported type `{}` in Layer-3 De Bruijn proof signature (fail-closed)",
+            other.display_name()
+        )),
     }
 }
 
 /// Translates a Taut logical/arithmetic `Expr` (in `requires`/`ensures`) into a dependent-kernel `Term`.
-pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Term {
+/// Strictly Fail-Closed: NEVER silently substitutes `True` for unsupported operators or out-of-range literals.
+pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, String> {
     match &expr.kind {
         ExprKind::Int(n) => {
-            let mut t = Term::c("Nat.zero");
-            if *n > 0 {
-                for _ in 0..(*n).min(64) {
-                    t = Term::app(Term::c("Nat.succ"), t);
-                }
+            if *n < 0 {
+                return Err(format!(
+                    "negative integer literal `{}` is not valid in Layer-3 Peano `Nat` proof (fail-closed)",
+                    n
+                ));
             }
-            t
+            if *n > 64 {
+                return Err(format!(
+                    "integer literal `{}` exceeds Layer-3 unary Peano limit (64) (fail-closed)",
+                    n
+                ));
+            }
+            let mut t = Term::c("Nat.zero");
+            for _ in 0..*n {
+                t = Term::app(Term::c("Nat.succ"), t);
+            }
+            Ok(t)
         }
-        ExprKind::Bool(true) => Term::c("True"),
-        ExprKind::Bool(false) => Term::c("False"),
+        ExprKind::Bool(true) => Ok(Term::c("True")),
+        ExprKind::Bool(false) => Ok(Term::c("False")),
         ExprKind::Ident(s) => {
             if let Some(pos) = bvars.iter().rposition(|b| b == s) {
-                Term::bvar((bvars.len() - 1 - pos) as u32)
+                Ok(Term::bvar((bvars.len() - 1 - pos) as u32))
             } else {
-                Term::c(s.as_str())
+                Ok(Term::c(s.as_str()))
             }
         }
-        ExprKind::Unary { op: UnOp::Not, expr: inner } => {
-            Term::arrow(taut_expr_to_kernel_term(inner, bvars), Term::c("False"))
-        }
+        ExprKind::Unary { op: UnOp::Not, expr: inner } => Ok(Term::arrow(
+            taut_expr_to_kernel_term(inner, bvars)?,
+            Term::c("False"),
+        )),
+        ExprKind::Unary { op, .. } => Err(format!(
+            "unsupported unary operator `{:?}` in Layer-3 De Bruijn proof proposition (fail-closed)",
+            op
+        )),
         ExprKind::Binary { op, left, right } => {
-            let l = taut_expr_to_kernel_term(left, bvars);
-            let r = taut_expr_to_kernel_term(right, bvars);
+            let l = taut_expr_to_kernel_term(left, bvars)?;
+            let r = taut_expr_to_kernel_term(right, bvars)?;
             match op {
-                BinOp::Add => Term::apps(Term::c("nat_add"), [l, r]),
-                BinOp::Mul => Term::apps(Term::c("nat_mul"), [l, r]),
-                BinOp::Eq => Term::apps(Term::c_levels("Eq", vec![Level::zero()]), [Term::c("Nat"), l, r]),
-                BinOp::And => Term::apps(Term::c("And"), [l, r]),
-                BinOp::Or => Term::apps(Term::c("Or"), [l, r]),
-                BinOp::Implies => Term::arrow(l, r),
-                _ => Term::c("True"),
+                BinOp::Add => Ok(Term::apps(Term::c("nat_add"), [l, r])),
+                BinOp::Mul => Ok(Term::apps(Term::c("nat_mul"), [l, r])),
+                BinOp::Eq => Ok(Term::apps(
+                    Term::c_levels("Eq", vec![Level::zero()]),
+                    [Term::c("Nat"), l, r],
+                )),
+                BinOp::Ne => Ok(Term::arrow(
+                    Term::apps(
+                        Term::c_levels("Eq", vec![Level::zero()]),
+                        [Term::c("Nat"), l, r],
+                    ),
+                    Term::c("False"),
+                )),
+                BinOp::Le => Ok(Term::apps(Term::c("nat_le"), [l, r])),
+                BinOp::Lt => Ok(Term::apps(
+                    Term::c("nat_le"),
+                    [Term::app(Term::c("Nat.succ"), l), r],
+                )),
+                BinOp::Ge => Ok(Term::apps(Term::c("nat_le"), [r, l])),
+                BinOp::Gt => Ok(Term::apps(
+                    Term::c("nat_le"),
+                    [Term::app(Term::c("Nat.succ"), r), l],
+                )),
+                BinOp::And => Ok(Term::apps(Term::c("And"), [l, r])),
+                BinOp::Or => Ok(Term::apps(Term::c("Or"), [l, r])),
+                BinOp::Implies => Ok(Term::arrow(l, r)),
+                other => Err(format!(
+                    "unsupported binary operator `{:?}` in Layer-3 De Bruijn proof proposition (fail-closed)",
+                    other
+                )),
             }
         }
         ExprKind::Call { callee, args } => {
@@ -1749,13 +2030,13 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Term {
                 ExprKind::Field { target, field } => {
                     if let ExprKind::Ident(t) = &target.kind {
                         if t == "Nat" && field == "succ" && args.len() == 1 {
-                            return Term::app(
+                            return Ok(Term::app(
                                 Term::c("Nat.succ"),
-                                taut_expr_to_kernel_term(&args[0].value, bvars),
-                            );
+                                taut_expr_to_kernel_term(&args[0].value, bvars)?,
+                            ));
                         }
                         if t == "Nat" && field == "zero" {
-                            return Term::c("Nat.zero");
+                            return Ok(Term::c("Nat.zero"));
                         }
                     }
                     ""
@@ -1763,41 +2044,44 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Term {
                 _ => "",
             };
             if cname == "succ" && args.len() == 1 {
-                return Term::app(
+                return Ok(Term::app(
                     Term::c("Nat.succ"),
-                    taut_expr_to_kernel_term(&args[0].value, bvars),
-                );
+                    taut_expr_to_kernel_term(&args[0].value, bvars)?,
+                ));
             }
             if cname == "implies" && args.len() == 2 {
-                return Term::arrow(
-                    taut_expr_to_kernel_term(&args[0].value, bvars),
-                    taut_expr_to_kernel_term(&args[1].value, bvars),
-                );
+                return Ok(Term::arrow(
+                    taut_expr_to_kernel_term(&args[0].value, bvars)?,
+                    taut_expr_to_kernel_term(&args[1].value, bvars)?,
+                ));
             }
             if cname == "eq" && args.len() == 2 {
-                return Term::apps(
+                return Ok(Term::apps(
                     Term::c_levels("Eq", vec![Level::zero()]),
                     [
                         Term::c("Nat"),
-                        taut_expr_to_kernel_term(&args[0].value, bvars),
-                        taut_expr_to_kernel_term(&args[1].value, bvars),
+                        taut_expr_to_kernel_term(&args[0].value, bvars)?,
+                        taut_expr_to_kernel_term(&args[1].value, bvars)?,
                     ],
-                );
+                ));
             }
-            let mut acc = taut_expr_to_kernel_term(callee, bvars);
+            let mut acc = taut_expr_to_kernel_term(callee, bvars)?;
             for a in args {
-                acc = Term::app(acc, taut_expr_to_kernel_term(&a.value, bvars));
+                acc = Term::app(acc, taut_expr_to_kernel_term(&a.value, bvars)?);
             }
-            acc
+            Ok(acc)
         }
         ExprKind::Field { target, field } => {
             if let ExprKind::Ident(t) = &target.kind {
                 if t == "Nat" && field == "zero" {
-                    return Term::c("Nat.zero");
+                    return Ok(Term::c("Nat.zero"));
                 }
-                return Term::c(format!("{}.{}", t, field));
+                return Ok(Term::c(format!("{}.{}", t, field)));
             }
-            Term::c(field.as_str())
+            Err(format!(
+                "unsupported field access `.{}` in Layer-3 De Bruijn proof proposition (fail-closed)",
+                field
+            ))
         }
         ExprKind::Quantifier {
             is_forall,
@@ -1806,20 +2090,26 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Term {
             body,
             ..
         } => {
-            let vty = var_ty
-                .as_deref()
-                .map(|t| taut_ty_to_kernel_term(t, bvars))
-                .unwrap_or_else(|| Term::c("Nat"));
+            let vty = match var_ty.as_deref() {
+                Some(t) => taut_ty_to_kernel_term(t, bvars)?,
+                None => Term::c("Nat"),
+            };
             let mut nb = bvars.to_vec();
             nb.push(var.clone());
-            let b = taut_expr_to_kernel_term(body, &nb);
+            let b = taut_expr_to_kernel_term(body, &nb)?;
             if *is_forall {
-                Term::pi(var.clone(), vty, b)
+                Ok(Term::pi(var.clone(), vty, b))
             } else {
-                Term::apps(Term::c("Exists"), [vty.clone(), Term::lam(var.clone(), vty, b)])
+                Ok(Term::apps(
+                    Term::c("Exists"),
+                    [vty.clone(), Term::lam(var.clone(), vty, b)],
+                ))
             }
         }
-        _ => Term::c("True"),
+        other => Err(format!(
+            "unsupported expression `{:?}` in Layer-3 De Bruijn proof proposition (fail-closed)",
+            std::mem::discriminant(other)
+        )),
     }
 }
 
@@ -1830,6 +2120,16 @@ pub fn check_proof_fn_tactic_block(
     f: &FnDecl,
     steps: &[ProofTacticStep],
 ) -> ProofScriptResult {
+    let fail = |msg: String| ProofScriptResult {
+        ok: false,
+        theorem_name: f.name.clone(),
+        goal_type_pretty: "<untranslatable proposition>".into(),
+        proof_term: None,
+        initial_goals: Vec::new(),
+        remaining_goals: Vec::new(),
+        trace: Vec::new(),
+        error: Some(msg),
+    };
     // 1. Construct theorem goal type: `Π (p1 : T1) ... (pk : Tk), req1 -> ... -> goal`
     let mut bvars: Vec<String> = Vec::new();
     let mut param_tys: Vec<(String, Term)> = Vec::new();
@@ -1838,24 +2138,40 @@ pub fn check_proof_fn_tactic_block(
         bvars.push(tp.clone());
     }
     for p in &f.params {
-        let kty = taut_ty_to_kernel_term(&p.ty, &bvars);
+        let kty = match taut_ty_to_kernel_term(&p.ty, &bvars) {
+            Ok(t) => t,
+            Err(e) => return fail(e),
+        };
         param_tys.push((p.name.clone(), kty));
         bvars.push(p.name.clone());
     }
     let mut goal_body = if !f.ensures.is_empty() {
         let mut iter = f.ensures.iter().rev();
-        let mut acc = taut_expr_to_kernel_term(iter.next().unwrap(), &bvars);
+        let mut acc = match taut_expr_to_kernel_term(iter.next().unwrap(), &bvars) {
+            Ok(t) => t,
+            Err(e) => return fail(e),
+        };
         for e in iter {
-            acc = Term::apps(Term::c("And"), [taut_expr_to_kernel_term(e, &bvars), acc]);
+            let et = match taut_expr_to_kernel_term(e, &bvars) {
+                Ok(t) => t,
+                Err(e) => return fail(e),
+            };
+            acc = Term::apps(Term::c("And"), [et, acc]);
         }
         acc
     } else if let Some(rt) = &f.ret_ty {
-        taut_ty_to_kernel_term(rt, &bvars)
+        match taut_ty_to_kernel_term(rt, &bvars) {
+            Ok(t) => t,
+            Err(e) => return fail(e),
+        }
     } else {
         Term::c("True")
     };
     for req in f.requires.iter().rev() {
-        let rterm = taut_expr_to_kernel_term(req, &bvars);
+        let rterm = match taut_expr_to_kernel_term(req, &bvars) {
+            Ok(t) => t,
+            Err(e) => return fail(e),
+        };
         goal_body = Term::arrow(rterm, goal_body);
     }
     for (pname, pty) in param_tys.into_iter().rev() {

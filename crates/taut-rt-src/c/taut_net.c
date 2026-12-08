@@ -147,7 +147,7 @@ int64_t taut_net_tcp_listen(int64_t addr_text) {
 #ifdef SO_REUSEPORT
     setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
 #endif
-    if (bind(fd, (struct sockaddr*)&sa, sizeof(sa)) < 0 || listen(fd, 1024) < 0) {
+    if (bind(fd, (struct sockaddr*)&sa, sizeof(sa)) < 0 || listen(fd, 4096) < 0) {
         close(fd);
         return -1;
     }
@@ -187,6 +187,9 @@ int64_t taut_net_tcp_accept(int64_t fd) {
     }
     int one = 1;
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+    setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     return (int64_t)cfd;
 #endif
 }
@@ -216,6 +219,9 @@ int64_t taut_net_tcp_connect(int64_t addr_text) {
     }
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     return (int64_t)fd;
 #endif
 }
@@ -245,25 +251,28 @@ int64_t taut_net_set_nodelay(int64_t fd, int64_t nd) {
 #endif
 }
 
+static TautObj g_taut_empty_text_immortal = { -1, 5, 0, 1, 0 };
+static TautObj g_taut_empty_bytes_immortal = { -1, 10, 0, 1, 0 };
+
 int64_t taut_net_read(int64_t fd, int64_t max_bytes) {
     taut_last_eagain = 0;
-    if (fd < 0 || max_bytes <= 0) return taut_bytes_new(0);
+    if (fd < 0 || max_bytes <= 0) return (int64_t)(uintptr_t)&g_taut_empty_bytes_immortal;
     size_t cap = (size_t)(max_bytes > 1048576 ? 1048576 : max_bytes);
-    uint8_t stack_buf[4096];
+    uint8_t stack_buf[8192];
     uint8_t* tmp = cap <= sizeof(stack_buf) ? stack_buf : (uint8_t*)malloc(cap);
 #if defined(_WIN32)
     int n = recv((SOCKET)fd, (char*)tmp, (int)cap, 0);
     if (n <= 0) {
         if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) taut_last_eagain = 1;
         if (tmp != stack_buf) free(tmp);
-        return taut_bytes_new(0);
+        return (int64_t)(uintptr_t)&g_taut_empty_bytes_immortal;
     }
 #else
     ssize_t n = recv((int)fd, tmp, cap, 0);
     if (n <= 0) {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) taut_last_eagain = 1;
         if (tmp != stack_buf) free(tmp);
-        return taut_bytes_new(0);
+        return (int64_t)(uintptr_t)&g_taut_empty_bytes_immortal;
     }
 #endif
     int64_t words = ((int64_t)n + 7) / 8;
@@ -276,23 +285,23 @@ int64_t taut_net_read(int64_t fd, int64_t max_bytes) {
 
 int64_t taut_net_read_text(int64_t fd, int64_t max_bytes) {
     taut_last_eagain = 0;
-    if (fd < 0 || max_bytes <= 0) return taut_text_new(0, 0);
+    if (fd < 0 || max_bytes <= 0) return (int64_t)(uintptr_t)&g_taut_empty_text_immortal;
     size_t cap = (size_t)(max_bytes > 1048576 ? 1048576 : max_bytes);
-    uint8_t stack_buf[8192];
+    uint8_t stack_buf[16384];
     uint8_t* tmp = cap <= sizeof(stack_buf) ? stack_buf : (uint8_t*)malloc(cap);
 #if defined(_WIN32)
     int n = recv((SOCKET)fd, (char*)tmp, (int)cap, 0);
     if (n <= 0) {
         if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) taut_last_eagain = 1;
         if (tmp != stack_buf) free(tmp);
-        return taut_text_new(0, 0);
+        return (int64_t)(uintptr_t)&g_taut_empty_text_immortal;
     }
 #else
     ssize_t n = recv((int)fd, tmp, cap, 0);
     if (n <= 0) {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) taut_last_eagain = 1;
         if (tmp != stack_buf) free(tmp);
-        return taut_text_new(0, 0);
+        return (int64_t)(uintptr_t)&g_taut_empty_text_immortal;
     }
 #endif
     int64_t words = ((int64_t)n + 1 + 7) / 8;
@@ -326,9 +335,6 @@ int64_t taut_net_write(int64_t fd, int64_t bytes_obj) {
         rem -= (size_t)n;
     }
 #else
-#ifdef SO_NOSIGPIPE
-    { int nosig = 1; setsockopt((int)fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig)); }
-#endif
     int send_flags = 0;
 #ifdef MSG_NOSIGNAL
     send_flags |= MSG_NOSIGNAL;

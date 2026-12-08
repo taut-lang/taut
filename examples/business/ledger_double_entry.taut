@@ -1,0 +1,94 @@
+// Hero Case · Business / FinTech: Double-Entry Ledger Conservation with `record ... where` + `Decimal64`
+//
+// Proves at compile time (zero runtime branches):
+//   1. Non-negative cash & escrow balances (`cash >= 0 && escrow >= 0`)
+//   2. Strict monetary conservation (`cash + escrow == total`) on EVERY mutation & early return
+//   3. Exact fixed-point arithmetic (`Decimal64`, scale 10^8) with zero IEEE-754 rounding drift
+//
+// Run: taut test examples/business/ledger_double_entry.taut
+
+import std.math.decimal as dec
+
+pub record LedgerAccount {
+    cash_cents   Int
+    escrow_cents Int
+    total_cents  Int
+} where cash_cents >= 0 && escrow_cents >= 0 && cash_cents + escrow_cents == total_cents
+
+impl LedgerAccount {
+    pub pure fn open(initial_cents Int) LedgerAccount
+        requires initial_cents >= 0
+        ensures result.cash_cents == initial_cents
+        ensures result.escrow_cents == 0
+        ensures result.total_cents == initial_cents
+    {
+        LedgerAccount {
+            cash_cents = initial_cents,
+            escrow_cents = 0,
+            total_cents = initial_cents,
+        }
+    }
+
+    /// Auto-`mutate` tracks multi-field updates on `inout self` and proves conservation at exit!
+    pub fn hold_in_escrow(inout self, amount Int)
+        requires amount > 0 && amount <= self.cash_cents
+        ensures self.cash_cents == old(self.cash_cents) - amount
+        ensures self.escrow_cents == old(self.escrow_cents) + amount
+        ensures self.total_cents == old(self.total_cents)
+    {
+        self.cash_cents -= amount
+        self.escrow_cents += amount
+    }
+
+    pub fn release_from_escrow(inout self, amount Int)
+        requires amount > 0 && amount <= self.escrow_cents
+        ensures self.cash_cents == old(self.cash_cents) + amount
+        ensures self.escrow_cents == old(self.escrow_cents) - amount
+        ensures self.total_cents == old(self.total_cents)
+    {
+        self.escrow_cents -= amount
+        self.cash_cents += amount
+    }
+}
+
+pub record TransferOutcome {
+    from_bal Int
+    to_bal   Int
+} where from_bal >= 0 && to_bal >= 0
+
+pub pure fn transfer_pair(
+    from_bal Int,
+    to_bal Int,
+    amount Int,
+) TransferOutcome
+    requires from_bal >= 0 && to_bal >= 0
+    requires amount > 0 && amount <= from_bal
+    ensures result.from_bal + result.to_bal == from_bal + to_bal
+{
+    TransferOutcome {
+        from_bal = from_bal - amount,
+        to_bal = to_bal + amount,
+    }
+}
+
+@test
+fn test_ledger_conservation_and_exact_decimal() {
+    var acct = LedgerAccount.open(100000)
+    acct.hold_in_escrow(35000)
+    assert acct.cash_cents == 65000
+    assert acct.escrow_cents == 35000
+    assert acct.cash_cents + acct.escrow_cents == acct.total_cents
+
+    acct.release_from_escrow(15000)
+    assert acct.cash_cents == 80000
+    assert acct.escrow_cents == 20000
+
+    let moved = transfer_pair(acct.cash_cents, 50000, 25000)
+    assert moved.from_bal == 55000 && moved.to_bal == 75000
+
+    // Exact 10^8 fixed-point fee calculation (0.1% of $1,000.00 = $1.00 exact, zero float drift)
+    let notional = dec.dec_from_cents(100000)
+    let fee_rate = dec.dec_from_scaled(100000) // 0.00100000 = 10 bps
+    let fee = dec.dec_mul(notional, fee_rate)
+    assert fee.raw == dec.dec_from_cents(100).raw
+}

@@ -219,7 +219,7 @@ fn run_file_doctests(path: &Path, check_only: bool, verbose: bool, stats: &mut D
                     let mut exec_ok = true;
                     let mut did_exec = false;
                     if run_allowed {
-                        if let Err(e) = execute_program_tests_or_main(&prog, &mut did_exec) {
+                        if let Err(e) = execute_program_tests_or_main(&prog, &rep, &mut did_exec) {
                             eprintln!("FAIL `{}` (literate run): {}", path.display(), e);
                             exec_ok = false;
                             stats.failed += 1;
@@ -376,6 +376,7 @@ fn load_snippet_program(src: String) -> Result<taut_syntax::Program, String> {
 
 fn execute_program_tests_or_main(
     prog: &taut_syntax::Program,
+    rep: &taut_verify::CheckReport,
     did_exec: &mut bool,
 ) -> Result<(), String> {
     let test_fns: Vec<(String, bool)> = prog
@@ -409,7 +410,7 @@ fn execute_program_tests_or_main(
 
     #[cfg(not(feature = "jit"))]
     {
-        let _ = (prog, did_exec, &test_fns, &main_info);
+        let _ = (prog, rep, did_exec, &test_fns, &main_info);
         return Err(
             "doctest JIT execution requires the `jit` feature (rebuild with `--features jit` or pass `--check-only`)"
                 .to_string(),
@@ -418,7 +419,12 @@ fn execute_program_tests_or_main(
 
     #[cfg(feature = "jit")]
     {
-    let jit = JitProgram::compile(prog).map_err(|e| format!("JIT compile failed: {}", e))?;
+    let jit = JitProgram::compile_with_hir(
+        prog,
+        Some(&rep.mir.infallible_casts),
+        rep.verified_hir(),
+    )
+    .map_err(|e| format!("JIT compile failed: {}", e))?;
     for (tf, returns_int) in &test_fns {
         *did_exec = true;
         let rc = jit
@@ -476,7 +482,7 @@ fn verify_positive_snippet(
 
     let mut did_exec = false;
     if should_run && has_user_entry {
-        if let Err(e) = execute_program_tests_or_main(&prog, &mut did_exec) {
+        if let Err(e) = execute_program_tests_or_main(&prog, &rep, &mut did_exec) {
             eprintln!(
                 "FAIL `{}:{}` [{}] (run): {}",
                 path.display(),

@@ -16,5 +16,7 @@
 !14 = !{!13, !13, i64 0}
 !15 = !{!"tn_list_elem", !0, i64 0}
 !16 = !{!15, !15, i64 0}
+!17 = !{!"branch_weights", i32 1, i32 2000}
+!18 = !{!"branch_weights", i32 2000, i32 1}
 !98 = !{!"llvm.loop.vectorize.enable", i1 true}
 !99 = distinct !{!99, !98}

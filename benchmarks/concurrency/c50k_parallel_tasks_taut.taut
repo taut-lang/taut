@@ -1,0 +1,48 @@
+// Benchmark C50K-3 (Taut): 50,000 Concurrent Work-Stealing Tasks Parallel Fan-out & Join
+// Compares Taut's M:N work-stealing scheduler (`std.sync.sched`) vs 50,000 Go goroutines.
+
+import std.os.io
+import std.text.text
+import std.time.time as tm
+import std.sync.sched as sched
+
+pub pure fn work_kernel(seed Int) Int {
+    var z = seed
+    var i = 0
+    while i < 400 {
+        z = z.wrapping_add(-7046029254386353131)
+        z = (z ^ (z >> 30)).wrapping_mul(-4658895280553007687)
+        z = (z ^ (z >> 27)).wrapping_mul(-7723592293110705685)
+        z = z ^ (z >> 31)
+        i += 1
+    }
+    z
+}
+
+pub fn main() Int {
+    let n_tasks = 50000
+    let t0 = tm.monotonic_ns()
+    var handles List[Int] = List.filled(n_tasks, 0)
+    var i = 0
+    while i < n_tasks {
+        let id = i + 1
+        handles[i] = sched.spawn(|| {
+                work_kernel(id)
+        })
+        i += 1
+    }
+    var checksum = 0
+    var j = 0
+    while j < n_tasks {
+        let v = sched.join(handles[j])
+        checksum = checksum.wrapping_add(v)
+        j += 1
+    }
+    let elapsed_us = (tm.monotonic_ns() - t0) / 1000
+    let wcnt = sched.workers()
+    let scnt = sched.steals()
+    io.println(
+        f"RESULT {{\"checksum\":{checksum},\"tasks\":{n_tasks},\"elapsed_us\":{elapsed_us},\"workers\":{wcnt},\"steals\":{scnt}}}"
+    )
+    0
+}
