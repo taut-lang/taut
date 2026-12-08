@@ -7,6 +7,7 @@
 //   - Deterministic Perceus zero-GC memory (`live_objects == 0` after every frame)
 //
 // Also see our native Metal GPU desktop apps:
+//   - `examples/gpui/virtual_log_viewer_metal.taut` (Interactive 120Hz Apple Silicon Metal Window + R8 Glyph Atlas)
 //   - `examples/showcase/quant_kline_gpui.taut` (Live K-Line + 100-strategy Metal GPU Alpha Heatmap)
 //   - `examples/showcase/metal_gui_app.taut` (Interactive Native Metal GPUI Dashboard)
 //

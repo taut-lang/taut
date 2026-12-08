@@ -79,9 +79,10 @@
 
     <div class="guide-content">
       <div class="guide-intro">
-        <p class="eyebrow">Taut Cookbook · Practical Recipes</p>
-        <h1>Everyday idioms first. Formal &amp; GPU superpowers when you want them.</h1>
-        <p>Modeled after the <em>Python Cookbook</em>: start with the <strong>From X to Taut</strong> Rosetta and <strong>Part I</strong> to get productive in minutes with zero formal-methods ceremony, then turn to <strong>Part II</strong> for business invariants, linear typestate, C10K networking, embedded/Wasm64, GameDev/GPUI, GPU kernels, and Lean 4 proof export. Every Taut snippet below is verified by <code>taut doctest</code> in CI.</p>
+        <p class="eyebrow" data-zh="Taut（饕餮）实战食谱 · 实用代码配方">Taut Cookbook · Practical Recipes</p>
+        <h1 data-zh="日常惯用法先行；需要时再解锁形式化与 GPU 超能力。">Everyday idioms first. Formal &amp; GPU superpowers when you want them.</h1>
+        <p data-zh="借鉴 <em>Python Cookbook</em> 的组织方式：先用 <strong>从其他语言迁移到 Taut 对照表</strong> 与 <strong>第一部分（日常工程）</strong> 在几分钟内上手（零形式化仪式感），再按需翻阅 <strong>第二部分（进阶篇）</strong> 掌握业务守恒不变量、线性事务、C10K 网络、ESP32/Wasm64、游戏 ECS、GPUI、GPU 内核与 Lean 4 证明导出。每段 Taut 代码均在 CI 中由 <code>taut doctest</code> 实跑验证。">Modeled after the <em>Python Cookbook</em>: start with the <strong>From X to Taut</strong> Rosetta and <strong>Part I</strong> to get productive in minutes with zero formal-methods ceremony, then turn to <strong>Part II</strong> for business invariants, linear typestate, C10K networking, embedded/Wasm64, GameDev/GPUI, GPU kernels, and Lean 4 proof export. Every Taut snippet below is verified by <code>taut doctest</code> in CI.</p>
+        <p style="margin-top:.65rem;"><strong>Coming from Go, Rust, or Python?</strong> See the dedicated side-by-side <a href="https://github.com/taut-lang/taut/blob/main/docs/guides/migration-from-go-rust-python.md">Migration Guide (Go / Rust / Python &rarr; Taut)</a>.</p>
       </div>
 
       <!-- ================================================================= -->
@@ -114,8 +115,8 @@
       <!-- PART I: EVERYDAY ENGINEERING COOKBOOK                              -->
       <!-- ================================================================= -->
       <div class="callout callout-info" style="margin:2rem 0 1.25rem;">
-        <strong>Part I · Everyday Engineering Cookbook (Zero Formal Ceremony)</strong>
-        <p>All seven chapters below use plain, idiomatic Taut — zero <code>requires</code>, zero <code>ensures</code>, zero solver knowledge required — while still earning automatic bounds safety and zero-leak Perceus memory management behind the scenes.</p>
+        <strong data-zh="第一部分 · 日常工程实战食谱（零形式化仪式感）">Part I · Everyday Engineering Cookbook (Zero Formal Ceremony)</strong>
+        <p data-zh="以下七章全部使用纯正、日常的 Taut 写法——不需要写 <code>requires</code>、<code>ensures</code> 或了解求解器，即可自动获得越界安全保护与零泄漏 Perceus 内存管理。">All seven chapters below use plain, idiomatic Taut — zero <code>requires</code>, zero <code>ensures</code>, zero solver knowledge required — while still earning automatic bounds safety and zero-leak Perceus memory management behind the scenes.</p>
       </div>
 
       <section class="guide-section" id="part1-text">

@@ -542,3 +542,87 @@ if (navDrawer) {
     });
   });
 }
+
+/* Bilingual EN / 中文 language toggle (default EN; Chinese supplementary name: Taut（饕餮）) */
+(function initLangToggle() {
+  const NAV_ZH = {
+    "Overview": "概览",
+    "Guide": "入门指南",
+    "Spec": "语言规范",
+    "Language Spec": "语言规范",
+    "Cookbook": "实战食谱",
+    "Stdlib": "标准库",
+    "Standard Library": "标准库",
+    "References": "参考手册",
+    "AI Demo": "AI 演示",
+    "Live AI Demo": "AI 演示",
+    "Playground": "演练场",
+    "GitHub Repository": "GitHub 仓库"
+  };
+
+  function getStoredLang() {
+    try {
+      const saved = window.localStorage.getItem("taut_lang");
+      if (saved === "zh" || saved === "en") return saved;
+    } catch {}
+    return "en";
+  }
+
+  function applyLang(lang) {
+    if (document.documentElement) {
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    }
+    try { window.localStorage.setItem("taut_lang", lang); } catch {}
+
+    document.querySelectorAll(".nav-links a, .nav-drawer-list a, .footer-links a").forEach((a) => {
+      if (!a.dataset.enText) {
+        a.dataset.enText = a.textContent.trim();
+      }
+      const en = a.dataset.enText;
+      if (lang === "zh" && NAV_ZH[en]) {
+        a.textContent = NAV_ZH[en];
+      } else {
+        a.textContent = en;
+      }
+    });
+
+    document.querySelectorAll("[data-zh]").forEach((el) => {
+      if (!el.dataset.enHtml) {
+        el.dataset.enHtml = el.innerHTML;
+      }
+      if (lang === "zh") {
+        el.innerHTML = el.dataset.zh;
+      } else {
+        el.innerHTML = el.dataset.enHtml;
+      }
+    });
+
+    document.querySelectorAll(".lang-toggle").forEach((btn) => {
+      btn.textContent = lang === "zh" ? "EN" : "中文";
+      btn.setAttribute("aria-label", lang === "zh" ? "Switch to English" : "切换到中文");
+      btn.setAttribute("aria-pressed", String(lang === "zh"));
+    });
+  }
+
+  const navList = typeof document.querySelector === "function"
+    ? document.querySelector(".topbar .nav-links")
+    : null;
+  if (navList && typeof document.createElement === "function") {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "lang-toggle";
+    btn.textContent = "中文";
+    btn.addEventListener("click", () => {
+      const next = (document.documentElement && document.documentElement.lang || "").startsWith("zh") ? "en" : "zh";
+      applyLang(next);
+    });
+    li.appendChild(btn);
+    navList.appendChild(li);
+  }
+
+  const initial = getStoredLang();
+  if (initial === "zh") {
+    applyLang("zh");
+  }
+})();

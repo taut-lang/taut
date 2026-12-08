@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 540" width="980" height="540" role="img" aria-label="Taut vs C, Rust, and Go 16-benchmark runtime and binary size comparison">
 <rect x="0.5" y="0.5" width="979" height="539" rx="12" fill="#f8f7f3" stroke="#d9dbd1"/>
 <text x="26" y="34" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17.5" font-weight="750" fill="#20241d">Systems &amp; Stdlib Performance (Apple M4 Max)</text>
-<text x="26" y="54" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#50574a">LLVM 22 -O3 ThinLTO · 16 benchmarks · 0.00% annotations (1,772 auto-proved) · live_objects = 0 · commit a6d72ce</text>
+<text x="26" y="54" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#50574a">LLVM 22 -O3 ThinLTO · 16 benchmarks · 0.00% annotations (1,778 auto-proved) · live_objects = 0 · commit e899f5c</text>
 <rect x="540" y="22" width="11" height="11" rx="2.5" fill="#a9441d"/>
 <text x="556" y="32" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#20241d">Taut -O3</text>
 <rect x="648" y="22" width="11" height="11" rx="2.5" fill="#3d4a3a"/>
@@ -27,75 +27,75 @@
 <line x1="570.0" y1="108" x2="570.0" y2="488" stroke="#e8e9e1" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="570.0" y="504" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" fill="#50574a">3.0×</text>
 <text x="196" y="131.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="600" fill="#20241d">12_list_sort (pdqsort)</text>
-<rect x="204" y="114.0" width="53.8" height="6" rx="1.8" fill="#a9441d"/>
-<text x="262.3" y="119.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.44×</text>
+<rect x="204" y="114.0" width="53.7" height="6" rx="1.8" fill="#a9441d"/>
+<text x="262.2" y="119.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.44×</text>
 <rect x="204" y="121.5" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="129.0" width="47.8" height="6" rx="1.8" fill="#768471"/>
-<rect x="204" y="136.5" width="177.9" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="386.4" y="142.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.46×</text>
+<rect x="204" y="129.0" width="48.5" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="136.5" width="182.3" height="6" rx="1.8" fill="#b2baa9"/>
+<text x="390.8" y="142.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.49×</text>
 <text x="196" y="168.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="600" fill="#20241d">15_ordered_map (B-Tree)</text>
-<rect x="204" y="151.5" width="78.3" height="6" rx="1.8" fill="#a9441d"/>
-<text x="286.8" y="157.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.64×</text>
+<rect x="204" y="151.5" width="78.4" height="6" rx="1.8" fill="#a9441d"/>
+<text x="286.9" y="157.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.64×</text>
 <rect x="204" y="159.0" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="166.5" width="92.3" height="6" rx="1.8" fill="#768471"/>
-<rect x="204" y="174.0" width="210.7" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="419.2" y="179.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.73×</text>
+<rect x="204" y="166.5" width="92.8" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="174.0" width="209.8" height="6" rx="1.8" fill="#b2baa9"/>
+<text x="418.3" y="179.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.72×</text>
 <text x="196" y="206.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="600" fill="#20241d">14_binary_heap (4-ary)</text>
-<rect x="204" y="189.0" width="94.0" height="6" rx="1.8" fill="#a9441d"/>
-<text x="302.5" y="194.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.77×</text>
+<rect x="204" y="189.0" width="93.1" height="6" rx="1.8" fill="#a9441d"/>
+<text x="301.6" y="194.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.76×</text>
 <rect x="204" y="196.5" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="204.0" width="146.8" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="204.0" width="149.0" height="6" rx="1.8" fill="#768471"/>
 <rect x="204" y="211.5" width="366.0" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="574.5" y="217.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">3.12×▸</text>
+<text x="574.5" y="217.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">3.24×▸</text>
 <text x="196" y="243.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="600" fill="#20241d">11_int_hashmap (Swiss)</text>
-<rect x="204" y="226.5" width="112.3" height="6" rx="1.8" fill="#a9441d"/>
-<text x="320.8" y="232.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.92×</text>
+<rect x="204" y="226.5" width="111.4" height="6" rx="1.8" fill="#a9441d"/>
+<text x="319.9" y="232.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.91×</text>
 <rect x="204" y="234.0" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="241.5" width="130.1" height="6" rx="1.8" fill="#768471"/>
-<rect x="204" y="249.0" width="188.3" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="396.8" y="254.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.54×</text>
+<rect x="204" y="241.5" width="125.8" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="249.0" width="188.2" height="6" rx="1.8" fill="#b2baa9"/>
+<text x="396.7" y="254.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.54×</text>
 <text x="196" y="281.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="600" fill="#20241d">04_hashmap (50k Str)</text>
-<rect x="204" y="264.0" width="108.3" height="6" rx="1.8" fill="#a9441d"/>
-<text x="316.8" y="269.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.89×</text>
+<rect x="204" y="264.0" width="110.2" height="6" rx="1.8" fill="#a9441d"/>
+<text x="318.7" y="269.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.90×</text>
 <rect x="204" y="271.5" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="279.0" width="122.1" height="6" rx="1.8" fill="#768471"/>
-<rect x="204" y="286.5" width="111.9" height="6" rx="1.8" fill="#b2baa9"/>
+<rect x="204" y="279.0" width="117.2" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="286.5" width="120.2" height="6" rx="1.8" fill="#b2baa9"/>
 <text x="196" y="318.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="600" fill="#20241d">17_cyclic_graph (POD)</text>
-<rect x="204" y="301.5" width="116.7" height="6" rx="1.8" fill="#a9441d"/>
-<text x="325.2" y="307.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.96×</text>
+<rect x="204" y="301.5" width="110.3" height="6" rx="1.8" fill="#a9441d"/>
+<text x="318.8" y="307.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.90×</text>
 <rect x="204" y="309.0" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="316.5" width="147.6" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="316.5" width="145.9" height="6" rx="1.8" fill="#768471"/>
 <rect x="204" y="324.0" width="366.0" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="574.5" y="329.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">4.95×▸</text>
+<text x="574.5" y="329.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">4.93×▸</text>
 <text x="196" y="356.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="600" fill="#20241d">09_mpmc_threads (4T)</text>
-<rect x="204" y="339.0" width="122.3" height="6" rx="1.8" fill="#a9441d"/>
-<text x="330.8" y="344.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">1.00×</text>
+<rect x="204" y="339.0" width="121.4" height="6" rx="1.8" fill="#a9441d"/>
+<text x="329.9" y="344.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">1.00×</text>
 <rect x="204" y="346.5" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="354.0" width="122.3" height="6" rx="1.8" fill="#768471"/>
-<rect x="204" y="361.5" width="171.2" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="379.7" y="367.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.40×</text>
+<rect x="204" y="354.0" width="122.2" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="361.5" width="171.0" height="6" rx="1.8" fill="#b2baa9"/>
+<text x="379.5" y="367.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.40×</text>
 <text x="196" y="393.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="600" fill="#20241d">05_json (5k nested)</text>
-<rect x="204" y="376.5" width="116.9" height="6" rx="1.8" fill="#a9441d"/>
-<text x="325.4" y="382.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.96×</text>
+<rect x="204" y="376.5" width="123.0" height="6" rx="1.8" fill="#a9441d"/>
+<text x="331.5" y="382.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">1.01×</text>
 <rect x="204" y="384.0" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="391.5" width="119.3" height="6" rx="1.8" fill="#768471"/>
-<rect x="204" y="399.0" width="282.3" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="490.8" y="404.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">2.31×</text>
+<rect x="204" y="391.5" width="122.8" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="399.0" width="298.3" height="6" rx="1.8" fill="#b2baa9"/>
+<text x="506.8" y="404.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">2.45×</text>
 <line x1="36" y1="412.0" x2="612" y2="412.0" stroke="#d9dbd1" stroke-width="1"/>
 <text x="196" y="436.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="750" fill="#20241d">Containers (7) Geo-Mean</text>
-<rect x="204" y="419.0" width="96.7" height="6" rx="1.8" fill="#a9441d"/>
-<text x="305.2" y="424.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.79×</text>
+<rect x="204" y="419.0" width="95.5" height="6" rx="1.8" fill="#a9441d"/>
+<text x="304.0" y="424.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.78×</text>
 <rect x="204" y="426.5" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="434.0" width="123.4" height="6" rx="1.8" fill="#768471"/>
-<rect x="204" y="441.5" width="303.3" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="511.8" y="447.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">2.49×</text>
+<rect x="204" y="434.0" width="124.1" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="441.5" width="311.2" height="6" rx="1.8" fill="#b2baa9"/>
+<text x="519.7" y="447.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">2.55×</text>
 <text x="196" y="473.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.8" font-weight="750" fill="#20241d">All 16 Geo-Mean</text>
-<rect x="204" y="456.5" width="109.2" height="6" rx="1.8" fill="#a9441d"/>
-<text x="317.7" y="462.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.90×</text>
+<rect x="204" y="456.5" width="108.8" height="6" rx="1.8" fill="#a9441d"/>
+<text x="317.3" y="462.1" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#a9441d">0.89×</text>
 <rect x="204" y="464.0" width="122.0" height="6" rx="1.8" fill="#3d4a3a"/>
-<rect x="204" y="471.5" width="123.4" height="6" rx="1.8" fill="#768471"/>
-<rect x="204" y="479.0" width="209.2" height="6" rx="1.8" fill="#b2baa9"/>
-<text x="417.7" y="484.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.71×</text>
+<rect x="204" y="471.5" width="123.2" height="6" rx="1.8" fill="#768471"/>
+<rect x="204" y="479.0" width="213.0" height="6" rx="1.8" fill="#b2baa9"/>
+<text x="421.5" y="484.6" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" font-weight="700" fill="#50574a">1.75×</text>
 <rect x="642" y="72" width="314" height="444" rx="8" fill="#ffffff" stroke="#d9dbd1"/>
 <text x="658" y="96" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700" fill="#20241d">Native Binary Size (lower is smaller)</text>
 <text x="658" y="114" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#50574a">Same 16 compute &amp; stdlib workloads (log-scaled)</text>
@@ -108,7 +108,7 @@
 <rect x="658" y="202" width="282" height="15" rx="3.5" fill="#e8e9e1"/>
 <rect x="658" y="202" width="56.2" height="15" rx="3.5" fill="#a9441d"/>
 <text x="658" y="250" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="650" fill="#20241d">Taut C10K HTTP Server</text>
-<text x="940" y="250" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="11.2" font-weight="700" fill="#50574a">104.9 KB</text>
+<text x="940" y="250" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="11.2" font-weight="700" fill="#50574a">105.0 KB</text>
 <rect x="658" y="256" width="282" height="15" rx="3.5" fill="#e8e9e1"/>
 <rect x="658" y="256" width="108.5" height="15" rx="3.5" fill="#c65c32"/>
 <text x="658" y="304" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="650" fill="#20241d">Rust (-O3)</text>
@@ -120,9 +120,9 @@
 <rect x="658" y="364" width="282" height="15" rx="3.5" fill="#e8e9e1"/>
 <rect x="658" y="364" width="252.5" height="15" rx="3.5" fill="#b2baa9"/>
 <rect x="658" y="422" width="282" height="36" rx="6" fill="#fae9de"/>
-<text x="799" y="438" text-anchor="middle" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#893613">16 Benches: 0.90× C · 0.89× Rust · 0.52× Go</text>
+<text x="799" y="438" text-anchor="middle" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#893613">16 Benches: 0.89× C · 0.88× Rust · 0.51× Go</text>
 <text x="799" y="452" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" fill="#893613">Median size 33.8 KB · 14× smaller than Rust · 70× than Go</text>
 <rect x="658" y="466" width="282" height="36" rx="6" fill="#e6f2ea"/>
 <text x="799" y="482" text-anchor="middle" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#1d5430">Zero-Annotation Formal Safety (0.00% annot)</text>
-<text x="799" y="496" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" fill="#1d5430">1,772 auto proofs (613 bounds · 1057 nsw · 1400 Farkas)</text>
+<text x="799" y="496" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" fill="#1d5430">1,778 auto proofs (618 bounds · 1058 nsw · 1402 Farkas)</text>
 </svg>
