@@ -4,6 +4,7 @@
 //! Purely depends on `taut-syntax` and `taut-mir` (zero circular dependency with
 //! `taut-verify`'s typechecker; 100% `wasm32-unknown-unknown` compatible).
 
+pub mod alethe;
 pub mod dep_kernel;
 pub mod diag;
 pub mod ghost;
@@ -18,6 +19,10 @@ pub mod smt;
 pub mod sync_solver;
 pub mod tactic;
 
+pub use alethe::{
+    ALETHE_MANIFEST_FORMAT, AletheCheckStats, AletheExpr, AletheManifest, AletheManifestEntry,
+    extract_smt2_assert_premises, parse_alethe_expr, verify_alethe_proof_dir, verify_alethe_script,
+};
 pub use dep_kernel::{
     CtorDecl, DEP_KERNEL_CERT_FORMAT, DefDecl, DepKernelCertBundle, EnvEntry, InductiveDecl,
     KernelDecl, KernelEnv, KernelError, Level, LocalCtx, RecursorInfo, RecursorRule, Term,

@@ -1274,4 +1274,128 @@ pub pure fn buggy_abs(x Int) Int
         assert_eq!(bad_sum.mir_refuted, 1);
         assert!(bad_diags.iter().any(|d| d.code == "M0401"));
     }
+
+    #[test]
+    fn mir_m5_verifies_generic_monomorphs_nested_list_of_records_tuples_and_catches_bugs() {
+        let src = r#"
+pub record Boxed[T] {
+    val T
+}
+
+pub enum Either[A, B] {
+    Left(A),
+    Right(B),
+}
+
+pub record PosPoint {
+    x Int,
+    y Int,
+} where x >= 0 && x <= 1000000 && y >= 0 && y <= 1000000
+
+pub pure fn unbox_inc(b Boxed[Int]) Int
+    requires b.val >= 0 && b.val <= 100
+    ensures result == b.val + 1
+{
+    b.val + 1
+}
+
+pub pure fn either_to_int(e Either[Int, Bool]) Int
+    ensures result >= 0
+{
+    match e {
+        Left(v) => if v < 0 { 0 } else { v }
+        Right(flag) => if flag { 1 } else { 0 }
+    }
+}
+
+pub pure fn list_record_sum(xs List[PosPoint]) Int
+    requires len(xs) >= 1
+    ensures result >= 0
+{
+    let p = xs[0]
+    p.x + p.y
+}
+
+pub pure fn list_record_literal_update(a Int, b Int) Int
+    requires a >= 1 && a <= 100 && b >= 1 && b <= 100
+    ensures result == a + b + 5
+{
+    var pts = [PosPoint { x = a, y = b }, PosPoint { x = 2, y = 3 }]
+    pts[1] = PosPoint { x = 5, y = 0 }
+    pts[0].x + pts[0].y + pts[1].x
+}
+
+pub pure fn swap_tuple_sum(p (Int, Int)) (Int, Int)
+    requires p.0 >= 0 && p.0 <= 1000 && p.1 >= 0 && p.1 <= 1000
+    ensures result.0 == p.1 && result.1 == p.0
+{
+    (p.1, p.0)
+}
+"#;
+        let prog = parse(src).expect("parse m5 expanded");
+        let rep = verify_program_via_mir_m5(&prog);
+        for fname in [
+            "unbox_inc",
+            "either_to_int",
+            "list_record_sum",
+            "list_record_literal_update",
+            "swap_tuple_sum",
+        ] {
+            let r = rep
+                .results
+                .iter()
+                .find(|x| x.fn_name == fname)
+                .unwrap_or_else(|| panic!("missing M5 result for {}", fname));
+            assert_eq!(
+                r.outcome,
+                MirVerifyOutcome::Proved,
+                "expected `{}` Proved in M5, got {:?}",
+                fname,
+                r
+            );
+        }
+
+        // Negative control 1: out-of-bounds read on `List[PosPoint]` must be Refuted!
+        let bad_oob = parse(
+            r#"
+pub record PosPoint { x Int, y Int } where x >= 0 && y >= 0
+pub pure fn bad_read(xs List[PosPoint]) Int
+    ensures result >= 0
+{
+    xs[0].x
+}
+"#,
+        )
+        .unwrap();
+        let rep_oob = verify_program_via_mir_m5(&bad_oob);
+        assert!(
+            matches!(
+                rep_oob.outcome_of("bad_read"),
+                Some(MirVerifyOutcome::Refuted { .. })
+            ),
+            "unchecked List[Record] read without len>=1 MUST be refuted: {:?}",
+            rep_oob
+        );
+
+        // Negative control 2: wrong tuple swap postcondition must be Refuted!
+        let bad_tup = parse(
+            r#"
+pub pure fn bad_swap(p (Int, Int)) (Int, Int)
+    ensures result.0 == p.1
+{
+    (p.0, p.1)
+}
+"#,
+        )
+        .unwrap();
+        let rep_tup = verify_program_via_mir_m5(&bad_tup);
+        assert!(
+            matches!(
+                rep_tup.outcome_of("bad_swap"),
+                Some(MirVerifyOutcome::Refuted { .. })
+            ),
+            "broken tuple ensures MUST be refuted: {:?}",
+            rep_tup
+        );
+    }
 }

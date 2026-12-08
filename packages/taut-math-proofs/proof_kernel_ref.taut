@@ -829,3 +829,72 @@ ensures a + (b + 1) == (a + b) + 1
         a + (b + 1) == (a + b) + 1
     }
 }
+
+// =========================================================================
+// 6. Alethe L1 Zero-Solver Proof Step Checkers (Resolution + la_generic)
+// =========================================================================
+
+// Soundness of binary resolution step: `(p || q) && (!p || r) => (q || r)`.
+pub ghost pure fn lemma_alethe_resolution_sound(p Bool, q Bool, r Bool)
+requires (p || q) && (!p || r)
+ensures q || r
+{
+    assert {
+        q || r
+    }
+}
+
+// Soundness of Alethe `la_generic` 2-inequality 1-variable refutation:
+// Given `a1 * x <= b1` and `a2 * x <= b2` with `l1 > 0`, `l2 > 0`,
+// `l1 * a1 + l2 * a2 == 0`, and `l1 * b1 + l2 * b2 < 0`, no integer `x` can satisfy both!
+pub pure fn check_alethe_la_generic_1var(
+    a1 Int,
+    b1 Int,
+    l1 Int,
+    a2 Int,
+    b2 Int,
+    l2 Int
+) Bool
+requires a1 >= -10000 && a1 <= 10000 && b1 >= -10000 && b1 <= 10000
+requires a2 >= -10000 && a2 <= 10000 && b2 >= -10000 && b2 <= 10000
+requires l1 >= 0 && l1 <= 10000 && l2 >= 0 && l2 <= 10000
+ensures result == (l1 > 0 && l2 > 0 && l1 * a1 + l2 * a2 == 0 && l1 * b1 + l2 * b2 < 0)
+{
+    l1 > 0 && l2 > 0 && l1 * a1 + l2 * a2 == 0 && l1 * b1 + l2 * b2 < 0
+}
+
+pub ghost pure fn lemma_alethe_la_generic_1var_sound(
+    x Int,
+    a1 Int,
+    b1 Int,
+    l1 Int,
+    a2 Int,
+    b2 Int,
+    l2 Int
+)
+requires a1 >= -10000 && a1 <= 10000 && b1 >= -10000 && b1 <= 10000
+requires a2 >= -10000 && a2 <= 10000 && b2 >= -10000 && b2 <= 10000
+requires l1 >= 0 && l1 <= 10000 && l2 >= 0 && l2 <= 10000
+requires check_alethe_la_generic_1var(a1, b1, l1, a2, b2, l2)
+ensures !(a1 * x <= b1 && a2 * x <= b2)
+{
+    if a1 * x <= b1 && a2 * x <= b2 {
+        lemma_mul_le_nonneg(l1, a1 * x, b1)
+        lemma_mul_le_nonneg(l2, a2 * x, b2)
+        assert {
+            l1 * (a1 * x) + l2 * (a2 * x) == (l1 * a1 + l2 * a2) * x
+        }
+        assert {
+            0 <= l1 * b1 + l2 * b2
+        }
+    }
+}
+
+// Verifies a single Alethe binary resolution step cancelling complementary pivot `lit` (`-lit`)
+// between unit/binary clauses `(c1_a, c1_b)` and `(c2_a, c2_b)` (`0` marks unused slot).
+pub pure fn check_alethe_resolution_unit(c1 Int, c2 Int) Bool
+requires c1 >= -1000000 && c1 <= 1000000 && c2 >= -1000000 && c2 <= 1000000
+ensures result == (c1 != 0 && c1 + c2 == 0)
+{
+    c1 != 0 && c1 + c2 == 0
+}

@@ -7183,9 +7183,23 @@ pub fn ok_uniform_return_and_group_barrier(inout out List[Float32], n UInt32) {
         assert!(
             !ok_rep.proofs.iter().any(|p| {
                 let o = p.obligation.to_lowercase();
-                o.contains("race-free") || o.contains("disjoint-write")
+                o.contains("disjoint-write")
             }),
-            "MUST NOT emit false disjoint-write / race-freedom proof label, got {:?}",
+            "MUST NOT emit false global disjoint-write proof label without grid bounds, got {:?}",
+            ok_rep.proofs
+        );
+        assert!(
+            ok_rep.proofs.iter().any(|p| {
+                p.obligation.contains("E0845") && p.obligation.contains("ok_2d_and_tiled")
+            }),
+            "expected intra-workgroup shared-memory E0845 proof for `ok_2d_and_tiled`, got {:?}",
+            ok_rep.proofs
+        );
+        assert!(
+            !ok_rep.proofs.iter().any(|p| {
+                p.obligation.contains("E0845") && p.obligation.contains("ok_1d")
+            }),
+            "kernel without shared memory must not emit E0845 proof, got {:?}",
             ok_rep.proofs
         );
         assert!(
@@ -12836,5 +12850,239 @@ ensures a + b == b + a
             audit.ok && audit.verified == 3,
             "Zero-sorry Layer-3 Lean 4 export must pass auditor/lean4-kernel: {:?}",
             audit.failed
+        );
+    }
+
+    #[test]
+    fn gpu_shared_memory_intra_workgroup_race_freedom_proves_valid_and_rejects_races() {
+        // Positive: barrier-separated stencil, tree reduction (`if tid < s`), and `if tid == 0` scalar write
+        let ok_src = r#"
+import std.nn.gpu
+
+@gpu.kernel
+pub fn ok_shared_stencil(x List[Float32], inout out List[Float32]) {
+    var tile = gpu_shared_f32(16)
+    let tid = gpu_local_id_x()
+    let gid = gpu_global_id_x()
+    tile[tid] = x[gid]
+    gpu_barrier()
+    let neighbor = tile[(tid + 1) & 15]
+    out[gid] = tile[tid] + neighbor
+}
+
+@gpu.kernel
+pub fn ok_tree_reduction(x List[Float32], inout out List[Float32]) {
+    var sh = gpu_shared_f32(64)
+    let tid = gpu_local_id_x()
+    let gid = gpu_global_id_x()
+    sh[tid] = x[gid]
+    gpu_barrier()
+    var s = 32
+    while s > 0 {
+        if tid < s {
+            sh[tid] = sh[tid] + sh[tid + s]
+        }
+        gpu_barrier()
+        s = s / 2
+    }
+    if tid == 0 {
+        sh[0] = sh[0] * 2.0f32
+    }
+    gpu_barrier()
+    out[gid] = sh[0]
+}
+"#;
+        let ok_rep = check_program(&parse(ok_src).expect("parse ok shared kernels"));
+        assert!(
+            ok_rep.ok,
+            "valid barrier-separated shared kernels must pass, got {:?}",
+            ok_rep.diagnostics
+        );
+        assert!(
+            ok_rep.proofs.iter().any(|p| p.obligation.contains("E0845") && p.obligation.contains("ok_shared_stencil")),
+            "expected E0845 proof for ok_shared_stencil: {:?}",
+            ok_rep.proofs
+        );
+        assert!(
+            ok_rep.proofs.iter().any(|p| p.obligation.contains("E0845") && p.obligation.contains("ok_tree_reduction")),
+            "expected E0845 proof for ok_tree_reduction: {:?}",
+            ok_rep.proofs
+        );
+
+        // Negative 1: unguarded constant shared write (`tile[0] = ...`)
+        let bad_const = r#"
+import std.nn.gpu
+@gpu.kernel
+pub fn bad_const_shared(x List[Float32], inout out List[Float32]) {
+    var tile = gpu_shared_f32(16)
+    let gid = gpu_global_id_x()
+    tile[0] = x[gid]
+    gpu_barrier()
+    out[gid] = tile[0]
+}
+"#;
+        let r1 = check_program(&parse(bad_const).unwrap());
+        assert!(
+            !r1.ok && r1.diagnostics.iter().any(|d| d.code == "E0845"),
+            "unguarded tile[0] write MUST be rejected with E0845: {:?}",
+            r1.diagnostics
+        );
+
+        // Negative 2: missing barrier between shared write `tile[tid]` and cross-thread read `tile[tid + 1]`
+        let bad_raw = r#"
+import std.nn.gpu
+@gpu.kernel
+pub fn bad_unbarriered_raw(x List[Float32], inout out List[Float32]) {
+    var tile = gpu_shared_f32(16)
+    let tid = gpu_local_id_x()
+    let gid = gpu_global_id_x()
+    tile[tid] = x[gid]
+    let neighbor = tile[(tid + 1) & 15]
+    out[gid] = neighbor
+}
+"#;
+        let r2 = check_program(&parse(bad_raw).unwrap());
+        assert!(
+            !r2.ok && r2.diagnostics.iter().any(|d| d.code == "E0845"),
+            "same-epoch cross-thread RAW without gpu_barrier() MUST fail with E0845: {:?}",
+            r2.diagnostics
+        );
+
+        // Negative 3: loop missing trailing `gpu_barrier()` before next iteration overwrites shared tile
+        let bad_loop_war = r#"
+import std.nn.gpu
+@gpu.kernel
+pub fn bad_loop_missing_trailing_barrier(x List[Float32], inout out List[Float32]) {
+    var tile = gpu_shared_f32(16)
+    let tid = gpu_local_id_x()
+    let gid = gpu_global_id_x()
+    var acc Float32 = 0.0f32
+    var t = 0
+    while t < 4 {
+        tile[tid] = x[gid]
+        gpu_barrier()
+        acc = acc + tile[(tid + 1) & 15]
+        t += 1
+    }
+    out[gid] = acc
+}
+"#;
+        let r3 = check_program(&parse(bad_loop_war).unwrap());
+        assert!(
+            !r3.ok && r3.diagnostics.iter().any(|d| d.code == "E0845"),
+            "loop missing trailing barrier MUST fail with E0845: {:?}",
+            r3.diagnostics
+        );
+    }
+
+    #[test]
+    fn layer3_user_defined_proof_inductive_and_universe_polymorphism() {
+        let ok_src = r#"
+import std.proof
+
+@proof.inductive
+pub enum BinTree {
+    Leaf,
+    Node(BinTree, BinTree),
+}
+
+@proof.inductive("u")
+pub enum MyBox[A] {
+    Wrap(A),
+}
+
+pub proof fn bintree_eq_refl_by_ind(t BinTree)
+ensures t == t
+{
+    proof {
+        intro t
+        induction t
+        refl
+        refl
+    }
+}
+
+pub proof fn poly_id(A Type[u], x A) A {
+    proof {
+        intros A x
+        exact x
+    }
+}
+
+pub proof fn poly_eq_refl(A Type[u], x A)
+ensures x == x
+{
+    proof {
+        intros A x
+        refl
+    }
+}
+
+pub proof fn mybox_unwrap(A Type[u], b MyBox[A]) A {
+    proof {
+        intros A b
+        induction b
+        exact f0
+    }
+}
+"#;
+        let rep = check_program(&parse(ok_src).expect("parse @proof.inductive + Type[u]"));
+        assert!(
+            rep.ok,
+            "valid @proof.inductive + Type[u] proofs must pass zero-Z3 De Bruijn kernel: {:?}",
+            rep.diagnostics
+        );
+        for name in [
+            "BinTree",
+            "MyBox",
+            "bintree_eq_refl_by_ind",
+            "poly_id",
+            "poly_eq_refl",
+            "mybox_unwrap",
+        ] {
+            assert!(
+                rep.proofs.iter().any(|p| p.obligation.contains(name)),
+                "expected L0Fast dep-kernel proof record for `{}`: {:?}",
+                name,
+                rep.proofs
+            );
+        }
+
+        // Negative control 1: non-strictly-positive inductive `Bad` MUST fail closed (`E0751`)!
+        let bad_pos = r#"
+import std.proof
+
+@proof.inductive
+pub enum Bad {
+    Mk(fn(Bad) Bad),
+}
+"#;
+        let r_bad = check_program(&parse(bad_pos).expect("parse non-positive enum"));
+        assert!(
+            !r_bad.ok
+                && r_bad
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == "E0751" && d.message.contains("strict positivity")),
+            "non-strictly-positive @proof.inductive MUST be rejected fail-closed with E0751: {:?}",
+            r_bad.diagnostics
+        );
+
+        // Negative control 2: `@proof.inductive` without `import std.proof` MUST fail closed!
+        let no_import = r#"
+@proof.inductive
+pub enum Unimported {
+    One,
+}
+"#;
+        let r_unimp = check_program(&parse(no_import).expect("parse unimported"));
+        assert!(
+            !r_unimp.ok
+                && r_unimp
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == "E0750" || d.code == "E0215"),
+            "@proof.inductive without `import std.proof` MUST fail closed: {:?}",
+            r_unimp.diagnostics
         );
     }

@@ -131,14 +131,20 @@ fn live_probes_confirm_every_full_claim_without_mir_unsupported() {
         }
         if row.cells[&PipelineLayer::MirM5Verify].is_full() {
             if let Some(ref fname) = row.probe_fn {
-                let mir_rep = verify_program_via_mir(&prog);
-                if mir_rep.outcome_of(fname) != Some(&MirVerifyOutcome::Proved) {
+                let m3_rep = verify_program_via_mir(&prog);
+                let proved = m3_rep.outcome_of(fname) == Some(&MirVerifyOutcome::Proved) || {
+                    let m5_rep = taut_prove::mir_verify::verify_program_via_mir_m5(&prog);
+                    m5_rep.outcome_of(fname) == Some(&MirVerifyOutcome::Proved)
+                };
+                if !proved {
+                    let m5_rep = taut_prove::mir_verify::verify_program_via_mir_m5(&prog);
                     drifts.push(format!(
-                        "{}::{} claimed MirM5Verify=Full yet `{}` returned {:?}",
+                        "{}::{} claimed MirM5Verify=Full yet `{}` returned M3={:?}, M5={:?}",
                         row.family,
                         row.variant,
                         fname,
-                        mir_rep.outcome_of(fname)
+                        m3_rep.outcome_of(fname),
+                        m5_rep.outcome_of(fname)
                     ));
                 }
             }

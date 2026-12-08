@@ -148,6 +148,13 @@ pub fn verify_proof_certificates_dir(
     if solver == "kernel" {
         return crate::proof_kernel::verify_kernel_proof_bundle_dir(dir);
     }
+    if solver == "alethe"
+        || (solver == "auto"
+            && dir.join("alethe_manifest.json").is_file()
+            && !dir.join("proof_manifest.json").is_file())
+    {
+        return crate::alethe::verify_alethe_proof_dir(dir);
+    }
     if solver == "dep-kernel"
         || (solver == "auto"
             && dir.join("dep_kernel_proofs.json").is_file()
@@ -172,6 +179,13 @@ pub fn verify_proof_certificates_dir(
 ) -> Result<ProofAuditReport, String> {
     if solver == "kernel" {
         return crate::proof_kernel::verify_kernel_proof_bundle_dir(dir);
+    }
+    if solver == "alethe"
+        || (solver == "auto"
+            && dir.join("alethe_manifest.json").is_file()
+            && !dir.join("proof_manifest.json").is_file())
+    {
+        return crate::alethe::verify_alethe_proof_dir(dir);
     }
     if solver == "dep-kernel"
         || (solver == "auto"

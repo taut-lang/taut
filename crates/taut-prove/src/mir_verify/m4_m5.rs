@@ -46,6 +46,7 @@ enum M5Shape {
         name: String,
         variants: Vec<(String, Vec<M5Shape>)>,
     },
+    Tuple(Vec<M5Shape>),
     List {
         elem: Box<M5Shape>,
     },
@@ -59,6 +60,15 @@ impl M5Shape {
             M5Shape::Float64 => Some(("(_ FloatingPoint 11 53)", SmtSort::Float64)),
             M5Shape::Float32 => Some(("(_ FloatingPoint 8 24)", SmtSort::Float32)),
             _ => None,
+        }
+    }
+
+    fn is_flat_scalar_record(&self) -> bool {
+        match self {
+            M5Shape::Record { fields, .. } => {
+                !fields.is_empty() && fields.values().all(|f| f.smt_scalar_sort().is_some())
+            }
+            _ => false,
         }
     }
 
@@ -77,6 +87,15 @@ impl M5Shape {
 }
 
 #[derive(Debug, Clone)]
+enum M5ListStorage {
+    Scalar(String),
+    RecordFields {
+        record_name: String,
+        field_arrs: BTreeMap<String, (M5Shape, String)>,
+    },
+}
+
+#[derive(Debug, Clone)]
 enum M5Sym {
     Int { term: String, bits: u8, signed: bool },
     Bool(String),
@@ -91,10 +110,11 @@ enum M5Sym {
         /// Per-variant payload symbolic values indexed by variant index.
         variants: Vec<(String, Vec<M5Sym>)>,
     },
+    Tuple(Vec<M5Sym>),
     List {
         elem_shape: M5Shape,
         len: String,
-        arr: String,
+        storage: M5ListStorage,
     },
 }
 
@@ -119,6 +139,7 @@ impl M5Sym {
                     .map(|(vn, ps)| (vn.clone(), ps.iter().map(|p| p.shape()).collect()))
                     .collect(),
             },
+            M5Sym::Tuple(es) => M5Shape::Tuple(es.iter().map(|e| e.shape()).collect()),
             M5Sym::List { elem_shape, .. } => M5Shape::List {
                 elem: Box::new(elem_shape.clone()),
             },
@@ -274,30 +295,63 @@ impl M5SmtBuilder {
                     variants: vsyms,
                 })
             }
+            M5Shape::Tuple(es) => {
+                let mut psyms = Vec::with_capacity(es.len());
+                for (i, esh) in es.iter().enumerate() {
+                    let tp = format!("{}__t{}", prefix, i);
+                    psyms.push(self.declare_shape(&tp, esh, record_in_vars)?);
+                }
+                Ok(M5Sym::Tuple(psyms))
+            }
             M5Shape::List { elem } => {
                 self.uses_array = true;
-                let Some((esmt, _)) = elem.smt_scalar_sort() else {
-                    return Err("nested non-scalar List elements not yet supported in M5 MIR verifier".into());
-                };
-                if matches!(**elem, M5Shape::Float64 | M5Shape::Float32) {
-                    self.uses_fp = true;
-                }
                 let len = self.decl_const(
                     format!("{}__len", prefix),
                     "Int",
                     if record_in_vars { Some(SmtSort::Int) } else { None },
                 );
                 self.assert_formula(format!("(<= 0 {})", len));
-                let arr = self.decl_const(
-                    format!("{}__arr", prefix),
-                    &format!("(Array Int {})", esmt),
-                    None,
-                );
-                Ok(M5Sym::List {
-                    elem_shape: (**elem).clone(),
-                    len,
-                    arr,
-                })
+                if let Some((esmt, _)) = elem.smt_scalar_sort() {
+                    if matches!(**elem, M5Shape::Float64 | M5Shape::Float32) {
+                        self.uses_fp = true;
+                    }
+                    let arr = self.decl_const(
+                        format!("{}__arr", prefix),
+                        &format!("(Array Int {})", esmt),
+                        None,
+                    );
+                    Ok(M5Sym::List {
+                        elem_shape: (**elem).clone(),
+                        len,
+                        storage: M5ListStorage::Scalar(arr),
+                    })
+                } else if let M5Shape::Record { name, fields } = &**elem
+                    && elem.is_flat_scalar_record()
+                {
+                    let mut field_arrs = BTreeMap::new();
+                    for (fname, fshape) in fields {
+                        let (fsmt, _) = fshape.smt_scalar_sort().unwrap();
+                        if matches!(fshape, M5Shape::Float64 | M5Shape::Float32) {
+                            self.uses_fp = true;
+                        }
+                        let farr = self.decl_const(
+                            format!("{}__arr_{}", prefix, fname),
+                            &format!("(Array Int {})", fsmt),
+                            None,
+                        );
+                        field_arrs.insert(fname.clone(), (fshape.clone(), farr));
+                    }
+                    Ok(M5Sym::List {
+                        elem_shape: (**elem).clone(),
+                        len,
+                        storage: M5ListStorage::RecordFields {
+                            record_name: name.clone(),
+                            field_arrs,
+                        },
+                    })
+                } else {
+                    Err("nested non-scalar List elements (beyond List[Record]) not yet supported in M5 MIR verifier".into())
+                }
             }
         }
     }
@@ -417,16 +471,23 @@ impl M5SmtBuilder {
                     variants: merged_vs,
                 })
             }
+            (M5Sym::Tuple(lt), M5Sym::Tuple(rt)) if lt.len() == rt.len() => {
+                let mut merged = Vec::with_capacity(lt.len());
+                for (a, b) in lt.iter().zip(rt.iter()) {
+                    merged.push(self.merge_sym(cond, a, b)?);
+                }
+                Ok(M5Sym::Tuple(merged))
+            }
             (
                 M5Sym::List {
                     elem_shape: le,
                     len: ll,
-                    arr: la,
+                    storage: ls,
                 },
                 M5Sym::List {
                     elem_shape: re,
                     len: rl,
-                    arr: ra,
+                    storage: rs,
                 },
             ) if le == re => {
                 let len = if ll == rl {
@@ -434,20 +495,58 @@ impl M5SmtBuilder {
                 } else {
                     self.bind_fresh("llen", "Int", format!("(ite {} {} {})", cond, ll, rl))
                 };
-                let arr = if la == ra {
-                    la.clone()
-                } else {
-                    let esmt = le.smt_scalar_sort().map(|(s, _)| s).unwrap_or("Int");
-                    self.bind_fresh(
-                        "larr",
-                        &format!("(Array Int {})", esmt),
-                        format!("(ite {} {} {})", cond, la, ra),
-                    )
+                let storage = match (ls, rs) {
+                    (M5ListStorage::Scalar(la), M5ListStorage::Scalar(ra)) => {
+                        let arr = if la == ra {
+                            la.clone()
+                        } else {
+                            let esmt = le.smt_scalar_sort().map(|(s, _)| s).unwrap_or("Int");
+                            self.bind_fresh(
+                                "larr",
+                                &format!("(Array Int {})", esmt),
+                                format!("(ite {} {} {})", cond, la, ra),
+                            )
+                        };
+                        M5ListStorage::Scalar(arr)
+                    }
+                    (
+                        M5ListStorage::RecordFields {
+                            record_name: ln,
+                            field_arrs: lf,
+                        },
+                        M5ListStorage::RecordFields {
+                            record_name: rn,
+                            field_arrs: rf,
+                        },
+                    ) if ln == rn => {
+                        let mut merged = BTreeMap::new();
+                        for (fname, (fsh, la)) in lf {
+                            let (_, ra) = rf
+                                .get(fname)
+                                .ok_or_else(|| format!("missing List[Record] field `{}` in merge", fname))?;
+                            let arr = if la == ra {
+                                la.clone()
+                            } else {
+                                let fsmt = fsh.smt_scalar_sort().map(|(s, _)| s).unwrap_or("Int");
+                                self.bind_fresh(
+                                    "larr",
+                                    &format!("(Array Int {})", fsmt),
+                                    format!("(ite {} {} {})", cond, la, ra),
+                                )
+                            };
+                            merged.insert(fname.clone(), (fsh.clone(), arr));
+                        }
+                        M5ListStorage::RecordFields {
+                            record_name: ln.clone(),
+                            field_arrs: merged,
+                        }
+                    }
+                    _ => return Err("incompatible List storage shapes in branch merge".into()),
                 };
                 Ok(M5Sym::List {
                     elem_shape: le.clone(),
                     len,
-                    arr,
+                    storage,
                 })
             }
             _ => Err(format!(
@@ -530,9 +629,9 @@ fn resolve_m5_type(
             "Float32" if args.is_empty() => Ok((M5Shape::Float32, Vec::new())),
             "List" if args.len() == 1 => {
                 let (eshape, _) = resolve_m5_type(&args[0], ctx, depth + 1)?;
-                if eshape.smt_scalar_sort().is_none() {
+                if eshape.smt_scalar_sort().is_none() && !eshape.is_flat_scalar_record() {
                     return Err(format!(
-                        "List element type `{}` not scalar in M5 MIR verifier",
+                        "List element type `{}` not scalar or flat scalar Record in M5 MIR verifier",
                         args[0].display_name()
                     ));
                 }
@@ -559,8 +658,10 @@ fn resolve_m5_type(
                     Vec::new(),
                 ))
             }
-            other if args.is_empty() => {
-                if let Some(ta) = ctx.type_aliases.get(other) {
+            other => {
+                if let Some(ta) = ctx.type_aliases.get(other)
+                    && args.is_empty()
+                {
                     if !ta.type_params.is_empty() || ta.variadic_param.is_some() {
                         return Err(format!("parameterized alias `{}` unsupported in M5", other));
                     }
@@ -570,12 +671,24 @@ fn resolve_m5_type(
                     }
                     Ok((base_shape, preds))
                 } else if let Some(rdecl) = ctx.records.get(other) {
-                    if !rdecl.type_params.is_empty() {
-                        return Err(format!("generic record `{}` unsupported in M5", other));
+                    if rdecl.type_params.len() != args.len() {
+                        return Err(format!(
+                            "generic record `{}` expects {} type args, got {}",
+                            other,
+                            rdecl.type_params.len(),
+                            args.len()
+                        ));
                     }
+                    let tmap: BTreeMap<String, TypeExpr> = rdecl
+                        .type_params
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().cloned())
+                        .collect();
                     let mut fields = BTreeMap::new();
                     for f in &rdecl.fields {
-                        let (fs, _) = resolve_m5_type(&f.ty, ctx, depth + 1)?;
+                        let fty = subst_m5_type_expr(&f.ty, &tmap);
+                        let (fs, _) = resolve_m5_type(&fty, ctx, depth + 1)?;
                         fields.insert(f.name.clone(), fs);
                     }
                     Ok((
@@ -586,14 +699,26 @@ fn resolve_m5_type(
                         Vec::new(),
                     ))
                 } else if let Some(edecl) = ctx.enums.get(other) {
-                    if !edecl.type_params.is_empty() {
-                        return Err(format!("generic enum `{}` unsupported in M5", other));
+                    if edecl.type_params.len() != args.len() {
+                        return Err(format!(
+                            "generic enum `{}` expects {} type args, got {}",
+                            other,
+                            edecl.type_params.len(),
+                            args.len()
+                        ));
                     }
+                    let tmap: BTreeMap<String, TypeExpr> = edecl
+                        .type_params
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().cloned())
+                        .collect();
                     let mut variants = Vec::with_capacity(edecl.variants.len());
                     for v in &edecl.variants {
                         let mut psyms = Vec::with_capacity(v.fields.len());
                         for pty in &v.fields {
-                            let (ps, _) = resolve_m5_type(&pty.ty, ctx, depth + 1)?;
+                            let ity = subst_m5_type_expr(&pty.ty, &tmap);
+                            let (ps, _) = resolve_m5_type(&ity, ctx, depth + 1)?;
                             psyms.push(ps);
                         }
                         variants.push((v.name.clone(), psyms));
@@ -609,9 +734,52 @@ fn resolve_m5_type(
                     Err(format!("unknown type `{}` in M5 MIR verifier", other))
                 }
             }
-            _ => Err(format!("unsupported type `{}` in M5 MIR verifier", ty.display_name())),
         },
+        TypeExpr::Tuple(elems, _) if !elems.is_empty() => {
+            let mut shapes = Vec::with_capacity(elems.len());
+            for el in elems {
+                let (sh, _) = resolve_m5_type(el, ctx, depth + 1)?;
+                shapes.push(sh);
+            }
+            Ok((M5Shape::Tuple(shapes), Vec::new()))
+        }
         _ => Err(format!("unsupported type `{}` in M5 MIR verifier", ty.display_name())),
+    }
+}
+
+fn subst_m5_type_expr(ty: &TypeExpr, tmap: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+    if tmap.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        TypeExpr::Named {
+            name,
+            version,
+            args,
+            span,
+        } => {
+            if args.is_empty()
+                && let Some(rep) = tmap.get(name)
+            {
+                return rep.clone();
+            }
+            TypeExpr::Named {
+                name: name.clone(),
+                version: version.clone(),
+                args: args.iter().map(|a| subst_m5_type_expr(a, tmap)).collect(),
+                span: *span,
+            }
+        }
+        TypeExpr::Tuple(es, sp) => TypeExpr::Tuple(
+            es.iter().map(|e| subst_m5_type_expr(e, tmap)).collect(),
+            *sp,
+        ),
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+            elem: Box::new(subst_m5_type_expr(elem, tmap)),
+            len: *len,
+            span: *span,
+        },
+        other => other.clone(),
     }
 }
 
@@ -678,14 +846,41 @@ fn encode_m5_contract(
                 )),
             }
         }
+        ExprKind::TupleIndex { target, index } => {
+            let tv = encode_m5_contract(target, env, old_env, self_val, ctx, b)?;
+            match tv {
+                M5Sym::Tuple(es) => es
+                    .get(*index)
+                    .cloned()
+                    .ok_or_else(|| format!("tuple index .{} out of range in contract", index)),
+                other => Err(format!("tuple index .{} on non-tuple `{:?}` in contract", index, other.shape())),
+            }
+        }
         ExprKind::Index { target, index } => {
             let tv = encode_m5_contract(target, env, old_env, self_val, ctx, b)?;
             let iv = encode_m5_contract(index, env, old_env, self_val, ctx, b)?;
+            let idx_t = iv.as_int()?;
             match tv {
-                M5Sym::List { elem_shape, arr, .. } => {
-                    let sel = format!("(select {} {})", arr, iv.as_int()?);
-                    Ok(wrap_scalar_term(sel, &elem_shape))
-                }
+                M5Sym::List { elem_shape, storage, .. } => match storage {
+                    M5ListStorage::Scalar(arr) => {
+                        let sel = format!("(select {} {})", arr, idx_t);
+                        Ok(wrap_scalar_term(sel, &elem_shape))
+                    }
+                    M5ListStorage::RecordFields {
+                        record_name,
+                        field_arrs,
+                    } => {
+                        let mut fields = BTreeMap::new();
+                        for (fname, (fsh, farr)) in field_arrs {
+                            let sel = format!("(select {} {})", farr, idx_t);
+                            fields.insert(fname, wrap_scalar_term(sel, &fsh));
+                        }
+                        Ok(M5Sym::Record {
+                            name: record_name,
+                            fields,
+                        })
+                    }
+                },
                 other => Err(format!("indexing non-list `{:?}` in contract", other.shape())),
             }
         }
@@ -1105,6 +1300,7 @@ fn shape_has_record_invariant(shape: &M5Shape, ctx: &M5Ctx<'_>) -> bool {
         M5Shape::Enum { variants, .. } => variants
             .iter()
             .any(|(_, ps)| ps.iter().any(|p| shape_has_record_invariant(p, ctx))),
+        M5Shape::Tuple(es) => es.iter().any(|e| shape_has_record_invariant(e, ctx)),
         M5Shape::List { elem } => shape_has_record_invariant(elem, ctx),
         _ => false,
     }
@@ -1257,9 +1453,12 @@ fn verify_single_fn_m5(
         cond: String,
         args: Vec<M5Sym>,
         slots: BTreeMap<String, M5Sym>,
+        tag_eq: BTreeMap<String, usize>,
+        tag_ne: BTreeMap<String, BTreeSet<usize>>,
     }
     let mut incoming: BTreeMap<usize, Vec<InEdge>> = BTreeMap::new();
     let mut val_syms: BTreeMap<MirVal, M5Sym> = BTreeMap::new();
+    let mut tag_eq_vals: BTreeMap<MirVal, (String, usize)> = BTreeMap::new();
     let mut list_lit_elems: BTreeMap<MirVal, Vec<M5Sym>> = BTreeMap::new();
     let mut obligations: Vec<(String, String)> = Vec::new();
     let mut mul_obligations: Vec<(String, String)> = Vec::new();
@@ -1267,8 +1466,13 @@ fn verify_single_fn_m5(
 
     for &bb_idx in &topo {
         let bb = &mf.blocks[bb_idx];
-        let (rc, mut slots) = if bb_idx == 0 {
-            ("true".to_string(), entry_env.clone())
+        let (rc, mut slots, cur_tag_eq, cur_tag_ne) = if bb_idx == 0 {
+            (
+                "true".to_string(),
+                entry_env.clone(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            )
         } else {
             let Some(edges) = incoming.get(&bb_idx) else {
                 continue;
@@ -1289,6 +1493,20 @@ fn verify_single_fn_m5(
                 );
                 b.bind_fresh("rc", "Bool", raw_or)
             };
+            // Intersect exact enum tag facts across incoming edges.
+            let mut merged_tag_eq = edges[0].tag_eq.clone();
+            let mut merged_tag_ne = edges[0].tag_ne.clone();
+            for edge in &edges[1..] {
+                merged_tag_eq.retain(|k, v| edge.tag_eq.get(k) == Some(v));
+                merged_tag_ne.retain(|k, s| {
+                    if let Some(es) = edge.tag_ne.get(k) {
+                        s.retain(|vi| es.contains(vi));
+                        !s.is_empty()
+                    } else {
+                        false
+                    }
+                });
+            }
             // Merge block params across incoming edges.
             for (pidx, bp) in bb.params.iter().enumerate() {
                 let mut acc = edges[0].args[pidx].clone();
@@ -1321,7 +1539,7 @@ fn verify_single_fn_m5(
                 }
                 merged_slots.insert(k, acc);
             }
-            (rc, merged_slots)
+            (rc, merged_slots, merged_tag_eq, merged_tag_ne)
         };
 
         let mut block_dead = false;
@@ -1659,13 +1877,14 @@ fn verify_single_fn_m5(
                     let Some(vidx) = variants.iter().position(|(vn, _)| vn == variant) else {
                         return MirVerifyOutcome::Unsupported(format!("unknown variant `{}`", variant));
                     };
+                    tag_eq_vals.insert(*dst, (tag.clone(), vidx));
                     val_syms.insert(*dst, M5Sym::Bool(format!("(= {} {})", tag, vidx)));
                 }
                 MirInst::EnumFieldLoad {
                     dst,
                     target,
                     index,
-                    ..
+                    ty,
                 } => {
                     let Some(M5Sym::Enum {
                         tag, variants, ..
@@ -1673,7 +1892,7 @@ fn verify_single_fn_m5(
                     else {
                         return MirVerifyOutcome::Unsupported("EnumFieldLoad on non-Enum".into());
                     };
-                    let matching: Vec<(usize, M5Sym)> = variants
+                    let mut matching: Vec<(usize, M5Sym)> = variants
                         .iter()
                         .enumerate()
                         .filter_map(|(vi, (_, ps))| ps.get(*index).cloned().map(|p| (vi, p)))
@@ -1681,16 +1900,70 @@ fn verify_single_fn_m5(
                     if matching.is_empty() {
                         return MirVerifyOutcome::Unsupported("EnumFieldLoad out of range".into());
                     }
-                    let mut acc = matching[0].1.clone();
-                    for (vi, psym) in &matching[1..] {
-                        if psym.shape() == acc.shape() {
-                            match b.merge_sym(&format!("(= {} {})", tag, vi), psym, &acc) {
-                                Ok(m) => acc = m,
-                                Err(r) => return MirVerifyOutcome::Unsupported(r),
+                    // Disambiguate heterogeneous enum variants (e.g. `Either[Int, Bool]`)
+                    // using path-sensitive `cur_tag_eq` / `cur_tag_ne` facts and `ty`.
+                    let acc = if let Some(&exact_vi) = cur_tag_eq.get(&tag)
+                        && let Some((_, psym)) = matching.iter().find(|(vi, _)| *vi == exact_vi)
+                    {
+                        psym.clone()
+                    } else {
+                        if let Some(excluded) = cur_tag_ne.get(&tag) {
+                            let narrowed: Vec<(usize, M5Sym)> = matching
+                                .iter()
+                                .filter(|(vi, _)| !excluded.contains(vi))
+                                .cloned()
+                                .collect();
+                            if !narrowed.is_empty() {
+                                matching = narrowed;
                             }
                         }
-                    }
+                        if matching.len() > 1 {
+                            let ty_filtered: Vec<(usize, M5Sym)> = matching
+                                .iter()
+                                .filter(|(_, s)| match (ty, s) {
+                                    (taut_mir::MirType::Bool, M5Sym::Bool(_)) => true,
+                                    (taut_mir::MirType::Int, M5Sym::Int { .. }) => true,
+                                    (taut_mir::MirType::Float, M5Sym::Float { .. }) => true,
+                                    (taut_mir::MirType::Any, _) => true,
+                                    _ => false,
+                                })
+                                .cloned()
+                                .collect();
+                            if !ty_filtered.is_empty() {
+                                matching = ty_filtered;
+                            }
+                        }
+                        let mut merged = matching[0].1.clone();
+                        for (vi, psym) in &matching[1..] {
+                            if psym.shape() == merged.shape() {
+                                match b.merge_sym(&format!("(= {} {})", tag, vi), psym, &merged) {
+                                    Ok(m) => merged = m,
+                                    Err(r) => return MirVerifyOutcome::Unsupported(r),
+                                }
+                            }
+                        }
+                        merged
+                    };
                     val_syms.insert(*dst, acc);
+                }
+                MirInst::AllocTuple { dst, elems } => {
+                    let mut es = Vec::with_capacity(elems.len());
+                    for e in elems {
+                        let Some(sv) = val_syms.get(e).cloned() else {
+                            return MirVerifyOutcome::Unsupported("missing tuple elem".into());
+                        };
+                        es.push(sv);
+                    }
+                    val_syms.insert(*dst, M5Sym::Tuple(es));
+                }
+                MirInst::TupleLoad { dst, target, index, .. } => {
+                    let Some(M5Sym::Tuple(es)) = val_syms.get(target) else {
+                        return MirVerifyOutcome::Unsupported("TupleLoad on non-Tuple".into());
+                    };
+                    let Some(ev) = es.get(*index).cloned() else {
+                        return MirVerifyOutcome::Unsupported("TupleLoad index out of bounds".into());
+                    };
+                    val_syms.insert(*dst, ev);
                 }
                 MirInst::AllocList { dst, elems } => {
                     b.uses_array = true;
@@ -1714,20 +1987,64 @@ fn verify_single_fn_m5(
                             bits: 64,
                             signed: true,
                         });
-                    let Some((esmt, _)) = eshape.smt_scalar_sort() else {
+                    let storage = if let Some((esmt, _)) = eshape.smt_scalar_sort() {
+                        let base_arr = b.fresh("larr");
+                        let mut arr_term =
+                            b.decl_const(base_arr, &format!("(Array Int {})", esmt), None);
+                        for (i, es) in elem_syms.iter().enumerate() {
+                            let eterm = match es {
+                                M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
+                                M5Sym::Bool(t) => t.clone(),
+                                _ => {
+                                    return MirVerifyOutcome::Unsupported(
+                                        "non-scalar list elem".into(),
+                                    );
+                                }
+                            };
+                            arr_term = format!("(store {} {} {})", arr_term, i, eterm);
+                        }
+                        M5ListStorage::Scalar(arr_term)
+                    } else if let M5Shape::Record {
+                        ref name,
+                        ref fields,
+                    } = eshape
+                        && eshape.is_flat_scalar_record()
+                    {
+                        let mut field_arrs = BTreeMap::new();
+                        for (fname, fsh) in fields {
+                            let (fsmt, _) = fsh.smt_scalar_sort().unwrap();
+                            let base_arr = b.fresh("larr");
+                            let mut arr_term =
+                                b.decl_const(base_arr, &format!("(Array Int {})", fsmt), None);
+                            for (i, es) in elem_syms.iter().enumerate() {
+                                let M5Sym::Record { fields: efs, .. } = es else {
+                                    return MirVerifyOutcome::Unsupported(
+                                        "mixed List[Record] elem".into(),
+                                    );
+                                };
+                                let fval = efs.get(fname).unwrap();
+                                let fterm = match fval {
+                                    M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => {
+                                        term.clone()
+                                    }
+                                    M5Sym::Bool(t) => t.clone(),
+                                    _ => {
+                                        return MirVerifyOutcome::Unsupported(
+                                            "non-scalar field in List[Record]".into(),
+                                        );
+                                    }
+                                };
+                                arr_term = format!("(store {} {} {})", arr_term, i, fterm);
+                            }
+                            field_arrs.insert(fname.clone(), (fsh.clone(), arr_term));
+                        }
+                        M5ListStorage::RecordFields {
+                            record_name: name.clone(),
+                            field_arrs,
+                        }
+                    } else {
                         return MirVerifyOutcome::Unsupported("non-scalar AllocList element".into());
                     };
-                    let base_arr = b.fresh("larr");
-                    let mut arr_term =
-                        b.decl_const(base_arr, &format!("(Array Int {})", esmt), None);
-                    for (i, es) in elem_syms.iter().enumerate() {
-                        let eterm = match es {
-                            M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
-                            M5Sym::Bool(t) => t.clone(),
-                            _ => return MirVerifyOutcome::Unsupported("non-scalar list elem".into()),
-                        };
-                        arr_term = format!("(store {} {} {})", arr_term, i, eterm);
-                    }
                     let elem_count = elem_syms.len();
                     list_lit_elems.insert(*dst, elem_syms);
                     val_syms.insert(
@@ -1735,7 +2052,7 @@ fn verify_single_fn_m5(
                         M5Sym::List {
                             elem_shape: eshape,
                             len: elem_count.to_string(),
-                            arr: arr_term,
+                            storage,
                         },
                     );
                 }
@@ -1747,7 +2064,11 @@ fn verify_single_fn_m5(
                 } => {
                     b.uses_array = true;
                     let (
-                        Some(M5Sym::List { elem_shape, len, arr }),
+                        Some(M5Sym::List {
+                            elem_shape,
+                            len,
+                            storage,
+                        }),
                         Some(iv),
                         Some(nv),
                     ) = (
@@ -1779,26 +2100,81 @@ fn verify_single_fn_m5(
                             }
                         }
                     }
-                    let nterm = match &nv {
-                        M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
-                        M5Sym::Bool(t) => t.clone(),
-                        _ => return MirVerifyOutcome::Unsupported("non-scalar StoreIndex val".into()),
+                    let new_storage = match (storage, &nv) {
+                        (M5ListStorage::Scalar(arr), _) => {
+                            let nterm = match &nv {
+                                M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
+                                M5Sym::Bool(t) => t.clone(),
+                                _ => {
+                                    return MirVerifyOutcome::Unsupported(
+                                        "non-scalar StoreIndex val".into(),
+                                    );
+                                }
+                            };
+                            M5ListStorage::Scalar(format!("(store {} {} {})", arr, idx_t, nterm))
+                        }
+                        (
+                            M5ListStorage::RecordFields {
+                                record_name,
+                                field_arrs,
+                            },
+                            M5Sym::Record { fields: rfs, .. },
+                        ) => {
+                            let mut next_farrs = BTreeMap::new();
+                            for (fname, (fsh, farr)) in field_arrs {
+                                let Some(fv) = rfs.get(&fname) else {
+                                    return MirVerifyOutcome::Unsupported(format!(
+                                        "missing field `{}` in StoreIndex record",
+                                        fname
+                                    ));
+                                };
+                                let fterm = match fv {
+                                    M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => {
+                                        term.clone()
+                                    }
+                                    M5Sym::Bool(t) => t.clone(),
+                                    _ => {
+                                        return MirVerifyOutcome::Unsupported(
+                                            "non-scalar StoreIndex record field".into(),
+                                        );
+                                    }
+                                };
+                                next_farrs.insert(
+                                    fname,
+                                    (fsh, format!("(store {} {} {})", farr, idx_t, fterm)),
+                                );
+                            }
+                            M5ListStorage::RecordFields {
+                                record_name,
+                                field_arrs: next_farrs,
+                            }
+                        }
+                        _ => {
+                            return MirVerifyOutcome::Unsupported(
+                                "StoreIndex val shape mismatch".into(),
+                            );
+                        }
                     };
-                    let new_arr = format!("(store {} {} {})", arr, idx_t, nterm);
                     slots.insert(
                         target.clone(),
                         M5Sym::List {
                             elem_shape,
                             len,
-                            arr: new_arr,
+                            storage: new_storage,
                         },
                     );
                 }
                 MirInst::LoadIndex {
                     dst, target, index, ..
                 } => {
-                    let (Some(M5Sym::List { elem_shape, len, arr }), Some(iv)) =
-                        (val_syms.get(target).cloned(), val_syms.get(index).cloned())
+                    let (
+                        Some(M5Sym::List {
+                            elem_shape,
+                            len,
+                            storage,
+                        }),
+                        Some(iv),
+                    ) = (val_syms.get(target).cloned(), val_syms.get(index).cloned())
                     else {
                         return MirVerifyOutcome::Unsupported("LoadIndex on non-List".into());
                     };
@@ -1810,8 +2186,29 @@ fn verify_single_fn_m5(
                         "list index bounds check (0 <= idx < len)".into(),
                         implies_cond(&rc, &format!("(and (<= 0 {}) (< {} {}))", idx_t, idx_t, len)),
                     ));
-                    let sel = format!("(select {} {})", arr, idx_t);
-                    val_syms.insert(*dst, wrap_scalar_term(sel, &elem_shape));
+                    match storage {
+                        M5ListStorage::Scalar(arr) => {
+                            let sel = format!("(select {} {})", arr, idx_t);
+                            val_syms.insert(*dst, wrap_scalar_term(sel, &elem_shape));
+                        }
+                        M5ListStorage::RecordFields {
+                            record_name,
+                            field_arrs,
+                        } => {
+                            let mut fields = BTreeMap::new();
+                            for (fname, (fsh, farr)) in field_arrs {
+                                let sel = format!("(select {} {})", farr, idx_t);
+                                fields.insert(fname, wrap_scalar_term(sel, &fsh));
+                            }
+                            let rec_sym = M5Sym::Record {
+                                name: record_name,
+                                fields,
+                            };
+                            // Assume record `where` invariants on elements loaded from a typed `List[Record]`.
+                            let _ = assume_record_invariants(&rec_sym, ctx, &mut b);
+                            val_syms.insert(*dst, rec_sym);
+                        }
+                    }
                 }
                 MirInst::Call {
                     dst, callee, args, ..
@@ -2000,6 +2397,8 @@ fn verify_single_fn_m5(
                     cond: rc,
                     args: eargs,
                     slots,
+                    tag_eq: cur_tag_eq,
+                    tag_ne: cur_tag_ne,
                 });
             }
             MirTerminator::Branch {
@@ -2018,6 +2417,14 @@ fn verify_single_fn_m5(
                 };
                 let tcond = b.bind_fresh("brt", "Bool", conjoin_cond(&rc, cstr));
                 let econd = b.bind_fresh("bre", "Bool", conjoin_cond(&rc, &format!("(not {})", cstr)));
+                let mut then_tag_eq = cur_tag_eq.clone();
+                let then_tag_ne = cur_tag_ne.clone();
+                let else_tag_eq = cur_tag_eq;
+                let mut else_tag_ne = cur_tag_ne;
+                if let Some((tag_s, vi)) = tag_eq_vals.get(cond) {
+                    then_tag_eq.insert(tag_s.clone(), *vi);
+                    else_tag_ne.entry(tag_s.clone()).or_default().insert(*vi);
+                }
                 let targs: Vec<M5Sym> = match then_args
                     .iter()
                     .map(|a| val_syms.get(a).cloned().ok_or("missing then arg".to_string()))
@@ -2041,6 +2448,8 @@ fn verify_single_fn_m5(
                         cond: tcond,
                         args: targs,
                         slots: slots.clone(),
+                        tag_eq: then_tag_eq,
+                        tag_ne: then_tag_ne,
                     });
                 incoming
                     .entry(bb_idx_map[else_bb])
@@ -2049,6 +2458,8 @@ fn verify_single_fn_m5(
                         cond: econd,
                         args: eargs,
                         slots,
+                        tag_eq: else_tag_eq,
+                        tag_ne: else_tag_ne,
                     });
             }
             MirTerminator::Return(opt_v) => {
