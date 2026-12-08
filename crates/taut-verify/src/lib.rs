@@ -14,7 +14,10 @@ pub use taut_prove::lean4::{
     Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,
     verify_lean4_certificates_dir, write_lean4_export_dir,
 };
-pub use taut_prove::modelcheck::{DporConfig, DporReport, DporStep, explore_concurrent_dpor};
+pub use taut_prove::modelcheck::{
+    DistributedRoleSpec, DporConfig, DporReport, DporStep, MixedVersionReport, NetworkFaultModel,
+    explore_concurrent_dpor, verify_distributed_composition, verify_mixed_version_upgrade,
+};
 
 pub use checker::{
     CastVerdict, CheckReport, Diagnostic, ProofRecord, ProofTier, ScopedBindingDef, ScopedVarTypes,
