@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""
+Independent Zero-Dependency Proof Kernel Auditor (Meta-Verification Pillar 1).
+
+Cross-checks `kernel_proofs.json` certificates emitted by `taut check --emit-proofs <dir>`
+using a completely independent Python 3 standard-library implementation with arbitrary-precision
+integer arithmetic (`int`), immune to 64/128-bit overflow or Rust implementation bugs.
+
+Strictly Fail-Closed:
+  - Rejects unknown bundle format, count mismatch, empty steps, or tampered SHA-256 commitments.
+  - Independently verifies ALL 4 solver-free theory kernels:
+      1. `farkas_unsat`     (Exact Farkas' Lemma linear arithmetic UNSAT refutation)
+      2. `euf_unsat`        (Ground first-order EUF parser + Union-Find Congruence Closure)
+      3. `bv_bounds_unsat`  (Exact fixed-width signed/unsigned BV arithmetic & bitwise bounds)
+      4. `resolution_unsat` (DRAT/LRAT-style Reverse Unit Propagation SAT UNSAT refutation)
+    plus all auxiliary algebraic rules (`interval_contains`, `interval_add`, `congruence_add`,
+    `linear_combination`, `bounds_index_safe`, `octagon_triangle`, `induction_termination`,
+    `equal_subst`, `smt_cert_integrity`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+KERNEL_PROOF_FORMAT = "taut-kernel-proof-cert-v1"
+
+
+def compute_cert_sha256(obligation: str, tier: str, steps: List[Dict[str, Any]]) -> str:
+    payload = {
+        "obligation": obligation,
+        "steps": steps,
+        "tier": tier,
+    }
+    canonical = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def parse_int_exact(val: Any, field: str) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"expected integer for `{field}`, got bool")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        return int(val, 10)
+    raise ValueError(f"expected integer or decimal string for `{field}`, got {type(val).__name__}")
+
+
+def parse_opt_int_exact(val: Any, field: str) -> Optional[int]:
+    if val is None:
+        return None
+    return parse_int_exact(val, field)
+
+
+# =========================================================================
+# 1. Independent Farkas' Lemma UNSAT Verifier (Arbitrary-Precision `int`)
+# =========================================================================
+
+def verify_farkas_unsat(step: Dict[str, Any]) -> None:
+    constraints = step["constraints"]
+    multipliers = step["multipliers"]
+    if not constraints:
+        raise ValueError("farkas_unsat requires at least one constraint")
+    if len(constraints) != len(multipliers):
+        raise ValueError(
+            f"farkas_unsat length mismatch: {len(constraints)} constraints vs {len(multipliers)} multipliers"
+        )
+    var_sums: Dict[str, int] = {}
+    rhs_sum = 0
+    any_pos = False
+    for idx, (c, lam_raw) in enumerate(zip(constraints, multipliers)):
+        lam = parse_int_exact(lam_raw, f"multipliers[{idx}]")
+        if lam < 0:
+            raise ValueError(f"farkas_unsat negative multiplier {lam} at index {idx}")
+        if lam > 0:
+            any_pos = True
+        rhs = parse_int_exact(c["rhs"], f"constraints[{idx}].rhs")
+        rhs_sum += lam * rhs
+        for var, coeff_raw in c["terms"]:
+            coeff = parse_int_exact(coeff_raw, f"constraints[{idx}].coeff")
+            var_sums[var] = var_sums.get(var, 0) + lam * coeff
+    if not any_pos:
+        raise ValueError("farkas_unsat requires at least one strictly positive multiplier")
+    for var, total in sorted(var_sums.items()):
+        if total != 0:
+            raise ValueError(f"farkas_unsat variable `{var}` did not cancel (residual {total})")
+    if rhs_sum >= 0:
+        raise ValueError(f"farkas_unsat failed: combined RHS {rhs_sum} is not strictly negative (< 0)")
+
+
+# =========================================================================
+# 2. Independent EUF Congruence Closure Verifier
+# =========================================================================
+
+def parse_euf_term(src: str) -> Tuple[str, Tuple[Any, ...]]:
+    n = len(src)
+    pos = [0]
+
+    def skip_ws() -> None:
+        while pos[0] < n and src[pos[0]].isspace():
+            pos[0] += 1
+
+    def parse_rec(depth: int) -> Tuple[str, Tuple[Any, ...]]:
+        if depth > 64:
+            raise ValueError("euf_unsat term nesting depth exceeded")
+        skip_ws()
+        start = pos[0]
+        while pos[0] < n and (src[pos[0]].isalnum() or src[pos[0]] in "_.-"):
+            pos[0] += 1
+        if pos[0] == start:
+            raise ValueError(f"euf_unsat expected symbol at offset {pos[0]} in `{src}`")
+        sym = src[start:pos[0]]
+        skip_ws()
+        args: List[Any] = []
+        if pos[0] < n and src[pos[0]] == "(":
+            pos[0] += 1
+            skip_ws()
+            if pos[0] < n and src[pos[0]] == ")":
+                pos[0] += 1
+            else:
+                while True:
+                    args.append(parse_rec(depth + 1))
+                    skip_ws()
+                    if pos[0] < n and src[pos[0]] == ",":
+                        pos[0] += 1
+                        continue
+                    if pos[0] < n and src[pos[0]] == ")":
+                        pos[0] += 1
+                        break
+                    raise ValueError(f"euf_unsat expected `,` or `)` at offset {pos[0]} in `{src}`")
+        return (sym, tuple(args))
+
+    term = parse_rec(0)
+    skip_ws()
+    if pos[0] != n:
+        raise ValueError(f"euf_unsat trailing garbage `{src[pos[0]:]}` in `{src}`")
+    return term
+
+
+def verify_euf_unsat(step: Dict[str, Any]) -> None:
+    equalities = step["equalities"]
+    diseq = step["diseq"]
+    if not equalities:
+        raise ValueError("euf_unsat requires at least one equality premise")
+    term_ids: Dict[Any, int] = {}
+    apps: List[Tuple[int, str, List[int]]] = []
+
+    def intern(t: Tuple[str, Tuple[Any, ...]]) -> int:
+        if t in term_ids:
+            return term_ids[t]
+        arg_ids = [intern(a) for a in t[1]]
+        tid = len(term_ids)
+        term_ids[t] = tid
+        if arg_ids:
+            apps.append((tid, t[0], arg_ids))
+        return tid
+
+    eq_pairs = [(intern(parse_euf_term(l)), intern(parse_euf_term(r))) for l, r in equalities]
+    d_lhs = intern(parse_euf_term(diseq[0]))
+    d_rhs = intern(parse_euf_term(diseq[1]))
+
+    parent = list(range(len(term_ids)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> bool:
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            return False
+        if ra < rb:
+            parent[rb] = ra
+        else:
+            parent[ra] = rb
+        return True
+
+    for a, b in eq_pairs:
+        union(a, b)
+
+    while True:
+        changed = False
+        sig_table: Dict[Tuple[str, Tuple[int, ...]], int] = {}
+        for tid, sym, arg_ids in apps:
+            sig = (sym, tuple(find(a) for a in arg_ids))
+            prev = sig_table.get(sig)
+            if prev is not None:
+                if union(prev, tid):
+                    changed = True
+            else:
+                sig_table[sig] = tid
+        if not changed:
+            break
+
+    if find(d_lhs) != find(d_rhs):
+        raise ValueError(f"euf_unsat failed: equalities do not entail `{diseq[0]} == {diseq[1]}`")
+
+
+# =========================================================================
+# 3. Independent Fixed-Width BitVector Bounds Verifier
+# =========================================================================
+
+def verify_bv_bounds_unsat(step: Dict[str, Any]) -> None:
+    bits = parse_int_exact(step["bits"], "bits")
+    signed = bool(step["signed"])
+    op = step["op"]
+    a_lo = parse_int_exact(step["a_lo"], "a_lo")
+    a_hi = parse_int_exact(step["a_hi"], "a_hi")
+    b_lo = parse_int_exact(step["b_lo"], "b_lo")
+    b_hi = parse_int_exact(step["b_hi"], "b_hi")
+    out_lo = parse_int_exact(step["out_lo"], "out_lo")
+    out_hi = parse_int_exact(step["out_hi"], "out_hi")
+    require_no_wrap = bool(step["require_no_wrap"])
+    forbid_lo = parse_opt_int_exact(step.get("forbid_lo"), "forbid_lo")
+    forbid_hi = parse_opt_int_exact(step.get("forbid_hi"), "forbid_hi")
+
+    if bits not in (8, 16, 32, 64):
+        raise ValueError(f"bv_bounds_unsat unsupported bit-width {bits}")
+    if signed:
+        half = 1 << (bits - 1)
+        dom_lo, dom_hi = -half, half - 1
+    else:
+        dom_lo, dom_hi = 0, (1 << bits) - 1
+
+    if a_lo > a_hi or b_lo > b_hi or out_lo > out_hi:
+        raise ValueError("bv_bounds_unsat inverted interval")
+    if a_lo < dom_lo or a_hi > dom_hi or b_lo < dom_lo or b_hi > dom_hi:
+        raise ValueError("bv_bounds_unsat operand interval exceeds domain")
+    if out_lo < dom_lo or out_hi > dom_hi:
+        raise ValueError("bv_bounds_unsat output interval exceeds domain")
+
+    if op == "add":
+        exact_lo, exact_hi = a_lo + b_lo, a_hi + b_hi
+    elif op == "sub":
+        exact_lo, exact_hi = a_lo - b_hi, a_hi - b_lo
+    elif op == "mul":
+        corners = [a_lo * b_lo, a_lo * b_hi, a_hi * b_lo, a_hi * b_hi]
+        exact_lo, exact_hi = min(corners), max(corners)
+    elif op == "bit_and":
+        if a_lo < 0 or b_lo < 0:
+            raise ValueError("bv_bounds_unsat bit_and requires non-negative operands")
+        if a_lo == a_hi and b_lo == b_hi:
+            v = a_lo & b_lo
+            exact_lo, exact_hi = v, v
+        else:
+            exact_lo, exact_hi = 0, min(a_hi, b_hi)
+    elif op == "bit_or":
+        if a_lo < 0 or b_lo < 0:
+            raise ValueError("bv_bounds_unsat bit_or requires non-negative operands")
+        if a_lo == a_hi and b_lo == b_hi:
+            v = a_lo | b_lo
+            exact_lo, exact_hi = v, v
+        else:
+            hi_bits = a_hi | b_hi
+            upper_mask = 0 if hi_bits == 0 else (1 << hi_bits.bit_length()) - 1
+            exact_lo, exact_hi = max(a_lo, b_lo), min(upper_mask, dom_hi)
+    elif op == "shr":
+        if a_lo < 0 or b_lo < 0 or b_hi >= bits:
+            raise ValueError("bv_bounds_unsat shr requires non-negative LHS and valid shift")
+        exact_lo, exact_hi = a_lo >> b_hi, a_hi >> b_lo
+    else:
+        raise ValueError(f"bv_bounds_unsat unsupported op `{op}`")
+
+    if exact_lo >= dom_lo and exact_hi <= dom_hi:
+        wrapped_lo, wrapped_hi = exact_lo, exact_hi
+    elif require_no_wrap:
+        raise ValueError(
+            f"bv_bounds_unsat wraparound detected: [{exact_lo}, {exact_hi}] escapes [{dom_lo}, {dom_hi}]"
+        )
+    elif (not signed) and op in ("add", "sub"):
+        modulus = 1 << bits
+        if exact_hi - exact_lo >= modulus:
+            raise ValueError("bv_bounds_unsat modular interval spans full bit-width")
+        w_lo = exact_lo % modulus
+        w_hi = exact_hi % modulus
+        if w_lo > w_hi:
+            raise ValueError("bv_bounds_unsat wrapped interval splits across modulus boundary")
+        wrapped_lo, wrapped_hi = w_lo, w_hi
+    else:
+        raise ValueError("bv_bounds_unsat exceeds domain without single-interval wrap proof")
+
+    if out_lo > wrapped_lo or out_hi < wrapped_hi:
+        raise ValueError(
+            f"bv_bounds_unsat unsound output [{out_lo}, {out_hi}] does not contain [{wrapped_lo}, {wrapped_hi}]"
+        )
+    if (forbid_lo is None) != (forbid_hi is None):
+        raise ValueError("bv_bounds_unsat must specify both forbid_lo and forbid_hi or neither")
+    if forbid_lo is not None and forbid_hi is not None:
+        if forbid_lo > forbid_hi:
+            raise ValueError("bv_bounds_unsat inverted forbidden region")
+        if not (out_hi < forbid_lo or out_lo > forbid_hi):
+            raise ValueError("bv_bounds_unsat output overlaps forbidden region")
+
+
+# =========================================================================
+# 4. Independent Propositional Resolution / RUP UNSAT Verifier
+# =========================================================================
+
+def verify_resolution_unsat(step: Dict[str, Any]) -> None:
+    clauses = step["clauses"]
+    rup_lemmas = step["rup_lemmas"]
+    if not clauses:
+        raise ValueError("resolution_unsat requires at least one clause")
+    if not rup_lemmas:
+        raise ValueError("resolution_unsat requires at least one RUP lemma ending in []")
+    for c in clauses:
+        for lit in c:
+            if not isinstance(lit, int) or lit == 0:
+                raise ValueError(f"resolution_unsat invalid clause literal {lit}")
+    for l in rup_lemmas:
+        for lit in l:
+            if not isinstance(lit, int) or lit == 0:
+                raise ValueError(f"resolution_unsat invalid lemma literal {lit}")
+
+    db: List[List[int]] = [list(c) for c in clauses]
+    derived_empty = False
+
+    for step_idx, lemma in enumerate(rup_lemmas):
+        assignment: Dict[int, bool] = {}
+        conflict = False
+        for lit in lemma:
+            var = abs(lit)
+            want_val = lit < 0
+            if var in assignment:
+                if assignment[var] != want_val:
+                    conflict = True
+                    break
+            else:
+                assignment[var] = want_val
+
+        while not conflict:
+            propagated = False
+            for clause in db:
+                satisfied = False
+                unassigned_lit: Optional[int] = None
+                unassigned_cnt = 0
+                for lit in clause:
+                    var = abs(lit)
+                    if var in assignment:
+                        val = assignment[var]
+                        if (lit > 0 and val) or (lit < 0 and not val):
+                            satisfied = True
+                            break
+                    else:
+                        unassigned_lit = lit
+                        unassigned_cnt += 1
+                        if unassigned_cnt > 1:
+                            break
+                if satisfied:
+                    continue
+                if unassigned_cnt == 0:
+                    conflict = True
+                    break
+                if unassigned_cnt == 1 and unassigned_lit is not None:
+                    assignment[abs(unassigned_lit)] = unassigned_lit > 0
+                    propagated = True
+            if not propagated:
+                break
+
+        if not conflict:
+            raise ValueError(f"resolution_unsat RUP lemma #{step_idx} `{lemma}` failed unit propagation")
+        db.append(list(lemma))
+        if len(lemma) == 0:
+            derived_empty = True
+            break
+
+    if not derived_empty:
+        raise ValueError("resolution_unsat did not derive empty clause []")
+
+
+# =========================================================================
+# 5. Auxiliary Algebraic Rules & Bundle Driver
+# =========================================================================
+
+def verify_rule(step: Dict[str, Any], cert_dir: Path) -> str:
+    rule = step.get("rule")
+    if not isinstance(rule, str):
+        raise ValueError("missing `rule` tag in kernel step")
+    if rule == "farkas_unsat":
+        verify_farkas_unsat(step)
+    elif rule == "euf_unsat":
+        verify_euf_unsat(step)
+    elif rule == "bv_bounds_unsat":
+        verify_bv_bounds_unsat(step)
+    elif rule == "resolution_unsat":
+        verify_resolution_unsat(step)
+    elif rule == "interval_contains":
+        lo, hi = parse_int_exact(step["lo"], "lo"), parse_int_exact(step["hi"], "hi")
+        if lo > hi:
+            raise ValueError("inverted interval")
+        rlo = parse_opt_int_exact(step.get("req_lo"), "req_lo")
+        rhi = parse_opt_int_exact(step.get("req_hi"), "req_hi")
+        if rlo is not None and lo < rlo:
+            raise ValueError("interval violates req_lo")
+        if rhi is not None and hi > rhi:
+            raise ValueError("interval violates req_hi")
+    elif rule == "interval_add":
+        a_lo, a_hi = parse_int_exact(step["a_lo"], "a_lo"), parse_int_exact(step["a_hi"], "a_hi")
+        b_lo, b_hi = parse_int_exact(step["b_lo"], "b_lo"), parse_int_exact(step["b_hi"], "b_hi")
+        s_lo, s_hi = parse_int_exact(step["sum_lo"], "sum_lo"), parse_int_exact(step["sum_hi"], "sum_hi")
+        if a_lo > a_hi or b_lo > b_hi or s_lo > s_hi or s_lo > a_lo + b_lo or s_hi < a_hi + b_hi:
+            raise ValueError("interval_add unsound")
+    elif rule == "congruence_add":
+        m = parse_int_exact(step["modulus"], "modulus")
+        if m <= 0:
+            raise ValueError("non-positive modulus")
+        r1 = parse_int_exact(step["r1"], "r1")
+        r2 = parse_int_exact(step["r2"], "r2")
+        ro = parse_int_exact(step["r_out"], "r_out")
+        if (r1 + r2) % m != ro % m:
+            raise ValueError("congruence_add mismatch")
+    elif rule == "linear_combination":
+        coeffs = [parse_int_exact(x, "coeff") for x in step["coeffs"]]
+        vals = [parse_int_exact(x, "val") for x in step["lhs_vals"]]
+        rhs = parse_int_exact(step["rhs_bound"], "rhs_bound")
+        if len(coeffs) != len(vals) or not coeffs:
+            raise ValueError("linear_combination arity error")
+        total = sum(c * v for c, v in zip(coeffs, vals))
+        cmp_op = step["cmp"]
+        ok = {
+            "le": total <= rhs,
+            "lt": total < rhs,
+            "eq": total == rhs,
+            "ge": total >= rhs,
+            "gt": total > rhs,
+        }.get(cmp_op)
+        if not ok:
+            raise ValueError(f"linear_combination failed: {total} {cmp_op} {rhs}")
+    elif rule == "bounds_index_safe":
+        lo = parse_int_exact(step["idx_lo"], "idx_lo")
+        hi = parse_int_exact(step["idx_hi"], "idx_hi")
+        n = parse_int_exact(step["len_lo"], "len_lo")
+        if not (0 <= lo <= hi < n):
+            raise ValueError("bounds_index_safe violated")
+    elif rule == "octagon_triangle":
+        xy = parse_int_exact(step["xy_hi"], "xy_hi")
+        yz = parse_int_exact(step["yz_hi"], "yz_hi")
+        xz = parse_int_exact(step["xz_hi"], "xz_hi")
+        if xy + yz > xz:
+            raise ValueError("octagon_triangle violated")
+    elif rule == "induction_termination":
+        if not step.get("base_ok"):
+            raise ValueError("induction_termination base_ok is false")
+        mi = parse_int_exact(step["measure_init"], "measure_init")
+        ma = parse_int_exact(step["measure_after"], "measure_after")
+        if not (0 <= ma < mi):
+            raise ValueError("induction_termination measure did not strictly decrease")
+    elif rule == "equal_subst":
+        if step["template"].replace(step["lhs"], step["rhs"]) != step["substituted"]:
+            raise ValueError("equal_subst mismatch")
+    elif rule == "smt_cert_integrity":
+        smt_file = step["smt_file"]
+        expected = step["sha256"]
+        if Path(smt_file).name != smt_file:
+            raise ValueError(f"invalid smt_file path `{smt_file}`")
+        data = (cert_dir / smt_file).read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != expected:
+            raise ValueError(f"smt_cert_integrity SHA-256 mismatch for `{smt_file}`")
+        if b"(check-sat" not in data:
+            raise ValueError(f"smt_cert_integrity missing (check-sat) in `{smt_file}`")
+    else:
+        raise ValueError(f"unknown kernel rule `{rule}` (Fail-Closed)")
+    return rule
+
+
+def audit_bundle_dir(cert_dir: Path) -> Dict[str, int]:
+    bundle_path = cert_dir / "kernel_proofs.json"
+    bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+    if bundle.get("format") != KERNEL_PROOF_FORMAT:
+        raise ValueError(f"unknown format `{bundle.get('format')}`")
+    certs = bundle.get("certificates")
+    if not isinstance(certs, list) or bundle.get("count") != len(certs):
+        raise ValueError("certificate count mismatch")
+
+    rule_counts: Dict[str, int] = {}
+    for cert in certs:
+        cid = cert["id"]
+        steps = cert["steps"]
+        if not steps:
+            raise ValueError(f"cert #{cid}: empty proof steps (Fail-Closed)")
+        expected_sha = compute_cert_sha256(cert["obligation"], cert["tier"], steps)
+        if cert["sha256"] != expected_sha:
+            raise ValueError(
+                f"cert #{cid}: SHA-256 tampered (expected {expected_sha}, got {cert['sha256']})"
+            )
+        for s_idx, step in enumerate(steps):
+            try:
+                rule_name = verify_rule(step, cert_dir)
+            except Exception as exc:
+                raise ValueError(f"cert #{cid} step {s_idx + 1}: {exc}") from exc
+            rule_counts[rule_name] = rule_counts.get(rule_name, 0) + 1
+    return rule_counts
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(f"usage: {sys.argv[0]} <proof-bundle-dir>", file=sys.stderr)
+        return 2
+    cert_dir = Path(sys.argv[1])
+    try:
+        counts = audit_bundle_dir(cert_dir)
+    except Exception as exc:
+        print(f"INDEPENDENT KERNEL AUDIT FAILED: {exc}", file=sys.stderr)
+        return 1
+    total = sum(counts.values())
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+    print(f"INDEPENDENT KERNEL AUDIT OK: {total} steps verified ({summary})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
