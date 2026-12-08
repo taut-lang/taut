@@ -629,7 +629,134 @@ fn eval_mir_block(
                     .ok_or_else(|| format!("missing MIR tuple slot {}", index))?;
                 vals.insert(*dst, fval);
             }
+            MirInst::AllocList { dst, elems } => {
+                let mut fvals = Vec::with_capacity(elems.len());
+                for ev in elems {
+                    let v = vals
+                        .get(ev)
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR list elem {:?}", ev))?;
+                    fvals.push(v.simplify());
+                }
+                let lid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                enums.insert(lid, ("__List".into(), fvals));
+                vals.insert(*dst, BvExpr::Const(lid));
+            }
+            MirInst::LoadIndex { dst, target, index, .. } => {
+                let tv = vals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list target {:?}", target))?
+                    .simplify();
+                let iv = vals
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list index {:?}", index))?
+                    .simplify();
+                let BvExpr::Const(lid) = tv else {
+                    return Err("symbolic list handle in LoadIndex".into());
+                };
+                let elems = enums
+                    .get(&lid)
+                    .map(|(_, fs)| fs)
+                    .ok_or_else(|| format!("missing MIR list handle {}", lid))?;
+                if elems.is_empty() {
+                    return Err("LoadIndex on empty list".into());
+                }
+                let res = if let BvExpr::Const(k) = iv {
+                    let ku = usize::try_from(k).map_err(|_| format!("negative LoadIndex {}", k))?;
+                    elems
+                        .get(ku)
+                        .cloned()
+                        .ok_or_else(|| format!("out-of-bounds LoadIndex {}", k))?
+                } else {
+                    let mut acc = elems[elems.len() - 1].clone();
+                    for idx_i in (0..elems.len() - 1).rev() {
+                        let cond = BvExpr::Cmp("eq", Box::new(iv.clone()), Box::new(BvExpr::Const(idx_i as i64)));
+                        acc = BvExpr::Ite(Box::new(cond), Box::new(elems[idx_i].clone()), Box::new(acc)).simplify();
+                    }
+                    acc
+                };
+                vals.insert(*dst, res);
+            }
+            MirInst::StoreIndex { target, index, val, .. } => {
+                let tv = locals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list local `{}`", target))?
+                    .simplify();
+                let iv = vals
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR StoreIndex idx {:?}", index))?
+                    .simplify();
+                let nv = vals
+                    .get(val)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR StoreIndex val {:?}", val))?
+                    .simplify();
+                let BvExpr::Const(lid) = tv else {
+                    return Err("symbolic list handle in StoreIndex".into());
+                };
+                let mut elems = enums
+                    .get(&lid)
+                    .map(|(_, fs)| fs.clone())
+                    .ok_or_else(|| format!("missing MIR list handle {}", lid))?;
+                if let BvExpr::Const(k) = iv {
+                    let ku = usize::try_from(k).map_err(|_| format!("negative StoreIndex {}", k))?;
+                    if ku >= elems.len() {
+                        return Err(format!("out-of-bounds StoreIndex {}", k));
+                    }
+                    elems[ku] = nv;
+                } else {
+                    for (idx_i, slot) in elems.iter_mut().enumerate() {
+                        let cond = BvExpr::Cmp("eq", Box::new(iv.clone()), Box::new(BvExpr::Const(idx_i as i64)));
+                        *slot = BvExpr::Ite(Box::new(cond), Box::new(nv.clone()), Box::new(slot.clone())).simplify();
+                    }
+                }
+                let new_lid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                enums.insert(new_lid, ("__List".into(), elems));
+                locals.insert(target.clone(), BvExpr::Const(new_lid));
+            }
             MirInst::Call { dst, callee, args, .. } => {
+                if callee == "len" && args.len() == 1 {
+                    let tv = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR len() arg".to_string())?
+                        .simplify();
+                    if let BvExpr::Const(lid) = tv {
+                        if let Some((_, fs)) = enums.get(&lid) {
+                            vals.insert(*dst, BvExpr::Const(fs.len() as i64));
+                            continue;
+                        }
+                    }
+                }
+                if callee == "push" && args.len() == 2 {
+                    let tv = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR push() list arg".to_string())?
+                        .simplify();
+                    let nv = vals
+                        .get(&args[1])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR push() val arg".to_string())?
+                        .simplify();
+                    if let BvExpr::Const(lid) = tv {
+                        if let Some((_, fs)) = enums.get(&lid).cloned() {
+                            let mut nfs = fs;
+                            nfs.push(nv);
+                            let new_lid = *next_rec_id;
+                            *next_rec_id = next_rec_id.wrapping_sub(1);
+                            enums.insert(new_lid, ("__List".into(), nfs));
+                            vals.insert(*dst, BvExpr::Const(new_lid));
+                            continue;
+                        }
+                    }
+                }
                 let Some(callee_fn) = mir_ctx.fns.get(callee.as_str()).copied() else {
                     return Err(format!("MIR call to external/unknown `{}` outside scalar TV subset", callee));
                 };
@@ -864,6 +991,7 @@ struct LlvmMemState {
     ptr_map: BTreeMap<String, (String, i64)>,
     ptr_handles: BTreeMap<i64, (String, i64)>,
     enum_tags: BTreeMap<i64, i64>,
+    list_lens: BTreeMap<i64, i64>,
     enum_slots: BTreeMap<(i64, i64), BvExpr>,
     next_ptr_id: i64,
 }
@@ -875,6 +1003,7 @@ impl LlvmMemState {
             ptr_map: BTreeMap::new(),
             ptr_handles: BTreeMap::new(),
             enum_tags: BTreeMap::new(),
+            list_lens: BTreeMap::new(),
             enum_slots: BTreeMap::new(),
             next_ptr_id: -0x6000_0000_0000_0001i64,
         }
@@ -1050,12 +1179,35 @@ fn eval_llvm_block(
         }
         if line.starts_with("call void @__tn_slot_set_prim(")
             || line.starts_with("call void @__tn_slot_set(")
+            || line.starts_with("call void @__tn_list_set_prim_unchecked(")
+            || line.starts_with("call void @__tn_list_set_prim_nonnull(")
+            || line.starts_with("call void @__tn_list_set_prim(")
         {
             if let Some((_, cargs)) = parse_llvm_direct_call(line, &regs)? {
                 if cargs.len() == 3 {
-                    if let (BvExpr::Const(hid), BvExpr::Const(sidx)) = (&cargs[0], &cargs[1]) {
-                        mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
-                        continue;
+                    if let BvExpr::Const(hid) = &cargs[0] {
+                        if let BvExpr::Const(sidx) = &cargs[1] {
+                            mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
+                            continue;
+                        } else if let Some(&llen) = mem.list_lens.get(hid) {
+                            for idx_i in 0..llen {
+                                if let Some(old_v) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
+                                    let cond = BvExpr::Cmp(
+                                        "eq",
+                                        Box::new(cargs[1].clone()),
+                                        Box::new(BvExpr::Const(idx_i)),
+                                    );
+                                    let nv = BvExpr::Ite(
+                                        Box::new(cond),
+                                        Box::new(cargs[2].clone()),
+                                        Box::new(old_v),
+                                    )
+                                    .simplify();
+                                    mem.enum_slots.insert((*hid, idx_i), nv);
+                                }
+                            }
+                            continue;
+                        }
                     }
                 }
             }
@@ -1255,12 +1407,102 @@ fn eval_llvm_block(
             }
             if let Some((sym, cargs)) = parse_llvm_direct_call(rhs, &regs)? {
                 if sym == "taut_rc_alloc" && cargs.len() >= 2 {
-                    if let BvExpr::Const(tag) = &cargs[0] {
+                    if let (BvExpr::Const(tag), BvExpr::Const(nfields)) = (&cargs[0], &cargs[1]) {
                         let base = format!("@enum_{}", mem.next_ptr_id.unsigned_abs());
                         let hid = mem.alloc_handle((base, 0));
                         mem.enum_tags.insert(hid, *tag);
+                        mem.list_lens.insert(hid, *nfields);
                         regs.insert(dst, BvExpr::Const(hid));
                         continue;
+                    }
+                }
+                if sym == "__tn_rc_ensure_unique" && cargs.len() == 1 {
+                    if let BvExpr::Const(old_hid) = &cargs[0] {
+                        let base = format!("@cow_{}", mem.next_ptr_id.unsigned_abs());
+                        let new_hid = mem.alloc_handle((base, 0));
+                        if let Some(&tg) = mem.enum_tags.get(old_hid) {
+                            mem.enum_tags.insert(new_hid, tg);
+                        }
+                        if let Some(&ll) = mem.list_lens.get(old_hid) {
+                            mem.list_lens.insert(new_hid, ll);
+                            for idx_i in 0..ll {
+                                if let Some(v) = mem.enum_slots.get(&(*old_hid, idx_i)).cloned() {
+                                    mem.enum_slots.insert((new_hid, idx_i), v);
+                                }
+                            }
+                        }
+                        regs.insert(dst, BvExpr::Const(new_hid));
+                        continue;
+                    }
+                }
+                if sym == "__tn_rc_len" && cargs.len() == 1 {
+                    if let BvExpr::Const(hid) = &cargs[0] {
+                        if let Some(&ll) = mem.list_lens.get(hid) {
+                            regs.insert(dst, BvExpr::Const(ll));
+                            continue;
+                        }
+                    }
+                }
+                if sym == "__tn_list_push" && cargs.len() == 2 {
+                    if let BvExpr::Const(old_hid) = &cargs[0] {
+                        if let Some(&ll) = mem.list_lens.get(old_hid) {
+                            let base = format!("@listpush_{}", mem.next_ptr_id.unsigned_abs());
+                            let new_hid = mem.alloc_handle((base, 0));
+                            if let Some(&tg) = mem.enum_tags.get(old_hid) {
+                                mem.enum_tags.insert(new_hid, tg);
+                            }
+                            for idx_i in 0..ll {
+                                if let Some(v) = mem.enum_slots.get(&(*old_hid, idx_i)).cloned() {
+                                    mem.enum_slots.insert((new_hid, idx_i), v);
+                                }
+                            }
+                            mem.enum_slots.insert((new_hid, ll), cargs[1].clone());
+                            mem.list_lens.insert(new_hid, ll + 1);
+                            regs.insert(dst, BvExpr::Const(new_hid));
+                            continue;
+                        }
+                    }
+                }
+                if matches!(
+                    sym.as_str(),
+                    "__tn_list_get" | "__tn_list_get_unchecked" | "__tn_list_get_nonnull"
+                ) && cargs.len() == 2
+                {
+                    if let BvExpr::Const(hid) = &cargs[0] {
+                        if let BvExpr::Const(sidx) = &cargs[1] {
+                            if let Some(v) = mem.enum_slots.get(&(*hid, *sidx)).cloned() {
+                                regs.insert(dst, v);
+                                continue;
+                            }
+                        } else if let Some(&ll) = mem.list_lens.get(hid) {
+                            if ll > 0 {
+                                if let Some(mut acc) = mem.enum_slots.get(&(*hid, ll - 1)).cloned() {
+                                    let mut ok_all = true;
+                                    for idx_i in (0..ll - 1).rev() {
+                                        if let Some(sv) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
+                                            let cond = BvExpr::Cmp(
+                                                "eq",
+                                                Box::new(cargs[1].clone()),
+                                                Box::new(BvExpr::Const(idx_i)),
+                                            );
+                                            acc = BvExpr::Ite(
+                                                Box::new(cond),
+                                                Box::new(sv),
+                                                Box::new(acc),
+                                            )
+                                            .simplify();
+                                        } else {
+                                            ok_all = false;
+                                            break;
+                                        }
+                                    }
+                                    if ok_all {
+                                        regs.insert(dst, acc);
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if sym == "__tn_rc_tag" && cargs.len() == 1 {
@@ -2015,7 +2257,134 @@ fn eval_mir_until(
                     .ok_or_else(|| format!("missing MIR tuple slot {}", index))?;
                 vals.insert(*dst, fval);
             }
+            MirInst::AllocList { dst, elems } => {
+                let mut fvals = Vec::with_capacity(elems.len());
+                for ev in elems {
+                    let v = vals
+                        .get(ev)
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR list elem {:?}", ev))?;
+                    fvals.push(v.simplify());
+                }
+                let lid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                enums.insert(lid, ("__List".into(), fvals));
+                vals.insert(*dst, BvExpr::Const(lid));
+            }
+            MirInst::LoadIndex { dst, target, index, .. } => {
+                let tv = vals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list target {:?}", target))?
+                    .simplify();
+                let iv = vals
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list index {:?}", index))?
+                    .simplify();
+                let BvExpr::Const(lid) = tv else {
+                    return Err("symbolic list handle in LoadIndex".into());
+                };
+                let elems = enums
+                    .get(&lid)
+                    .map(|(_, fs)| fs)
+                    .ok_or_else(|| format!("missing MIR list handle {}", lid))?;
+                if elems.is_empty() {
+                    return Err("LoadIndex on empty list".into());
+                }
+                let res = if let BvExpr::Const(k) = iv {
+                    let ku = usize::try_from(k).map_err(|_| format!("negative LoadIndex {}", k))?;
+                    elems
+                        .get(ku)
+                        .cloned()
+                        .ok_or_else(|| format!("out-of-bounds LoadIndex {}", k))?
+                } else {
+                    let mut acc = elems[elems.len() - 1].clone();
+                    for idx_i in (0..elems.len() - 1).rev() {
+                        let cond = BvExpr::Cmp("eq", Box::new(iv.clone()), Box::new(BvExpr::Const(idx_i as i64)));
+                        acc = BvExpr::Ite(Box::new(cond), Box::new(elems[idx_i].clone()), Box::new(acc)).simplify();
+                    }
+                    acc
+                };
+                vals.insert(*dst, res);
+            }
+            MirInst::StoreIndex { target, index, val, .. } => {
+                let tv = locals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR list local `{}`", target))?
+                    .simplify();
+                let iv = vals
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR StoreIndex idx {:?}", index))?
+                    .simplify();
+                let nv = vals
+                    .get(val)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR StoreIndex val {:?}", val))?
+                    .simplify();
+                let BvExpr::Const(lid) = tv else {
+                    return Err("symbolic list handle in StoreIndex".into());
+                };
+                let mut elems = enums
+                    .get(&lid)
+                    .map(|(_, fs)| fs.clone())
+                    .ok_or_else(|| format!("missing MIR list handle {}", lid))?;
+                if let BvExpr::Const(k) = iv {
+                    let ku = usize::try_from(k).map_err(|_| format!("negative StoreIndex {}", k))?;
+                    if ku >= elems.len() {
+                        return Err(format!("out-of-bounds StoreIndex {}", k));
+                    }
+                    elems[ku] = nv;
+                } else {
+                    for (idx_i, slot) in elems.iter_mut().enumerate() {
+                        let cond = BvExpr::Cmp("eq", Box::new(iv.clone()), Box::new(BvExpr::Const(idx_i as i64)));
+                        *slot = BvExpr::Ite(Box::new(cond), Box::new(nv.clone()), Box::new(slot.clone())).simplify();
+                    }
+                }
+                let new_lid = *next_rec_id;
+                *next_rec_id = next_rec_id.wrapping_sub(1);
+                enums.insert(new_lid, ("__List".into(), elems));
+                locals.insert(target.clone(), BvExpr::Const(new_lid));
+            }
             MirInst::Call { dst, callee, args, .. } => {
+                if callee == "len" && args.len() == 1 {
+                    let tv = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR len() arg".to_string())?
+                        .simplify();
+                    if let BvExpr::Const(lid) = tv {
+                        if let Some((_, fs)) = enums.get(&lid) {
+                            vals.insert(*dst, BvExpr::Const(fs.len() as i64));
+                            continue;
+                        }
+                    }
+                }
+                if callee == "push" && args.len() == 2 {
+                    let tv = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR push() list arg".to_string())?
+                        .simplify();
+                    let nv = vals
+                        .get(&args[1])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR push() val arg".to_string())?
+                        .simplify();
+                    if let BvExpr::Const(lid) = tv {
+                        if let Some((_, fs)) = enums.get(&lid).cloned() {
+                            let mut nfs = fs;
+                            nfs.push(nv);
+                            let new_lid = *next_rec_id;
+                            *next_rec_id = next_rec_id.wrapping_sub(1);
+                            enums.insert(new_lid, ("__List".into(), nfs));
+                            vals.insert(*dst, BvExpr::Const(new_lid));
+                            continue;
+                        }
+                    }
+                }
                 let Some(callee_fn) = mir_ctx.fns.get(callee.as_str()).copied() else {
                     return Err(format!("unsupported MIR call `{}` in cutpoint segment", callee));
                 };
@@ -2333,12 +2702,35 @@ fn eval_llvm_segment_block(
         }
         if line.starts_with("call void @__tn_slot_set_prim(")
             || line.starts_with("call void @__tn_slot_set(")
+            || line.starts_with("call void @__tn_list_set_prim_unchecked(")
+            || line.starts_with("call void @__tn_list_set_prim_nonnull(")
+            || line.starts_with("call void @__tn_list_set_prim(")
         {
             if let Some((_, cargs)) = parse_llvm_direct_call(line, &regs)? {
                 if cargs.len() == 3 {
-                    if let (BvExpr::Const(hid), BvExpr::Const(sidx)) = (&cargs[0], &cargs[1]) {
-                        mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
-                        continue;
+                    if let BvExpr::Const(hid) = &cargs[0] {
+                        if let BvExpr::Const(sidx) = &cargs[1] {
+                            mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
+                            continue;
+                        } else if let Some(&llen) = mem.list_lens.get(hid) {
+                            for idx_i in 0..llen {
+                                if let Some(old_v) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
+                                    let cond = BvExpr::Cmp(
+                                        "eq",
+                                        Box::new(cargs[1].clone()),
+                                        Box::new(BvExpr::Const(idx_i)),
+                                    );
+                                    let nv = BvExpr::Ite(
+                                        Box::new(cond),
+                                        Box::new(cargs[2].clone()),
+                                        Box::new(old_v),
+                                    )
+                                    .simplify();
+                                    mem.enum_slots.insert((*hid, idx_i), nv);
+                                }
+                            }
+                            continue;
+                        }
                     }
                 }
             }
@@ -2544,12 +2936,102 @@ fn eval_llvm_segment_block(
             }
             if let Some((sym, cargs)) = parse_llvm_direct_call(rhs, &regs)? {
                 if sym == "taut_rc_alloc" && cargs.len() >= 2 {
-                    if let BvExpr::Const(tag) = &cargs[0] {
+                    if let (BvExpr::Const(tag), BvExpr::Const(nfields)) = (&cargs[0], &cargs[1]) {
                         let base = format!("@enum_{}", mem.next_ptr_id.unsigned_abs());
                         let hid = mem.alloc_handle((base, 0));
                         mem.enum_tags.insert(hid, *tag);
+                        mem.list_lens.insert(hid, *nfields);
                         regs.insert(dst, BvExpr::Const(hid));
                         continue;
+                    }
+                }
+                if sym == "__tn_rc_ensure_unique" && cargs.len() == 1 {
+                    if let BvExpr::Const(old_hid) = &cargs[0] {
+                        let base = format!("@cow_{}", mem.next_ptr_id.unsigned_abs());
+                        let new_hid = mem.alloc_handle((base, 0));
+                        if let Some(&tg) = mem.enum_tags.get(old_hid) {
+                            mem.enum_tags.insert(new_hid, tg);
+                        }
+                        if let Some(&ll) = mem.list_lens.get(old_hid) {
+                            mem.list_lens.insert(new_hid, ll);
+                            for idx_i in 0..ll {
+                                if let Some(v) = mem.enum_slots.get(&(*old_hid, idx_i)).cloned() {
+                                    mem.enum_slots.insert((new_hid, idx_i), v);
+                                }
+                            }
+                        }
+                        regs.insert(dst, BvExpr::Const(new_hid));
+                        continue;
+                    }
+                }
+                if sym == "__tn_rc_len" && cargs.len() == 1 {
+                    if let BvExpr::Const(hid) = &cargs[0] {
+                        if let Some(&ll) = mem.list_lens.get(hid) {
+                            regs.insert(dst, BvExpr::Const(ll));
+                            continue;
+                        }
+                    }
+                }
+                if sym == "__tn_list_push" && cargs.len() == 2 {
+                    if let BvExpr::Const(old_hid) = &cargs[0] {
+                        if let Some(&ll) = mem.list_lens.get(old_hid) {
+                            let base = format!("@listpush_{}", mem.next_ptr_id.unsigned_abs());
+                            let new_hid = mem.alloc_handle((base, 0));
+                            if let Some(&tg) = mem.enum_tags.get(old_hid) {
+                                mem.enum_tags.insert(new_hid, tg);
+                            }
+                            for idx_i in 0..ll {
+                                if let Some(v) = mem.enum_slots.get(&(*old_hid, idx_i)).cloned() {
+                                    mem.enum_slots.insert((new_hid, idx_i), v);
+                                }
+                            }
+                            mem.enum_slots.insert((new_hid, ll), cargs[1].clone());
+                            mem.list_lens.insert(new_hid, ll + 1);
+                            regs.insert(dst, BvExpr::Const(new_hid));
+                            continue;
+                        }
+                    }
+                }
+                if matches!(
+                    sym.as_str(),
+                    "__tn_list_get" | "__tn_list_get_unchecked" | "__tn_list_get_nonnull"
+                ) && cargs.len() == 2
+                {
+                    if let BvExpr::Const(hid) = &cargs[0] {
+                        if let BvExpr::Const(sidx) = &cargs[1] {
+                            if let Some(v) = mem.enum_slots.get(&(*hid, *sidx)).cloned() {
+                                regs.insert(dst, v);
+                                continue;
+                            }
+                        } else if let Some(&ll) = mem.list_lens.get(hid) {
+                            if ll > 0 {
+                                if let Some(mut acc) = mem.enum_slots.get(&(*hid, ll - 1)).cloned() {
+                                    let mut ok_all = true;
+                                    for idx_i in (0..ll - 1).rev() {
+                                        if let Some(sv) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
+                                            let cond = BvExpr::Cmp(
+                                                "eq",
+                                                Box::new(cargs[1].clone()),
+                                                Box::new(BvExpr::Const(idx_i)),
+                                            );
+                                            acc = BvExpr::Ite(
+                                                Box::new(cond),
+                                                Box::new(sv),
+                                                Box::new(acc),
+                                            )
+                                            .simplify();
+                                        } else {
+                                            ok_all = false;
+                                            break;
+                                        }
+                                    }
+                                    if ok_all {
+                                        regs.insert(dst, acc);
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if sym == "__tn_rc_tag" && cargs.len() == 1 {
@@ -4048,6 +4530,87 @@ pub fn main() Int {
                     .any(|f| f.fn_name == "ieee754_float_branch" && matches!(f.status, TvStatus::Mismatch { .. })),
             "corrupted IEEE-754 `fadd -> fsub` MUST fail QF_FPBV TV as Mismatch: {:?}",
             rep_fp
+        );
+    }
+
+    #[test]
+    fn translation_validation_proves_list_indexing_mutation_push_and_catches_faults() {
+        let src = r#"
+pub pure fn list_index_mutate_and_push(a Int, b Int) Int {
+    var xs = [a, b, a + b]
+    xs[1] = a * 2 + 1
+    xs = push(xs, b - a)
+    let n = len(xs)
+    xs[0] + xs[1] + xs[2] + xs[3] + n
+}
+
+pub pure fn list_symbolic_select(a Int, b Int, c Int, pick Bool) Int {
+    let xs = [a + 1, b + 2, c + 3]
+    let idx = if pick { 0 } else { 2 }
+    xs[idx] + xs[1]
+}
+
+pub fn main() Int {
+    list_index_mutate_and_push(7, 11) + list_symbolic_select(1, 2, 3, true)
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let ir = emit_llvm_ir_with_options(&prog, false).expect("emit llvm ir");
+        let rep = validate_program_lowering(&prog, &ir).expect("run TV");
+        assert!(
+            rep.ok,
+            "valid List indexing/mutation/push lowering MUST pass TV: {:?}",
+            rep
+        );
+        for name in ["list_index_mutate_and_push", "list_symbolic_select"] {
+            let r = rep
+                .functions
+                .iter()
+                .find(|f| f.fn_name == name)
+                .unwrap_or_else(|| panic!("missing TV result for {}", name));
+            assert_eq!(
+                r.status,
+                TvStatus::ProvedEquivalent,
+                "expected `{}` proved QF_BV equivalent, got {:?}",
+                name,
+                r
+            );
+        }
+
+        // Fault Injection: corrupt `xs[2]` load index (`i64 2)` -> `i64 0)`) in `list_index_mutate_and_push`!
+        let fn_start = ir
+            .find("@taut_fn_list_index_mutate_and_push")
+            .expect("list fn");
+        let (lh, lt) = ir.split_at(fn_start);
+        let mut did_corrupt = false;
+        let bad_lt: String = lt
+            .lines()
+            .map(|l| {
+                if !did_corrupt
+                    && (l.contains("@__tn_list_get(")
+                        || l.contains("@__tn_list_get_unchecked(")
+                        || l.contains("@__tn_list_get_nonnull("))
+                    && l.contains(", i64 2)")
+                {
+                    did_corrupt = true;
+                    l.replacen(", i64 2)", ", i64 0)", 1)
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(did_corrupt, "expected @__tn_list_get*(..., i64 2) in IR");
+        let bad_ir = format!("{}{}", lh, bad_lt);
+        let rep_bad = validate_program_lowering(&prog, &bad_ir).expect("TV on bad list index");
+        assert!(
+            !rep_bad.ok
+                && rep_bad.functions.iter().any(|f| {
+                    f.fn_name == "list_index_mutate_and_push"
+                        && matches!(f.status, TvStatus::Mismatch { .. })
+                }),
+            "corrupted list index load MUST fail TV as Mismatch: {:?}",
+            rep_bad
         );
     }
 }

@@ -790,12 +790,14 @@ fn parse_block(
         } else if k == 9 {
             pos += 1
             let cond = parse_or(tk, tt, tv, pos, ek, ei, es, ea, eb, ec, call_args)
+            var has_dec = 0
             while pk(tk, pos) == 63 || pk(tk, pos) == 64 {
+                if pk(tk, pos) == 64 { has_dec = 1 }
                 pos += 1
                 discard parse_or(tk, tt, tv, pos, ek, ei, es, ea, eb, ec, call_args)
             }
             let body = parse_block(tk, tt, tv, pos, ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn)
-            sid = add_stmt(sk, ss, sa, sb, sc, sn, 5, "", cond, body, 0)
+            sid = add_stmt(sk, ss, sa, sb, sc, sn, 5, "", cond, body, has_dec)
         } else if k == 59 {
             // `for v in lo..hi { body }` / `for v in lo..=hi { body }` desugared to `var v = lo; while v </<= hi { body; v = v + 1 }`
             pos += 1
@@ -830,7 +832,7 @@ fn parse_block(
                 sn[bt] = inc_s
             }
             let init_s = add_stmt(sk, ss, sa, sb, sc, sn, 1, vname, lo_e, 0, 0)
-            let while_s = add_stmt(sk, ss, sa, sb, sc, sn, 5, "", cond_e, loop_body, 0)
+            let while_s = add_stmt(sk, ss, sa, sb, sc, sn, 5, "", cond_e, loop_body, 1)
             sn[init_s] = while_s
             sid = init_s
         } else if k == 7 {
@@ -1134,6 +1136,7 @@ fn verify_stmt_list(
     sk List[Int], ss List[Text], sa List[Int], sb List[Int], sc List[Int], sn List[Int],
     fn_names List[Text], fn_pstart List[Int], fn_pcnt List[Int],
     p_has_min List[Int], p_min List[Int],
+    in_ghost Int,
     inout en List[Text], inout elo List[Int], inout ehi List[Int],
 ) Text {
     var cur = head
@@ -1171,7 +1174,7 @@ fn verify_stmt_list(
                     ten = push(ten, es[ea[cid]]); telo = push(telo, ei[eb[cid]] + 1); tehi = push(tehi, 1000000)
                 }
             }
-            let e1 = verify_stmt_list(sb[cur], ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, ten, telo, tehi)
+            let e1 = verify_stmt_list(sb[cur], ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, in_ghost, ten, telo, tehi)
             if len(e1) > 0 { return e1 }
             var een List[Text] = []
             var eelo List[Int] = []
@@ -1181,12 +1184,15 @@ fn verify_stmt_list(
                 een = push(een, en[ei3]); eelo = push(eelo, elo[ei3]); eehi = push(eehi, ehi[ei3])
                 ei3 += 1
             }
-            let e2 = verify_stmt_list(sc[cur], ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, een, eelo, eehi)
+            let e2 = verify_stmt_list(sc[cur], ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, in_ghost, een, eelo, eehi)
             if len(e2) > 0 { return e2 }
         } else if k == 5 {
+            if in_ghost == 1 && sc[cur] == 0 {
+                return "E0433: unguarded while loop without decreases in ghost function"
+            }
             let e0 = check_div_expr(sa[cur], ek, ei, es, ea, eb, ec, call_args, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, en, elo, ehi)
             if len(e0) > 0 { return e0 }
-            let e1 = verify_stmt_list(sb[cur], ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, en, elo, ehi)
+            let e1 = verify_stmt_list(sb[cur], ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, in_ghost, en, elo, ehi)
             if len(e1) > 0 { return e1 }
         }
         cur = sn[cur]
@@ -1920,6 +1926,8 @@ pub fn compile_taut_file(src Text) Text {
     var fn_rty List[Int] = []
     var fn_body List[Int] = []
     var fn_tcnt List[Int] = []
+    var fn_is_ghost List[Int] = []
+    var next_fn_ghost = 0
     var fn_rtpidx List[Int] = []
 
     var p_names List[Text] = []
@@ -1986,6 +1994,9 @@ pub fn compile_taut_file(src Text) Text {
                     pos += 1
                 }
             }
+        } else if pk(tk, pos) == 1 && pt(tt, pos) == "ghost" {
+            next_fn_ghost = 1
+            pos += 1
         } else if pk(tk, pos) == 11 || pk(tk, pos) == 12 || pk(tk, pos) == 58 {
             pos += 1
         } else if pk(tk, pos) == 69 {
@@ -2164,6 +2175,7 @@ pub fn compile_taut_file(src Text) Text {
                     fn_rty = push(fn_rty, rty)
                     fn_body = push(fn_body, bh)
                     fn_tcnt = push(fn_tcnt, 0)
+                    fn_is_ghost = push(fn_is_ghost, 0)
                     fn_rtpidx = push(fn_rtpidx, -1)
                 } else {
                     pos += 1
@@ -2251,6 +2263,8 @@ pub fn compile_taut_file(src Text) Text {
             fn_rty = push(fn_rty, rty)
             fn_body = push(fn_body, bh)
             fn_tcnt = push(fn_tcnt, len(local_tparams))
+            fn_is_ghost = push(fn_is_ghost, next_fn_ghost)
+            next_fn_ghost = 0
             fn_rtpidx = push(fn_rtpidx, rtp_i)
         } else {
             pos += 1
@@ -2485,6 +2499,7 @@ pub fn compile_taut_file(src Text) Text {
                     fn_rty = push(fn_rty, srty)
                     fn_body = push(fn_body, fn_body[cfi])
                     fn_tcnt = push(fn_tcnt, 0)
+                    fn_is_ghost = push(fn_is_ghost, 0)
                     fn_rtpidx = push(fn_rtpidx, -1)
                 }
                 es[me_idx] = mname
@@ -2528,7 +2543,8 @@ pub fn compile_taut_file(src Text) Text {
                 }
                 pi += 1
             }
-            let verr = verify_stmt_list(fn_body[fi], ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, en, elo, ehi)
+            let is_gh = if fi < len(fn_is_ghost) { fn_is_ghost[fi] } else { 0 }
+            let verr = verify_stmt_list(fn_body[fi], ek, ei, es, ea, eb, ec, call_args, sk, ss, sa, sb, sc, sn, fn_names, fn_pstart, fn_pcnt, p_has_min, p_min, is_gh, en, elo, ehi)
             if len(verr) > 0 {
                 return "ERR:" ++ fn_names[fi] ++ ":" ++ verr
             }

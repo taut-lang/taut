@@ -13,20 +13,24 @@ Production verified toolchains (CompCert, seL4, CakeML, Lean4Lean, Verus) resolv
 ```
    Source (.taut)
         │
-        ├──► [Pillar 2] Metamorphic Soundness Fuzzer & Completeness Gate
-        │               (100+ randomized sound/unsound pairs: Verifier == MIR/JIT/AOT)
+        ├──► [Pillar 2] 36-Cell Cartesian Soundness Matrix, AST↔MIR Differential Audit & Completeness Gate
+        │               (100+ metamorphic pairs + 36 `construct × invariant` cells: AST == MIR == Runtime)
         ▼
-   taut-verify (L0 + L1 Z3 + L2 ModelCheck + L3 DepKernel)
+   taut-verify (3 Universal Soundness Chokepoints: Tot/Div, Unsealed Escape, Recursive Refinement)
+        │       + Parallel Exact-Two's-Complement MIR Verifier (`mir_verify` M3–M5)
         │
         ├──► Emits `kernel_proofs.json` (Farkas + EUF + BV + SAT/RUP + SHA-256)
         │         ├──► [Pillar 1A] Rust Minimal Proof Kernel (`taut verify-proofs --solver kernel`)
         │         ├──► [Pillar 1B] Independent Python Auditor (`scripts/audit_proof_kernel_independent.py`)
-        │         ├──► [Pillar 1C] External Lean 4 Zero-`sorry` Export (`taut check --emit-lean4`)
-        │         └──► [Pillar 4]  Self-Verified Pure-Taut Kernel (`packages/taut-math-proofs/proof_kernel_ref.taut`)
+        │         ├──► [Pillar 1C] Self-Verified Pure-Taut 5-Theory Kernel (`packages/taut-math-proofs/proof_kernel_ref.taut`)
+        │         └──► [Pillar 1D] External Lean 4 Zero-`sorry` Export (`taut check --export-lean4`)
         ▼
    taut-mir (Typed SSA CFG) ──► [Pillar 3] Translation Validation (`--validate-lowering`)
-        │                                   • QF_BV bit-exact MIR == LLVM IR (acyclic, bounded, unbounded loops, calls)
+        │                                   • QF_BV / QF_FPBV bit-exact MIR == LLVM IR
+        │                                     (unbounded loops + break/continue, Enum/Option/Result, List/CoW, Float, Records, Calls)
         │                                   • Inter-block CFG Perceus RC balance & UAF audit
+        ▼
+   [Pillar 4] Verified Core Self-Hosting (`examples/bootstrap/stage3/verified_core_mir.taut` + Stage-3 Bit-Exact Fixed Point)
         ▼
    Native / Wasm / GPU Binary
 ```
@@ -44,11 +48,11 @@ The untrusted solver stack (L0 abstract interpreter + Z3 SMT solver + tactic sea
 4. **`ResolutionUnsat` (Propositional SAT / DRAT-LRAT RUP)**: Reverse Unit Propagation checking every derived clause $C_k$ by assuming $\neg C_k$ and deriving a unit-propagation conflict until the empty clause `[]` is reached.
 5. **Layer-3 De Bruijn LCF Kernel (`dep_kernel.rs`)**: Independent pure type-checker for constructive proofs (`proof fn`) with zero-`sorry` export to **Lean 4** (`taut check --emit-lean4`).
 
-**Multi-Implementation Defense**:
-- Every `kernel_proofs.json` bundle is verified by **three independent implementations**:
+**3-Way Independent Kernel Cross-Audit**:
+- Every `kernel_proofs.json` bundle (including real `std/math` and `std/collections/algo` bundles) is cross-audited by **three independent implementations**, and all three independently reject forged certificates across every theory even with recomputed SHA-256:
   1. The minimal Rust kernel ([proof_kernel.rs](../crates/taut-prove/src/proof_kernel.rs), zero external deps, WASM-compatible).
   2. An independent zero-dependency Python auditor ([scripts/audit_proof_kernel_independent.py](../scripts/audit_proof_kernel_independent.py)) implementing all four mathematical checks from scratch.
-  3. A verified pure-Taut reference kernel ([packages/taut-math-proofs/proof_kernel_ref.taut](../packages/taut-math-proofs/proof_kernel_ref.taut)) whose own array bounds and arithmetic invariants are machine-checked by Taut.
+  3. A complete 5-theory self-verified pure-Taut proof kernel ([packages/taut-math-proofs/proof_kernel_ref.taut](../packages/taut-math-proofs/proof_kernel_ref.taut)) covering Farkas matrices, fixed-width BV bounds, EUF congruence closure, multi-clause RUP refutations, and Dependent-Type equality rules — whose own array bounds, termination measures, and soundness lemmas are machine-checked by Taut (0 live bounds checks).
 
 ### Pillar 2 · Metamorphic Soundness Fuzzer & Relative-Completeness Gate
 Soundness of a program verifier is formally defined as:
@@ -56,9 +60,11 @@ $$\forall P.\; \text{Verify}(P) = \text{OK} \implies \forall \vec{v} \in \text{P
 
 Because subtle frontend/verifier bugs often arise at feature interactions (e.g. short-circuit `&&` + `linear` types, `match` guards + side effects, `ghost` loops without `decreases`, `inout` aliasing, Liskov interface strengthening), Taut enforces two continuous CI suites:
 
-- **Red-Team Soundness Suite** ([soundness_red_team.rs](../crates/taut-verify/tests/soundness_red_team.rs)): Permanent regression suite of adversarial exploit patterns that MUST fail closed (`inout` aliasing, `match` guard mutations, closure captures, linear control-flow leaks, `ghost` non-terminating loops, Liskov violations, L0 RREF edge cases).
-- **Metamorphic Soundness & Relative-Completeness Gate** ([meta_soundness_and_completeness.rs](../crates/taut-verify/tests/meta_soundness_and_completeness.rs)):
-  - **Soundness Direction**: Mutates verified seed programs with single semantic faults (off-by-one, wrong operator, dropped invariant, broken termination, skipped linear release, strengthened impl precondition). Every single unsound mutant MUST be rejected; every accepted program MUST match MIR reference evaluation with 0 violations.
+- **Red-Team Soundness Suite** ([soundness_red_team.rs](../crates/taut-verify/tests/soundness_red_team.rs)): Permanent regression suite of adversarial exploit patterns that MUST fail closed (`inout` aliasing, `match` guard mutations, closure captures, linear control-flow leaks, `Tot`/`Div` non-terminating callees in `ghost`/`assert` blocks, all `mutate`/`inout` unsealed record escape paths, recursive container/enum refinements, Liskov violations, L0 RREF edge cases).
+- **36-Cell Cartesian Soundness Matrix & AST↔MIR Differential Verification** ([meta_soundness_and_completeness.rs](../crates/taut-verify/tests/meta_soundness_and_completeness.rs)):
+  - **Cartesian Matrix**: Systematically sweeps 36 `surface construct × invariant` cells (`refinement × 11 container/value forms`, `record.where × 6 escape sinks`, `Tot/Div × 4 proof contexts`, `linear × 5 control-flow forms`, `closure/Mutex/Channel/Liskov/decreases × 10 forms`), verifying every sound cell matches the MIR runtime oracle and every unsound cell is rejected.
+  - **AST ↔ MIR Differential Audit**: Independently runs the AST verifier and the exact two's-complement MIR CFG verifier (`audit_ast_mir_differential`, M3–M5) across real `std/` modules (`std/math`, `std/collections/algo`), `proof_kernel_ref.taut`, `verified_core_mir.taut`, and a dual-refutation corpus — flagging any `ast_accepted_mir_refuted` divergence fail-closed.
+  - **Metamorphic Soundness Direction**: Mutates 100+ verified seed programs with single semantic faults (off-by-one, wrong operator, dropped invariant, broken termination, skipped linear release, strengthened impl precondition). Every single unsound mutant MUST be rejected; every accepted program MUST match MIR reference evaluation with 0 violations.
   - **Relative Completeness Direction**: Asserts **100% proof discharge (0 false rejections / 0 `Unknown` regressions)** across every decidable fragment Taut commits to:
     1. Difference Logic & Bounds Elimination (`0 <= i < len(xs)`)
     2. Pure-Rust L0 RREF Affine Conservation & `old(...)` Postconditions (0 Z3 calls)
@@ -71,13 +77,14 @@ Because subtle frontend/verifier bugs often arise at feature interactions (e.g. 
 
 ### Pillar 3 · End-to-End Lowering & Memory-Safety Translation Validation
 Source verification is meaningless if code generation miscompiles verified IR or emits unbalanced Perceus reference-count operations. `taut build --validate-lowering` ([translation_validation.rs](../crates/taut-llvm/src/translation_validation.rs)) closes this gap by:
-- Proving `QF_BV` bit-exact equivalence (`MIR == LLVM IR`) across all $2^{64k}$ inputs for scalar functions, multi-arm `match`/`switch`, bounded loops, **unbounded `while` loops via inductive cutpoints**, scalar helper calls, and scalar record fields.
+- Proving `QF_BV` / `QF_FPBV` bit-exact equivalence (`MIR == LLVM IR`) across all $2^{64k}$ inputs for scalar integer & IEEE-754 `Float` (`double`) functions, multi-arm `match`/`switch`, tagged `Option`/`Result`/multi-field `enum` payloads, `List` indexing/CoW mutation/`push`/`len`, bounded loops, **unbounded `while` loops (including `break` and `continue`) via inductive cutpoints**, scalar helper calls, and scalar record fields — each covered by fault-injection negative controls.
 - Running a **CFG-level inter-block Perceus RC dataflow audit** across all basic blocks and branches to detect double-release (`rc_dec` twice without `rc_inc`) and cross-block use-after-release.
 
-### Pillar 4 · Bootstrapped Self-Verification
-To steadily shrink the remaining trusted compiler base:
-- Taut's own proof certificate verifier (`FarkasUnsat` + `ResolutionUnsat`) is implemented and verified in pure Taut (`packages/taut-math-proofs/proof_kernel_ref.taut`).
-- Stage-3 self-hosting (`examples/bootstrap/`) verifies bit-exact SHA-256 fixed-point compilation (`Stage-3 == Stage-4`) on every CI run.
+### Pillar 4 · Verified Core Self-Hosting
+To steadily shrink the remaining trusted compiler base without inflating compiler complexity:
+- **Self-Verified 5-Theory Proof Kernel** ([proof_kernel_ref.taut](../packages/taut-math-proofs/proof_kernel_ref.taut)): Full solver-free checkers + soundness lemmas for Farkas matrices, fixed-width BV bounds, EUF congruence closure, multi-clause RUP refutations, and Dependent-Type equality, cross-audited live against Rust and Python kernels.
+- **Verified Core MIR Chokepoint Module** ([verified_core_mir.taut](../examples/bootstrap/stage3/verified_core_mir.taut)): Implements Taut's core soundness chokepoints directly in Taut using *Correct-by-Construction* types — linear `UnsealedHandle → SealedHandle` sealing (making unsealed escape a compile-time linear type error), bounds-elided CFG well-formedness, fixed-point `Tot`/`Div` call-graph termination analysis, and refined container store checks.
+- **Stage-3 Bit-Exact Self-Hosting Fixed Point** ([taut_selfhost.taut](../examples/bootstrap/stage3/taut_selfhost.taut) + [verify_fixed_point.sh](../examples/bootstrap/stage3/verify_fixed_point.sh)): Compiles itself with 0% Rust across Stage-2 → Stage-3 → Stage-4, enforces L0 `E0401`/`E0402`/`E0433` (including unguarded `while` in `ghost fn`), and proves bit-exact `SHA-256(Stage-3) == SHA-256(Stage-4)` on both `.ll` IR and `.o` machine code on every CI run.
 
 ---
 

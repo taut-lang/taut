@@ -221,5 +221,24 @@ else
   echo "  -> Stage-4 Selective Import Rejected Missing Symbol Fail-Closed OK!"
 fi
 
-rm -f /tmp/taut_s2 /tmp/taut_s3 /tmp/taut_s4 /tmp/s3.ll /tmp/s4.ll /tmp/taut_fp_stage.ll /tmp/s3.o /tmp/s4.o /tmp/s4_math.taut /tmp/s4_good.taut /tmp/s4_good.ll /tmp/s4_good_bin /tmp/s4_bad.taut /tmp/s4_bad.ll /tmp/s4_bad_call.taut /tmp/s4_bad_call.ll /tmp/s4_bad_imp.taut /tmp/s4_bad_imp.ll
+cat > /tmp/s4_bad_ghost.taut << 'EOF'
+pub ghost pure fn bad_ghost_loop(n Int) Int {
+    var i = 0
+    while i < n {
+        i += 1
+    }
+    return i
+}
+EOF
+if TAUT_IN=/tmp/s4_bad_ghost.taut TAUT_OUT=/tmp/s4_bad_ghost.ll /tmp/taut_s4; then
+  echo "ERROR: expected Stage-4 L0 verifier to reject unguarded while in ghost fn (E0433)!"
+  exit 1
+else
+  echo "  -> Stage-4 L0 Verifier Rejected Unguarded Ghost While Loop (E0433) OK!"
+fi
+
+echo "=== [Verified Core Self-Hosting Module (verified_core_mir.taut)] ==="
+"$TAUT" test "${ROOT}/examples/bootstrap/stage3/verified_core_mir.taut"
+
+rm -f /tmp/taut_s2 /tmp/taut_s3 /tmp/taut_s4 /tmp/s3.ll /tmp/s4.ll /tmp/taut_fp_stage.ll /tmp/s3.o /tmp/s4.o /tmp/s4_math.taut /tmp/s4_good.taut /tmp/s4_good.ll /tmp/s4_good_bin /tmp/s4_bad.taut /tmp/s4_bad.ll /tmp/s4_bad_call.taut /tmp/s4_bad_call.ll /tmp/s4_bad_imp.taut /tmp/s4_bad_imp.ll /tmp/s4_bad_ghost.taut /tmp/s4_bad_ghost.ll
 echo "=== STAGE-3 FIXED-POINT SELF-HOSTING BOOTSTRAP: 100% VERIFIED! ==="
