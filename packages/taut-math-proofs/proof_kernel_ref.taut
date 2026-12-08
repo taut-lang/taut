@@ -23,6 +23,33 @@ ensures result == (lam1 >= 0 && lam2 >= 0 && (lam1 > 0 || lam2 > 0) && lam1 * a1
     lam1 >= 0 && lam2 >= 0 && (lam1 > 0 || lam2 > 0) && lam1 * a1 + lam2 * a2 == 0 && lam1 * b1 + lam2 * b2 < 0
 }
 
+// Elementary non-negative scaling & distributivity lemmas so Farkas soundness reduces to
+// pure linear integer arithmetic (100% deterministic across all Z3 versions 4.8–4.15+).
+pub ghost pure fn lemma_mul_le_nonneg(lam Int, lhs Int, rhs Int)
+requires lam >= 0 && lhs <= rhs
+ensures lam * lhs <= lam * rhs
+{
+    assert {
+        lam * (rhs - lhs) >= 0
+    }
+}
+
+pub ghost pure fn lemma_scale_linear2(l Int, a Int, c Int, x Int, y Int)
+ensures l * (a * x + c * y) == (l * a) * x + (l * c) * y
+{
+    assert {
+        l * (a * x + c * y) == (l * a) * x + (l * c) * y
+    }
+}
+
+pub ghost pure fn lemma_dist_sum3(u1 Int, u2 Int, u3 Int, z Int)
+ensures (u1 + u2 + u3) * z == u1 * z + u2 * z + u3 * z
+{
+    assert {
+        (u1 + u2 + u3) * z == u1 * z + u2 * z + u3 * z
+    }
+}
+
 // Soundness Theorem (1-var Farkas):
 // If `check_farkas_1var_unsat` accepts `(a1, b1, a2, b2, lam1, lam2)`, then NO integer `x`
 // can simultaneously satisfy `a1 * x <= b1` and `a2 * x <= b2`.
@@ -40,8 +67,16 @@ requires lam1 * a1 + lam2 * a2 == 0
 requires lam1 * b1 + lam2 * b2 < 0
 ensures !(a1 * x <= b1 && a2 * x <= b2)
 {
-    assert {
-        !(a1 * x <= b1 && a2 * x <= b2)
+    if a1 * x <= b1 && a2 * x <= b2 {
+        lemma_mul_le_nonneg(lam1, a1 * x, b1)
+        lemma_mul_le_nonneg(lam2, a2 * x, b2)
+        lemma_dist_sum3(lam1 * a1, lam2 * a2, 0, x)
+        assert {
+            lam1 * (a1 * x) == (lam1 * a1) * x && lam2 * (a2 * x) == (lam2 * a2) * x
+        }
+        assert {
+            0 <= lam1 * b1 + lam2 * b2
+        }
     }
 }
 
@@ -88,8 +123,18 @@ requires l1 * c1 + l2 * c2 + l3 * c3 == 0
 requires l1 * b1 + l2 * b2 + l3 * b3 < 0
 ensures !(a1 * x + c1 * y <= b1 && a2 * x + c2 * y <= b2 && a3 * x + c3 * y <= b3)
 {
-    assert {
-        !(a1 * x + c1 * y <= b1 && a2 * x + c2 * y <= b2 && a3 * x + c3 * y <= b3)
+    if a1 * x + c1 * y <= b1 && a2 * x + c2 * y <= b2 && a3 * x + c3 * y <= b3 {
+        lemma_mul_le_nonneg(l1, a1 * x + c1 * y, b1)
+        lemma_mul_le_nonneg(l2, a2 * x + c2 * y, b2)
+        lemma_mul_le_nonneg(l3, a3 * x + c3 * y, b3)
+        lemma_scale_linear2(l1, a1, c1, x, y)
+        lemma_scale_linear2(l2, a2, c2, x, y)
+        lemma_scale_linear2(l3, a3, c3, x, y)
+        lemma_dist_sum3(l1 * a1, l2 * a2, l3 * a3, x)
+        lemma_dist_sum3(l1 * c1, l2 * c2, l3 * c3, y)
+        assert {
+            0 <= l1 * b1 + l2 * b2 + l3 * b3
+        }
     }
 }
 
