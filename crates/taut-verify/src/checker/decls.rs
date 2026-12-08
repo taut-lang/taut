@@ -1,0 +1,1163 @@
+use super::*;
+
+impl CheckerCtx {
+    pub(super) fn find_non_send_in_type(&self, ty: &TypeExpr, depth: usize) -> Option<(&'static str, String)> {
+        if depth > 8 {
+            return None;
+        }
+        let base = self.resolve_base_type(ty);
+        match base {
+            TypeExpr::Named { name, args, .. } => {
+                if name == "Cell" {
+                    return Some(("Cell", ty.display_name()));
+                }
+                if matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr") {
+                    return Some(("RawPtr", ty.display_name()));
+                }
+                for a in &args {
+                    if let Some(found) = self.find_non_send_in_type(a, depth + 1) {
+                        return Some(found);
+                    }
+                }
+                if let Some(rec) = self.records.get(&name) {
+                    for f in &rec.fields {
+                        if let Some(found) = self.find_non_send_in_type(&f.ty, depth + 1) {
+                            return Some(found);
+                        }
+                    }
+                }
+                if let Some(en) = self.enums.get(&name) {
+                    for v in &en.variants {
+                        for f in &v.fields {
+                            if let Some(found) = self.find_non_send_in_type(&f.ty, depth + 1) {
+                                return Some(found);
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            TypeExpr::Tuple(elems, _) => {
+                for e in &elems {
+                    if let Some(found) = self.find_non_send_in_type(e, depth + 1) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            TypeExpr::Array { elem, .. } => self.find_non_send_in_type(&elem, depth + 1),
+            _ => None,
+        }
+    }
+
+    pub(super) fn check_spawn_closure_send(
+        &mut self,
+        arg_expr: &Expr,
+        spawn_api: &str,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        let ExprKind::Lambda { params: lps, body: lbody, .. } = &arg_expr.kind else {
+            return;
+        };
+        let mut bound: BTreeSet<String> = lps.iter().map(|p| p.name.clone()).collect();
+        let mut captured = BTreeSet::new();
+        collect_captured_idents_expr(lbody, &mut bound, &mut captured);
+
+        let mut mut_bound: BTreeSet<String> = lps.iter().map(|p| p.name.clone()).collect();
+        let mut mutated_outer = BTreeSet::new();
+        collect_mutated_captured_idents_expr(lbody, &mut mut_bound, &mut mutated_outer);
+
+        for cap in &mutated_outer {
+            if var_types.contains_key(cap) {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0611".into(),
+                    message: format!(
+                        "cannot mutate outer variable `{}` across concurrent boundary `{}` (implicitly boxed into non-Send `Cell`)",
+                        cap, spawn_api
+                    ),
+                    span: arg_expr.span,
+                    notes: vec![
+                        "`Cell[T]` uses non-atomic interior mutability and is `!Send`; use `AtomicInt`, `Mutex[T]`, or `Channel[T]` for cross-thread shared state".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+
+        for cap in captured {
+            if mutated_outer.contains(&cap) {
+                continue;
+            }
+            if let Some(cty) = var_types.get(&cap) {
+                if let Some((kind, desc)) = self.find_non_send_in_type(cty, 0) {
+                    if kind == "Cell" {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0611".into(),
+                            message: format!(
+                                "cannot capture non-Send `{}` (`{}`) across concurrent boundary `{}`",
+                                cap, desc, spawn_api
+                            ),
+                            span: arg_expr.span,
+                            notes: vec![
+                                "`Cell[T]` has non-atomic interior mutability and is `!Send`; replace with `AtomicInt`, `Mutex[T]`, or `Channel[T]`".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    } else if kind == "RawPtr" && !self.in_unsafe {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0810".into(),
+                            message: format!(
+                                "cannot capture non-Send raw pointer `{}` (`{}`) across OS thread boundary outside `unsafe`",
+                                cap, desc
+                            ),
+                            span: arg_expr.span,
+                            notes: vec![
+                                "MVS value types (`Int`/`Float`/`Text`/`Bytes`/`Record`/`List`/`Map`) and `AtomicInt`/`Mutex`/`Channel` are `Send`; raw pointers require `unsafe`".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_gpu_pod_type(&self, ty: &TypeExpr, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let base = self.resolve_base_type(ty);
+        match base {
+            TypeExpr::Named { name, args, .. } => {
+                if let Some(sk) = ScalarKind::from_name(&name) {
+                    return sk.is_int() || sk.is_float();
+                }
+                if name == "SimdVec" {
+                    return true;
+                }
+                if name == "Array" && args.len() == 2 {
+                    return self.is_gpu_pod_type(&args[0], depth + 1);
+                }
+                if let Some(sub) = self.records.get(&name) {
+                    return taut_syntax::has_gpu_struct(&sub.attrs)
+                        || taut_syntax::has_repr_c(&sub.attrs);
+                }
+                false
+            }
+            TypeExpr::Array { elem, .. } => self.is_gpu_pod_type(&elem, depth + 1),
+            _ => false,
+        }
+    }
+
+    pub(super) fn check_gpu_struct_decl(&mut self, rec: &RecordDecl) {
+        let Some(mode) = taut_syntax::gpu_struct_mode(&rec.attrs) else {
+            return;
+        };
+        if !matches!(mode.as_str(), "std140" | "std430" | "metal") {
+            self.diagnostics.push(Diagnostic {
+                code: "E0830".into(),
+                message: format!(
+                    "`@gpu.struct` on `{}` has unsupported layout mode `{}` (expected `std140`, `std430`, or `metal`)",
+                    rec.name, mode
+                ),
+                span: rec.span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        let mut bad = false;
+        for f in &rec.fields {
+            if !self.is_gpu_pod_type(&f.ty, 0) {
+                bad = true;
+                self.diagnostics.push(Diagnostic {
+                    code: "E0830".into(),
+                    message: format!(
+                        "`@gpu.struct` record `{}` field `{}` has non-POD / heap-managed type `{}`",
+                        rec.name,
+                        f.name,
+                        f.ty.display_name()
+                    ),
+                    span: f.span,
+                    notes: vec![
+                        "GPU structs must contain only POD scalar, fixed array, SimdVec, or nested `@gpu.struct` fields (zero RC pointers)".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+        if !bad {
+            let mut eng = LayoutEngine::default();
+            for (k, r) in self.records.iter() {
+                eng.records.insert(k.clone(), r.clone());
+            }
+            for (k, ta) in self.type_aliases.iter() {
+                eng.aliases.insert(k.clone(), ta.base.clone());
+            }
+            if let Some(lay) = eng.struct_layout(&rec.name) {
+                if mode == "std140" && lay.size % 16 != 0 {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0830".into(),
+                        message: format!(
+                            "`@gpu.struct(\"std140\")` record `{}` size {}B is not 16-byte aligned",
+                            rec.name, lay.size
+                        ),
+                        span: rec.span,
+                        notes: vec!["add padding fields or switch to `@gpu.struct(\"std430\")`".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else {
+                    self.proofs.push(ProofRecord {
+                        obligation: format!(
+                            "@gpu.struct({}) POD & layout proof for `{}` ({}B, align {}B)",
+                            mode, rec.name, lay.size, lay.align
+                        ),
+                        tier: ProofTier::L0Fast,
+                        span: rec.span,
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_record_bitfields(&mut self, rec: &RecordDecl) {
+        let mut bf_count = 0usize;
+        for f in &rec.fields {
+            let Some(bw) = f.bit_width else {
+                continue;
+            };
+            bf_count += 1;
+            let base = self.resolve_base_type(&f.ty);
+            if matches!(&base, TypeExpr::Named { name, .. } if name == "Bool") {
+                if bw != 1 {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0610".into(),
+                        message: format!(
+                            "bitfield `{}.{}` of type `Bool` must have width `: 1` (got `: {}`)",
+                            rec.name, f.name, bw
+                        ),
+                        span: f.span,
+                        notes: vec![],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+                continue;
+            }
+            let max_bits = match &base {
+                TypeExpr::Named { name, .. } => {
+                    if name == "Int" {
+                        Some(64u32)
+                    } else {
+                        ScalarKind::from_name(name)
+                            .filter(|k| k.is_int())
+                            .map(|k| k.bit_width())
+                    }
+                }
+                _ => None,
+            };
+            let Some(type_bits) = max_bits else {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0610".into(),
+                    message: format!(
+                        "bitfield `{}.{}` type `{}` must be `Bool` or an integer type",
+                        rec.name,
+                        f.name,
+                        f.ty.display_name()
+                    ),
+                    span: f.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+                continue;
+            };
+            if bw == 0 || bw > type_bits {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0610".into(),
+                    message: format!(
+                        "bitfield `{}.{}` width `: {}` must be in 1..={} for type `{}`",
+                        rec.name,
+                        f.name,
+                        bw,
+                        type_bits,
+                        f.ty.display_name()
+                    ),
+                    span: f.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+        if bf_count > 0 {
+            if let Some(plan) = self.layout.mixed_bitfield_plan(&rec.name) {
+                self.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "mixed bitfield layout for `{}` ({} bitfields packed into {} storage unit(s))",
+                        rec.name,
+                        plan.slots.len(),
+                        plan.words.len()
+                    ),
+                    tier: ProofTier::L0Fast,
+                    span: rec.span,
+                });
+            }
+        }
+    }
+
+    pub(super) fn check_bitfield_decl(&mut self, bf: &BitfieldDecl) {
+        let backing = self.resolve_base_type(&bf.backing_ty);
+        let sk = match &backing {
+            TypeExpr::Named { name, .. } => ScalarKind::from_name(name),
+            _ => None,
+        };
+        let Some(sk) = sk.filter(|k| k.is_unsigned()) else {
+            self.diagnostics.push(Diagnostic {
+                code: "E0610".into(),
+                message: format!(
+                    "bitfield `{}` backing type `{}` must be an unsigned integer (UInt8/UInt16/UInt32/UInt64)",
+                    bf.name,
+                    bf.backing_ty.display_name()
+                ),
+                span: bf.span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        };
+        for f in &bf.fields {
+            if let Some(fty) = &f.ty {
+                let base = self.resolve_base_type(fty);
+                if matches!(&base, TypeExpr::Named { name, .. } if name == "Bool") {
+                    if f.bits != 1 {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0610".into(),
+                            message: format!(
+                                "bitfield `{}.{}` of type `Bool` must have width `: 1` (got `: {}`)",
+                                bf.name, f.name, f.bits
+                            ),
+                            span: f.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                } else {
+                    let type_bits = match &base {
+                        TypeExpr::Named { name, .. } => {
+                            if name == "Int" {
+                                Some(64u32)
+                            } else {
+                                ScalarKind::from_name(name)
+                                    .filter(|k| k.is_int())
+                                    .map(|k| k.bit_width())
+                            }
+                        }
+                        _ => None,
+                    };
+                    match type_bits {
+                        None => {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0610".into(),
+                                message: format!(
+                                    "bitfield `{}.{}` type `{}` must be `Bool` or an integer type",
+                                    bf.name,
+                                    f.name,
+                                    fty.display_name()
+                                ),
+                                span: f.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        Some(tb) if f.bits == 0 || f.bits > tb => {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0610".into(),
+                                message: format!(
+                                    "bitfield `{}.{}` width `: {}` must be in 1..={} for type `{}`",
+                                    bf.name,
+                                    f.name,
+                                    f.bits,
+                                    tb,
+                                    fty.display_name()
+                                ),
+                                span: f.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let total_bits: u32 = bf.fields.iter().map(|f| f.bits).sum();
+        if total_bits > sk.bit_width() {
+            self.diagnostics.push(Diagnostic {
+                code: "E0610".into(),
+                message: format!(
+                    "bitfield `{}` uses {} bits, exceeding backing `{}` ({} bits)",
+                    bf.name,
+                    total_bits,
+                    bf.backing_ty.display_name(),
+                    sk.bit_width()
+                ),
+                span: bf.span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+        } else {
+            self.proofs.push(ProofRecord {
+                obligation: format!(
+                    "bitfield `{}` ({} / {} bits) fits in `{}`",
+                    bf.name,
+                    total_bits,
+                    sk.bit_width(),
+                    bf.backing_ty.display_name()
+                ),
+                tier: ProofTier::L0Fast,
+                span: bf.span,
+            });
+        }
+    }
+
+    pub(super) fn check_const_decl(&mut self, c: &ConstDecl) {
+        let vt = BTreeMap::new();
+        let actual = self.infer_expr_type_expected(&c.value, Some(&c.ty), &vt);
+        if !self.types_compatible(&c.ty, &actual) {
+            self.diagnostics.push(Diagnostic {
+                code: "E0205".into(),
+                message: format!(
+                    "const `{}` expects `{}`, found `{}`",
+                    c.name,
+                    c.ty.display_name(),
+                    actual.display_name()
+                ),
+                span: c.span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+
+
+    pub(super) fn check_type_bounds(&mut self, ty: &TypeExpr, span: Span) {
+        match ty {
+            TypeExpr::Named { name, args, span: ty_span, .. } => {
+                if !self.cur_type_params.contains(name) {
+                    if let Some(def_fid) = self.lookup_type_def_file_id(name) {
+                        let eff_span = if ty_span.file_id != 0 || ty_span.start != 0 || ty_span.end != 0 {
+                            *ty_span
+                        } else {
+                            span
+                        };
+                        self.check_symbol_visible(name, def_fid, eff_span);
+                    }
+                }
+                if let Some(rec) = self.records.get(name).cloned() {
+                    let mut rec_subst = BTreeMap::new();
+                    for (tp, ta) in rec.type_params.iter().zip(args.iter()) {
+                        rec_subst.insert(tp.clone(), ta.clone());
+                        let ta_name = ta.display_name();
+                        if ta_name != "Any"
+                            && !self.cur_type_params.contains(&ta_name)
+                            && !ta_name
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_digit() || c == '-')
+                        {
+                            if let Some(bounds) = rec.type_param_bounds.get(tp) {
+                                for b in bounds {
+                                    if Self::is_const_param_kind_name(b) {
+                                        continue;
+                                    }
+                                    if !self.type_implements(ta, b) {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0505".into(),
+                                            message: format!(
+                                                "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}`",
+                                                ta_name,
+                                                b,
+                                                tp,
+                                                name
+                                            ),
+                                            span,
+                                            notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta_name)],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !rec.type_param_where.is_empty() {
+                        self.check_type_param_where_clauses(
+                            name,
+                            &rec.type_params,
+                            &rec.type_param_where,
+                            &rec_subst,
+                            span,
+                        );
+                    }
+                }
+                if let Some(en) = self.enums.get(name).cloned() {
+                    let mut en_subst = BTreeMap::new();
+                    for (tp, ta) in en.type_params.iter().zip(args.iter()) {
+                        en_subst.insert(tp.clone(), ta.clone());
+                        let ta_name = ta.display_name();
+                        if ta_name != "Any"
+                            && !self.cur_type_params.contains(&ta_name)
+                            && !ta_name
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_digit() || c == '-')
+                        {
+                            if let Some(bounds) = en.type_param_bounds.get(tp) {
+                                for b in bounds {
+                                    if Self::is_const_param_kind_name(b) {
+                                        continue;
+                                    }
+                                    if !self.type_implements(ta, b) {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0505".into(),
+                                            message: format!(
+                                                "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}`",
+                                                ta_name,
+                                                b,
+                                                tp,
+                                                name
+                                            ),
+                                            span,
+                                            notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta_name)],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !en.type_param_where.is_empty() {
+                        self.check_type_param_where_clauses(
+                            name,
+                            &en.type_params,
+                            &en.type_param_where,
+                            &en_subst,
+                            span,
+                        );
+                    }
+                }
+                if let Some(alias) = self.type_aliases.get(name).cloned() {
+                    if !alias.type_params.is_empty()
+                        && (!alias.type_param_bounds.is_empty() || !alias.type_param_where.is_empty())
+                    {
+                        let (bindings, _) = resolve_type_args(
+                            &alias.type_params,
+                            &alias.type_param_defaults,
+                            alias.variadic_param.as_deref(),
+                            args,
+                        );
+                        for tp in &alias.type_params {
+                            if let Some(ta) = bindings.get(tp) {
+                                let ta_name = ta.display_name();
+                                if ta_name != "Any"
+                                    && !self.cur_type_params.contains(&ta_name)
+                                    && !ta_name
+                                        .chars()
+                                        .next()
+                                        .is_some_and(|c| c.is_ascii_digit() || c == '-')
+                                {
+                                    if let Some(bounds) = alias.type_param_bounds.get(tp) {
+                                        for b in bounds {
+                                            if Self::is_const_param_kind_name(b) {
+                                                continue;
+                                            }
+                                            if !self.type_implements(ta, b) {
+                                                self.diagnostics.push(Diagnostic {
+                                                    code: "E0505".into(),
+                                                    message: format!(
+                                                        "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}`",
+                                                        ta_name,
+                                                        b,
+                                                        tp,
+                                                        name
+                                                    ),
+                                                    span,
+                                                    notes: vec![format!(
+                                                        "add `impl {} for {} {{ ... }}`",
+                                                        b,
+                                                        ta_name
+                                                    )],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !alias.type_param_where.is_empty() {
+                            self.check_type_param_where_clauses(
+                                name,
+                                &alias.type_params,
+                                &alias.type_param_where,
+                                &bindings,
+                                span,
+                            );
+                        }
+                    }
+                }
+                for a in args {
+                    self.check_type_bounds(a, span);
+                }
+            }
+            TypeExpr::Tuple(es, _) => {
+                for e in es {
+                    self.check_type_bounds(e, span);
+                }
+            }
+            TypeExpr::Fn { params, ret, .. } => {
+                for p in params {
+                    self.check_type_bounds(p, span);
+                }
+                if let Some(r) = ret {
+                    self.check_type_bounds(r, span);
+                }
+            }
+            TypeExpr::Dyn { interface, args, span: ty_span } => {
+                if let Some(def_fid) = self.lookup_type_def_file_id(interface) {
+                    let eff_span = if ty_span.file_id != 0 || ty_span.start != 0 || ty_span.end != 0 {
+                        *ty_span
+                    } else {
+                        span
+                    };
+                    self.check_symbol_visible(interface, def_fid, eff_span);
+                }
+                for a in args {
+                    self.check_type_bounds(a, span);
+                }
+            }
+            TypeExpr::Array { elem, .. } => {
+                self.check_type_bounds(elem, span);
+            }
+        }
+    }
+
+    pub(super) fn is_known_type_name(&self, name: &str) -> bool {
+        self.records.contains_key(name)
+            || self.enums.contains_key(name)
+            || self.bitfields.contains_key(name)
+            || self.unions.contains_key(name)
+            || self.type_aliases.contains_key(name)
+            || self.cur_type_params.contains(name)
+            || ScalarKind::from_name(name).is_some()
+            || SimdKind::from_name(name).is_some()
+            || matches!(
+                name,
+                "Bool"
+                    | "Text"
+                    | "Bytes"
+                    | "BytesSlice"
+                    | "Option"
+                    | "Result"
+                    | "List"
+                    | "Range"
+                    | "Array"
+                    | "Ptr"
+                    | "MutPtr"
+                    | "CStr"
+                    | "CVoid"
+                    | "AtomicInt"
+                    | "Mutex"
+                    | "Channel"
+                    | "Weak"
+                    | "Future"
+                    | "Simd"
+                    | "GhostSeq"
+                    | "GhostMap"
+                    | "GhostSet"
+                    | "GhostMultiset"
+            )
+    }
+
+    pub(super) fn check_impl(&mut self, imp: &ImplDecl) {
+        let prev_file_id = self.cur_file_id;
+        let prev_ssa_counter = self.ssa_counter;
+        self.ssa_counter = 0;
+        if imp.span.file_id != 0 {
+            self.cur_file_id = imp.span.file_id;
+        }
+        let tname = type_head_name(&imp.target_ty);
+        let prev_tp = self.cur_type_params.clone();
+        let prev_bounds = self.cur_type_param_bounds.clone();
+        for tp in &imp.type_params {
+            self.cur_type_params.insert(tp.clone());
+        }
+        for (k, v) in &imp.type_param_bounds {
+            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+        }
+        self.check_type_bounds(&imp.target_ty, imp.span);
+        if let Some(iface_ty) = &imp.interface {
+            self.check_type_bounds(iface_ty, imp.span);
+        }
+
+        if let Some(iface_ty) = &imp.interface {
+            let iname = type_head_name(iface_ty);
+            let Some(idecl) = self.interfaces.get(&iname).cloned() else {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0500".into(),
+                    message: format!("unknown interface `{}` in `impl {} for {}`", iname, iname, tname),
+                    span: imp.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+                self.cur_type_params = prev_tp;
+                self.cur_type_param_bounds = prev_bounds;
+                self.cur_file_id = prev_file_id;
+        self.ssa_counter = prev_ssa_counter;
+                return;
+            };
+
+            let provided_map: BTreeMap<String, FnDecl> = imp
+                .methods
+                .iter()
+                .map(|m| (m.name.clone(), m.clone()))
+                .collect();
+            let bound_assocs: BTreeSet<&str> = imp
+                .assoc_bindings
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .collect();
+            for req_assoc in &idecl.assoc_types {
+                if !bound_assocs.contains(req_assoc.as_str()) {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0501".into(),
+                        message: format!(
+                            "missing associated type `{}` in `impl {} for {}`",
+                            req_assoc, iname, tname
+                        ),
+                        span: imp.span,
+                        notes: vec![format!("add `type {} = ...` in `impl {} for {}`", req_assoc, iname, tname)],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+
+            // 0. Verify all supertraits declared by `interface Iface: Super1 + Super2` are implemented by Target!
+            for sup in &idecl.supertraits {
+                let sup_name = type_head_name(sup);
+                if !self.type_implements(&imp.target_ty, &sup_name) {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0501".into(),
+                        message: format!(
+                            "type `{}` implements `{}` without required supertrait `{}`",
+                            tname, iname, sup_name
+                        ),
+                        span: imp.span,
+                        notes: vec![format!("implement `impl {} for {}` before `impl {} for {}`", sup_name, tname, iname, tname)],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+
+            // Merge target's existing associated types (e.g. from supertrait `Index`) with this impl's bindings
+            let mut eff_assoc_bindings = imp.assoc_bindings.clone();
+            for ((at_ty, at_name), (_, at_val)) in self.type_assoc_types.iter() {
+                if at_ty == &tname && !eff_assoc_bindings.iter().any(|(k, _)| k == at_name) {
+                    eff_assoc_bindings.push((at_name.clone(), at_val.clone()));
+                }
+            }
+            let mut iface_tp_subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+            if let TypeExpr::Named { args: iface_args, .. } = iface_ty {
+                for (tp, ta) in idecl.type_params.iter().zip(iface_args.iter()) {
+                    iface_tp_subst.insert(tp.clone(), ta.clone());
+                }
+            }
+
+            // 1. Verify all required interface methods are implemented & conform to signature, effects, and Liskov contracts!
+            for im in &idecl.methods {
+                let mut expected =
+                    iface_method_to_fn_decl_with_assoc(im, &imp.target_ty, &eff_assoc_bindings);
+                if !iface_tp_subst.is_empty() {
+                    for p in &mut expected.params {
+                        p.ty = subst_type_expr(&p.ty, &iface_tp_subst);
+                    }
+                    if let Some(rt) = &mut expected.ret_ty {
+                        *rt = subst_type_expr(rt, &iface_tp_subst);
+                    }
+                }
+                let Some(impl_m) = provided_map.get(&im.name) else {
+                    if im.default_body.is_none() {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0501".into(),
+                            message: format!(
+                                "missing method `{}` in `impl {} for {}`",
+                                im.name, iname, tname
+                            ),
+                            span: imp.span,
+                            notes: vec![format!("interface `{}` requires method `{}`", iname, im.name)],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                    continue;
+                };
+                let mut concrete_m =
+                    subst_fn_with_assoc(impl_m, &imp.target_ty, &eff_assoc_bindings);
+
+                // Signature compatibility: arity, `inout`, parameter types, return type
+                if concrete_m.params.len() != expected.params.len() {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0502".into(),
+                        message: format!(
+                            "method `{}` in `impl {} for {}` expects {} parameter(s), found {}",
+                            im.name,
+                            iname,
+                            tname,
+                            expected.params.len(),
+                            concrete_m.params.len()
+                        ),
+                        span: impl_m.span,
+                        notes: vec![],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else {
+                    for (ep, ap) in expected.params.iter().zip(concrete_m.params.iter()) {
+                        if ep.is_inout != ap.is_inout {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0502".into(),
+                                message: format!(
+                                    "method `{}` in `impl {} for {}`: parameter `{}` `inout` mismatch with interface `{}`",
+                                    im.name, iname, tname, ap.name, iname
+                                ),
+                                span: ap.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        if !self.types_compatible(&ep.ty, &ap.ty) {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0502".into(),
+                                message: format!(
+                                    "method `{}` in `impl {} for {}`: parameter `{}` expects `{}`, found `{}`",
+                                    im.name,
+                                    iname,
+                                    tname,
+                                    ap.name,
+                                    ep.ty.display_name(),
+                                    ap.ty.display_name()
+                                ),
+                                span: ap.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
+                }
+                match (&expected.ret_ty, &concrete_m.ret_ty) {
+                    (Some(ert), Some(art)) if !self.types_compatible(ert, art) => {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0502".into(),
+                            message: format!(
+                                "method `{}` in `impl {} for {}`: return type expects `{}`, found `{}`",
+                                im.name,
+                                iname,
+                                tname,
+                                ert.display_name(),
+                                art.display_name()
+                            ),
+                            span: impl_m.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                    (Some(ert), None) => {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0502".into(),
+                            message: format!(
+                                "method `{}` in `impl {} for {}` must return `{}`",
+                                im.name,
+                                iname,
+                                tname,
+                                ert.display_name()
+                            ),
+                            span: impl_m.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                    _ => {}
+                }
+
+                // Effect discipline: interface `pure` / `@mem.no_heap` / `async` MUST be honored!
+                if expected.is_pure && !concrete_m.is_pure {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0503".into(),
+                        message: format!(
+                            "effect mismatch in `impl {} for {}`: interface method `{}` requires `pure`",
+                            iname, tname, im.name
+                        ),
+                        span: impl_m.span,
+                        notes: vec!["mark the implementation `pure fn`".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+                let iface_no_heap = expected.attrs.iter().any(|a| a.name == "mem.no_heap");
+                let impl_no_heap = concrete_m.attrs.iter().any(|a| a.name == "mem.no_heap");
+                if iface_no_heap && !impl_no_heap {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0503".into(),
+                        message: format!(
+                            "effect mismatch in `impl {} for {}`: interface method `{}` requires `@mem.no_heap`",
+                            iname, tname, im.name
+                        ),
+                        span: impl_m.span,
+                        notes: vec!["annotate the implementation with `@mem.no_heap`".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+                if expected.is_async != concrete_m.is_async {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0503".into(),
+                        message: format!(
+                            "effect mismatch in `impl {} for {}`: `async` modifier of `{}` does not match interface `{}`",
+                            iname, tname, im.name, iname
+                        ),
+                        span: impl_m.span,
+                        notes: vec![],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+
+                // Liskov behavioural subtyping:
+                //   1. Alpha-rename interface `requires`/`ensures` to `concrete_m`'s parameter names.
+                //   2. Contravariant parameter refinements: `iface.param_ty <: impl.param_ty` (E0504).
+                //   3. Covariant return refinements: `impl.ret_ty <: iface.ret_ty` (E0504).
+                //   4. Contravariant preconditions: `iface.requires ==> impl.requires` (E0504).
+                //   5. Covariant postconditions: impl body must prove `iface.ensures` (and own `ensures`)
+                //      under ONLY `iface.requires` (never hiding behind an illegal strengthened `impl` precondition).
+                self.check_liskov_method_contract(
+                    &iname,
+                    &tname,
+                    im,
+                    &expected,
+                    &mut concrete_m,
+                );
+                concrete_m.name = format!("{}::{}::{}", tname, iname, im.name);
+                let diag_before = self.diagnostics.len();
+                self.check_fn(&concrete_m);
+                if self.diagnostics.len() == diag_before {
+                    self.proofs.push(ProofRecord {
+                        obligation: format!("impl `{}` for `{}` satisfies `{}` contract (Liskov)", iname, tname, im.name),
+                        tier: ProofTier::L0Fast,
+                        span: impl_m.span,
+                    });
+                }
+            }
+        } else {
+            // Inherent `impl Target { ... }`
+            for m in &imp.methods {
+                let mut concrete_m = subst_fn_self(m, &imp.target_ty);
+                concrete_m.name = format!("{}::{}", tname, m.name);
+                self.check_fn(&concrete_m);
+            }
+        }
+
+        self.cur_type_params = prev_tp;
+        self.cur_type_param_bounds = prev_bounds;
+        self.cur_file_id = prev_file_id;
+        self.ssa_counter = prev_ssa_counter;
+    }
+
+    /// Enforces Liskov Behavioral Subtyping (`E0504`) between an interface method contract
+    /// (`expected`) and its concrete `impl` method (`concrete_m`):
+    ///   - Parameter refinement contravariance: `expected.param_ty <: impl.param_ty`
+    ///   - Return refinement covariance: `impl.ret_ty <: expected.ret_ty`
+    ///   - Precondition contravariance: `expected.requires ==> impl.requires`
+    ///   - Postcondition inheritance: merges alpha-renamed `expected.ensures` into `concrete_m.ensures`
+    ///     while checking `concrete_m`'s body under `expected.requires` (never an unproved stronger precondition).
+    #[inline(never)]
+    pub(super) fn check_liskov_method_contract(
+        &mut self,
+        iname: &str,
+        tname: &str,
+        im: &InterfaceMethodDecl,
+        expected: &FnDecl,
+        concrete_m: &mut FnDecl,
+    ) {
+        // 1. Alpha-rename interface `requires` and `ensures` to match `concrete_m.params` names
+        // using a collision-free two-pass substitution (`ep.name -> __liskov_p{i} -> ap.name`).
+        let mut renamed_reqs = expected.requires.clone();
+        let mut renamed_enss = expected.ensures.clone();
+        if expected.params.len() == concrete_m.params.len() {
+            let renames: Vec<(String, String)> = expected
+                .params
+                .iter()
+                .zip(concrete_m.params.iter())
+                .filter(|(ep, ap)| ep.name != ap.name)
+                .map(|(ep, ap)| (ep.name.clone(), ap.name.clone()))
+                .collect();
+            if !renames.is_empty() {
+                for (idx, (old_n, _)) in renames.iter().enumerate() {
+                    let tmp = format!("__liskov_p{}", idx);
+                    for e in &mut renamed_reqs {
+                        rename_ident_in_expr(e, old_n, &tmp);
+                    }
+                    for e in &mut renamed_enss {
+                        rename_ident_in_expr(e, old_n, &tmp);
+                    }
+                }
+                for (idx, (_, new_n)) in renames.iter().enumerate() {
+                    let tmp = format!("__liskov_p{}", idx);
+                    for e in &mut renamed_reqs {
+                        rename_ident_in_expr(e, &tmp, new_n);
+                    }
+                    for e in &mut renamed_enss {
+                        rename_ident_in_expr(e, &tmp, new_n);
+                    }
+                }
+            }
+        }
+
+        // 2. Contravariant parameter refinements (`ep.ty <: ap.ty`)
+        if expected.params.len() == concrete_m.params.len() {
+            for (ep, ap) in expected.params.iter().zip(concrete_m.params.iter()) {
+                if self.types_compatible(&ep.ty, &ap.ty)
+                    && self.resolve_alias_predicate(&ap.ty).is_some()
+                    && !matches!(self.eval_type_subsumption(&ep.ty, &ap.ty), CastVerdict::Infallible)
+                {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0504".into(),
+                        message: format!(
+                            "Liskov parameter refinement violation in `impl {} for {}`: method `{}` narrows parameter `{}` from `{}` to `{}`",
+                            iname,
+                            tname,
+                            im.name,
+                            ap.name,
+                            ep.ty.display_name(),
+                            ap.ty.display_name()
+                        ),
+                        span: ap.span,
+                        notes: vec![
+                            "an interface implementation must accept every value permitted by the interface parameter type (contravariance)".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+
+        // 3. Semantic covariant return refinements (`impl body ==> iface.ret_ty predicate`):
+        //    If the interface return type has a refinement predicate and the impl return type
+        //    does not syntactically subsume it, inject the interface return refinement (with
+        //    `self` -> `result`) into `concrete_m.ensures` so the body MUST prove it!
+        if let (Some(ert), Some(art)) = (&expected.ret_ty, &concrete_m.ret_ty) {
+            if self.types_compatible(ert, art) {
+                if let Some(mut ret_pred) = self.resolve_alias_predicate(ert) {
+                    if !matches!(self.eval_type_subsumption(art, ert), CastVerdict::Infallible) {
+                        rename_ident_in_expr(&mut ret_pred, "self", "result");
+                        concrete_m.ensures.push(ret_pred);
+                    }
+                }
+            }
+        }
+
+        // 4. Contravariant preconditions: `expected.param_types && expected.requires ==> impl.requires`
+        if !concrete_m.requires.is_empty() && expected.params.len() == concrete_m.params.len() {
+            let mut env = L0Env {
+                pure_fns: self.pure_fns.clone(),
+                pure_fn_overloads: self.pure_fn_overloads.clone(),
+                type_aliases: self.type_aliases.clone(),
+                ..Default::default()
+            };
+            let mut smt_int_vars = BTreeSet::new();
+            let mut smt_premises = Vec::new();
+            for (ep, ap) in expected.params.iter().zip(concrete_m.params.iter()) {
+                self.assume_type_facts(
+                    &ap.name,
+                    &ep.ty,
+                    &mut env,
+                    &mut smt_int_vars,
+                    &mut smt_premises,
+                );
+            }
+            for req in &renamed_reqs {
+                env.assume_expr(req, None);
+                env.assume_float_expr(req, None);
+                if self.expr_smt_encodable(req) {
+                    smt_premises.push((req.clone(), BTreeMap::new()));
+                }
+            }
+            let impl_reqs = concrete_m.requires.clone();
+            for impl_req in &impl_reqs {
+                self.check_predicate_obligation(
+                    impl_req,
+                    None,
+                    &mut env,
+                    &mut smt_int_vars,
+                    &mut smt_premises,
+                    &format!(
+                        "Liskov precondition contravariance in `impl {} for {}` method `{}`",
+                        iname, tname, im.name
+                    ),
+                    "E0504",
+                    "E0504",
+                    impl_req.span,
+                );
+            }
+        }
+
+        // 5. Verify `concrete_m`'s body under the interface's weaker preconditions (`renamed_reqs`),
+        //    proving BOTH `concrete_m`'s own `ensures` AND the interface's `renamed_enss`!
+        concrete_m.requires = renamed_reqs;
+        for ens in renamed_enss {
+            concrete_m.ensures.push(ens);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn check_impl_inherent_header(&mut self, imp: &ImplDecl) {
+        let prev_file_id = self.cur_file_id;
+        let prev_ssa_counter = self.ssa_counter;
+        self.ssa_counter = 0;
+        if imp.span.file_id != 0 {
+            self.cur_file_id = imp.span.file_id;
+        }
+        let prev_tp = self.cur_type_params.clone();
+        let prev_bounds = self.cur_type_param_bounds.clone();
+        for tp in &imp.type_params {
+            self.cur_type_params.insert(tp.clone());
+        }
+        for (k, v) in &imp.type_param_bounds {
+            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+        }
+        self.check_type_bounds(&imp.target_ty, imp.span);
+        self.cur_type_params = prev_tp;
+        self.cur_type_param_bounds = prev_bounds;
+        self.cur_file_id = prev_file_id;
+        self.ssa_counter = prev_ssa_counter;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn check_impl_inherent_method(&mut self, imp: &ImplDecl, method_idx: usize) {
+        let prev_file_id = self.cur_file_id;
+        let prev_ssa_counter = self.ssa_counter;
+        self.ssa_counter = 0;
+        if imp.span.file_id != 0 {
+            self.cur_file_id = imp.span.file_id;
+        }
+        let tname = type_head_name(&imp.target_ty);
+        let prev_tp = self.cur_type_params.clone();
+        let prev_bounds = self.cur_type_param_bounds.clone();
+        for tp in &imp.type_params {
+            self.cur_type_params.insert(tp.clone());
+        }
+        for (k, v) in &imp.type_param_bounds {
+            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+        }
+        let m = &imp.methods[method_idx];
+        let mut concrete_m = subst_fn_self(m, &imp.target_ty);
+        concrete_m.name = format!("{}::{}", tname, m.name);
+        self.check_fn(&concrete_m);
+        self.cur_type_params = prev_tp;
+        self.cur_type_param_bounds = prev_bounds;
+        self.cur_file_id = prev_file_id;
+        self.ssa_counter = prev_ssa_counter;
+    }
+
+}

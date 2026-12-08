@@ -1326,6 +1326,16 @@ impl CheckerCtx {
                             .insert(SemanticIndex::span_key(span.file_id, span.start), disp);
                     }
 
+                    self.check_unsealed_record_escape(
+                        value,
+                        active_mutate,
+                        var_types,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        &format!("`let {}` copy", name),
+                        value.span,
+                    );
                     let was_shadowed = var_types.contains_key(name);
                     let old_var_ty = var_types.get(name).cloned();
                     let target_fscalar = self.float_scalar_of_ty(&effective_ty);
@@ -1807,6 +1817,16 @@ impl CheckerCtx {
                         mutable_vars,
                         active_mutate,
                         saw_return,
+                    );
+                    self.check_unsealed_record_escape(
+                        value,
+                        active_mutate,
+                        var_types,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        "assignment RHS",
+                        value.span,
                     );
                     let assign_call_ret_sym = if matches!(op, AssignOp::Set) {
                         self.cur_call_ret_syms
@@ -2869,6 +2889,66 @@ impl CheckerCtx {
                                     self.hir.index_assigns.insert(*stmt_id, resolved_assign);
                                 }
                             }
+                            // Structural element refinement check on container index assignment:
+                            // `xs[i] = val` on `List[T]` / `Array[T, N]` / `Map[K, V]` MUST prove
+                            // the written value satisfies `T` (or `V`, and key satisfies `K`)!
+                            let eff_index_val = match assign_op_to_binop(*op) {
+                                None => value.clone(),
+                                Some(bop) => Expr {
+                                    kind: ExprKind::Binary {
+                                        op: bop,
+                                        left: Box::new(target.clone()),
+                                        right: Box::new(value.clone()),
+                                    },
+                                    span: *span,
+                                    id: Default::default(),
+                                },
+                            };
+                            match &list_ty {
+                                TypeExpr::Named { name: cn, args: ca, .. } if cn == "List" && ca.len() == 1 => {
+                                    self.check_expr_satisfies_type(
+                                        &eff_index_val,
+                                        &ca[0],
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        &format!("element write to `{}`", raw_list_ty.display_name()),
+                                        value.span,
+                                    );
+                                }
+                                TypeExpr::Named { name: cn, args: ca, .. } if cn == "Map" && ca.len() == 2 => {
+                                    self.check_expr_satisfies_type(
+                                        index,
+                                        &ca[0],
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        &format!("map key write to `{}`", raw_list_ty.display_name()),
+                                        index.span,
+                                    );
+                                    self.check_expr_satisfies_type(
+                                        &eff_index_val,
+                                        &ca[1],
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        &format!("map value write to `{}`", raw_list_ty.display_name()),
+                                        value.span,
+                                    );
+                                }
+                                TypeExpr::Array { elem, .. } => {
+                                    self.check_expr_satisfies_type(
+                                        &eff_index_val,
+                                        elem,
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        &format!("array element write to `{}`", raw_list_ty.display_name()),
+                                        value.span,
+                                    );
+                                }
+                                _ => {}
+                            }
                             if let TypeExpr::Named { name: ln, args: la, .. } = &list_ty {
                                 let ln = ln.as_str();
                                 if (ln == "List" || ln == "Bytes")
@@ -3160,11 +3240,11 @@ impl CheckerCtx {
                     // `while x >= 0 invariant x >= 0 { x = 0 }` exits vacuously (`!(x >= 0) && x >= 0`)
                     // and proves `ensures false`! Therefore every `while` inside `ghost` MUST carry
                     // an explicit verified `decreases` measure.
-                    if cur_fn.is_ghost && decreases.is_none() {
+                    if (cur_fn.is_ghost || self.in_ghost) && decreases.is_none() {
                         self.diagnostics.push(Diagnostic {
                             code: "E0433".into(),
                             message: format!(
-                                "`while` loop inside `ghost` function/lemma `{}` requires an explicit `decreases` clause for total correctness",
+                                "`while` loop inside `ghost`/proof context in `{}` requires an explicit `decreases` clause for total correctness",
                                 cur_fn.name
                             ),
                             span: *span,
@@ -3468,6 +3548,30 @@ impl CheckerCtx {
                             smt_premises,
                             *span,
                         );
+                    }
+                    if let Some(mtarget) = active_mutate.clone() {
+                        if mtarget != "self" || self.cur_auto_mutate_self.is_none() {
+                            if let Some(ty) = var_types.get(&mtarget).cloned() {
+                                let rec_name = type_head_name(&self.resolve_base_type(&ty));
+                                if let Some(rec) = self.records.get(&rec_name).cloned() {
+                                    let empty_blk = Block {
+                                        stmts: Vec::new(),
+                                        tail: None,
+                                        span: *span,
+                                    };
+                                    self.verify_record_invariants_after_mutate(
+                                        &mtarget,
+                                        &rec,
+                                        &empty_blk,
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        smt_premises,
+                                        *span,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 Stmt::LetTuple {
