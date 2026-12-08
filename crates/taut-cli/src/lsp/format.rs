@@ -591,6 +591,10 @@ pub(super) fn format_fn_hover(f: &FnDecl, impl_target: Option<&str>, report: Opt
     for e in &f.ensures {
         out.push_str(&format!("\n  ensures {}", expr_brief(e)));
     }
+    if !f.decreases.is_empty() {
+        let ds: Vec<String> = f.decreases.iter().map(expr_brief).collect();
+        out.push_str(&format!("\n  decreases {}", ds.join(", ")));
+    }
     out.push_str("\n```");
     if let Some(t) = impl_target {
         out.push_str(&format!("\n\nMethod on `{}`", t));
@@ -1037,7 +1041,7 @@ pub(super) fn builtin_hover(word: &str) -> Option<String> {
         "ghost" => "`ghost`: Statically verified proof modifier on record fields (`ghost x Int`), functions (`ghost pure fn`), and blocks (`ghost { ... }`), erased completely before codegen (zero runtime overhead).",
         "lemma" => "`@verify.lemma pure fn name(...) requires ... ensures ... { ... }`: Zero-overhead proof lemma whose `ensures` facts are injected into callers.",
         "old" => "`old(expr)`: Refers to the pre-state value of an `inout` parameter or field inside `ensures` postconditions.",
-        "decreases" => "`decreases expr`: Loop termination variant proved `>= 0` and strictly decreasing on every `while` iteration (`E0433`).",
+        "decreases" => "`decreases expr [, expr...]`: Termination measure proved `>= 0` and strictly decreasing (lexicographically for tuples) on every `while` iteration or recursive `fn` call (`E0433`).",
         "quote" => "`quote expr { ... }` / `quote items { ... }`: Hygienic AST fragment quoting for declarative macros (ADR-0004).",
         "unquote" => "`unquote(x)`: Splices a macro argument AST into a hygienic `quote` fragment while preserving caller lexical bindings.",
         "implements" => "`implements[T, I]() Bool`: Compile-time predicate testing whether type `T` implements interface `I`.",

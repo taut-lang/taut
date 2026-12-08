@@ -1,0 +1,921 @@
+use super::*;
+
+impl LowerCtx {
+    pub(super) fn ensure_enum_monomorphized(&mut self, base_name: &str, type_args: &[TypeExpr]) -> String {
+        let resolved_args: Vec<TypeExpr> = type_args
+            .iter()
+            .map(|a| self.rewrite_generic_record_ty(a))
+            .collect();
+        let mono_name = mangle_ty(&generic_ty(base_name, resolved_args.clone()));
+        if !self.enums.contains_key(&mono_name) {
+            if let Some(tmpl) = self.generic_enums.get(base_name).cloned() {
+                let mut subst = BTreeMap::new();
+                for (tp, ta) in tmpl.type_params.iter().zip(resolved_args.iter()) {
+                    subst.insert(tp.clone(), ta.clone());
+                }
+                self.expand_assoc_projections(&mut subst);
+                // Insert placeholder FIRST so recursive enums like `Tree[T]` don't infinite-loop!
+                let placeholder = EnumDecl {
+                    attrs: tmpl.attrs.clone(),
+                    is_pub: tmpl.is_pub,
+                    is_pub_pkg: tmpl.is_pub_pkg,
+                    name: mono_name.clone(),
+                    type_params: Vec::new(),
+                    type_param_bounds: BTreeMap::new(),
+                    type_param_where: BTreeMap::new(),
+                    type_param_defaults: BTreeMap::new(),
+                    variants: Vec::new(),
+                    span: tmpl.span,
+                };
+                self.enums.insert(mono_name.clone(), placeholder);
+                self.enum_names.insert(mono_name.clone());
+
+                let mut spec = tmpl;
+                spec.name = mono_name.clone();
+                spec.type_params.clear();
+                spec.type_param_bounds.clear();
+                spec.type_param_where.clear();
+                for v in &mut spec.variants {
+                    let mangled_vname = format!("{}__{}", mono_name, v.name);
+                    v.name = mangled_vname.clone();
+                    for f in &mut v.fields {
+                        let st = subst_type(&f.ty, &subst);
+                        f.ty = self.rewrite_generic_record_ty(&st);
+                    }
+                    let ptys: Vec<TypeExpr> = v.fields.iter().map(|f| f.ty.clone()).collect();
+                    self.enum_variants.insert(mangled_vname.clone(), (mono_name.clone(), ptys.clone()));
+                    self.enum_variants.insert(format!("{}.{}", mono_name, mangled_vname), (mono_name.clone(), ptys));
+                }
+                self.enums.insert(mono_name.clone(), spec.clone());
+                self.mono_enums.push(spec);
+                self.mono_type_origins.push((
+                    base_name.to_string(),
+                    resolved_args.clone(),
+                    mono_name.clone(),
+                ));
+            }
+        }
+        mono_name
+    }
+
+    pub(super) fn ensure_record_monomorphized(&mut self, base_name: &str, type_args: &[TypeExpr]) -> String {
+        let resolved_args: Vec<TypeExpr> = type_args
+            .iter()
+            .map(|a| self.rewrite_generic_record_ty(a))
+            .collect();
+        let mono_name = mangle_ty(&generic_ty(base_name, resolved_args.clone()));
+        if !self.records.contains_key(&mono_name) {
+            if let Some(tmpl) = self.generic_records.get(base_name).cloned() {
+                let mut subst = BTreeMap::new();
+                for (tp, ta) in tmpl.type_params.iter().zip(resolved_args.iter()) {
+                    subst.insert(tp.clone(), ta.clone());
+                }
+                self.expand_assoc_projections(&mut subst);
+                let placeholder = RecordDecl {
+                    attrs: tmpl.attrs.clone(),
+                    is_pub: tmpl.is_pub,
+                    is_pub_pkg: tmpl.is_pub_pkg,
+                    is_ghost: tmpl.is_ghost,
+                    is_linear: tmpl.is_linear,
+                    name: mono_name.clone(),
+                    type_params: Vec::new(),
+                    type_param_bounds: BTreeMap::new(),
+                    type_param_where: BTreeMap::new(),
+                    type_param_defaults: BTreeMap::new(),
+                    fields: Vec::new(),
+                    where_clauses: Vec::new(),
+                    span: tmpl.span,
+                };
+                self.records.insert(mono_name.clone(), placeholder);
+                let mut spec = tmpl;
+                spec.name = mono_name.clone();
+                spec.type_params.clear();
+                spec.type_param_bounds.clear();
+                spec.type_param_where.clear();
+                for f in &mut spec.fields {
+                    let st = subst_type(&f.ty, &subst);
+                    f.ty = self.rewrite_generic_record_ty(&st);
+                }
+                self.records.insert(mono_name.clone(), spec.clone());
+                self.mono_records.push(spec);
+                self.mono_type_origins.push((
+                    base_name.to_string(),
+                    resolved_args.clone(),
+                    mono_name.clone(),
+                ));
+            }
+        }
+        mono_name
+    }
+
+    pub(super) fn rewrite_generic_record_ty(&mut self, ty: &TypeExpr) -> TypeExpr {
+        match ty {
+            TypeExpr::Named {
+                name,
+                version,
+                args,
+                span,
+            } => {
+                if let Some(ta) = self.type_aliases.get(name).cloned() {
+                    if !ta.type_params.is_empty() {
+                        let inst = instantiate_alias_base(&ta, args);
+                        return self.rewrite_generic_record_ty(&inst);
+                    }
+                }
+                if let Some(bl) = self.bitfields.get(name) {
+                    return TypeExpr::Named {
+                        name: bl.backing.canonical_name().to_string(),
+                        version: None,
+                        args: Vec::new(),
+                        span: *span,
+                    };
+                }
+                if let Some(rec) = self.generic_records.get(name).cloned() {
+                    if !args.is_empty() || !rec.type_param_defaults.is_empty() {
+                        let (bindings, _) = resolve_type_args(
+                            &rec.type_params,
+                            &rec.type_param_defaults,
+                            None,
+                            args,
+                        );
+                        let filled: Vec<TypeExpr> = rec
+                            .type_params
+                            .iter()
+                            .map(|tp| bindings.get(tp).cloned().unwrap_or_else(|| named_ty("Any")))
+                            .collect();
+                        let mono_name = self.ensure_record_monomorphized(name, &filled);
+                        return TypeExpr::Named {
+                            name: mono_name,
+                            version: version.clone(),
+                            args: Vec::new(),
+                            span: *span,
+                        };
+                    }
+                }
+                if let Some(en) = self.generic_enums.get(name).cloned() {
+                    if !args.is_empty() || !en.type_param_defaults.is_empty() {
+                        let (bindings, _) = resolve_type_args(
+                            &en.type_params,
+                            &en.type_param_defaults,
+                            None,
+                            args,
+                        );
+                        let filled: Vec<TypeExpr> = en
+                            .type_params
+                            .iter()
+                            .map(|tp| bindings.get(tp).cloned().unwrap_or_else(|| named_ty("Any")))
+                            .collect();
+                        let mono_name = self.ensure_enum_monomorphized(name, &filled);
+                        return TypeExpr::Named {
+                            name: mono_name,
+                            version: version.clone(),
+                            args: Vec::new(),
+                            span: *span,
+                        };
+                    }
+                }
+                TypeExpr::Named {
+                    name: name.clone(),
+                    version: version.clone(),
+                    args: args.iter().map(|a| self.rewrite_generic_record_ty(a)).collect(),
+                    span: *span,
+                }
+            }
+            TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+                elem: Box::new(self.rewrite_generic_record_ty(elem)),
+                len: *len,
+                span: *span,
+            },
+            TypeExpr::Dyn {
+                interface,
+                args,
+                span,
+            } => TypeExpr::Dyn {
+                interface: interface.clone(),
+                args: args.iter().map(|a| self.rewrite_generic_record_ty(a)).collect(),
+                span: *span,
+            },
+            TypeExpr::Tuple(es, span) => TypeExpr::Tuple(
+                es.iter().map(|e| self.rewrite_generic_record_ty(e)).collect(),
+                *span,
+            ),
+            TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
+                params: params.iter().map(|p| self.rewrite_generic_record_ty(p)).collect(),
+                ret: ret.as_ref().map(|r| Box::new(self.rewrite_generic_record_ty(r))),
+                effects: effects.clone(),
+                span: *span,
+            },
+        }
+    }
+
+    pub(super) fn rewrite_pattern_generic_enums(&mut self, pat: &mut Pattern, scrutinee_ty: &TypeExpr) {
+        let base = self.resolve_alias(scrutinee_ty);
+        match pat {
+            Pattern::Tuple(pats, _) => {
+                let elems = match &base {
+                    TypeExpr::Tuple(es, _) => es.clone(),
+                    _ => Vec::new(),
+                };
+                for (i, sp) in pats.iter_mut().enumerate() {
+                    let ety = elems.get(i).cloned().unwrap_or_else(|| named_ty("Any"));
+                    self.rewrite_pattern_generic_enums(sp, &ety);
+                }
+            }
+            Pattern::Record { name, fields, .. } => {
+                let (rec_key, rec_args) = match &base {
+                    TypeExpr::Named { name: sn, args: sa, .. } => {
+                        if self.generic_records.contains_key(sn) && !sa.is_empty() {
+                            let mono = self.ensure_record_monomorphized(sn, sa);
+                            *name = mono.clone();
+                            (mono, Vec::new())
+                        } else {
+                            if self.records.contains_key(sn)
+                                && sn.starts_with(&format!("{}__", name))
+                            {
+                                *name = sn.clone();
+                            }
+                            (sn.clone(), sa.clone())
+                        }
+                    }
+                    _ => (name.clone(), Vec::new()),
+                };
+                if let Some(rd) = self.records.get(&rec_key).cloned() {
+                    let mut tsubst = BTreeMap::new();
+                    for (tp, ta) in rd.type_params.iter().zip(rec_args.iter()) {
+                        tsubst.insert(tp.clone(), ta.clone());
+                    }
+                    for (fname, fpat) in fields.iter_mut() {
+                        let fty = rd
+                            .fields
+                            .iter()
+                            .find(|f| &f.name == fname)
+                            .map(|fd| subst_type(&fd.ty, &tsubst))
+                            .unwrap_or_else(|| named_ty("Any"));
+                        self.rewrite_pattern_generic_enums(fpat, &fty);
+                    }
+                }
+            }
+            Pattern::Bind { pat, .. } => {
+                self.rewrite_pattern_generic_enums(pat, scrutinee_ty);
+            }
+            Pattern::Variant { name, .. } => {
+                let short = name.rsplit('.').next().unwrap_or(name).to_string();
+                if let Some((ename, _)) = self.enum_variants.get(&short).cloned() {
+                    if self.generic_enums.contains_key(&ename) {
+                        if let TypeExpr::Named { name: sn, args: sa, .. } = &base {
+                            let mono = if sn == &ename && !sa.is_empty() {
+                                self.ensure_enum_monomorphized(&ename, sa)
+                            } else if self.enums.contains_key(sn) && sn.starts_with(&format!("{}__", ename)) {
+                                sn.clone()
+                            } else {
+                                return;
+                            };
+                            *name = format!("{}__{}", mono, short);
+                        }
+                    }
+                }
+            }
+            Pattern::VariantMulti { name, patterns, .. } => {
+                let short = name.rsplit('.').next().unwrap_or(name).to_string();
+                let mut child_tys = self.resolve_variant_payload_tys(&base, name);
+                if let Some((ename, _)) = self.enum_variants.get(&short).cloned() {
+                    if self.generic_enums.contains_key(&ename) {
+                        if let TypeExpr::Named { name: sn, args: sa, .. } = &base {
+                            let mono_opt = if sn == &ename && !sa.is_empty() {
+                                Some(self.ensure_enum_monomorphized(&ename, sa))
+                            } else if self.enums.contains_key(sn) && sn.starts_with(&format!("{}__", ename)) {
+                                Some(sn.clone())
+                            } else {
+                                None
+                            };
+                            if let Some(mono) = mono_opt {
+                                let mangled_v = format!("{}__{}", mono, short);
+                                *name = mangled_v.clone();
+                                if let Some((_, ptys)) = self.enum_variants.get(&mangled_v) {
+                                    child_tys = ptys.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+                for (i, sp) in patterns.iter_mut().enumerate() {
+                    let pty = child_tys.get(i).cloned().unwrap_or_else(|| named_ty("Any"));
+                    self.rewrite_pattern_generic_enums(sp, &pty);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn rewrite_block_generic_records(
+        &mut self,
+        blk: &mut Block,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+    ) {
+        let saved = var_types.clone();
+        for stmt in &mut blk.stmts {
+            match stmt {
+                Stmt::Let { name, ty, value, .. } => {
+                    self.rewrite_expr_generic_records(value, var_types, ty.as_ref());
+                    let eff = ty
+                        .clone()
+                        .unwrap_or_else(|| self.infer_expr_ty(value, var_types));
+                    var_types.insert(name.clone(), eff);
+                    if let Some(t) = ty {
+                        *t = self.rewrite_generic_record_ty(t);
+                    }
+                }
+                Stmt::Assign { target, value, .. } => {
+                    self.rewrite_expr_generic_records(target, var_types, None);
+                    let tty = self.infer_expr_ty(target, var_types);
+                    let exp = if tty.display_name() != "Any" { Some(&tty) } else { None };
+                    self.rewrite_expr_generic_records(value, var_types, exp);
+                }
+                Stmt::Return { value: Some(v), .. } => {
+                    self.rewrite_expr_generic_records(v, var_types, ret_ty);
+                }
+                Stmt::Assert { cond, .. } => {
+                    self.rewrite_expr_generic_records(cond, var_types, None);
+                }
+                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                    self.rewrite_block_generic_records(body, var_types, ret_ty);
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.rewrite_expr_generic_records(cond, var_types, None);
+                    self.rewrite_block_generic_records(body, var_types, ret_ty);
+                }
+                Stmt::Expr { expr, .. } => {
+                    self.rewrite_expr_generic_records(expr, var_types, None);
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &mut blk.tail {
+            self.rewrite_expr_generic_records(t, var_types, ret_ty);
+        }
+        *var_types = saved;
+    }
+
+    pub(super) fn rewrite_expr_generic_records(
+        &mut self,
+        expr: &mut Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+    ) {
+        match &mut expr.kind {
+            ExprKind::RecordLit { name, fields, .. } => {
+                if let Some(tmpl) = self.generic_records.get(name.as_str()).cloned() {
+                    let mut subst = BTreeMap::new();
+                    if let Some(exp) = expected_ty {
+                        let resolved_exp = self.resolve_alias(exp);
+                        if let TypeExpr::Named { name: en, args: ea, .. } = &resolved_exp {
+                            if en == name {
+                                let (eb, _) = resolve_type_args(
+                                    &tmpl.type_params,
+                                    &tmpl.type_param_defaults,
+                                    None,
+                                    ea,
+                                );
+                                for (k, v) in eb {
+                                    if v.display_name() != "Any" {
+                                        subst.insert(k, v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (fname, fval) in fields.iter() {
+                        if let Some(fd) = tmpl.fields.iter().find(|f| f.name == *fname) {
+                            let aty = self.infer_expr_ty(fval, var_types);
+                            self.unify_type_params(&fd.ty, &aty, &tmpl.type_params, &mut subst);
+                        }
+                    }
+                    let concrete_args: Vec<TypeExpr> = tmpl
+                        .type_params
+                        .iter()
+                        .map(|tp| {
+                            subst
+                                .get(tp)
+                                .cloned()
+                                .or_else(|| tmpl.type_param_defaults.get(tp).cloned())
+                                .unwrap_or_else(|| named_ty("Int"))
+                        })
+                        .collect();
+                    for (fname, fval) in fields.iter_mut() {
+                        let f_exp = tmpl
+                            .fields
+                            .iter()
+                            .find(|f| f.name == *fname)
+                            .map(|fd| subst_type(&fd.ty, &subst));
+                        self.rewrite_expr_generic_records(fval, var_types, f_exp.as_ref());
+                    }
+                    *name = self.ensure_record_monomorphized(name, &concrete_args);
+                } else {
+                    let rec_opt = self.records.get(name.as_str()).cloned();
+                    for (fname, fval) in fields.iter_mut() {
+                        let f_exp = rec_opt
+                            .as_ref()
+                            .and_then(|r| r.fields.iter().find(|f| f.name == *fname))
+                            .map(|fd| fd.ty.clone());
+                        self.rewrite_expr_generic_records(fval, var_types, f_exp.as_ref());
+                    }
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.rewrite_expr_generic_records(left, var_types, None);
+                self.rewrite_expr_generic_records(right, var_types, None);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Await(inner)
+            | ExprKind::Old(inner) => {
+                self.rewrite_expr_generic_records(inner, var_types, None);
+            }
+            ExprKind::Ident(s) => {
+                if let Some((ename, _)) = self.enum_variants.get(s.as_str()).cloned() {
+                    if self.generic_enums.contains_key(&ename) {
+                        if let Some(exp) = expected_ty {
+                            let eb = self.resolve_alias(exp);
+                            if let TypeExpr::Named { name: en, args: ea, .. } = &eb {
+                                if en == &ename && !ea.is_empty() {
+                                    let mono = self.ensure_enum_monomorphized(&ename, ea);
+                                    *s = format!("{}__{}", mono, s);
+                                } else if self.enums.contains_key(en) && en.starts_with(&format!("{}__", ename)) {
+                                    *s = format!("{}__{}", en, s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Field { target, field } => {
+                if let ExprKind::Ident(ename) = &target.kind {
+                    if self.generic_enums.contains_key(ename)
+                        && self.enum_variants.contains_key(&format!("{}.{}", ename, field))
+                    {
+                        if let Some(exp) = expected_ty {
+                            let eb = self.resolve_alias(exp);
+                            let mono_opt = match &eb {
+                                TypeExpr::Named { name: en, args: ea, .. } if en == ename && !ea.is_empty() => {
+                                    Some(self.ensure_enum_monomorphized(ename, ea))
+                                }
+                                TypeExpr::Named { name: en, .. }
+                                    if self.enums.contains_key(en) && en.starts_with(&format!("{}__", ename)) =>
+                                {
+                                    Some(en.clone())
+                                }
+                                _ => None,
+                            };
+                            if let Some(mono) = mono_opt {
+                                let vname = format!("{}__{}", mono, field);
+                                expr.kind = ExprKind::Ident(vname);
+                                return;
+                            }
+                        }
+                    }
+                }
+                self.rewrite_expr_generic_records(target, var_types, None);
+            }
+            ExprKind::TupleIndex { target, .. } => {
+                self.rewrite_expr_generic_records(target, var_types, None);
+            }
+            ExprKind::Index { target, index } => {
+                self.rewrite_expr_generic_records(target, var_types, None);
+                self.rewrite_expr_generic_records(index, var_types, None);
+            }
+            ExprKind::Call { callee, args } => {
+                // Check if this is a generic enum constructor call (`Leaf(1)` or `Tree.Node(l, v, r)`)!
+                let gen_enum_hit: Option<(String, String)> = match &callee.kind {
+                    ExprKind::Ident(vname) => self
+                        .enum_variants
+                        .get(vname.as_str())
+                        .and_then(|(en, _)| {
+                            if self.generic_enums.contains_key(en) {
+                                Some((en.clone(), vname.clone()))
+                            } else {
+                                None
+                            }
+                        }),
+                    ExprKind::Field { target, field } => {
+                        if let ExprKind::Ident(en) = &target.kind {
+                            if self.generic_enums.contains_key(en)
+                                && self.enum_variants.contains_key(&format!("{}.{}", en, field))
+                            {
+                                Some((en.clone(), field.clone()))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((ename, vname)) = gen_enum_hit {
+                    if let Some(tmpl) = self.generic_enums.get(&ename).cloned() {
+                        let vdecl = tmpl.variants.iter().find(|v| v.name == vname).cloned();
+                        let mut subst = BTreeMap::new();
+                        if let Some(exp) = expected_ty {
+                            let eb = self.resolve_alias(exp);
+                            if let TypeExpr::Named { name: en, args: ea, .. } = &eb {
+                                if en == &ename {
+                                    for (tp, ta) in tmpl.type_params.iter().zip(ea.iter()) {
+                                        if ta.display_name() != "Any" {
+                                            subst.insert(tp.clone(), ta.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(vd) = &vdecl {
+                            for (fd, a) in vd.fields.iter().zip(args.iter()) {
+                                let aty = self.infer_expr_ty(&a.value, var_types);
+                                self.unify_type_params(&fd.ty, &aty, &tmpl.type_params, &mut subst);
+                            }
+                        }
+                        let concrete_args: Vec<TypeExpr> = tmpl
+                            .type_params
+                            .iter()
+                            .map(|tp| subst.get(tp).cloned().unwrap_or_else(|| named_ty("Int")))
+                            .collect();
+                        let mono_ename = self.ensure_enum_monomorphized(&ename, &concrete_args);
+                        if let Some(vd) = &vdecl {
+                            for (fd, a) in vd.fields.iter().zip(args.iter_mut()) {
+                                let f_exp = subst_type(&fd.ty, &subst);
+                                self.rewrite_expr_generic_records(&mut a.value, var_types, Some(&f_exp));
+                            }
+                        } else {
+                            for a in args.iter_mut() {
+                                self.rewrite_expr_generic_records(&mut a.value, var_types, None);
+                            }
+                        }
+                        callee.kind = ExprKind::Ident(format!("{}__{}", mono_ename, vname));
+                        return;
+                    }
+                }
+                self.rewrite_expr_generic_records(callee, var_types, None);
+                let callee_ptys: Vec<TypeExpr> = match &callee.kind {
+                    ExprKind::Ident(fname) => self
+                        .fn_sigs
+                        .get(fname)
+                        .map(|s| s.params.iter().map(|p| p.ty.clone()).collect())
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                for (i, a) in args.iter_mut().enumerate() {
+                    let pexp = callee_ptys.get(i);
+                    self.rewrite_expr_generic_records(&mut a.value, var_types, pexp);
+                }
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                for e in es {
+                    self.rewrite_expr_generic_records(e, var_types, None);
+                }
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.rewrite_expr_generic_records(cond, var_types, None);
+                let mut tv = var_types.clone();
+                self.rewrite_block_generic_records(then_block, &mut tv, expected_ty);
+                if let Some(eb) = else_branch {
+                    self.rewrite_expr_generic_records(eb, var_types, expected_ty);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.rewrite_expr_generic_records(scrutinee, var_types, None);
+                let st = self.infer_expr_ty(scrutinee, var_types);
+                for arm in arms {
+                    for p in &mut arm.patterns {
+                        self.rewrite_pattern_generic_enums(p, &st);
+                    }
+                    let mut av = var_types.clone();
+                    self.bind_arm_vars(&st, arm, &mut av);
+                    if let Some(g) = &mut arm.guard {
+                        self.rewrite_expr_generic_records(g, &av, None);
+                    }
+                    self.rewrite_expr_generic_records(&mut arm.body, &av, expected_ty);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                let mut bv = var_types.clone();
+                self.rewrite_block_generic_records(b, &mut bv, expected_ty);
+            }
+            ExprKind::Cast { expr, ty } | ExprKind::TryCast { expr, ty } => {
+                self.rewrite_expr_generic_records(expr, var_types, None);
+                *ty = self.rewrite_generic_record_ty(ty);
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.rewrite_expr_generic_records(value, var_types, None);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn box_call_args(
+        &self,
+        fname: &str,
+        args: &mut [CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        let Some(sig) = self.fn_sigs.get(fname) else {
+            return;
+        };
+        for (p, a) in sig.params.iter().zip(args.iter_mut()) {
+            let aty = self.infer_expr_ty(&a.value, var_types);
+            let v = a.value.clone();
+            a.value = self.maybe_box_dyn(v, &p.ty, &aty);
+        }
+    }
+
+    pub(super) fn is_ghost_call_expr(&self, expr: &Expr) -> bool {
+        if let ExprKind::Call { callee, .. } = &expr.kind {
+            match &callee.kind {
+                ExprKind::Ident(fname) => {
+                    return fname == "reveal" || self.ghost_fns.contains(fname);
+                }
+                ExprKind::GenericInst { expr: inner, .. } => {
+                    if let ExprKind::Ident(fname) = &inner.kind {
+                        return fname == "reveal" || self.ghost_fns.contains(fname);
+                    }
+                }
+                ExprKind::Field { target, .. } => {
+                    let tname = match &target.kind {
+                        ExprKind::Ident(n) => Some(n.as_str()),
+                        ExprKind::GenericInst { expr, .. } => match &expr.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(tn) = tname {
+                        if self.ghost_records.contains(tn) {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub(super) fn collect_type_predicates(&self, ty: &TypeExpr) -> Vec<Expr> {
+        let mut preds = Vec::new();
+        let mut cur = ty.clone();
+        let mut guard = 0usize;
+        while guard < 16 {
+            guard += 1;
+            match cur {
+                TypeExpr::Named { ref name, ref args, .. } => {
+                    if let Some(ta) = self.type_aliases.get(name) {
+                        if let Some(p) = instantiate_alias_predicate(ta, args) {
+                            preds.push(p);
+                        }
+                    }
+                    if let Some(base) = self.alias_bases.get(name) {
+                        cur = base.clone();
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        preds
+    }
+
+    pub(super) fn is_refinement_cast_infallible(
+        &self,
+        src_ty: &TypeExpr,
+        dst_ty: &TypeExpr,
+        expr_id: NodeId,
+    ) -> bool {
+        if self
+            .infallible_casts
+            .contains_for(expr_id, self.cur_fn_name.as_deref())
+        {
+            return true;
+        }
+        // Pure widening to an unrefined base type with identical representation (e.g.
+        // `refine_cast[Int](x)` where `x: SmallPos`) is trivially infallible without SMT.
+        self.collect_type_predicates(dst_ty).is_empty()
+            && self.resolve_alias(src_ty).display_name() == self.resolve_alias(dst_ty).display_name()
+    }
+
+    pub(super) fn lower_fallible_refinement_check(
+        &mut self,
+        lowered_val: Expr,
+        src_ty: &TypeExpr,
+        dst_ty: &TypeExpr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Expr {
+        let dst_base = self.resolve_alias(dst_ty);
+        let cast_val = if self.resolve_alias(src_ty).display_name() != dst_base.display_name() {
+            Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(lowered_val),
+                    ty: dst_base.clone(),
+                },
+                span: sp,
+             id: Default::default() }
+        } else {
+            lowered_val
+        };
+        let preds = self.collect_type_predicates(dst_ty);
+        if preds.is_empty() {
+            return Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("Ok".into()),
+                        span: sp,
+                     id: Default::default() }),
+                    args: vec![CallArg {
+                        name: None,
+                        value: cast_val,
+                    }],
+                },
+                span: sp,
+             id: Default::default() };
+        }
+        let tmp_name = format!("__rc_v_{}", self.fresh_id());
+        let mut combined: Option<Expr> = None;
+        for p in &preds {
+            let substituted = subst_self_in_expr(p, &tmp_name);
+            combined = Some(match combined {
+                None => substituted,
+                Some(acc) => Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::And,
+                        left: Box::new(acc),
+                        right: Box::new(substituted),
+                    },
+                    span: sp,
+                 id: Default::default() },
+            });
+        }
+        let mut local_vt = var_types.clone();
+        local_vt.insert(tmp_name.clone(), dst_base.clone());
+        let lowered_cond = self.lower_expr(&combined.unwrap(), &local_vt, ret_ty, None);
+        Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![Stmt::Let {
+                    name: tmp_name.clone(),
+                    ty: Some(dst_base),
+                    value: cast_val,
+                    is_mut: false,
+                    span: sp,
+                }],
+                tail: Some(Box::new(Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(lowered_cond),
+                        then_block: Block {
+                            stmts: vec![],
+                            tail: Some(Box::new(Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("Ok".into()),
+                                        span: sp,
+                                     id: Default::default() }),
+                                    args: vec![CallArg {
+                                        name: None,
+                                        value: Expr {
+                                            kind: ExprKind::Ident(tmp_name),
+                                            span: sp,
+                                         id: Default::default() },
+                                    }],
+                                },
+                                span: sp,
+                             id: Default::default() })),
+                            span: sp,
+                        },
+                        else_branch: Some(Box::new(Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: vec![],
+                                tail: Some(Box::new(Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("Err".into()),
+                                            span: sp,
+                                         id: Default::default() }),
+                                        args: vec![CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Str(format!(
+                                                    "refinement check failed for `{}`",
+                                                    dst_ty.display_name()
+                                                )),
+                                                span: sp,
+                                             id: Default::default() },
+                                        }],
+                                    },
+                                    span: sp,
+                                 id: Default::default() })),
+                                span: sp,
+                            }),
+                            span: sp,
+                         id: Default::default() })),
+                    },
+                    span: sp,
+                 id: Default::default() })),
+                span: sp,
+            }),
+            span: sp,
+         id: Default::default() }
+    }
+
+    pub(super) fn resolve_concrete_monomorphized_method(
+        &mut self,
+        ty: &TypeExpr,
+        method_name: &str,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<String> {
+        let base = self.resolve_alias(ty);
+        let TypeExpr::Named { name, args: rargs, .. } = &base else {
+            return None;
+        };
+        let lookup_name = if let TypeExpr::Named { name: orig, .. } = ty {
+            if self.has_concrete_method(orig, method_name) {
+                orig.clone()
+            } else {
+                name.clone()
+            }
+        } else {
+            name.clone()
+        };
+        let mname = self.resolve_concrete_method(
+            &lookup_name,
+            method_name,
+            true,
+            &[],
+            &args[1..],
+            var_types,
+        )?;
+        let final_fn = if let Some(tmpl) = self.generic_templates.get(&mname).cloned() {
+            let mut subst = BTreeMap::new();
+            for (tp, ra) in tmpl.type_params.iter().zip(rargs.iter()) {
+                if ra.display_name() != "Any" {
+                    subst.insert(tp.clone(), ra.clone());
+                }
+            }
+            let inferred = self.infer_generic_subst(&tmpl, &[], args, var_types);
+            for (k, v) in inferred {
+                subst.entry(k).or_insert(v);
+            }
+            self.ensure_monomorphized(&mname, &subst).unwrap_or(mname)
+        } else {
+            mname
+        };
+        Some(final_fn)
+    }
+
+    #[inline(never)]
+    pub(super) fn lower_elem_eq(
+        &mut self,
+        lhs: Expr,
+        rhs: Expr,
+        ty: &TypeExpr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        sp: Span,
+    ) -> Expr {
+        let base = self.resolve_alias(ty);
+        if let TypeExpr::Named { name, .. } = &base {
+            let is_prim = ScalarKind::from_name(name).is_some()
+                || self.bitfields.contains_key(name)
+                || matches!(name.as_str(), "Bool" | "Text" | "Any" | "Ptr" | "MutPtr" | "CStr");
+            if !is_prim {
+                let full_args = vec![
+                    CallArg { name: None, value: lhs.clone() },
+                    CallArg { name: None, value: rhs.clone() },
+                ];
+                if let Some(final_fn) = self.resolve_concrete_monomorphized_method(ty, "eq", &full_args, var_types) {
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr { kind: ExprKind::Ident(final_fn), span: sp , id: Default::default() }),
+                            args: full_args,
+                        },
+                        span: sp,
+                     id: Default::default() };
+                }
+            }
+        }
+        if let Some(s) = self.build_structural_eq(lhs.clone(), rhs.clone(), &base, var_types, sp) {
+            return s;
+        }
+        Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Eq,
+                left: Box::new(lhs),
+                right: Box::new(rhs),
+            },
+            span: sp,
+         id: Default::default() }
+    }
+
+
+}

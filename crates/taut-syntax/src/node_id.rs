@@ -291,6 +291,9 @@ impl NodeIdAssigner {
         for e in &mut f.ensures {
             self.visit_expr(e);
         }
+        for d in &mut f.decreases {
+            self.visit_expr(d);
+        }
         self.visit_block(&mut f.body);
     }
 
@@ -720,6 +723,9 @@ impl NodeIdCollector {
         }
         for e in &f.ensures {
             self.visit_expr(e);
+        }
+        for d in &f.decreases {
+            self.visit_expr(d);
         }
         self.visit_block(&f.body);
     }

@@ -632,9 +632,13 @@ struct LowerCtx {
 
 
 mod exprs;
+mod exprs_builtins;
+mod exprs_generics;
+mod exprs_structural;
 mod stmts;
 mod types;
-use exprs::{collect_free_vars_expr, find_mutably_captured_vars_in_block};
+
+use exprs_structural::*;
 
 
 pub fn prepare_program_for_codegen(program: &Program) -> Result<PreparedProgram, String> {
@@ -1072,6 +1076,7 @@ where
                                     effects: Vec::new(),
                                     requires: im.requires.clone(),
                                     ensures: im.ensures.clone(),
+                                    decreases: Vec::new(),
                                     body: body.clone(),
                                     span: im.span,
                                 };

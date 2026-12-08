@@ -424,3 +424,78 @@ pub const BUILTIN_DECLS: &[BuiltinDecl] = &[
     BuiltinDecl { id: BuiltinId(324), name: "buf_push_int", tier: BuiltinTier::StdIntrinsic, arity: 2, is_pure: true, allocates: true, is_unsafe: false, param_types: &["Int", "Int"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32).union(TargetSupport::MIR_EVAL) },
     BuiltinDecl { id: BuiltinId(325), name: "net_has_reuseport_lb", tier: BuiltinTier::StdIntrinsic, arity: 0, is_pure: false, allocates: false, is_unsafe: false, param_types: &[], ret_type: "Bool", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn builtin_registry_parity_and_invariants() {
+        let mut seen_names = BTreeSet::new();
+        let core_set: BTreeSet<&str> = core_builtin_names().iter().copied().collect();
+
+        for (idx, decl) in BUILTIN_DECLS.iter().enumerate() {
+            assert_eq!(
+                decl.id.0 as usize, idx,
+                "BuiltinId must be dense and equal to slice index for `{}`",
+                decl.name
+            );
+            assert!(
+                seen_names.insert(decl.name),
+                "duplicate builtin name `{}` in BUILTIN_DECLS",
+                decl.name
+            );
+            assert_eq!(
+                decl.param_types.len(),
+                decl.arity,
+                "arity mismatch for builtin `{}`: arity={} vs param_types={}",
+                decl.name,
+                decl.arity,
+                decl.param_types.len()
+            );
+            assert!(
+                !decl.ret_type.is_empty(),
+                "empty return type for builtin `{}`",
+                decl.name
+            );
+            assert_ne!(
+                decl.targets,
+                TargetSupport::NONE,
+                "builtin `{}` has empty TargetSupport mask",
+                decl.name
+            );
+            assert_eq!(
+                builtin_decl_by_id(decl.id).map(|d| d.name),
+                Some(decl.name),
+                "builtin_decl_by_id round-trip failed for `{}`",
+                decl.name
+            );
+            assert_eq!(
+                lookup_builtin_decl(decl.name).map(|d| d.id),
+                Some(decl.id),
+                "lookup_builtin_decl round-trip failed for `{}`",
+                decl.name
+            );
+            if decl.tier == BuiltinTier::Core {
+                assert!(
+                    core_set.contains(decl.name),
+                    "Core builtin `{}` missing from core_builtin_names()",
+                    decl.name
+                );
+            }
+        }
+
+        for core_name in &core_set {
+            let decl = lookup_builtin_decl(core_name)
+                .unwrap_or_else(|| panic!("core_builtin_names() entry `{}` missing from BUILTIN_DECLS", core_name));
+            assert_eq!(
+                decl.tier,
+                BuiltinTier::Core,
+                "core_builtin_names() entry `{}` does not have BuiltinTier::Core",
+                core_name
+            );
+        }
+    }
+}
+

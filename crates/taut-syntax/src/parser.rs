@@ -1666,12 +1666,13 @@ impl Parser {
         let (name, _) = self.expect_ident()?;
         let (type_params, type_param_bounds, type_param_where) = self.parse_type_params_with_bounds()?;
         let params = self.parse_params()?;
-        // Optional return type before `{`, `/`, `requires`, `ensures`
+        // Optional return type before `{`, `/`, `requires`, `ensures`, `decreases`
         let ret_ty = if !matches!(
             self.peek_non_nl().kind,
             TokenKind::LBrace | TokenKind::Slash
         ) && !self.is_kw_non_nl("requires")
             && !self.is_kw_non_nl("ensures")
+            && !self.is_kw_non_nl("decreases")
         {
             Some(self.parse_type_expr()?)
         } else {
@@ -1704,6 +1705,7 @@ impl Parser {
         }
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
+        let mut decreases = Vec::new();
         loop {
             self.skip_newlines();
             if self.is_kw("requires") {
@@ -1712,6 +1714,12 @@ impl Parser {
             } else if self.is_kw("ensures") {
                 self.bump();
                 ensures.push(self.parse_expr()?);
+            } else if self.is_kw("decreases") {
+                self.bump();
+                decreases.push(self.parse_expr_no_struct_lit()?);
+                while self.eat(&TokenKind::Comma) {
+                    decreases.push(self.parse_expr_no_struct_lit()?);
+                }
             } else {
                 break;
             }
@@ -1737,6 +1745,7 @@ impl Parser {
             effects,
             requires,
             ensures,
+            decreases,
             body,
             span,
         })

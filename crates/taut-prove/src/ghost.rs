@@ -1135,6 +1135,11 @@ impl<'a> GhostAnalyzer<'a> {
                         let mut gt = tainted.clone();
                         let _ = self.check_block(pblk, fn_name, &mut gv, &mut gt, true, true);
                         let _ = self.check_expr(cond, fn_name, &gv, &gt, true, true, false);
+                    } else if let ExprKind::Block(pblk) = &cond.kind {
+                        // Scoped `assert { ...; P }` proof block is statically verified and 0-byte erased.
+                        let mut gv = var_tys.clone();
+                        let mut gt = tainted.clone();
+                        let _ = self.check_block(pblk, fn_name, &mut gv, &mut gt, true, true);
                     } else {
                         let cinfo = self.check_expr(
                             cond,

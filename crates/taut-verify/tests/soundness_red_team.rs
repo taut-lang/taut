@@ -653,3 +653,510 @@ pub pure fn bad_caller[T Pricer](p T) NonNeg {
     );
 }
 
+#[test]
+fn red_team_ghost_total_correctness_and_recursive_decreases() {
+    // 1. Vacuous non-terminating `while` loop inside `ghost pure fn` MUST be rejected with E0433!
+    let r_vac = check_fresh(
+        r#"
+pub ghost pure fn vacuous_loop(n Int)
+    ensures n == 0
+{
+    var x = 0
+    while x >= 0 invariant x >= 0 {
+        x = 0
+    }
+}
+"#,
+    );
+    assert!(
+        r_vac.diagnostics.iter().any(|d| d.code == "E0433"),
+        "vacuous ghost while loop MUST fail with E0433, got {:?}",
+        r_vac.diagnostics
+    );
+
+    // 2. Unbounded `loop` inside `ghost pure fn` MUST be rejected with E0433!
+    let r_unbounded = check_fresh(
+        r#"
+pub ghost pure fn bad_unbounded_loop(n Int)
+    ensures n == 0
+{
+    loop {
+        if n == 0 {
+            break
+        }
+    }
+}
+"#,
+    );
+    assert!(
+        r_unbounded.diagnostics.iter().any(|d| d.code == "E0433"),
+        "unbounded ghost loop MUST fail with E0433, got {:?}",
+        r_unbounded.diagnostics
+    );
+
+    // 3. Terminating `while` with valid `decreases` inside `ghost pure fn` MUST pass!
+    let r_ghost_term = check_fresh(
+        r#"
+pub ghost pure fn lemma_countdown(n Int)
+    requires n >= 0
+    ensures n >= 0
+{
+    var i = n
+    while i > 0
+        invariant i >= 0
+        decreases i
+    {
+        i -= 1
+    }
+}
+"#,
+    );
+    assert!(
+        r_ghost_term.diagnostics.is_empty(),
+        "terminating ghost while loop with decreases should pass, got {:?}",
+        r_ghost_term.diagnostics
+    );
+
+    // 4. Explicit recursive `fn` with `decreases n` (`fact`) -> passes + MIR evaluates!
+    assert_accepted_and_mir_ok(
+        "recursive_fn_decreases_fact",
+        r#"
+pub pure fn fact(n Int) Int
+    requires n >= 0 && n <= 12
+    decreases n
+    ensures result >= 1
+{
+    if n == 0 {
+        1
+    } else {
+        n * fact(n - 1)
+    }
+}
+
+pub fn main() Int {
+    fact(5)
+}
+"#,
+        120,
+    );
+
+    // 5. Lexicographic `decreases m, n` (Ackermann) + tuple `decreases (m, n)` -> passes + MIR evaluates!
+    assert_accepted_and_mir_ok(
+        "recursive_fn_lex_decreases_ackermann",
+        r#"
+pub pure fn ack(m Int, n Int) Int
+    requires m >= 0 && n >= 0
+    decreases m, n
+    ensures result >= 1
+{
+    if m == 0 {
+        n + 1
+    } else if n == 0 {
+        ack(m - 1, 1)
+    } else {
+        ack(m - 1, ack(m, n - 1))
+    }
+}
+
+pub pure fn ack_tuple(m Int, n Int) Int
+    requires m >= 0 && n >= 0
+    decreases (m, n)
+    ensures result >= 1
+{
+    if m == 0 {
+        n + 1
+    } else if n == 0 {
+        ack_tuple(m - 1, 1)
+    } else {
+        ack_tuple(m - 1, ack_tuple(m, n - 1))
+    }
+}
+
+pub fn main() Int {
+    ack(2, 2) + ack_tuple(1, 2)
+}
+"#,
+        11,
+    );
+
+    // 6. Mutual recursion with explicit `decreases n` -> passes!
+    assert_accepted_and_mir_ok(
+        "mutual_recursive_decreases_even_odd",
+        r#"
+pub pure fn is_even_rec(n Int) Int
+    requires n >= 0
+    decreases n
+{
+    if n == 0 { 1 } else { is_odd_rec(n - 1) }
+}
+
+pub pure fn is_odd_rec(n Int) Int
+    requires n >= 0
+    decreases n
+{
+    if n == 0 { 0 } else { is_even_rec(n - 1) }
+}
+
+pub fn main() Int {
+    is_even_rec(6) * 10 + is_odd_rec(5)
+}
+"#,
+        11,
+    );
+
+    // 7. Non-decreasing recursive call MUST be rejected with E0433!
+    let r_bad_rec = check_fresh(
+        r#"
+pub pure fn bad_rec(n Int) Int
+    requires n >= 0
+    decreases n
+{
+    if n == 0 { 0 } else { bad_rec(n) }
+}
+"#,
+    );
+    assert!(
+        r_bad_rec.diagnostics.iter().any(|d| d.code == "E0433"),
+        "non-decreasing recursive call MUST fail with E0433, got {:?}",
+        r_bad_rec.diagnostics
+    );
+
+    // 8. Negative entry measure (missing `requires n >= 0`) MUST be rejected with E0433!
+    let r_bad_neg = check_fresh(
+        r#"
+pub pure fn bad_neg_entry(n Int) Int
+    decreases n
+{
+    if n <= 0 { 0 } else { bad_neg_entry(n - 1) }
+}
+"#,
+    );
+    assert!(
+        r_bad_neg.diagnostics.iter().any(|d| d.code == "E0433"),
+        "unbounded negative decreases entry MUST fail with E0433, got {:?}",
+        r_bad_neg.diagnostics
+    );
+
+    // 9. Broken lexicographic recursion (`ack_bad(m, n + 1)`) MUST be rejected with E0433!
+    let r_bad_lex = check_fresh(
+        r#"
+pub pure fn bad_lex(m Int, n Int) Int
+    requires m >= 0 && n >= 0
+    decreases m, n
+{
+    if m == 0 { n + 1 } else { bad_lex(m, n + 1) }
+}
+"#,
+    );
+    assert!(
+        r_bad_lex.diagnostics.iter().any(|d| d.code == "E0433"),
+        "broken lexicographic recursion MUST fail with E0433, got {:?}",
+        r_bad_lex.diagnostics
+    );
+}
+
+#[test]
+fn red_team_four_theory_kernel_auto_emission_l3_bridge_and_mutex_invariants() {
+    use taut_prove::proof_kernel::{
+        KernelRule, export_kernel_proof_bundle_with_witnesses, verify_kernel_proof_bundle_dir,
+    };
+
+    // --- Part A: ALL 4 Proof Kernel theories auto-emitted & independently audited ---
+    let src_4theories = r#"
+pub pure fn opaque_hash(x Int) Int {
+    (x * 31 + 7) % 1000
+}
+
+pub pure fn four_theories_demo(
+    xs List[Int],
+    a UInt8,
+    b UInt8,
+    x Int,
+    y Int,
+    p Bool,
+    q Bool,
+    r Bool
+) Int
+    requires len(xs) >= 4
+    requires a <= 100 && b <= 100
+    requires x >= 0 && x <= 1024 && x == y
+    requires (!p || q) && (!q || r) && p
+    ensures opaque_hash(x) == opaque_hash(y)
+    ensures r && (!p || p)
+{
+    let sum_u8 UInt8 = a + b
+    let masked = x & 255
+    let shifted = masked >> 2
+    let elem = xs[2]
+    elem + (sum_u8 as Int) + shifted
+}
+"#;
+    let prog4 = taut_syntax::parse(src_4theories).expect("parse 4-theories");
+    let _ = taut_prove::smt::begin_proof_recording();
+    let rep4 = check_program_with_options(&prog4, true, true);
+    let smt_certs = taut_prove::smt::end_proof_recording();
+    assert!(
+        rep4.diagnostics.is_empty(),
+        "4-theories program should pass cleanly, got {:?}",
+        rep4.diagnostics
+    );
+
+    let has_farkas = rep4
+        .kernel_witnesses
+        .iter()
+        .any(|(_, r)| matches!(r, KernelRule::FarkasUnsat { .. }));
+    let has_bv = rep4
+        .kernel_witnesses
+        .iter()
+        .any(|(_, r)| matches!(r, KernelRule::BvBoundsUnsat { .. }));
+    let has_euf = rep4
+        .kernel_witnesses
+        .iter()
+        .any(|(_, r)| matches!(r, KernelRule::EufUnsat { .. }));
+    let has_rup = rep4
+        .kernel_witnesses
+        .iter()
+        .any(|(_, r)| matches!(r, KernelRule::ResolutionUnsat { .. }));
+    assert!(
+        has_farkas && has_bv && has_euf && has_rup,
+        "expected ALL 4 kernel rule families auto-emitted (farkas={}, bv={}, euf={}, rup={}), witnesses={:?}",
+        has_farkas,
+        has_bv,
+        has_euf,
+        has_rup,
+        rep4.kernel_witnesses
+    );
+
+    let tmp_dir = std::env::temp_dir().join("taut_test_4theory_kernel_audit");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+    for sc in &smt_certs {
+        let prefix = &sc.sha256[..12.min(sc.sha256.len())];
+        let fname = format!("vc_{:04}_{}.smt2", sc.index, prefix);
+        std::fs::write(tmp_dir.join(fname), &sc.smtlib2).expect("write smt2");
+    }
+    let exported = export_kernel_proof_bundle_with_witnesses(
+        &tmp_dir,
+        &rep4.proofs,
+        &smt_certs,
+        &rep4.kernel_witnesses,
+    )
+    .expect("export kernel_proofs.json");
+    assert!(exported >= 4);
+    let audit = verify_kernel_proof_bundle_dir(&tmp_dir).expect("audit kernel bundle");
+    assert!(audit.ok, "kernel audit failed: {:?}", audit.failed);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // --- Part B: Layer-3 `proof fn` -> Layer-1 / business-code bridge ---
+    let src_l3_ok = r#"
+import std.proof
+
+pub proof fn peano_add_zero_thm(n Int)
+ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub proof fn peano_add_succ_thm(a Int, b Int)
+ensures a + succ(b) == succ(a + b)
+{
+    proof {
+        intros a b
+        induction a
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub fn use_l3_theorem(a Int, b Int) Int
+    requires a >= 0 && b >= 0
+    ensures result == a + b + 1
+{
+    assert {
+        peano_add_zero_thm(a)
+        peano_add_succ_thm(a, b)
+        a + (b + 1) == (a + b) + 1
+    }
+    a + (b + 1)
+}
+
+pub fn main() Int {
+    use_l3_theorem(7, 5)
+}
+"#;
+    let r_l3 = check_fresh(src_l3_ok);
+    assert!(
+        r_l3.diagnostics.is_empty(),
+        "valid Layer-3 -> Layer-1 bridge should pass, got {:?}",
+        r_l3.diagnostics
+    );
+    assert!(
+        r_l3.proofs
+            .iter()
+            .any(|p| p.obligation.contains("Layer-3 LCF theorem")),
+        "expected Layer-3 bridge ProofRecord, got {:?}",
+        r_l3.proofs
+    );
+    // Verify Layer-3 proof fn is in ghost erasure plan AND MIR evaluates cleanly!
+    assert!(
+        r_l3.mir
+            .hir
+            .ghost_plan
+            .as_ref()
+            .is_some_and(|gp| gp.erased_spec_fns.contains("peano_add_zero_thm")
+                && gp.erased_spec_fns.contains("peano_add_succ_thm")),
+        "expected Layer-3 proof fns registered for 0-byte erasure"
+    );
+    assert_accepted_and_mir_ok("layer3_to_layer1_bridge", src_l3_ok, 13);
+
+    // Soundness Gate 1: calling Layer-3 Peano Nat theorem with possibly negative `Int` MUST fail with E0752!
+    let r_l3_neg = check_fresh(
+        r#"
+import std.proof
+
+pub proof fn peano_add_zero_thm(n Int)
+ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub fn bad_neg_bridge(x Int) Int {
+    ghost {
+        peano_add_zero_thm(x)
+    }
+    x
+}
+"#,
+    );
+    assert!(
+        r_l3_neg.diagnostics.iter().any(|d| d.code == "E0752"),
+        "calling Layer-3 Peano theorem on unbounded negative Int MUST fail with E0752, got {:?}",
+        r_l3_neg.diagnostics
+    );
+
+    // Soundness Gate 2: BROKEN Layer-3 `proof fn` MUST NOT inject its false `ensures` into callers!
+    let r_l3_broken = check_fresh(
+        r#"
+import std.proof
+
+pub proof fn broken_thm(n Int)
+ensures n == 0
+{
+    proof {
+        intro n
+        refl
+    }
+}
+
+pub fn bad_caller_trusting_broken(x Int) Int
+    requires x >= 0
+    ensures result == 0
+{
+    ghost {
+        broken_thm(x)
+    }
+    x
+}
+"#,
+    );
+    assert!(
+        r_l3_broken.diagnostics.iter().any(|d| d.code == "E0751"),
+        "broken proof fn MUST fail with E0751"
+    );
+    assert!(
+        r_l3_broken
+            .diagnostics
+            .iter()
+            .any(|d| d.code != "E0751" && d.message.contains("ensures")),
+        "caller trusting broken proof fn MUST ALSO fail its ensures (Fail-Closed), got {:?}",
+        r_l3_broken.diagnostics
+    );
+
+    // --- Part C: Concurrent `Mutex[R]` record-invariant enforcement ---
+    let r_mutex_ok = check_fresh(
+        r#"
+pub record SharedLedger {
+    avail    Int
+    reserved Int
+    total    Int
+} where avail >= 0 && reserved >= 0 && avail + reserved == total
+
+pub fn safe_mutex_transfer(m Mutex[SharedLedger], qty Int where self > 0) Int
+    ensures result >= 0
+{
+    m.lock()
+    var s = m.get()
+    mutate s {
+        if qty <= s.avail {
+            s.avail -= qty
+            s.reserved += qty
+        }
+    }
+    m.set(s)
+    m.unlock()
+    s.avail + s.reserved
+}
+"#,
+    );
+    assert!(
+        r_mutex_ok.diagnostics.is_empty(),
+        "valid Mutex[SharedLedger] transfer preserving invariant should pass, got {:?}",
+        r_mutex_ok.diagnostics
+    );
+
+    // Negative: publishing unsealed/broken `s` to `m.set(s)` mid-`mutate` MUST be rejected with E0501!
+    let r_mutex_bad = check_fresh(
+        r#"
+pub record SharedLedger {
+    avail    Int
+    reserved Int
+    total    Int
+} where avail >= 0 && reserved >= 0 && avail + reserved == total
+
+pub fn bad_mutex_publish_mid_mutate(m Mutex[SharedLedger], qty Int where self > 0) {
+    m.lock()
+    var s = m.get()
+    mutate s {
+        if qty <= s.avail {
+            s.avail -= qty
+            m.set(s)
+            s.reserved += qty
+        }
+    }
+    m.unlock()
+}
+"#,
+    );
+    assert!(
+        r_mutex_bad.diagnostics.iter().any(|d| d.code == "E0501"),
+        "publishing broken SharedLedger invariant to Mutex.set MUST fail with E0501, got {:?}",
+        r_mutex_bad.diagnostics
+    );
+
+    // Negative: `Mutex[Positive]` rejects `m.set(-5)`!
+    assert_rejected(
+        "mutex_refinement_set_negative",
+        r#"
+pub type Positive = Int where self > 0
+pub fn bad_mutex_refinement(m Mutex[Positive]) {
+    m.set(-5)
+}
+"#,
+    );
+}
+
+
+

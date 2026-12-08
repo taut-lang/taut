@@ -544,6 +544,10 @@ pub(crate) fn cmd_doc(args: &[String]) -> ExitCode {
                 for ens in &f.ensures {
                     contracts.push(format!("ensures {}", format_expr_src(s, ens)));
                 }
+                if !f.decreases.is_empty() {
+                    let ds: Vec<String> = f.decreases.iter().map(|d| format_expr_src(s, d)).collect();
+                    contracts.push(format!("decreases {}", ds.join(", ")));
+                }
                 entries.push(DocEntry {
                     kind: "fn",
                     name: f.name.clone(),
