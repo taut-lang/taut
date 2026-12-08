@@ -10,9 +10,9 @@ use helpers::*;
 use crate::l0::{AbsInt, Interval, L0Env, L0Result};
 use crate::mir::{
     MirFnSummary, VerifiedMir, access_paths_overlap, analyze_function_escapes,
-    compute_stack_promotable_vars, extract_access_path, prove_binop_no_overflow,
-    type_expr_to_linear_name, verify_arena_function, verify_checkfree_function,
-    verify_fip_function, verify_linear_tokens,
+    compute_stack_promotable_vars, extract_access_path, is_linear_ty_name, prove_binop_no_overflow,
+    type_expr_to_linear_name, unwrap_try_linear_ty, verify_arena_function,
+    verify_checkfree_function, verify_fip_function, verify_linear_tokens,
 };
 use crate::smt::{SmtOutcome, SmtQuery};
 use crate::sync_solver::{DistributedAppManifest, solve_distributed_manifest};
@@ -1332,6 +1332,12 @@ struct CheckerCtx {
     arena_verified_fns: BTreeSet<String>,
     checkfree_verified_fns: BTreeSet<String>,
     linear_records: Arc<BTreeSet<String>>,
+    /// Per-variant linear payload types for enums carrying linear records/values:
+    /// `(enum_name, variant_name)` (and `("*", variant_name)` when unambiguous) -> per-slot linear type name.
+    linear_enum_payloads: Arc<BTreeMap<(String, String), Vec<Option<String>>>>,
+    /// Enums where EVERY variant carries at least one linear payload (e.g. `TxStep`),
+    /// so `_ => ...` wildcard arms cannot safely discard a scrutinee of this type.
+    all_variants_linear_enums: Arc<BTreeSet<String>>,
     must_use_types: Arc<BTreeMap<String, Option<String>>>,
     all_fns: Arc<BTreeMap<String, FnDecl>>,
     fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
@@ -2133,6 +2139,83 @@ impl CheckerCtx {
             }
         }
 
+        // Transitive linear container closure (Milestone M2):
+        // Any `record` holding a linear field or `enum` with a variant carrying a linear payload
+        // (e.g. `enum TxStep { Ok(Tx), Fail(FailedTx, DbErr) }`) is transitively linear so it
+        // cannot be silently dropped, ignored, or wildcard-discarded (`E0821`).
+        if !linear_records.is_empty() {
+            loop {
+                let mut changed = false;
+                for (rname, r) in &records {
+                    if linear_records.contains(rname) {
+                        continue;
+                    }
+                    if r.fields.iter().any(|f| {
+                        type_expr_to_linear_name(&f.ty, &linear_records)
+                            .is_some_and(|s| is_linear_ty_name(&s, &linear_records))
+                    }) {
+                        linear_records.insert(rname.clone());
+                        changed = true;
+                    }
+                }
+                for (ename, e) in &enums {
+                    if linear_records.contains(ename) {
+                        continue;
+                    }
+                    if e.variants.iter().any(|v| {
+                        v.fields.iter().any(|f| {
+                            type_expr_to_linear_name(&f.ty, &linear_records)
+                                .is_some_and(|s| is_linear_ty_name(&s, &linear_records))
+                        })
+                    }) {
+                        linear_records.insert(ename.clone());
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+        let mut linear_enum_payloads: BTreeMap<(String, String), Vec<Option<String>>> =
+            BTreeMap::new();
+        let mut all_variants_linear_enums: BTreeSet<String> = BTreeSet::new();
+        let mut short_variant_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for (ename, e) in &enums {
+            if !linear_records.contains(ename) {
+                continue;
+            }
+            for v in &e.variants {
+                *short_variant_counts.entry(v.name.clone()).or_insert(0) += 1;
+            }
+        }
+        for (ename, e) in &enums {
+            if !linear_records.contains(ename) {
+                continue;
+            }
+            let mut all_lin = !e.variants.is_empty();
+            for v in &e.variants {
+                let slots: Vec<Option<String>> = v
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        type_expr_to_linear_name(&f.ty, &linear_records)
+                            .filter(|s| is_linear_ty_name(s, &linear_records))
+                    })
+                    .collect();
+                if !slots.iter().any(|s| s.is_some()) {
+                    all_lin = false;
+                }
+                linear_enum_payloads.insert((ename.clone(), v.name.clone()), slots.clone());
+                if short_variant_counts.get(&v.name).copied().unwrap_or(0) == 1 {
+                    linear_enum_payloads.insert(("*".into(), v.name.clone()), slots);
+                }
+            }
+            if all_lin {
+                all_variants_linear_enums.insert(ename.clone());
+            }
+        }
+
         // Automatic private purity inference (Milestone M1):
         // Module-local private functions without side effects are inferred pure so they work
         // directly in `requires`/`ensures`/`where`/`assert`, L0 CTFE, Phase-1 pure summaries,
@@ -2355,6 +2438,8 @@ impl CheckerCtx {
             arena_verified_fns: BTreeSet::new(),
             checkfree_verified_fns: BTreeSet::new(),
             linear_records: Arc::new(linear_records),
+            linear_enum_payloads: Arc::new(linear_enum_payloads),
+            all_variants_linear_enums: Arc::new(all_variants_linear_enums),
             must_use_types: Arc::new(must_use_types),
             all_fns: Arc::new(all_fns),
             fn_overloads: Arc::new(fn_overloads),
@@ -2445,6 +2530,8 @@ impl CheckerCtx {
             arena_verified_fns: BTreeSet::new(),
             checkfree_verified_fns: BTreeSet::new(),
             linear_records: Arc::clone(&self.linear_records),
+            linear_enum_payloads: Arc::clone(&self.linear_enum_payloads),
+            all_variants_linear_enums: Arc::clone(&self.all_variants_linear_enums),
             must_use_types: Arc::clone(&self.must_use_types),
             all_fns: Arc::clone(&self.all_fns),
             fn_overloads: Arc::clone(&self.fn_overloads),

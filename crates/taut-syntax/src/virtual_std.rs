@@ -333,6 +333,7 @@ fn rewrite_item_attrs_map(
 fn load_virtual_mod_table(
     dotted: &str,
     loaded_mods: &mut BTreeMap<&'static str, BTreeMap<String, String>>,
+    loaded_fids: &mut Vec<(u32, &'static str)>,
     extra_items: &mut Vec<Item>,
     next_fid: &mut u32,
 ) -> Result<Option<BTreeMap<String, String>>, String> {
@@ -346,6 +347,7 @@ fn load_virtual_mod_table(
     loaded_mods.insert(mod_prefix, BTreeMap::new());
     let fid = *next_fid;
     *next_fid += 1;
+    loaded_fids.push((fid, mod_prefix));
     let mprog = parse_with_file_id(src, fid)
         .map_err(|e| format!("virtual std module `{}` parse error: {}", mod_prefix, e))?;
     let mut tbl = BTreeMap::new();
@@ -364,9 +366,13 @@ fn load_virtual_mod_table(
             };
             if let Some(s) = target_segs {
                 let dep_dotted = s.join(".");
-                if let Some(dep_tbl) =
-                    load_virtual_mod_table(&dep_dotted, loaded_mods, extra_items, next_fid)?
-                {
+                if let Some(dep_tbl) = load_virtual_mod_table(
+                    &dep_dotted,
+                    loaded_mods,
+                    loaded_fids,
+                    extra_items,
+                    next_fid,
+                )? {
                     if *is_pub {
                         match kind {
                             Some(ImportKind::Package(_)) | Some(ImportKind::Glob(_)) => {
@@ -426,9 +432,10 @@ pub fn resolve_virtual_std_imports(prog: &mut Program) -> Result<(), String> {
     let mut ns_attrs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut direct_attrs: BTreeMap<String, String> = BTreeMap::new();
     let mut loaded_mods: BTreeMap<&'static str, BTreeMap<String, String>> = BTreeMap::new();
+    let mut loaded_fids: Vec<(u32, &'static str)> = Vec::new();
     let mut extra_items: Vec<Item> = Vec::new();
     let mut kept_items: Vec<Item> = Vec::with_capacity(prog.items.len());
-    let mut next_fid: u32 = 1;
+    let mut next_fid: u32 = prog.source_files.len().max(1) as u32;
 
     // Index any local `pub attr` declarations in the single file itself.
     for item in &prog.items {
@@ -447,9 +454,13 @@ pub fn resolve_virtual_std_imports(prog: &mut Program) -> Result<(), String> {
             };
             if let Some(s) = segs {
                 let dotted = s.join(".");
-                if let Some(mod_table) =
-                    load_virtual_mod_table(&dotted, &mut loaded_mods, &mut extra_items, &mut next_fid)?
-                {
+                if let Some(mod_table) = load_virtual_mod_table(
+                    &dotted,
+                    &mut loaded_mods,
+                    &mut loaded_fids,
+                    &mut extra_items,
+                    &mut next_fid,
+                )? {
                     match mode {
                         0 => {
                             let ns = alias
@@ -493,6 +504,15 @@ pub fn resolve_virtual_std_imports(prog: &mut Program) -> Result<(), String> {
                 &direct_attrs,
                 &mut prog.comptime_diagnostics,
             );
+        }
+    }
+    for (fid, mod_prefix) in loaded_fids {
+        let idx = fid as usize;
+        if prog.source_files.len() <= idx {
+            prog.source_files.resize(idx + 1, String::new());
+        }
+        if prog.source_files[idx].is_empty() {
+            prog.source_files[idx] = mod_prefix.to_string();
         }
     }
     extra_items.extend(kept_items);

@@ -12280,3 +12280,204 @@ pub fn bad_scoped_assert(x Int) Int {
             rep_ba.diagnostics
         );
     }
+
+    #[test]
+    fn milestone_m2_linear_tx_failed_tx_enum_tuple_and_try_safety() {
+        let base_types = r#"
+pub enum DbErr {
+    ConnectFailed
+    SqlError(Int)
+}
+
+pub record Db {
+    id Int
+}
+
+pub linear record Tx {
+    conn_id Int
+}
+
+pub linear record FailedTx {
+    conn_id Int
+}
+
+pub enum TxStep {
+    Continue(Tx)
+    Failed(FailedTx, DbErr)
+}
+
+impl Db {
+    pub fn begin(inout self) Result[Tx, DbErr] {
+        Ok(Tx { conn_id = self.id })
+    }
+}
+
+impl Tx {
+    pub fn exec(self, code Int) TxStep {
+        if code == 0 {
+            TxStep.Failed(FailedTx { conn_id = self.conn_id }, DbErr.SqlError(code))
+        } else {
+            TxStep.Continue(self)
+        }
+    }
+
+    pub fn commit(self) Result[Int, DbErr] {
+        Ok(self.conn_id)
+    }
+
+    pub fn rollback(self) {}
+}
+
+impl FailedTx {
+    pub fn rollback(self) {}
+}
+
+pub fn fallible_check(x Int) Result[Int, DbErr] {
+    if x < 0 { Err(DbErr.ConnectFailed) } else { Ok(x) }
+}
+"#;
+
+        // 1. Positive: valid begin -> exec -> match Continue/Failed(ft.rollback()) -> commit
+        let ok_src = format!(
+            r#"{}
+pub fn transfer_ok(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    let tx2 = match tx.exec(code) {{
+        TxStep.Continue(next_tx) => next_tx
+        TxStep.Failed(ft, err) => {{
+            ft.rollback()
+            return Err(err)
+        }}
+    }}
+    tx2.commit()
+}}
+"#,
+            base_types
+        );
+        let rep_ok = check_program(&parse(&ok_src).expect("parse tx ok"));
+        assert!(
+            rep_ok.ok,
+            "Valid Tx/FailedTx typestate workflow should pass cleanly: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // 2. Negative A: swallow error WITHOUT returning AND WITHOUT calling ft.rollback() -> E0821
+        let bad_swallow = format!(
+            r#"{}
+pub fn transfer_swallow(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    match tx.exec(code) {{
+        TxStep.Continue(next_tx) => {{
+            return next_tx.commit()
+        }}
+        TxStep.Failed(ft, _err) => {{
+            // Forgot ft.rollback() AND did not return!
+        }}
+    }}
+    Ok(0)
+}}
+"#,
+            base_types
+        );
+        let rep_swallow = check_program(&parse(&bad_swallow).expect("parse swallow"));
+        assert!(
+            !rep_swallow.ok && rep_swallow.diagnostics.iter().any(|d| d.code == "E0821"),
+            "Swallowing TxStep.Failed without ft.rollback() MUST emit E0821: {:?}",
+            rep_swallow.diagnostics
+        );
+
+        // 3. Negative B: trying to call `ft.commit()` on FailedTx -> rejected (FailedTx has no commit)
+        let bad_commit_failed = format!(
+            r#"{}
+pub fn transfer_bad_commit(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    match tx.exec(code) {{
+        TxStep.Continue(next_tx) => next_tx.commit()
+        TxStep.Failed(ft, _err) => ft.commit()
+    }}
+}}
+"#,
+            base_types
+        );
+        let rep_cf = check_program(&parse(&bad_commit_failed).expect("parse bad commit"));
+        assert!(
+            !rep_cf.ok,
+            "Calling commit() on FailedTx MUST fail typecheck: {:?}",
+            rep_cf.diagnostics
+        );
+
+        // 4. Negative C: rollback AFTER commit -> E0821 use-after-consume
+        let bad_double = format!(
+            r#"{}
+pub fn transfer_double(inout db Db) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    let r = tx.commit()
+    tx.rollback()
+    r
+}}
+"#,
+            base_types
+        );
+        let rep_dbl = check_program(&parse(&bad_double).expect("parse double"));
+        assert!(
+            !rep_dbl.ok && rep_dbl.diagnostics.iter().any(|d| d.code == "E0821"),
+            "Calling rollback() after commit() MUST emit E0821: {:?}",
+            rep_dbl.diagnostics
+        );
+
+        // 5. Negative D: `?` early return while `tx` is ALREADY live -> E0821!
+        let bad_try = format!(
+            r#"{}
+pub fn transfer_try_leak(inout db Db, x Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    let _v = fallible_check(x)?
+    tx.commit()
+}}
+"#,
+            base_types
+        );
+        let rep_try = check_program(&parse(&bad_try).expect("parse try leak"));
+        assert!(
+            !rep_try.ok && rep_try.diagnostics.iter().any(|d| d.code == "E0821"),
+            "`?` early return while `tx` is live MUST emit E0821: {:?}",
+            rep_try.diagnostics
+        );
+
+        // 6. Negative E: ignoring `tx.exec(code)` return value (unused transitive linear enum) -> E0821
+        let bad_ignore = format!(
+            r#"{}
+pub fn transfer_ignore_step(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    tx.exec(code)
+    Ok(0)
+}}
+"#,
+            base_types
+        );
+        let rep_ign = check_program(&parse(&bad_ignore).expect("parse ignore"));
+        assert!(
+            !rep_ign.ok && rep_ign.diagnostics.iter().any(|d| d.code == "E0821"),
+            "Ignoring linear enum `TxStep` return value MUST emit E0821: {:?}",
+            rep_ign.diagnostics
+        );
+
+        // 7. Negative F: discarding linear payload inside `TxStep.Failed(_, err)` -> E0821
+        let bad_wild = format!(
+            r#"{}
+pub fn transfer_wild_payload(inout db Db, code Int) Result[Int, DbErr] {{
+    let tx = db.begin()?
+    match tx.exec(code) {{
+        TxStep.Continue(next_tx) => next_tx.commit()
+        TxStep.Failed(_, err) => Err(err)
+    }}
+}}
+"#,
+            base_types
+        );
+        let rep_wild = check_program(&parse(&bad_wild).expect("parse wild"));
+        assert!(
+            !rep_wild.ok && rep_wild.diagnostics.iter().any(|d| d.code == "E0821"),
+            "Wildcard-discarding FailedTx payload in `TxStep.Failed(_, err)` MUST emit E0821: {:?}",
+            rep_wild.diagnostics
+        );
+    }

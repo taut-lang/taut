@@ -874,21 +874,50 @@ impl CheckerCtx {
                                     type_expr_to_linear_name(&t, &self.linear_records)
                                 }
                             }?;
-                            base.strip_prefix("Result[")
-                                .or_else(|| base.strip_prefix("Option["))
-                                .and_then(|s| s.strip_suffix(']'))
-                                .map(|s| s.to_string())
+                            unwrap_try_linear_ty(&base, &self.linear_records)
+                        }
+                        ExprKind::Tuple(elems) => {
+                            let mut has_lin = false;
+                            let mut slots = Vec::with_capacity(elems.len());
+                            for el in elems {
+                                let t = self.infer_expr_type(el, &var_types);
+                                if let Some(ln) = type_expr_to_linear_name(&t, &self.linear_records)
+                                    .filter(|s| is_linear_ty_name(s, &self.linear_records))
+                                {
+                                    has_lin = true;
+                                    slots.push(ln);
+                                } else {
+                                    slots.push("_".into());
+                                }
+                            }
+                            if has_lin {
+                                Some(format!("Tuple[{}]", slots.join(",")))
+                            } else {
+                                None
+                            }
+                        }
+                        ExprKind::Match { .. } | ExprKind::If { .. } | ExprKind::Block(_) => {
+                            let t = self.infer_expr_type(e, &var_types);
+                            type_expr_to_linear_name(&t, &self.linear_records)
                         }
                         ExprKind::Call { callee, args } => {
                             match &callee.kind {
                                 ExprKind::Ident(fnm) => {
-                                    if (fnm == "Ok" || fnm == "Some") && args.len() == 1 {
+                                    if (fnm == "Ok" || fnm == "Err" || fnm == "Some") && args.len() == 1 {
                                         let arg_t = self.infer_expr_type(&args[0].value, &var_types);
                                         if let Some(an) = type_expr_to_linear_name(&arg_t, &self.linear_records) {
-                                            if self.linear_records.contains(&an) {
-                                                let wrap = if fnm == "Ok" { "Result" } else { "Option" };
-                                                return Some(format!("{}[{}]", wrap, an));
+                                            if is_linear_ty_name(&an, &self.linear_records) {
+                                                return Some(match fnm.as_str() {
+                                                    "Ok" => format!("Result[{},_]", an),
+                                                    "Err" => format!("Result[_,{}]", an),
+                                                    _ => format!("Option[{}]", an),
+                                                });
                                             }
+                                        }
+                                    }
+                                    if let Some(vinfo) = self.enum_variants.get(fnm) {
+                                        if self.linear_records.contains(&vinfo.enum_name) {
+                                            return Some(vinfo.enum_name.clone());
                                         }
                                     }
                                     self.all_fns.get(fnm).and_then(|fd| {
@@ -898,13 +927,24 @@ impl CheckerCtx {
                                     })
                                 }
                                 ExprKind::Field { target, field } => {
-                                    // Enum variant ctor `Result.Ok(tok)` / `Option.Some(tok)`
-                                    if (field == "Ok" || field == "Some") && args.len() == 1 {
+                                    // Enum variant ctor `Result.Ok(tok)` / `Result.Err(tok)` / `Option.Some(tok)` / `TxStep.Fail(ft, err)`
+                                    if (field == "Ok" || field == "Err" || field == "Some") && args.len() == 1 {
                                         let arg_t = self.infer_expr_type(&args[0].value, &var_types);
                                         if let Some(an) = type_expr_to_linear_name(&arg_t, &self.linear_records) {
-                                            if self.linear_records.contains(&an) {
-                                                let wrap = if field == "Ok" { "Result" } else { "Option" };
-                                                return Some(format!("{}[{}]", wrap, an));
+                                            if is_linear_ty_name(&an, &self.linear_records) {
+                                                return Some(match field.as_str() {
+                                                    "Ok" => format!("Result[{},_]", an),
+                                                    "Err" => format!("Result[_,{}]", an),
+                                                    _ => format!("Option[{}]", an),
+                                                });
+                                            }
+                                        }
+                                    }
+                                    if let ExprKind::Ident(ename) = &target.kind {
+                                        let q = format!("{}.{}", ename, field);
+                                        if let Some(vinfo) = self.enum_variants.get(&q) {
+                                            if self.linear_records.contains(&vinfo.enum_name) {
+                                                return Some(vinfo.enum_name.clone());
                                             }
                                         }
                                     }
@@ -985,6 +1025,8 @@ impl CheckerCtx {
                 let lin_diags = verify_linear_tokens(
                     f,
                     &self.linear_records,
+                    &self.linear_enum_payloads,
+                    &self.all_variants_linear_enums,
                     &infer_linear_ty,
                     &is_param_borrowing,
                 );
