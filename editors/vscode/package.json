@@ -42,6 +42,10 @@
       {
         "command": "taut.expandMacro",
         "title": "Taut: Expand @derive / Macro at Cursor"
+      },
+      {
+        "command": "taut.showProofGoals",
+        "title": "Taut: Open Live Proof Goal Panel (Layer-3)"
       }
     ],
     "keybindings": [
@@ -49,6 +53,12 @@
         "command": "taut.debugFile",
         "key": "f5",
         "when": "editorLangId == taut && !inDebugMode"
+      },
+      {
+        "command": "taut.showProofGoals",
+        "key": "ctrl+alt+g",
+        "mac": "cmd+alt+g",
+        "when": "editorLangId == taut"
       }
     ],
     "languages": [

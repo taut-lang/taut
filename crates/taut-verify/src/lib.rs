@@ -141,4 +141,96 @@ pub pure fn unsafe_width(b UnboundedBox) Float
             "extended MIR must NOT falsely prove unbounded Float arithmetic"
         );
     }
+
+    #[test]
+    fn l0_rref_proves_inventory_conservation_and_old_without_z3() {
+        let prog = taut_syntax::parse(
+            r#"
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+        ensures self.avail == old(self.avail) - qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+
+    pub fn try_reserve(inout self, qty Int) Bool
+        requires qty > 0
+    {
+        if qty <= self.avail {
+            self.avail -= qty
+            self.reserved += qty
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub fn make_stock(n Int) Inventory
+    requires n >= 0
+{
+    Inventory { avail = n, reserved = 0, total = n }
+}
+"#,
+        )
+        .unwrap();
+        let rep = crate::checker::check_program_with_options(&prog, true, true);
+        assert!(
+            rep.ok,
+            "expected Inventory conservation to verify cleanly, got diags={:?}",
+            rep.diagnostics
+        );
+        let l1_proofs: Vec<_> = rep
+            .proofs
+            .iter()
+            .filter(|p| matches!(p.tier, ProofTier::L1Smt))
+            .collect();
+        assert!(
+            l1_proofs.is_empty(),
+            "expected 100% pure-Rust L0Fast proofs with ZERO Z3 calls, but got L1Smt proofs: {:?}",
+            l1_proofs
+        );
+        assert!(
+            rep.proofs.len() >= 4,
+            "expected >=4 L0Fast proofs for Inventory invariants & ensures, got {:?}",
+            rep.proofs
+        );
+
+        // Negative test: violating conservation (`reserved += qty + 1`) MUST be rejected!
+        let bad = taut_syntax::parse(
+            r#"
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+
+impl Inventory {
+    pub fn buggy_reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        self.reserved += qty + 1
+    }
+}
+"#,
+        )
+        .unwrap();
+        let bad_rep = crate::checker::check_program_with_options(&bad, true, true);
+        assert!(
+            !bad_rep.ok,
+            "buggy_reserve breaking avail + reserved == total MUST be rejected"
+        );
+    }
 }
