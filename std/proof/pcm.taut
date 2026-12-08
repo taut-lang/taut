@@ -1,0 +1,42 @@
+// Taut Standard Library — Layer-3: std/proof/pcm.taut
+// Iris-Style Concurrent Separation Logic: PCM Resource Algebras (Frac, Excl, Agree, Auth/Frag),
+// GhostCell points-to predicates, re-entrancy-checked Atomic Invariants, and linear Prophecies.
+// All declarations are 100% 0-byte erased at runtime (zero LLVM IR symbols, zero allocations).
+
+import std.proof
+
+pub ghost linear record GhostToken {
+    id Int
+}
+
+pub ghost fn ghost_cell_new(init Int) Int {
+    0
+}
+
+pub ghost fn ghost_cell_split(cell Int, left Int, right Int) {}
+
+pub ghost fn ghost_cell_join(left Int, right Int, merged Int) {}
+
+pub ghost fn ghost_cell_read(cell Int) Int {
+    0
+}
+
+pub ghost fn ghost_cell_write(cell Int, value Int) {}
+
+pub ghost fn pcm_auth_new(name Text, init Int) {}
+
+pub ghost fn pcm_auth_compose(name Text, auth_val Int, frag_val Int) {}
+
+pub ghost fn pcm_auth_fpu_add(name Text, delta Int) {}
+
+pub ghost fn pcm_agree_check(name Text, val Int) {}
+
+pub ghost fn open_inv(name Text) {}
+
+pub ghost fn close_inv(name Text) {}
+
+pub ghost fn new_prophecy() Int {
+    0
+}
+
+pub ghost fn resolve_prophecy(proph Int, actual Int) {}

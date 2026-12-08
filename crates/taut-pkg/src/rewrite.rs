@@ -186,6 +186,9 @@ pub(super) fn rewrite_attrs(
 ) {
     for attr in attrs {
         let orig_name = attr.name.clone();
+        if orig_name == "proof.fn" {
+            continue;
+        }
         if let Some((ns, member)) = orig_name.rsplit_once('.') {
             if let Some(dep_exp) = bindings.namespaces.get(ns) {
                 if let Some(canon) = dep_exp.pub_attrs.get(member) {

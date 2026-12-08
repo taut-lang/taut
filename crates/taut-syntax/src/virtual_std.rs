@@ -40,6 +40,9 @@ fn virtual_std_module(dotted: &str) -> Option<(&'static str, &'static str)> {
         "std.db" | "std.db.ddl" => {
             Some(("std.db.ddl", include_str!("../../../std/db/ddl.taut")))
         }
+        "std.proof" | "std.proof.proof" => {
+            Some(("std.proof.proof", include_str!("../../../std/proof/proof.taut")))
+        }
         _ => None,
     }
 }
@@ -52,6 +55,9 @@ fn rewrite_attrs_map(
 ) {
     for attr in attrs {
         let orig = attr.name.clone();
+        if orig == "proof.fn" {
+            continue;
+        }
         if let Some((ns, member)) = orig.rsplit_once('.') {
             if let Some(table) = ns_attrs.get(ns) {
                 if let Some(canon) = table.get(member) {

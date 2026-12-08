@@ -1,0 +1,32 @@
+// Taut Standard Library — Layer-3: std/proof/consensus.taut
+// Unbounded-N distributed consensus & quorum intersection safety theorems (0-byte runtime erased).
+
+import std.proof
+
+/// Classic majority quorum intersection for ANY unbounded cluster size `n > 0`:
+/// Any two majorities `q1`, `q2` (`2 * q1 > n`, `2 * q2 > n`) overlap in at least 1 replica.
+pub ghost pure fn majority_quorum_intersection(n Int, q1 Int, q2 Int)
+    requires n > 0
+    requires 2 * q1 > n
+    requires 2 * q2 > n
+    ensures q1 + q2 > n
+{}
+
+/// Byzantine Fault Tolerance (BFT, `n >= 3f + 1`) quorum intersection for ANY unbounded `n, f`:
+/// Any two BFT quorums of size `>= n - f` overlap in at least `f + 1` replicas,
+/// guaranteeing at least 1 honest (non-Byzantine) replica in every quorum intersection!
+pub ghost pure fn bft_quorum_honest_intersection(n Int, f Int, q1 Int, q2 Int)
+    requires f >= 0
+    requires n >= 3 * f + 1
+    requires q1 >= n - f
+    requires q2 >= n - f
+    ensures q1 + q2 - n >= f + 1
+{}
+
+/// Fencing-token epoch monotonicity: a committed write at epoch `e_commit` cannot be overwritten
+/// by any stale leader with `e_stale < e_commit` once the storage guard enforces `e >= cur_epoch`.
+pub ghost pure fn fencing_epoch_safety(cur_epoch Int, stale_epoch Int, new_epoch Int)
+    requires stale_epoch < cur_epoch
+    requires new_epoch >= cur_epoch
+    ensures stale_epoch < new_epoch
+{}

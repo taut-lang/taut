@@ -12394,6 +12394,159 @@ pub fn main() Int {
     );
 }
 
+#[test]
+fn milestone_l2_layer3_full_e2e_zero_byte_erasure_jit_aot_tv_and_lean4() {
+    let src = r#"
+import std.proof
+import std.proof.pcm
+
+pub proof fn nat_add_zero_e2e(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+
+pub pure fn order_atomic_step(a Int, b Int) Int
+    requires a >= 0 && a <= 10000
+    requires b >= 0 && b <= 10000
+    ensures result >= a
+{
+    ghost {
+        let p = pcm.new_prophecy()
+        pcm.pcm_auth_new("order_ledger", 100)
+        pcm.open_inv("order_inv")
+        pcm.pcm_auth_fpu_add("order_ledger", 1)
+        pcm.resolve_prophecy(p, 1)
+        pcm.close_inv("order_inv")
+    }
+    if a >= b { a + b } else { a + b + 1 }
+}
+
+pub fn main() Int {
+    order_atomic_step(10, 5) + order_atomic_step(3, 8)
+}
+"#;
+    let pid = std::process::id();
+    let tmp_dir = std::env::temp_dir().join(format!("taut_l2_e2e_{}", pid));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let src_path = tmp_dir.join("layer3_e2e.taut");
+    fs::write(&src_path, src).unwrap();
+
+    // 1. Load with full stdlib package resolution (`std.proof` + `std.proof.pcm`) and verify!
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let entry_path = repo_root
+        .join("target")
+        .join(format!("test_layer3_e2e_{}.taut", pid));
+    fs::write(&entry_path, src).unwrap();
+    let prog = taut_pkg::load_program_with_imports(&entry_path)
+        .expect("load Layer-3 E2E with std/proof");
+    let _ = fs::remove_file(&entry_path);
+    let rep = taut_verify::check_program(&prog);
+    assert!(
+        rep.ok,
+        "Layer-3 E2E verification failed: {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.proofs
+            .iter()
+            .any(|p| p.obligation.contains("dep-kernel LCF proof `nat_add_zero_e2e`")),
+        "expected De Bruijn LCF proof record"
+    );
+    assert!(
+        rep.proofs
+            .iter()
+            .any(|p| p.obligation.contains("Iris separation-logic")),
+        "expected Iris PCM/invariant/prophecy proof record"
+    );
+
+    // 2. Lean 4 export roundtrip!
+    let lean_dir = tmp_dir.join("lean4");
+    let man = taut_verify::write_lean4_export_dir(&lean_dir, &prog, "Layer3E2E")
+        .expect("export Lean 4 spec");
+    assert!(
+        man.obligations
+            .iter()
+            .any(|o| o.fn_name == "order_atomic_step"),
+        "expected Lean 4 obligation for order_atomic_step"
+    );
+
+    // 3. Emit LLVM IR -> verify 0-BYTE ERASURE + MIR-to-LLVM QF_BV Translation Validation!
+    let ll_path = tmp_dir.join("layer3_e2e.ll");
+    let aot_bin = tmp_dir.join("layer3_e2e_bin");
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ll_path.clone()),
+        validate_lowering: true,
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_, run) =
+        compile_and_run_for_test(&prog, &aot_bin, &opts).expect("AOT build with --validate-lowering");
+    let ir = fs::read_to_string(&ll_path).expect("read emitted LLVM IR");
+    for forbidden in [
+        "nat_add_zero_e2e",
+        "new_prophecy",
+        "resolve_prophecy",
+        "open_inv",
+        "close_inv",
+        "pcm_auth_new",
+        "pcm_auth_fpu_add",
+        "ghost_cell",
+    ] {
+        assert!(
+            !ir.contains(forbidden),
+            "Layer-3 proof/PCM symbol `{}` leaked into emitted LLVM IR (violates 0-byte erasure)!",
+            forbidden
+        );
+    }
+    // Zero heap runtime calls needed at all (complete 0-byte erasure of all Layer-3 proof & PCM state!)
+    assert!(
+        !ir.contains("call i64 @taut_rc_alloc"),
+        "expected zero Perceus heap allocations in erased Layer-3 LLVM IR"
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    // order_atomic_step(10, 5) = 15, order_atomic_step(3, 8) = 12 -> total = 27
+    assert!(
+        run.status.success()
+            && out.contains("main() => 27")
+            && (!out.contains("live_objects=") || out.contains("live_objects=0")),
+        "AOT Layer-3 E2E failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // 4. Cranelift JIT execution + zero-leak parity!
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile Layer-3 E2E");
+        let ret = jit.call_0("main").expect("JIT main Layer-3 E2E");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(ret, 27);
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
 
 
 
