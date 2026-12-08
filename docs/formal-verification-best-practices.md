@@ -1,0 +1,319 @@
+# Taut Formal Verification Best Practices
+
+Taut is designed so everyday engineers write **ordinary, readable code** while the compiler automatically proves safety, business invariants, protocol compliance, and resource protocols — with **zero runtime overhead** and **zero annotation soup**.
+
+---
+
+## 1. The Progressive 3-Layer Mental Model
+
+Most teams stay entirely in **Layer 0** and **Layer 1** and only opt into **Layer 2** for mathematical libraries, lock-free kernels, or consensus cores.
+
+| Layer | Audience | Extra Syntax to Learn | Guarantees Earned |
+|---|---|---|---|
+| **Layer 0 · Everyday Code** | All developers | **0** | Bounds/overflow/div-zero proofs, memory safety (`live_objects == 0`), automatic private helper purity, automatic loop conservation, automatic structural induction |
+| **Layer 1 · Engineering Contracts** | Business & systems developers (~95% of real-world needs) | **4 words**: `where`, `requires`, `ensures`, `assert` (plus `linear record` & `old(x)`) | Ledger/inventory conservation, strict transaction & state-machine lifecycles, zero-boilerplate `inout self` invariant checks, API Liskov refinement |
+| **Layer 2 · Expert Proofs** | Protocol, kernel, and math authors (`import std.proof`) | `ghost`, `by { ... }`, `assert P by { ... }` | Zero-Z3 De Bruijn dependent type kernel, LCF tactics + LSP Live Goal Panel, Iris concurrent separation logic, `--export-lean4`, `--validate-lowering` |
+
+**Golden Rule**: Express domain invariants with **ordinary types** (`record ... where`, `type ... where`, `enum`, `interface`, `linear record`) instead of inventing domain-specific annotations. Native types compose with generics, refactoring, IDE navigation, and serialization automatically.
+
+---
+
+## 2. Everyday Business & Systems Modeling (Zero Boilerplate)
+
+### 2.1 Conservation Laws with `record ... where` + Auto-`mutate`
+
+For financial ledgers, inventory systems, MES flow balances, or quota pools, declare the conservation law directly on the `record` with `where`. Inside `impl` methods taking `inout self`, Taut **automatically tracks multi-field mutations** without requiring a `mutate self { ... }` wrapper and proves the invariant holds at method exit and on every early `return` (failing closed with `E0421` if any path breaks conservation):
+
+```taut
+pub record Inventory {
+    avail Int
+    reserved Int
+    shipped Int
+    total Int
+} where avail >= 0 && reserved >= 0 && shipped >= 0 &&
+    avail + reserved + shipped == total
+
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+
+    pub fn ship_reserved(inout self, qty Int)
+        requires qty > 0 && qty <= self.reserved
+        ensures self.shipped == old(self.shipped) + qty
+    {
+        self.reserved -= qty
+        self.shipped += qty
+    }
+}
+```
+
+### 2.2 Automatic Private Purity & Automatic Induction
+
+- **Private helpers do not need `pure`**: Module-local private `fn`s without side effects or `inout` parameters are automatically inferred pure and can be called directly in `requires`, `ensures`, `where`, `assert`, and `pub pure fn` bodies. Reserve explicit `pub pure fn` for public APIs that promise purity across package boundaries.
+- **Well-founded recursive pure functions do not need `@verify.induct`**: When direct L0/Z3 verification cannot discharge a postcondition involving a structurally decreasing recursive pure function, Taut automatically attempts base+step mathematical induction.
+
+```taut
+// Private helper: no `pure` keyword required
+fn clamp_non_neg(x Int) Int {
+    if x < 0 { 0 } else { x }
+}
+
+pub pure fn doubled_non_neg(x Int) Int
+    ensures result >= 0
+{
+    clamp_non_neg(x) + clamp_non_neg(x)
+}
+
+pub pure fn tri_sum(n Int) Int {
+    if n <= 0 { 0 } else { n + tri_sum(n - 1) }
+}
+
+// Proved automatically via base+step induction (no `@verify.induct` required)
+pub fn tri_sum_non_neg(n Int) Int
+    requires n >= 0
+    ensures tri_sum(n) >= 0
+{
+    0
+}
+```
+
+---
+
+## 3. Assertions: `assert P` vs `assert { ...; P }` vs `assert P by { ... }`
+
+Use the simplest form that discharges your goal:
+
+| Form | When to Use | Runtime Cost |
+|---|---|---|
+| **`assert P`** | ~95% of cases: single-line invariant or sanity fact | Static proof (L0/Z3) |
+| **`assert { ...; P }`** | ~4% of cases: forward multi-step derivation with local helper `let`s, intermediate `assert`s, or `reveal(...)` that should stay isolated from the outer Z3 context; the trailing boolean expression is the exported conclusion `P` | **0 bytes** (erased) |
+| **`assert P by { ... }` / `by { ... }`** | ~1% of cases: backward tactic proofs (`induction`, `rewrite`) where the solver must know target `P` upfront, or folding a complex proof behind its headline claim `P` | **0 bytes** (erased) |
+
+### Example: Scoped Forward Proof Block `assert { ...; P }`
+
+```taut
+pub fn discount_checkout(price Int, rate Int) Int
+    requires price >= 0 && price <= 10000
+    requires rate >= 0 && rate <= 100
+    ensures result >= 0 && result <= price
+{
+    let final_price = price * (100 - rate) / 100
+    assert {
+        let keep = 100 - rate
+        assert keep >= 0 && keep <= 100
+        assert price * keep <= price * 100
+        final_price <= price
+    }
+    final_price
+}
+```
+
+### Example: Concise Tactic Theorem with `by { ... }` (Opt-In `import std.proof`)
+
+When `ensures` already states the goal, a standalone theorem needs neither `proof fn` nor `ghost fn` — Taut automatically infers it as ghost-only (0-byte erased) and verifies every tactic step through the zero-Z3 De Bruijn kernel:
+
+```taut
+import std.proof
+
+pub fn add_zero_right(n Int)
+    ensures n + 0 == n
+{
+    by {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+```
+
+---
+
+## 4. Linear Typestate Best Practices (`Tx` / `FailedTx` / Obligation Tokens)
+
+### 4.1 When to Use RAII `Drop` vs `linear record`
+
+- **Use `ops.Drop`** when a resource has **one unambiguous default cleanup** on scope exit (e.g., `File.close()`, `TcpStream.close()`, `MutexGuard.unlock()`).
+- **Use `linear record`** when an obligation requires an **explicit business decision on every control-flow path** — no silent drop, no copy, no double-use (`E0821`). Classic examples:
+  - Database transactions (`commit` vs `rollback`)
+  - Inventory/payment reservation tickets (`confirm` vs `release`)
+  - RPC reply capabilities (`reply` exactly once)
+  - Two-phase commit (`Tx` -> `PreparedTx` -> `commit`/`abort`)
+
+### 4.2 The `Tx` + `FailedTx` Typestate Pattern (Recommended)
+
+Enforce **all four** real-world transaction invariants strictly at compile time with zero runtime overhead:
+
+1. **Must begin first**: Only `db.begin()` constructs a `Tx`.
+2. **Mutual exclusion**: `commit(self)` and `rollback(self)` consume `self` by value — calling `rollback()` after `commit()` (or vice versa, or calling either twice) is rejected with `E0821` (use-after-consume).
+3. **Mandatory rollback on SQL error & forbidding commit-after-failure**: Split tainted transactions into a distinct `linear record FailedTx` that exposes **only `rollback(self)`** (no `commit`, no `exec`), wrapped in `enum TxStep { Continue(Tx), Failed(FailedTx, DbErr) }`.
+   - Forgetting `ft.rollback()` — whether returning `Err(err)`, **swallowing the error without returning**, hitting `break`/`continue`, or wildcard-discarding `TxStep.Failed(_, err)` — is rejected with `E0821`.
+   - Attempting `ft.commit()` on a failed transaction is rejected as a compile-time type error.
+4. **No silent leak across `?`**: Taut rejects `?` early-return propagation while an unconsumed linear handle is already live in scope (`E0821`), forcing explicit rollback before propagating errors.
+
+```taut
+pub enum DbErr {
+    ConnectFailed
+    SqlError(Int)
+}
+
+pub record Db {
+    id Int
+}
+
+pub linear record Tx {
+    conn_id Int
+}
+
+// Distinct typestate for tainted transactions: ONLY `rollback(self)` is legal!
+pub linear record FailedTx {
+    conn_id Int
+}
+
+pub enum TxStep {
+    Continue(Tx)
+    Failed(FailedTx, DbErr)
+}
+
+impl Db {
+    pub fn begin(inout self) Result[Tx, DbErr] {
+        Ok(Tx { conn_id = self.id })
+    }
+}
+
+impl Tx {
+    pub fn exec(self, sql_code Int) TxStep {
+        if sql_code == 0 {
+            TxStep.Failed(FailedTx { conn_id = self.conn_id }, DbErr.SqlError(sql_code))
+        } else {
+            TxStep.Continue(self)
+        }
+    }
+
+    pub fn commit(self) Result[Int, DbErr] {
+        Ok(self.conn_id)
+    }
+
+    pub fn rollback(self) {}
+}
+
+impl FailedTx {
+    pub fn rollback(self) {}
+}
+
+pub fn transfer(inout db Db, step1 Int, step2 Int) Result[Int, DbErr] {
+    let tx = db.begin()?
+
+    let tx = match tx.exec(step1) {
+        TxStep.Continue(next_tx) => next_tx
+        TxStep.Failed(ft, err) => {
+            ft.rollback()
+            return Err(err)
+        }
+    }
+
+    let tx = match tx.exec(step2) {
+        TxStep.Continue(next_tx) => next_tx
+        TxStep.Failed(ft, err) => {
+            ft.rollback()
+            return Err(err)
+        }
+    }
+
+    tx.commit()
+}
+```
+
+> **Preventing handle escape**: If you also want to forbid storing a live `Tx` in a long-lived container across requests, wrap `begin`/`commit`/`rollback` in a scoped API (`db.with_tx(...)`) or keep `Tx` non-exported outside your data-access module.
+
+---
+
+## 5. Multi-Repo Distributed Systems Verification (Assume-Guarantee + DST)
+
+Real distributed systems (Order, Inventory, Payment, WMS, MES) live in **independent Git repositories** deployed asynchronously across rolling upgrades — and often talk to heterogenous Go/Java/legacy services. Putting all services into one monolithic model does not scale.
+
+Taut solves this with **Assume-Guarantee Compositional Verification** using zero new language syntax:
+
+```mermaid
+flowchart LR
+    P["Independent Protocol Package<br/>commerce_protocol/taut.toml<br/>Wire records + Role interfaces + Global DPOR"]
+    P -->|"1. Protocol CI:<br/>Source-DPOR + v1/v2 mixed-version check"| G["Global Safety<br/>No oversell / No deadlock / Idempotency"]
+    P -->|"2. Service Repo A CI"| A["inventory_service/<br/>impl InventoryRole (Liskov)"]
+    P -->|"2. Service Repo B CI"| B["order_service/<br/>impl OrderRole (Liskov)"]
+    P -->|"3. Heterogenous boundary"| C["External Go/Java/DB<br/>Serde refinement runtime guard"]
+    A --> D["std.testing.sim DST<br/>Seeded drop/dup/partition replay"]
+    B --> D
+```
+
+### Step 1 · Publish an Independent Protocol Contract Package
+
+Place shared wire messages (`record ... where`) and per-service role contracts (`interface InventoryRole`, `interface OrderRole` with `requires`/`ensures`) in a standalone versioned `taut.toml` package. No service implementation lives here:
+
+```taut
+pub record ReserveCmd {
+    req_id Int where self > 0
+    qty Int where self > 0
+}
+
+pub record ReserveAck {
+    req_id Int where self > 0
+    accepted Bool
+    remaining Int where self >= 0
+}
+
+pub interface InventoryRole {
+    fn handle_reserve(inout self, cmd ReserveCmd) ReserveAck
+        requires cmd.qty > 0 && cmd.req_id > 0
+        ensures result.remaining >= 0 && result.req_id == cmd.req_id
+}
+```
+
+### Step 2 · Verify Each Service Repository Independently (`O(sum N)` CI)
+
+Each service repo depends **only** on `commerce_protocol` (zero access to sibling service source code) and implements its role interface:
+
+```taut ignore
+import commerce_protocol
+
+impl commerce_protocol.InventoryRole for InventoryService {
+    pub fn handle_reserve(inout self, cmd commerce_protocol.ReserveCmd) commerce_protocol.ReserveAck
+        requires cmd.qty > 0 && cmd.req_id > 0
+        ensures result.remaining >= 0 && result.req_id == cmd.req_id
+    {
+        // Idempotent handling + local conservation `avail + reserved == total`
+        ...
+    }
+}
+```
+
+Taut's built-in **Liskov interface contract verification** proves that each service satisfies its role's **Assume-Guarantee** specification: assuming incoming messages satisfy the protocol precondition (even when duplicated or reordered), the service preserves its internal `where` invariants and guarantees every outgoing reply meets the protocol postcondition.
+
+### Step 3 · Gate Rolling Upgrades with Mixed-Version Source-DPOR
+
+Production outages frequently occur **during rolling upgrades** when `Order(v2)` talks to `Inventory(v1)` (e.g., v2 introduces at-least-once retries before v1 supports idempotency), even though `v1||v1` and `v2||v2` both pass tests.
+
+Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively explore all 4 combinations — `v1||v1`, `v2||v2`, `A(v2)||B(v1)`, and `A(v1)||B(v2)` — under drop/duplicate/reorder fault injection via Source-DPOR (`taut_verify::verify_mixed_version_upgrade`).
+
+### Step 4 · Guard Heterogenous Boundaries & Replay Faults with DST (`std.testing.sim`)
+
+- **Heterogenous services (Go/Java/external APIs)**: Derive `@derive(Serialize, Deserialize)` on protocol wire records so incoming untrusted JSON/wire payloads are automatically validated against `where` refinements at deserialization time.
+- **Deterministic Simulation Testing (`std/testing/sim.taut`)**: Exercise the exact production service structs under seeded virtual-clock drops, duplicates, variable-latency reordering, and network partitions (`SimCluster.new(seed, SimFaultConfig.custom(drop_pct, dup_pct, max_delay))`, `partition`, `heal`, `step`) inside `taut test`. Any discovered bug reproduces deterministically from its integer seed.
+
+---
+
+## 6. Quick Decision Cheat Sheet
+
+- **Arithmetic / bounds / conservation invariant on a struct?** -> `record ... where` + `inout self` methods (zero `mutate` needed).
+- **Helper needed inside `requires`/`ensures`/`where`?** -> Private `fn` (automatically inferred pure; add `pub pure fn` only on exported APIs).
+- **Recursive property over natural numbers?** -> Write `ensures` directly (automatic induction fallback).
+- **Multi-step proof hint inside a function?** -> `assert { ...; P }` (scoped, 0-byte erased).
+- **Resource with one default cleanup?** -> `impl ops.Drop`.
+- **Resource requiring explicit decision / strict state order?** -> `linear record` + typestate (`Tx` / `FailedTx`).
+- **Multi-service / multi-repo distributed correctness?** -> Shared protocol package + `impl Role` Liskov check + mixed-version DPOR + `std.testing.sim` DST.
+- **Interactive dependent-type proofs, lock-free concurrency, or compiler lowering audit?** -> `import std.proof`, `taut check --export-lean4 <dir>`, `taut build --validate-lowering`.

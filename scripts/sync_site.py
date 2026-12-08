@@ -698,7 +698,7 @@ def render_references_adrs(adrs: list[dict]) -> str:
         for a in adrs
     ]
     items.append(
-        f'          <li>Deep-dive specs: <a href="{REPO_URL}/blob/main/docs/cross-target-semantics.md">Cross-Target Semantics</a> &middot; <a href="{REPO_URL}/blob/main/docs/gpu-bounded-execution.md">GPU Bounded Execution</a> &middot; <a href="{REPO_URL}/blob/main/docs/numerics-and-ml-portability.md">Numerics &amp; ML Portability</a> &middot; <a href="{REPO_URL}/blob/main/benchmarks/PERFORMANCE.md">Live Performance &amp; Formal Verification Dashboard</a></li>'
+        f'          <li>Deep-dive specs: <a href="{REPO_URL}/blob/main/docs/formal-verification-best-practices.md">Formal Verification Best Practices</a> &middot; <a href="{REPO_URL}/blob/main/docs/cross-target-semantics.md">Cross-Target Semantics</a> &middot; <a href="{REPO_URL}/blob/main/docs/gpu-bounded-execution.md">GPU Bounded Execution</a> &middot; <a href="{REPO_URL}/blob/main/docs/numerics-and-ml-portability.md">Numerics &amp; ML Portability</a> &middot; <a href="{REPO_URL}/blob/main/benchmarks/PERFORMANCE.md">Live Performance &amp; Formal Verification Dashboard</a></li>'
     )
     return "        <ul>\n" + "\n".join(items) + "\n        </ul>"
 
