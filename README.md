@@ -9,7 +9,7 @@
 
 Taut is a compiled, zero-GC systems, GPU, and AI programming language. Everyday code looks clean and familiar with **no garbage collector, no lifetime annotations, and no proof ceremony**. When correctness matters, you add refinement types, executable state-machine model checking, erased `ghost` fields, or verified GPU kernels directly in the same file — checked and compiled from one shared IR.
 
-> **Why *Taut*?** **Taut** means *tight, with zero slack* (zero GC, 33 KB binaries, C-class speed) — and echoes **tautology** (invariants proved true in every reachable state).
+> **Why *Taut*?** **Taut** means *tight, with zero slack* (zero GC, 33 KB binaries, C-class speed) — and echoes **tautology** (invariants proved true in every reachable state). Its Chinese name is **饕餮** (*Tāotiè*, echoing the sound of *Taut*; in Japanese **饕餮** *とうてつ* / katakana **トート**, Korean **도철** / **토트** — English **Taut** remains the default primary name everywhere).
 
 **[Try Playground](https://taut-lang.github.io/playground/)** · **[Live AI Demo](https://taut-lang.github.io/ai-demo/)** · **[Guide](https://taut-lang.github.io/guide/)** · **[Spec](https://taut-lang.github.io/spec/)** · **[Cookbook](https://taut-lang.github.io/cookbook/)** · **[Stdlib](https://taut-lang.github.io/stdlib/)** · **[References](https://taut-lang.github.io/references/)**
 

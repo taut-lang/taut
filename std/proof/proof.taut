@@ -3,7 +3,7 @@
 // Zero Layer 0–1 syntax overhead; zero placeholder attributes; 100% 0-byte runtime erasure.
 
 pub fn trivial_true()
-    ensures true
+ensures true
 {
     by {
         trivial

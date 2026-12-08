@@ -56,7 +56,7 @@ pub proof fn or_comm[P, Q](h Or[P, Q]) Or[Q, P] {
 }
 
 pub proof fn eq_refl_nat(n Int)
-    ensures n == n
+ensures n == n
 {
     proof {
         intro n
@@ -65,8 +65,8 @@ pub proof fn eq_refl_nat(n Int)
 }
 
 pub proof fn eq_sym_nat(a Int, b Int)
-    requires a == b
-    ensures b == a
+requires a == b
+ensures b == a
 {
     proof {
         intros a b h

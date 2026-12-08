@@ -3387,9 +3387,11 @@ mod registry_parity_tests {
         let os_c = std::fs::read_to_string(rt_c_dir.join("taut_os.c")).unwrap();
         let net_c = std::fs::read_to_string(rt_c_dir.join("taut_net.c")).unwrap();
         let sync_c = std::fs::read_to_string(rt_c_dir.join("taut_sync.c")).unwrap();
+        let http_c = std::fs::read_to_string(rt_c_dir.join("taut_http.c")).unwrap();
         let simd_c = std::fs::read_to_string(rt_c_dir.join("taut_simd_rt.c")).unwrap();
-        let mut all_aot_c =
-            format!("{perceus_c}\n{portable_c}\n{systems_c}\n{os_c}\n{net_c}\n{sync_c}\n");
+        let mut all_aot_c = format!(
+            "{perceus_c}\n{portable_c}\n{systems_c}\n{os_c}\n{net_c}\n{sync_c}\n{http_c}\n{simd_c}\n"
+        );
         for entry in std::fs::read_dir(&rt_dir).expect("read taut-llvm/runtime/c") {
             let p = entry.unwrap().path();
             if p.extension().and_then(|e| e.to_str()) == Some("c")
@@ -3445,6 +3447,7 @@ mod registry_parity_tests {
             ("taut_os.c", &os_c),
             ("taut_net.c", &net_c),
             ("taut_sync.c", &sync_c),
+            ("taut_http.c", &http_c),
             ("taut_simd_rt.c", &simd_c),
         ] {
             for def in collect_c_defs(c_src) {

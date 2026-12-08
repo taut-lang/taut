@@ -57,7 +57,13 @@ pub struct ResolvedTarget {
 
 impl ResolvedTarget {
     pub fn is_wasm(&self) -> bool {
-        self.arch == "wasm32" || self.llvm_target.starts_with("wasm32")
+        matches!(self.arch.as_str(), "wasm32" | "wasm64")
+            || self.llvm_target.starts_with("wasm32")
+            || self.llvm_target.starts_with("wasm64")
+    }
+
+    pub fn is_wasm64(&self) -> bool {
+        self.arch == "wasm64" || self.llvm_target.starts_with("wasm64")
     }
 
     pub fn is_apple(&self) -> bool {
@@ -84,9 +90,17 @@ impl ResolvedTarget {
     pub fn clang_compile_args(&self) -> Vec<String> {
         let mut args = vec![format!("--target={}", self.llvm_target)];
         if let Some(cpu) = &self.cpu {
-            if !cpu.is_empty() && cpu != "generic" && !self.arch.starts_with("riscv") && self.arch != "x86_64" {
+            if !cpu.is_empty()
+                && cpu != "generic"
+                && !self.arch.starts_with("riscv")
+                && self.arch != "x86_64"
+                && self.arch != "x86"
+            {
                 args.push(format!("-mcpu={}", cpu));
-            } else if self.arch == "x86_64" && !cpu.is_empty() && cpu != "generic" {
+            } else if (self.arch == "x86_64" || self.arch == "x86")
+                && !cpu.is_empty()
+                && cpu != "generic"
+            {
                 args.push(format!("-march={}", cpu));
             }
         }
@@ -115,10 +129,12 @@ const BUILTIN_TARGETS: &[(&str, &'static str, &str)] = &[
     // Desktop / Server
     ("macos-arm64", "desktop", include_str!("../../../targets/macos-arm64.json")),
     ("macos-x86_64", "desktop", include_str!("../../../targets/macos-x86_64.json")),
+    ("linux-x86", "desktop", include_str!("../../../targets/linux-x86.json")),
     ("linux-x86_64", "desktop", include_str!("../../../targets/linux-x86_64.json")),
     ("linux-x86_64-cuda", "gpu-server", include_str!("../../../targets/linux-x86_64-cuda.json")),
     ("linux-x86_64-rocm", "gpu-server", include_str!("../../../targets/linux-x86_64-rocm.json")),
     ("linux-x86_64-vulkan", "gpu-server", include_str!("../../../targets/linux-x86_64-vulkan.json")),
+    ("linux-arm", "desktop", include_str!("../../../targets/linux-arm.json")),
     ("linux-arm64", "desktop", include_str!("../../../targets/linux-arm64.json")),
     ("linux-riscv64", "desktop", include_str!("../../../targets/linux-riscv64.json")),
     ("windows-x86_64", "desktop", include_str!("../../../targets/windows-x86_64.json")),
@@ -134,6 +150,8 @@ const BUILTIN_TARGETS: &[(&str, &'static str, &str)] = &[
     // WebAssembly
     ("wasm32-wasi", "wasm", include_str!("../../../targets/wasm32-wasi.json")),
     ("wasm32-freestanding", "wasm", include_str!("../../../targets/wasm32-freestanding.json")),
+    ("wasm64-wasi", "wasm", include_str!("../../../targets/wasm64-wasi.json")),
+    ("wasm64-freestanding", "wasm", include_str!("../../../targets/wasm64-freestanding.json")),
     // Embedded / Bare-Metal (inspired by llgo/targets)
     ("cortex-m", "embedded-base", include_str!("../../../targets/cortex-m.json")),
     ("cortex-m0", "embedded", include_str!("../../../targets/cortex-m0.json")),
@@ -143,6 +161,7 @@ const BUILTIN_TARGETS: &[(&str, &'static str, &str)] = &[
     ("stm32f4", "embedded", include_str!("../../../targets/stm32f4.json")),
     ("riscv32", "embedded", include_str!("../../../targets/riscv32.json")),
     ("esp32c3", "embedded", include_str!("../../../targets/esp32c3.json")),
+    ("esp32c6", "embedded", include_str!("../../../targets/esp32c6.json")),
     ("avr-arduino", "embedded", include_str!("../../../targets/avr-arduino.json")),
 ];
 
@@ -229,9 +248,14 @@ fn apply_overlay(dst: &mut RawTargetSpec, src: RawTargetSpec) {
 pub fn resolve_target(spec: &str) -> Result<ResolvedTarget, String> {
     let norm = match spec {
         "wasm32" | "wasi" | "wasm32-wasip2" => "wasm32-wasi",
+        "wasm64" => "wasm64-freestanding",
+        "x86" | "i686" | "linux-i686" => "linux-x86",
+        "amd64" | "linux-amd64" => "linux-x86_64",
+        "arm" | "armv7" | "linux-armv7" => "linux-arm",
+        "arm64" | "aarch64" | "linux-aarch64" => "linux-arm64",
+        "esp32" => "esp32c3",
         "darwin-arm64" => "macos-arm64",
         "darwin-x86_64" => "macos-x86_64",
-        "linux-aarch64" => "linux-arm64",
         "android-aarch64" => "android-arm64",
         "windows-aarch64" => "windows-arm64",
         other => other,
@@ -313,9 +337,11 @@ fn infer_arch(triple: &str) -> String {
     if first.starts_with("thumb") || first.starts_with("arm") && !first.starts_with("arm64") { "arm".into() }
     else if first == "aarch64" || first == "arm64" { "arm64".into() }
     else if first == "x86_64" || first == "amd64" { "x86_64".into() }
+    else if matches!(first, "i386" | "i486" | "i586" | "i686" | "x86") { "x86".into() }
     else if first.starts_with("riscv32") { "riscv32".into() }
     else if first.starts_with("riscv64") { "riscv64".into() }
     else if first.starts_with("wasm32") { "wasm32".into() }
+    else if first.starts_with("wasm64") { "wasm64".into() }
     else if first.starts_with("avr") { "avr".into() }
     else { first.into() }
 }
@@ -416,5 +442,32 @@ mod tests {
         let raw = resolve_target("aarch64-unknown-linux-musl").expect("resolve raw triple");
         assert_eq!(raw.os, "linux");
         assert_eq!(raw.arch, "arm64");
+
+        // Full cross-architecture coverage: x86, amd64, arm, arm64, wasm32, wasm64, esp32c3/esp32c6
+        let x86 = resolve_target("x86").expect("resolve x86");
+        assert_eq!(x86.llvm_target, "i686-unknown-linux-gnu");
+        assert_eq!(x86.pointer_bits, 32);
+
+        let amd64 = resolve_target("amd64").expect("resolve amd64");
+        assert_eq!(amd64.llvm_target, "x86_64-unknown-linux-gnu");
+        assert_eq!(amd64.pointer_bits, 64);
+
+        let arm = resolve_target("arm").expect("resolve arm");
+        assert_eq!(arm.llvm_target, "armv7-unknown-linux-gnueabihf");
+        assert_eq!(arm.pointer_bits, 32);
+
+        let arm64 = resolve_target("arm64").expect("resolve arm64");
+        assert_eq!(arm64.llvm_target, "aarch64-unknown-linux-gnu");
+        assert_eq!(arm64.pointer_bits, 64);
+
+        let w64 = resolve_target("wasm64").expect("resolve wasm64");
+        assert_eq!(w64.llvm_target, "wasm64-unknown-unknown");
+        assert_eq!(w64.pointer_bits, 64);
+        assert!(w64.is_wasm() && w64.is_wasm64());
+
+        let esp_c6 = resolve_target("esp32c6").expect("resolve esp32c6");
+        assert_eq!(esp_c6.llvm_target, "riscv32-unknown-none-elf");
+        assert!(esp_c6.freestanding);
+        assert_eq!(resolve_target("esp32").expect("resolve esp32").name, "esp32c3");
     }
 }

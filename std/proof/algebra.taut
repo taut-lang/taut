@@ -4,7 +4,7 @@
 import std.proof
 
 pub proof fn monoid_left_id(x Int)
-    ensures 0 + x == x
+ensures 0 + x == x
 {
     proof {
         intro x
@@ -13,7 +13,7 @@ pub proof fn monoid_left_id(x Int)
 }
 
 pub proof fn monoid_right_id(x Int)
-    ensures x + 0 == x
+ensures x + 0 == x
 {
     proof {
         intro x
@@ -25,26 +25,26 @@ pub proof fn monoid_right_id(x Int)
 }
 
 pub ghost pure fn add_comm(a Int, b Int)
-    ensures a + b == b + a
+ensures a + b == b + a
 {}
 
 pub ghost pure fn add_assoc(a Int, b Int, c Int)
-    ensures (a + b) + c == a + (b + c)
+ensures (a + b) + c == a + (b + c)
 {}
 
 pub ghost pure fn mul_comm(a Int, b Int)
-    ensures a * b == b * a
+ensures a * b == b * a
 {}
 
 pub ghost pure fn mul_assoc(a Int, b Int, c Int)
-    ensures (a * b) * c == a * (b * c)
+ensures (a * b) * c == a * (b * c)
 {}
 
 pub ghost pure fn left_distrib(a Int, b Int, c Int)
-    ensures a * (b + c) == a * b + a * c
+ensures a * (b + c) == a * b + a * c
 {}
 
 pub ghost pure fn add_left_cancel(a Int, b Int, c Int)
-    requires a + b == a + c
-    ensures b == c
+requires a + b == a + c
+ensures b == c
 {}

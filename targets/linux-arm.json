@@ -1,0 +1,17 @@
+{
+  "llvm-target": "armv7-unknown-linux-gnueabihf",
+  "cpu": "cortex-a7",
+  "os": "linux",
+  "arch": "arm",
+  "pointer-bits": 32,
+  "freestanding": false,
+  "binary-format": "elf",
+  "build-tags": [
+    "linux",
+    "arm",
+    "armv7",
+    "unix",
+    "elf"
+  ],
+  "description": "Linux ARMv7 32-bit Hard-Float (Raspberry Pi / Embedded Linux ELF32)"
+}

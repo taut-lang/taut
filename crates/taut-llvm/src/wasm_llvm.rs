@@ -58,8 +58,14 @@ pub fn compile_program_to_wasm32_llvm(
     output_wasm: &Path,
     opts: &BuildOptions,
 ) -> Result<BuildArtifact, String> {
+    let is_wasm64 = opts.resolved_target.as_ref().is_some_and(|t| t.is_wasm64());
+    let wasm_triple = if is_wasm64 {
+        "wasm64-unknown-unknown"
+    } else {
+        "wasm32-unknown-unknown"
+    };
     let mut wopts = opts.clone();
-    wopts.target_triple = Some("wasm32-unknown-unknown".into());
+    wopts.target_triple = Some(wasm_triple.into());
     wopts.debug_info = false;
     let (mut ir, prepared) = emit_llvm_ir_and_prepared(program, &wopts)?;
     // On wasm32, C `memcmp` takes 32-bit `size_t` (i32), while `__tn_text_eq` passes `i64 %la`.
@@ -167,7 +173,8 @@ pub fn compile_program_to_wasm32_llvm(
         rt_hash = rt_hash.wrapping_mul(0x100000001b3);
     }
     let wasm_rt_cache = std::env::temp_dir().join(format!(
-        "taut_wasm_rt_cache_{:016x}_{}_simd128.o",
+        "taut_wasm_rt_cache_{}_{:016x}_{}_simd128.o",
+        if is_wasm64 { "wasm64" } else { "wasm32" },
         rt_hash,
         opts.opt_level.trim_start_matches('-')
     ));
@@ -177,7 +184,7 @@ pub fn compile_program_to_wasm32_llvm(
         fs::write(&rt_c_path, wasm_rt_c)
             .map_err(|e| format!("failed to write wasm runtime C: {}", e))?;
         let built = Command::new("clang")
-            .arg("--target=wasm32-unknown-unknown")
+            .arg(format!("--target={}", wasm_triple))
             .arg("-msimd128")
             .arg(&opt_flag)
             .arg("-fno-math-errno")
@@ -199,9 +206,10 @@ pub fn compile_program_to_wasm32_llvm(
         wasm_rt_cache.clone()
     };
 
-    // Standalone wasm32-unknown-unknown with built-in freestanding math (zero libc / WASI_SYSROOT needed).
+    // Standalone wasm32/wasm64-unknown-unknown with built-in freestanding math (zero libc / WASI_SYSROOT needed).
     let mut clang = Command::new("clang");
-    clang.arg("--target=wasm32-unknown-unknown")
+    clang
+        .arg(format!("--target={}", wasm_triple))
         .arg(&opt_flag)
         .arg("-msimd128")
         .arg("-fno-math-errno")

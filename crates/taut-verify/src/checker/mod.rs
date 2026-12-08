@@ -643,6 +643,7 @@ pub(crate) struct ItemCheckDelta {
 }
 
 impl ItemCheckDelta {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn extend_from(&mut self, d: ItemCheckDelta) {
         self.fip_verified_fns.extend(d.fip_verified_fns);
         self.arena_verified_fns.extend(d.arena_verified_fns);

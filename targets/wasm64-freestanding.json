@@ -1,0 +1,16 @@
+{
+  "llvm-target": "wasm64-unknown-unknown",
+  "cpu": "generic",
+  "os": "baremetal",
+  "arch": "wasm64",
+  "pointer-bits": 64,
+  "freestanding": true,
+  "binary-format": "wasm",
+  "build-tags": [
+    "wasm",
+    "wasm64",
+    "memory64",
+    "baremetal"
+  ],
+  "description": "Freestanding WebAssembly 64-bit (Memory64 Zero-WASI Browser/Edge)"
+}
