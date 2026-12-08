@@ -275,8 +275,8 @@ impl PartialOrd for {ty} {{
         impl Hash for Int {
             pub pure fn hash(self) types.NonNegative {
                 var h = self
-                h = (h ^ (h >> 30)) * 490278349
-                h = (h ^ (h >> 27)) * 16777619
+                h = wrapping_mul(h ^ (h >> 30), 490278349)
+                h = wrapping_mul(h ^ (h >> 27), 16777619)
                 h = h ^ (h >> 31)
                 h & 9223372036854775807
             }
@@ -295,10 +295,10 @@ impl PartialOrd for {ty} {{
                 var h = 2166136261
                 var i = 0
                 while i < n {
-                    h = (h ^ byte_at(self, i)) * 16777619
+                    h = wrapping_mul(h ^ byte_at(self, i), 16777619)
                     i += 1
                 }
-                h = (h ^ (h >> 33)) * 490278349
+                h = wrapping_mul(h ^ (h >> 33), 490278349)
                 h = h ^ (h >> 29)
                 h & 9223372036854775807
             }
@@ -307,8 +307,8 @@ impl PartialOrd for {ty} {{
         impl Hash for Float {
             pub pure fn hash(self) types.NonNegative {
                 var h = float_bits(self)
-                h = (h ^ (h >> 30)) * 490278349
-                h = (h ^ (h >> 27)) * 16777619
+                h = wrapping_mul(h ^ (h >> 30), 490278349)
+                h = wrapping_mul(h ^ (h >> 27), 16777619)
                 h = h ^ (h >> 31)
                 h & 9223372036854775807
             }

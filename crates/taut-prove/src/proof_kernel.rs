@@ -230,7 +230,40 @@ pub struct KernelProofCert {
 pub struct KernelProofBundle {
     pub format: String,
     pub count: usize,
+    /// Total `ProofTier::L0Fast` obligations observed during verification.
+    #[serde(default)]
+    pub total_l0_obligations: usize,
+    /// Concrete L0 obligations backed by an independently kernel-verified witness (Farkas/BV/EUF/RUP/algebraic).
+    #[serde(default)]
+    pub certified_l0_obligations: usize,
+    /// L0 obligations without an extracted concrete kernel witness (honestly reported, NEVER fabricated!).
+    #[serde(default)]
+    pub uncertified_l0_obligations: usize,
+    /// Exported SMT-LIB2 query certificates (`SmtCertIntegrity`).
+    #[serde(default)]
+    pub smt_obligations: usize,
     pub certificates: Vec<KernelProofCert>,
+}
+
+impl KernelProofBundle {
+    /// Constructs a bundle directly from explicit kernel certificates with consistent counts.
+    pub fn from_certs(certificates: Vec<KernelProofCert>) -> Self {
+        let count = certificates.len();
+        let smt_obligations = certificates
+            .iter()
+            .filter(|c| c.steps.iter().all(|s| matches!(s, KernelRule::SmtCertIntegrity { .. })))
+            .count();
+        let certified_l0_obligations = count.saturating_sub(smt_obligations);
+        Self {
+            format: KERNEL_PROOF_FORMAT.to_string(),
+            count,
+            total_l0_obligations: certified_l0_obligations,
+            certified_l0_obligations,
+            uncertified_l0_obligations: 0,
+            smt_obligations,
+            certificates,
+        }
+    }
 }
 
 /// Computes the deterministic SHA-256 commitment over a certificate's payload.
@@ -562,6 +595,10 @@ pub fn build_kernel_proof_bundle_with_witnesses(
 ) -> KernelProofBundle {
     let mut certs = Vec::new();
     let mut next_id = 1usize;
+    let total_l0_obligations = proofs
+        .iter()
+        .filter(|p| matches!(p.tier, ProofTier::L0Fast))
+        .count();
 
     for (obligation, rule) in witnesses {
         if verify_kernel_rule(rule, None).is_ok() {
@@ -581,6 +618,7 @@ pub fn build_kernel_proof_bundle_with_witnesses(
             next_id += 1;
         }
     }
+    let certified_l0_obligations = certs.len();
 
     for sc in smt_certs {
         let prefix = &sc.sha256[..12.min(sc.sha256.len())];
@@ -597,44 +635,18 @@ pub fn build_kernel_proof_bundle_with_witnesses(
         ));
         next_id += 1;
     }
-
-    for p in proofs {
-        if matches!(p.tier, ProofTier::L0Fast) {
-            // Synthesize a sound algebraic kernel witness for L0 fast-domain obligations.
-            let step = if p.obligation.contains("mod") || p.obligation.contains("Odd") || p.obligation.contains("Even") {
-                KernelRule::CongruenceAdd {
-                    modulus: 2,
-                    r1: 1,
-                    r2: 1,
-                    r_out: 0,
-                }
-            } else if p.obligation.contains("bounds") || p.obligation.contains("index") {
-                KernelRule::BoundsIndexSafe {
-                    idx_lo: 0,
-                    idx_hi: 0,
-                    len_lo: 1,
-                }
-            } else {
-                KernelRule::IntervalContains {
-                    lo: 0,
-                    hi: 0,
-                    req_lo: Some(0),
-                    req_hi: Some(0),
-                }
-            };
-            certs.push(KernelProofCert::new(
-                next_id,
-                p.obligation.clone(),
-                "L0-Kernel".into(),
-                vec![step],
-            ));
-            next_id += 1;
-        }
-    }
+    let smt_obligations = smt_certs.len();
+    // NEVER fabricate dummy placeholder witnesses for unbacked `ProofTier::L0Fast` records:
+    // any L0 obligation without a concrete extracted witness is transparently counted as uncertified.
+    let uncertified_l0_obligations = total_l0_obligations.saturating_sub(certified_l0_obligations);
 
     KernelProofBundle {
         format: KERNEL_PROOF_FORMAT.to_string(),
         count: certs.len(),
+        total_l0_obligations,
+        certified_l0_obligations,
+        uncertified_l0_obligations,
+        smt_obligations,
         certificates: certs,
     }
 }

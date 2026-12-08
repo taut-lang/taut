@@ -13,8 +13,8 @@ Production verified toolchains (CompCert, seL4, CakeML, Lean4Lean, Verus) resolv
 ```
    Source (.taut)
         │
-        ├──► [Pillar 2] 36-Cell Cartesian Soundness Matrix, AST↔MIR Differential Audit & Completeness Gate
-        │               (100+ metamorphic pairs + 36 `construct × invariant` cells: AST == MIR == Runtime)
+        ├──► [Pillar 2] 42-Cell Cartesian Soundness Matrix, AST↔MIR Differential Audit & Completeness Gate
+        │               (100+ metamorphic pairs + 42 `construct × invariant` cells: AST == MIR == Runtime)
         ▼
    taut-verify (3 Universal Soundness Chokepoints: Tot/Div, Unsealed Escape, Recursive Refinement)
         │       + Parallel Exact-Two's-Complement MIR Verifier (`mir_verify` M3–M5)
@@ -49,7 +49,7 @@ The untrusted solver stack (L0 abstract interpreter + Z3 SMT solver + tactic sea
 5. **Layer-3 De Bruijn LCF Kernel (`dep_kernel.rs`)**: Independent pure type-checker for constructive proofs (`proof fn`) with zero-`sorry` export to **Lean 4** (`taut check --emit-lean4`).
 
 **3-Way Independent Kernel Cross-Audit**:
-- Every `kernel_proofs.json` bundle (including real `std/math` and `std/collections/algo` bundles) is cross-audited by **three independent implementations**, and all three independently reject forged certificates across every theory even with recomputed SHA-256:
+- Every `kernel_proofs.json` bundle (including real `std/math` and `std/collections/algo` bundles) is cross-audited by **three independent implementations** with **zero placeholder certificates** (`certified_l0_obligations` vs `uncertified_l0_obligations` transparently accounted), and all three independently reject forged certificates across every theory even with recomputed SHA-256:
   1. The minimal Rust kernel ([proof_kernel.rs](../crates/taut-prove/src/proof_kernel.rs), zero external deps, WASM-compatible).
   2. An independent zero-dependency Python auditor ([scripts/audit_proof_kernel_independent.py](../scripts/audit_proof_kernel_independent.py)) implementing all four mathematical checks from scratch.
   3. A complete 5-theory self-verified pure-Taut proof kernel ([packages/taut-math-proofs/proof_kernel_ref.taut](../packages/taut-math-proofs/proof_kernel_ref.taut)) covering Farkas matrices, fixed-width BV bounds, EUF congruence closure, multi-clause RUP refutations, and Dependent-Type equality rules — whose own array bounds, termination measures, and soundness lemmas are machine-checked by Taut (0 live bounds checks).
@@ -61,8 +61,9 @@ $$\forall P.\; \text{Verify}(P) = \text{OK} \implies \forall \vec{v} \in \text{P
 Because subtle frontend/verifier bugs often arise at feature interactions (e.g. short-circuit `&&` + `linear` types, `match` guards + side effects, `ghost` loops without `decreases`, `inout` aliasing, Liskov interface strengthening), Taut enforces two continuous CI suites:
 
 - **Red-Team Soundness Suite** ([soundness_red_team.rs](../crates/taut-verify/tests/soundness_red_team.rs)): Permanent regression suite of adversarial exploit patterns that MUST fail closed (`inout` aliasing, `match` guard mutations, closure captures, linear control-flow leaks, `Tot`/`Div` non-terminating callees in `ghost`/`assert` blocks, all `mutate`/`inout` unsealed record escape paths, recursive container/enum refinements, Liskov violations, L0 RREF edge cases).
-- **36-Cell Cartesian Soundness Matrix & AST↔MIR Differential Verification** ([meta_soundness_and_completeness.rs](../crates/taut-verify/tests/meta_soundness_and_completeness.rs)):
-  - **Cartesian Matrix**: Systematically sweeps 36 `surface construct × invariant` cells (`refinement × 11 container/value forms`, `record.where × 6 escape sinks`, `Tot/Div × 4 proof contexts`, `linear × 5 control-flow forms`, `closure/Mutex/Channel/Liskov/decreases × 10 forms`), verifying every sound cell matches the MIR runtime oracle and every unsound cell is rejected.
+- **42-Cell Cartesian Soundness Matrix & AST↔MIR Differential Verification** ([meta_soundness_and_completeness.rs](../crates/taut-verify/tests/meta_soundness_and_completeness.rs)):
+  - **Cartesian Matrix**: Systematically sweeps 42 `surface construct × invariant` cells (`refinement × 11 container/value forms`, `record.where × 6 escape sinks`, `Tot/Div × 4 proof contexts`, `linear × 5 control-flow forms`, `closure/Mutex/Channel/Liskov/decreases × 10 forms`, plus **6 machine-integer soundness cells**: signed arithmetic `>>` parity, shift-count `E0412` OOB guards, `i64::MIN / -1` and `-i64::MIN` guards, and **Mathematical `ghost` $\mathbb{Z}$ vs Runtime 64-bit `Int` `--strict-overflow` reconciliation**), verifying every sound cell matches the MIR runtime oracle and every unsound cell is rejected.
+  - **Runtime Integer Soundness**: Both LLVM AOT and Cranelift JIT default to checked overflow traps (`checked_overflow = true`, proof-elided to zero overhead whenever `proved_no_overflow` holds, opt-out via `--unchecked-overflow`, and explicit modular ops via `wrapping_add`/`wrapping_sub`/`wrapping_mul`), guaranteeing verified `ensures` are never silently violated by 64-bit wraparound, `i64::MIN / -1` SIGFPE, or out-of-range shift UB.
   - **AST ↔ MIR Differential Audit**: Independently runs the AST verifier and the exact two's-complement MIR CFG verifier (`audit_ast_mir_differential`, M3–M5) across real `std/` modules (`std/math`, `std/collections/algo`), `proof_kernel_ref.taut`, `verified_core_mir.taut`, and a dual-refutation corpus — flagging any `ast_accepted_mir_refuted` divergence fail-closed.
   - **Metamorphic Soundness Direction**: Mutates 100+ verified seed programs with single semantic faults (off-by-one, wrong operator, dropped invariant, broken termination, skipped linear release, strengthened impl precondition). Every single unsound mutant MUST be rejected; every accepted program MUST match MIR reference evaluation with 0 violations.
   - **Relative Completeness Direction**: Asserts **100% proof discharge (0 false rejections / 0 `Unknown` regressions)** across every decidable fragment Taut commits to:

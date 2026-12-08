@@ -482,6 +482,21 @@ def audit_bundle_dir(cert_dir: Path) -> Dict[str, int]:
     certs = bundle.get("certificates")
     if not isinstance(certs, list) or bundle.get("count") != len(certs):
         raise ValueError("certificate count mismatch")
+    if "certified_l0_obligations" in bundle and "smt_obligations" in bundle:
+        cert_l0 = parse_int_exact(bundle["certified_l0_obligations"], "certified_l0_obligations")
+        smt_n = parse_int_exact(bundle["smt_obligations"], "smt_obligations")
+        if cert_l0 + smt_n != len(certs):
+            raise ValueError(
+                f"honest accounting mismatch: certified_l0({cert_l0}) + smt({smt_n}) != count({len(certs)})"
+            )
+    if "total_l0_obligations" in bundle and "uncertified_l0_obligations" in bundle and "certified_l0_obligations" in bundle:
+        tot_l0 = parse_int_exact(bundle["total_l0_obligations"], "total_l0_obligations")
+        cert_l0 = parse_int_exact(bundle["certified_l0_obligations"], "certified_l0_obligations")
+        unc_l0 = parse_int_exact(bundle["uncertified_l0_obligations"], "uncertified_l0_obligations")
+        if unc_l0 != max(0, tot_l0 - cert_l0):
+            raise ValueError(
+                f"uncertified_l0 accounting mismatch: got {unc_l0}, expected max(0, {tot_l0} - {cert_l0})"
+            )
 
     rule_counts: Dict[str, int] = {}
     for cert in certs:

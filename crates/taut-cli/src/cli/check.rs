@@ -23,6 +23,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let workspace_mode = args.iter().any(|a| a == "--workspace");
     let mir_verify_mode = args.iter().any(|a| a == "--mir-verify")
         || std::env::var("TAUT_MIR_VERIFY").as_deref() == Ok("1");
+    let strict_overflow_mode = args.iter().any(|a| a == "--strict-overflow")
+        || std::env::var("TAUT_STRICT_OVERFLOW").as_deref() == Ok("1");
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -42,7 +44,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 format = args[i + 1].clone();
                 i += 2;
             }
-            "--json" | "--profile-proofs" | "--workspace" | "--mir-verify" => i += 1,
+            "--json" | "--profile-proofs" | "--workspace" | "--mir-verify" | "--strict-overflow" => i += 1,
             s if !s.starts_with('-') && file_opt.is_none() => {
                 file_opt = Some(s);
                 i += 1;
@@ -88,6 +90,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     };
 
     let use_disk_cache = !mir_verify_mode
+        && !strict_overflow_mode
         && emit_proofs.is_none()
         && emit_repro_test.is_none()
         && disk_cache_enabled();
@@ -100,6 +103,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let (rep, msum) = taut_verify::verify_program_hybrid(&prog);
         mir_summary = Some(msum);
         (rep, false)
+    } else if strict_overflow_mode {
+        (taut_verify::check_program_strict_overflow(&prog), false)
     } else if use_disk_cache {
         let vdir = taut_syntax::cache::verify_cache_dir();
         taut_verify::check_program_cached_on_disk(&prog, &vdir)

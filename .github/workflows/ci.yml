@@ -203,6 +203,7 @@ jobs:
           ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
           for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
+          ./target/release/taut test packages/taut-math-proofs
           ./target/release/taut doctest docs/formal-verification-best-practices.md
           ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
           ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
@@ -305,14 +306,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y z3 clang llvm lld libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
-      - name: Verify standalone ecosystem workspace packages (taut-ai, taut-web, taut-desktop, taut-game)
+      - name: Verify standalone ecosystem workspace packages (taut-ai, taut-web, taut-desktop, taut-game, taut-math-proofs)
         run: |
           set -euo pipefail
           ./target/release/taut check --mir-verify --workspace
           ./target/release/taut test --workspace
           ./target/release/taut pkg audit --workspace
           ./target/release/taut pkg export-repo --workspace --out "$RUNNER_TEMP/split_repos"
-          for pkg in taut-ai taut-web taut-desktop taut-game; do
+          for pkg in taut-ai taut-web taut-desktop taut-game taut-math-proofs; do
             (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
           done
           ./target/release/taut check examples/dogfood/quant_backtest.taut
@@ -411,6 +412,7 @@ jobs:
           bash tests/targets/check_all_targets.sh
           ./target/release/taut test std/testing/sim_test.taut
           for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
+          ./target/release/taut test packages/taut-math-proofs
           ./target/release/taut doctest docs/formal-verification-best-practices.md
           ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_macos"
           rm -f "$RUNNER_TEMP/taut_tv_macos"
@@ -556,6 +558,7 @@ jobs:
           ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
           for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
+          ./target/release/taut test packages/taut-math-proofs
           ./target/release/taut doctest docs/formal-verification-best-practices.md
           ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
           ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
@@ -651,7 +654,7 @@ jobs:
           ./target/release/taut test --workspace
           ./target/release/taut pkg audit --workspace
           ./target/release/taut pkg export-repo --workspace --out "$RUNNER_TEMP/split_repos"
-          for pkg in taut-ai taut-web taut-desktop taut-game; do
+          for pkg in taut-ai taut-web taut-desktop taut-game taut-math-proofs; do
             (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
           done
           ./target/release/taut check examples/dogfood/quant_backtest.taut

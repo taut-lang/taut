@@ -1292,3 +1292,31 @@ int64_t taut_gpu_target_has_f16(void) { return 0; }
 int64_t taut_gpu_target_is_wgsl(void) { return 0; }
 
 #endif /* TAUT_PORTABLE_SYSTEMS */
+
+/* Compiler-rt signed 64-bit checked-multiply helpers for zero-libc Wasm32 & Freestanding MCUs
+ * where LLVM lowers `@llvm.smul.with.overflow.i64` to `__multi3` (Wasm32) or `__mulodi4`. */
+#if (defined(TAUT_TARGET_WASM32) || defined(TAUT_TARGET_FREESTANDING)) && !defined(TAUT_MULODI4_DEFINED)
+#define TAUT_MULODI4_DEFINED 1
+typedef struct { uint64_t lo; uint64_t hi; } taut_u128_t;
+taut_u128_t __multi3(uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t b_hi) {
+    uint64_t a0 = a_lo & 0xFFFFFFFFULL, a1 = a_lo >> 32;
+    uint64_t b0 = b_lo & 0xFFFFFFFFULL, b1 = b_lo >> 32;
+    uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFULL) + (p10 & 0xFFFFFFFFULL);
+    taut_u128_t r;
+    r.lo = (p00 & 0xFFFFFFFFULL) | (mid << 32);
+    r.hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) + a_lo * b_hi + a_hi * b_lo;
+    return r;
+}
+int64_t __mulodi4(int64_t a, int64_t b, int* overflow) {
+    *overflow = 0;
+    if (a == 0 || b == 0) return 0;
+    int64_t min64 = (int64_t)0x8000000000000000ULL;
+    uint64_t prod_u = (uint64_t)a * (uint64_t)b;
+    int64_t res = (int64_t)prod_u;
+    if ((a == min64 && b == -1) || (b == min64 && a == -1) || (res / a != b)) {
+        *overflow = 1;
+    }
+    return res;
+}
+#endif

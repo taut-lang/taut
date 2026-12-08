@@ -722,6 +722,10 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 opts.checked_overflow = true;
                 i += 1;
             }
+            "--unchecked-overflow" => {
+                opts.checked_overflow = false;
+                i += 1;
+            }
             "--target" if i + 1 < args.len() => {
                 target_spec = Some(args[i + 1].clone());
                 i += 2;

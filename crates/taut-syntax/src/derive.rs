@@ -59,7 +59,7 @@ comptime fn __core_derive_hash(info TypeInfo) Text {
     var i = 0
     while i < len(info.fields) {
         let f = info.fields[i]
-        body = body ++ "        __h = (__h ^ self." ++ f.name ++ ".hash()) * 16777619\n"
+        body = body ++ "        __h = (__h ^ self." ++ f.name ++ ".hash()).wrapping_mul(16777619)\n"
         i += 1
     }
     body = body ++ "        __h & 9223372036854775807\n"

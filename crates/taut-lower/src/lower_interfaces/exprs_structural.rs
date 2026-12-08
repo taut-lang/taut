@@ -431,17 +431,27 @@ impl LowerCtx {
             },
             span: sp,
          id: Default::default() };
-        let fnv_mix = |h: Expr, v: Expr| Expr {
-            kind: ExprKind::Binary {
-                op: BinOp::Mul,
-                left: Box::new(Expr {
-                    kind: ExprKind::Binary { op: BinOp::BitXor, left: Box::new(h), right: Box::new(v) },
-                    span: sp,
-                 id: Default::default() }),
-                right: Box::new(Expr { kind: ExprKind::Int(16777619), span: sp , id: Default::default() }),
-            },
-            span: sp,
-         id: Default::default() };
+        let fnv_mix = |h: Expr, v: Expr| {
+            mk_call(
+                "wrapping_mul",
+                vec![
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::BitXor,
+                            left: Box::new(h),
+                            right: Box::new(v),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    },
+                    Expr {
+                        kind: ExprKind::Int(16777619),
+                        span: sp,
+                        id: Default::default(),
+                    },
+                ],
+            )
+        };
         match &base {
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Int" | "Int64" | "ISize") => {
                 Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, val)))

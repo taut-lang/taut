@@ -103,7 +103,7 @@ impl Default for BuildOptions {
             non_escaping_vars: BTreeMap::new(),
             stack_promotable_vars: BTreeMap::new(),
             last_use_move_nodes: BTreeMap::new(),
-            checked_overflow: false,
+            checked_overflow: std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1"),
             target_triple: None,
             resolved_target: None,
             sysroot: None,

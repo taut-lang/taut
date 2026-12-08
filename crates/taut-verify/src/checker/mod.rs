@@ -302,12 +302,26 @@ pub fn check_program(program: &Program) -> CheckReport {
     check_program_with_options(program, false, false)
 }
 
+pub fn check_program_strict_overflow(program: &Program) -> CheckReport {
+    check_program_with_strict_overflow(program, false, false, true)
+}
+
 pub fn check_program_with_options(
     program: &Program,
     force_serial: bool,
     bypass_fn_cache: bool,
 ) -> CheckReport {
+    check_program_with_strict_overflow(program, force_serial, bypass_fn_cache, false)
+}
+
+pub fn check_program_with_strict_overflow(
+    program: &Program,
+    force_serial: bool,
+    bypass_fn_cache: bool,
+    strict_overflow: bool,
+) -> CheckReport {
     let mut ctx = CheckerCtx::new(program);
+    ctx.strict_overflow = strict_overflow;
     // Run Layer-3 Complete Formal Verification (Iris separation logic + De Bruijn LCF tactics)
     // FIRST so only kernel-verified `proof fn` theorems are eligible for Layer-3 -> Layer-1
     // bridging (strictly Fail-Closed against broken/unverified proofs!).
@@ -761,6 +775,7 @@ struct CheckerCtx {
     cur_type_param_bounds: BTreeMap<String, Vec<String>>,
     in_unsafe: bool,
     in_ghost: bool,
+    strict_overflow: bool,
     cur_revealed_fns: BTreeSet<String>,
     cur_ghost_view_sorts: BTreeMap<String, crate::smt::SmtSort>,
     loop_stack: Vec<(Option<String>, bool)>, // (label, is_value_loop)
@@ -1890,6 +1905,7 @@ impl CheckerCtx {
             cur_type_param_bounds: BTreeMap::new(),
             in_unsafe: false,
             in_ghost: false,
+            strict_overflow: false,
             cur_revealed_fns: BTreeSet::new(),
             cur_ghost_view_sorts: BTreeMap::new(),
             loop_stack: Vec::new(),
@@ -1991,6 +2007,7 @@ impl CheckerCtx {
             cur_type_param_bounds: BTreeMap::new(),
             in_unsafe: false,
             in_ghost: false,
+            strict_overflow: self.strict_overflow,
             cur_revealed_fns: BTreeSet::new(),
             cur_ghost_view_sorts: BTreeMap::new(),
             loop_stack: Vec::new(),

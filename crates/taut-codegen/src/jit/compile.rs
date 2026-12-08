@@ -10,6 +10,17 @@ impl JitProgram {
         infallible_casts: Option<&ProofSet>,
         hir: Option<&VerifiedHir>,
     ) -> Result<Self, String> {
+        let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+        Self::compile_with_options(program, infallible_casts, hir, None, checked_overflow)
+    }
+
+    pub fn compile_with_options(
+        program: &Program,
+        infallible_casts: Option<&ProofSet>,
+        hir: Option<&VerifiedHir>,
+        proved_no_overflow: Option<&ProofSet>,
+        checked_overflow: bool,
+    ) -> Result<Self, String> {
         let prepared =
             prepare_program_for_codegen_with_hir(program, infallible_casts, hir, |_| Ok(()))?;
         let program = &prepared.program;
@@ -843,6 +854,9 @@ impl JitProgram {
                     fn_ret_ty: f.ret_ty.clone(),
                     self_var: None,
                     check_host_errors,
+                    checked_overflow,
+                    proved_no_overflow,
+                    cur_fn_name: Some(f.name.clone()),
                     terminated: false,
                 };
                 if lower.trace_active {
@@ -935,6 +949,9 @@ impl JitProgram {
                     fn_ret_ty: None,
                     self_var: None,
                     check_host_errors,
+                    checked_overflow,
+                    proved_no_overflow,
+                    cur_fn_name: None,
                     terminated: false,
                 };
 
@@ -1151,6 +1168,9 @@ impl JitProgram {
                     fn_ret_ty: f.ret_ty.clone(),
                     self_var: None,
                     check_host_errors,
+                    checked_overflow,
+                    proved_no_overflow,
+                    cur_fn_name: Some(f.name.clone()),
                     terminated: false,
                 };
 
@@ -1459,6 +1479,7 @@ pub(super) fn declare_sig(
 pub(super) fn declare_runtime_funcs(module: &mut JITModule) -> Result<RtFuncs, String> {
     Ok(RtFuncs {
         assert_fail: declare_sig(module, "taut_rt_assert_fail", 1, false)?,
+        overflow_trap: declare_sig(module, "taut_rt_overflow_trap", 1, false)?,
         rt_panic: declare_sig(module, "taut_rt_panic", 3, true)?,
         trace_push: declare_sig(module, "taut_trace_push", 3, false)?,
         trace_pop: declare_sig(module, "taut_trace_pop", 0, false)?,
@@ -3303,15 +3324,35 @@ impl<'a, 'b> FnLower<'a, 'b> {
             return self.builder.ins().bitcast(types::I64, MemFlags::new(), res);
         }
         let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
-        let is_signed_narrow = matches!(sk, Some(ScalarKind::I8 | ScalarKind::I16 | ScalarKind::I32));
+        let is_i64_signed = matches!(sk, None | Some(ScalarKind::I64));
         let out = match op {
             AssignOp::Set => rhs,
-            AssignOp::AddSet => self.builder.ins().iadd(cur, rhs),
-            AssignOp::SubSet => self.builder.ins().isub(cur, rhs),
-            AssignOp::MulSet => self.builder.ins().imul(cur, rhs),
+            AssignOp::AddSet => {
+                if self.checked_overflow && is_i64_signed {
+                    self.emit_checked_i64_add(cur, rhs, 0)
+                } else {
+                    self.builder.ins().iadd(cur, rhs)
+                }
+            }
+            AssignOp::SubSet => {
+                if self.checked_overflow && is_i64_signed {
+                    self.emit_checked_i64_sub(cur, rhs, 0)
+                } else {
+                    self.builder.ins().isub(cur, rhs)
+                }
+            }
+            AssignOp::MulSet => {
+                if self.checked_overflow && is_i64_signed {
+                    self.emit_checked_i64_mul(cur, rhs, 0)
+                } else {
+                    self.builder.ins().imul(cur, rhs)
+                }
+            }
             AssignOp::DivSet => {
                 if is_unsigned {
                     self.builder.ins().udiv(cur, rhs)
+                } else if self.checked_overflow && is_i64_signed {
+                    self.emit_checked_i64_div_or_rem(cur, rhs, false, 0)
                 } else {
                     self.builder.ins().sdiv(cur, rhs)
                 }
@@ -3319,12 +3360,20 @@ impl<'a, 'b> FnLower<'a, 'b> {
             AssignOp::BitAndSet => self.builder.ins().band(cur, rhs),
             AssignOp::BitOrSet => self.builder.ins().bor(cur, rhs),
             AssignOp::BitXorSet => self.builder.ins().bxor(cur, rhs),
-            AssignOp::ShlSet => self.builder.ins().ishl(cur, rhs),
-            AssignOp::ShrSet => {
-                if is_signed_narrow {
-                    self.builder.ins().sshr(cur, rhs)
+            AssignOp::ShlSet => {
+                if self.checked_overflow && matches!(sk, None | Some(ScalarKind::I64 | ScalarKind::U64)) {
+                    self.emit_checked_i64_shift(cur, rhs, BinOp::Shl, is_unsigned, 0)
                 } else {
+                    self.builder.ins().ishl(cur, rhs)
+                }
+            }
+            AssignOp::ShrSet => {
+                if self.checked_overflow && matches!(sk, None | Some(ScalarKind::I64 | ScalarKind::U64)) {
+                    self.emit_checked_i64_shift(cur, rhs, BinOp::Shr, is_unsigned, 0)
+                } else if is_unsigned {
                     self.builder.ins().ushr(cur, rhs)
+                } else {
+                    self.builder.ins().sshr(cur, rhs)
                 }
             }
         };
@@ -3333,6 +3382,140 @@ impl<'a, 'b> FnLower<'a, 'b> {
         } else {
             out
         }
+    }
+
+    pub(super) fn is_op_proved_no_overflow(&self, id: NodeId) -> bool {
+        self.proved_no_overflow
+            .is_some_and(|ps| ps.contains_for(id, self.cur_fn_name.as_deref()))
+    }
+
+    pub(super) fn emit_overflow_trap_branch(&mut self, bad_cond: Value, ok_val: Value, line: usize) -> Value {
+        let trap_b = self.builder.create_block();
+        let merge_b = self.builder.create_block();
+        self.builder.append_block_param(merge_b, types::I64);
+        self.builder.ins().brif(bad_cond, trap_b, &[], merge_b, &[ok_val.into()]);
+
+        self.builder.switch_to_block(trap_b);
+        self.builder.seal_block(trap_b);
+        let lv = self.builder.ins().iconst(types::I64, line as i64);
+        self.call_rt_1_void(self.rt.overflow_trap, lv);
+        let z = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().jump(merge_b, &[z.into()]);
+
+        self.builder.switch_to_block(merge_b);
+        self.builder.seal_block(merge_b);
+        self.builder.block_params(merge_b)[0]
+    }
+
+    pub(super) fn emit_checked_i64_add(&mut self, l: Value, r: Value, line: usize) -> Value {
+        let sum = self.builder.ins().iadd(l, r);
+        let xa = self.builder.ins().bxor(sum, l);
+        let xb = self.builder.ins().bxor(sum, r);
+        let both = self.builder.ins().band(xa, xb);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        let ov = self.builder.ins().icmp(IntCC::SignedLessThan, both, zero);
+        self.emit_overflow_trap_branch(ov, sum, line)
+    }
+
+    pub(super) fn emit_checked_i64_sub(&mut self, l: Value, r: Value, line: usize) -> Value {
+        let diff = self.builder.ins().isub(l, r);
+        let x1 = self.builder.ins().bxor(l, r);
+        let x2 = self.builder.ins().bxor(l, diff);
+        let both = self.builder.ins().band(x1, x2);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        let ov = self.builder.ins().icmp(IntCC::SignedLessThan, both, zero);
+        self.emit_overflow_trap_branch(ov, diff, line)
+    }
+
+    pub(super) fn emit_checked_i64_mul(&mut self, l: Value, r: Value, line: usize) -> Value {
+        let lo = self.builder.ins().imul(l, r);
+        let hi = self.builder.ins().smulhi(l, r);
+        let sign_ext = self.builder.ins().sshr_imm(lo, 63);
+        let ov = self.builder.ins().icmp(IntCC::NotEqual, hi, sign_ext);
+        self.emit_overflow_trap_branch(ov, lo, line)
+    }
+
+    pub(super) fn emit_checked_i64_neg(&mut self, v: Value, line: usize) -> Value {
+        let min_c = self.builder.ins().iconst(types::I64, i64::MIN);
+        let ov = self.builder.ins().icmp(IntCC::Equal, v, min_c);
+        let neg = self.builder.ins().ineg(v);
+        self.emit_overflow_trap_branch(ov, neg, line)
+    }
+
+    pub(super) fn emit_checked_i64_div_or_rem(
+        &mut self,
+        l: Value,
+        r: Value,
+        is_rem: bool,
+        line: usize,
+    ) -> Value {
+        let min_c = self.builder.ins().iconst(types::I64, i64::MIN);
+        let m1_c = self.builder.ins().iconst(types::I64, -1);
+        let is_min = self.builder.ins().icmp(IntCC::Equal, l, min_c);
+        let is_m1 = self.builder.ins().icmp(IntCC::Equal, r, m1_c);
+        let bad = self.builder.ins().band(is_min, is_m1);
+        let trap_b = self.builder.create_block();
+        let ok_b = self.builder.create_block();
+        let merge_b = self.builder.create_block();
+        self.builder.append_block_param(merge_b, types::I64);
+        self.builder.ins().brif(bad, trap_b, &[], ok_b, &[]);
+
+        self.builder.switch_to_block(trap_b);
+        self.builder.seal_block(trap_b);
+        let lv = self.builder.ins().iconst(types::I64, line as i64);
+        self.call_rt_1_void(self.rt.overflow_trap, lv);
+        let z = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().jump(merge_b, &[z.into()]);
+
+        self.builder.switch_to_block(ok_b);
+        self.builder.seal_block(ok_b);
+        let q = if is_rem {
+            self.builder.ins().srem(l, r)
+        } else {
+            self.builder.ins().sdiv(l, r)
+        };
+        self.builder.ins().jump(merge_b, &[q.into()]);
+
+        self.builder.switch_to_block(merge_b);
+        self.builder.seal_block(merge_b);
+        self.builder.block_params(merge_b)[0]
+    }
+
+    pub(super) fn emit_checked_i64_shift(
+        &mut self,
+        l: Value,
+        r: Value,
+        op: BinOp,
+        is_unsigned: bool,
+        line: usize,
+    ) -> Value {
+        let w = self.builder.ins().iconst(types::I64, 64);
+        let bad = self.builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, r, w);
+        let trap_b = self.builder.create_block();
+        let ok_b = self.builder.create_block();
+        let merge_b = self.builder.create_block();
+        self.builder.append_block_param(merge_b, types::I64);
+        self.builder.ins().brif(bad, trap_b, &[], ok_b, &[]);
+
+        self.builder.switch_to_block(trap_b);
+        self.builder.seal_block(trap_b);
+        let lv = self.builder.ins().iconst(types::I64, line as i64);
+        self.call_rt_1_void(self.rt.overflow_trap, lv);
+        let z = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().jump(merge_b, &[z.into()]);
+
+        self.builder.switch_to_block(ok_b);
+        self.builder.seal_block(ok_b);
+        let res = match op {
+            BinOp::Shl => self.builder.ins().ishl(l, r),
+            _ if is_unsigned => self.builder.ins().ushr(l, r),
+            _ => self.builder.ins().sshr(l, r),
+        };
+        self.builder.ins().jump(merge_b, &[res.into()]);
+
+        self.builder.switch_to_block(merge_b);
+        self.builder.seal_block(merge_b);
+        self.builder.block_params(merge_b)[0]
     }
 
     pub(super) fn infer_match_binding_type(&self, scrutinee_ty: &TypeExpr, variant_name: &str) -> TypeExpr {

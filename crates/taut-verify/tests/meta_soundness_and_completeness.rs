@@ -1156,6 +1156,31 @@ impl Lease {
             "pub pure fn is_ev(n Int) Bool requires n >= 0 decreases n { if n == 0 { true } else { is_od(n - 1) } }\npub pure fn is_od(n Int) Bool requires n >= 0 decreases n { if n == 0 { false } else { is_ev(n - 1) } }",
             "pub pure fn is_ev(n Int) Bool requires n >= 0 decreases n { if n == 0 { true } else { is_od(n) } }\npub pure fn is_od(n Int) Bool requires n >= 0 decreases n { if n == 0 { false } else { is_ev(n) } }",
         ),
+        (
+            "signed_shr_x_arithmetic_semantics",
+            "pub pure fn shr_neg(x Int) Int requires x == -16 ensures result == -4 { x >> 2 }",
+            "pub pure fn shr_neg(x Int) Int requires x == -16 ensures result >= 0 { x >> 2 }",
+        ),
+        (
+            "shift_x_oob_upper_64",
+            "pub pure fn shl_ok(x Int) Int { x << 63 }",
+            "pub pure fn shl_bad(x Int) Int { x << 64 }",
+        ),
+        (
+            "shift_x_oob_negative",
+            "pub pure fn shr_ok(x Int) Int { x >> 0 }",
+            "pub pure fn shr_bad(x Int) Int { x >> -1 }",
+        ),
+        (
+            "signed_div_x_i64_min_neg1",
+            "pub pure fn div_ok(x Int) Int requires x == -100 ensures result == 100 { x / -1 }",
+            "pub pure fn div_bad() Int { let m = -9223372036854775808; m / -1 }",
+        ),
+        (
+            "signed_neg_x_i64_min",
+            "pub pure fn neg_ok(x Int) Int requires x > -9223372036854775808 { -x }",
+            "pub pure fn neg_bad() Int { let m = -9223372036854775808; -m }",
+        ),
     ];
     for (cell, ok_src, bad_src) in extra_matrix {
         let r_ok = check_fresh(ok_src);
@@ -1174,7 +1199,95 @@ impl Lease {
         cells_checked += 1;
     }
 
-    assert_eq!(cells_checked, 36, "expected all 36 Cartesian matrix cells verified");
+    // Cell 42: Mathematical Ghost Int vs Runtime 64-bit Int reconciliation (`--strict-overflow`):
+    // - `ghost pure fn` MUST stay unbounded mathematical Z (zero overflow errors even under strict_overflow!)
+    // - Bounded runtime `fn` MUST pass `--strict-overflow`
+    // - Unbounded runtime `fn` (`x + 1` on arbitrary `Int`) MUST be rejected with `E0412` under `--strict-overflow`!
+    let ghost_and_bounded_ok = parse(
+        r#"
+pub ghost pure fn lemma_unbounded_poly(a Int, b Int)
+ensures (a + b) * (a + b) == a * a + 2 * a * b + b * b
+{}
+
+pub pure fn inc_bounded(x Int where self >= -1000 && self <= 1000) Int
+ensures result == x + 1
+{
+    x + 1
+}
+"#,
+    )
+    .expect("parse cell 42 ok");
+    let rep_strict_ok = taut_verify::check_program_strict_overflow(&ghost_and_bounded_ok);
+    assert!(
+        rep_strict_ok.diagnostics.is_empty(),
+        "ghost mathematical Z + bounded runtime fn must pass --strict-overflow: {:?}",
+        rep_strict_ok.diagnostics
+    );
+    let unbounded_runtime_bad = parse(
+        r#"
+pub pure fn inc_unbounded(x Int) Int
+ensures result > x
+{
+    x + 1
+}
+"#,
+    )
+    .expect("parse cell 42 bad");
+    let rep_strict_bad = taut_verify::check_program_strict_overflow(&unbounded_runtime_bad);
+    assert!(
+        rep_strict_bad.diagnostics.iter().any(|d| d.code == "E0412"),
+        "unbounded runtime `x + 1` MUST be rejected with E0412 under --strict-overflow, got: {:?}",
+        rep_strict_bad.diagnostics
+    );
+    cells_checked += 1;
+
+    assert_eq!(cells_checked, 42, "expected all 42 Cartesian matrix cells verified");
+}
+
+#[test]
+fn pillar1d_honest_kernel_certification_zero_placeholders() {
+    // Verifies that `kernel_proofs.json` NEVER fabricates dummy placeholder witnesses for unbacked
+    // `ProofTier::L0Fast` obligations and transparently reports real certified vs uncertified counts.
+    let root = workspace_root();
+    let math_path = root.join("std/math/math.taut");
+    let prog = taut_pkg::load_package(&math_path, taut_pkg::LoadMode::Production)
+        .expect("load std/math/math.taut");
+    taut_verify::begin_proof_recording();
+    let rep = taut_verify::check_program(&prog);
+    let smt_certs = taut_verify::end_proof_recording();
+    assert!(rep.ok, "std/math/math.taut failed check: {:?}", rep.diagnostics);
+
+    let bundle = taut_verify::build_kernel_proof_bundle_with_witnesses(
+        &rep.proofs,
+        &smt_certs,
+        &rep.kernel_witnesses,
+    );
+    assert!(
+        bundle.certified_l0_obligations > 0,
+        "expected genuine kernel-verified L0 witnesses on std/math/math.taut"
+    );
+    assert_eq!(
+        bundle.certified_l0_obligations + bundle.smt_obligations,
+        bundle.count,
+        "bundle.count MUST equal real certified_l0 + smt_obligations (zero dummy certs!)"
+    );
+    assert_eq!(
+        bundle.uncertified_l0_obligations,
+        bundle.total_l0_obligations.saturating_sub(bundle.certified_l0_obligations)
+    );
+    for cert in &bundle.certificates {
+        assert_ne!(
+            cert.tier, "L0-Kernel",
+            "no unbacked placeholder `L0-Kernel` cert allowed; got {:?}",
+            cert
+        );
+    }
+
+    // Passing empty witnesses MUST yield 0 certificates even with non-empty L0Fast records!
+    let unbacked = taut_verify::build_kernel_proof_bundle(&rep.proofs, &[]);
+    assert_eq!(unbacked.count, 0);
+    assert_eq!(unbacked.certified_l0_obligations, 0);
+    assert_eq!(unbacked.uncertified_l0_obligations, unbacked.total_l0_obligations);
 }
 
 #[test]
@@ -1786,16 +1899,12 @@ pub pure fn audit_all_four_3way(
         let fdir = std::env::temp_dir().join(format!("taut_meta_3way_forged_{}", tag));
         let _ = std::fs::remove_dir_all(&fdir);
         std::fs::create_dir_all(&fdir).expect("mkdir forged");
-        let fbundle = KernelProofBundle {
-            format: taut_prove::proof_kernel::KERNEL_PROOF_FORMAT.into(),
-            count: 1,
-            certificates: vec![KernelProofCert::new(
-                1,
-                format!("forged {}", tag),
-                "L0-Forged".into(),
-                vec![bad_rule],
-            )],
-        };
+        let fbundle = KernelProofBundle::from_certs(vec![KernelProofCert::new(
+            1,
+            format!("forged {}", tag),
+            "L0-Forged".into(),
+            vec![bad_rule],
+        )]);
         std::fs::write(
             fdir.join("kernel_proofs.json"),
             serde_json::to_string_pretty(&fbundle).unwrap(),
