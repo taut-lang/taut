@@ -338,11 +338,17 @@ pub(crate) fn check_program_with_options(
                         _ => false,
                     }
             }
+            Item::AttrDecl(a) => {
+                a.span.file_id > 0
+                    && (a.canonical().starts_with("proof.")
+                        || a.canonical().starts_with("std.proof."))
+            }
             _ => false,
-        }) || program
-            .source_files
-            .iter()
-            .any(|sf| sf.contains("std/proof/") || sf.ends_with("std/proof.taut"));
+        }) || program.source_files.iter().any(|sf| {
+            sf.contains("std/proof/")
+                || sf.ends_with("std/proof.taut")
+                || sf.contains("std.proof")
+        });
 
         if !imports_std_proof {
             for (fname, sp) in &layer3_proof_spans {

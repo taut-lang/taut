@@ -1572,6 +1572,22 @@ fn verify_single_fn_m5(
                                 term, term
                             )),
                         );
+                    } else if callee == "__mir_assert" && args.len() == 1 {
+                        let Some(M5Sym::Bool(cond_b)) = val_syms.get(&args[0]) else {
+                            return MirVerifyOutcome::Unsupported(
+                                "__mir_assert() on non-Bool".into(),
+                            );
+                        };
+                        let cond_b = cond_b.clone();
+                        obligations.push((
+                            "MIR assertion / exhaustive match check".into(),
+                            implies_cond(&rc, &cond_b),
+                        ));
+                        if cond_b == "false" {
+                            block_dead = true;
+                            break;
+                        }
+                        b.assert_formula(implies_cond(&rc, &cond_b));
                     } else if let Some(cdecl) = ctx.decl_map.get(callee).copied() {
                         if !cdecl.is_pure {
                             return MirVerifyOutcome::Unsupported(format!(
