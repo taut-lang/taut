@@ -116,7 +116,7 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
         "empty proof must be rejected fail-closed"
     );
 
-    // End-to-end directory export + `--solver kernel` verification
+    // Honest certification check: unbacked `ProofTier::L0Fast` records MUST NOT fabricate fake placeholder certs!
     let dir = std::env::temp_dir().join(format!("taut_kernel_audit_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let proofs = vec![taut_prove::ProofRecord {
@@ -124,7 +124,34 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
         tier: taut_prove::ProofTier::L0Fast,
         span: taut_syntax::Span::default(),
     }];
-    let count = export_kernel_proof_bundle(&dir, &proofs, &[]).expect("export kernel bundle");
+    let count_unbacked = export_kernel_proof_bundle(&dir, &proofs, &[]).expect("export unbacked kernel bundle");
+    assert_eq!(
+        count_unbacked, 0,
+        "unbacked L0Fast records must NEVER synthesize dummy placeholder certificates"
+    );
+    let unbacked_bundle: KernelProofBundle =
+        serde_json::from_str(&fs::read_to_string(dir.join("kernel_proofs.json")).unwrap()).unwrap();
+    assert_eq!(unbacked_bundle.total_l0_obligations, 1);
+    assert_eq!(unbacked_bundle.certified_l0_obligations, 0);
+    assert_eq!(unbacked_bundle.uncertified_l0_obligations, 1);
+
+    // End-to-end directory export with real concrete witness + `--solver kernel` verification
+    let real_witnesses = vec![(
+        "Odd + Odd => Even (mod 2)".into(),
+        KernelRule::CongruenceAdd {
+            modulus: 2,
+            r1: 1,
+            r2: 1,
+            r_out: 0,
+        },
+    )];
+    let count = taut_prove::export_kernel_proof_bundle_with_witnesses(
+        &dir,
+        &proofs,
+        &[],
+        &real_witnesses,
+    )
+    .expect("export kernel bundle with concrete witness");
     assert_eq!(count, 1);
 
     let audit = verify_proof_certificates_dir(&dir, "kernel").expect("kernel audit");
@@ -136,6 +163,8 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
     let mut bundle: KernelProofBundle =
         serde_json::from_str(&fs::read_to_string(dir.join("kernel_proofs.json")).unwrap()).unwrap();
     assert_eq!(bundle.format, KERNEL_PROOF_FORMAT);
+    assert_eq!(bundle.certified_l0_obligations, 1);
+    assert_eq!(bundle.uncertified_l0_obligations, 0);
     bundle.certificates[0].obligation = "corrupted".into();
     fs::write(
         dir.join("kernel_proofs.json"),
@@ -285,11 +314,7 @@ fn farkas_unsat_kernel_audits_linear_contradictions_fail_closed() {
         "L1-SMT".into(),
         vec![valid_weighted],
     );
-    let bundle = KernelProofBundle {
-        format: KERNEL_PROOF_FORMAT.into(),
-        count: 1,
-        certificates: vec![cert],
-    };
+    let bundle = KernelProofBundle::from_certs(vec![cert]);
     let dir = std::env::temp_dir().join(format!("taut_farkas_kernel_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

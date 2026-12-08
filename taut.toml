@@ -3,4 +3,4 @@
 # versioned, published to public/private registries, or split into an independent Git repo.
 
 [workspace]
-members = ["packages/taut-ai", "packages/taut-web", "packages/taut-desktop", "packages/taut-game"]
+members = ["packages/taut-ai", "packages/taut-web", "packages/taut-desktop", "packages/taut-game", "packages/taut-math-proofs"]
