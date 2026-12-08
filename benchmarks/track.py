@@ -490,16 +490,16 @@ def render_markdown(
     lines.append("| Dimension | Latest Measured Result | Reference / Comparison |")
     lines.append("| --- | --- | --- |")
     lines.append(
-        f"| **Core Language Runtime (9 benchmarks geomean)** | **`{c9['taut_vs_c_geomean']:.2f}×` C (`-O3`)** | "
-        f"`{c9['taut_vs_rust_geomean']:.2f}×` Rust · **`{c9['taut_vs_go_geomean']:.2f}×` Go** ({1.0/c9['taut_vs_go_geomean']:.2f}× faster than Go) |"
+        f"| **Core Language Runtime (9 benchmarks geomean)** | **`{1.0/c9['taut_vs_c_geomean']:.2f}×` faster than C (`-O3`, `{c9['taut_vs_c_geomean']:.2f}×` time)** | "
+        f"`{1.0/c9['taut_vs_rust_geomean']:.2f}×` faster than Rust · **`{1.0/c9['taut_vs_go_geomean']:.2f}×` faster than Go** (`{c9['taut_vs_go_geomean']:.2f}×` time) |"
     )
     lines.append(
-        f"| **Stdlib Containers & Cyclic Graph Runtime ({ct6['count']} benchmarks geomean)** | **`{ct6['taut_vs_c_geomean']:.2f}×` C (`-O3`)** | "
-        f"`{ct6['taut_vs_rust_geomean']:.2f}×` Rust · **`{ct6['taut_vs_go_geomean']:.2f}×` Go** ({1.0/ct6['taut_vs_go_geomean']:.2f}× faster than Go) |"
+        f"| **Stdlib Containers & Cyclic Graph Runtime ({ct6['count']} benchmarks geomean)** | **`{1.0/ct6['taut_vs_c_geomean']:.2f}×` faster than C (`-O3`, `{ct6['taut_vs_c_geomean']:.2f}×` time)** | "
+        f"`{1.0/ct6['taut_vs_rust_geomean']:.2f}×` faster than Rust · **`{1.0/ct6['taut_vs_go_geomean']:.2f}×` faster than Go** (`{ct6['taut_vs_go_geomean']:.2f}×` time) |"
     )
     lines.append(
-        f"| **Full {a15['count']}-Benchmark Runtime Geomean** | **`{a15['taut_vs_c_geomean']:.2f}×` C (`-O3`)** | "
-        f"`{a15['taut_vs_rust_geomean']:.2f}×` Rust · **`{a15['taut_vs_go_geomean']:.2f}×` Go** ({1.0/a15['taut_vs_go_geomean']:.2f}× faster than Go) |"
+        f"| **Full {a15['count']}-Benchmark Runtime Geomean** | **`{1.0/a15['taut_vs_c_geomean']:.2f}×` faster than C (`-O3`, `{a15['taut_vs_c_geomean']:.2f}×` time)** | "
+        f"`{1.0/a15['taut_vs_rust_geomean']:.2f}×` faster than Rust · **`{1.0/a15['taut_vs_go_geomean']:.2f}×` faster than Go** (`{a15['taut_vs_go_geomean']:.2f}×` time) |"
     )
     lines.append(
         f"| **Compiled Binary Size ({a15['count']} workloads)** | **`{fmt_size(sz['taut']['min_kb'])} – {fmt_size(sz['taut']['max_kb'])}`** (median `{fmt_size(sz['taut']['median_kb'])}`) | "
