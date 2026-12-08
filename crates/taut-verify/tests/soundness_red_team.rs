@@ -1158,5 +1158,391 @@ pub fn bad_mutex_refinement(m Mutex[Positive]) {
     );
 }
 
+#[test]
+fn red_team_total_partial_unsealed_mutate_and_container_refinements() {
+    // =========================================================================
+    // Chokepoint 1: Total/Partial (`Tot`/`Div`) termination gate in ghost/proof
+    // =========================================================================
+
+    // Probe 1: non-terminating `while` callee called from `assert { ... }` to forge `false`!
+    let r_p1 = check_fresh(
+        r#"
+pub pure fn diverge_while() Int
+    ensures false
+{
+    var x = 0
+    while x >= 0 invariant x >= 0 {
+        x = 0
+    }
+    0
+}
+pub fn exploit_assert_block() Int
+    ensures result == 999
+{
+    assert { diverge_while(); 1 == 2 }
+    0
+}
+"#,
+    );
+    assert!(
+        r_p1.diagnostics.iter().any(|d| d.code == "E0433"),
+        "Probe 1 MUST be rejected with E0433, got {:?}",
+        r_p1.diagnostics
+    );
+
+    // Probe 2: non-terminating recursive fn without `decreases` called from `ghost fn`!
+    let r_p2 = check_fresh(
+        r#"
+pub pure fn loop_rec(n Int) Int
+    ensures false
+{
+    loop_rec(n)
+}
+pub ghost pure fn bad_lemma()
+    ensures 1 == 2
+{
+    discard loop_rec(0)
+}
+"#,
+    );
+    assert!(
+        r_p2.diagnostics.iter().any(|d| d.code == "E0433"),
+        "Probe 2 MUST be rejected with E0433, got {:?}",
+        r_p2.diagnostics
+    );
+
+    // Probe 3: `assert ... by { ... }` calling unguarded partial fn!
+    let r_p3 = check_fresh(
+        r#"
+pub pure fn spin_forever() Int
+    ensures false
+{
+    var i = 0
+    while i == 0 invariant i == 0 {
+        i = 0
+    }
+    0
+}
+pub fn exploit_assert_by() Int
+    ensures result == 42
+{
+    assert 1 == 2 by {
+        discard spin_forever()
+    }
+    0
+}
+"#,
+    );
+    assert!(
+        r_p3.diagnostics.iter().any(|d| d.code == "E0433"),
+        "Probe 3 MUST be rejected with E0433, got {:?}",
+        r_p3.diagnostics
+    );
+
+    // Probe 4: `ghost { ... }` inline block running an unguarded `while` loop without `decreases`!
+    let r_p4 = check_fresh(
+        r#"
+pub fn exploit_inline_ghost_while() Int
+    ensures result == 42
+{
+    ghost {
+        var i = 0
+        while i >= 0 invariant i >= 0 {
+            i = 0
+        }
+        assert 1 == 2
+    }
+    0
+}
+"#,
+    );
+    assert!(
+        r_p4.diagnostics.iter().any(|d| d.code == "E0433"),
+        "Probe 4 MUST be rejected with E0433, got {:?}",
+        r_p4.diagnostics
+    );
+
+    // Positive control 1: calling a provably-total (`decreases`) recursive fn inside `assert { ... }` & `ghost` passes!
+    let r_tot_ok = check_fresh(
+        r#"
+pub pure fn sum_to(n Int) Int
+    requires n >= 0
+    decreases n
+    ensures result >= 0
+{
+    if n == 0 { 0 } else { n + sum_to(n - 1) }
+}
+pub fn total_in_assert(k Int) Int
+    requires k >= 0
+    ensures result >= 0
+{
+    assert { let s = sum_to(k); s >= 0 }
+    sum_to(k)
+}
+"#,
+    );
+    assert!(
+        r_tot_ok.diagnostics.is_empty(),
+        "provably-total callee in assert block must pass, got {:?}",
+        r_tot_ok.diagnostics
+    );
+
+    // =========================================================================
+    // Chokepoint 2: Universal Unsealed-Record Escape Gate (`mutate` / `inout`)
+    // =========================================================================
+
+    // Probe 5: `mutate` early `return s` escaping broken record invariant!
+    assert_rejected(
+        "probe5_mutate_early_return_escape",
+        r#"
+pub record Ledger {
+    a   Int
+    b   Int
+    sum Int
+} where a >= 0 && b >= 0 && a + b == sum
+
+pub fn escape_via_return(x Ledger) Ledger {
+    var s = x
+    mutate s {
+        s.a += 10
+        return s
+    }
+    s
+}
+"#,
+    );
+
+    // Probe 10: `mutate` passing unsealed `s` by-value to another fn that relies on `Ledger.where`!
+    assert_rejected(
+        "probe10_mutate_by_value_call_escape",
+        r#"
+pub record Ledger {
+    a   Int
+    b   Int
+    sum Int
+} where a >= 0 && b >= 0 && a + b == sum
+
+pub pure fn trust_ledger(l Ledger) Int
+    ensures result == 0
+{
+    l.a + l.b - l.sum
+}
+
+pub fn escape_via_call(x Ledger) Int {
+    var s = x
+    var leaked = 0
+    mutate s {
+        s.a += 10
+        leaked = trust_ledger(s)
+        s.sum += 10
+    }
+    leaked
+}
+"#,
+    );
+
+    // Probe 10b: `mutate` sending unsealed `s` over `Channel[Ledger]`!
+    assert_rejected(
+        "probe10b_mutate_channel_send_escape",
+        r#"
+pub record Ledger {
+    a   Int
+    b   Int
+    sum Int
+} where a >= 0 && b >= 0 && a + b == sum
+
+pub fn escape_via_channel(x Ledger, ch Channel[Ledger]) {
+    var s = x
+    mutate s {
+        s.a += 10
+        ch.send(s)
+        s.sum += 10
+    }
+}
+"#,
+    );
+
+    // Probe 10c: `inout self` calling `self.check_sum()` while `self` invariant is temporarily broken!
+    assert_rejected(
+        "probe10c_inout_self_method_escape",
+        r#"
+pub record Ledger {
+    a   Int
+    b   Int
+    sum Int
+} where a >= 0 && b >= 0 && a + b == sum
+
+impl Ledger {
+    pub pure fn check_sum(self) Int
+        ensures result == 0
+    {
+        self.a + self.b - self.sum
+    }
+
+    pub fn broken_reentrant(inout self) Int {
+        self.a += 10
+        let leaked = self.check_sum()
+        self.sum += 10
+        leaked
+    }
+}
+"#,
+    );
+
+    // Positive control 2: restoring invariant BEFORE `return` / by-value call / `self.check_sum()` / `ch.send()` passes!
+    let r_seal_ok = check_fresh(
+        r#"
+pub record Ledger {
+    a   Int
+    b   Int
+    sum Int
+} where a >= 0 && b >= 0 && a + b == sum
+
+pub pure fn trust_ledger(l Ledger) Int
+    ensures result == 0
+{
+    l.a + l.b - l.sum
+}
+
+impl Ledger {
+    pub pure fn check_sum(self) Int
+        ensures result == 0
+    {
+        self.a + self.b - self.sum
+    }
+
+    pub fn safe_reentrant(inout self, ch Channel[Ledger]) Int
+        ensures result == 0
+    {
+        self.a += 10
+        self.sum += 10
+        let ok1 = self.check_sum()
+        let ok2 = trust_ledger(self)
+        ch.send(self)
+        ok1 + ok2
+    }
+}
+
+pub fn safe_early_return(x Ledger) Ledger {
+    var s = x
+    mutate s {
+        s.a += 10
+        s.sum += 10
+        return s
+    }
+    s
+}
+"#,
+    );
+    assert!(
+        r_seal_ok.diagnostics.is_empty(),
+        "sealed record before return/call/self/channel must pass, got {:?}",
+        r_seal_ok.diagnostics
+    );
+
+    // =========================================================================
+    // Chokepoint 3: Recursive Structural Refinement Gate (Containers & Enums)
+    // =========================================================================
+
+    // Probe 6: `List[Pos]` index write `xs[0] = -5`!
+    assert_rejected(
+        "probe6_list_index_write_refinement",
+        r#"
+pub type Pos = Int where self > 0
+pub fn bad_list_write() List[Pos] {
+    var xs List[Pos] = [1, 2, 3]
+    xs[0] = -5
+    xs
+}
+"#,
+    );
+
+    // Probe 6b: `List[Pos]` literal `[1, -5]` & `push(xs, -5)`!
+    assert_rejected(
+        "probe6b_list_literal_refinement",
+        r#"
+pub type Pos = Int where self > 0
+pub fn bad_list_lit() List[Pos] {
+    let xs List[Pos] = [1, -5]
+    xs
+}
+"#,
+    );
+    assert_rejected(
+        "probe6c_list_push_refinement",
+        r#"
+pub type Pos = Int where self > 0
+pub fn bad_list_push() List[Pos] {
+    var xs List[Pos] = [1, 2]
+    push(xs, -5)
+    xs
+}
+"#,
+    );
+
+    // Probe 7: `Option[Pos]` holding `Some(-5)`!
+    assert_rejected(
+        "probe7_option_some_refinement",
+        r#"
+pub type Pos = Int where self > 0
+pub fn bad_opt() Option[Pos] {
+    Some(-5)
+}
+"#,
+    );
+
+    // Probe 7b: `Result[Pos, Text]` holding `Ok(-5)` & custom generic `Boxed[Pos]` holding `Wrap(-5)`!
+    assert_rejected(
+        "probe7b_result_ok_refinement",
+        r#"
+pub type Pos = Int where self > 0
+pub fn bad_res() Result[Pos, Text] {
+    Ok(-5)
+}
+"#,
+    );
+    assert_rejected(
+        "probe7c_generic_enum_payload_refinement",
+        r#"
+pub type Pos = Int where self > 0
+pub enum Boxed[T] {
+    Wrap(T)
+    Empty
+}
+pub fn bad_boxed() Boxed[Pos] {
+    Boxed.Wrap(-5)
+}
+"#,
+    );
+
+    // Positive control 3: valid refined elements in List/Option/Result/Enum/Tuple pass cleanly!
+    let r_cont_ok = check_fresh(
+        r#"
+pub type Pos = Int where self > 0
+pub enum Boxed[T] {
+    Wrap(T)
+    Empty
+}
+pub fn valid_containers(k Int where self > 0) Int {
+    var xs List[Pos] = [1, 2, k]
+    xs[0] = k + 1
+    push(xs, 7)
+    let o Option[Pos] = if k > 1 { Some(k) } else { None }
+    let r Result[Pos, Text] = Ok(k)
+    let b Boxed[Pos] = Boxed.Wrap(k)
+    let p (Pos, Pos) = (1, k)
+    discard (o, r, b)
+    xs[0] + p.0
+}
+"#,
+    );
+    assert!(
+        r_cont_ok.diagnostics.is_empty(),
+        "valid refined containers/enums/tuples must pass, got {:?}",
+        r_cont_ok.diagnostics
+    );
+}
+
+
 
 

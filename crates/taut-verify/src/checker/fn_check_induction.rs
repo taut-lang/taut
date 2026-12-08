@@ -608,6 +608,7 @@ impl CheckerCtx {
         active_mutate: &mut Option<String>,
     ) {
         let prev_ghost = self.in_ghost;
+        let diag_before = self.diagnostics.len();
         let prev_revealed = self.cur_revealed_fns.clone();
         let prev_gv = self.cur_ghost_view_sorts.clone();
         let prev_ghost_locals = self.cur_ghost_local_vars.clone();
@@ -655,9 +656,11 @@ impl CheckerCtx {
         self.cur_revealed_fns = prev_revealed;
         self.cur_ghost_view_sorts = prev_gv;
         self.cur_ghost_local_vars = prev_ghost_locals;
-        env.assume_expr(cond, None);
-        env.assume_float_expr(cond, None);
-        smt_premises.push((cond.clone(), BTreeMap::new()));
+        if self.diagnostics.len() == diag_before {
+            env.assume_expr(cond, None);
+            env.assume_float_expr(cond, None);
+            smt_premises.push((cond.clone(), BTreeMap::new()));
+        }
     }
 
     /// Scoped forward proof block (`assert { stmts...; P }`, Milestone M1):
@@ -681,6 +684,7 @@ impl CheckerCtx {
         active_mutate: &mut Option<String>,
     ) {
         let prev_ghost = self.in_ghost;
+        let diag_before = self.diagnostics.len();
         let prev_revealed = self.cur_revealed_fns.clone();
         let prev_gv = self.cur_ghost_view_sorts.clone();
         let prev_ghost_locals = self.cur_ghost_local_vars.clone();
@@ -759,7 +763,7 @@ impl CheckerCtx {
         self.cur_revealed_fns = prev_revealed;
         self.cur_ghost_view_sorts = prev_gv;
         self.cur_ghost_local_vars = prev_ghost_locals;
-        if safe_to_export {
+        if safe_to_export && self.diagnostics.len() == diag_before {
             env.assume_expr(&exported, None);
             env.assume_float_expr(&exported, None);
             smt_premises.push((exported, BTreeMap::new()));

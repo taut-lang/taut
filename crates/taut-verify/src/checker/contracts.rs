@@ -2687,7 +2687,33 @@ impl CheckerCtx {
             true
         };
 
-        let allow_ensures_injection = if !layer3_bridge_ok {
+        // Single Total/Partial Soundness Chokepoint (`E0433`):
+        // Inside ANY erased `ghost` / `assert { ... }` / `assert ... by { ... }` proof context,
+        // calling a potentially non-terminating (`Div`) function (one with an unguarded `while`,
+        // unbounded `loop`, unguarded recursion, or transitive call to one) is strictly forbidden!
+        // Prevents partial-correctness `while x >= 0 invariant x >= 0 { x = 0 }` from leaking
+        // `ensures false` into an erased proof block and falsifying runtime `ensures`!
+        let non_total_in_ghost = self.in_ghost
+            && !fdecl.attrs.iter().any(|a| a.name == "proof.fn")
+            && (self.non_total_fns.contains(&fdecl.name)
+                || block_has_unguarded_loop(&fdecl.body));
+        if non_total_in_ghost {
+            self.diagnostics.push(Diagnostic {
+                code: "E0433".into(),
+                message: format!(
+                    "cannot call potentially non-terminating function `{}` inside `ghost`/proof context (total correctness required)",
+                    label
+                ),
+                span,
+                notes: vec![
+                    "erased proof/ghost contexts require provably terminating (`Tot`) callees so partial correctness cannot leak `false` into runtime postconditions".into(),
+                    format!("add explicit `decreases` clauses to all loops/recursion in `{}`", label),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+
+        let allow_ensures_injection = if non_total_in_ghost || !layer3_bridge_ok {
             false
         } else if !is_rec_call {
             true

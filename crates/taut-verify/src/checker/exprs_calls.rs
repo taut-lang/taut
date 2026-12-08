@@ -190,6 +190,20 @@ impl CheckerCtx {
 
         if has_self {
             if let Some(r_expr) = recv {
+                // Universal Unsealed-Record Escape Chokepoint: calling ANY method on `self` / `s`
+                // while it is unsealed inside `mutate` / `inout self` must prove its `where`
+                // invariant holds at the call point (prevents calling `self.check_sum()` while
+                // `self.where` is broken!).
+                self.check_unsealed_record_escape(
+                    r_expr,
+                    active_mutate,
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    &format!("method receiver of `{}`", label),
+                    r_expr.span,
+                );
                 if mdecl.params[0].is_inout {
                     let root_var = super::expr_root_ident(r_expr);
                     if let Some(v) = root_var {
@@ -405,6 +419,22 @@ impl CheckerCtx {
                     mutated_inout_targets.push((tpath, p.ty.clone()));
                 }
             }
+            let is_mutex_publish = (mdecl.name == "set" || mdecl.name == "new")
+                && (recv.is_some_and(|r| {
+                    matches!(self.resolve_base_type(&self.infer_expr_type(r, var_types)), TypeExpr::Named { ref name, .. } if name == "Mutex")
+                }) || label.starts_with("Mutex"));
+            if !p.is_inout && !is_mutex_publish {
+                self.check_unsealed_record_escape(
+                    &a.value,
+                    active_mutate,
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    &format!("argument `{}` of `{}`", p.name, label),
+                    a.value.span,
+                );
+            }
             if !p.is_variadic {
                 self.check_expr_satisfies_type(
                     &a.value,
@@ -416,22 +446,17 @@ impl CheckerCtx {
                     a.value.span,
                 );
             }
-            if mdecl.name == "set" || mdecl.name == "new" {
-                let is_mutex_publish = recv.is_some_and(|r| {
-                    matches!(self.resolve_base_type(&self.infer_expr_type(r, var_types)), TypeExpr::Named { ref name, .. } if name == "Mutex")
-                }) || label.starts_with("Mutex");
-                if is_mutex_publish {
-                    self.verify_mutex_value_invariants(
-                        &eff_pty,
-                        &a.value,
-                        false,
-                        env,
-                        smt_int_vars,
-                        smt_premises,
-                        label,
-                        a.value.span,
-                    );
-                }
+            if is_mutex_publish {
+                self.verify_mutex_value_invariants(
+                    &eff_pty,
+                    &a.value,
+                    false,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    label,
+                    a.value.span,
+                );
             }
             if let Some(pred) = &p.predicate {
                 self.check_predicate_obligation(
@@ -760,6 +785,18 @@ impl CheckerCtx {
                 if let Some(tpath) = expr_simple_path(&a.value) {
                     mutated_inout_targets.push((tpath, expected_pty.clone()));
                 }
+            }
+            if !p.is_inout {
+                self.check_unsealed_record_escape(
+                    &a.value,
+                    active_mutate,
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    &format!("argument `{}` of `{}`", p.name, fname),
+                    a.value.span,
+                );
             }
             if !p.is_variadic {
                 self.check_expr_satisfies_type(
@@ -1185,6 +1222,86 @@ impl CheckerCtx {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Single Soundness Chokepoint (`E0502`):
+    /// Whenever a record variable `v` is currently unsealed inside `mutate v { ... }` or an
+    /// `inout self` method (`active_mutate == Some(v)`), field reads/writes `v.f` are allowed,
+    /// but ANY escape of `v` as a whole value (by-value call arg, method receiver `v.foo()`,
+    /// `Channel.send(v)`, `List`/`Record`/`Enum` payload, `let copy = v`, assignment) MUST prove
+    /// `v`'s `where` invariants and field predicates hold at that escape point!
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_unsealed_record_escape(
+        &mut self,
+        expr: &Expr,
+        active_mutate: &Option<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        context: &str,
+        span: Span,
+    ) {
+        let Some(unsealed) = active_mutate.as_deref() else {
+            return;
+        };
+        let ExprKind::Ident(v) = &expr.kind else {
+            return;
+        };
+        if v != unsealed {
+            return;
+        }
+        let Some(vty) = var_types.get(v) else {
+            return;
+        };
+        let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(vty) else {
+            return;
+        };
+        let Some(rec) = self.records.get(&rname).cloned() else {
+            return;
+        };
+        if rec.where_clauses.is_empty() && !rec.fields.iter().any(|f| f.predicate.is_some()) {
+            return;
+        }
+        for field in &rec.fields {
+            if let Some(fpred) = &field.predicate {
+                let fvar = format!("{}.{}", v, field.name);
+                let rewritten = substitute_field_idents(fpred, &rec.fields, v);
+                let fexpr = Expr {
+                    kind: ExprKind::Ident(fvar),
+                    span,
+                    id: Default::default(),
+                };
+                self.check_predicate_obligation(
+                    &rewritten,
+                    Some(&fexpr),
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    &format!(
+                        "unsealed record `{}` field `{}` invariant at {}",
+                        v, field.name, context
+                    ),
+                    "E0502",
+                    "E0502",
+                    span,
+                );
+            }
+        }
+        for wc in &rec.where_clauses {
+            let rewritten = substitute_field_idents(wc, &rec.fields, v);
+            self.check_predicate_obligation(
+                &rewritten,
+                None,
+                env,
+                smt_int_vars,
+                smt_premises,
+                &format!("unsealed record `{}` `where` invariant at {}", v, context),
+                "E0502",
+                "E0502",
+                span,
+            );
+        }
+    }
+
     /// Enforces refinement and `record ... where` invariants when publishing a value into
     /// a concurrent `Mutex[T]` (`Mutex.new`, `m.set(val)`, `mutex_new`, `mutex_set`), ensuring
     /// no unsealed/broken record invariant can ever escape to another thread.
@@ -1287,9 +1404,294 @@ impl CheckerCtx {
         context: &str,
         span: Span,
     ) {
-        let TypeExpr::Named { name, .. } = ty else {
+        // Recursive Structural Refinement Chokepoint:
+        // Propagate expected element/payload refinements into composite constructors
+        // (`Tuple`, `Array`, `List`, `Option.Some`, `Result.Ok`/`Err`, user generic `Enum[T]`,
+        // and pure branching `if`/`block` expressions) so no unrefined value can enter a refined
+        // container or wrapper (`List[Pos]`, `Option[Pos]`, `Result[Pos, E]`).
+        match ty {
+            TypeExpr::Tuple(elem_tys, _) => {
+                if let ExprKind::Tuple(elems) = &expr.kind {
+                    for (idx, (e, ety)) in elems.iter().zip(elem_tys.iter()).enumerate() {
+                        self.check_expr_satisfies_type(
+                            e,
+                            ety,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            &format!("tuple element #{} of {}", idx, context),
+                            e.span,
+                        );
+                    }
+                }
+                return;
+            }
+            TypeExpr::Array { elem: elem_ty, .. } => {
+                match &expr.kind {
+                    ExprKind::List(elems) => {
+                        for (idx, e) in elems.iter().enumerate() {
+                            self.check_expr_satisfies_type(
+                                e,
+                                elem_ty,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                &format!("array element #{} of {}", idx, context),
+                                e.span,
+                            );
+                        }
+                    }
+                    ExprKind::ArrayRepeat { value, .. } => {
+                        self.check_expr_satisfies_type(
+                            value,
+                            elem_ty,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            &format!("array repeat element of {}", context),
+                            value.span,
+                        );
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        let TypeExpr::Named { name, args: ty_args, .. } = ty else {
             return;
         };
+
+        // Handle structural container / generic wrapper expressions BEFORE alias lookup:
+        let is_structural_wrapper = !ty_args.is_empty()
+            && (matches!(name.as_str(), "List" | "Option" | "Result")
+                || self.enums.contains_key(name));
+        if is_structural_wrapper {
+            match &expr.kind {
+                ExprKind::Block(blk) => {
+                    if blk.stmts.is_empty() {
+                        if let Some(tail) = &blk.tail {
+                            self.check_expr_satisfies_type(
+                                tail,
+                                ty,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                context,
+                                tail.span,
+                            );
+                        }
+                    }
+                    return;
+                }
+                ExprKind::Match { arms, .. } => {
+                    for arm in arms {
+                        let mut arm_env = env.clone();
+                        let mut arm_prems = smt_premises.to_vec();
+                        if let Some(g) = &arm.guard {
+                            let mut gmuts = BTreeSet::new();
+                            self.collect_mutated_targets_in_expr_opt(g, None, &mut gmuts);
+                            if gmuts.is_empty() {
+                                arm_env.assume_expr(g, None);
+                                if self.expr_smt_encodable(g) {
+                                    arm_prems.push((g.clone(), BTreeMap::new()));
+                                }
+                            }
+                        }
+                        self.check_expr_satisfies_type(
+                            &arm.body,
+                            ty,
+                            &arm_env,
+                            smt_int_vars,
+                            &arm_prems,
+                            context,
+                            arm.body.span,
+                        );
+                    }
+                    return;
+                }
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_branch: Some(eb),
+                } => {
+                    let mut cond_muts = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr_opt(cond, None, &mut cond_muts);
+                    if cond_muts.is_empty() {
+                        let mut then_env = env.clone();
+                        then_env.assume_expr(cond, None);
+                        let mut then_prems = smt_premises.to_vec();
+                        if self.expr_smt_encodable(cond) {
+                            then_prems.push((cond.as_ref().clone(), BTreeMap::new()));
+                        }
+                        let neg_cond = Expr {
+                            kind: ExprKind::Unary {
+                                op: UnOp::Not,
+                                expr: cond.clone(),
+                            },
+                            span: cond.span,
+                            id: Default::default(),
+                        };
+                        let mut else_env = env.clone();
+                        else_env.assume_expr(&neg_cond, None);
+                        let mut else_prems = smt_premises.to_vec();
+                        if self.expr_smt_encodable(&neg_cond) {
+                            else_prems.push((neg_cond, BTreeMap::new()));
+                        }
+                        if let Some(tt) = &then_block.tail {
+                            if then_block.stmts.is_empty() {
+                                self.check_expr_satisfies_type(
+                                    tt,
+                                    ty,
+                                    &then_env,
+                                    smt_int_vars,
+                                    &then_prems,
+                                    context,
+                                    tt.span,
+                                );
+                            }
+                        }
+                        self.check_expr_satisfies_type(
+                            eb,
+                            ty,
+                            &else_env,
+                            smt_int_vars,
+                            &else_prems,
+                            context,
+                            eb.span,
+                        );
+                    }
+                    return;
+                }
+                ExprKind::List(elems) if name == "List" && ty_args.len() == 1 => {
+                    for (idx, e) in elems.iter().enumerate() {
+                        self.check_expr_satisfies_type(
+                            e,
+                            &ty_args[0],
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            &format!("list element #{} of {}", idx, context),
+                            e.span,
+                        );
+                    }
+                    return;
+                }
+                ExprKind::Call { callee, args } => {
+                    let ctor_name: Option<(&str, Option<&str>)> = match &callee.kind {
+                        ExprKind::Ident(n) => Some((n.as_str(), None)),
+                        ExprKind::Field { target, field } => {
+                            if let ExprKind::Ident(en) = &target.kind {
+                                Some((field.as_str(), Some(en.as_str())))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((cname, qualifier)) = ctor_name {
+                        if name == "List" && ty_args.len() == 1 {
+                            if (cname == "list_filled"
+                                || (cname == "filled" && qualifier == Some("List"))
+                                || cname == "push")
+                                && args.len() == 2
+                            {
+                                self.check_expr_satisfies_type(
+                                    &args[1].value,
+                                    &ty_args[0],
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    &format!("element of {}", context),
+                                    args[1].value.span,
+                                );
+                                return;
+                            }
+                        } else if name == "Option" && ty_args.len() == 1 {
+                            if cname == "Some"
+                                && (qualifier.is_none() || qualifier == Some("Option"))
+                                && args.len() == 1
+                            {
+                                self.check_expr_satisfies_type(
+                                    &args[0].value,
+                                    &ty_args[0],
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    &format!("`Some` payload of {}", context),
+                                    args[0].value.span,
+                                );
+                                return;
+                            }
+                        } else if name == "Result" && ty_args.len() == 2 {
+                            if cname == "Ok"
+                                && (qualifier.is_none() || qualifier == Some("Result"))
+                                && args.len() == 1
+                            {
+                                self.check_expr_satisfies_type(
+                                    &args[0].value,
+                                    &ty_args[0],
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    &format!("`Ok` payload of {}", context),
+                                    args[0].value.span,
+                                );
+                                return;
+                            }
+                            if cname == "Err"
+                                && (qualifier.is_none() || qualifier == Some("Result"))
+                                && args.len() == 1
+                            {
+                                self.check_expr_satisfies_type(
+                                    &args[0].value,
+                                    &ty_args[1],
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    &format!("`Err` payload of {}", context),
+                                    args[0].value.span,
+                                );
+                                return;
+                            }
+                        } else if let Some(ed) = self.enums.get(name).cloned() {
+                            if ed.type_params.len() == ty_args.len()
+                                && (qualifier.is_none() || qualifier == Some(name.as_str()))
+                            {
+                                if let Some(var_decl) = ed.variants.iter().find(|v| v.name == cname) {
+                                    let tsubst: BTreeMap<String, TypeExpr> = ed
+                                        .type_params
+                                        .iter()
+                                        .cloned()
+                                        .zip(ty_args.iter().cloned())
+                                        .collect();
+                                    for (idx, (a, fdecl)) in
+                                        args.iter().zip(var_decl.fields.iter()).enumerate()
+                                    {
+                                        let inst_fty = subst_type_expr(&fdecl.ty, &tsubst);
+                                        self.check_expr_satisfies_type(
+                                            &a.value,
+                                            &inst_fty,
+                                            env,
+                                            smt_int_vars,
+                                            smt_premises,
+                                            &format!(
+                                                "`{}.{}` field #{} of {}",
+                                                name, cname, idx, context
+                                            ),
+                                            a.value.span,
+                                        );
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         // Check exact-width scalar range bounds (e.g. `let x UInt8 = 256` rejected at L0!)
         if let Some(sk) = ScalarKind::from_name(name) {
             if sk.is_int() && sk != ScalarKind::I64 {

@@ -807,6 +807,16 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
+                    self.check_unsealed_record_escape(
+                        e,
+                        active_mutate,
+                        var_types,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        "list/tuple literal element",
+                        e.span,
+                    );
                 }
             }
             ExprKind::ArrayRepeat { value, .. } => {
@@ -820,6 +830,16 @@ impl CheckerCtx {
                     mutable_vars,
                     active_mutate,
                     saw_return,
+                );
+                self.check_unsealed_record_escape(
+                    value,
+                    active_mutate,
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    "array repeat element",
+                    value.span,
                 );
             }
             ExprKind::Cast { expr: inner, ty } => {
@@ -1170,7 +1190,7 @@ impl CheckerCtx {
                     let def_fid = rec.span.file_id;
                     self.check_symbol_visible(name, def_fid, expr.span);
                 }
-                for (_, val) in fields {
+                for (fname_lit, val) in fields {
                     self.check_expr(
                         val,
                         cur_fn,
@@ -1181,6 +1201,16 @@ impl CheckerCtx {
                         mutable_vars,
                         active_mutate,
                         saw_return,
+                    );
+                    self.check_unsealed_record_escape(
+                        val,
+                        active_mutate,
+                        var_types,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        &format!("record `{}.{}` field initializer", name, fname_lit),
+                        val.span,
                     );
                 }
                 if let Some(rec) = self.records.get(name).cloned() {
@@ -1428,11 +1458,11 @@ impl CheckerCtx {
                 );
             }
             ExprKind::Loop { label, invariants, body } => {
-                if cur_fn.is_ghost {
+                if cur_fn.is_ghost || self.in_ghost {
                     self.diagnostics.push(Diagnostic {
                         code: "E0433".into(),
                         message: format!(
-                            "unbounded `loop` is forbidden inside `ghost` function/lemma `{}` (total correctness required)",
+                            "unbounded `loop` is forbidden inside `ghost`/proof context in `{}` (total correctness required)",
                             cur_fn.name
                         ),
                         span: expr.span,
@@ -3138,7 +3168,33 @@ impl CheckerCtx {
                     lambdas_checked = true;
                 } else if let Some(vi) = self.enum_variants.get(fname).cloned() {
                     self.check_variant_ctor_args(fname, &vi, args, var_types, expr.span);
+                    for a in args {
+                        self.check_unsealed_record_escape(
+                            &a.value,
+                            active_mutate,
+                            var_types,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            &format!("enum constructor `{}` argument", fname),
+                            a.value.span,
+                        );
+                    }
                 } else if let Some(b) = lookup_builtin(fname) {
+                    for a in args {
+                        if fname != "mutex_set" && fname != "mutex_new" {
+                            self.check_unsealed_record_escape(
+                                &a.value,
+                                active_mutate,
+                                var_types,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                &format!("builtin `{}` argument", fname),
+                                a.value.span,
+                            );
+                        }
+                    }
                     if is_firewalled_std_intrinsic(fname)
                         && self.cur_file_enforces_intrinsic_firewall(expr.span)
                     {
@@ -3158,7 +3214,37 @@ impl CheckerCtx {
                             self.check_spawn_closure_send(&arg0.value, fname, var_types);
                         }
                     }
-                    if fname == "mutex_set" && args.len() == 2 {
+                    if fname == "push" && args.len() == 2 {
+                        let lty = self.infer_expr_type(&args[0].value, var_types);
+                        if let TypeExpr::Named { name, args: la, .. } = self.resolve_base_type(&lty) {
+                            if name == "List" && la.len() == 1 {
+                                self.check_expr_satisfies_type(
+                                    &args[1].value,
+                                    &la[0],
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    &format!("element pushed to `{}`", lty.display_name()),
+                                    args[1].value.span,
+                                );
+                            }
+                        }
+                    } else if fname == "chan_send" && args.len() == 2 {
+                        let cty = self.infer_expr_type(&args[0].value, var_types);
+                        if let TypeExpr::Named { name, args: ca, .. } = self.resolve_base_type(&cty) {
+                            if name == "Channel" && ca.len() == 1 {
+                                self.check_expr_satisfies_type(
+                                    &args[1].value,
+                                    &ca[0],
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    &format!("value sent on `{}`", cty.display_name()),
+                                    args[1].value.span,
+                                );
+                            }
+                        }
+                    } else if fname == "mutex_set" && args.len() == 2 {
                         let mty = self.infer_expr_type(&args[0].value, var_types);
                         if let TypeExpr::Named { name, args: ma, .. } = self.resolve_base_type(&mty) {
                             if name == "Mutex" {

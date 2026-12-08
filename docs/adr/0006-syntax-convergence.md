@@ -29,7 +29,7 @@
 
 ## 3. 词法硬关键字瘦身：66 → 38（−42%）
 
-将上述 4 个已删死关键字与 24 个领域/契约局部词从 [lexer.rs](../../crates/taut-syntax/src/lexer.rs) 彻底移出，同时删除 [parser.rs](../../crates/taut-syntax/src/parser.rs) 中的 `contextual_ident_str` 恢复补丁：
+将上述 4 个已删死关键字与 24 个领域/契约局部词从 [lexer.rs](../../crates/taut-syntax/src/lexer.rs) 彻底移出，同时删除 [parser/mod.rs](../../crates/taut-syntax/src/parser/mod.rs) 中的 `contextual_ident_str` 恢复补丁：
 
 - **38 个核心硬关键字（纯通用语言核心）**：
   - 声明与模块：`import`, `as`, `pub`, `type`, `record`, `enum`, `interface`, `impl`, `fn`, `const`, `extern`, `union`（12）

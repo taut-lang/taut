@@ -90,7 +90,7 @@
           <pre><code>"hello"    f"qty={qty} avg={avg:.2f} hex=0x{code:04x}"    """multi-line text"""</code></pre>
           <p>Double-quoted strings accept escapes. Triple-quoted text can span lines and is dedented. An f-string embeds expressions with optional zero-libc format specifiers (<code>.Nf</code>/<code>.N</code> fixed-precision floats, <code>[0W]x</code>/<code>X</code>/<code>b</code>/<code>o</code>/<code>d</code> radix formatting, and <code>0W</code> zero-padded integers) and desugars cleanly across JIT, LLVM AOT, Wasm32, and MIR. A generated string containing Taut source remains text until a generator asks the compiler to parse it.</p>
         </div>
-        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/lexer.rs">Lexer</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Parser</a></p>
+        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/lexer.rs">Lexer</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/mod.rs">Parser</a></p>
       </section>
       <section class="guide-section" aria-labelledby="declarations">
         <h2 id="declarations">Declarations and types</h2>
@@ -150,7 +150,7 @@ interface IndexMut: Index { fn index_set(inout self, key Self.Key, val Self.Outp
 impl From[IoError] for AppError { pure fn from(e IoError) Self { AppError.Io(e.code) } }</code></pre>
           <p>Interfaces may declare supertrait bounds (<code>interface Ord: Eq</code>, <code>interface IndexMut: Index</code>; missing supertrait implementations fail with <code>E0501</code>), associated types, generic methods, contracts and default method bodies. Implementations can use <code>Self</code> in signatures and bodies (<code>Self { ... }</code>, <code>Self.from(...)</code>, <code>Self { ..self, ... }</code>), supply associated types (inherited automatically by sub-interfaces), or add inherent methods. Implementing <code>From[Src] for Dst</code> automatically enables <code>?</code> error conversion across <code>Result[T, Src]</code> &rarr; <code>Result[U, Dst]</code> and target-inferred <code>val.into()</code>. Receiver forms include <code>self</code> and <code>inout self</code>. Generic bounds select implementations statically (including supertrait methods). A <code>dyn</code> interface type permits dynamic calls. Duplicate implementations of the same interface for the same target type are rejected statically (<code>E0507</code>).</p>
         </div>
-        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Item &amp; Type grammar</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/modules_demo/app/main.taut">Package example</a></p>
+        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/items.rs">Item &amp; Type grammar</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/modules_demo/app/main.taut">Package example</a></p>
       </section>
       <section class="guide-section" aria-labelledby="expressions">
         <h2 id="expressions">Expressions and control flow</h2>
@@ -217,7 +217,7 @@ fn read_cfg(p Text) Result[Text, Text] / io[Fs] { … }
 phase(store) { … }</code></pre>
           <p>Both <code>await</code> forms produce the same AST node; N-way <code>select</code> and <code>AsyncIterator</code> coordinate concurrent tasks on the OS reactor. Fine-grained capability effects (<code>/ io[Fs, Net, ...]</code>) enforce least-privilege I/O, and lexical <code>phase(store)</code> blocks bound arena/generational-handle mutations without lifetime annotations.</p>
         </div>
-        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Statements, Expressions &amp; Patterns</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/systems_test.taut">Executable examples</a></p>
+        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/stmts.rs">Statements</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/exprs.rs">Expressions &amp; Patterns</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/systems_test.taut">Executable examples</a></p>
       </section>
       <section class="guide-section" aria-labelledby="verification">
         <h2 id="verification">Contracts and verification</h2>
@@ -252,7 +252,7 @@ exists i in 0..n: p(i)
 forall x Int where x &gt; 0 =&gt; q(x)</code></pre>
           <p>The range forms bind one index. The typed universal form accepts multiple binders and an optional guard. <code>@verify.lemma pure fn</code>, <code>ghost</code> fields/functions (<code>ghost field Type</code>, <code>ghost pure fn</code>), and <code>ghost { ... }</code> blocks express proof steps erased completely before codegen.</p>
         </div>
-        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/examples/refinements/advanced_verification.taut">Contract examples</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Alias parser</a> · <a href="https://github.com/taut-lang/taut/blob/main/std/core/ops.taut">Standard interfaces</a></p>
+        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/examples/refinements/advanced_verification.taut">Contract examples</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/items.rs">Alias parser</a> · <a href="https://github.com/taut-lang/taut/blob/main/std/core/ops.taut">Standard interfaces</a></p>
       </section>
       <section class="guide-section" aria-labelledby="metaprogramming">
         <h2 id="metaprogramming">Metaprogramming today</h2>
@@ -312,7 +312,7 @@ pub comptime fn verify_rules() { /* fns_with_attr, types_with_attr, callees_of, 
           </div>
 <!-- END AUTO-GENERATED:SYNTAX_ATTRS -->
         </div>
-        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser.rs">Macro syntax</a> · <a href="https://github.com/taut-lang/taut/tree/main/crates/taut-syntax/src/comptime">Expansion</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/modules_demo/app/main.taut">Working generators</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/derive.rs">Built-in derives</a></p>
+        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/exprs.rs">Macro syntax</a> · <a href="https://github.com/taut-lang/taut/tree/main/crates/taut-syntax/src/comptime">Expansion</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/modules_demo/app/main.taut">Working generators</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/derive.rs">Built-in derives</a></p>
       </section>
       <section class="guide-section" aria-labelledby="systems">
         <h2 id="systems">Systems and GPU programming</h2>
