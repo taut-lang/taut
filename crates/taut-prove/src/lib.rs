@@ -13,6 +13,7 @@ pub mod mir_verify;
 pub(crate) mod mir_verify_ext;
 pub mod modelcheck;
 pub mod proof_kernel;
+pub mod sep_logic;
 pub mod smt;
 pub mod sync_solver;
 pub mod tactic;

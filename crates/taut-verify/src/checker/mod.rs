@@ -300,6 +300,11 @@ pub(crate) fn check_program_with_options(
         ctx.diagnostics.extend(ghost_diags);
     }
 
+    // Iris-style Concurrent Separation Logic PCM / Atomic-Invariant Mask / Prophecy pass:
+    let (sep_diags, sep_proofs) = crate::sep_logic::check_program_sep_logic(program);
+    ctx.diagnostics.extend(sep_diags);
+    ctx.proofs.extend(sep_proofs);
+
     // Layer-3 Complete Formal Verification (`proof fn` & `proof { ... }` LCF tactics):
     // Strictly isolated behind `import std.proof` (or inside `std/proof/*.taut` itself) so Layer 0–1
     // code incurs zero complexity or syntax pollution. Every completed proof is independently

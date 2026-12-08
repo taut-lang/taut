@@ -12041,3 +12041,60 @@ pub proof fn unfinished(n Int)
             rep_inc.diagnostics
         );
     }
+
+    #[test]
+    fn milestone_k2_iris_sep_logic_pcm_invariants_and_prophecy() {
+        let prelude = r#"
+ghost fn new_prophecy() Int { 0 }
+ghost fn resolve_prophecy(p Int, v Int) {}
+ghost fn open_inv(name Text) {}
+ghost fn close_inv(name Text) {}
+ghost fn pcm_auth_new(name Text, init Int) {}
+ghost fn pcm_auth_fpu_add(name Text, delta Int) {}
+"#;
+        let ok_src = format!(
+            r#"{}
+pub fn atomic_inc(x Int) Int {{
+    ghost {{
+        let p = new_prophecy()
+        pcm_auth_new("ctr", 0)
+        open_inv("ctr_inv")
+        pcm_auth_fpu_add("ctr", 1)
+        resolve_prophecy(p, 1)
+        close_inv("ctr_inv")
+    }}
+    x + 1
+}}
+"#,
+            prelude
+        );
+        let rep_ok = check_program(&parse(&ok_src).expect("parse"));
+        assert!(rep_ok.ok, "valid Iris PCM+Invariant+Prophecy failed: {:?}", rep_ok.diagnostics);
+        assert!(
+            rep_ok
+                .proofs
+                .iter()
+                .any(|p| p.obligation.contains("Iris separation-logic")),
+            "expected Iris separation-logic proof record"
+        );
+
+        let bad_reent = format!(
+            r#"{}
+pub fn bad_reentrant(x Int) Int {{
+    ghost {{
+        open_inv("ctr_inv")
+        open_inv("ctr_inv")
+        close_inv("ctr_inv")
+    }}
+    x
+}}
+"#,
+            prelude
+        );
+        let rep_bad = check_program(&parse(&bad_reent).expect("parse"));
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0755"),
+            "re-entrant open_inv MUST fail with E0755: {:?}",
+            rep_bad.diagnostics
+        );
+    }
