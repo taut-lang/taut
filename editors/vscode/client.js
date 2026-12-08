@@ -7,6 +7,22 @@ const path = require('path');
 let client = null;
 let proofGoalsPanel = null;
 
+function formatCounterexampleHint(diag) {
+  if (!diag) return null;
+  if (diag.data && typeof diag.data === 'object' && diag.data.counterexample) {
+    const entries = Object.entries(diag.data.counterexample);
+    if (entries.length > 0) {
+      return `⚡ counterexample: ${entries.map(([k, v]) => `${k} = ${v}`).join(', ')}`;
+    }
+  }
+  const msg = String(diag.message || '');
+  const m = /counterexample:\s*([^\n]+)/i.exec(msg);
+  if (m && m[1] && m[1].trim()) {
+    return `⚡ counterexample: ${m[1].trim()}`;
+  }
+  return null;
+}
+
 function escapeHtml(raw) {
   return String(raw == null ? '' : raw)
     .replace(/&/g, '&amp;')
@@ -276,7 +292,47 @@ async function activate(context) {
   });
   context.subscriptions.push(showProofGoalsCmd);
 
+  const counterexampleDecoType = vscode.window.createTextEditorDecorationType({
+    after: {
+      margin: '0 0 0 1.5em',
+      color: new vscode.ThemeColor('editorWarning.foreground'),
+      fontStyle: 'italic',
+    },
+    isWholeLine: true,
+  });
+  context.subscriptions.push(counterexampleDecoType);
+
+  function refreshCounterexampleDecorations(editor) {
+    if (!editor || editor.document.languageId !== 'taut') {
+      return;
+    }
+    const diags = vscode.languages.getDiagnostics(editor.document.uri) || [];
+    const perLine = new Map();
+    for (const d of diags) {
+      const hint = formatCounterexampleHint(d);
+      if (!hint) continue;
+      const line = d.range && d.range.start ? d.range.start.line : 0;
+      if (!perLine.has(line)) {
+        perLine.set(line, hint);
+      }
+    }
+    const decos = [];
+    for (const [line, hint] of perLine.entries()) {
+      if (line >= 0 && line < editor.document.lineCount) {
+        const range = editor.document.lineAt(line).range;
+        decos.push({
+          range,
+          renderOptions: { after: { contentText: hint } },
+        });
+      }
+    }
+    editor.setDecorations(counterexampleDecoType, decos);
+  }
+
   context.subscriptions.push(
+    vscode.languages.onDidChangeDiagnostics(() => {
+      refreshCounterexampleDecorations(vscode.window.activeTextEditor);
+    }),
     vscode.window.onDidChangeTextEditorSelection((ev) => {
       if (ev.textEditor && ev.textEditor.document.languageId === 'taut') {
         scheduleRefreshProofGoals(ev.textEditor);
@@ -285,6 +341,7 @@ async function activate(context) {
     vscode.window.onDidChangeActiveTextEditor((ed) => {
       if (ed && ed.document.languageId === 'taut') {
         scheduleRefreshProofGoals(ed);
+        refreshCounterexampleDecorations(ed);
       }
     }),
     vscode.workspace.onDidChangeTextDocument((ev) => {
@@ -294,6 +351,7 @@ async function activate(context) {
       }
     })
   );
+  refreshCounterexampleDecorations(vscode.window.activeTextEditor);
 }
 
 async function deactivate() {
@@ -305,4 +363,10 @@ async function deactivate() {
   return c.stop();
 }
 
-module.exports = { activate, deactivate, resolveTautExecutable, renderProofGoalsHtml };
+module.exports = {
+  activate,
+  deactivate,
+  resolveTautExecutable,
+  renderProofGoalsHtml,
+  formatCounterexampleHint,
+};

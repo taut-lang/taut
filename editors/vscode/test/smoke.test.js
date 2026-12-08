@@ -333,11 +333,40 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
     assert.equal(endGoalResp.result.status, 'proved', `expected proved at end of proof block, got: ${JSON.stringify(endGoalResp.result)}`);
     assert.equal(endGoalResp.result.goals.length, 0);
 
-    const { renderProofGoalsHtml } = require('../client.js');
+    const { renderProofGoalsHtml, formatCounterexampleHint } = require('../client.js');
     const midHtml = renderProofGoalsHtml(midGoalResp.result);
     assert.ok(midHtml.includes('add_zero_r') && midHtml.includes('⊢'), 'mid-proof panel should show theorem and turnstile');
     const endHtml = renderProofGoalsHtml(endGoalResp.result);
     assert.ok(endHtml.includes('Q.E.D.'), 'completed proof panel should render Q.E.D. badge');
+
+    // Inline counterexample decoration formatting (structured LSP data + fallback message)
+    assert.equal(
+      formatCounterexampleHint({ data: { counterexample: { x: '-1', total: '0' } } }),
+      '⚡ counterexample: x = -1, total = 0'
+    );
+    assert.equal(
+      formatCounterexampleHint({ message: 'V1004 violated\n= counterexample: qty = 500, avail = 10' }),
+      '⚡ counterexample: qty = 500, avail = 10'
+    );
+
+    // Zero-dependency VSIX package builder verification
+    const { execFileSync } = require('node:child_process');
+    const os = require('node:os');
+    const tmpVsix = path.join(os.tmpdir(), `taut-vscode-smoke-${process.pid}.vsix`);
+    try {
+      const out = execFileSync(process.execPath, [path.join(EXT_DIR, 'scripts', 'build_vsix.mjs'), '--out', tmpVsix], {
+        encoding: 'utf8',
+      });
+      assert.ok(out.includes('Built VSIX package'), `unexpected vsix output: ${out}`);
+      const buf = fs.readFileSync(tmpVsix);
+      assert.equal(buf[0], 0x50); // 'P'
+      assert.equal(buf[1], 0x4b); // 'K'
+      assert.ok(buf.includes(Buffer.from('[Content_Types].xml')), 'VSIX must contain [Content_Types].xml');
+      assert.ok(buf.includes(Buffer.from('extension.vsixmanifest')), 'VSIX must contain extension.vsixmanifest');
+      assert.ok(buf.includes(Buffer.from('extension/client.js')), 'VSIX must contain extension/client.js');
+    } finally {
+      if (fs.existsSync(tmpVsix)) fs.unlinkSync(tmpVsix);
+    }
 
     // Shutdown + exit
     const shutP = rpc.waitFor((m) => m.id === 5);
