@@ -77,17 +77,17 @@ pub pure fn siphash13_bytes_raw(data Bytes, k0 Int, k1 Int) Int {
         v3 = v3 ^ m
         // 1 SipRound
         v0 = wrapping_add(v0, v1)
-        v1 = u64_rotl(v1, 13, 2251799813685247)
+        v1 = u64_rotl(v1, 13, 8191)
         v1 = v1 ^ v0
         v0 = u64_rotl(v0, 32, 4294967295)
         v2 = wrapping_add(v2, v3)
-        v3 = u64_rotl(v3, 16, 281474976710655)
+        v3 = u64_rotl(v3, 16, 65535)
         v3 = v3 ^ v2
         v0 = wrapping_add(v0, v3)
-        v3 = u64_rotl(v3, 21, 8796093022207)
+        v3 = u64_rotl(v3, 21, 2097151)
         v3 = v3 ^ v0
         v2 = wrapping_add(v2, v1)
-        v1 = u64_rotl(v1, 17, 140737488355327)
+        v1 = u64_rotl(v1, 17, 131071)
         v1 = v1 ^ v2
         v2 = u64_rotl(v2, 32, 4294967295)
         v0 = v0 ^ m
@@ -106,17 +106,17 @@ pub pure fn siphash13_bytes_raw(data Bytes, k0 Int, k1 Int) Int {
     v3 = v3 ^ b
     // 1 compression round
     v0 = wrapping_add(v0, v1)
-    v1 = u64_rotl(v1, 13, 2251799813685247)
+    v1 = u64_rotl(v1, 13, 8191)
     v1 = v1 ^ v0
     v0 = u64_rotl(v0, 32, 4294967295)
     v2 = wrapping_add(v2, v3)
-    v3 = u64_rotl(v3, 16, 281474976710655)
+    v3 = u64_rotl(v3, 16, 65535)
     v3 = v3 ^ v2
     v0 = wrapping_add(v0, v3)
-    v3 = u64_rotl(v3, 21, 8796093022207)
+    v3 = u64_rotl(v3, 21, 2097151)
     v3 = v3 ^ v0
     v2 = wrapping_add(v2, v1)
-    v1 = u64_rotl(v1, 17, 140737488355327)
+    v1 = u64_rotl(v1, 17, 131071)
     v1 = v1 ^ v2
     v2 = u64_rotl(v2, 32, 4294967295)
     v0 = v0 ^ b
@@ -125,17 +125,17 @@ pub pure fn siphash13_bytes_raw(data Bytes, k0 Int, k1 Int) Int {
     var r = 0
     while r < 3 {
         v0 = wrapping_add(v0, v1)
-        v1 = u64_rotl(v1, 13, 2251799813685247)
+        v1 = u64_rotl(v1, 13, 8191)
         v1 = v1 ^ v0
         v0 = u64_rotl(v0, 32, 4294967295)
         v2 = wrapping_add(v2, v3)
-        v3 = u64_rotl(v3, 16, 281474976710655)
+        v3 = u64_rotl(v3, 16, 65535)
         v3 = v3 ^ v2
         v0 = wrapping_add(v0, v3)
-        v3 = u64_rotl(v3, 21, 8796093022207)
+        v3 = u64_rotl(v3, 21, 2097151)
         v3 = v3 ^ v0
         v2 = wrapping_add(v2, v1)
-        v1 = u64_rotl(v1, 17, 140737488355327)
+        v1 = u64_rotl(v1, 17, 131071)
         v1 = v1 ^ v2
         v2 = u64_rotl(v2, 32, 4294967295)
         r += 1
