@@ -512,7 +512,7 @@ pub fn resolve_virtual_std_imports(prog: &mut Program) -> Result<(), String> {
             prog.source_files.resize(idx + 1, String::new());
         }
         if prog.source_files[idx].is_empty() {
-            prog.source_files[idx] = mod_prefix.to_string();
+            prog.source_files[idx] = format!("{}.taut", mod_prefix.replace('.', "/"));
         }
     }
     extra_items.extend(kept_items);
