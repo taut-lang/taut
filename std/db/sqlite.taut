@@ -66,12 +66,18 @@ pub pure fn sql_create_table_ddl(table Text, columns List[Text], check_constrain
 }
 
 pub fn sqlite_open(path Text) Result[SqliteDb, Text] {
+    if len(path) == 0 {
+        return Err("sqlite_open requires a non-empty path (or \":memory:\")")
+    }
     unsafe {
         let slot = raw_alloc(8) as MutPtr[MutPtr[CVoid]]
         let rc = sqlite3_open(text_cstr_ptr(path), slot) as Int
         let db = ptr_read(slot)
         raw_free(slot as MutPtr[UInt8], 8)
         if rc != SQLITE_OK || ptr_is_null(db) {
+            if !ptr_is_null(db) {
+                sqlite3_close(db)
+            }
             Err("sqlite3_open failed")
         } else {
             Ok(SqliteDb { raw = db, open_state = atomic_new(1) })
@@ -81,6 +87,12 @@ pub fn sqlite_open(path Text) Result[SqliteDb, Text] {
 
 impl SqliteDb {
     pub fn exec(self, sql Text) Result[Int, Text] {
+        if !self.is_open() {
+            return Err("sqlite3 database is closed")
+        }
+        if len(sql) == 0 {
+            return Err("sqlite3_exec requires non-empty SQL")
+        }
         unsafe {
             let null_cb = null_ptr[CVoid]() as Ptr[CVoid]
             let null_arg = null_ptr[CVoid]()
@@ -95,6 +107,12 @@ impl SqliteDb {
     }
 
     pub fn query_int(self, sql Text) Result[Int, Text] {
+        if !self.is_open() {
+            return Err("sqlite3 database is closed")
+        }
+        if len(sql) == 0 {
+            return Err("sqlite3 query_int requires non-empty SQL")
+        }
         unsafe {
             let stmt_slot = raw_alloc(8) as MutPtr[MutPtr[CVoid]]
             let null_tail = null_ptr[Ptr[UInt8]]()
@@ -116,6 +134,12 @@ impl SqliteDb {
     }
 
     pub fn query_text(self, sql Text) Result[Text, Text] {
+        if !self.is_open() {
+            return Err("sqlite3 database is closed")
+        }
+        if len(sql) == 0 {
+            return Err("sqlite3 query_text requires non-empty SQL")
+        }
         unsafe {
             let stmt_slot = raw_alloc(8) as MutPtr[MutPtr[CVoid]]
             let null_tail = null_ptr[Ptr[UInt8]]()

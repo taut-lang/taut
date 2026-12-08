@@ -98,6 +98,8 @@ pub const SEEK_START   Int = 0
 pub const SEEK_CURRENT Int = 1
 pub const SEEK_END     Int = 2
 
+pub type SeekWhence = Int where 0 <= self && self <= 2
+
 /// Streaming binary file handle (`open`, `read`, `write`, `seek`, `flush`, `close`)
 /// with deterministic RAII `Drop` automatic close and double-close protection.
 pub record File {
@@ -107,6 +109,9 @@ pub record File {
 
 impl File {
     pub fn open(path Text, mode Text = "r") Result[File, FsError] {
+        if len(path) == 0 {
+            return Err(IoFailure("file path must not be empty"))
+        }
         let h = sys_fs_open(path, mode)
         if h < 0 {
             return Err(IoFailure("failed to open `" ++ path ++ "` with mode `" ++ mode ++ "`"))
@@ -119,10 +124,16 @@ impl File {
     }
 
     pub fn read(self, max_bytes Int) Bytes {
+        if !self.is_open() || max_bytes <= 0 {
+            return bytes_new(0)
+        }
         sys_fs_read_bytes(self.fd, max_bytes)
     }
 
     pub fn write(self, data Bytes) Result[Int, FsError] {
+        if !self.is_open() {
+            return Err(IoFailure("file handle is closed"))
+        }
         let n = sys_fs_write_bytes(self.fd, data)
         if n < 0 {
             return Err(IoFailure("file write failed"))
@@ -131,6 +142,12 @@ impl File {
     }
 
     pub fn seek(self, offset Int, whence Int) Result[Int, FsError] {
+        if !self.is_open() {
+            return Err(IoFailure("file handle is closed"))
+        }
+        if whence < SEEK_START || whence > SEEK_END {
+            return Err(IoFailure("invalid seek whence (must be 0..=2)"))
+        }
         let pos = sys_fs_seek(self.fd, offset, whence)
         if pos < 0 {
             return Err(IoFailure("file seek failed"))
@@ -138,7 +155,14 @@ impl File {
         Ok(pos)
     }
 
+    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError] {
+        self.seek(offset, whence)
+    }
+
     pub fn flush(self) Bool {
+        if !self.is_open() {
+            return false
+        }
         sys_fs_flush(self.fd)
     }
 
@@ -158,6 +182,9 @@ impl ops.ByteReader for File {
 
 impl ops.ByteWriter for File {
     fn write_bytes(self, data Bytes) Int {
+        if !self.is_open() {
+            return -1
+        }
         sys_fs_write_bytes(self.fd, data)
     }
 }
