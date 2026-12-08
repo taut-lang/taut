@@ -953,6 +953,32 @@ fn is_tree_reduce_disjoint(
         } else {
             return false;
         };
+        // 3. Bit-masked / modulo-bounded write index `w = x & mask` (in `[0, mask]`) or `x % m`
+        //    vs shifted read `w + c` with `c > mask` (or `c >= m`) — ranges `[0, mask]` and
+        //    `[c, c + mask]` are strictly disjoint across all threads!
+        if let SymIdx::Const(c) = step
+            && *c > 0
+        {
+            match w {
+                SymIdx::Bit(BinOp::BitAnd, _, mask) => {
+                    if let SymIdx::Const(m) = peel_cast(mask)
+                        && *m >= 0
+                        && *c > *m
+                    {
+                        return true;
+                    }
+                }
+                SymIdx::Mod(_, modulus) => {
+                    if let SymIdx::Const(m) = peel_cast(modulus)
+                        && *m > 0
+                        && *c >= *m
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
         for (lhs, bound) in upper_bounds {
             let pl = peel_cast(lhs);
             let pbound = peel_cast(bound);
@@ -1227,7 +1253,9 @@ impl<'a> KernelCheckState<'a> {
                     let lane = single
                         || matches!(
                             side,
-                            SymIdx::Bit(BinOp::BitAnd, lhs, _) | SymIdx::Mod(lhs, _)
+                            SymIdx::Bit(BinOp::BitAnd | BinOp::Shr, lhs, _)
+                                | SymIdx::Mod(lhs, _)
+                                | SymIdx::Div(lhs, _)
                                 if sym_coord_presence(lhs).1
                         );
                     return (single, lane, Vec::new());
@@ -1490,7 +1518,16 @@ impl<'a> KernelCheckState<'a> {
                         .sym_store
                         .get(&id)
                         .cloned()
-                        .unwrap_or_else(|| SymIdx::Var(id, s.clone()));
+                        .unwrap_or_else(|| {
+                            if varies {
+                                SymIdx::Opaque {
+                                    has_global: false,
+                                    has_local: true,
+                                }
+                            } else {
+                                SymIdx::Var(id, s.clone())
+                            }
+                        });
                     (varies, sym)
                 } else {
                     (false, SymIdx::Var(usize::MAX, s.clone()))
@@ -1515,6 +1552,8 @@ impl<'a> KernelCheckState<'a> {
                             } else {
                                 self.barrier_epoch += 1;
                             }
+                        } else if fname == "gpu_simd_barrier" {
+                            self.barrier_epoch += 1;
                         } else if !is_known_safe_kernel_builtin(fname) {
                             self.mark_barrier_unproved(format!(
                                 "unanalyzed call to `{}` at line {}",

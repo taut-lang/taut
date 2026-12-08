@@ -1008,11 +1008,13 @@ pub fn k_flash_attn_d64_mma(
                 let pv = gpu_exp(vs - new_m)
                 let rsum = gpu_simd_sum(pv)
                 if a < 0.999999 { need_r = 1 }
+                gpu_simd_barrier()
                 if lane == 0 {
                     sh_ml[ml_b + r] = new_m
                     sh_ml[ml_b + 8 + r] = sh_ml[ml_b + 8 + r] * a + rsum
                     sh_ml[ml_b + 16 + r] = a
                 }
+                gpu_simd_barrier()
                 sh_p[my_p + r * 32 + lane] = pv as Float16
                 r += 1
             }
@@ -1178,6 +1180,7 @@ pub fn k_softmax_rows_f16(inout x List[Float16], p GpuParams) {
         }
         gpu_barrier()
         let rmax = sh[8]
+        gpu_barrier()
 
         var sm Float32 = 0.0
         var j = tid
@@ -1744,6 +1747,7 @@ pub fn k_adalayernorm_f32(
         }
         gpu_barrier()
         let mean = sh[8]
+        gpu_barrier()
 
         var s2 Float32 = 0.0
         var j = tid
@@ -2140,6 +2144,7 @@ pub fn k_adain_stats_f32(
         }
         gpu_barrier()
         let mean = sh[lane]
+        gpu_barrier()
 
         var s2 Float32 = 0.0
         if c < c_dim {
