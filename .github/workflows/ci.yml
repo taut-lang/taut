@@ -135,7 +135,7 @@ jobs:
           bash tests/gpu/check_cross_target.sh
           bash tests/targets/check_riscv64.sh
           bash tests/targets/check_freestanding.sh
-          bash tests/targets/check_all_targets.sh
+          REQUIRE_RUNTIME_EXEC=1 bash tests/targets/check_all_targets.sh
       - name: Execute one- and two-layer graphs through Cranelift and LLVM
         run: python3 tests/gpu/check_mlp.py --expect cpu
       - name: Check tensor reference results in JIT and LLVM AOT

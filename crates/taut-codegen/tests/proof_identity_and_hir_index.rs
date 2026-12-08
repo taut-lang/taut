@@ -6,7 +6,10 @@
 //! 5. Complete Typed HIR vertical slice for `Index` / `IndexMut` (generic receivers, side-effectful indices
 //!    evaluated strictly once, nested writebacks `a[i][j] += v` & `xs[i].push(v)`) with 3-way MIR/JIT/AOT parity.
 
+use std::sync::Mutex;
 use taut_codegen::JitProgram;
+
+static PERCEUS_JIT_TEST_LOCK: Mutex<()> = Mutex::new(());
 use taut_llvm::llvm_aot::{
     BuildOptions, compile_with_options, emit_llvm_ir_with_build_options,
 };
@@ -509,17 +512,20 @@ pub fn main() Int {
         "MIR result mismatch"
     );
 
-    // 2. Cranelift JIT (consuming exact same VerifiedHir)
-    taut_rt::perceus::reset_stats();
-    let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
-        .expect("JIT compile");
-    let jit_val = jit.call_0("run_slice").expect("JIT exec");
-    assert_eq!(jit_val, expected, "JIT result mismatch");
-    assert_eq!(
-        taut_rt::perceus::snapshot_stats().live_objects,
-        0,
-        "JIT Index/IndexMut vertical slice must have 0 Perceus leaks"
-    );
+    // 2. Cranelift JIT (consuming exact same VerifiedHir; serialize global Perceus counters)
+    {
+        let _perceus_guard = PERCEUS_JIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_rt::perceus::reset_stats();
+        let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
+            .expect("JIT compile");
+        let jit_val = jit.call_0("run_slice").expect("JIT exec");
+        assert_eq!(jit_val, expected, "JIT result mismatch");
+        assert_eq!(
+            taut_rt::perceus::snapshot_stats().live_objects,
+            0,
+            "JIT Index/IndexMut vertical slice must have 0 Perceus leaks"
+        );
+    }
 
     // 3. LLVM AOT native binary (consuming exact same VerifiedHir + ProofSet)
     let tmp_bin = std::env::temp_dir().join(format!(
@@ -647,9 +653,12 @@ pub fn main() {
         "Int(42)"
     );
 
-    taut_rt::perceus::reset_stats();
-    let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
-        .expect("JIT");
-    assert_eq!(jit.call_0("run_calls").expect("JIT exec"), 42);
-    assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+    {
+        let _perceus_guard = PERCEUS_JIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_rt::perceus::reset_stats();
+        let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
+            .expect("JIT");
+        assert_eq!(jit.call_0("run_calls").expect("JIT exec"), 42);
+        assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+    }
 }
