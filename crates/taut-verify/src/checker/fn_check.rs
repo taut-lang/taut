@@ -3684,7 +3684,28 @@ impl CheckerCtx {
                                 linear_eqs: env.linear_eqs.clone(),
                                 ..Default::default()
                             };
-                            next_lin_env.apply_linear_assign(vname, &new_expr, None);
+                            let is_self_push = matches!(
+                                &new_expr.kind,
+                                ExprKind::Call { callee, args }
+                                    if matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "push")
+                                        && args.len() == 2
+                                        && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == vname)
+                            );
+                            if is_self_push {
+                                let lk = format!("__len__{}", vname);
+                                let inc_expr = Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Add,
+                                        left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span: *span, id: Default::default() }),
+                                        right: Box::new(Expr { kind: ExprKind::Int(1), span: *span, id: Default::default() }),
+                                    },
+                                    span: *span,
+                                    id: Default::default(),
+                                };
+                                next_lin_env.apply_linear_assign(&lk, &inc_expr, None);
+                            } else {
+                                next_lin_env.apply_linear_assign(vname, &new_expr, None);
+                            }
 
                             // Wipe stale L0 facts for `vname` (and `vname.*`) BEFORE writing post-assignment facts!
                             // Without this, `var x = 1.0; x = y` leaves `x` in `finite_floats` and `floats`!

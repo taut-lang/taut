@@ -297,6 +297,19 @@ impl CheckerCtx {
                             q.declare_int(rlk.clone());
                             q.declare_int(slk.clone());
                             q.premises.push(format!("(= {} {})", rlk, slk));
+                            if f.ret_ty.as_ref().is_some_and(|rt| {
+                                matches!(
+                                    self.resolve_base_type(rt),
+                                    TypeExpr::Named { name, .. }
+                                        if matches!(name.as_str(), "List" | "Array" | "Bytes")
+                                )
+                            }) {
+                                let rak = format!("__arr__{}", ret_sym);
+                                let sak = format!("__arr__{}", fp.replace('.', "__"));
+                                q.declare_int_array(rak.clone());
+                                q.declare_int_array(sak.clone());
+                                q.premises.push(format!("(= {} {})", rak, sak));
+                            }
                         } else if let Some(crs) = self
                             .cur_call_ret_syms
                             .get(&(te.span.start, te.span.end))
@@ -306,6 +319,19 @@ impl CheckerCtx {
                             q.declare_int(rlk.clone());
                             q.declare_int(slk.clone());
                             q.premises.push(format!("(= {} {})", rlk, slk));
+                            if f.ret_ty.as_ref().is_some_and(|rt| {
+                                matches!(
+                                    self.resolve_base_type(rt),
+                                    TypeExpr::Named { name, .. }
+                                        if matches!(name.as_str(), "List" | "Array" | "Bytes")
+                                )
+                            }) {
+                                let rak = format!("__arr__{}", ret_sym);
+                                let sak = format!("__arr__{}", crs);
+                                q.declare_int_array(rak.clone());
+                                q.declare_int_array(sak.clone());
+                                q.premises.push(format!("(= {} {})", rak, sak));
+                            }
                             if q.is_expr_declared(
                                 &Expr {
                                     kind: ExprKind::Ident(crs.clone()),
