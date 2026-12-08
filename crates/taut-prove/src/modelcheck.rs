@@ -1291,6 +1291,7 @@ fn synthesize_record_where_helpers(program: &Program, target_records: &BTreeSet<
                     effects: Vec::new(),
                     requires: Vec::new(),
                     ensures: Vec::new(),
+                    decreases: Vec::new(),
                     body: Block {
                         stmts,
                         tail: Some(Box::new(wexpr.clone())),

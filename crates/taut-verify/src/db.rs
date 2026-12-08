@@ -85,11 +85,12 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
         effects,
         requires,
         ensures,
+        decreases,
         body: _,
         span: _,
     } = f;
     out.push_str(&format!(
-        "fn:{}:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+        "fn:{}:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
         is_pub,
         is_pub_pkg,
         is_pure,
@@ -108,6 +109,7 @@ fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
         effects,
         requires,
         ensures,
+        decreases,
     ));
 }
 

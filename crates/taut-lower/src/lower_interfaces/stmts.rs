@@ -202,7 +202,7 @@ impl LowerCtx {
                     }
                 }
                 Stmt::Assert { cond, proof, span } => {
-                    if proof.is_none() {
+                    if proof.is_none() && !matches!(cond.kind, ExprKind::Block(_)) {
                         stmts.push(Stmt::Assert {
                             cond: self.lower_expr(cond, var_types, ret_ty, None),
                             proof: None,
@@ -1358,6 +1358,7 @@ impl LowerCtx {
             effects: vec![],
             requires: vec![],
             ensures: vec![],
+            decreases: vec![],
             body: Block {
                 stmts: fn_stmts,
                 tail: lowered_body_tail,

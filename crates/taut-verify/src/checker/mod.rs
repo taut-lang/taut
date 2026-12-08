@@ -2,12 +2,18 @@ mod builtin_methods;
 mod contracts;
 mod diag_polish;
 mod exprs;
+mod exprs_calls;
+mod exprs_patterns;
 mod fn_check;
+mod fn_check_induction;
+mod fn_check_loops;
 mod helpers;
 mod layer3;
 mod modifies;
 mod purity_ghost;
 mod types;
+
+use fn_check_loops::*;
 
 pub use diag_polish::emit_repro_test_from_diagnostics;
 use diag_polish::polish_diagnostics_for_program;
@@ -295,6 +301,12 @@ pub fn check_program_with_options(
     bypass_fn_cache: bool,
 ) -> CheckReport {
     let mut ctx = CheckerCtx::new(program);
+    // Run Layer-3 Complete Formal Verification (Iris separation logic + De Bruijn LCF tactics)
+    // FIRST so only kernel-verified `proof fn` theorems are eligible for Layer-3 -> Layer-1
+    // bridging (strictly Fail-Closed against broken/unverified proofs!).
+    let l3_out = layer3::run_layer3_verification(program, &mut ctx.diagnostics, &mut ctx.proofs);
+    ctx.verified_layer3_proof_fns = Arc::new(l3_out.verified_proof_fns);
+
     ctx.check_all_with_options(program, force_serial, bypass_fn_cache);
     ctx.check_generic_instantiation_proofs();
 
@@ -302,16 +314,13 @@ pub fn check_program_with_options(
     // ensures `ghost` record fields cannot influence production branches, loops, non-ghost writes,
     // return values, or side effects before Cranelift/LLVM runtime layout erasure, and attaches
     // the verified erasure plan to `VerifiedHir` so `taut-lower` stays decoupled from `taut-verify`.
-    let (ghost_diags, ghost_plan) = crate::ghost::analyze_ghost_fields(program);
+    let (ghost_diags, mut ghost_plan) = crate::ghost::analyze_ghost_fields(program);
+    ghost_plan.erased_spec_fns.extend(l3_out.erased_spec_fns);
     if ghost_diags.is_empty() {
         ctx.hir.ghost_plan = Some(ghost_plan);
     } else {
         ctx.diagnostics.extend(ghost_diags);
     }
-
-    // Layer-3 Complete Formal Verification (Iris separation logic + De Bruijn LCF tactics),
-    // unified onto `VerifiedHir` for guaranteed 0-byte runtime erasure.
-    layer3::run_layer3_verification(program, &mut ctx.hir, &mut ctx.diagnostics, &mut ctx.proofs);
     let mut f64_shader_items = BTreeSet::new();
     for item in &program.items {
         match item {
@@ -702,6 +711,8 @@ struct CheckerCtx {
     recursive_sccs: Arc<BTreeMap<String, usize>>,
     cur_fn_name: Option<String>,
     cur_fn_span: Option<Span>,
+    /// Active function's explicit `decreases` clauses: `(original_measure_expr, entry_snapshot_var)`.
+    cur_fn_decreases: Vec<(Expr, String)>,
     cur_adt_vars: BTreeMap<String, String>,
     /// Strict structural ADT subterm relation within active `match` arms: `subterm_var -> parent_var`.
     cur_adt_subterms: BTreeMap<String, String>,
@@ -724,6 +735,8 @@ struct CheckerCtx {
     inferred_pure_fns: Arc<BTreeSet<String>>,
     /// Functions automatically classified as ghost-only (0-byte erased at runtime).
     inferred_ghost_fns: Arc<BTreeSet<String>>,
+    /// Layer-3 `proof fn` names whose De Bruijn LCF proof scripts succeeded (eligible for L3->L1 bridging).
+    verified_layer3_proof_fns: Arc<BTreeSet<String>>,
     /// Local variables declared inside the current ghost / scoped `assert { ... }` block.
     cur_ghost_local_vars: BTreeSet<String>,
     /// Active auto-`mutate` target (`inout self` on an invariant-bearing record inside `impl T`).
@@ -1167,6 +1180,7 @@ fn iface_method_to_fn_decl_with_assoc(
         effects: Vec::new(),
         requires: m.requires.clone(),
         ensures: m.ensures.clone(),
+        decreases: Vec::new(),
         body: m.default_body.clone().unwrap_or(Block {
             stmts: vec![],
             tail: None,
@@ -1838,6 +1852,7 @@ impl CheckerCtx {
             recursive_sccs,
             cur_fn_name: None,
             cur_fn_span: None,
+            cur_fn_decreases: Vec::new(),
             cur_adt_vars: BTreeMap::new(),
             cur_adt_subterms: BTreeMap::new(),
             no_heap_fns: Arc::new(no_heap_fns),
@@ -1853,6 +1868,7 @@ impl CheckerCtx {
             fn_overloads: Arc::new(fn_overloads),
             inferred_pure_fns: Arc::new(inferred_pure_fns),
             inferred_ghost_fns: Arc::new(inferred_ghost_fns),
+            verified_layer3_proof_fns: Arc::new(BTreeSet::new()),
             cur_ghost_local_vars: BTreeSet::new(),
             cur_auto_mutate_self: None,
             fn_modifies: Arc::new(compute_program_fn_modifies(program)),
@@ -1936,6 +1952,7 @@ impl CheckerCtx {
             recursive_sccs: Arc::clone(&self.recursive_sccs),
             cur_fn_name: None,
             cur_fn_span: None,
+            cur_fn_decreases: Vec::new(),
             cur_adt_vars: BTreeMap::new(),
             cur_adt_subterms: BTreeMap::new(),
             no_heap_fns: Arc::clone(&self.no_heap_fns),
@@ -1951,6 +1968,7 @@ impl CheckerCtx {
             fn_overloads: Arc::clone(&self.fn_overloads),
             inferred_pure_fns: Arc::clone(&self.inferred_pure_fns),
             inferred_ghost_fns: Arc::clone(&self.inferred_ghost_fns),
+            verified_layer3_proof_fns: Arc::clone(&self.verified_layer3_proof_fns),
             cur_ghost_local_vars: BTreeSet::new(),
             cur_auto_mutate_self: None,
             fn_modifies: Arc::clone(&self.fn_modifies),
@@ -2877,7 +2895,7 @@ impl CheckerCtx {
             })
             .collect();
         if phase1_fns.len() > 1 {
-            phase1_fns = fn_check::sort_phase1_pure_fns_bottom_up(phase1_fns);
+            phase1_fns = fn_check_loops::sort_phase1_pure_fns_bottom_up(phase1_fns);
         }
         for f in phase1_fns {
             self.check_fn(f);

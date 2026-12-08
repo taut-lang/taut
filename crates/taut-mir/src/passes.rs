@@ -1,0 +1,1070 @@
+use super::*;
+
+/// Backward liveness & Last-Use Move pass over SSA basic blocks.
+/// Conservatively bails out if `mf` contains any `MirInst::Unsupported` (incomplete MIR).
+pub fn run_last_use_move_pass(
+    mf: &mut MirFunction,
+    non_movable: &BTreeSet<String>,
+    dup_nodes: &BTreeSet<NodeId>,
+) {
+    let n = mf.blocks.len();
+    if n == 0 || has_unsupported_inst(mf) {
+        mf.last_use_move_nodes.clear();
+        return;
+    }
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut gen_sets: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut kill_sets: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    for (bi, bb) in mf.blocks.iter().enumerate() {
+        for (target, _) in verify::terminator_edges(&bb.term) {
+            succs[bi].push(target.0 as usize);
+        }
+        let mut killed = BTreeSet::new();
+        for inst in &bb.insts {
+            match inst {
+                MirInst::LoadLocal { name, .. } => {
+                    if !killed.contains(name) {
+                        gen_sets[bi].insert(name.clone());
+                    }
+                }
+                MirInst::StoreIndex { target, .. } => {
+                    if !killed.contains(target) {
+                        gen_sets[bi].insert(target.clone());
+                    }
+                }
+                MirInst::StoreLocal { name, .. } => {
+                    killed.insert(name.clone());
+                }
+                _ => {}
+            }
+        }
+        kill_sets[bi] = killed;
+    }
+
+    let mut live_in: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut live_out: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bi in (0..n).rev() {
+            let mut out = BTreeSet::new();
+            for &s in &succs[bi] {
+                if s < n {
+                    out.extend(live_in[s].iter().cloned());
+                }
+            }
+            let mut inn = gen_sets[bi].clone();
+            for v in &out {
+                if !kill_sets[bi].contains(v) {
+                    inn.insert(v.clone());
+                }
+            }
+            if out != live_out[bi] || inn != live_in[bi] {
+                live_out[bi] = out;
+                live_in[bi] = inn;
+                changed = true;
+            }
+        }
+    }
+
+    let mut last_use_nodes = BTreeSet::new();
+    for (bi, bb) in mf.blocks.iter_mut().enumerate() {
+        let mut live = live_out[bi].clone();
+        for inst in bb.insts.iter_mut().rev() {
+            match inst {
+                MirInst::StoreLocal { name, .. } => {
+                    live.remove(name);
+                }
+                MirInst::StoreIndex { target, .. } => {
+                    live.insert(target.clone());
+                }
+                MirInst::LoadLocal { name, is_last_use_move, node_id, .. } => {
+                    if !live.contains(name)
+                        && node_id.is_valid()
+                        && !non_movable.contains(name)
+                        && !dup_nodes.contains(node_id)
+                    {
+                        *is_last_use_move = true;
+                        last_use_nodes.insert(*node_id);
+                    }
+                    live.insert(name.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    mf.last_use_move_nodes = last_use_nodes;
+}
+
+/// SSA Constant Folding pass: folds pure integer arithmetic/comparison `BinOp`s on constant operands.
+pub fn run_const_fold_pass(mf: &mut MirFunction) {
+    let mut const_ints: BTreeMap<MirVal, i64> = BTreeMap::new();
+    let mut folded = 0usize;
+    for bb in &mut mf.blocks {
+        for inst in &mut bb.insts {
+            match inst {
+                MirInst::ConstInt { dst, val } => {
+                    const_ints.insert(*dst, *val);
+                }
+                MirInst::BinOp { dst, op, lhs, rhs, .. } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(lhs), const_ints.get(rhs)) {
+                        let dst_v = *dst;
+                        let folded_inst = match op.as_str() {
+                            "Add" | "+" => a.checked_add(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
+                            "Sub" | "-" => a.checked_sub(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
+                            "Mul" | "*" => a.checked_mul(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
+                            "Div" | "/" if b != 0 => a.checked_div(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
+                            "Mod" | "%" if b != 0 => a.checked_rem(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
+                            "Eq" | "==" => Some(MirInst::ConstBool { dst: dst_v, val: a == b }),
+                            "Ne" | "!=" => Some(MirInst::ConstBool { dst: dst_v, val: a != b }),
+                            "Lt" | "<" => Some(MirInst::ConstBool { dst: dst_v, val: a < b }),
+                            "Le" | "<=" => Some(MirInst::ConstBool { dst: dst_v, val: a <= b }),
+                            "Gt" | ">" => Some(MirInst::ConstBool { dst: dst_v, val: a > b }),
+                            "Ge" | ">=" => Some(MirInst::ConstBool { dst: dst_v, val: a >= b }),
+                            _ => None,
+                        };
+                        if let Some(new_inst) = folded_inst {
+                            if let MirInst::ConstInt { val, .. } = new_inst {
+                                const_ints.insert(dst_v, val);
+                            }
+                            *inst = new_inst;
+                            folded += 1;
+                        }
+                    }
+                }
+                MirInst::CastInt { dst, operand, bits, signed } => {
+                    if let Some(&a) = const_ints.get(operand) {
+                        if let Ok(v) = eval_cast_int(a, *bits, *signed) {
+                            let dst_v = *dst;
+                            const_ints.insert(dst_v, v);
+                            *inst = MirInst::ConstInt { dst: dst_v, val: v };
+                            folded += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    mf.folded_constants = folded;
+}
+
+/// SSA Dead Code Elimination pass: removes unused pure `Const*` / `UnaryOp` / `BinOp` / `FieldLoad` instructions.
+pub fn run_dce_pass(mf: &mut MirFunction) {
+    let mut removed = 0usize;
+    loop {
+        let mut used: BTreeSet<MirVal> = BTreeSet::new();
+        for bb in &mf.blocks {
+            for inst in &bb.insts {
+                for u in verify::inst_uses(inst) {
+                    used.insert(u);
+                }
+            }
+            match &bb.term {
+                MirTerminator::Jump { args, .. } => {
+                    for a in args {
+                        used.insert(*a);
+                    }
+                }
+                MirTerminator::Branch { cond, then_args, else_args, .. } => {
+                    used.insert(*cond);
+                    for a in then_args.iter().chain(else_args.iter()) {
+                        used.insert(*a);
+                    }
+                }
+                MirTerminator::Return(Some(v)) => {
+                    used.insert(*v);
+                }
+                _ => {}
+            }
+        }
+        let mut pass_removed = 0usize;
+        for bb in &mut mf.blocks {
+            let before = bb.insts.len();
+            bb.insts.retain(|inst| match inst {
+                MirInst::ConstInt { dst, .. }
+                | MirInst::ConstFloat { dst, .. }
+                | MirInst::ConstBool { dst, .. }
+                | MirInst::ConstText { dst, .. }
+                | MirInst::ConstUnit { dst }
+                | MirInst::UnaryOp { dst, .. }
+                | MirInst::BinOp { dst, .. }
+                | MirInst::CastInt { dst, .. }
+                | MirInst::FieldLoad { dst, .. }
+                | MirInst::FieldStore { dst, .. } => used.contains(dst),
+                _ => true,
+            });
+            pass_removed += before - bb.insts.len();
+        }
+        removed += pass_removed;
+        if pass_removed == 0 {
+            break;
+        }
+    }
+    mf.dce_removed = removed;
+}
+
+/// FBIP (Functional But In-Place) Drop-Reuse Pairing pass.
+/// Conservatively bails out if `mf` contains any `MirInst::Unsupported` (incomplete MIR).
+pub fn run_fbip_reuse_pass(mf: &mut MirFunction) {
+    if has_unsupported_inst(mf) {
+        mf.fbip_reuse_pairs.clear();
+        return;
+    }
+    let mut local_record_ty: BTreeMap<String, String> = BTreeMap::new();
+    for (pname, pty) in &mf.params {
+        local_record_ty.insert(pname.clone(), pty.clone());
+    }
+    let mut val_record_ty: BTreeMap<MirVal, String> = BTreeMap::new();
+    for bb in &mf.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::AllocRecord { dst, record, .. } => {
+                    val_record_ty.insert(*dst, record.clone());
+                }
+                MirInst::LoadLocal { dst, name, .. } => {
+                    if let Some(rt) = local_record_ty.get(name) {
+                        val_record_ty.insert(*dst, rt.clone());
+                    }
+                }
+                MirInst::FieldStore { dst, target, .. } => {
+                    if let Some(rt) = val_record_ty.get(target).cloned() {
+                        val_record_ty.insert(*dst, rt);
+                    }
+                }
+                MirInst::StoreLocal { name, val } => {
+                    if let Some(rt) = val_record_ty.get(val) {
+                        local_record_ty.insert(name.clone(), rt.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut pairs = BTreeMap::new();
+    for (bi, bb) in mf.blocks.iter_mut().enumerate() {
+        let mut free_by_record: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (ii, inst) in bb.insts.iter_mut().enumerate() {
+            match inst {
+                MirInst::LoadLocal { name, is_last_use_move: true, .. } => {
+                    if let Some(rty) = local_record_ty.get(name) {
+                        let q = free_by_record.entry(rty.clone()).or_default();
+                        if !q.contains(name) {
+                            q.push(name.clone());
+                        }
+                    }
+                }
+                MirInst::AllocRecord { record, stack_promoted: false, reuse_from, .. } => {
+                    if let Some(q) = free_by_record.get_mut(record) {
+                        if let Some(donor) = q.pop() {
+                            *reuse_from = Some(donor.clone());
+                            pairs.insert((bi, ii), donor);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    mf.fbip_reuse_pairs = pairs;
+}
+
+fn fmt_edge_args(args: &[MirVal]) -> String {
+    if args.is_empty() {
+        String::new()
+    } else {
+        let s: Vec<String> = args.iter().map(|a| format!("%{}", a.0)).collect();
+        format!("({})", s.join(", "))
+    }
+}
+
+/// Formats a `MirProgram` into human-readable MLIR-style block-argument SSA CFG text.
+pub fn format_mir(mir: &MirProgram) -> String {
+    let mut out = String::from("; Taut Unified Typed SSA/CFG MIR (taut-mir)\n\n");
+    for f in &mir.functions {
+        let mut tags = Vec::new();
+        if f.is_arena { tags.push("@mem.arena"); }
+        if f.is_fip { tags.push("@mem.fip"); }
+        if f.is_no_heap_alloc { tags.push("@mem.no_heap"); }
+        if f.is_checkfree { tags.push("@verify.checkfree"); }
+        let tag_str = if tags.is_empty() { String::new() } else { format!(" [{}]", tags.join(", ")) };
+        let ps: Vec<String> = f.params.iter().map(|(n, t)| format!("{}: {}", n, t)).collect();
+        out.push_str(&format!(
+            "fn {}({}) -> {}{} ; last_use_moves={} stack_promoted={}\n",
+            f.name,
+            ps.join(", "),
+            f.ret_ty,
+            tag_str,
+            f.last_use_move_nodes.len(),
+            f.stack_promoted_locals.len()
+        ));
+        for bb in &f.blocks {
+            let bp_str = if bb.params.is_empty() {
+                String::new()
+            } else {
+                let ps: Vec<String> = bb
+                    .params
+                    .iter()
+                    .map(|p| format!("%{}: {}", p.val.0, p.ty.display_str()))
+                    .collect();
+                format!("({})", ps.join(", "))
+            };
+            out.push_str(&format!("  bb{}{} ({}):\n", bb.id.0, bp_str, bb.label));
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::ConstInt { dst, val } => out.push_str(&format!("    %{} = const.i64 {}\n", dst.0, val)),
+                    MirInst::ConstFloat { dst, val } => out.push_str(&format!("    %{} = const.f64 {}\n", dst.0, val)),
+                    MirInst::ConstBool { dst, val } => out.push_str(&format!("    %{} = const.bool {}\n", dst.0, val)),
+                    MirInst::ConstText { dst, val } => out.push_str(&format!("    %{} = const.text {:?}\n", dst.0, val)),
+                    MirInst::ConstUnit { dst } => out.push_str(&format!("    %{} = const.unit\n", dst.0)),
+                    MirInst::LoadLocal { dst, name, is_last_use_move, .. } => {
+                        let op = if *is_last_use_move { "move.local" } else { "load.local" };
+                        out.push_str(&format!("    %{} = {} ${}\n", dst.0, op, name));
+                    }
+                    MirInst::StoreLocal { name, val } => out.push_str(&format!("    store.local ${} = %{}\n", name, val.0)),
+                    MirInst::UnaryOp { dst, op, operand, .. } => {
+                        out.push_str(&format!("    %{} = unary.{} %{}\n", dst.0, op, operand.0));
+                    }
+                    MirInst::BinOp { dst, op, lhs, rhs, proved_no_overflow, .. } => {
+                        let fl = if *proved_no_overflow { " nsw" } else { "" };
+                        out.push_str(&format!("    %{} = binop.{}{} %{}, %{}\n", dst.0, op, fl, lhs.0, rhs.0));
+                    }
+                    MirInst::LoadIndex { dst, target, index, proved_in_bounds } => {
+                        let fl = if *proved_in_bounds { " unchecked" } else { " checked" };
+                        out.push_str(&format!("    %{} = idx.load{} %{}[%{}]\n", dst.0, fl, target.0, index.0));
+                    }
+                    MirInst::StoreIndex { target, index, val, proved_in_bounds } => {
+                        let fl = if *proved_in_bounds { " unchecked" } else { " checked" };
+                        out.push_str(&format!("    idx.store{} ${}[%{}] = %{}\n", fl, target, index.0, val.0));
+                    }
+                    MirInst::CastInt { dst, operand, bits, signed } => {
+                        let pfx = if *signed { "i" } else { "u" };
+                        out.push_str(&format!("    %{} = cast.{}{} %{}\n", dst.0, pfx, bits, operand.0));
+                    }
+                    MirInst::AllocRecord { dst, record, fields, stack_promoted, reuse_from } => {
+                        let loc = if *stack_promoted {
+                            "stack.alloca".to_string()
+                        } else if let Some(donor) = reuse_from {
+                            format!("reuse.rc(${})", donor)
+                        } else {
+                            "heap.rc".to_string()
+                        };
+                        let fs: Vec<String> = fields.iter().map(|(k, v)| format!("{}=%{}", k, v.0)).collect();
+                        out.push_str(&format!("    %{} = alloc.{} {} {{ {} }}\n", dst.0, loc, record, fs.join(", ")));
+                    }
+                    MirInst::AllocEnum { dst, enum_name, variant, fields } => {
+                        let fs: Vec<String> = fields.iter().map(|v| format!("%{}", v.0)).collect();
+                        out.push_str(&format!("    %{} = enum.{}.{}({})\n", dst.0, enum_name, variant, fs.join(", ")));
+                    }
+                    MirInst::EnumTagEq { dst, target, variant } => {
+                        out.push_str(&format!("    %{} = enum.is_tag %{} == {}\n", dst.0, target.0, variant));
+                    }
+                    MirInst::EnumFieldLoad { dst, target, index, .. } => {
+                        out.push_str(&format!("    %{} = enum.field %{}.{}\n", dst.0, target.0, index));
+                    }
+                    MirInst::AllocTuple { dst, elems } => {
+                        let es: Vec<String> = elems.iter().map(|v| format!("%{}", v.0)).collect();
+                        out.push_str(&format!("    %{} = tuple ({})\n", dst.0, es.join(", ")));
+                    }
+                    MirInst::TupleLoad { dst, target, index, .. } => {
+                        out.push_str(&format!("    %{} = tuple.get %{}.{}\n", dst.0, target.0, index));
+                    }
+                    MirInst::AllocList { dst, elems } => {
+                        let es: Vec<String> = elems.iter().map(|v| format!("%{}", v.0)).collect();
+                        out.push_str(&format!("    %{} = list [{}]\n", dst.0, es.join(", ")));
+                    }
+                    MirInst::FieldLoad { dst, target, field, .. } => out.push_str(&format!("    %{} = field %{}.{}\n", dst.0, target.0, field)),
+                    MirInst::FieldStore { dst, target, field, val } => out.push_str(&format!("    %{} = field.set %{}.{} = %{}\n", dst.0, target.0, field, val.0)),
+                    MirInst::Call { dst, callee, args, .. } => {
+                        let av: Vec<String> = args.iter().map(|a| format!("%{}", a.0)).collect();
+                        out.push_str(&format!("    %{} = call {}({})\n", dst.0, callee, av.join(", ")));
+                    }
+                    MirInst::MethodCall { dst, receiver, method, args, .. } => {
+                        let av: Vec<String> = args.iter().map(|a| format!("%{}", a.0)).collect();
+                        out.push_str(&format!("    %{} = mcall %{}.{}({})\n", dst.0, receiver.0, method, av.join(", ")));
+                    }
+                    MirInst::RcMove { var, .. } => out.push_str(&format!("    rc.move ${}\n", var)),
+                    MirInst::Unsupported { dst, reason } => out.push_str(&format!("    %{} = unsupported {:?}\n", dst.0, reason)),
+                }
+            }
+            match &bb.term {
+                MirTerminator::Jump { target, args } => {
+                    out.push_str(&format!("    br bb{}{}\n", target.0, fmt_edge_args(args)));
+                }
+                MirTerminator::Branch { cond, then_bb, then_args, else_bb, else_args } => {
+                    out.push_str(&format!(
+                        "    br_if %{}, bb{}{}, bb{}{}\n",
+                        cond.0,
+                        then_bb.0,
+                        fmt_edge_args(then_args),
+                        else_bb.0,
+                        fmt_edge_args(else_args)
+                    ));
+                }
+                MirTerminator::Return(Some(v)) => out.push_str(&format!("    ret %{}\n", v.0)),
+                MirTerminator::Return(None) => out.push_str("    ret void\n"),
+                MirTerminator::Unreachable => out.push_str("    unreachable\n"),
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Extracts per-function Last-Use Move `NodeId` map for downstream backends.
+pub fn collect_last_use_move_nodes(mir: &MirProgram) -> BTreeMap<String, BTreeSet<NodeId>> {
+    mir.functions
+        .iter()
+        .map(|f| (f.name.clone(), f.last_use_move_nodes.clone()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mir_if_block_args_short_circuit_and_early_return_verify_and_eval() {
+        let src = r#"
+pub fn choose(flag Bool) Int {
+    if flag { 10 } else { 20 }
+}
+
+pub fn single_ret(flag Bool) Int {
+    let v = if flag { return 100 } else { 25 }
+    v + 1
+}
+
+pub fn both_ret(flag Bool) Int {
+    if flag { return 10 } else { return 20 }
+}
+
+pub fn short_circuit_and(flag Bool) Int {
+    var x = 1
+    let ok = flag && { x = 7; true }
+    if ok { x * 10 + 1 } else { x * 10 }
+}
+
+pub fn short_circuit_or_ret(flag Bool) Int {
+    var x = 2
+    let ok = flag || { x = 9; return 55; false }
+    if ok { x } else { -1 }
+}
+
+pub fn let_early_ret() Int {
+    let a = { return 5; 1 }
+    a + 1
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_mir(&prog);
+        verify_mir_program(&mir).expect("lowered MIR must pass static verifier");
+        let txt = format_mir(&mir);
+        assert!(txt.contains("if_merge"), "expected block-param merge in:\n{}", txt);
+
+        assert_eq!(eval_mir_fn(&mir, "choose", &[MirValue::Bool(true)]).unwrap(), MirValue::Int(10));
+        assert_eq!(eval_mir_fn(&mir, "choose", &[MirValue::Bool(false)]).unwrap(), MirValue::Int(20));
+        assert_eq!(eval_mir_fn(&mir, "single_ret", &[MirValue::Bool(true)]).unwrap(), MirValue::Int(100));
+        assert_eq!(eval_mir_fn(&mir, "single_ret", &[MirValue::Bool(false)]).unwrap(), MirValue::Int(26));
+        assert_eq!(eval_mir_fn(&mir, "both_ret", &[MirValue::Bool(true)]).unwrap(), MirValue::Int(10));
+        assert_eq!(eval_mir_fn(&mir, "both_ret", &[MirValue::Bool(false)]).unwrap(), MirValue::Int(20));
+        assert_eq!(eval_mir_fn(&mir, "short_circuit_and", &[MirValue::Bool(false)]).unwrap(), MirValue::Int(10));
+        assert_eq!(eval_mir_fn(&mir, "short_circuit_and", &[MirValue::Bool(true)]).unwrap(), MirValue::Int(71));
+        assert_eq!(eval_mir_fn(&mir, "short_circuit_or_ret", &[MirValue::Bool(true)]).unwrap(), MirValue::Int(2));
+        assert_eq!(eval_mir_fn(&mir, "short_circuit_or_ret", &[MirValue::Bool(false)]).unwrap(), MirValue::Int(55));
+        assert_eq!(eval_mir_fn(&mir, "let_early_ret", &[]).unwrap(), MirValue::Int(5));
+    }
+
+    #[test]
+    fn mir_verifier_rejects_block_param_type_mismatch_and_non_dominated_branch_use() {
+        // 1. Edge passes Bool to Int block parameter -> must be rejected!
+        let bad_type_fn = MirFunction {
+            name: "bad_edge_ty".into(),
+            params: vec![("flag".into(), "Bool".into())],
+            param_types: vec![MirType::Bool],
+            inout_params: Vec::new(),
+            call_inout_writebacks: BTreeMap::new(),
+            ret_ty: "Int".into(),
+            ret_mir_ty: MirType::Int,
+            is_arena: false,
+            is_fip: false,
+            is_no_heap_alloc: false,
+            is_checkfree: false,
+            blocks: vec![
+                BasicBlock {
+                    id: BlockId(0),
+                    label: "entry".into(),
+                    params: vec![],
+                    insts: vec![MirInst::LoadLocal {
+                        dst: MirVal(0),
+                        name: "flag".into(),
+                        ty: MirType::Bool,
+                        is_last_use_move: false,
+                        node_id: NodeId::DUMMY,
+                    }],
+                    term: MirTerminator::Branch {
+                        cond: MirVal(0),
+                        then_bb: BlockId(1),
+                        then_args: vec![],
+                        else_bb: BlockId(2),
+                        else_args: vec![],
+                    },
+                },
+                BasicBlock {
+                    id: BlockId(1),
+                    label: "then".into(),
+                    params: vec![],
+                    insts: vec![MirInst::ConstInt { dst: MirVal(1), val: 10 }],
+                    term: MirTerminator::Jump { target: BlockId(3), args: vec![MirVal(1)] },
+                },
+                BasicBlock {
+                    id: BlockId(2),
+                    label: "else".into(),
+                    params: vec![],
+                    insts: vec![MirInst::ConstBool { dst: MirVal(2), val: false }],
+                    term: MirTerminator::Jump { target: BlockId(3), args: vec![MirVal(2)] },
+                },
+                BasicBlock {
+                    id: BlockId(3),
+                    label: "merge".into(),
+                    params: vec![BlockParam { val: MirVal(3), ty: MirType::Int }],
+                    insts: vec![],
+                    term: MirTerminator::Return(Some(MirVal(3))),
+                },
+            ],
+            loops: Vec::new(),
+            val_types: BTreeMap::new(),
+            local_types: BTreeMap::new(),
+            last_use_move_nodes: BTreeSet::new(),
+            stack_promoted_locals: BTreeSet::new(),
+            fbip_reuse_pairs: BTreeMap::new(),
+            folded_constants: 0,
+            dce_removed: 0,
+        };
+        let err1 = verify_mir_fn(&bad_type_fn).expect_err("expected type mismatch rejection");
+        assert!(
+            err1.iter().any(|e| e.message.contains("mismatches block param")),
+            "unexpected error: {:?}",
+            err1
+        );
+
+        // 2. Value %1 defined ONLY in `then` (bb1) is used directly in `merge` (bb3) -> must be rejected!
+        let bad_dom_fn = MirFunction {
+            name: "bad_dominance".into(),
+            params: vec![("flag".into(), "Bool".into())],
+            param_types: vec![MirType::Bool],
+            inout_params: Vec::new(),
+            call_inout_writebacks: BTreeMap::new(),
+            ret_ty: "Int".into(),
+            ret_mir_ty: MirType::Int,
+            is_arena: false,
+            is_fip: false,
+            is_no_heap_alloc: false,
+            is_checkfree: false,
+            blocks: vec![
+                BasicBlock {
+                    id: BlockId(0),
+                    label: "entry".into(),
+                    params: vec![],
+                    insts: vec![MirInst::LoadLocal {
+                        dst: MirVal(0),
+                        name: "flag".into(),
+                        ty: MirType::Bool,
+                        is_last_use_move: false,
+                        node_id: NodeId::DUMMY,
+                    }],
+                    term: MirTerminator::Branch {
+                        cond: MirVal(0),
+                        then_bb: BlockId(1),
+                        then_args: vec![],
+                        else_bb: BlockId(2),
+                        else_args: vec![],
+                    },
+                },
+                BasicBlock {
+                    id: BlockId(1),
+                    label: "then".into(),
+                    params: vec![],
+                    insts: vec![MirInst::ConstInt { dst: MirVal(1), val: 10 }],
+                    term: MirTerminator::Jump { target: BlockId(3), args: vec![] },
+                },
+                BasicBlock {
+                    id: BlockId(2),
+                    label: "else".into(),
+                    params: vec![],
+                    insts: vec![MirInst::ConstInt { dst: MirVal(2), val: 20 }],
+                    term: MirTerminator::Jump { target: BlockId(3), args: vec![] },
+                },
+                BasicBlock {
+                    id: BlockId(3),
+                    label: "merge".into(),
+                    params: vec![],
+                    insts: vec![],
+                    // Buggy: directly returns %1 from bb1 without passing through a block param!
+                    term: MirTerminator::Return(Some(MirVal(1))),
+                },
+            ],
+            loops: Vec::new(),
+            val_types: BTreeMap::new(),
+            local_types: BTreeMap::new(),
+            last_use_move_nodes: BTreeSet::new(),
+            stack_promoted_locals: BTreeSet::new(),
+            fbip_reuse_pairs: BTreeMap::new(),
+            folded_constants: 0,
+            dce_removed: 0,
+        };
+        let err2 = verify_mir_fn(&bad_dom_fn).expect_err("expected dominance rejection");
+        assert!(
+            err2.iter().any(|e| e.message.contains("does not dominate")),
+            "unexpected error: {:?}",
+            err2
+        );
+    }
+
+    #[test]
+    fn mir_constant_folding_dce_and_fbip_drop_reuse() {
+        let src = r#"
+pub record Node {
+    v Int
+}
+
+pub fn transform_node(n Node) Node {
+    let k = 10 + 20 * 3
+    let dead = 999 + 1
+    let nv = n.v + k
+    Node { v = nv }
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&mir).expect("optimized MIR must pass static verifier");
+        let f = &mir.functions[0];
+        assert!(f.folded_constants >= 2, "expected const folding of 20*3 and 10+60, got {}", f.folded_constants);
+        assert!(f.dce_removed >= 1, "expected DCE to drop dead constants, got {}", f.dce_removed);
+        assert!(!f.fbip_reuse_pairs.is_empty(), "expected FBIP drop-reuse pairing for Node");
+        let txt = format_mir(&mir);
+        assert!(txt.contains("reuse.rc($n)"), "expected reuse.rc($n) in MIR:\n{}", txt);
+    }
+
+    #[test]
+    fn mir_unsupported_and_shadowed_match_arm_liveness_safety() {
+        // Paired test covering BOTH:
+        // 1. Lowered scalar `match`: `let y = b` MUST NOT be marked `move.local $b$0` because
+        //    backward liveness sees `LoadLocal($b$0)` in arm `0 => b.v + y.v`!
+        // 2. Non-scalar enum `match`: MUST emit `Unsupported` and clear ALL move/reuse hints.
+        let src = r#"
+pub record Box {
+    v Int
+}
+
+pub enum Tag {
+    A
+    B
+}
+
+pub fn shadowed_rc_with_scalar_match(flag Int) Int {
+    let b = Box { v = 10 }
+    {
+        let b = Box { v = 20 }
+        let y = b
+        match flag {
+            0 => b.v + y.v
+            _ => y.v
+        }
+    }
+}
+
+pub fn shadowed_rc_with_enum_match(t Tag) Int {
+    let b = Box { v = 10 }
+    {
+        let b = Box { v = 20 }
+        let y = b
+        match t {
+            A => b.v + y.v
+            B => y.v
+        }
+    }
+}
+
+pub fn shadowed_rc_with_unsafe(flag Int) Int {
+    let b = Box { v = 10 }
+    {
+        let b = Box { v = 20 }
+        let y = b
+        let z = unsafe { flag + 1 }
+        b.v + y.v + z
+    }
+}
+
+pub fn shadowed_without_match(a Int) Int {
+    let x = a
+    {
+        let x = a + 1
+        let y = x
+        y
+    }
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&mir).expect("lowered MIR must pass static IR verifier");
+        let txt = format_mir(&mir);
+
+        // 1. Lowered scalar match: no Unsupported, AND the `let y = b` load in bb0 is NOT a move!
+        let f_sc = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "shadowed_rc_with_scalar_match")
+            .unwrap();
+        assert!(!has_unsupported_inst(f_sc));
+        let bb0_moves_b0 = f_sc.blocks[0].insts.iter().any(|inst| {
+            matches!(
+                inst,
+                MirInst::LoadLocal {
+                    name,
+                    is_last_use_move: true,
+                    ..
+                } if name == "b$0"
+            )
+        });
+        assert!(
+            !bb0_moves_b0,
+            "let y = b MUST NOT move b$0 when arm 0 reads b.v:\n{}",
+            txt
+        );
+
+        // 2. Exhaustive user enum match: lowered cleanly WITHOUT Unsupported, AND `let y = b` MUST NOT move `b$0`!
+        let f_enum = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "shadowed_rc_with_enum_match")
+            .unwrap();
+        assert!(
+            !has_unsupported_inst(f_enum),
+            "exhaustive Tag enum match should lower without Unsupported:\n{}",
+            txt
+        );
+        let enum_bb0_moves_b0 = f_enum.blocks[0].insts.iter().any(|inst| {
+            matches!(
+                inst,
+                MirInst::LoadLocal {
+                    name,
+                    is_last_use_move: true,
+                    ..
+                } if name == "b$0"
+            )
+        });
+        assert!(
+            !enum_bb0_moves_b0,
+            "let y = b MUST NOT move b$0 when enum arm A reads b.v:\n{}",
+            txt
+        );
+
+        // 2b. Unlowered `unsafe` block: Unsupported + Fail-Closed empty move/reuse hints!
+        let f_uns = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "shadowed_rc_with_unsafe")
+            .unwrap();
+        assert!(has_unsupported_inst(f_uns));
+        assert!(
+            f_uns.last_use_move_nodes.is_empty() && f_uns.fbip_reuse_pairs.is_empty(),
+            "shadowed_rc_with_unsafe must NOT mark move/reuse when MIR contains Unsupported:\n{}",
+            txt
+        );
+
+        // 3. Positive control: identical shadowed binding without match still moves `x$0`.
+        let f_ok = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "shadowed_without_match")
+            .unwrap();
+        assert!(!has_unsupported_inst(f_ok));
+        assert!(
+            !f_ok.last_use_move_nodes.is_empty(),
+            "shadowed_without_match should still get last-use move:\n{}",
+            txt
+        );
+    }
+
+    #[test]
+    fn mir_lowers_defer_lifo_payload_enum_match_range_and_bool_casts_without_unsupported() {
+        let src = r#"
+pub enum Shape {
+    Unit
+    Circle(Int)
+    Rect(Int, Int)
+}
+
+pub fn area(s Shape) Int {
+    match s {
+        Unit => 0
+        Circle(r) => r * r * 3
+        Rect(w, h) => w * h
+    }
+}
+
+pub fn defer_lifo_and_early_return(early Bool) Int {
+    var log = 0
+    {
+        defer { log = log * 10 + 1 }
+        defer { log = log * 10 + 2 }
+        if early {
+            return log
+        }
+        log = 9
+    }
+    log
+}
+
+pub fn defer_loop_break() Int {
+    var acc = 0
+    var i = 0
+    while i < 5 {
+        defer { acc += 10 }
+        if i == 2 {
+            break
+        }
+        acc += 1
+        i += 1
+    }
+    acc
+}
+
+pub fn casts_and_range() Int {
+    let r = 3..9
+    let b1 = (true as Int) + (false as Int)
+    let b2 = if (42 as Bool) && !(0 as Bool) { 10 } else { 0 }
+    r.start + r.end + b1 + b2
+}
+
+pub fn main() Int {
+    let a = area(Unit) + area(Circle(2)) + area(Rect(4, 5))
+    let d_norm = defer_lifo_and_early_return(false)
+    let d_brk = defer_loop_break()
+    let cr = casts_and_range()
+    a * 10000 + d_norm * 10 + d_brk + cr
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&mir).expect("MIR with defer, payload enum match, range, bool casts must verify");
+        for f in &mir.functions {
+            assert!(
+                !has_unsupported_inst(f),
+                "unexpected MirInst::Unsupported in {}:\n{}",
+                f.name,
+                format_mir(&mir)
+            );
+        }
+        // a = 0 + 12 + 20 = 32
+        // d_norm: log=9, then defer2 (92), then defer1 (921) => 921
+        // d_brk: i=0 (+1, defer +10 => 11), i=1 (+1, defer +10 => 22), i=2 (break runs defer +10 => 32) => 32
+        // cr: 3 + 9 + 1 + 10 = 23
+        // total = 32*10000 + 921*10 + 32 + 23 = 329265
+        let val = eval_mir_fn(&mir, "main", &[]).expect("MIR eval must succeed");
+        assert_eq!(val, MirValue::Int(329265));
+        // Also check early return returns value evaluated BEFORE defer runs (standard Go/Zig/Taut semantics: 0)
+        let early_val = eval_mir_fn(&mir, "defer_lifo_and_early_return", &[MirValue::Bool(true)])
+            .expect("MIR eval early return");
+        assert_eq!(early_val, MirValue::Int(0));
+    }
+
+    #[test]
+    fn last_use_move_nodes_disambiguate_identical_span_offsets() {
+        // Two reads of `x` that share the exact same byte offset `span.start` (as occurs after
+        // macro/comptime expansion or multi-file splicing) MUST be tracked by distinct `NodeId`s:
+        // the first read (`x` in `let y = x`) is NOT a last-use move, while the second read
+        // (`x` in tail `y + x`) IS a last-use move, and their `NodeId`s cannot collide!
+        let src = r#"
+pub fn two_reads_same_span(x Int) Int {
+    let y = x
+    y + x
+}
+"#;
+        let mut prog = taut_syntax::parse(src).unwrap();
+        // Force both `Ident("x")` nodes to have the exact same `span.start = 42` while keeping
+        // distinct `NodeId`s assigned by `assign_node_ids`.
+        if let Item::Fn(f) = &mut prog.items[0] {
+            if let Stmt::Let { value, .. } = &mut f.body.stmts[0] {
+                value.span.start = 42;
+            }
+            if let Some(tail) = &mut f.body.tail {
+                if let ExprKind::Binary { right, .. } = &mut tail.kind {
+                    right.span.start = 42;
+                }
+            }
+        }
+        let mut x_ids = Vec::new();
+        if let Item::Fn(f) = &prog.items[0] {
+            if let Stmt::Let { value, .. } = &f.body.stmts[0] {
+                x_ids.push(value.id);
+            }
+            if let Some(tail) = &f.body.tail {
+                if let ExprKind::Binary { right, .. } = &tail.kind {
+                    x_ids.push(right.id);
+                }
+            }
+        }
+        assert_eq!(x_ids.len(), 2);
+        assert_ne!(x_ids[0], x_ids[1]);
+        assert!(x_ids[0].is_valid() && x_ids[1].is_valid());
+
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        let mf = &mir.functions[0];
+        assert!(
+            !mf.last_use_move_nodes.contains(&x_ids[0]),
+            "first read of `x` must NOT be marked last-use move even when sharing span.start with the last read"
+        );
+        assert!(
+            mf.last_use_move_nodes.contains(&x_ids[1]),
+            "last read of `x` MUST be marked last-use move by its unique NodeId"
+        );
+    }
+
+    #[test]
+    fn mir_milestone2_scalar_match_and_while_break_continue_eval() {
+        let src = r#"
+pub fn match_lit_or_guard(x Int) Int {
+    match x {
+        1 | 2 => 10
+        n if n > 5 => n * 2
+        n if n == 5 => { return 55 }
+        n if { if n == 4 { return 44 }; false } => 888
+        7 => 999
+        _ => -1
+    }
+}
+
+pub fn match_bool_exhaustive(b Bool) Int {
+    match b {
+        true => 11
+        false => 22
+    }
+}
+
+pub fn match_non_exhaustive(x Int) Int {
+    match x {
+        1 => 10
+        2 => 20
+    }
+}
+
+pub fn while_sum_continue_break(n Int) Int {
+    var i = 0
+    var acc = 0
+    while i < n {
+        i = i + 1
+        if i == 3 { continue }
+        if i == 7 { break }
+        acc = acc + i
+    }
+    acc
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_mir(&prog);
+        verify_mir_program(&mir).expect("Milestone 2 MIR must pass static verifier");
+
+        // Scalar match with literals, `|`, `Ident` binding, guard fallthrough, guard early return
+        assert_eq!(eval_mir_fn(&mir, "match_lit_or_guard", &[MirValue::Int(1)]).unwrap(), MirValue::Int(10));
+        assert_eq!(eval_mir_fn(&mir, "match_lit_or_guard", &[MirValue::Int(2)]).unwrap(), MirValue::Int(10));
+        assert_eq!(eval_mir_fn(&mir, "match_lit_or_guard", &[MirValue::Int(7)]).unwrap(), MirValue::Int(14));
+        assert_eq!(eval_mir_fn(&mir, "match_lit_or_guard", &[MirValue::Int(5)]).unwrap(), MirValue::Int(55));
+        assert_eq!(eval_mir_fn(&mir, "match_lit_or_guard", &[MirValue::Int(4)]).unwrap(), MirValue::Int(44));
+        assert_eq!(eval_mir_fn(&mir, "match_lit_or_guard", &[MirValue::Int(3)]).unwrap(), MirValue::Int(-1));
+
+        // Exhaustive Bool match has NO Unsupported instruction
+        let f_bool = mir.functions.iter().find(|f| f.name == "match_bool_exhaustive").unwrap();
+        assert!(!has_unsupported_inst(f_bool));
+        assert_eq!(eval_mir_fn(&mir, "match_bool_exhaustive", &[MirValue::Bool(true)]).unwrap(), MirValue::Int(11));
+        assert_eq!(eval_mir_fn(&mir, "match_bool_exhaustive", &[MirValue::Bool(false)]).unwrap(), MirValue::Int(22));
+
+        // Non-exhaustive Int match evaluates matched arms and errors on fallthrough
+        let f_ne = mir.functions.iter().find(|f| f.name == "match_non_exhaustive").unwrap();
+        assert!(has_unsupported_inst(f_ne));
+        assert_eq!(eval_mir_fn(&mir, "match_non_exhaustive", &[MirValue::Int(1)]).unwrap(), MirValue::Int(10));
+        assert!(eval_mir_fn(&mir, "match_non_exhaustive", &[MirValue::Int(9)]).is_err());
+
+        // While with continue & break: i=1,2,(skip 3),4,5,6,(break 7) => 1+2+4+5+6 = 18
+        let f_wh = mir.functions.iter().find(|f| f.name == "while_sum_continue_break").unwrap();
+        assert_eq!(f_wh.loops.len(), 1);
+        assert!(f_wh.loops[0].has_break);
+        assert!(f_wh.loops[0].has_continue);
+        assert!(!f_wh.loops[0].has_nested_loop);
+        assert!(!f_wh.loops[0].cond_has_side_effect_or_exit);
+        assert_eq!(eval_mir_fn(&mir, "while_sum_continue_break", &[MirValue::Int(10)]).unwrap(), MirValue::Int(18));
+        assert_eq!(eval_mir_fn(&mir, "while_sum_continue_break", &[MirValue::Int(4)]).unwrap(), MirValue::Int(7));
+        assert_eq!(eval_mir_fn(&mir, "while_sum_continue_break", &[MirValue::Int(0)]).unwrap(), MirValue::Int(0));
+    }
+
+    #[test]
+    fn mir_milestone3_casts_records_field_store_and_value_semantics_eval() {
+        let src = r#"
+pub record Point {
+    x Int
+    y Int
+}
+
+pub fn cast_wrap_cases(v Int) Int {
+    let u8v = (v as UInt8) as Int
+    let i8v = (v as Int8) as Int
+    let i16v = (v as Int16) as Int
+    u8v * 100000 + i8v * 1000 + i16v
+}
+
+pub fn narrow_u8_add(a Int, b Int) Int {
+    let x = a as UInt8
+    let y = b as UInt8
+    (x + y) as Int
+}
+
+pub fn record_value_semantics(x Int) Int {
+    let a = Point { x = x, y = 20 }
+    var b = a
+    b.x = x + 100
+    b.y += 5
+    // `a` must be completely unaffected by mutating `b`!
+    a.x * 1000 + b.x * 10 + (b.y - a.y)
+}
+
+pub fn record_branch_merge(flag Bool) Int {
+    let p = if flag { Point { x = 3, y = 4 } } else { Point { x = 7, y = 8 } }
+    p.x * 10 + p.y
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_mir(&prog);
+        verify_mir_program(&mir).expect("Milestone 3 MIR must pass static verifier");
+        for f in &mir.functions {
+            assert!(!has_unsupported_inst(f), "unexpected Unsupported in {}", f.name);
+        }
+
+        // v = 256 -> u8=0, i8=0, i16=256 => 256
+        assert_eq!(eval_mir_fn(&mir, "cast_wrap_cases", &[MirValue::Int(256)]).unwrap(), MirValue::Int(256));
+        // v = -1 -> u8=255, i8=-1, i16=-1 => 25500000 - 1000 - 1 = 25498999
+        assert_eq!(eval_mir_fn(&mir, "cast_wrap_cases", &[MirValue::Int(-1)]).unwrap(), MirValue::Int(25_498_999));
+        // v = 128 -> u8=128, i8=-128, i16=128 => 12800000 - 128000 + 128 = 12672128
+        assert_eq!(eval_mir_fn(&mir, "cast_wrap_cases", &[MirValue::Int(128)]).unwrap(), MirValue::Int(12_672_128));
+
+        // narrow UInt8 addition wraps mod 256: (200 as UInt8) + (100 as UInt8) == 44
+        assert_eq!(
+            eval_mir_fn(&mir, "narrow_u8_add", &[MirValue::Int(200), MirValue::Int(100)]).unwrap(),
+            MirValue::Int(44)
+        );
+
+        // record value semantics: a.x=2, b.x=102, b.y-a.y=5 => 2000 + 1020 + 5 = 3025
+        assert_eq!(
+            eval_mir_fn(&mir, "record_value_semantics", &[MirValue::Int(2)]).unwrap(),
+            MirValue::Int(3025)
+        );
+
+        // record branch merge
+        assert_eq!(eval_mir_fn(&mir, "record_branch_merge", &[MirValue::Bool(true)]).unwrap(), MirValue::Int(34));
+        assert_eq!(eval_mir_fn(&mir, "record_branch_merge", &[MirValue::Bool(false)]).unwrap(), MirValue::Int(78));
+
+        // Constant folding folds CastInt on constants cleanly too
+        let opt_mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&opt_mir).expect("optimized Milestone 3 MIR must pass static verifier");
+    }
+}

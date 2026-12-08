@@ -379,6 +379,8 @@ pub struct FnDecl {
     pub effects: Vec<String>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    #[serde(default)]
+    pub decreases: Vec<Expr>,
     pub body: Block,
     pub span: Span,
 }

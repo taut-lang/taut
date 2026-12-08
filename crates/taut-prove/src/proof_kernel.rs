@@ -48,6 +48,61 @@ pub enum KernelBvOp {
     Shr,
 }
 
+mod serde_i128_str {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(val: &i128, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&val.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i128, D::Error> {
+        struct I128Visitor;
+        impl<'de> de::Visitor<'de> for I128Visitor {
+            type Value = i128;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an integer or base-10 integer string")
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<i128, E> {
+                Ok(i128::from(v))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<i128, E> {
+                Ok(i128::from(v))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<i128, E> {
+                v.parse::<i128>().map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(I128Visitor)
+    }
+
+    pub mod opt {
+        use super::*;
+        pub fn serialize<S: Serializer>(val: &Option<i128>, serializer: S) -> Result<S::Ok, S::Error> {
+            match val {
+                Some(v) => serializer.serialize_some(&v.to_string()),
+                None => serializer.serialize_none(),
+            }
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i128>, D::Error> {
+            let opt = Option::<serde_json::Value>::deserialize(deserializer)?;
+            match opt {
+                None => Ok(None),
+                Some(serde_json::Value::String(s)) => s.parse::<i128>().map(Some).map_err(de::Error::custom),
+                Some(serde_json::Value::Number(n)) => {
+                    if let Some(i) = n.as_i64() {
+                        Ok(Some(i128::from(i)))
+                    } else if let Some(u) = n.as_u64() {
+                        Ok(Some(i128::from(u)))
+                    } else {
+                        Err(de::Error::custom("out-of-range integer for i128"))
+                    }
+                }
+                Some(_) => Err(de::Error::custom("expected integer, string, or null")),
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rule", rename_all = "snake_case")]
 pub enum KernelRule {
@@ -131,14 +186,22 @@ pub enum KernelRule {
         bits: u8,
         signed: bool,
         op: KernelBvOp,
+        #[serde(with = "serde_i128_str")]
         a_lo: i128,
+        #[serde(with = "serde_i128_str")]
         a_hi: i128,
+        #[serde(with = "serde_i128_str")]
         b_lo: i128,
+        #[serde(with = "serde_i128_str")]
         b_hi: i128,
+        #[serde(with = "serde_i128_str")]
         out_lo: i128,
+        #[serde(with = "serde_i128_str")]
         out_hi: i128,
         require_no_wrap: bool,
+        #[serde(with = "serde_i128_str::opt")]
         forbid_lo: Option<i128>,
+        #[serde(with = "serde_i128_str::opt")]
         forbid_hi: Option<i128>,
     },
     /// Independent solver-free Propositional Resolution / RUP (DRAT/LRAT-style Reverse Unit
@@ -502,10 +565,17 @@ pub fn build_kernel_proof_bundle_with_witnesses(
 
     for (obligation, rule) in witnesses {
         if verify_kernel_rule(rule, None).is_ok() {
+            let tier_label = match rule {
+                KernelRule::FarkasUnsat { .. } => "L0-FarkasKernel",
+                KernelRule::BvBoundsUnsat { .. } => "L0-BvKernel",
+                KernelRule::EufUnsat { .. } => "L0-EufKernel",
+                KernelRule::ResolutionUnsat { .. } => "L0-ResolutionKernel",
+                _ => "L0-Kernel",
+            };
             certs.push(KernelProofCert::new(
                 next_id,
                 obligation.clone(),
-                "L0-FarkasKernel".into(),
+                tier_label.into(),
                 vec![rule.clone()],
             ));
             next_id += 1;

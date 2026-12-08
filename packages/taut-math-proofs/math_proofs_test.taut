@@ -5,6 +5,7 @@ import number_theory as nt
 import sequences_and_order as seq
 import algebraic_structures as alg
 import algebraic_structures.{Rat}
+import proof_kernel_ref as pkr
 
 @test
 fn test_verified_number_theory_and_gcd() {
@@ -33,4 +34,29 @@ fn test_verified_exact_rational_arithmetic() {
     assert half.add(half.neg()).equiv(Rat.from_int(0))
     let prod = half.mul(third)
     assert prod.equiv(Rat.new(1, 6))
+}
+
+@test
+fn test_self_hosted_verified_proof_kernel_ref() {
+    // 1. Farkas 1-var & 2-var UNSAT certificates (accept valid UNSAT, reject SAT!)
+    assert pkr.check_farkas_1var_unsat(1, 3, -1, -4, 1, 1)
+    assert !pkr.check_farkas_1var_unsat(1, 4, -1, -3, 1, 1)
+    assert pkr.check_farkas_2var_unsat(1, 0, 2, 0, 1, 3, -1, -1, -6, 1, 1, 1)
+    assert !pkr.check_farkas_2var_unsat(1, 0, 2, 0, 1, 3, -1, -1, -5, 1, 1, 1)
+
+    // 2. Multi-constraint vector Farkas checker (bounds-eliminated loop)
+    assert pkr.check_farkas_vec_unsat([1, -1], [2, -4], [1, 1])
+    assert !pkr.check_farkas_vec_unsat([1, -1], [4, -2], [1, 1])
+
+    // 3. BV 8-bit unsigned no-wrap checker
+    assert pkr.check_bv_add_no_wrap_u8(0, 100, 0, 150, 0, 250)
+    assert !pkr.check_bv_add_no_wrap_u8(0, 200, 0, 100, 0, 255)
+
+    // 4. RUP literal evaluation & conflict detection
+    let assign = [0, 1, -1]
+    assert pkr.eval_lit(1, assign) == 1
+    assert pkr.eval_lit(-1, assign) == -1
+    assert pkr.eval_lit(2, assign) == -1
+    assert pkr.check_2clause_conflict(-1, 2, assign)
+    assert !pkr.check_2clause_conflict(1, 2, assign)
 }

@@ -188,6 +188,26 @@ impl CheckerCtx {
         };
         match check_env.check_predicate(&ens_for_l0, ens_self_var) {
             L0Result::Proved => {
+                if let Some(euf_rule) = self.try_audit_euf_congruence_kernel(
+                    &ens_for_l0,
+                    ens_self_var,
+                    &check_env,
+                    smt_premises,
+                ) {
+                    self.record_farkas_audit(
+                        format!("EUF congruence: ensures on `{}`", f.name),
+                        euf_rule,
+                    );
+                } else if let Some(rup_rule) = self.try_audit_resolution_rup_kernel(
+                    &ens_for_l0,
+                    ens_self_var,
+                    smt_premises,
+                ) {
+                    self.record_farkas_audit(
+                        format!("SAT/RUP resolution: ensures on `{}`", f.name),
+                        rup_rule,
+                    );
+                }
                 self.proofs.push(ProofRecord {
                     obligation: format!("ensures on `{}`", f.name),
                     tier: ProofTier::L0Fast,
@@ -389,11 +409,33 @@ impl CheckerCtx {
             return;
         }
         match q.solve() {
-            SmtOutcome::Proved => self.proofs.push(ProofRecord {
-                obligation: format!("ensures on `{}`", f.name),
-                tier: ProofTier::L1Smt,
-                span: ens.span,
-            }),
+            SmtOutcome::Proved => {
+                if let Some(euf_rule) = self.try_audit_euf_congruence_kernel(
+                    &ens_for_l0,
+                    ens_self_var,
+                    &check_env,
+                    smt_premises,
+                ) {
+                    self.record_farkas_audit(
+                        format!("EUF congruence: ensures on `{}`", f.name),
+                        euf_rule,
+                    );
+                } else if let Some(rup_rule) = self.try_audit_resolution_rup_kernel(
+                    &ens_for_l0,
+                    ens_self_var,
+                    smt_premises,
+                ) {
+                    self.record_farkas_audit(
+                        format!("SAT/RUP resolution: ensures on `{}`", f.name),
+                        rup_rule,
+                    );
+                }
+                self.proofs.push(ProofRecord {
+                    obligation: format!("ensures on `{}`", f.name),
+                    tier: ProofTier::L1Smt,
+                    span: ens.span,
+                });
+            }
             SmtOutcome::Counterexample(ce) => self.diagnostics.push(Diagnostic {
                 code: "V1004".into(),
                 message: format!("postcondition `ensures` may be violated on `{}`", f.name),
@@ -1027,6 +1069,606 @@ impl CheckerCtx {
             Some(rule)
         } else {
             None
+        }
+    }
+
+    /// Audits a fixed-width integer arithmetic or bitwise operation (`Add`/`Sub`/`Mul`/`BitAnd`/`BitOr`/`Shr`)
+    /// directly with the minimal-TCB in-process `BvBoundsUnsat` kernel (zero Z3 trust required).
+    pub(super) fn try_audit_bv_bounds_kernel(
+        &self,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        sk: Option<ScalarKind>,
+        env: &L0Env,
+    ) -> Option<taut_prove::proof_kernel::KernelRule> {
+        use taut_prove::proof_kernel::{KernelBvOp, KernelRule, verify_kernel_rule};
+
+        let bv_op = match op {
+            BinOp::Add => KernelBvOp::Add,
+            BinOp::Sub => KernelBvOp::Sub,
+            BinOp::Mul => KernelBvOp::Mul,
+            BinOp::BitAnd => KernelBvOp::BitAnd,
+            BinOp::BitOr => KernelBvOp::BitOr,
+            BinOp::Shr => KernelBvOp::Shr,
+            _ => return None,
+        };
+        let (bits, signed): (u8, bool) = match sk.unwrap_or(ScalarKind::I64) {
+            ScalarKind::I8 => (8, true),
+            ScalarKind::I16 => (16, true),
+            ScalarKind::I32 => (32, true),
+            ScalarKind::I64 => (64, true),
+            ScalarKind::U8 => (8, false),
+            ScalarKind::U16 => (16, false),
+            ScalarKind::U32 => (32, false),
+            ScalarKind::U64 => (64, false),
+            _ => return None,
+        };
+        let (dom_lo, dom_hi): (i128, i128) = if signed {
+            let half = 1i128 << (bits - 1);
+            (-half, half - 1)
+        } else {
+            (0, (1i128 << bits) - 1)
+        };
+        let a_iv = env.eval_abs_int(left, None).interval;
+        let b_iv = env.eval_abs_int(right, None).interval;
+        if a_iv.min < dom_lo || a_iv.max > dom_hi || b_iv.min < dom_lo || b_iv.max > dom_hi {
+            return None;
+        }
+        let (out_lo, out_hi): (i128, i128) = match bv_op {
+            KernelBvOp::Add => (a_iv.min.checked_add(b_iv.min)?, a_iv.max.checked_add(b_iv.max)?),
+            KernelBvOp::Sub => (a_iv.min.checked_sub(b_iv.max)?, a_iv.max.checked_sub(b_iv.min)?),
+            KernelBvOp::Mul => {
+                let cs = [
+                    a_iv.min.checked_mul(b_iv.min)?,
+                    a_iv.min.checked_mul(b_iv.max)?,
+                    a_iv.max.checked_mul(b_iv.min)?,
+                    a_iv.max.checked_mul(b_iv.max)?,
+                ];
+                (*cs.iter().min()?, *cs.iter().max()?)
+            }
+            KernelBvOp::BitAnd => {
+                if a_iv.min < 0 || b_iv.min < 0 {
+                    return None;
+                }
+                if a_iv.min == a_iv.max && b_iv.min == b_iv.max {
+                    let v = a_iv.min & b_iv.min;
+                    (v, v)
+                } else {
+                    (0, a_iv.max.min(b_iv.max))
+                }
+            }
+            KernelBvOp::BitOr => {
+                if a_iv.min < 0 || b_iv.min < 0 {
+                    return None;
+                }
+                if a_iv.min == a_iv.max && b_iv.min == b_iv.max {
+                    let v = a_iv.min | b_iv.min;
+                    (v, v)
+                } else {
+                    let hi_bits = (a_iv.max as u128) | (b_iv.max as u128);
+                    let upper_mask = if hi_bits == 0 {
+                        0i128
+                    } else {
+                        let lead = 128 - hi_bits.leading_zeros();
+                        ((1u128 << lead) - 1) as i128
+                    };
+                    (a_iv.min.max(b_iv.min), upper_mask.min(dom_hi))
+                }
+            }
+            KernelBvOp::Shr => {
+                if a_iv.min < 0 || b_iv.min < 0 || b_iv.max >= i128::from(bits) {
+                    return None;
+                }
+                (a_iv.min >> (b_iv.max as u32), a_iv.max >> (b_iv.min as u32))
+            }
+        };
+        if out_lo < dom_lo || out_hi > dom_hi {
+            return None;
+        }
+        let rule = KernelRule::BvBoundsUnsat {
+            bits,
+            signed,
+            op: bv_op,
+            a_lo: a_iv.min,
+            a_hi: a_iv.max,
+            b_lo: b_iv.min,
+            b_hi: b_iv.max,
+            out_lo,
+            out_hi,
+            require_no_wrap: true,
+            forbid_lo: None,
+            forbid_hi: None,
+        };
+        if verify_kernel_rule(&rule, None).is_ok() {
+            Some(rule)
+        } else {
+            None
+        }
+    }
+
+    /// Formats an AST expression into ground first-order EUF term syntax accepted by
+    /// `KernelRule::EufUnsat` (`a`, `r.f`, `f(x, y)`, `42`, `-7`).
+    fn expr_to_euf_term(expr: &Expr, self_var: Option<&str>, depth: usize) -> Option<String> {
+        if depth > 12 {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Ident(n) => {
+                let s = if n == "self" {
+                    self_var.unwrap_or("self")
+                } else {
+                    n.as_str()
+                };
+                if !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+                {
+                    Some(s.to_string())
+                } else {
+                    None
+                }
+            }
+            ExprKind::Int(n) => Some(n.to_string()),
+            ExprKind::Bool(b) => Some(if *b { "true" } else { "false" }.to_string()),
+            ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
+                if let ExprKind::Int(n) = inner.kind {
+                    n.checked_neg().map(|v| v.to_string())
+                } else {
+                    let arg = Self::expr_to_euf_term(inner, self_var, depth + 1)?;
+                    Some(format!("neg({})", arg))
+                }
+            }
+            ExprKind::Field { target, field } => {
+                let base = Self::expr_to_euf_term(target, self_var, depth + 1)?;
+                if !base.contains('(')
+                    && field
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    Some(format!("{}.{}", base, field))
+                } else {
+                    Some(format!("field_{}({})", field, base))
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                let fname = match &callee.kind {
+                    ExprKind::Ident(n) => n.clone(),
+                    ExprKind::Field { target, field } => {
+                        if let ExprKind::Ident(t) = &target.kind {
+                            format!("{}.{}", t, field)
+                        } else {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                };
+                if !fname
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+                {
+                    return None;
+                }
+                let mut fargs = Vec::with_capacity(args.len());
+                for a in args {
+                    fargs.push(Self::expr_to_euf_term(&a.value, self_var, depth + 1)?);
+                }
+                if fargs.is_empty() {
+                    Some(format!("{}()", fname))
+                } else {
+                    Some(format!("{}({})", fname, fargs.join(",")))
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let sym = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    BinOp::Div => "div",
+                    BinOp::Mod => "mod",
+                    _ => return None,
+                };
+                let l = Self::expr_to_euf_term(left, self_var, depth + 1)?;
+                let r = Self::expr_to_euf_term(right, self_var, depth + 1)?;
+                Some(format!("{}({},{})", sym, l, r))
+            }
+            ExprKind::Index { target, index } => {
+                let t = Self::expr_to_euf_term(target, self_var, depth + 1)?;
+                let i = Self::expr_to_euf_term(index, self_var, depth + 1)?;
+                Some(format!("idx({},{})", t, i))
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_euf_equalities_from_expr(
+        expr: &Expr,
+        subst: &BTreeMap<String, String>,
+        out: &mut Vec<(String, String)>,
+    ) {
+        if out.len() >= 48 {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Binary { op: BinOp::And, left, right } => {
+                Self::collect_euf_equalities_from_expr(left, subst, out);
+                Self::collect_euf_equalities_from_expr(right, subst, out);
+            }
+            ExprKind::Binary { op: BinOp::Eq, left, right } => {
+                let sv = subst.get("self").map(|s| s.as_str());
+                if let (Some(l), Some(r)) = (
+                    Self::expr_to_euf_term(left, sv, 0),
+                    Self::expr_to_euf_term(right, sv, 0),
+                ) {
+                    if l != r {
+                        out.push((l, r));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Audits an equality obligation (`lhs == rhs`) directly with the zero-Z3 `EufUnsat`
+    /// Congruence Closure kernel whenever ground equality premises entail `lhs == rhs`.
+    pub(super) fn try_audit_euf_congruence_kernel(
+        &self,
+        pred: &Expr,
+        self_var: Option<&str>,
+        env: &L0Env,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) -> Option<taut_prove::proof_kernel::KernelRule> {
+        use taut_prove::proof_kernel::{KernelRule, verify_kernel_rule};
+
+        let ExprKind::Binary { op: BinOp::Eq, left, right } = &pred.kind else {
+            return None;
+        };
+        let d_lhs = Self::expr_to_euf_term(left, self_var, 0)?;
+        let d_rhs = Self::expr_to_euf_term(right, self_var, 0)?;
+        let mut equalities: Vec<(String, String)> = Vec::new();
+        for (p, s) in smt_premises {
+            Self::collect_euf_equalities_from_expr(p, s, &mut equalities);
+            if equalities.len() >= 48 {
+                break;
+            }
+        }
+        // Symmetric 0-difference bounds (`a - b <= 0 && b - a <= 0` => `a == b`)
+        for ((a, b), &w) in &env.diffs {
+            if w == 0 && env.diffs.get(&(b.clone(), a.clone())) == Some(&0) && a < b {
+                if equalities.len() >= 64 {
+                    break;
+                }
+                if a.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+                    && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+                {
+                    equalities.push((a.clone(), b.clone()));
+                }
+            }
+        }
+        // Exact constant bindings from L0 intervals (`x == c`)
+        for (v, abs) in &env.ints {
+            if equalities.len() >= 80 {
+                break;
+            }
+            if abs.interval.min == abs.interval.max
+                && v.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+            {
+                equalities.push((v.clone(), abs.interval.min.to_string()));
+            }
+        }
+        if equalities.is_empty() {
+            return None;
+        }
+        let rule = KernelRule::EufUnsat {
+            equalities,
+            diseq: (d_lhs, d_rhs),
+        };
+        if verify_kernel_rule(&rule, None).is_ok() {
+            Some(rule)
+        } else {
+            None
+        }
+    }
+
+    /// Checks whether a predicate contains propositional structure (`!`, `&&`, `||`, `=>`, `Bool` var/lit)
+    /// making it a candidate for solver-free `ResolutionUnsat` (SAT/RUP) auditing.
+    fn expr_is_propositional_candidate(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Bool(_) => true,
+            ExprKind::Ident(n) => self.cur_bool_vars.contains(n),
+            ExprKind::Unary { op: UnOp::Not, .. } => true,
+            ExprKind::Binary {
+                op: BinOp::And | BinOp::Or | BinOp::Implies,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    fn prop_atom_key(expr: &Expr, self_var: Option<&str>) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(n) => Some(if n == "self" {
+                self_var.unwrap_or("self").to_string()
+            } else {
+                n.clone()
+            }),
+            ExprKind::Int(n) => Some(n.to_string()),
+            ExprKind::Field { target, field } => {
+                Some(format!("{}.{}", Self::prop_atom_key(target, self_var)?, field))
+            }
+            ExprKind::Binary { op, left, right }
+                if !matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) =>
+            {
+                let l = Self::prop_atom_key(left, self_var)?;
+                let r = Self::prop_atom_key(right, self_var)?;
+                Some(format!("({:?} {} {})", op, l, r))
+            }
+            ExprKind::Call { callee, args } => {
+                let c = Self::prop_atom_key(callee, self_var)?;
+                let mut a_keys = Vec::with_capacity(args.len());
+                for a in args {
+                    a_keys.push(Self::prop_atom_key(&a.value, self_var)?);
+                }
+                Some(format!("{}({})", c, a_keys.join(",")))
+            }
+            _ => None,
+        }
+    }
+
+    /// Converts a propositional formula (optionally negated) into CNF clauses over `atom_map`,
+    /// bounded to 32 clauses to stay strictly O(1) fast.
+    fn expr_to_cnf_clauses(
+        expr: &Expr,
+        negate: bool,
+        self_var: Option<&str>,
+        atom_map: &mut BTreeMap<String, i32>,
+        depth: usize,
+    ) -> Option<Vec<Vec<i32>>> {
+        if depth > 12 {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Bool(b) => {
+                let eff = if negate { !*b } else { *b };
+                if eff {
+                    Some(Vec::new()) // tautology -> 0 clauses
+                } else {
+                    Some(vec![Vec::new()]) // contradiction -> empty clause
+                }
+            }
+            ExprKind::Unary { op: UnOp::Not, expr: inner } => {
+                Self::expr_to_cnf_clauses(inner, !negate, self_var, atom_map, depth + 1)
+            }
+            ExprKind::Binary { op: BinOp::And, left, right } => {
+                if !negate {
+                    let mut c1 = Self::expr_to_cnf_clauses(left, false, self_var, atom_map, depth + 1)?;
+                    let c2 = Self::expr_to_cnf_clauses(right, false, self_var, atom_map, depth + 1)?;
+                    if c1.len() + c2.len() > 32 {
+                        return None;
+                    }
+                    c1.extend(c2);
+                    Some(c1)
+                } else {
+                    // !(A && B) == (!A || !B)
+                    let c1 = Self::expr_to_cnf_clauses(left, true, self_var, atom_map, depth + 1)?;
+                    let c2 = Self::expr_to_cnf_clauses(right, true, self_var, atom_map, depth + 1)?;
+                    Self::cnf_disjoin(c1, c2)
+                }
+            }
+            ExprKind::Binary { op: BinOp::Or, left, right } => {
+                if !negate {
+                    let c1 = Self::expr_to_cnf_clauses(left, false, self_var, atom_map, depth + 1)?;
+                    let c2 = Self::expr_to_cnf_clauses(right, false, self_var, atom_map, depth + 1)?;
+                    Self::cnf_disjoin(c1, c2)
+                } else {
+                    // !(A || B) == (!A && !B)
+                    let mut c1 = Self::expr_to_cnf_clauses(left, true, self_var, atom_map, depth + 1)?;
+                    let c2 = Self::expr_to_cnf_clauses(right, true, self_var, atom_map, depth + 1)?;
+                    if c1.len() + c2.len() > 32 {
+                        return None;
+                    }
+                    c1.extend(c2);
+                    Some(c1)
+                }
+            }
+            ExprKind::Binary { op: BinOp::Implies, left, right } => {
+                if !negate {
+                    // A => B == (!A || B)
+                    let c1 = Self::expr_to_cnf_clauses(left, true, self_var, atom_map, depth + 1)?;
+                    let c2 = Self::expr_to_cnf_clauses(right, false, self_var, atom_map, depth + 1)?;
+                    Self::cnf_disjoin(c1, c2)
+                } else {
+                    // !(A => B) == (A && !B)
+                    let mut c1 = Self::expr_to_cnf_clauses(left, false, self_var, atom_map, depth + 1)?;
+                    let c2 = Self::expr_to_cnf_clauses(right, true, self_var, atom_map, depth + 1)?;
+                    if c1.len() + c2.len() > 32 {
+                        return None;
+                    }
+                    c1.extend(c2);
+                    Some(c1)
+                }
+            }
+            _ => {
+                let key = Self::prop_atom_key(expr, self_var)?;
+                let next_id = (atom_map.len() + 1) as i32;
+                let vid = *atom_map.entry(key).or_insert(next_id);
+                let lit = if negate { -vid } else { vid };
+                Some(vec![vec![lit]])
+            }
+        }
+    }
+
+    fn cnf_disjoin(c1: Vec<Vec<i32>>, c2: Vec<Vec<i32>>) -> Option<Vec<Vec<i32>>> {
+        if c1.is_empty() || c2.is_empty() {
+            return Some(Vec::new()); // true || X == true
+        }
+        if c1.len().saturating_mul(c2.len()) > 32 {
+            return None;
+        }
+        let mut out = Vec::new();
+        for a in &c1 {
+            for b in &c2 {
+                let mut merged = a.clone();
+                let mut taut = false;
+                for &lit in b {
+                    if merged.contains(&-lit) {
+                        taut = true;
+                        break;
+                    }
+                    if !merged.contains(&lit) {
+                        merged.push(lit);
+                    }
+                }
+                if !taut {
+                    out.push(merged);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Audits a propositional/boolean obligation directly with the solver-free
+    /// `ResolutionUnsat` (DRAT/LRAT-style RUP) kernel.
+    pub(super) fn try_audit_resolution_rup_kernel(
+        &self,
+        pred: &Expr,
+        self_var: Option<&str>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) -> Option<taut_prove::proof_kernel::KernelRule> {
+        use taut_prove::proof_kernel::{KernelRule, verify_kernel_rule};
+
+        if !self.expr_is_propositional_candidate(pred) {
+            return None;
+        }
+        let mut atom_map: BTreeMap<String, i32> = BTreeMap::new();
+        let mut clauses: Vec<Vec<i32>> = Vec::new();
+        // Negated goal `!pred`
+        let neg_goal = Self::expr_to_cnf_clauses(pred, true, self_var, &mut atom_map, 0)?;
+        clauses.extend(neg_goal);
+        // Propositional premises
+        for (p, s) in smt_premises {
+            if clauses.len() >= 48 {
+                break;
+            }
+            let sv = s.get("self").map(|x| x.as_str());
+            if let Some(pc) = Self::expr_to_cnf_clauses(p, false, sv, &mut atom_map, 0) {
+                if clauses.len() + pc.len() <= 64 {
+                    clauses.extend(pc);
+                }
+            }
+        }
+        if clauses.is_empty() {
+            return None;
+        }
+        // 1. Direct unit-propagation RUP refutation (`rup_lemmas = [[]]`)
+        let direct = KernelRule::ResolutionUnsat {
+            clauses: clauses.clone(),
+            rup_lemmas: vec![Vec::new()],
+        };
+        if verify_kernel_rule(&direct, None).is_ok() {
+            return Some(direct);
+        }
+        // 2. Single-literal RUP lemma discovery (`[[v], []]` or `[[-v], []]`) for small case splits
+        let max_var = (atom_map.len() as i32).min(12);
+        for v in 1..=max_var {
+            for lit in [v, -v] {
+                let candidate = KernelRule::ResolutionUnsat {
+                    clauses: clauses.clone(),
+                    rup_lemmas: vec![vec![lit], Vec::new()],
+                };
+                if verify_kernel_rule(&candidate, None).is_ok() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    /// Normalizes Layer-3 Peano syntax (`succ(e)` / `Nat.succ(e)` -> `e + 1`, `Nat.zero` -> `0`)
+    /// so Layer-3 `proof fn` theorems bridge seamlessly into Layer-0/1 integer arithmetic.
+    fn normalize_peano_expr_for_l1(expr: &Expr) -> Expr {
+        let sp = expr.span;
+        match &expr.kind {
+            ExprKind::Field { target, field }
+                if field == "zero" && matches!(&target.kind, ExprKind::Ident(t) if t == "Nat") =>
+            {
+                Expr {
+                    kind: ExprKind::Int(0),
+                    span: sp,
+                    id: Default::default(),
+                }
+            }
+            ExprKind::Call { callee, args } if args.len() == 1 => {
+                let is_succ = match &callee.kind {
+                    ExprKind::Ident(n) => n == "succ",
+                    ExprKind::Field { target, field } => {
+                        field == "succ" && matches!(&target.kind, ExprKind::Ident(t) if t == "Nat")
+                    }
+                    _ => false,
+                };
+                if is_succ {
+                    let inner = Self::normalize_peano_expr_for_l1(&args[0].value);
+                    return Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Add,
+                            left: Box::new(inner),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(1),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    };
+                }
+                Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Self::normalize_peano_expr_for_l1(callee)),
+                        args: args
+                            .iter()
+                            .map(|a| CallArg {
+                                name: a.name.clone(),
+                                value: Self::normalize_peano_expr_for_l1(&a.value),
+                            })
+                            .collect(),
+                    },
+                    span: sp,
+                    id: expr.id,
+                }
+            }
+            ExprKind::Call { callee, args } => Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Self::normalize_peano_expr_for_l1(callee)),
+                    args: args
+                        .iter()
+                        .map(|a| CallArg {
+                            name: a.name.clone(),
+                            value: Self::normalize_peano_expr_for_l1(&a.value),
+                        })
+                        .collect(),
+                },
+                span: sp,
+                id: expr.id,
+            },
+            ExprKind::Binary { op, left, right } => Expr {
+                kind: ExprKind::Binary {
+                    op: *op,
+                    left: Box::new(Self::normalize_peano_expr_for_l1(left)),
+                    right: Box::new(Self::normalize_peano_expr_for_l1(right)),
+                },
+                span: sp,
+                id: expr.id,
+            },
+            ExprKind::Unary { op, expr: inner } => Expr {
+                kind: ExprKind::Unary {
+                    op: *op,
+                    expr: Box::new(Self::normalize_peano_expr_for_l1(inner)),
+                },
+                span: sp,
+                id: expr.id,
+            },
+            _ => expr.clone(),
         }
     }
 
@@ -1743,6 +2385,128 @@ impl CheckerCtx {
         smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
         span: Span,
     ) {
+        // Explicit recursive `decreases` verification BEFORE widening `inout` targets so
+        // pre-call argument values remain intact in `env` / `smt_premises`.
+        let is_rec_call = self.is_in_same_rec_cycle(fdecl);
+        let explicit_rec_ok = if arity_ok && is_rec_call && !self.cur_fn_decreases.is_empty() {
+            let is_direct_self = self.cur_fn_name.as_deref() == Some(fdecl.name.as_str());
+            let callee_measures: Option<Vec<Expr>> = if is_direct_self {
+                Some(self.cur_fn_decreases.iter().map(|(e, _)| e.clone()).collect())
+            } else {
+                let cm = Self::flatten_decreases(&fdecl.decreases);
+                if cm.len() == self.cur_fn_decreases.len() {
+                    Some(cm)
+                } else {
+                    None
+                }
+            };
+            if let Some(cmeasures) = callee_measures {
+                let diag_before = self.diagnostics.len();
+                let mut call_measures = Vec::with_capacity(cmeasures.len());
+                for m in &cmeasures {
+                    let cm = substitute_expr_idents(m, param_arg_map);
+                    let ge0 = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(cm.clone()),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(0),
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    };
+                    self.check_predicate_obligation(
+                        &ge0,
+                        None,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        &format!("recursive call to `{}` `decreases` measure >= 0", label),
+                        "E0433",
+                        "E0433",
+                        span,
+                    );
+                    call_measures.push(cm);
+                }
+                // Build lexicographic strict-decrease predicate:
+                // (c_0 < s_0) || (c_0 == s_0 && c_1 < s_1) || ...
+                let mut lex_pred: Option<Expr> = None;
+                for i in 0..call_measures.len() {
+                    let lt_i = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Lt,
+                            left: Box::new(call_measures[i].clone()),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Ident(self.cur_fn_decreases[i].1.clone()),
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    };
+                    let mut clause = lt_i;
+                    for j in (0..i).rev() {
+                        let eq_j = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(call_measures[j].clone()),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Ident(self.cur_fn_decreases[j].1.clone()),
+                                    span,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span,
+                            id: Default::default(),
+                        };
+                        clause = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::And,
+                                left: Box::new(eq_j),
+                                right: Box::new(clause),
+                            },
+                            span,
+                            id: Default::default(),
+                        };
+                    }
+                    lex_pred = Some(match lex_pred {
+                        None => clause,
+                        Some(acc) => Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Or,
+                                left: Box::new(acc),
+                                right: Box::new(clause),
+                            },
+                            span,
+                            id: Default::default(),
+                        },
+                    });
+                }
+                if let Some(lp) = lex_pred {
+                    self.check_predicate_obligation(
+                        &lp,
+                        None,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        &format!("recursive call to `{}` strictly decreases termination measure", label),
+                        "E0433",
+                        "E0433",
+                        span,
+                    );
+                }
+                Some(self.diagnostics.len() == diag_before)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let mut inout_prev_map: BTreeMap<String, String> = BTreeMap::new();
         for (v, pty) in mutated_inout_targets {
             // Automatic precise `modifies` frame inference (F5): look up the conservatively
@@ -1866,15 +2630,83 @@ impl CheckerCtx {
         // as an inductive hypothesis ONLY when well-founded termination (natural-number descent
         // `0 <= arg_p < p` OR strict ADT structural subterm descent) is statically proved!
         // Prevents circular unsound proofs like `fn bad(n Int) ensures false { bad(n) }`.
-        let is_rec_call = self.is_in_same_rec_cycle(fdecl);
-        let allow_ensures_injection = if !is_rec_call {
+        // Layer-3 `proof fn` -> Layer-1/business-code soundness bridge:
+        // 1. Fail-Closed gate: ONLY kernel-verified Layer-3 `proof fn` theorems (`res.ok == true`)
+        //    may inject their `ensures` into Layer-0/1 callers.
+        // 2. Peano Nat domain gate: Layer-3 `proof fn` encodes `Int`/`Int64` parameters as Peano
+        //    `Nat` (`>= 0`), so every signed-integer argument at the call site MUST be proved `>= 0`
+        //    (`E0752`) before the theorem's postcondition is instantiated!
+        let is_layer3_proof_fn = fdecl.attrs.iter().any(|a| a.name == "proof.fn");
+        let layer3_bridge_ok = if is_layer3_proof_fn {
+            if !self.verified_layer3_proof_fns.contains(&fdecl.name) {
+                false
+            } else {
+                let diag_before = self.diagnostics.len();
+                for p in &fdecl.params {
+                    let base = self.resolve_base_type(&p.ty);
+                    let is_signed_int = matches!(
+                        base,
+                        TypeExpr::Named { ref name, .. }
+                            if matches!(name.as_str(), "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize")
+                    );
+                    if is_signed_int {
+                        if let Some(arg_e) = param_arg_map.get(&p.name) {
+                            let ge0 = Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Ge,
+                                    left: Box::new(arg_e.clone()),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Int(0),
+                                        span: arg_e.span,
+                                        id: Default::default(),
+                                    }),
+                                },
+                                span: arg_e.span,
+                                id: Default::default(),
+                            };
+                            self.check_predicate_obligation(
+                                &ge0,
+                                None,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                &format!(
+                                    "Layer-3 Peano Nat domain (`{} >= 0`) for theorem `{}`",
+                                    p.name, label
+                                ),
+                                "E0752",
+                                "E0752",
+                                arg_e.span,
+                            );
+                        }
+                    }
+                }
+                self.diagnostics.len() == diag_before
+            }
+        } else {
             true
+        };
+
+        let allow_ensures_injection = if !layer3_bridge_ok {
+            false
+        } else if !is_rec_call {
+            true
+        } else if let Some(ok) = explicit_rec_ok {
+            ok
         } else {
             self.prove_recursive_call_decreases(fdecl, param_arg_map, env, smt_int_vars, smt_premises, span)
         };
 
-        let ret_has_refinement = ret_ty.is_some_and(|rt| {
-            matches!(rt, TypeExpr::Named { name, .. } if self.type_aliases.get(name).is_some_and(|a| a.predicate.is_some()))
+        let ret_has_refinement = ret_ty.is_some_and(|rt| match rt {
+            TypeExpr::Named { name, .. } => {
+                self.type_aliases
+                    .get(name)
+                    .is_some_and(|a| a.predicate.is_some())
+                    || self.records.get(name).is_some_and(|r| {
+                        !r.where_clauses.is_empty() || r.fields.iter().any(|f| f.predicate.is_some())
+                    })
+            }
+            _ => false,
         });
         if arity_ok && allow_ensures_injection && (!fdecl.ensures.is_empty() || ret_has_refinement) {
             let call_ret = self.fresh_internal_name("__call_ret");
@@ -1899,7 +2731,12 @@ impl CheckerCtx {
                  id: Default::default() },
             );
             for ens in &fdecl.ensures {
-                let mut inst = substitute_expr_idents(ens, &ens_map);
+                let norm_ens = if is_layer3_proof_fn {
+                    Self::normalize_peano_expr_for_l1(ens)
+                } else {
+                    ens.clone()
+                };
+                let mut inst = substitute_expr_idents(&norm_ens, &ens_map);
                 if !inout_prev_map.is_empty() {
                     rewrite_old_to_prev_in_expr(&mut inst, &inout_prev_map);
                 }
@@ -1909,7 +2746,13 @@ impl CheckerCtx {
                 env.assume_expr(&inst, None);
                 env.assume_float_expr(&inst, None);
                 smt_premises.push((inst, BTreeMap::new()));
-                if fdecl.is_ghost {
+                if is_layer3_proof_fn {
+                    self.proofs.push(ProofRecord {
+                        obligation: format!("Layer-3 LCF theorem `{}` bridged into L0/L1", label),
+                        tier: ProofTier::L0Fast,
+                        span,
+                    });
+                } else if fdecl.is_ghost {
                     self.proofs.push(ProofRecord {
                         obligation: format!("lemma `{}` postcondition applied", label),
                         tier: ProofTier::L0Fast,
@@ -1920,6 +2763,17 @@ impl CheckerCtx {
             self.cur_call_ret_syms
                 .insert((span.start, span.end), call_ret);
         }
+    }
+
+    /// Unpacks explicit `decreases` clauses into a flat lexicographic measure vector:
+    /// both `decreases m, n` and `decreases (m, n)` produce `[m, n]`.
+    pub(super) fn flatten_decreases(decs: &[Expr]) -> Vec<Expr> {
+        if decs.len() == 1 {
+            if let ExprKind::Tuple(elems) = &decs[0].kind {
+                return elems.clone();
+            }
+        }
+        decs.to_vec()
     }
 
     /// Proves that a recursive call strictly decreases a well-founded termination measure

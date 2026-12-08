@@ -5,18 +5,26 @@
 //! so `VerifiedHir` stays the single semantic source of truth across lowering, codegen, and LSP.
 
 use super::{Diagnostic, ProofRecord, ProofTier};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
+/// Verified Layer-3 theorem output used both to gate Layer-3 -> Layer-1 theorem bridging
+/// (strictly Fail-Closed: only kernel-verified `proof fn`s may inject `ensures`) and to
+/// register guaranteed 0-byte runtime erasure in `VerifiedHir.ghost_plan`.
+#[derive(Debug, Default)]
+pub(super) struct Layer3CheckOutput {
+    pub verified_proof_fns: BTreeSet<String>,
+    pub erased_spec_fns: BTreeSet<String>,
+}
+
 /// Runs Layer-3 verification passes (Iris separation logic + De Bruijn LCF tactic engine)
-/// and synchronizes proved Layer-3 theorem functions into `hir.ghost_plan.erased_spec_fns`
-/// for guaranteed 0-byte runtime erasure.
+/// and returns verified theorem names + erasure plan entries.
 pub(super) fn run_layer3_verification(
     program: &Program,
-    hir: &mut VerifiedHir,
     diagnostics: &mut Vec<Diagnostic>,
     proofs: &mut Vec<ProofRecord>,
-) {
+) -> Layer3CheckOutput {
+    let mut out = Layer3CheckOutput::default();
     // 1. Iris-style Concurrent Separation Logic PCM / Atomic-Invariant Mask / Prophecy pass:
     let (sep_diags, sep_proofs) = crate::sep_logic::check_program_sep_logic(program);
     diagnostics.extend(sep_diags);
@@ -40,7 +48,7 @@ pub(super) fn run_layer3_verification(
         }
     }
     if layer3_proof_spans.is_empty() {
-        return;
+        return out;
     }
 
     let imports_std_proof = program.items.iter().any(|it| match it {
@@ -87,20 +95,18 @@ pub(super) fn run_layer3_verification(
                 counterexample: BTreeMap::new(),
             });
         }
-        return;
+        return out;
     }
 
-    // Ensure every Layer-3 proof function is recorded in `VerifiedHir.ghost_plan.erased_spec_fns`
-    // so downstream backends consume a single authoritative erasure plan from `VerifiedHir`.
-    let plan = hir
-        .ghost_plan
-        .get_or_insert_with(GhostErasurePlan::default);
+    // Record every Layer-3 proof function for guaranteed 0-byte runtime erasure.
     for (fname, _) in &layer3_proof_spans {
-        plan.erased_spec_fns.insert(fname.clone());
+        out.erased_spec_fns.insert(fname.clone());
     }
 
+    let mut fn_block_status: BTreeMap<String, bool> = BTreeMap::new();
     let results = crate::tactic::evaluate_program_proof_scripts(program);
     for (fn_name, block_span, res) in results {
+        let entry = fn_block_status.entry(fn_name.clone()).or_insert(true);
         if res.ok {
             proofs.push(ProofRecord {
                 obligation: format!(
@@ -111,6 +117,7 @@ pub(super) fn run_layer3_verification(
                 span: block_span,
             });
         } else {
+            *entry = false;
             let fail_span = res
                 .trace
                 .iter()
@@ -145,4 +152,10 @@ pub(super) fn run_layer3_verification(
             });
         }
     }
+    for (fn_name, all_ok) in fn_block_status {
+        if all_ok {
+            out.verified_proof_fns.insert(fn_name);
+        }
+    }
+    out
 }

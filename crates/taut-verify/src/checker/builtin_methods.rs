@@ -47,6 +47,7 @@ impl CheckerCtx {
             effects: Vec::new(),
             requires: Vec::new(),
             ensures: Vec::new(),
+            decreases: Vec::new(),
             body: Block {
                 stmts: Vec::new(),
                 tail: None,
@@ -702,6 +703,7 @@ impl CheckerCtx {
             effects: Vec::new(),
             requires: Vec::new(),
             ensures: Vec::new(),
+            decreases: Vec::new(),
             body: Block {
                 stmts: Vec::new(),
                 tail: None,
