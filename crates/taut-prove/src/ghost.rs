@@ -175,8 +175,22 @@ impl<'a> GhostAnalyzer<'a> {
         }
     }
 
+    fn body_is_pure_tactic_proof(body: &Block) -> bool {
+        body.tail.is_none()
+            && !body.stmts.is_empty()
+            && body
+                .stmts
+                .iter()
+                .all(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }))
+    }
+
     fn has_any_ghost_fields(&self) -> bool {
-        !self.ghost_fields.is_empty() || !self.ghost_records.is_empty()
+        !self.ghost_fields.is_empty()
+            || !self.ghost_records.is_empty()
+            || self
+                .fns
+                .values()
+                .any(|f| f.is_ghost || Self::body_is_pure_tactic_proof(&f.body))
     }
 
     fn resolve_alias(&self, ty: &TypeExpr) -> TypeExpr {
@@ -385,7 +399,7 @@ impl<'a> GhostAnalyzer<'a> {
         for item in &self.program.items {
             match item {
                 Item::Fn(f) => {
-                    if f.is_ghost {
+                    if f.is_ghost || Self::body_is_pure_tactic_proof(&f.body) {
                         spec_roots.insert(f.name.clone());
                         self.ghost_observing_fns.insert(f.name.clone());
                     }
@@ -432,7 +446,7 @@ impl<'a> GhostAnalyzer<'a> {
                 continue;
             }
             if let Some(f) = self.fns.get(&name) {
-                if f.is_pure || f.is_ghost {
+                if f.is_pure || f.is_ghost || (!f.is_pub && !f.is_async && !f.params.iter().any(|p| p.is_inout)) {
                     let mut callees = BTreeSet::new();
                     collect_called_fn_names_block(&f.body, &mut callees);
                     for c in callees {
@@ -444,7 +458,7 @@ impl<'a> GhostAnalyzer<'a> {
             }
         }
 
-        // Fixed point: any pure spec-reachable function (not `main`, not `@verify.model_check` init/events)
+        // Fixed point: any pure (or private non-inout) spec-reachable function (not `main`, not `@verify.model_check` init/events)
         // that reads a ghost field or calls another ghost-observing function is classified as
         // `ghost_observing_fns` (spec-only, erased from runtime codegen).
         loop {
@@ -459,7 +473,7 @@ impl<'a> GhostAnalyzer<'a> {
                 let Some(f) = self.fns.get(name).copied() else {
                     continue;
                 };
-                if !f.is_pure {
+                if !f.is_pure && (f.is_pub || f.is_async || f.params.iter().any(|p| p.is_inout)) {
                     continue;
                 }
                 if self.fn_reads_ghost_or_calls_observer(f) {

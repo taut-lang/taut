@@ -12098,3 +12098,185 @@ pub fn bad_reentrant(x Int) Int {{
             rep_bad.diagnostics
         );
     }
+
+    #[test]
+    fn milestone_m1_automatic_ergonomics_purity_mutate_induction_and_assert_block() {
+        // 1. Auto private purity + auto-mutate on `inout self` + auto-induction (zero @verify.induct)
+        //    + scoped `assert { ...; P }` forward proof + auto-ghost `by { ... }` shorthand!
+        let ok_src = r#"
+import std.proof
+
+// Private helper: NO `pure` keyword needed — automatically inferred pure!
+fn clamp_non_neg(x Int) Int {
+    if x < 0 { 0 } else { x }
+}
+
+pub pure fn doubled_non_neg(x Int) Int
+    ensures result >= 0
+{
+    clamp_non_neg(x) + clamp_non_neg(x)
+}
+
+pub record Inventory {
+    avail Int
+    reserved Int
+    shipped Int
+    total Int
+} where avail >= 0 && reserved >= 0 && shipped >= 0 &&
+    avail + reserved + shipped == total
+
+impl Inventory {
+    // NO `mutate self { ... }` boilerplate needed on `inout self` method!
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+}
+
+// Well-founded recursive pure fn + automatic induction fallback (NO `@verify.induct` needed!)
+pub pure fn tri_sum(n Int) Int {
+    if n <= 0 { 0 } else { n + tri_sum(n - 1) }
+}
+
+pub fn tri_sum_non_neg(n Int) Int
+    requires n >= 0
+    ensures tri_sum(n) >= 0
+{
+    0
+}
+
+// Scoped forward proof block `assert { ...; P }` (zero `by` needed!)
+pub fn discount_checkout(price Int, rate Int) Int
+    requires price >= 0 && price <= 10000
+    requires rate >= 0 && rate <= 100
+    ensures result >= 0 && result <= price
+{
+    let final_price = price * (100 - rate) / 100
+    assert {
+        let keep = 100 - rate
+        assert keep >= 0 && keep <= 100
+        assert price * keep <= price * 100
+        final_price <= price
+    }
+    final_price
+}
+
+// Auto-ghost theorem with `by { ... }` shorthand (NO `proof fn` or `ghost fn` needed!)
+pub fn add_zero_shorthand(n Int)
+    ensures n + 0 == n
+{
+    by {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+"#;
+        let prog_ok = parse(ok_src).expect("parse M1 ergonomics program");
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "M1 ergonomics positive program should verify cleanly: {:?}",
+            rep_ok.diagnostics
+        );
+        assert!(
+            rep_ok
+                .mir
+                .hir
+                .ghost_plan
+                .as_ref()
+                .is_some_and(|gp| gp.erased_spec_fns.contains("add_zero_shorthand")),
+            "auto-ghost `by {{ ... }}` fn must be in erased_spec_fns"
+        );
+
+        // 2. Negative: private impure helper is NOT inferred pure -> E0610
+        let bad_pure = r#"
+fn impure_helper() Text {
+    sys_cwd()
+}
+pub pure fn caller() Text {
+    impure_helper()
+}
+"#;
+        let rep_bp = check_program(&parse(bad_pure).expect("parse"));
+        assert!(
+            !rep_bp.ok && rep_bp.diagnostics.iter().any(|d| d.code == "E0610"),
+            "impure private helper must NOT be inferred pure: {:?}",
+            rep_bp.diagnostics
+        );
+
+        // 3. Negative: buggy `inout self` auto-mutate method violating `where` conservation -> E0421!
+        let bad_inv = r#"
+pub record Inventory {
+    avail Int
+    reserved Int
+    total Int
+} where avail >= 0 && reserved >= 0 && avail + reserved == total
+
+impl Inventory {
+    pub fn leak_stock(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+    }
+}
+"#;
+        let rep_bi = check_program(&parse(bad_inv).expect("parse"));
+        assert!(
+            !rep_bi.ok && rep_bi.diagnostics.iter().any(|d| d.code == "E0421"),
+            "buggy inout self auto-mutate MUST fail closed with E0421: {:?}",
+            rep_bi.diagnostics
+        );
+
+        // 4. Negative: buggy early-return inside `inout self` auto-mutate -> E0421!
+        let bad_early = r#"
+pub record Inventory {
+    avail Int
+    reserved Int
+    total Int
+} where avail >= 0 && reserved >= 0 && avail + reserved == total
+
+impl Inventory {
+    pub fn early_leak(inout self, qty Int, bail Bool)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        if bail {
+            return
+        }
+        self.reserved += qty
+    }
+}
+"#;
+        let rep_be = check_program(&parse(bad_early).expect("parse"));
+        assert!(
+            !rep_be.ok && rep_be.diagnostics.iter().any(|d| d.code == "E0421"),
+            "early return breaking auto-mutate invariant MUST fail closed with E0421: {:?}",
+            rep_be.diagnostics
+        );
+
+        // 5. Negative: mutating outer runtime var inside `assert { ... }` -> E0702, false tail -> E0434
+        let bad_assert = r#"
+pub fn bad_scoped_assert(x Int) Int {
+    var r = x
+    assert {
+        r = 0
+        x > x
+    }
+    r
+}
+"#;
+        let rep_ba = check_program(&parse(bad_assert).expect("parse"));
+        assert!(
+            !rep_ba.ok
+                && rep_ba.diagnostics.iter().any(|d| d.code == "E0702")
+                && rep_ba.diagnostics.iter().any(|d| d.code == "E0434"),
+            "mutating outer runtime var & false tail in `assert {{ ... }}` MUST fail with E0702+E0434: {:?}",
+            rep_ba.diagnostics
+        );
+    }

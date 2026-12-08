@@ -512,11 +512,11 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v25";
+pub const VERIFY_CACHE_VERSION: &str = "v26";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v12";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v13";
 const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 2048;
@@ -1130,11 +1130,16 @@ pub(crate) fn compute_fn_env_index(
     for (item_idx, item) in prog.items.iter().enumerate() {
         match item {
             Item::Fn(f) => {
+                let effective_pure = f.is_pure
+                    || all_fns
+                        .get(&f.name)
+                        .is_some_and(|af| af.span == f.span && af.is_pure);
                 let sig = format!(
-                    "fn_sig:{} pub={} pure={} async={} ghost={} fid={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
+                    "fn_sig:{} pub={} pure={} eff_pure={} async={} ghost={} fid={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
                     f.name,
                     f.is_pub,
                     f.is_pure,
+                    effective_pure,
                     f.is_async,
                     f.is_ghost,
                     f.span.file_id,
@@ -1156,7 +1161,7 @@ pub(crate) fn compute_fn_env_index(
                         for ens in &af.ensures {
                             collect_refs_expr(ens, &mut srefs);
                         }
-                        if !f.is_pure {
+                        if !effective_pure {
                             write_span_agnostic_debug(
                                 &mut w,
                                 &format!("fn_inferred_ens:{}:{:?}\n", f.name, af.ensures),
@@ -1171,7 +1176,7 @@ pub(crate) fn compute_fn_env_index(
                         fn_sig_refs.entry(k).or_default().extend(srefs.iter().cloned());
                     }
                 }
-                if f.is_pure {
+                if effective_pure {
                     let mut bw = Sha256FmtWriter::new();
                     write_span_agnostic_debug(&mut bw, &format!("pure_body:{}:{:?}\n", f.name, f.body));
                     if let Some(af) = all_fns.get(&f.name) {

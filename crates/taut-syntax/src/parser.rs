@@ -1390,7 +1390,14 @@ impl Parser {
         loop {
             self.skip_newlines();
             if self.peek().kind == TokenKind::RBrace {
-                let end = self.bump().span;
+                let mut end = self.bump().span;
+                while self.peek_non_nl().kind == TokenKind::Where {
+                    self.skip_newlines();
+                    self.bump();
+                    let wexpr = self.parse_expr()?;
+                    end = wexpr.span;
+                    where_clauses.push(wexpr);
+                }
                 return Ok(RecordDecl {
                     attrs,
                     is_pub,
@@ -2113,7 +2120,7 @@ impl Parser {
                 self.eat_sep();
                 continue;
             }
-            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "proof")
+            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "proof" || s == "by")
                 && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
             {
                 let start = self.bump().span;

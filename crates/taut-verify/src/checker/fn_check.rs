@@ -474,7 +474,8 @@ impl CheckerCtx {
             })
             .map(|(k, _)| k.clone())
             .collect();
-        let stack_promo = if f.is_ghost {
+        let effective_ghost = f.is_ghost || self.inferred_ghost_fns.contains(&f.name);
+        let stack_promo = if effective_ghost {
             BTreeSet::new()
         } else {
             compute_stack_promotable_vars(f, &non_esc, &scalar_only_records)
@@ -488,8 +489,8 @@ impl CheckerCtx {
             f.name.clone(),
             MirFnSummary {
                 name: f.name.clone(),
-                is_pure: f.is_pure,
-                is_ghost: f.is_ghost,
+                is_pure: f.is_pure || self.inferred_pure_fns.contains(&f.name),
+                is_ghost: effective_ghost,
                 is_fip,
                 is_arena,
                 is_no_heap_alloc: no_heap,
@@ -500,7 +501,7 @@ impl CheckerCtx {
                 inferred_ret_interval: None,
             },
         );
-        if !f.is_ghost {
+        if !effective_ghost {
             let prev_io_caps = self.cur_io_caps.clone();
             self.cur_io_caps = f.declared_io_caps();
             self.check_block_effects(&f.body, f.is_async, f.is_pure, no_heap, &f.name, false);
@@ -577,6 +578,44 @@ impl CheckerCtx {
         let alpha_body =
             self.alpha_rename_body_with_init(&f.body, &initial_scope, &canon_map, &canon_map);
         let mut active_mutate: Option<String> = None;
+        let prev_auto_mutate = self.cur_auto_mutate_self.take();
+        // Automatic `mutate` for `inout self` methods on invariant-bearing records (Milestone M1):
+        // Allows ergonomic multi-field updates on `self` inside `impl T` methods without manual
+        // `mutate self { ... }` wrapping, while strictly verifying `T`'s invariants on normal exit
+        // and every early `return`.
+        if f_canon
+            .params
+            .first()
+            .is_some_and(|p| p.name == "self" && p.is_inout)
+        {
+            if let Some(self_ty) = var_types.get("self").cloned() {
+                let rec_name = type_head_name(&self.resolve_base_type(&self_ty));
+                if let Some(rec) = self.records.get(&rec_name).cloned() {
+                    let has_inv = !rec.where_clauses.is_empty()
+                        || rec.fields.iter().any(|fl| {
+                            fl.predicate.is_some()
+                                || self
+                                    .type_aliases
+                                    .get(&fl.ty.display_name())
+                                    .is_some_and(|a| a.predicate.is_some())
+                        });
+                    if has_inv
+                        && super::purity_ghost::block_mutates_target_field_outside_mutate(
+                            &alpha_body,
+                            "self",
+                        )
+                    {
+                        active_mutate = Some("self".to_string());
+                        self.cur_auto_mutate_self = Some((rec, smt_premises.clone()));
+                    }
+                }
+            }
+        }
+        let prev_in_ghost = self.in_ghost;
+        let prev_ghost_locals = self.cur_ghost_local_vars.clone();
+        if effective_ghost {
+            self.in_ghost = true;
+        }
         let mut saw_return = false;
         let tail_expr = self.check_block(
             &alpha_body,
@@ -589,6 +628,24 @@ impl CheckerCtx {
             &mut active_mutate,
             &mut saw_return,
         );
+        self.in_ghost = prev_in_ghost;
+        self.cur_ghost_local_vars = prev_ghost_locals;
+        let finished_auto_mutate =
+            std::mem::replace(&mut self.cur_auto_mutate_self, prev_auto_mutate);
+        if !saw_return {
+            if let Some((rec, pre_premises)) = finished_auto_mutate {
+                self.verify_record_invariants_after_mutate(
+                    "self",
+                    &rec,
+                    &alpha_body,
+                    &env,
+                    &smt_int_vars,
+                    &pre_premises,
+                    &smt_premises,
+                    f.span,
+                );
+            }
+        }
 
         // 5. Verify return type & refinement on final tail expression (early `Stmt::Return` paths were already checked!)
         if let Some(ret_expr) = &tail_expr {
@@ -634,12 +691,16 @@ impl CheckerCtx {
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")
             });
             for ens in &f_canon.ensures {
-                if has_induct_attr
-                    && self.try_prove_ensures_by_induction(&f_canon, ens, Some(ret_expr), &smt_int_vars, &smt_premises)
-                {
-                    continue;
-                }
-                self.check_ensures(&f_canon, ens, Some(ret_expr), &env, &smt_int_vars, &smt_premises, &var_types);
+                self.check_ensures_with_auto_induction(
+                    &f_canon,
+                    ens,
+                    Some(ret_expr),
+                    has_induct_attr,
+                    &env,
+                    &smt_int_vars,
+                    &smt_premises,
+                    &var_types,
+                );
             }
             // I4 + E1: Interprocedural Pure Return Summary Inference — automatically infer
             // `[lo, hi]` intervals, exact affine equalities, branch-relational bounds (min/max/abs/clamp),
@@ -754,16 +815,20 @@ impl CheckerCtx {
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")
             });
             for ens in &f_canon.ensures {
-                if has_induct_attr
-                    && self.try_prove_ensures_by_induction(&f_canon, ens, None, &smt_int_vars, &smt_premises)
-                {
-                    continue;
-                }
-                self.check_ensures(&f_canon, ens, None, &env, &smt_int_vars, &smt_premises, &var_types);
+                self.check_ensures_with_auto_induction(
+                    &f_canon,
+                    ens,
+                    None,
+                    has_induct_attr,
+                    &env,
+                    &smt_int_vars,
+                    &smt_premises,
+                    &var_types,
+                );
             }
         }
         // 6. Post-checking contracts: `@verify.checkfree` (E0622) and `@linear`/`@must_use` resource tokens (E0821)
-        if !f.is_ghost {
+        if !effective_ghost {
             if is_checkfree {
                 let is_flt_expr = |e: &Expr| -> bool {
                     let t = self.infer_expr_type(e, &var_types);
@@ -1585,6 +1650,7 @@ impl CheckerCtx {
         let prev_ghost = self.in_ghost;
         let prev_revealed = self.cur_revealed_fns.clone();
         let prev_gv = self.cur_ghost_view_sorts.clone();
+        let prev_ghost_locals = self.cur_ghost_local_vars.clone();
         self.in_ghost = true;
         let mut p_env = env.clone();
         let mut p_int_vars = smt_int_vars.clone();
@@ -1628,9 +1694,163 @@ impl CheckerCtx {
         self.in_ghost = prev_ghost;
         self.cur_revealed_fns = prev_revealed;
         self.cur_ghost_view_sorts = prev_gv;
+        self.cur_ghost_local_vars = prev_ghost_locals;
         env.assume_expr(cond, None);
         env.assume_float_expr(cond, None);
         smt_premises.push((cond.clone(), BTreeMap::new()));
+    }
+
+    /// Scoped forward proof block (`assert { stmts...; P }`, Milestone M1):
+    /// Executes local setup statements, intermediate `assert`s, and `reveal(...)` inside an
+    /// isolated ghost scope, verifies the trailing boolean expression `tail_p` (`E0434`),
+    /// discards all inner locals/reveals, and exports ONLY the conclusion `tail_p` (with pure
+    /// block-local `let` bindings inlined) into the outer environment.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_assert_scoped_block(
+        &mut self,
+        blk: &Block,
+        tail_p: &Expr,
+        span: Span,
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutable_vars: &BTreeSet<String>,
+        active_mutate: &mut Option<String>,
+    ) {
+        let prev_ghost = self.in_ghost;
+        let prev_revealed = self.cur_revealed_fns.clone();
+        let prev_gv = self.cur_ghost_view_sorts.clone();
+        let prev_ghost_locals = self.cur_ghost_local_vars.clone();
+        self.in_ghost = true;
+        let mut p_env = env.clone();
+        let mut p_int_vars = smt_int_vars.clone();
+        let mut p_premises = smt_premises.clone();
+        let mut p_types = var_types.clone();
+        let mut p_mut = BTreeSet::new();
+        let mut p_sr = false;
+        let stmts_only = Block {
+            stmts: blk.stmts.clone(),
+            tail: None,
+            span: blk.span,
+        };
+        let _ = self.check_block(
+            &stmts_only,
+            cur_fn,
+            &mut p_env,
+            &mut p_int_vars,
+            &mut p_premises,
+            &mut p_types,
+            &mut p_mut,
+            active_mutate,
+            &mut p_sr,
+        );
+        self.check_expr(
+            tail_p,
+            cur_fn,
+            &mut p_env,
+            &mut p_int_vars,
+            &mut p_premises,
+            &p_types,
+            mutable_vars,
+            active_mutate,
+            &mut p_sr,
+        );
+        self.check_predicate_obligation(
+            tail_p,
+            None,
+            &p_env,
+            &p_int_vars,
+            &p_premises,
+            &format!("scoped `assert {{ ... }}` proof in `{}`", cur_fn.name),
+            "E0434",
+            "E0434",
+            span,
+        );
+        // Inline immutable block-local `let` aliases into `tail_p` so the exported conclusion
+        // contains only outer-scope variables.
+        let mut local_subst: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut mutated_locals: BTreeSet<String> = BTreeSet::new();
+        for s in &blk.stmts {
+            if let Stmt::Let {
+                name,
+                value,
+                is_mut,
+                ..
+            } = s
+            {
+                if *is_mut {
+                    mutated_locals.insert(name.clone());
+                } else {
+                    let inlined_val = substitute_expr_idents(value, &local_subst);
+                    local_subst.insert(name.clone(), inlined_val);
+                }
+            }
+        }
+        let exported = substitute_expr_idents(tail_p, &local_subst);
+        let mut exp_refs = BTreeSet::new();
+        collect_expr_var_refs(&exported, &BTreeMap::new(), &mut exp_refs);
+        let safe_to_export = exp_refs
+            .iter()
+            .all(|v| !mutated_locals.contains(v) && !local_subst.contains_key(v));
+        self.in_ghost = prev_ghost;
+        self.cur_revealed_fns = prev_revealed;
+        self.cur_ghost_view_sorts = prev_gv;
+        self.cur_ghost_local_vars = prev_ghost_locals;
+        if safe_to_export {
+            env.assume_expr(&exported, None);
+            env.assume_float_expr(&exported, None);
+            smt_premises.push((exported, BTreeMap::new()));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_ensures_with_auto_induction(
+        &mut self,
+        f_canon: &FnDecl,
+        ens: &Expr,
+        tail_expr: Option<&Expr>,
+        has_induct_attr: bool,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        if has_induct_attr
+            && self.try_prove_ensures_by_induction(f_canon, ens, tail_expr, smt_int_vars, smt_premises)
+        {
+            return;
+        }
+        let diag_before = self.diagnostics.len();
+        self.check_ensures(f_canon, ens, tail_expr, env, smt_int_vars, smt_premises, var_types);
+        if self.diagnostics.len() > diag_before && !has_induct_attr {
+            // Automatic induction fallback (Milestone M1): when direct L0/Z3 fails on an `ensures`
+            // referencing a structurally well-founded recursive pure function, automatically try
+            // base+step induction with zero `@verify.induct` annotation required!
+            let mut rec_calls = Vec::new();
+            collect_expr_fn_calls_for_induct(ens, &mut rec_calls);
+            if let Some(te) = tail_expr {
+                collect_expr_fn_calls_for_induct(te, &mut rec_calls);
+            }
+            let has_wf_rec = rec_calls.iter().any(|(fname, _)| {
+                self.smt_pure_fns
+                    .get(fname)
+                    .is_some_and(|rf| is_well_founded_nat_rec_fn(rf))
+            });
+            if has_wf_rec
+                && self.try_prove_ensures_by_induction(
+                    f_canon,
+                    ens,
+                    tail_expr,
+                    smt_int_vars,
+                    smt_premises,
+                )
+            {
+                self.diagnostics.truncate(diag_before);
+            }
+        }
     }
 
     /// Automatic mathematical induction prover for `@verify.induct` lemmas/functions:
@@ -1975,6 +2195,9 @@ impl CheckerCtx {
                     is_mut,
                     span,
                 } => {
+                    if self.in_ghost {
+                        self.cur_ghost_local_vars.insert(name.clone());
+                    }
                     let errors_before_value = self.diagnostics.len();
                     let call_ret_sym = if let ExprKind::Lambda { params, ret_ty, body } = &value.kind {
                         self.check_lambda(
@@ -2500,6 +2723,33 @@ impl CheckerCtx {
                             mutable_vars,
                             active_mutate,
                         );
+                    } else if let ExprKind::Block(blk) = &cond.kind {
+                        if let Some(tail_p) = &blk.tail {
+                            self.check_assert_scoped_block(
+                                blk,
+                                tail_p,
+                                *span,
+                                cur_fn,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                var_types,
+                                mutable_vars,
+                                active_mutate,
+                            );
+                        } else {
+                            self.check_expr(
+                                cond,
+                                cur_fn,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                var_types,
+                                mutable_vars,
+                                active_mutate,
+                                saw_return,
+                            );
+                        }
                     } else {
                         self.check_expr(
                             cond,
@@ -2652,7 +2902,11 @@ impl CheckerCtx {
                                      id: Default::default() }
                                 }
                             };
-                            if self.in_ghost && !cur_fn.is_ghost && var_types.contains_key(vname) {
+                            if self.in_ghost
+                                && !cur_fn.is_ghost
+                                && !self.cur_ghost_local_vars.contains(vname)
+                                && var_types.contains_key(vname)
+                            {
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0702".into(),
                                     message: format!(
@@ -4130,6 +4384,23 @@ impl CheckerCtx {
                             self.check_ensures(cur_fn, ens, Some(e), env, smt_int_vars, smt_premises, var_types);
                         }
                     }
+                    if let Some((rec, _)) = self.cur_auto_mutate_self.clone() {
+                        let empty_blk = Block {
+                            stmts: Vec::new(),
+                            tail: None,
+                            span: *span,
+                        };
+                        self.verify_record_invariants_after_mutate(
+                            "self",
+                            &rec,
+                            &empty_blk,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            smt_premises,
+                            *span,
+                        );
+                    }
                 }
                 Stmt::LetTuple {
                     names,
@@ -4775,6 +5046,7 @@ impl CheckerCtx {
                     // Ghost verification block: prove assertions & invoke lemmas, propagate proved
                     // facts back into the enclosing verification environment, zero runtime footprint!
                     let prev_ghost = self.in_ghost;
+                    let prev_ghost_locals = self.cur_ghost_local_vars.clone();
                     self.in_ghost = true;
                     let mut g_types = var_types.clone();
                     let mut g_mut = mutable_vars.clone();
@@ -4791,6 +5063,7 @@ impl CheckerCtx {
                         &mut g_sr,
                     );
                     self.in_ghost = prev_ghost;
+                    self.cur_ghost_local_vars = prev_ghost_locals;
                 }
                 Stmt::Break { label, value, span } => {
                     let target = if let Some(lbl) = label {

@@ -2,6 +2,7 @@ mod contracts;
 mod exprs;
 mod fn_check;
 mod helpers;
+mod purity_ghost;
 mod types;
 
 use helpers::*;
@@ -1334,6 +1335,14 @@ struct CheckerCtx {
     must_use_types: Arc<BTreeMap<String, Option<String>>>,
     all_fns: Arc<BTreeMap<String, FnDecl>>,
     fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
+    /// Private module-local functions inferred pure via call-graph fixed-point analysis.
+    inferred_pure_fns: Arc<BTreeSet<String>>,
+    /// Functions automatically classified as ghost-only (0-byte erased at runtime).
+    inferred_ghost_fns: Arc<BTreeSet<String>>,
+    /// Local variables declared inside the current ghost / scoped `assert { ... }` block.
+    cur_ghost_local_vars: BTreeSet<String>,
+    /// Active auto-`mutate` target (`inout self` on an invariant-bearing record inside `impl T`).
+    cur_auto_mutate_self: Option<(RecordDecl, Vec<(Expr, BTreeMap<String, String>)>)>,
     /// Inferred precise `modifies` frame summaries: `fn_key -> (param_name -> ParamModifies)`.
     /// Computed conservatively (over-approximated) so unmodified fields of `inout` records
     /// automatically preserve L0 and SMT frame equalities across calls with zero annotations.
@@ -2124,6 +2133,37 @@ impl CheckerCtx {
             }
         }
 
+        // Automatic private purity inference (Milestone M1):
+        // Module-local private functions without side effects are inferred pure so they work
+        // directly in `requires`/`ensures`/`where`/`assert`, L0 CTFE, Phase-1 pure summaries,
+        // and Z3 axioms with zero boilerplate `pure` annotations.
+        let inferred_pure_fns = purity_ghost::infer_private_pure_fns(
+            program,
+            &all_fns,
+            &fn_overloads,
+            &extern_fns,
+            &records,
+            &enum_variants,
+            &inherent_methods,
+            &impl_methods,
+        );
+        for fname in &inferred_pure_fns {
+            if let Some(f) = all_fns.get_mut(fname) {
+                f.is_pure = true;
+                pure_fns.entry(fname.clone()).or_insert_with(|| f.clone());
+                pure_fn_overloads
+                    .entry(fname.clone())
+                    .or_default()
+                    .push(f.clone());
+            }
+            if let Some(ov) = fn_overloads.get_mut(fname) {
+                for cand in ov.iter_mut() {
+                    cand.is_pure = true;
+                }
+            }
+        }
+        let inferred_ghost_fns = purity_ghost::infer_ghost_only_fns(program, &records, &type_aliases);
+
         // Compute fixpoint subset of `pure_fn_overloads` that are strictly scalar (Int/Float/Bool) and SMT-encodable.
         // Single-definition pure functions keep their raw name; overloaded pure functions are registered under
         // their deterministic mangled overload name (`abs__ov__Int`, `abs__ov__Float`) in `smt_pure_fns` and
@@ -2318,6 +2358,10 @@ impl CheckerCtx {
             must_use_types: Arc::new(must_use_types),
             all_fns: Arc::new(all_fns),
             fn_overloads: Arc::new(fn_overloads),
+            inferred_pure_fns: Arc::new(inferred_pure_fns),
+            inferred_ghost_fns: Arc::new(inferred_ghost_fns),
+            cur_ghost_local_vars: BTreeSet::new(),
+            cur_auto_mutate_self: None,
             fn_modifies: Arc::new(compute_program_fn_modifies(program)),
             async_fns: Arc::new(async_fns),
             cur_type_params: BTreeSet::new(),
@@ -2404,6 +2448,10 @@ impl CheckerCtx {
             must_use_types: Arc::clone(&self.must_use_types),
             all_fns: Arc::clone(&self.all_fns),
             fn_overloads: Arc::clone(&self.fn_overloads),
+            inferred_pure_fns: Arc::clone(&self.inferred_pure_fns),
+            inferred_ghost_fns: Arc::clone(&self.inferred_ghost_fns),
+            cur_ghost_local_vars: BTreeSet::new(),
+            cur_auto_mutate_self: None,
             fn_modifies: Arc::clone(&self.fn_modifies),
             async_fns: Arc::clone(&self.async_fns),
             cur_type_params: BTreeSet::new(),
@@ -3167,7 +3215,10 @@ impl CheckerCtx {
     }
 
     fn may_infer_pure_summary(&self, f: &FnDecl) -> bool {
-        if !f.is_pure || !f.ensures.is_empty() || !f.type_params.is_empty() {
+        if !(f.is_pure || self.inferred_pure_fns.contains(&f.name))
+            || !f.ensures.is_empty()
+            || !f.type_params.is_empty()
+        {
             return false;
         }
         if f.attrs.iter().any(|a| {

@@ -1515,6 +1515,11 @@ fn erase_ghost_records_in_block(
             Stmt::Assert { proof: Some(_), .. } | Stmt::Ghost { .. } => {
                 continue;
             }
+            Stmt::Assert { cond, proof: None, .. }
+                if matches!(&cond.kind, ExprKind::Block(b) if b.tail.is_some()) =>
+            {
+                continue;
+            }
             Stmt::Let {
                 name,
                 ty,
