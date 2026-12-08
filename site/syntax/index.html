@@ -392,7 +392,7 @@ pub record Timeline { id Text }
 pub record Feed { id Text }</code></pre>
           <p>Implemented 100% in pure Taut (<code>std/sync/topology.taut</code>) via <code>@comptime.check</code> + <code>comptime_emit_artifact("sync.manifest", ...)</code> — statically rejecting <code>P2010</code>/<code>P2014</code> contradictions and deriving Universal SyncKernel manifests with zero hardcoded compiler sync logic.</p>
         </div>
-        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/examples/protocols/fenced_lease.taut">Protocol and locking example</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-prove/src/modelcheck.rs">State explorer</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/evolution/order_v2.taut">Evolution example</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/dast_mini/app.taut">Reactive example</a></p>
+        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/examples/protocols/fenced_lease.taut">Protocol and locking example</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-prove/src/modelcheck/mod.rs">State explorer</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/evolution/order_v2.taut">Evolution example</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/dast_mini/app.taut">Reactive example</a></p>
       </section>
       <section class="guide-section" aria-labelledby="review">
         <h2 id="review">Implemented ADR-0004 &amp; Code-as-Verification Milestones</h2>
@@ -421,7 +421,7 @@ pub record Lease {
 pub pure fn verify_lease() Bool { true }</code></pre>
           <p>Hygienic <code>quote</code>/splice, parameterized refinement aliases, executable <code>impl StateMachine</code> + <code>@verify.model_check</code> (with 4-state verdicts, paired <code>baseline = ...</code> negative controls verifying <code>fault_traversed = true</code>, and Tarjan-SCC <code>WF</code>/<code>SF</code> liveness), unified <code>ghost</code> fields/functions/blocks with <code>E0703</code> non-interference &amp; runtime erasure, C-style <code>field Type : N</code> bitfields, and domain-namespaced attributes (<code>@gpu.*</code>, <code>@mem.*</code>, <code>@ffi.*</code>, <code>@serde.*</code>, <code>@verify.*</code>, <code>@lock.*</code>, <code>@evolve.*</code>, <code>@sync.*</code>) with zero legacy DSL keywords are all active on <code>main</code>. <a href="../playground/#preset=state-machine">Try it live in the Playground &rarr;</a></p>
         </div>
-        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/tree/main/crates/taut-syntax/src/comptime">Macro &amp; quote expansion</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-prove/src/ghost.rs">Ghost E0703 checker</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-prove/src/modelcheck.rs">Shared-MIR model checker</a></p>
+        <p class="reference-sources"><a href="https://github.com/taut-lang/taut/tree/main/crates/taut-syntax/src/comptime">Macro &amp; quote expansion</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-prove/src/ghost.rs">Ghost E0703 checker</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-prove/src/modelcheck/mod.rs">Shared-MIR model checker</a></p>
       </section>
     </article>
   </main>

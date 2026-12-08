@@ -275,6 +275,31 @@ pub fn compile_with_options(
                     tv.failed, details
                 ));
             }
+            if fast_opt_flag != "-O0" {
+                let post_tv = crate::translation_validation::validate_program_post_opt_lowering(
+                    program,
+                    &ir,
+                    fast_opt_flag,
+                )?;
+                if !post_tv.ok {
+                    let mut details = String::new();
+                    for f in &post_tv.functions {
+                        if let crate::translation_validation::TvStatus::Mismatch {
+                            counterexample,
+                        } = &f.status
+                        {
+                            details.push_str(&format!(
+                                "\n  function `{}` (`@{}`): {}",
+                                f.fn_name, f.llvm_symbol, counterexample
+                            ));
+                        }
+                    }
+                    return Err(format!(
+                        "Post-{} LLVM optimization translation validation FAILED ({} mismatch(es)):{}",
+                        post_tv.opt_level, post_tv.failed, details
+                    ));
+                }
+            }
         }
         fs::write(&tmp_ll, &ir).map_err(|e| e.to_string())?;
     }

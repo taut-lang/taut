@@ -3777,17 +3777,21 @@ mod registry_parity_tests {
             )
             .unwrap(),
         );
-        let gpu_src = format!(
-            "{}\n{}",
-            std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-gpu/src/gpu_shader.rs")
-            )
-            .unwrap(),
-            std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-syntax/src/gpu_ir.rs")
-            )
-            .unwrap(),
-        );
+        let mut gpu_src = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-syntax/src/gpu_ir.rs"),
+        )
+        .unwrap();
+        for entry in std::fs::read_dir(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-gpu/src/gpu_shader"),
+        )
+        .unwrap()
+        {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                gpu_src.push('\n');
+                gpu_src.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
         let mut seen_decl_names = BTreeSet::new();
         for (idx, decl) in taut_syntax::BUILTIN_DECLS.iter().enumerate() {
             assert_eq!(

@@ -16,7 +16,7 @@
 
 use std::process::Command;
 use taut_codegen::JitProgram;
-use taut_llvm::llvm_aot::{BuildOptions, compile_with_options, emit_llvm_ir_with_build_options};
+use taut_llvm::llvm_aot::{BuildOptions, compile_with_options, emit_llvm_ir_with_build_options, has_clang};
 use taut_llvm::wasm_general::compile_program_to_wasm;
 use taut_mir::{eval_mir_fn, lower_program_to_mir};
 use taut_syntax::parse;
@@ -328,4 +328,159 @@ pub fn main() Int { cmul_i64(9000000000000000000, 2) }
             );
         }
     }
+}
+
+#[test]
+fn single_source_mir_to_llvm_aot_parity_proof_elision_and_post_o2_tv() {
+    if !has_clang() {
+        return;
+    }
+    let src = r#"
+pub record Vec2 {
+    x Int,
+    y Int,
+}
+
+pub fn proved_scalar_loop(n Int) Int
+    requires n >= 0 && n <= 100
+{
+    var acc = 0
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        invariant acc >= 0 && acc <= i * 10
+        decreases n - i
+    {
+        let step = if (i & 1) == 0 { 3 } else { 7 }
+        acc += step
+        i += 1
+    }
+    acc
+}
+
+pub fn stack_record_dot(a Int, b Int) Int
+    requires a >= -1000 && a <= 1000
+    requires b >= -1000 && b <= 1000
+{
+    var p = Vec2 { x = a, y = b }
+    p.x = p.x + 2
+    p.x * p.y
+}
+
+pub fn local_list_proved_bounds() Int {
+    var xs = [10, 20, 30, 40]
+    xs[1] = 25
+    xs[0] + xs[1] + xs[3]
+}
+
+pub fn float_mix(a Float, b Float) Int {
+    let s = a * 2.0 + b
+    if s > 5.0 { 11 } else { 22 }
+}
+
+pub fn main() Int {
+    proved_scalar_loop(12) + stack_record_dot(5, 7) + local_list_proved_bounds() + float_mix(2.5, 1.5)
+}
+"#;
+    let prog = parse(src).expect("parse");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // 1. MIR reference evaluator
+    let mir_prog = lower_program_to_mir(&prog);
+    let mir_val = eval_mir_fn(&mir_prog, "main", &[])
+        .expect("eval_mir_fn")
+        .as_i64()
+        .expect("i64");
+
+    // 2. Cranelift JIT
+    let jit = JitProgram::compile_with_options(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        Some(&rep.mir.hir),
+        Some(&rep.mir.proved_no_overflow),
+        true,
+    )
+    .expect("jit compile");
+    let jit_val = jit.call_0("main").expect("jit call main");
+    assert_eq!(mir_val, jit_val, "MIR vs JIT mismatch");
+
+    // 3. Single-source MIR -> LLVM AOT with BOTH Pre-Opt AND Post-O2 Translation Validation enabled!
+    let mut opts_mir = BuildOptions::default();
+    opts_mir.opt_level = "O2".into();
+    opts_mir.use_mir_llvm_lowering = true;
+    opts_mir.validate_lowering = true;
+    opts_mir.apply_verified_mir(&rep.mir);
+    let mir_ir = emit_llvm_ir_with_build_options(&prog, &opts_mir).expect("emit mir llvm ir");
+
+    for fn_name in [
+        "proved_scalar_loop",
+        "stack_record_dot",
+        "local_list_proved_bounds",
+        "float_mix",
+        "main",
+    ] {
+        let marker = format!(
+            "; lowered from single-source taut-mir\ndefine"
+        );
+        let fn_sym = format!("@taut_fn_{}(", fn_name);
+        let pos = mir_ir
+            .find(&fn_sym)
+            .unwrap_or_else(|| panic!("missing {} in MIR-lowered IR", fn_sym));
+        let prefix = &mir_ir[pos.saturating_sub(96)..pos];
+        assert!(
+            prefix.contains(&marker),
+            "`{}` MUST be lowered from single-source taut-mir! prefix:\n{}",
+            fn_name,
+            prefix
+        );
+    }
+
+    // Proof-guided elision inside MIR-lowered IR:
+    // - `proved_scalar_loop` and `stack_record_dot` must have ZERO overflow traps!
+    let loop_start = mir_ir.find("@taut_fn_proved_scalar_loop(").unwrap();
+    let loop_end = mir_ir[loop_start..].find("\n}\n").unwrap() + loop_start;
+    assert!(
+        !mir_ir[loop_start..loop_end].contains("@taut_rt_overflow_trap"),
+        "proved_scalar_loop lowered from MIR MUST elide all overflow traps!\n{}",
+        &mir_ir[loop_start..loop_end]
+    );
+    // - `local_list_proved_bounds` must reuse `proved_in_bounds` (`@__tn_list_get_unchecked`)!
+    let list_start = mir_ir.find("@taut_fn_local_list_proved_bounds(").unwrap();
+    let list_end = mir_ir[list_start..].find("\n}\n").unwrap() + list_start;
+    assert!(
+        mir_ir[list_start..list_end].contains("@__tn_list_get_unchecked("),
+        "local_list_proved_bounds lowered from MIR MUST use proved_in_bounds unchecked get!\n{}",
+        &mir_ir[list_start..list_end]
+    );
+
+    // Compile & execute MIR->LLVM AOT binary (also enforces Pre-Opt + Post-O2 TV!)
+    let bin_mir = std::env::temp_dir().join(format!("taut_mir_llvm_{}", std::process::id()));
+    let _ = compile_with_options(&prog, &bin_mir, &opts_mir).expect("compile MIR->LLVM with Post-O2 TV");
+    let run_mir = Command::new(&bin_mir).output().expect("run MIR->LLVM");
+    let _ = std::fs::remove_file(&bin_mir);
+    let run_mir_out = String::from_utf8_lossy(&run_mir.stdout);
+    assert!(
+        run_mir.status.success() && run_mir_out.contains(&format!("main() => {}", mir_val)),
+        "MIR->LLVM binary mismatch (expected main() => {}): stdout={} stderr={}",
+        mir_val,
+        run_mir_out,
+        String::from_utf8_lossy(&run_mir.stderr)
+    );
+
+    // 4. Legacy AST -> LLVM AOT parity comparison
+    let mut opts_ast = opts_mir.clone();
+    opts_ast.use_mir_llvm_lowering = false;
+    let bin_ast = std::env::temp_dir().join(format!("taut_ast_llvm_{}", std::process::id()));
+    let _ = compile_with_options(&prog, &bin_ast, &opts_ast).expect("compile AST->LLVM");
+    let run_ast = Command::new(&bin_ast).output().expect("run AST->LLVM");
+    let _ = std::fs::remove_file(&bin_ast);
+    let run_ast_out = String::from_utf8_lossy(&run_ast.stdout);
+    assert!(
+        run_ast.status.success() && run_ast_out.contains(&format!("main() => {}", mir_val)),
+        "AST->LLVM binary mismatch (expected main() => {}): stdout={} stderr={}",
+        mir_val,
+        run_ast_out,
+        String::from_utf8_lossy(&run_ast.stderr)
+    );
 }

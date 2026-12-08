@@ -85,6 +85,11 @@ pub struct BuildOptions {
     pub test_harness_fns: Vec<String>,
     /// Run MIR -> LLVM IR SMT (`QF_BV`) translation validation before invoking clang (`--validate-lowering`).
     pub validate_lowering: bool,
+    /// Optional pre-lowered SSA `taut-mir` program passed down via `apply_ssa_mir`.
+    pub ssa_mir: Option<taut_mir::MirProgram>,
+    /// Enable progressive single-source `taut-mir` -> LLVM AOT lowering for eligible pure functions
+    /// (strictly fail-closed fallback to AST codegen for constructs outside the verified MIR subset).
+    pub use_mir_llvm_lowering: bool,
 }
 
 impl Default for BuildOptions {
@@ -117,6 +122,8 @@ impl Default for BuildOptions {
             force_run_stats_main: false,
             test_harness_fns: Vec::new(),
             validate_lowering: false,
+            ssa_mir: None,
+            use_mir_llvm_lowering: true,
         }
     }
 }
@@ -131,9 +138,11 @@ impl BuildOptions {
         self.verified_mir = Some(mir.clone());
     }
 
-    /// Applies SSA/CFG liveness Last-Use Move `NodeId`s from `taut_mir::MirProgram`.
+    /// Applies SSA/CFG liveness Last-Use Move `NodeId`s and stores the SSA MIR program for
+    /// progressive single-source `taut-mir` -> LLVM AOT lowering.
     pub fn apply_ssa_mir(&mut self, mir: &taut_mir::MirProgram) {
         self.last_use_move_nodes = taut_mir::collect_last_use_move_nodes(mir);
+        self.ssa_mir = Some(mir.clone());
     }
 }
 
@@ -487,13 +496,14 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
     h.update(taut_verify::program_full_hash(program).as_bytes());
     h.update(b"\x00");
     let opts_sig = format!(
-        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}",
+        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}",
         opt_flag,
         opts.output_kind,
         opts.debug_info,
         opts.optimize_size,
         opts.strip_symbols,
         opts.checked_overflow,
+        opts.use_mir_llvm_lowering,
         opts.target_triple,
         opts.resolved_target,
         opts.sysroot,
@@ -564,9 +574,16 @@ mod analysis;
 mod c_abi;
 mod driver;
 mod exprs;
+mod exprs_calls;
+mod exprs_fresh;
 mod fn_gen;
+mod fn_gen_infer;
+mod fn_gen_simd;
 mod ir_module;
+mod mir_lower;
 mod stmts;
+
+pub use mir_lower::MirLlvmLoweringStats;
 
 pub use driver::{
     compile_and_run_for_test, compile_cached_exec_path, compile_with_options, has_clang,
