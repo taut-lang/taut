@@ -566,6 +566,10 @@ pub struct SmtQuery {
     /// (instead of bounded fuel-suffixed unrollings) during well-founded `@verify.induct` proofs
     /// so the inductive hypothesis and one-step defining unfolding share the exact same symbol.
     pub uninterpreted_rec_fns: BTreeSet<String>,
+    /// User-defined non-generic algebraic datatypes (recursive `enum`s) encoded via Z3 `declare-datatypes`.
+    pub adt_registry: Arc<SmtAdtRegistry>,
+    /// Variables with user-defined ADT sorts (`var_name -> enum_name`).
+    pub adt_vars: BTreeMap<String, String>,
     pub vars: BTreeMap<String, SmtSort>,
     pub premises: Vec<String>,
     pub goal: String,
@@ -626,11 +630,13 @@ impl SmtSort {
 }
 
 
+mod adt;
 mod encode;
 mod query;
 mod real_abs;
 mod z3_driver;
 
+pub use adt::*;
 pub use encode::*;
 pub use real_abs::try_prove_bounded_ieee_real_abstraction;
 pub use z3_driver::{run_z3_oneshot, solve_raw_smtlib};

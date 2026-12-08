@@ -679,6 +679,42 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                 })
                 .collect(),
         },
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => ExprKind::If {
+            cond: Box::new(substitute_expr_idents(cond, map)),
+            then_block: Block {
+                stmts: then_block.stmts.clone(),
+                tail: then_block
+                    .tail
+                    .as_ref()
+                    .map(|t| Box::new(substitute_expr_idents(t, map))),
+                span: then_block.span,
+            },
+            else_branch: else_branch
+                .as_ref()
+                .map(|eb| Box::new(substitute_expr_idents(eb, map))),
+        },
+        ExprKind::Block(blk) => ExprKind::Block(Block {
+            stmts: blk.stmts.clone(),
+            tail: blk
+                .tail
+                .as_ref()
+                .map(|t| Box::new(substitute_expr_idents(t, map))),
+            span: blk.span,
+        }),
+        ExprKind::List(es) => ExprKind::List(
+            es.iter()
+                .map(|e| substitute_expr_idents(e, map))
+                .collect(),
+        ),
+        ExprKind::Tuple(es) => ExprKind::Tuple(
+            es.iter()
+                .map(|e| substitute_expr_idents(e, map))
+                .collect(),
+        ),
         other => other.clone(),
     };
     Expr {

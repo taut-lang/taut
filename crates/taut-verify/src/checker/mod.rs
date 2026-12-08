@@ -696,6 +696,15 @@ struct CheckerCtx {
     smt_pure_overloads: Arc<BTreeMap<String, Vec<String>>>,
     smt_float_fns: Arc<BTreeMap<String, crate::smt::SmtSort>>,
     smt_fn_param_sorts: Arc<BTreeMap<String, Vec<crate::smt::SmtSort>>>,
+    adt_registry: Arc<crate::smt::SmtAdtRegistry>,
+    /// Strongly connected components of recursive functions (self-recursive or mutually recursive).
+    /// Functions in the same SCC share a component id; non-recursive functions are absent.
+    recursive_sccs: Arc<BTreeMap<String, usize>>,
+    cur_fn_name: Option<String>,
+    cur_fn_span: Option<Span>,
+    cur_adt_vars: BTreeMap<String, String>,
+    /// Strict structural ADT subterm relation within active `match` arms: `subterm_var -> parent_var`.
+    cur_adt_subterms: BTreeMap<String, String>,
     no_heap_fns: Arc<BTreeSet<String>>,
     fip_fns: Arc<BTreeSet<String>>,
     fip_verified_fns: BTreeSet<String>,
@@ -1622,6 +1631,8 @@ impl CheckerCtx {
         // their deterministic mangled overload name (`abs__ov__Int`, `abs__ov__Float`) in `smt_pure_fns` and
         // indexed via `smt_pure_overloads` so Z3 gets distinct `define-fun` symbols with zero sort collisions!
         let type_aliases_arc = Arc::new(type_aliases);
+        let adt_registry = crate::smt::SmtAdtRegistry::from_enums(&enums, &type_aliases_arc);
+        let recursive_sccs = Arc::new(compute_recursive_fn_sccs(&all_fns));
         let resolve_scalar_smt_ty = |ty: &TypeExpr| -> Option<TypeExpr> {
             let mut cur = ty;
             for _ in 0..8 {
@@ -1631,6 +1642,7 @@ impl CheckerCtx {
                     }
                     if ScalarKind::from_name(name).is_some_and(|k| k.is_int() || k.is_float())
                         || name == "Bool"
+                        || adt_registry.enums.contains_key(name)
                     {
                         return Some(cur.clone());
                     }
@@ -1723,19 +1735,24 @@ impl CheckerCtx {
                 let mut bound: BTreeSet<String> = param_bound;
                 let mut free = BTreeSet::new();
                 collect_captured_idents_block(&f_inlined.body, &mut bound, &mut free);
-                // Ignore pure fn calls when checking unbound identifiers
+                // Ignore pure fn calls & ADT enum/constructor names when checking unbound identifiers
                 for c in &callees {
                     free.remove(c);
                 }
+                free.retain(|v| {
+                    !adt_registry.enums.contains_key(v) && adt_registry.lookup_variant(v).is_none()
+                });
                 if !free.is_empty() {
                     continue;
                 }
-                if !callees
-                    .iter()
-                    .all(|c| c == smt_key || smt_pure_fns.contains_key(c))
-                {
+                if !callees.iter().all(|c| {
+                    c == smt_key
+                        || smt_pure_fns.contains_key(c)
+                        || adt_registry.lookup_variant(c).is_some()
+                }) {
                     continue;
                 }
+                let uses_adt = adt_registry.fn_uses_adt(&f_inlined, &type_aliases_arc);
                 let cand_float = f_inlined.ret_ty.as_ref().and_then(|rt| {
                     crate::smt::type_to_smt_sort_enum_with_aliases(rt, &type_aliases_arc)
                         .ok()
@@ -1747,12 +1764,27 @@ impl CheckerCtx {
                 let prev_p = cand_ps.as_ref().and_then(|ps| {
                     known_fn_param_sorts.insert(smt_key.clone(), ps.clone())
                 });
-                let ok_encode = crate::smt::can_encode_pure_fn_with_aliases(
-                    &f_inlined,
-                    &known_float_fns,
-                    &known_fn_param_sorts,
-                    &type_aliases_arc,
-                );
+                let ok_encode = if uses_adt {
+                    let is_rec = callees.iter().any(|c| c == smt_key);
+                    crate::smt::with_active_adt_registry(&adt_registry, || {
+                        adt_registry
+                            .encode_adt_pure_fn(
+                                &f_inlined,
+                                is_rec,
+                                &known_float_fns,
+                                &known_fn_param_sorts,
+                                &type_aliases_arc,
+                            )
+                            .is_ok()
+                    })
+                } else {
+                    crate::smt::can_encode_pure_fn_with_aliases(
+                        &f_inlined,
+                        &known_float_fns,
+                        &known_fn_param_sorts,
+                        &type_aliases_arc,
+                    )
+                };
                 if !ok_encode {
                     if let Some(pf) = prev_f {
                         known_float_fns.insert(smt_key.clone(), pf);
@@ -1802,6 +1834,12 @@ impl CheckerCtx {
             smt_pure_overloads: Arc::new(smt_pure_overloads),
             smt_float_fns: Arc::new(known_float_fns),
             smt_fn_param_sorts: Arc::new(known_fn_param_sorts),
+            adt_registry,
+            recursive_sccs,
+            cur_fn_name: None,
+            cur_fn_span: None,
+            cur_adt_vars: BTreeMap::new(),
+            cur_adt_subterms: BTreeMap::new(),
             no_heap_fns: Arc::new(no_heap_fns),
             fip_fns: Arc::new(fip_fns),
             fip_verified_fns: BTreeSet::new(),
@@ -1894,6 +1932,12 @@ impl CheckerCtx {
             smt_pure_overloads: Arc::clone(&self.smt_pure_overloads),
             smt_float_fns: Arc::clone(&self.smt_float_fns),
             smt_fn_param_sorts: Arc::clone(&self.smt_fn_param_sorts),
+            adt_registry: Arc::clone(&self.adt_registry),
+            recursive_sccs: Arc::clone(&self.recursive_sccs),
+            cur_fn_name: None,
+            cur_fn_span: None,
+            cur_adt_vars: BTreeMap::new(),
+            cur_adt_subterms: BTreeMap::new(),
             no_heap_fns: Arc::clone(&self.no_heap_fns),
             fip_fns: Arc::clone(&self.fip_fns),
             fip_verified_fns: BTreeSet::new(),
@@ -5373,8 +5417,15 @@ impl CheckerCtx {
     }
 
     fn declare_query_vars(&self, q: &mut SmtQuery, smt_int_vars: &BTreeSet<String>) {
+        for (av, ename) in &self.cur_adt_vars {
+            if av == "_" {
+                continue;
+            }
+            q.declare_adt(av.clone(), ename.clone());
+        }
         for v in smt_int_vars {
             if v == "_"
+                || self.cur_adt_vars.contains_key(v)
                 || self.cur_float_sorts.contains_key(v)
                 || self.cur_bool_vars.contains(v)
                 || self.cur_ghost_view_sorts.contains_key(v)
@@ -5579,6 +5630,15 @@ impl CheckerCtx {
                         return true;
                     }
                 }
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if let ExprKind::Ident(ename) = &target.kind {
+                        if self.adt_registry.lookup_qualified(ename, field).is_some()
+                            && args.iter().all(|a| self.expr_smt_encodable(&a.value))
+                        {
+                            return true;
+                        }
+                    }
+                }
                 let ExprKind::Ident(fname) = &callee.kind else {
                     return false;
                 };
@@ -5592,12 +5652,232 @@ impl CheckerCtx {
                 {
                     return true;
                 }
-                (self.smt_pure_fns.contains_key(fname) || self.smt_pure_overloads.contains_key(fname))
+                (self.smt_pure_fns.contains_key(fname)
+                    || self.smt_pure_overloads.contains_key(fname)
+                    || self.adt_registry.lookup_variant(fname).is_some())
                     && args.iter().all(|a| self.expr_smt_encodable(&a.value))
             }
             _ => false,
         }
     }
 
+    pub(super) fn is_in_same_rec_cycle(&self, callee: &FnDecl) -> bool {
+        if self.cur_fn_span == Some(callee.span) {
+            return true;
+        }
+        // An impl method sharing a bare name with a free wrapper function (e.g. `GradTensor.relu`
+        // called from `pub fn relu(x GradTensor)`) is a distinct declaration, not recursion.
+        if callee.params.first().is_some_and(|p| p.name == "self") {
+            return false;
+        }
+        let Some(caller) = self.cur_fn_name.as_deref() else {
+            return false;
+        };
+        match (
+            self.recursive_sccs.get(caller),
+            self.recursive_sccs.get(&callee.name),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_strict_adt_subterm(&self, candidate: &str, ancestor: &str) -> bool {
+        let mut cur = candidate;
+        for _ in 0..32 {
+            let Some(parent) = self.cur_adt_subterms.get(cur) else {
+                return false;
+            };
+            if parent == ancestor {
+                return true;
+            }
+            cur = parent.as_str();
+        }
+        false
+    }
+}
+
+/// Computes strongly connected components of the direct function call graph (Tarjan's algorithm)
+/// and returns only functions participating in a cycle (direct self-recursion or mutual recursion).
+fn compute_recursive_fn_sccs(all_fns: &BTreeMap<String, FnDecl>) -> BTreeMap<String, usize> {
+    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (name, f) in all_fns {
+        let mut callees = BTreeSet::new();
+        collect_direct_callees_block(&f.body, &mut callees);
+        callees.retain(|c| all_fns.contains_key(c));
+        adj.insert(name.clone(), callees);
+    }
+
+    struct Tarjan<'a> {
+        adj: &'a BTreeMap<String, BTreeSet<String>>,
+        index: usize,
+        indices: BTreeMap<String, usize>,
+        lowlink: BTreeMap<String, usize>,
+        on_stack: BTreeSet<String>,
+        stack: Vec<String>,
+        sccs: Vec<Vec<String>>,
+    }
+    impl<'a> Tarjan<'a> {
+        fn strongconnect(&mut self, v: &str) {
+            let idx = self.index;
+            self.index += 1;
+            self.indices.insert(v.to_string(), idx);
+            self.lowlink.insert(v.to_string(), idx);
+            self.stack.push(v.to_string());
+            self.on_stack.insert(v.to_string());
+            if let Some(nbrs) = self.adj.get(v) {
+                for w in nbrs {
+                    if !self.indices.contains_key(w) {
+                        self.strongconnect(w);
+                        let lw = self.lowlink[w];
+                        let lv = self.lowlink.get_mut(v).unwrap();
+                        if lw < *lv {
+                            *lv = lw;
+                        }
+                    } else if self.on_stack.contains(w) {
+                        let iw = self.indices[w];
+                        let lv = self.lowlink.get_mut(v).unwrap();
+                        if iw < *lv {
+                            *lv = iw;
+                        }
+                    }
+                }
+            }
+            if self.lowlink[v] == self.indices[v] {
+                let mut comp = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack.remove(&w);
+                    let done = w == v;
+                    comp.push(w);
+                    if done {
+                        break;
+                    }
+                }
+                self.sccs.push(comp);
+            }
+        }
+    }
+
+    let mut t = Tarjan {
+        adj: &adj,
+        index: 0,
+        indices: BTreeMap::new(),
+        lowlink: BTreeMap::new(),
+        on_stack: BTreeSet::new(),
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    let names: Vec<String> = adj.keys().cloned().collect();
+    for n in &names {
+        if !t.indices.contains_key(n) {
+            t.strongconnect(n);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (cid, comp) in t.sccs.into_iter().enumerate() {
+        let is_cycle = comp.len() > 1
+            || (comp.len() == 1 && adj.get(&comp[0]).is_some_and(|s| s.contains(&comp[0])));
+        if is_cycle {
+            for f in comp {
+                out.insert(f, cid);
+            }
+        }
+    }
+    out
+}
+
+fn collect_direct_callees_block(blk: &Block, out: &mut BTreeSet<String>) {
+    for st in &blk.stmts {
+        match st {
+            Stmt::Let { value, .. } => collect_direct_callees_expr(value, out),
+            Stmt::Assign { target, value, .. } => {
+                collect_direct_callees_expr(target, out);
+                collect_direct_callees_expr(value, out);
+            }
+            Stmt::Return { value: Some(e), .. } => collect_direct_callees_expr(e, out),
+            Stmt::Expr { expr, .. } => collect_direct_callees_expr(expr, out),
+            Stmt::Assert { cond, proof, .. } => {
+                collect_direct_callees_expr(cond, out);
+                if let Some(p) = proof {
+                    collect_direct_callees_block(p, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_direct_callees_expr(cond, out);
+                collect_direct_callees_block(body, out);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                collect_direct_callees_expr(iter, out);
+                if let Some(s) = step {
+                    collect_direct_callees_expr(s, out);
+                }
+                collect_direct_callees_block(body, out);
+            }
+            Stmt::Ghost { body, .. } | Stmt::Mutate { body, .. } => {
+                collect_direct_callees_block(body, out);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        collect_direct_callees_expr(t, out);
+    }
+}
+
+fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(n) = &callee.kind {
+                out.insert(n.clone());
+            }
+            collect_direct_callees_expr(callee, out);
+            for a in args {
+                collect_direct_callees_expr(&a.value, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Index { target: left, index: right } => {
+            collect_direct_callees_expr(left, out);
+            collect_direct_callees_expr(right, out);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Await(inner) => collect_direct_callees_expr(inner, out),
+        ExprKind::If { cond, then_block, else_branch } => {
+            collect_direct_callees_expr(cond, out);
+            collect_direct_callees_block(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_direct_callees_expr(eb, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_direct_callees_expr(scrutinee, out);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    collect_direct_callees_expr(g, out);
+                }
+                collect_direct_callees_expr(&a.body, out);
+            }
+        }
+        ExprKind::Loop { body, .. } => {
+            collect_direct_callees_block(body, out);
+        }
+        ExprKind::Block(body) | ExprKind::Unsafe(body) => {
+            collect_direct_callees_block(body, out);
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => {
+            for e in es {
+                collect_direct_callees_expr(e, out);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_direct_callees_expr(v, out);
+            }
+        }
+        _ => {}
+    }
 }
 

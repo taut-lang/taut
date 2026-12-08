@@ -2820,15 +2820,47 @@ pub pure fn grid_read_and_div(
             !rep.mir.proved_safe_indices.is_empty(),
             "expected `grid[y * w + x]` to be proved safe"
         );
-        let idx_cert = certs
+        // L0 may now prove `y * w + x < w * h` directly without invoking Z3; if SMT is invoked,
+        // verify COI still omits unrelated `(forall ...)` element constraints.
+        if let Some(idx_cert) = certs
             .iter()
             .find(|c| c.smtlib2.contains("(< (+ (* y w) x) __len__grid)"))
-            .expect("expected SMT-LIB2 proof certificate for `grid[y * w + x]`");
-        assert!(
-            !idx_cert.smtlib2.contains("(forall "),
-            "2D index bounds proof should not include unrelated `forall` element constraints:\n{}",
-            idx_cert.smtlib2
-        );
+        {
+            assert!(
+                !idx_cert.smtlib2.contains("(forall "),
+                "2D index bounds proof should not include unrelated `forall` element constraints:\n{}",
+                idx_cert.smtlib2
+            );
+        }
+        // Also verify SMT COI omits unrelated `(forall ...)` when Z3 IS invoked (non-L0 quadratic offset):
+        let src_smt = r#"
+pub type PosInt = Int where self > 0
+pub pure fn grid_read_smt(grid List[PosInt], w Int, h Int, y Int, x Int) Int
+    requires 1 <= w && w <= 1024
+    requires 1 <= h && h <= 1024
+    requires 0 <= y && y < h
+    requires 0 <= x && x < w
+    requires len(grid) == w * h + 1
+{
+    let cell = grid[y * w + x + 1]
+    1000 / cell
+}
+"#;
+        let prog_smt = parse(src_smt).unwrap();
+        begin_proof_recording();
+        let rep_smt = check_program(&prog_smt);
+        let certs_smt = end_proof_recording();
+        assert!(rep_smt.ok, "2D grid SMT failed: {:?}", rep_smt.diagnostics);
+        for c in certs_smt
+            .iter()
+            .filter(|c| c.smtlib2.contains("__len__grid"))
+        {
+            assert!(
+                !c.smtlib2.contains("(forall "),
+                "SMT bounds proof should omit unrelated `forall` element constraints:\n{}",
+                c.smtlib2
+            );
+        }
     }
 
     #[test]
@@ -12479,5 +12511,330 @@ pub fn transfer_wild_payload(inout db Db, code Int) Result[Int, DbErr] {{
             !rep_wild.ok && rep_wild.diagnostics.iter().any(|d| d.code == "E0821"),
             "Wildcard-discarding FailedTx payload in `TxStep.Failed(_, err)` MUST emit E0821: {:?}",
             rep_wild.diagnostics
+        );
+    }
+
+    #[test]
+    fn milestone_f1_f4_soundness_adt_compiler_sorting_sqrt2_and_lean4_zero_sorry() {
+        // 1. Adversarial Layer-3 soundness rejections (F1):
+        //    - `<` must NOT collapse to `True`
+        //    - literals > 64 or negative must NOT silently clamp to 64 / 0
+        for (label, bad_l3) in [
+            (
+                "lt_not_true",
+                "import std.proof\npub proof fn bad_lt(n Int)\nensures n < 0\n{\n    proof {\n        intro n\n        trivial\n    }\n}\n",
+            ),
+            (
+                "lit_gt_64_no_clamp",
+                "import std.proof\npub proof fn bad_big()\nensures 100 == 64\n{\n    proof { refl }\n}\n",
+            ),
+            (
+                "neg_lit_no_clamp",
+                "import std.proof\npub proof fn bad_neg()\nensures -1 == 0\n{\n    proof { refl }\n}\n",
+            ),
+        ] {
+            let mut prog = parse(bad_l3).expect("parse bad L3");
+            prog.source_files = vec!["std/proof/adversarial_test.taut".into()];
+            let rep = check_program(&prog);
+            assert!(
+                !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0751"),
+                "Adversarial Layer-3 `{}` MUST fail closed with E0751: {:?}",
+                label,
+                rep.diagnostics
+            );
+        }
+
+        // 2. Adversarial recursive / mutually-recursive / ADT non-decreasing soundness rejections (F2):
+        for (label, bad_rec) in [
+            (
+                "direct_non_decreasing_z3",
+                "pub pure fn unsound_z3(n Int) Int\nensures n * n == 2 * n + 7\n{\n    unsound_z3(n)\n}\n",
+            ),
+            (
+                "mutual_non_decreasing_l0",
+                "pub pure fn mut_a(n Int) Int\nensures result == 999\n{\n    mut_b(n)\n}\npub pure fn mut_b(n Int) Int\nensures result == 999\n{\n    mut_a(n)\n}\n",
+            ),
+            (
+                "adt_non_decreasing",
+                "enum IList { Nil, Cons(Int, IList) }\npub pure fn bad_adt(xs IList)\nensures 1 == 2\n{\n    match xs {\n        IList.Nil => bad_adt(xs),\n        IList.Cons(_, _) => bad_adt(xs),\n    }\n}\n",
+            ),
+        ] {
+            let rep = check_program(&parse(bad_rec).expect("parse bad rec"));
+            assert!(
+                !rep.ok,
+                "Adversarial recursion `{}` MUST fail closed: {:?}",
+                label,
+                rep.diagnostics
+            );
+        }
+
+        // 3. L0 integer/float pollution fix regression (`requires b >= 0` + `if b > 0 { a / b }`):
+        let l0_div_ok = r#"
+pub pure fn safe_div_after_nonneg(a Int, b Int) Int
+requires b >= 0
+{
+    if b > 0 { a / b } else { 0 }
+}
+"#;
+        let rep_div = check_program(&parse(l0_div_ok).expect("parse l0 div"));
+        assert!(
+            rep_div.ok,
+            "L0 integer refinement after `requires b >= 0` must not be polluted by float env: {:?}",
+            rep_div.diagnostics
+        );
+
+        // 4. Positive Lean-strength theorems: rev(rev xs)=xs, Hutton's Razor compiler correctness,
+        //    and Insertion Sort (sortedness + multiset count preservation) (F3)!
+        let adt_proofs = r#"
+enum IList { Nil, Cons(Int, IList) }
+enum AExpr { Val(Int), Add(AExpr, AExpr) }
+enum Inst { Push(Int), IAdd }
+enum Prog { PNil, PCons(Inst, Prog) }
+
+pub pure fn iappend(xs IList, ys IList) IList {
+    match xs {
+        IList.Nil => ys,
+        IList.Cons(h, t) => IList.Cons(h, iappend(t, ys)),
+    }
+}
+pub pure fn irev(xs IList) IList {
+    match xs {
+        IList.Nil => IList.Nil,
+        IList.Cons(h, t) => iappend(irev(t), IList.Cons(h, IList.Nil)),
+    }
+}
+pub pure fn lemma_iappend_nil(xs IList)
+ensures iappend(xs, IList.Nil) == xs
+{
+    match xs { IList.Nil => {}, IList.Cons(_, t) => lemma_iappend_nil(t) }
+}
+pub pure fn lemma_iappend_assoc(xs IList, ys IList, zs IList)
+ensures iappend(iappend(xs, ys), zs) == iappend(xs, iappend(ys, zs))
+{
+    match xs { IList.Nil => {}, IList.Cons(_, t) => lemma_iappend_assoc(t, ys, zs) }
+}
+pub pure fn lemma_irev_append(xs IList, ys IList)
+ensures irev(iappend(xs, ys)) == iappend(irev(ys), irev(xs))
+{
+    match xs {
+        IList.Nil => lemma_iappend_nil(irev(ys)),
+        IList.Cons(h, t) => {
+            lemma_irev_append(t, ys)
+            lemma_iappend_assoc(irev(ys), irev(t), IList.Cons(h, IList.Nil))
+        },
+    }
+}
+pub pure fn lemma_irev_rev(xs IList)
+ensures irev(irev(xs)) == xs
+{
+    match xs {
+        IList.Nil => {},
+        IList.Cons(h, t) => {
+            lemma_irev_append(irev(t), IList.Cons(h, IList.Nil))
+            lemma_irev_rev(t)
+        },
+    }
+}
+
+pub pure fn aeval(e AExpr) Int {
+    match e {
+        AExpr.Val(n) => n,
+        AExpr.Add(l, r) => aeval(l) + aeval(r),
+    }
+}
+pub pure fn pappend(p1 Prog, p2 Prog) Prog {
+    match p1 {
+        Prog.PNil => p2,
+        Prog.PCons(i, rest) => Prog.PCons(i, pappend(rest, p2)),
+    }
+}
+pub pure fn exec(p Prog, s IList) IList {
+    match p {
+        Prog.PNil => s,
+        Prog.PCons(inst, rest) => match inst {
+            Inst.Push(n) => exec(rest, IList.Cons(n, s)),
+            Inst.IAdd => match s {
+                IList.Cons(b, s1) => match s1 {
+                    IList.Cons(a, s2) => exec(rest, IList.Cons(a + b, s2)),
+                    IList.Nil => exec(rest, s),
+                },
+                IList.Nil => exec(rest, s),
+            },
+        },
+    }
+}
+pub pure fn compile(e AExpr) Prog {
+    match e {
+        AExpr.Val(n) => Prog.PCons(Inst.Push(n), Prog.PNil),
+        AExpr.Add(l, r) => pappend(compile(l), pappend(compile(r), Prog.PCons(Inst.IAdd, Prog.PNil))),
+    }
+}
+pub pure fn lemma_exec_append(p1 Prog, p2 Prog, s IList)
+ensures exec(pappend(p1, p2), s) == exec(p2, exec(p1, s))
+{
+    match p1 {
+        Prog.PNil => {},
+        Prog.PCons(inst, rest) => match inst {
+            Inst.Push(n) => lemma_exec_append(rest, p2, IList.Cons(n, s)),
+            Inst.IAdd => match s {
+                IList.Cons(b, s1) => match s1 {
+                    IList.Cons(a, s2) => lemma_exec_append(rest, p2, IList.Cons(a + b, s2)),
+                    IList.Nil => lemma_exec_append(rest, p2, s),
+                },
+                IList.Nil => lemma_exec_append(rest, p2, s),
+            },
+        },
+    }
+}
+pub pure fn lemma_compile_correct(e AExpr, s IList)
+ensures exec(compile(e), s) == IList.Cons(aeval(e), s)
+{
+    match e {
+        AExpr.Val(_) => {},
+        AExpr.Add(l, r) => {
+            lemma_exec_append(compile(l), pappend(compile(r), Prog.PCons(Inst.IAdd, Prog.PNil)), s)
+            lemma_compile_correct(l, s)
+            lemma_exec_append(compile(r), Prog.PCons(Inst.IAdd, Prog.PNil), IList.Cons(aeval(l), s))
+            lemma_compile_correct(r, IList.Cons(aeval(l), s))
+        },
+    }
+}
+
+pub pure fn is_sorted(xs IList) Bool {
+    match xs {
+        IList.Nil => true,
+        IList.Cons(h, t) => match t {
+            IList.Nil => true,
+            IList.Cons(h2, _) => h <= h2 && is_sorted(t),
+        },
+    }
+}
+pub pure fn icount(xs IList, k Int) Int {
+    match xs {
+        IList.Nil => 0,
+        IList.Cons(h, t) => if h == k { 1 + icount(t, k) } else { icount(t, k) },
+    }
+}
+pub pure fn iinsert(x Int, xs IList) IList {
+    match xs {
+        IList.Nil => IList.Cons(x, IList.Nil),
+        IList.Cons(h, t) => if x <= h { IList.Cons(x, IList.Cons(h, t)) } else { IList.Cons(h, iinsert(x, t)) },
+    }
+}
+pub pure fn isort(xs IList) IList {
+    match xs {
+        IList.Nil => IList.Nil,
+        IList.Cons(h, t) => iinsert(h, isort(t)),
+    }
+}
+pub pure fn lemma_iinsert_sorted(x Int, xs IList)
+requires is_sorted(xs)
+ensures is_sorted(iinsert(x, xs))
+{
+    match xs {
+        IList.Nil => {},
+        IList.Cons(h, t) => if x <= h {} else { lemma_iinsert_sorted(x, t) },
+    }
+}
+pub pure fn lemma_isort_sorted(xs IList)
+ensures is_sorted(isort(xs))
+{
+    match xs {
+        IList.Nil => {},
+        IList.Cons(h, t) => { lemma_isort_sorted(t); lemma_iinsert_sorted(h, isort(t)) },
+    }
+}
+pub pure fn lemma_iinsert_count(x Int, xs IList, k Int)
+ensures icount(iinsert(x, xs), k) == icount(xs, k) + (if x == k { 1 } else { 0 })
+{
+    match xs {
+        IList.Nil => {},
+        IList.Cons(h, t) => if x <= h {} else { lemma_iinsert_count(x, t, k) },
+    }
+}
+pub pure fn lemma_isort_perm(xs IList, k Int)
+ensures icount(isort(xs), k) == icount(xs, k)
+{
+    match xs {
+        IList.Nil => {},
+        IList.Cons(h, t) => { lemma_isort_perm(t, k); lemma_iinsert_count(h, isort(t), k) },
+    }
+}
+"#;
+        let rep_adt = check_program(&parse(adt_proofs).expect("parse ADT proofs"));
+        assert!(
+            rep_adt.ok,
+            "ADT structural induction (rev_rev + Hutton's Razor + Insertion Sort) must verify cleanly: {:?}",
+            rep_adt.diagnostics
+        );
+
+        // 5. Layer-3 De Bruijn Peano theorems with automatic `rewrite` + ZERO-`sorry` Lean 4 export (F1+F4):
+        let l3_peano = r#"
+pub proof fn add_zero_l3(n Int)
+ensures n + 0 == n
+{
+    proof {
+        intro n
+        induction n
+        refl
+        rewrite ih
+        refl
+    }
+}
+pub proof fn add_succ_l3(a Int, b Int)
+ensures a + succ(b) == succ(a + b)
+{
+    proof {
+        intros a b
+        induction a
+        refl
+        rewrite ih
+        refl
+    }
+}
+pub proof fn add_comm_l3(a Int, b Int)
+ensures a + b == b + a
+{
+    proof {
+        intros a b
+        induction a
+        rewrite add_zero_l3
+        refl
+        rewrite ih
+        rewrite add_succ_l3
+        refl
+    }
+}
+"#;
+        let mut prog_l3 = parse(l3_peano).expect("parse L3 peano");
+        prog_l3.source_files = vec!["std/proof/peano_test.taut".into()];
+        let rep_l3 = check_program(&prog_l3);
+        assert!(
+            rep_l3.ok,
+            "Layer-3 Peano commutativity with auto-rewrite must pass: {:?}",
+            rep_l3.diagnostics
+        );
+        let exported = taut_verify::export_program_to_lean4(&prog_l3, "PeanoL3Test");
+        assert_eq!(exported.manifest.obligations.len(), 3);
+        assert!(
+            !exported
+                .lean_source
+                .lines()
+                .any(|l| !l.trim_start().starts_with("--") && l.contains("sorry")),
+            "Layer-3 certified proofs must export with ZERO `sorry`:\n{}",
+            exported.lean_source
+        );
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "taut_f4_lean4_zero_sorry_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        taut_verify::write_lean4_export_dir(&tmp_dir, &prog_l3, "PeanoL3Test").expect("write lean4");
+        let audit = taut_verify::verify_lean4_certificates_dir(&tmp_dir).expect("verify lean4");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert!(
+            audit.ok && audit.verified == 3,
+            "Zero-sorry Layer-3 Lean 4 export must pass auditor/lean4-kernel: {:?}",
+            audit.failed
         );
     }

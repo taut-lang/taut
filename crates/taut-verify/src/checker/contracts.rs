@@ -213,6 +213,12 @@ impl CheckerCtx {
             }
         } else if f.ret_ty.as_ref().is_some_and(|rt| self.is_bool_ty(rt)) {
             q.declare_bool(ret_sym.clone());
+        } else if let Some(ename) = f
+            .ret_ty
+            .as_ref()
+            .and_then(|rt| self.adt_registry.adt_name_for_type(rt, &self.type_aliases))
+        {
+            q.declare_adt(ret_sym.clone(), ename);
         } else {
             q.declare_int(ret_sym.clone());
         }
@@ -1824,10 +1830,22 @@ impl CheckerCtx {
         // - Binds `"result"` LAST so a callee parameter named `result` can NEVER overwrite it
         // - Rewrites `old(...)` to this call's pre-call SSA snapshots and drops any unresolved `old(...)`
         //   (so caller entry `old__x` is NEVER conflated with callee `old(x)`)!
+        // Soundness gate for recursive / mutually-recursive calls:
+        // A call inside a recursive cycle (`f -> f` or `f -> g -> f`) may assume `fdecl.ensures`
+        // as an inductive hypothesis ONLY when well-founded termination (natural-number descent
+        // `0 <= arg_p < p` OR strict ADT structural subterm descent) is statically proved!
+        // Prevents circular unsound proofs like `fn bad(n Int) ensures false { bad(n) }`.
+        let is_rec_call = self.is_in_same_rec_cycle(fdecl);
+        let allow_ensures_injection = if !is_rec_call {
+            true
+        } else {
+            self.prove_recursive_call_decreases(fdecl, param_arg_map, env, smt_int_vars, smt_premises, span)
+        };
+
         let ret_has_refinement = ret_ty.is_some_and(|rt| {
             matches!(rt, TypeExpr::Named { name, .. } if self.type_aliases.get(name).is_some_and(|a| a.predicate.is_some()))
         });
-        if arity_ok && (!fdecl.ensures.is_empty() || ret_has_refinement) {
+        if arity_ok && allow_ensures_injection && (!fdecl.ensures.is_empty() || ret_has_refinement) {
             let call_ret = self.fresh_internal_name("__call_ret");
             if let Some(rt) = ret_ty {
                 self.assume_type_facts(&call_ret, rt, env, smt_int_vars, smt_premises);
@@ -1871,6 +1889,95 @@ impl CheckerCtx {
             self.cur_call_ret_syms
                 .insert((span.start, span.end), call_ret);
         }
+    }
+
+    /// Proves that a recursive call strictly decreases a well-founded termination measure
+    /// (either `0 <= arg_p < p` on an integer parameter, or strict ADT structural subterm descent).
+    /// Strictly Fail-Closed: returns `false` if no decreasing measure is proved.
+    fn prove_recursive_call_decreases(
+        &self,
+        callee: &FnDecl,
+        param_arg_map: &BTreeMap<String, Expr>,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        span: Span,
+    ) -> bool {
+        let is_direct_self = self.cur_fn_name.as_deref() == Some(callee.name.as_str());
+        for p in &callee.params {
+            let Some(arg_e) = param_arg_map.get(&p.name) else {
+                continue;
+            };
+            // 1. Structural ADT subterm descent: `arg_e` is a strict subterm of `p` extracted in `match p { ... }`
+            if self
+                .adt_registry
+                .adt_name_for_type(&p.ty, &self.type_aliases)
+                .is_some()
+            {
+                if let ExprKind::Ident(arg_v) = &arg_e.kind {
+                    if is_direct_self && self.is_strict_adt_subterm(arg_v, &p.name) {
+                        return true;
+                    }
+                }
+                continue;
+            }
+            // 2. Well-founded Nat descent: `0 <= arg_e && arg_e < p`
+            if !self.is_int_ty(&p.ty) {
+                continue;
+            }
+            if !is_direct_self && !smt_int_vars.contains(&p.name) {
+                continue;
+            }
+            let ge_zero = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Ge,
+                    left: Box::new(arg_e.clone()),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span,
+                        id: Default::default(),
+                    }),
+                },
+                span,
+                id: Default::default(),
+            };
+            let lt_param = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Lt,
+                    left: Box::new(arg_e.clone()),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Ident(p.name.clone()),
+                        span,
+                        id: Default::default(),
+                    }),
+                },
+                span,
+                id: Default::default(),
+            };
+            let descent = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::And,
+                    left: Box::new(ge_zero),
+                    right: Box::new(lt_param),
+                },
+                span,
+                id: Default::default(),
+            };
+            if matches!(env.check_predicate(&descent, None), L0Result::Proved) {
+                return true;
+            }
+            let mut q = self.new_smt_query();
+            self.declare_query_vars(&mut q, smt_int_vars);
+            for (pr, s) in smt_premises {
+                let _ = q.add_premise_expr(pr, s);
+            }
+            if q.set_goal_expr(&descent, &BTreeMap::new()).is_ok()
+                && matches!(q.solve(), SmtOutcome::Proved)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn resolve_target_type(&self, target: &str, var_types: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {

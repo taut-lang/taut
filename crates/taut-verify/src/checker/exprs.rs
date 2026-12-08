@@ -1620,6 +1620,15 @@ impl CheckerCtx {
                             }
                         }
                     }
+                    let prev_adt_vars = self.cur_adt_vars.clone();
+                    let prev_adt_subterms = self.cur_adt_subterms.clone();
+                    self.assume_adt_match_arm_facts(
+                        scrutinee,
+                        &st,
+                        arm,
+                        &mut arm_smt_vars,
+                        &mut arm_premises,
+                    );
                     if let Some(g) = &arm.guard {
                         let mut guard_muts = BTreeSet::new();
                         self.collect_mutated_targets_in_expr(g, &arm_vars, &mut guard_muts);
@@ -1670,6 +1679,8 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
+                    self.cur_adt_vars = prev_adt_vars;
+                    self.cur_adt_subterms = prev_adt_subterms;
                     if !expr_always_diverges(&arm.body) {
                         branch_envs.push(arm_env);
                     }
@@ -6262,7 +6273,7 @@ impl CheckerCtx {
                             }
                             _ => None,
                         });
-                    if let Some(fdecl) = fd_opt {
+                    if let Some(fdecl) = fd_opt.filter(|fd| !self.is_in_same_rec_cycle(fd)) {
                         let mut call_env = env.clone();
                         let res_sym = "__call_res".to_string();
                         extra_smt_vars.insert(res_sym.clone());

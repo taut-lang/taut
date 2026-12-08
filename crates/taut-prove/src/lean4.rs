@@ -14,7 +14,9 @@
 //! - Zero external crate dependencies (100% `wasm32-unknown-unknown` compatible; invokes local
 //!   `lean` binary on native targets if installed and requested).
 
+use crate::dep_kernel::{Level, Term};
 use crate::smt::ProofAuditReport;
+use crate::tactic::{build_default_proof_kernel_env, check_proof_fn_tactic_block};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -285,13 +287,27 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
             then_block,
             else_branch,
         } => {
-            let c = render_lean_expr(cond, false);
+            let c = render_lean_expr(cond, true);
             let t = render_lean_block(then_block, prop_mode);
             let e = else_branch
                 .as_deref()
                 .map(|eb| render_lean_expr(eb, prop_mode))
                 .unwrap_or_else(|| if prop_mode { "True".into() } else { "()".into() });
             format!("(if {} then {} else {})", c, t, e)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            let sc = render_lean_expr(scrutinee, false);
+            let mut rendered_arms = Vec::with_capacity(arms.len());
+            for arm in arms {
+                let pat = arm
+                    .patterns
+                    .first()
+                    .map(render_lean_pattern)
+                    .unwrap_or_else(|| "_".to_string());
+                let body = render_lean_expr(&arm.body, prop_mode);
+                rendered_arms.push(format!("| {} => {}", pat, body));
+            }
+            format!("(match {} with {})", sc, rendered_arms.join(" "))
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             render_lean_block(b, prop_mode)
@@ -304,9 +320,12 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
                     .map(|a| render_lean_expr(&a.value, false))
                     .collect();
                 match field.as_str() {
+                    "empty" if rargs.is_empty() && recv.contains("GhostSeq") => {
+                        return "([] : List Int)".to_string();
+                    }
                     "len" if rargs.is_empty() => return format!("(Int.ofNat {}.length)", recv),
                     "push" if rargs.len() == 1 => return format!("({} ++ [{}])", recv, rargs[0]),
-                    "get" if rargs.len() == 1 => return format!("(tautMapGet {} {})", recv, rargs[0]),
+                    "get" if rargs.len() == 1 => return format!("(tautGet {} {})", recv, rargs[0]),
                     "insert" if rargs.len() == 1 => {
                         return format!("(tautSetInsert {} {})", recv, rargs[0]);
                     }
@@ -403,6 +422,7 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
         ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
             render_lean_expr(inner, prop_mode)
         }
+        ExprKind::GenericInst { expr: inner, .. } => render_lean_expr(inner, prop_mode),
         _ => {
             if prop_mode {
                 "True".to_string()
@@ -410,6 +430,52 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
                 "0".to_string()
             }
         }
+    }
+}
+
+fn render_lean_pattern(pat: &Pattern) -> String {
+    match pat {
+        Pattern::Wildcard(_) => "_".to_string(),
+        Pattern::Ident(s, _) => sanitize_lean_ident(s),
+        Pattern::Int(n, _) => {
+            if *n < 0 {
+                format!("({})", n)
+            } else {
+                n.to_string()
+            }
+        }
+        Pattern::Bool(b, _) => if *b { "true" } else { "false" }.to_string(),
+        Pattern::Str(s, _) => format!("{:?}", s),
+        Pattern::Variant { name, binding, .. } => {
+            let v = name
+                .split('.')
+                .map(sanitize_lean_ident)
+                .collect::<Vec<_>>()
+                .join(".");
+            match binding {
+                Some(b) if b != "_" => format!("({} {})", v, sanitize_lean_ident(b)),
+                Some(_) => format!("({} _)", v),
+                None => v,
+            }
+        }
+        Pattern::VariantMulti { name, patterns, .. } => {
+            let v = name
+                .split('.')
+                .map(sanitize_lean_ident)
+                .collect::<Vec<_>>()
+                .join(".");
+            if patterns.is_empty() {
+                v
+            } else {
+                let ps: Vec<String> = patterns.iter().map(render_lean_pattern).collect();
+                format!("({} {})", v, ps.join(" "))
+            }
+        }
+        Pattern::Tuple(ps, _) => {
+            let parts: Vec<String> = ps.iter().map(render_lean_pattern).collect();
+            format!("({})", parts.join(", "))
+        }
+        _ => "_".to_string(),
     }
 }
 
@@ -449,7 +515,10 @@ fn render_lean_block(blk: &Block, prop_mode: bool) -> String {
 fn is_simple_pure_body(blk: &Block) -> bool {
     for st in &blk.stmts {
         match st {
-            Stmt::Let { is_mut: false, .. } | Stmt::Return { .. } => {}
+            Stmt::Let { is_mut: false, .. }
+            | Stmt::Return { .. }
+            | Stmt::Ghost { .. }
+            | Stmt::Assert { .. } => {}
             _ => return false,
         }
     }
@@ -458,6 +527,212 @@ fn is_simple_pure_body(blk: &Block) -> bool {
             .stmts
             .iter()
             .any(|s| matches!(s, Stmt::Return { value: Some(_), .. }))
+}
+
+fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(s) => s == target,
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            expr_mentions_ident(left, target) || expr_mentions_ident(right, target)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Old(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. } => expr_mentions_ident(e, target),
+        ExprKind::Call { callee, args } => {
+            expr_mentions_ident(callee, target)
+                || args.iter().any(|a| expr_mentions_ident(&a.value, target))
+        }
+        ExprKind::If { cond, then_block, else_branch } => {
+            expr_mentions_ident(cond, target)
+                || block_mentions_ident(then_block, target)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_ident(e, target))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_mentions_ident(scrutinee, target)
+                || arms.iter().any(|a| expr_mentions_ident(&a.body, target))
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            block_mentions_ident(b, target)
+        }
+        ExprKind::Quantifier { lo, hi, body, .. } => {
+            expr_mentions_ident(lo, target)
+                || expr_mentions_ident(hi, target)
+                || expr_mentions_ident(body, target)
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => {
+            es.iter().any(|e| expr_mentions_ident(e, target))
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, v)| expr_mentions_ident(v, target))
+        }
+        _ => false,
+    }
+}
+
+fn block_mentions_ident(blk: &Block, target: &str) -> bool {
+    for st in &blk.stmts {
+        match st {
+            Stmt::Let { value, .. } => {
+                if expr_mentions_ident(value, target) {
+                    return true;
+                }
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                if expr_mentions_ident(v, target) {
+                    return true;
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                if expr_mentions_ident(expr, target) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    blk.tail
+        .as_deref()
+        .is_some_and(|t| expr_mentions_ident(t, target))
+}
+
+/// Renders a De Bruijn kernel `Term` (verified by `taut_prove::dep_kernel`) directly into a
+/// standalone, zero-`sorry` Lean 4.36.0 expression or type!
+fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
+    match term {
+        Term::Sort(l) => {
+            if l.is_zero() {
+                "Prop".to_string()
+            } else if l.as_nat() == Some(1) {
+                "Type".to_string()
+            } else if let Some(n) = l.as_nat() {
+                format!("Type {}", n - 1)
+            } else {
+                format!("Sort {}", render_kernel_level(l))
+            }
+        }
+        Term::BVar(i) => {
+            let idx = *i as usize;
+            if idx < bvars.len() {
+                bvars[bvars.len() - 1 - idx].clone()
+            } else {
+                format!("_bv{}", i)
+            }
+        }
+        Term::FVar(id) => format!("_fv{}", id),
+        Term::Const(name, _) => match name.as_str() {
+            "Eq" => "@Eq".to_string(),
+            "Eq.refl" => "@Eq.refl".to_string(),
+            "Eq.rec" => "@Eq.rec".to_string(),
+            "Nat.rec" => "@Nat.rec".to_string(),
+            "And.intro" => "@And.intro".to_string(),
+            "And.rec" => "@And.rec".to_string(),
+            "Or.inl" => "@Or.inl".to_string(),
+            "Or.inr" => "@Or.inr".to_string(),
+            "Or.rec" => "@Or.rec".to_string(),
+            "False.rec" => "@False.rec".to_string(),
+            "Exists" => "@Exists".to_string(),
+            "Exists.intro" => "@Exists.intro".to_string(),
+            "Exists.rec" => "@Exists.rec".to_string(),
+            "Nat" | "Nat.zero" | "Nat.succ" | "True" | "True.intro" | "False" | "And" | "Or"
+            | "nat_add" | "nat_mul" | "nat_le" => name.clone(),
+            other => sanitize_lean_ident(other),
+        },
+        Term::App(_, _) => {
+            let (head, args) = term.split_app();
+            let h = render_kernel_term_to_lean4(head, bvars);
+            let mut parts = Vec::with_capacity(args.len() + 1);
+            parts.push(h);
+            for a in args {
+                let s = render_kernel_term_to_lean4(a, bvars);
+                if s.contains(' ') && !(s.starts_with('(') && s.ends_with(')')) {
+                    parts.push(format!("({})", s));
+                } else {
+                    parts.push(s);
+                }
+            }
+            format!("({})", parts.join(" "))
+        }
+        Term::Lam(name, dom, body) => {
+            let base = if name == "_" || name.is_empty() {
+                "x".to_string()
+            } else {
+                sanitize_lean_ident(name)
+            };
+            let fresh = format!("_v{}_{}", bvars.len(), base);
+            let dom_s = render_kernel_term_to_lean4(dom, bvars);
+            let mut next = bvars.to_vec();
+            next.push(fresh.clone());
+            let body_s = render_kernel_term_to_lean4(body, &next);
+            format!("(fun ({} : {}) => {})", fresh, dom_s, body_s)
+        }
+        Term::Pi(name, dom, cod) => {
+            let dom_s = render_kernel_term_to_lean4(dom, bvars);
+            let uses_bvar0 = cod.has_loose_bvar(0);
+            if !uses_bvar0 {
+                let mut next = bvars.to_vec();
+                next.push(format!("_u{}", bvars.len()));
+                let cod_s = render_kernel_term_to_lean4(cod, &next);
+                format!("({} → {})", dom_s, cod_s)
+            } else {
+                let base = if name == "_" || name.is_empty() {
+                    "x".to_string()
+                } else {
+                    sanitize_lean_ident(name)
+                };
+                let fresh = format!("_v{}_{}", bvars.len(), base);
+                let mut next = bvars.to_vec();
+                next.push(fresh.clone());
+                let cod_s = render_kernel_term_to_lean4(cod, &next);
+                format!("(∀ ({} : {}), {})", fresh, dom_s, cod_s)
+            }
+        }
+        Term::Let(name, ty, val, body) => {
+            let base = if name == "_" || name.is_empty() {
+                "x".to_string()
+            } else {
+                sanitize_lean_ident(name)
+            };
+            let fresh = format!("_v{}_{}", bvars.len(), base);
+            let ty_s = render_kernel_term_to_lean4(ty, bvars);
+            let val_s = render_kernel_term_to_lean4(val, bvars);
+            let mut next = bvars.to_vec();
+            next.push(fresh.clone());
+            let body_s = render_kernel_term_to_lean4(body, &next);
+            format!("(let {} : {} := {}; {})", fresh, ty_s, val_s, body_s)
+        }
+        Term::Fix { name, .. } => sanitize_lean_ident(name),
+    }
+}
+
+fn render_kernel_level(l: &Level) -> String {
+    match l {
+        Level::Zero => "0".to_string(),
+        Level::Succ(inner) => {
+            if let Some(n) = l.as_nat() {
+                n.to_string()
+            } else {
+                format!("({} + 1)", render_kernel_level(inner))
+            }
+        }
+        Level::Max(a, b) => format!("(max {} {})", render_kernel_level(a), render_kernel_level(b)),
+        Level::IMax(a, b) => format!("(imax {} {})", render_kernel_level(a), render_kernel_level(b)),
+        Level::Param(p) => p.clone(),
+    }
+}
+
+fn is_layer3_proof_fn(f: &FnDecl) -> bool {
+    f.attrs.iter().any(|a| a.name == "proof.fn")
+        || f.body
+            .stmts
+            .iter()
+            .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }))
 }
 
 fn expr_uses_old_recursive(expr: &Expr) -> bool {
@@ -507,7 +782,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         "-- Auto-generated by Taut Lean 4 Bridge ({})\n",
         LEAN4_BRIDGE_FORMAT
     ));
-    lean.push_str("-- Standalone zero-Mathlib Lean 4 formal specification & proof obligations.\n\n");
+    lean.push_str("-- Standalone zero-Mathlib Lean 4 formal specification & proof obligations.\n");
+    lean.push_str("set_option linter.unusedVariables false\n\n");
     lean.push_str(&format!("namespace {}\n\n", mod_ident));
     lean.push_str("-- Taut Ghost Collection Prelude (pure total Lean 4 encodings)\n");
     lean.push_str("abbrev TautGhostMap (K V : Type) := K → V\n");
@@ -515,6 +791,13 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     lean.push_str("abbrev TautGhostMultiset (K : Type) := K → Int\n");
     lean.push_str("def tautIdx [Inhabited α] (xs : List α) (i : Int) : α :=\n");
     lean.push_str("  if i < 0 then default else xs.getD i.toNat default\n");
+    lean.push_str("class TautGet (C : Type) (K : Type) (V : outParam Type) where\n");
+    lean.push_str("  tautGet : C → K → V\n");
+    lean.push_str("instance [Inhabited α] : TautGet (List α) Int α where\n");
+    lean.push_str("  tautGet xs i := tautIdx xs i\n");
+    lean.push_str("instance : TautGet (TautGhostMap K V) K V where\n");
+    lean.push_str("  tautGet m k := m k\n");
+    lean.push_str("export TautGet (tautGet)\n");
     lean.push_str("def tautMapGet (m : TautGhostMap K V) (k : K) : V := m k\n");
     lean.push_str("def tautMapInsert [DecidableEq K] (m : TautGhostMap K V) (k : K) (v : V) : TautGhostMap K V :=\n");
     lean.push_str("  fun x => if x = k then v else m x\n");
@@ -525,6 +808,70 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
 
     let mut obligations: Vec<Lean4ObligationEntry> = Vec::new();
     let mut emitted_types: BTreeSet<String> = BTreeSet::new();
+    let mut enum_names: BTreeSet<String> = BTreeSet::new();
+    for item in &program.items {
+        if let Item::Enum(en) = item {
+            enum_names.insert(en.name.clone());
+        }
+    }
+
+    // 0. Export Layer-3 De Bruijn kernel `proof fn`s with their complete, sorry-free Lean 4 proof terms!
+    let layer3_fns: Vec<&FnDecl> = program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Fn(f) if is_layer3_proof_fn(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    let mut exported_layer3_names: BTreeSet<String> = BTreeSet::new();
+    if !layer3_fns.is_empty() {
+        lean.push_str("-- Taut Layer-3 De Bruijn Kernel Prelude (100% sorry-free proof terms)\n");
+        lean.push_str("def nat_add (m n : Nat) : Nat := @Nat.rec (fun _ => Nat) n (fun _ ih => Nat.succ ih) m\n");
+        lean.push_str("def nat_mul (m n : Nat) : Nat := @Nat.rec (fun _ => Nat) Nat.zero (fun _ ih => nat_add ih n) m\n");
+        lean.push_str("def nat_le (a b : Nat) : Prop := @Exists Nat (fun k => @Eq Nat (nat_add a k) b)\n\n");
+        let mut kenv = build_default_proof_kernel_env();
+        for f in layer3_fns {
+            let Some(steps) = f.body.stmts.iter().find_map(|st| match st {
+                Stmt::Ghost {
+                    proof_steps: Some(s),
+                    ..
+                } => Some(s),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let res = check_proof_fn_tactic_block(&mut kenv, f, steps);
+            if res.ok {
+                if let (Some(proof_term), Ok(decl_ty)) =
+                    (res.proof_term, kenv.lookup_const_type(&f.name, &[]))
+                {
+                    let thm_name = sanitize_lean_ident(&f.name);
+                    let ty_lean = render_kernel_term_to_lean4(&decl_ty, &[]);
+                    let pf_lean = render_kernel_term_to_lean4(&proof_term, &[]);
+                    let statement = format!("theorem {} : {}", thm_name, ty_lean);
+                    let stmt_sha = sha256_hex(&statement);
+                    let obl_id = format!("{}::dep_kernel", f.name);
+                    lean.push_str(&format!(
+                        "-- Taut Layer-3 Certified Proof: {} [dep_kernel] sha256={}\n{} :=\n  {}\n\n",
+                        obl_id,
+                        &stmt_sha[..16],
+                        statement,
+                        pf_lean
+                    ));
+                    obligations.push(Lean4ObligationEntry {
+                        obligation_id: obl_id,
+                        fn_name: f.name.clone(),
+                        kind: "dep_kernel_proof".to_string(),
+                        lean_theorem_name: thm_name,
+                        lean_statement: statement,
+                        statement_sha256: stmt_sha,
+                    });
+                    exported_layer3_names.insert(f.name.clone());
+                }
+            }
+        }
+    }
 
     // 1. Export refined type aliases
     for item in &program.items {
@@ -645,7 +992,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let mut emitted_fns: BTreeSet<String> = BTreeSet::new();
     for item in &program.items {
         let Item::Fn(f) = item else { continue };
-        if f.name == "main" {
+        if f.name == "main" || exported_layer3_names.contains(&f.name) {
             continue;
         }
         let fname = sanitize_lean_ident(&f.name);
@@ -674,17 +1021,80 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             && emitted_fns.insert(f.name.clone());
         if emitted_def {
             let body_str = render_lean_block(&f.body, false);
-            lean.push_str(&format!(
-                "def {} {} : {} :=\n  {}\n\n",
-                fname,
-                all_binders.join(" "),
-                ret_ty,
-                body_str
-            ));
+            let is_self_rec = block_mentions_ident(&f.body, &f.name);
+            let has_adt_param = f.params.iter().any(|p| {
+                matches!(&p.ty, TypeExpr::Named { name, .. } if enum_names.contains(name))
+            });
+            if is_self_rec && !has_adt_param {
+                // Recursive Int function: use `termination_by p.toNat` when an Int parameter
+                // decreases by 1, otherwise mark `partial def` so Lean 4.36.0 accepts it cleanly!
+                let dec_int_param = f.params.iter().rev().find(|p| {
+                    matches!(&p.ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Int" | "Int64" | "Int32"))
+                });
+                if let Some(dp) = dec_int_param {
+                    let pname = sanitize_lean_ident(&dp.name);
+                    if body_str.contains(&format!("({} - 1)", pname)) {
+                        lean.push_str(&format!(
+                            "def {} {} : {} :=\n  {}\ntermination_by {}.toNat\n\n",
+                            fname,
+                            all_binders.join(" "),
+                            ret_ty,
+                            body_str,
+                            pname
+                        ));
+                    } else {
+                        lean.push_str(&format!(
+                            "partial def {} {} : {} :=\n  {}\n\n",
+                            fname,
+                            all_binders.join(" "),
+                            ret_ty,
+                            body_str
+                        ));
+                    }
+                } else {
+                    lean.push_str(&format!(
+                        "partial def {} {} : {} :=\n  {}\n\n",
+                        fname,
+                        all_binders.join(" "),
+                        ret_ty,
+                        body_str
+                    ));
+                }
+            } else {
+                lean.push_str(&format!(
+                    "def {} {} : {} :=\n  {}\n\n",
+                    fname,
+                    all_binders.join(" "),
+                    ret_ty,
+                    body_str
+                ));
+            }
         }
 
-        // Export every `ensures` clause (and `@verify.lemma` / `@verify.induct` contract) as a theorem
+        // Export `ensures` clauses for non-stdlib items (skipping transitive `std/` imports so
+        // user Lean 4 specs are not polluted by unrelated imported stdlib obligations).
+        let is_imported_std = program
+            .source_files
+            .get(f.span.file_id as usize)
+            .is_some_and(|sf| {
+                let norm = sf.replace('\\', "/");
+                norm.starts_with("std/") || norm.contains("/std/")
+            })
+            && program.source_files.len() > 1
+            && f.span.file_id != 0;
+        if is_imported_std {
+            continue;
+        }
+        // Soundness guard: for imperative/while-loop functions where no pure Lean `def` could be emitted,
+        // NEVER emit a mathematically false theorem quantifying over an unconstrained `(result : T)`!
         for (eidx, ens) in f.ensures.iter().enumerate() {
+            if !emitted_def && expr_mentions_ident(ens, "result") && !is_lemma {
+                lean.push_str(&format!(
+                    "-- Imperative/loop obligation `{}::ensures_{}` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)\n\n",
+                    f.name, eidx
+                ));
+                continue;
+            }
             let obl_id = format!("{}::ensures_{}", f.name, eidx);
             let thm_name = format!("taut_obl_{}_ensures_{}", fname, eidx);
             let mut thm_binders = all_binders.clone();
