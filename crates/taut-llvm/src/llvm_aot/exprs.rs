@@ -933,9 +933,11 @@ impl<'a> LlvmFnGen<'a> {
         let tl = self.fresh_lbl("then");
         let el = self.fresh_lbl("else");
         let ml = self.fresh_lbl("endif");
+        let then_is_unlikely = block_looks_cold_or_panic(then_block);
+        let prof_hint = if then_is_unlikely { ", !prof !17" } else { "" };
         self.code.push_str(&format!(
-            "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n",
-            cmp, c, cmp, tl, el, tl
+            "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}{}\n{}:\n",
+            cmp, c, cmp, tl, el, prof_hint, tl
         ));
         let tv = self.lower_block(then_block, want_owned, eff_expected)?;
         let then_term = self.terminated;
@@ -4276,4 +4278,48 @@ impl<'a> LlvmFnGen<'a> {
         self.temp_rc_scopes.pop();
         Ok(o)
     }
+}
+
+/// Heuristic for LLVM `!prof !17` (1:2000) cold branch weights on `if` guards that call `panic`
+/// or slow-path container growth/rehash helpers, keeping the hot path free of register spills.
+fn block_looks_cold_or_panic(blk: &Block) -> bool {
+    fn expr_is_cold(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Ident(n) => {
+                    n == "panic"
+                        || n == "abort"
+                        || n.contains("_grow")
+                        || n.contains("rehash")
+                        || n.contains("overflow")
+                }
+                ExprKind::Field { field, .. } => {
+                    field.contains("grow") || field.contains("rehash")
+                }
+                _ => false,
+            },
+            ExprKind::If { then_block, else_branch, .. } => {
+                block_looks_cold_or_panic(then_block)
+                    || else_branch.as_deref().is_some_and(expr_is_cold)
+            }
+            ExprKind::Block(b) => block_looks_cold_or_panic(b),
+            _ => false,
+        }
+    }
+    for st in &blk.stmts {
+        match st {
+            Stmt::Expr { expr, .. } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
+                if expr_is_cold(expr) {
+                    return true;
+                }
+            }
+            Stmt::Mutate { body, .. } => {
+                if block_looks_cold_or_panic(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    blk.tail.as_deref().is_some_and(expr_is_cold)
 }

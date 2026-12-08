@@ -524,7 +524,7 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
 
 #else /* Hosted LLVM AOT */
 
-#define TAUT_FREELIST_MAX_CAP 8
+#define TAUT_FREELIST_MAX_CAP 16
 #define TAUT_FREELIST_LIMIT 512
 
 static TautObj* g_freelist[TAUT_FREELIST_MAX_CAP + 1] = {0};
@@ -587,9 +587,9 @@ static TautSlab* taut_slab_new(size_t min_bytes, TautSlab* prev) {
 #ifdef TAUT_THREAD_SAFE
 /* ===== Lock-Free Per-Thread Perceus Heap Cache + Central Batch Pool (tcmalloc/mcache pattern) ===== */
 #define TAUT_MT_MAX_CACHES  256
-#define TAUT_MT_BATCH_SZ    32
-#define TAUT_MT_CACHE_HI    64
-#define TAUT_MT_CENTRAL_MAX 128
+#define TAUT_MT_BATCH_SZ    64
+#define TAUT_MT_CACHE_HI    128
+#define TAUT_MT_CENTRAL_MAX 256
 
 typedef struct TautBatchNode {
     struct TautBatchNode* next_batch;
@@ -1856,9 +1856,21 @@ int64_t taut_list_filled(int64_t len, int64_t init_val, int64_t elem_is_rc) {
     if (init_val == 0) {
         TAUT_MEMSET(fresh->fields, 0, (size_t)n * sizeof(int64_t));
     } else {
-        for (int64_t i = 0; i < n; i++) {
+#if defined(__APPLE__) && !defined(TAUT_NO_LIBC)
+        int64_t pat[2] = { init_val, init_val };
+        memset_pattern16(fresh->fields, pat, (size_t)n * sizeof(int64_t));
+#else
+        int64_t i = 0;
+        for (; i + 4 <= n; i += 4) {
+            fresh->fields[i] = init_val;
+            fresh->fields[i + 1] = init_val;
+            fresh->fields[i + 2] = init_val;
+            fresh->fields[i + 3] = init_val;
+        }
+        for (; i < n; i++) {
             fresh->fields[i] = init_val;
         }
+#endif
     }
     return (int64_t)(uintptr_t)fresh;
 }

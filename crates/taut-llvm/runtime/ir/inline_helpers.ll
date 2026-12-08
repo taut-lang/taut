@@ -86,8 +86,8 @@ oob:
 
 define internal i64 @__tn_list_get_unchecked(i64 %p, i64 %idx) alwaysinline {
 entry:
-  %obj = inttoptr i64 %p to ptr
-  %base = getelementptr inbounds i8, ptr %obj, i64 40
+  %daddr = add nuw i64 %p, 40
+  %base = inttoptr i64 %daddr to ptr
   %fp = getelementptr inbounds i64, ptr %base, i64 %idx
   %v = load i64, ptr %fp, align 8, !tbaa !16
   ret i64 %v
@@ -95,8 +95,8 @@ entry:
 
 define internal void @__tn_list_set_prim_unchecked(i64 %p, i64 %idx, i64 %val) alwaysinline {
 entry:
-  %obj = inttoptr i64 %p to ptr
-  %base = getelementptr inbounds i8, ptr %obj, i64 40
+  %daddr = add nuw i64 %p, 40
+  %base = inttoptr i64 %daddr to ptr
   %fp = getelementptr inbounds i64, ptr %base, i64 %idx
   store i64 %val, ptr %fp, align 8, !tbaa !16
   ret void

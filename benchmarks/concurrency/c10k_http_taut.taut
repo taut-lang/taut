@@ -1,0 +1,60 @@
+// Benchmark C10K-1 (Taut): Multi-Core Sharded kqueue/epoll HTTP/1.1 Keep-Alive Server
+// Measures low-concurrency RSS (0 / 100 conns) and C10K (10,000 live Keep-Alive connections)
+// steady/peak RSS, throughput (req/s), and P50/P99/P99.9/P99.99/Max tail latency.
+
+import std.os.env
+import std.os.io
+import std.text.text
+import std.sync.sync as sync
+import std.net.http as http
+
+pub fn main() Int {
+    let port_str = match env.Env.get("BENCH_PORT") {
+        Some(v) => v
+        None => "0"
+    }
+    let workers = match env.Env.get("BENCH_WORKERS") {
+        Some(v) => match v.parse_int() {
+            Ok(n) => if n >= 1 && n <= 32 { n } else { 8 }
+            Err(_) => 8
+        }
+        None => {
+            let hw = sync.hw_concurrency()
+            if hw >= 8 { 8 } else if hw >= 1 { hw } else { 4 }
+        }
+    }
+    let addr = "127.0.0.1:" ++ port_str
+    let port_out = AtomicInt.new(0)
+    let stop = AtomicInt.new(0)
+
+    let server_th = sync.thread_start(|| {
+            http.http_serve_sharded(addr, workers, port_out, stop, |req| {
+                    if req.path == "/shutdown" {
+                        stop.store(1, sync.ORDER_SEQ_CST)
+                        http.http_response(200, "application/json", "{\"bye\":true}")
+                    } else if req.path == "/order" {
+                        http.http_response(200, "application/json", "{\"ok\":true,\"book\":\"BTC-USD\"}")
+                    } else {
+                        http.http_response(200, "application/json", "{\"ok\":true}")
+                    }
+            })
+    })
+
+    // Wait for bound port and signal harness
+    var bound = 0
+    while bound == 0 {
+        bound = port_out.load(sync.ORDER_SEQ_CST)
+        if bound == 0 {
+            sync.sleep_ms(1)
+        }
+    }
+    if bound < 0 {
+        io.eprintln("FAILED_BIND")
+        return 1
+    }
+    io.println(f"READY {bound}")
+
+    let served = server_th.join()
+    io.println(f"SERVED {served}")
+    0
+}

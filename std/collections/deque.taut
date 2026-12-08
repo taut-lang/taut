@@ -19,13 +19,11 @@ pub record Deque[T] {
     count    types.NonNegative
     /// Cached backing buffer capacity (`== len(buf)`, 0 or power-of-2) for register-SROA fast path
     cap      types.NonNegative
-    /// Cached bitmask (`cap - 1` when `cap > 0`, 0 when uninitialized) for zero-load ring wrap
-    mask     types.NonNegative
     /// Minimum initial power-of-2 capacity when lazily materializing `buf`
     init_cap types.Positive
     where len(buf) == cap
     where count <= cap
-    where cap == 0 || (head < cap && mask == cap - 1)
+    where cap == 0 || head < cap
 }
 
 @cold
@@ -85,7 +83,6 @@ impl[T] Deque[T] {
             head = 0,
             count = 0,
             cap = 0,
-            mask = 0,
             init_cap = 8
         }
     }
@@ -98,7 +95,6 @@ impl[T] Deque[T] {
             head = 0,
             count = 0,
             cap = 0,
-            mask = 0,
             init_cap = icap
         }
     }
@@ -121,7 +117,6 @@ impl[T] Deque[T] {
             head = 0,
             count = n,
             cap,
-            mask = cap - 1,
             init_cap = raw_cap
         }
     }
@@ -144,21 +139,20 @@ impl[T] Deque[T] {
     @inline
     pub pure fn push_back(inout self, item T) {
         if self.count >= self.cap {
-            if self.cap >= 4611686018427387904 || self.count >= 4611686018427387904 {
+            let next_cap = if self.cap == 0 { self.init_cap } else if self.cap < 4611686018427387904 { self.cap * 2 } else { 4611686018427387904 }
+            if self.count >= next_cap {
                 panic("deque capacity overflow")
                 return
             }
-            let next_cap = if self.cap == 0 { self.init_cap } else { self.cap * 2 }
             mutate self {
                 self.buf = deque_grow_push_back_buf(self.buf, self.head, self.count, next_cap, item)
                 self.cap = next_cap
-                self.mask = next_cap - 1
                 self.head = 0
                 self.count += 1
             }
             return
         }
-        let tail = (self.head + self.count) & self.mask
+        let tail = (self.head + self.count) & (self.cap - 1)
         mutate self {
             self.buf[tail] = item
             self.count += 1
@@ -168,22 +162,21 @@ impl[T] Deque[T] {
     @inline
     pub pure fn push_front(inout self, item T) {
         if self.count >= self.cap {
-            if self.cap >= 4611686018427387904 || self.count >= 4611686018427387904 {
+            let next_cap = if self.cap == 0 { self.init_cap } else if self.cap < 4611686018427387904 { self.cap * 2 } else { 4611686018427387904 }
+            if self.count >= next_cap {
                 panic("deque capacity overflow")
                 return
             }
-            let next_cap = if self.cap == 0 { self.init_cap } else { self.cap * 2 }
             let nh = if self.cap == 0 { 0 } else { next_cap - 1 }
             mutate self {
                 self.buf = deque_grow_push_front_buf(self.buf, self.head, self.count, next_cap, item)
                 self.cap = next_cap
-                self.mask = next_cap - 1
                 self.head = nh
                 self.count += 1
             }
             return
         }
-        let new_head = (self.head - 1) & self.mask
+        let new_head = (self.head - 1) & (self.cap - 1)
         mutate self {
             self.buf[new_head] = item
             self.head = new_head
@@ -197,7 +190,7 @@ impl[T] Deque[T] {
             return None
         }
         let item = self.buf[self.head]
-        let next_head = (self.head + 1) & self.mask
+        let next_head = (self.head + 1) & (self.cap - 1)
         let next_count = self.count - 1
         mutate self {
             self.head = next_head
@@ -211,7 +204,7 @@ impl[T] Deque[T] {
         if self.count == 0 {
             return None
         }
-        let back_idx = (self.head + self.count - 1) & self.mask
+        let back_idx = (self.head + self.count - 1) & (self.cap - 1)
         let item = self.buf[back_idx]
         let next_count = self.count - 1
         mutate self {
@@ -226,7 +219,7 @@ impl[T] Deque[T] {
             return fallback
         }
         let item = self.buf[self.head]
-        let next_head = (self.head + 1) & self.mask
+        let next_head = (self.head + 1) & (self.cap - 1)
         let next_count = self.count - 1
         mutate self {
             self.head = next_head
@@ -240,7 +233,7 @@ impl[T] Deque[T] {
         if self.count == 0 {
             return fallback
         }
-        let back_idx = (self.head + self.count - 1) & self.mask
+        let back_idx = (self.head + self.count - 1) & (self.cap - 1)
         let item = self.buf[back_idx]
         let next_count = self.count - 1
         mutate self {
@@ -262,7 +255,7 @@ impl[T] Deque[T] {
         if self.count == 0 {
             return fallback
         }
-        let idx = (self.head + self.count - 1) & self.mask
+        let idx = (self.head + self.count - 1) & (self.cap - 1)
         self.buf[idx]
     }
 
@@ -279,7 +272,7 @@ impl[T] Deque[T] {
         if self.count == 0 {
             return None
         }
-        let back_idx = (self.head + self.count - 1) & self.mask
+        let back_idx = (self.head + self.count - 1) & (self.cap - 1)
         Some(self.buf[back_idx])
     }
 
@@ -287,7 +280,7 @@ impl[T] Deque[T] {
         if idx >= self.count {
             return None
         }
-        Some(self.buf[(self.head + idx) & self.mask])
+        Some(self.buf[(self.head + idx) & (self.cap - 1)])
     }
 
     /// Direct O(1) indexed read with fallback (zero `Option` boxing).
@@ -295,14 +288,14 @@ impl[T] Deque[T] {
         if idx >= self.count {
             return fallback
         }
-        self.buf[(self.head + idx) & self.mask]
+        self.buf[(self.head + idx) & (self.cap - 1)]
     }
 
     pub pure fn set(inout self, idx types.NonNegative, item T) Bool {
         if idx >= self.count {
             return false
         }
-        let pos = (self.head + idx) & self.mask
+        let pos = (self.head + idx) & (self.cap - 1)
         self.buf[pos] = item
         true
     }
@@ -346,7 +339,7 @@ impl[T] Deque[T] {
         }
         var i = 0
         while i < self.count {
-            out = push(out, self.buf[(self.head + i) & self.mask])
+            out = push(out, self.buf[(self.head + i) & (self.cap - 1)])
             i += 1
         }
         out
@@ -359,7 +352,6 @@ impl[T] Deque[T] {
             self.head = 0
             self.count = 0
             self.cap = 0
-            self.mask = 0
         }
     }
 

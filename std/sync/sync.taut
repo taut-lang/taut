@@ -29,6 +29,10 @@ pub fn hw_concurrency() Int {
 }
 
 impl AtomicInt {
+    pub fn new(init Int) AtomicInt {
+        atomic_new(init)
+    }
+
     pub fn load(self, ord Int) Int {
         atomic_load(self, ord)
     }
