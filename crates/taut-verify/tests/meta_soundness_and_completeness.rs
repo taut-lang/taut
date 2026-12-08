@@ -680,3 +680,312 @@ fn pillar4_relative_completeness_8_decidable_fragments_100_percent() {
         );
     }
 }
+
+#[test]
+fn pillar1b_stdlib_dual_kernel_cross_audit() {
+    // Audits real stdlib modules (`std/math/math.taut` and `std/collections/algo.taut`) through
+    // BOTH the Rust proof kernel (`verify_kernel_proof_bundle_dir`) AND the independent zero-dep
+    // Python 3 proof kernel auditor (`scripts/audit_proof_kernel_independent.py`).
+    let root = workspace_root();
+    let py_exe = find_python_exe();
+    let py_script = root.join("scripts/audit_proof_kernel_independent.py");
+
+    let std_modules = [
+        ("std_math", "std/math/math.taut"),
+        ("std_collections_algo", "std/collections/algo.taut"),
+    ];
+
+    for (tag, rel_path) in std_modules {
+        let path = root.join(rel_path);
+        let prog = taut_pkg::load_package(&path, taut_pkg::LoadMode::Production)
+            .unwrap_or_else(|e| panic!("failed to load package {}: {}", rel_path, e));
+        let _ = taut_prove::smt::begin_proof_recording();
+        let rep = check_program_with_options(&prog, true, true);
+        let smt_certs = taut_prove::smt::end_proof_recording();
+        assert!(
+            rep.diagnostics.is_empty(),
+            "stdlib module `{}` must verify with 0 diagnostics, got {:?}",
+            rel_path,
+            rep.diagnostics
+        );
+
+        let tmp_dir = std::env::temp_dir().join(format!("taut_meta_stdlib_audit_{}", tag));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        for sc in &smt_certs {
+            let prefix = &sc.sha256[..12.min(sc.sha256.len())];
+            let fname = format!("vc_{:04}_{}.smt2", sc.index, prefix);
+            std::fs::write(tmp_dir.join(fname), &sc.smtlib2).expect("write smt2");
+        }
+        let count = export_kernel_proof_bundle_with_witnesses(
+            &tmp_dir,
+            &rep.proofs,
+            &smt_certs,
+            &rep.kernel_witnesses,
+        )
+        .expect("export stdlib proof bundle");
+        assert!(
+            count >= 1,
+            "expected >= 1 kernel proof certificate for `{}`, got {}",
+            rel_path,
+            count
+        );
+
+        let rust_audit = verify_kernel_proof_bundle_dir(&tmp_dir).expect("rust audit stdlib");
+        assert!(
+            rust_audit.ok,
+            "Rust kernel audit failed on `{}`: {:?}",
+            rel_path,
+            rust_audit.failed
+        );
+
+        let py_out = Command::new(py_exe)
+            .arg(&py_script)
+            .arg(&tmp_dir)
+            .output()
+            .expect("run python independent auditor on stdlib");
+        assert!(
+            py_out.status.success(),
+            "Python independent kernel audit failed on `{}`!\nstdout: {}\nstderr: {}",
+            rel_path,
+            String::from_utf8_lossy(&py_out.stdout),
+            String::from_utf8_lossy(&py_out.stderr)
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}
+
+#[test]
+fn pillar2b_cartesian_soundness_matrix_construct_x_invariant_with_mir_oracle() {
+    // Systematic Cartesian-Product Soundness Matrix:
+    //   Axis A (Surface Construct) × Axis B (Invariant Class)
+    // Every cell is tested as BOTH:
+    //   1. Sound instance -> MUST verify with 0 errors (and match MIR runtime oracle when pure/exec),
+    //   2. Unsound instance -> MUST be rejected (0 escapes across all 20 cells!).
+    let mut cells_checked = 0usize;
+
+    // -------------------------------------------------------------------------
+    // Matrix Slice 1: Refinement (`Pos = Int where self > 0`) × 10 Value/Container Constructs
+    // -------------------------------------------------------------------------
+    let refinement_matrix: Vec<(&str, &str, &str, Option<i64>)> = vec![
+        (
+            "refinement_x_let",
+            "pub type Pos = Int where self > 0\npub fn main() Int { let x Pos = 7; x }",
+            "pub type Pos = Int where self > 0\npub fn main() Int { let x Pos = -7; x }",
+            Some(7),
+        ),
+        (
+            "refinement_x_assign",
+            "pub type Pos = Int where self > 0\npub fn main() Int { var x Pos = 1; x = 9; x }",
+            "pub type Pos = Int where self > 0\npub fn main() Int { var x Pos = 1; x = 0; x }",
+            Some(9),
+        ),
+        (
+            "refinement_x_list_lit",
+            "pub type Pos = Int where self > 0\npub fn main() Int { let xs List[Pos] = [3, 4]; xs[0] + xs[1] }",
+            "pub type Pos = Int where self > 0\npub fn main() Int { let xs List[Pos] = [3, -4]; xs[0] }",
+            Some(7),
+        ),
+        (
+            "refinement_x_index_assign",
+            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [1, 2]; xs[1] = 8; xs[1] }",
+            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [1, 2]; xs[1] = -8; xs[1] }",
+            Some(8),
+        ),
+        (
+            "refinement_x_push",
+            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs = push(xs, 6); xs[1] }",
+            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs = push(xs, -6); xs[0] }",
+            Some(6),
+        ),
+        (
+            "refinement_x_method_push",
+            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs.push(6); xs[1] }",
+            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs.push(-6); xs[0] }",
+            Some(6),
+        ),
+        (
+            "refinement_x_option_some",
+            "pub type Pos = Int where self > 0\npub fn make(k Int where self > 0) Option[Pos] { Some(k) }\npub fn main() Int { match make(5) { Some(v) => v, None => 0 } }",
+            "pub type Pos = Int where self > 0\npub fn make() Option[Pos] { Some(-5) }",
+            Some(5),
+        ),
+        (
+            "refinement_x_result_ok",
+            "pub type Pos = Int where self > 0\npub fn make(k Int where self > 0) Result[Pos, Int] { Ok(k) }\npub fn main() Int { match make(11) { Ok(v) => v, Err(e) => e } }",
+            "pub type Pos = Int where self > 0\npub fn make() Result[Pos, Int] { Ok(0) }",
+            Some(11),
+        ),
+        (
+            "refinement_x_result_err",
+            "pub type Pos = Int where self > 0\npub fn make(k Int where self > 0) Result[Int, Pos] { Err(k) }\npub fn main() Int { match make(12) { Ok(v) => v, Err(e) => e } }",
+            "pub type Pos = Int where self > 0\npub fn make() Result[Int, Pos] { Err(-12) }",
+            Some(12),
+        ),
+        (
+            "refinement_x_tuple",
+            "pub type Pos = Int where self > 0\npub fn main() Int { let t (Pos, Pos) = (4, 5); t.0 + t.1 }",
+            "pub type Pos = Int where self > 0\npub fn main() Int { let t (Pos, Pos) = (4, -5); t.0 }",
+            Some(9),
+        ),
+        (
+            "refinement_x_if_branch",
+            "pub type Pos = Int where self > 0\npub fn pick(b Bool) Option[Pos] { if b { Some(2) } else { Some(3) } }\npub fn main() Int { match pick(true) { Some(v) => v, None => 0 } }",
+            "pub type Pos = Int where self > 0\npub fn pick(b Bool) Option[Pos] { if b { Some(2) } else { Some(-3) } }",
+            Some(2),
+        ),
+    ];
+
+    for (cell, ok_src, bad_src, expected_mir) in refinement_matrix {
+        let prog = parse(ok_src).unwrap_or_else(|e| panic!("parse failed `{}`: {}", cell, e));
+        let rep = check_program_with_options(&prog, true, true);
+        assert!(
+            rep.diagnostics.is_empty(),
+            "MATRIX SOUND CELL `{}` rejected: {:?}",
+            cell,
+            rep.diagnostics
+        );
+        if let Some(exp) = expected_mir {
+            let mir = lower_program_to_mir(&prog);
+            assert_eq!(
+                eval_mir_fn(&mir, "main", &[]).expect("mir eval"),
+                MirValue::Int(exp),
+                "MIR runtime oracle mismatch in matrix cell `{}`",
+                cell
+            );
+        }
+        let rep_bad = check_fresh(bad_src);
+        assert!(
+            !rep_bad.diagnostics.is_empty(),
+            "MATRIX UNSOUND ESCAPE in cell `{}`!",
+            cell
+        );
+        cells_checked += 1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Matrix Slice 2: `record.where` × 6 Unsealed Escape Sinks
+    // -------------------------------------------------------------------------
+    let header = r#"
+pub record PairSum {
+    a   Int
+    b   Int
+    sum Int
+} where a >= 0 && b >= 0 && a + b == sum
+
+pub pure fn read_zero(p PairSum) Int ensures result == 0 { p.a + p.b - p.sum }
+impl PairSum {
+    pub pure fn check(self) Int ensures result == 0 { self.a + self.b - self.sum }
+}
+"#;
+    let escape_matrix: Vec<(&str, &str, &str)> = vec![
+        (
+            "record_where_x_return",
+            "pub fn f(x PairSum) PairSum { var s = x; mutate s { s.a += 1; s.sum += 1; return s }; s }",
+            "pub fn f(x PairSum) PairSum { var s = x; mutate s { s.a += 1; return s }; s }",
+        ),
+        (
+            "record_where_x_by_value_call",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; s.sum += 1; r = read_zero(s) }; r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; r = read_zero(s); s.sum += 1 }; r }",
+        ),
+        (
+            "record_where_x_method_recv",
+            "impl PairSum { pub fn m(inout self) Int { self.a += 1; self.sum += 1; self.check() } }",
+            "impl PairSum { pub fn m(inout self) Int { self.a += 1; let r = self.check(); self.sum += 1; r } }",
+        ),
+        (
+            "record_where_x_channel_send",
+            "pub fn f(x PairSum, ch Channel[PairSum]) { var s = x; mutate s { s.a += 1; s.sum += 1; ch.send(s) } }",
+            "pub fn f(x PairSum, ch Channel[PairSum]) { var s = x; mutate s { s.a += 1; ch.send(s); s.sum += 1 } }",
+        ),
+        (
+            "record_where_x_let_copy",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; s.sum += 1; let c = s; r = c.a }; r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; let c = s; r = c.a; s.sum += 1 }; r }",
+        ),
+        (
+            "record_where_x_list_pack",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; s.sum += 1; let xs = [s]; r = len(xs) }; r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; let xs = [s]; r = len(xs); s.sum += 1 }; r }",
+        ),
+    ];
+
+    for (cell, ok_body, bad_body) in escape_matrix {
+        let ok_src = format!("{}\n{}", header, ok_body);
+        let bad_src = format!("{}\n{}", header, bad_body);
+        let r_ok = check_fresh(&ok_src);
+        assert!(
+            r_ok.diagnostics.is_empty(),
+            "MATRIX SOUND CELL `{}` rejected: {:?}",
+            cell,
+            r_ok.diagnostics
+        );
+        let r_bad = check_fresh(&bad_src);
+        assert!(
+            !r_bad.diagnostics.is_empty(),
+            "MATRIX UNSOUND ESCAPE in cell `{}`!",
+            cell
+        );
+        cells_checked += 1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Matrix Slice 3: Termination (`Tot`/`Div`) × 4 Proof/Erasure Contexts
+    // -------------------------------------------------------------------------
+    let term_header = r#"
+pub pure fn total_id(n Int) Int requires n >= 0 decreases n ensures result == n {
+    if n == 0 { 0 } else { 1 + total_id(n - 1) }
+}
+pub pure fn partial_div() Int ensures result < 0 {
+    var x = 0
+    while x >= 0 invariant x >= 0 { x = 0 }
+    x
+}
+"#;
+    let term_matrix: Vec<(&str, &str, &str)> = vec![
+        (
+            "termination_x_ghost_fn",
+            "pub ghost pure fn g(n Int) requires n >= 0 ensures total_id(n) == n { discard total_id(n) }",
+            "pub ghost pure fn g() ensures partial_div() < 0 { discard partial_div() }",
+        ),
+        (
+            "termination_x_ghost_block",
+            "pub fn f(n Int) Int requires n >= 0 { ghost { discard total_id(n) }; n }",
+            "pub fn f() Int ensures result == 1 { ghost { let v = partial_div(); assert v < 0 }; 0 }",
+        ),
+        (
+            "termination_x_assert_block",
+            "pub fn f(n Int) Int requires n >= 0 { assert { let t = total_id(n); t == n }; n }",
+            "pub fn f() Int ensures result == 1 { assert { let v = partial_div(); v < 0 }; 0 }",
+        ),
+        (
+            "termination_x_assert_by",
+            "pub fn f(n Int) Int requires n >= 0 { let t = total_id(n); assert t == n by { discard total_id(n) }; n }",
+            "pub fn f() Int ensures result == 1 { assert 1 == 2 by { discard partial_div() }; 0 }",
+        ),
+    ];
+
+    for (cell, ok_body, bad_body) in term_matrix {
+        let ok_src = format!("{}\n{}", term_header, ok_body);
+        let bad_src = format!("{}\n{}", term_header, bad_body);
+        let r_ok = check_fresh(&ok_src);
+        assert!(
+            r_ok.diagnostics.is_empty(),
+            "MATRIX SOUND CELL `{}` rejected: {:?}",
+            cell,
+            r_ok.diagnostics
+        );
+        let r_bad = check_fresh(&bad_src);
+        assert!(
+            r_bad.diagnostics.iter().any(|d| d.code == "E0433"),
+            "MATRIX UNSOUND ESCAPE in cell `{}` (expected E0433), got {:?}",
+            cell,
+            r_bad.diagnostics
+        );
+        cells_checked += 1;
+    }
+
+    assert_eq!(cells_checked, 21, "expected all 21 Cartesian matrix cells verified");
+}
