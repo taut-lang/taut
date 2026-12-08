@@ -62,6 +62,44 @@ pub use taut_prove::sync_solver::{
     SyncArchetypeKind,
 };
 
+/// Result of running an independent differential audit comparing the AST verifier
+/// (`checker::check_program`) against the exact MIR CFG verifier (`run_mir_hybrid_pass`).
+#[derive(Debug, Clone)]
+pub struct DifferentialAuditReport {
+    /// True iff zero `ast_accepted_mir_refuted` soundness divergences were observed.
+    pub sound_agreement: bool,
+    pub ast_ok: bool,
+    pub mir_ok: bool,
+    pub ast_diagnostics_count: usize,
+    pub mir_summary: HybridVerifySummary,
+    /// Functions accepted by the AST verifier yet refuted with a concrete counterexample
+    /// by the MIR CFG verifier — indicates an AST soundness omission bug!
+    pub critical_divergences: Vec<String>,
+}
+
+/// Independently runs both the AST frontend verifier and the MIR CFG verifier (M3+M4+M5)
+/// and compares their verdicts to catch frontend soundness omissions automatically.
+pub fn audit_ast_mir_differential(program: &taut_syntax::Program) -> DifferentialAuditReport {
+    let ast_report = checker::check_program(program);
+    let (mir_diags, mir_summary) = taut_prove::mir_verify::run_mir_hybrid_pass(program);
+    let ast_ok = ast_report.diagnostics.is_empty();
+    let mir_ok = mir_diags.is_empty();
+    let mut critical_divergences = Vec::new();
+    if ast_ok && !mir_ok {
+        for d in &mir_diags {
+            critical_divergences.push(format!("[{}] {}", d.code, d.message));
+        }
+    }
+    DifferentialAuditReport {
+        sound_agreement: critical_divergences.is_empty(),
+        ast_ok,
+        mir_ok,
+        ast_diagnostics_count: ast_report.diagnostics.len(),
+        mir_summary,
+        critical_divergences,
+    }
+}
+
 /// Runs the exact MIR CFG verifier alongside the full AST verifier (`check_program`):
 /// - Eligible functions proved by MIR are recorded in `HybridVerifySummary`.
 /// - Any function refuted by MIR immediately fails closed with an `M0401` diagnostic

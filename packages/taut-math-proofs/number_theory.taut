@@ -44,7 +44,19 @@ pub ghost pure fn lemma_square_even_implies_even(n Int)
 requires n >= 0
 requires (n * n) % 2 == 0
 ensures n % 2 == 0
-{}
+{
+    let q = n / 2
+    let r = n % 2
+    assert {
+        n == 2 * q + r && (r == 0 || r == 1)
+    }
+    if r == 1 {
+        let m = 2 * q * q + 2 * q
+        assert {
+            n * n == 2 * m + 1 && (2 * m + 1) % 2 == 1
+        }
+    }
+}
 
 /// Pythagorean descent step for irrationality of `sqrt(2)`:
 /// If `p^2 == 2 * q^2` for positive integers `p, q`, then BOTH `p` and `q` are even,
@@ -57,10 +69,17 @@ ensures (p / 2) > 0 && (q / 2) > 0
 ensures (p / 2) < p && (q / 2) < q
 ensures (p / 2) * (p / 2) == 2 * (q / 2) * (q / 2)
 {
+    let qq = q * q
+    assert p * p == 2 * qq
+    assert (2 * qq) % 2 == 0
+    assert (p * p) % 2 == 0
     lemma_square_even_implies_even(p)
     let p2 = p / 2
     assert p == 2 * p2
-    assert 2 * p2 * p2 == q * q
+    let p2_sq = p2 * p2
+    assert q * q == 2 * p2_sq
+    assert (2 * p2_sq) % 2 == 0
+    assert (q * q) % 2 == 0
     lemma_square_even_implies_even(q)
     let q2 = q / 2
     assert q == 2 * q2

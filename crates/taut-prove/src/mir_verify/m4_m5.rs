@@ -538,6 +538,27 @@ fn resolve_m5_type(
                 }
                 Ok((M5Shape::List { elem: Box::new(eshape) }, Vec::new()))
             }
+            "Option" if args.len() == 1 => {
+                let (tshape, _) = resolve_m5_type(&args[0], ctx, depth + 1)?;
+                Ok((
+                    M5Shape::Enum {
+                        name: "Option".into(),
+                        variants: vec![("Some".into(), vec![tshape]), ("None".into(), Vec::new())],
+                    },
+                    Vec::new(),
+                ))
+            }
+            "Result" if args.len() == 2 => {
+                let (oshape, _) = resolve_m5_type(&args[0], ctx, depth + 1)?;
+                let (eshape, _) = resolve_m5_type(&args[1], ctx, depth + 1)?;
+                Ok((
+                    M5Shape::Enum {
+                        name: "Result".into(),
+                        variants: vec![("Ok".into(), vec![oshape]), ("Err".into(), vec![eshape])],
+                    },
+                    Vec::new(),
+                ))
+            }
             other if args.is_empty() => {
                 if let Some(ta) = ctx.type_aliases.get(other) {
                     if !ta.type_params.is_empty() || ta.variadic_param.is_some() {
@@ -1004,6 +1025,91 @@ pub(super) fn verify_single_fn_via_mir_m5_hybrid(
     verify_single_fn_m5(decl, mf, ctx, true)
 }
 
+fn extract_list_elem_preds(ty: &TypeExpr, ctx: &M5Ctx<'_>) -> Vec<Expr> {
+    if let TypeExpr::Named { name, args, .. } = ty {
+        if name == "List" && args.len() == 1 {
+            if let Ok((_, preds)) = resolve_m5_type(&args[0], ctx, 0) {
+                return preds;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn extract_enum_variant_preds(ty: &TypeExpr, ctx: &M5Ctx<'_>) -> Vec<(usize, Vec<Expr>)> {
+    if let TypeExpr::Named { name, args, .. } = ty {
+        if name == "Option" && args.len() == 1 {
+            if let Ok((_, preds)) = resolve_m5_type(&args[0], ctx, 0) {
+                if !preds.is_empty() {
+                    return vec![(0, preds)];
+                }
+            }
+        } else if name == "Result" && args.len() == 2 {
+            let mut out = Vec::new();
+            if let Ok((_, opreds)) = resolve_m5_type(&args[0], ctx, 0) {
+                if !opreds.is_empty() {
+                    out.push((0, opreds));
+                }
+            }
+            if let Ok((_, epreds)) = resolve_m5_type(&args[1], ctx, 0) {
+                if !epreds.is_empty() {
+                    out.push((1, epreds));
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+fn collect_local_list_elem_preds(
+    blk: &Block,
+    ctx: &M5Ctx<'_>,
+    out: &mut BTreeMap<String, Vec<Expr>>,
+) {
+    for stmt in &blk.stmts {
+        match stmt {
+            Stmt::Let { name, ty: Some(t), .. } => {
+                let preds = extract_list_elem_preds(t, ctx);
+                if !preds.is_empty() {
+                    out.insert(name.clone(), preds);
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                if let ExprKind::If { then_block, else_branch, .. } = &expr.kind {
+                    collect_local_list_elem_preds(then_block, ctx, out);
+                    if let Some(eb) = else_branch {
+                        if let ExprKind::Block(eblk) = &eb.kind {
+                            collect_local_list_elem_preds(eblk, ctx, out);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn shape_has_record_invariant(shape: &M5Shape, ctx: &M5Ctx<'_>) -> bool {
+    match shape {
+        M5Shape::Record { name, fields } => {
+            if let Some(rd) = ctx.records.get(name) {
+                if !rd.where_clauses.is_empty()
+                    || rd.fields.iter().any(|f| f.predicate.is_some())
+                {
+                    return true;
+                }
+            }
+            fields.values().any(|fs| shape_has_record_invariant(fs, ctx))
+        }
+        M5Shape::Enum { variants, .. } => variants
+            .iter()
+            .any(|(_, ps)| ps.iter().any(|p| shape_has_record_invariant(p, ctx))),
+        M5Shape::List { elem } => shape_has_record_invariant(elem, ctx),
+        _ => false,
+    }
+}
+
 fn verify_single_fn_m5(
     decl: &FnDecl,
     mf: &MirFunction,
@@ -1081,9 +1187,31 @@ fn verify_single_fn_m5(
         },
         None => None,
     };
+    let mut local_list_elem_preds: BTreeMap<String, Vec<Expr>> = BTreeMap::new();
+    for p in &decl.params {
+        let ep = extract_list_elem_preds(&p.effective_type(), ctx);
+        if !ep.is_empty() {
+            local_list_elem_preds.insert(p.name.clone(), ep);
+        }
+    }
+    collect_local_list_elem_preds(&decl.body, ctx, &mut local_list_elem_preds);
+    let ret_list_elem_preds = decl
+        .ret_ty
+        .as_ref()
+        .map(|rt| extract_list_elem_preds(rt, ctx))
+        .unwrap_or_default();
+    let ret_enum_var_preds = decl
+        .ret_ty
+        .as_ref()
+        .map(|rt| extract_enum_variant_preds(rt, ctx))
+        .unwrap_or_default();
+
     let has_ret_refinement = ret_resolved
         .as_ref()
-        .is_some_and(|(_, preds)| !preds.is_empty());
+        .is_some_and(|(sh, preds)| !preds.is_empty() || shape_has_record_invariant(sh, ctx))
+        || !ret_list_elem_preds.is_empty()
+        || !ret_enum_var_preds.is_empty()
+        || !local_list_elem_preds.is_empty();
     let decreases_expr = extract_decreases_attr(decl);
     if require_post_contract
         && decl.ensures.is_empty()
@@ -1132,6 +1260,7 @@ fn verify_single_fn_m5(
     }
     let mut incoming: BTreeMap<usize, Vec<InEdge>> = BTreeMap::new();
     let mut val_syms: BTreeMap<MirVal, M5Sym> = BTreeMap::new();
+    let mut list_lit_elems: BTreeMap<MirVal, Vec<M5Sym>> = BTreeMap::new();
     let mut obligations: Vec<(String, String)> = Vec::new();
     let mut mul_obligations: Vec<(String, String)> = Vec::new();
     let mut returns: Vec<(String, Option<M5Sym>, BTreeMap<String, M5Sym>)> = Vec::new();
@@ -1247,6 +1376,23 @@ fn verify_single_fn_m5(
                     let Some(sv) = val_syms.get(val).cloned() else {
                         return MirVerifyOutcome::Unsupported("missing SSA value for StoreLocal".into());
                     };
+                    if let (Some(epreds), Some(elems)) =
+                        (local_list_elem_preds.get(name), list_lit_elems.get(val))
+                    {
+                        for (idx, esym) in elems.iter().enumerate() {
+                            for ep in epreds {
+                                match encode_m5_contract(ep, &BTreeMap::new(), None, Some(esym), ctx, &mut b)
+                                    .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                                {
+                                    Ok(pb) => obligations.push((
+                                        format!("list element #{} refinement of `{}`", idx, name),
+                                        implies_cond(&rc, &pb),
+                                    )),
+                                    Err(r) => return MirVerifyOutcome::Unsupported(r),
+                                }
+                            }
+                        }
+                    }
                     slots.insert(name.clone(), sv);
                 }
                 MirInst::UnaryOp {
@@ -1377,30 +1523,95 @@ fn verify_single_fn_m5(
                     variant,
                     fields,
                 } => {
-                    let Some(edecl) = ctx.enums.get(enum_name) else {
-                        return MirVerifyOutcome::Unsupported(format!("unknown enum `{}`", enum_name));
-                    };
-                    let (eshape, _) = match resolve_m5_type(
-                        &TypeExpr::Named {
-                            name: enum_name.clone(),
-                            version: None,
-                            args: Vec::new(),
-                            span: Span::default(),
-                        },
-                        ctx,
-                        0,
-                    ) {
-                        Ok(v) => v,
-                        Err(r) => return MirVerifyOutcome::Unsupported(r),
-                    };
-                    let M5Shape::Enum {
-                        variants: vshapes, ..
-                    } = eshape
-                    else {
-                        return MirVerifyOutcome::Unsupported("expected Enum shape".into());
-                    };
-                    let Some(vidx) = edecl.variants.iter().position(|v| v.name == *variant) else {
-                        return MirVerifyOutcome::Unsupported(format!("unknown variant `{}`", variant));
+                    let (vshapes, vidx) = if enum_name == "Option" {
+                        let Some(vidx) = (match variant.as_str() {
+                            "Some" => Some(0usize),
+                            "None" => Some(1usize),
+                            _ => None,
+                        }) else {
+                            return MirVerifyOutcome::Unsupported(format!("unknown Option variant `{}`", variant));
+                        };
+                        let payload_shape = if let Some(f0) = fields.first().and_then(|fv| val_syms.get(fv)) {
+                            f0.shape()
+                        } else if let Some((M5Shape::Enum { name, variants }, _)) = &ret_resolved {
+                            if name == "Option" {
+                                variants
+                                    .first()
+                                    .and_then(|(_, ps)| ps.first().cloned())
+                                    .unwrap_or(M5Shape::Int { bits: 64, signed: true })
+                            } else {
+                                M5Shape::Int { bits: 64, signed: true }
+                            }
+                        } else {
+                            M5Shape::Int { bits: 64, signed: true }
+                        };
+                        (
+                            vec![
+                                ("Some".into(), vec![payload_shape]),
+                                ("None".into(), Vec::new()),
+                            ],
+                            vidx,
+                        )
+                    } else if enum_name == "Result" {
+                        let Some(vidx) = (match variant.as_str() {
+                            "Ok" => Some(0usize),
+                            "Err" => Some(1usize),
+                            _ => None,
+                        }) else {
+                            return MirVerifyOutcome::Unsupported(format!("unknown Result variant `{}`", variant));
+                        };
+                        let (mut ok_sh, mut err_sh) = (
+                            M5Shape::Int { bits: 64, signed: true },
+                            M5Shape::Int { bits: 64, signed: true },
+                        );
+                        if let Some((M5Shape::Enum { name, variants }, _)) = &ret_resolved {
+                            if name == "Result" && variants.len() == 2 {
+                                if let Some(s) = variants[0].1.first() {
+                                    ok_sh = s.clone();
+                                }
+                                if let Some(s) = variants[1].1.first() {
+                                    err_sh = s.clone();
+                                }
+                            }
+                        }
+                        if vidx == 0 {
+                            if let Some(f0) = fields.first().and_then(|fv| val_syms.get(fv)) {
+                                ok_sh = f0.shape();
+                            }
+                        } else if let Some(f0) = fields.first().and_then(|fv| val_syms.get(fv)) {
+                            err_sh = f0.shape();
+                        }
+                        (
+                            vec![("Ok".into(), vec![ok_sh]), ("Err".into(), vec![err_sh])],
+                            vidx,
+                        )
+                    } else {
+                        let Some(edecl) = ctx.enums.get(enum_name) else {
+                            return MirVerifyOutcome::Unsupported(format!("unknown enum `{}`", enum_name));
+                        };
+                        let (eshape, _) = match resolve_m5_type(
+                            &TypeExpr::Named {
+                                name: enum_name.clone(),
+                                version: None,
+                                args: Vec::new(),
+                                span: Span::default(),
+                            },
+                            ctx,
+                            0,
+                        ) {
+                            Ok(v) => v,
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
+                        };
+                        let M5Shape::Enum {
+                            variants: vshapes, ..
+                        } = eshape
+                        else {
+                            return MirVerifyOutcome::Unsupported("expected Enum shape".into());
+                        };
+                        let Some(vidx) = edecl.variants.iter().position(|v| v.name == *variant) else {
+                            return MirVerifyOutcome::Unsupported(format!("unknown variant `{}`", variant));
+                        };
+                        (vshapes, vidx)
                     };
                     let mut vsyms = Vec::with_capacity(vshapes.len());
                     for (i, (vn, pshapes)) in vshapes.iter().enumerate() {
@@ -1517,12 +1728,69 @@ fn verify_single_fn_m5(
                         };
                         arr_term = format!("(store {} {} {})", arr_term, i, eterm);
                     }
+                    let elem_count = elem_syms.len();
+                    list_lit_elems.insert(*dst, elem_syms);
                     val_syms.insert(
                         *dst,
                         M5Sym::List {
                             elem_shape: eshape,
-                            len: elem_syms.len().to_string(),
+                            len: elem_count.to_string(),
                             arr: arr_term,
+                        },
+                    );
+                }
+                MirInst::StoreIndex {
+                    target,
+                    index,
+                    val,
+                    ..
+                } => {
+                    b.uses_array = true;
+                    let (
+                        Some(M5Sym::List { elem_shape, len, arr }),
+                        Some(iv),
+                        Some(nv),
+                    ) = (
+                        slots.get(target).cloned(),
+                        val_syms.get(index).cloned(),
+                        val_syms.get(val).cloned(),
+                    )
+                    else {
+                        return MirVerifyOutcome::Unsupported("StoreIndex on non-List".into());
+                    };
+                    let idx_t = match iv.as_int() {
+                        Ok(t) => t,
+                        Err(r) => return MirVerifyOutcome::Unsupported(r),
+                    };
+                    obligations.push((
+                        format!("list index write bounds check on `{}` (0 <= idx < len)", target),
+                        implies_cond(&rc, &format!("(and (<= 0 {}) (< {} {}))", idx_t, idx_t, len)),
+                    ));
+                    if let Some(epreds) = local_list_elem_preds.get(target) {
+                        for ep in epreds {
+                            match encode_m5_contract(ep, &BTreeMap::new(), None, Some(&nv), ctx, &mut b)
+                                .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                            {
+                                Ok(pb) => obligations.push((
+                                    format!("list element refinement on `{}` index write", target),
+                                    implies_cond(&rc, &pb),
+                                )),
+                                Err(r) => return MirVerifyOutcome::Unsupported(r),
+                            }
+                        }
+                    }
+                    let nterm = match &nv {
+                        M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
+                        M5Sym::Bool(t) => t.clone(),
+                        _ => return MirVerifyOutcome::Unsupported("non-scalar StoreIndex val".into()),
+                    };
+                    let new_arr = format!("(store {} {} {})", arr, idx_t, nterm);
+                    slots.insert(
+                        target.clone(),
+                        M5Sym::List {
+                            elem_shape,
+                            len,
+                            arr: new_arr,
                         },
                     );
                 }
@@ -1830,6 +2098,51 @@ fn verify_single_fn_m5(
     // evaluating against `entry_env` and `inout` parameters evaluating against post-state `ret_slots`)!
     for (ret_rc, ret_opt, ret_slots) in &returns {
         if let (Some((_, ret_preds)), Some(rv)) = (&ret_resolved, ret_opt) {
+            if !ret_enum_var_preds.is_empty() {
+                if let M5Sym::Enum { tag, variants, .. } = rv {
+                    for (vidx, vpreds) in &ret_enum_var_preds {
+                        if let Some((_, ps)) = variants.get(*vidx) {
+                            if let Some(p0) = ps.first() {
+                                let vcond = conjoin_cond(ret_rc, &format!("(= {} {})", tag, vidx));
+                                for vp in vpreds {
+                                    let pred = match encode_m5_contract(
+                                        vp,
+                                        &BTreeMap::new(),
+                                        None,
+                                        Some(p0),
+                                        ctx,
+                                        &mut b,
+                                    )
+                                    .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                                    {
+                                        Ok(p) => p,
+                                        Err(r) => return MirVerifyOutcome::Unsupported(r),
+                                    };
+                                    let ob = implies_cond(&vcond, &pred);
+                                    match b.check_obligation(&ob) {
+                                        SmtOutcome::Proved => {}
+                                        SmtOutcome::Counterexample(ce) => {
+                                            return MirVerifyOutcome::Refuted {
+                                                clause: format!(
+                                                    "return enum payload refinement of `{}`",
+                                                    decl.name
+                                                ),
+                                                counterexample: clean_m5_model(ce),
+                                            };
+                                        }
+                                        SmtOutcome::Unknown(r) => {
+                                            return MirVerifyOutcome::Unknown(format!(
+                                                "return enum refinement undetermined: {}",
+                                                r
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             for rp in ret_preds {
                 let pred = match encode_m5_contract(rp, &BTreeMap::new(), None, Some(rv), ctx, &mut b)
                     .and_then(|v| v.as_bool().map(|s| s.to_string()))
