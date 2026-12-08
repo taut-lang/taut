@@ -37,26 +37,6 @@ impl<'a> Evaluator<'a> {
     }
 
     #[inline(never)]
-    fn eval_loop_env(
-        &mut self,
-        label: Option<&str>,
-        body: &Block,
-        env: &mut BTreeMap<String, CtVal>,
-    ) -> Result<CtVal, Flow> {
-        loop {
-            self.tick()?;
-            match self.eval_block_env(body, env) {
-                Ok(_) => {}
-                Err(Flow::Continue(None)) => {}
-                Err(Flow::Continue(Some(ref l))) if label == Some(l.as_str()) => {}
-                Err(Flow::Break(b)) if b.0.is_none() || b.0.as_deref() == label => {
-                    return Ok(b.1.unwrap_or(CtVal::Unit));
-                }
-                Err(other) => return Err(other),
-            }
-        }
-    }
-
     pub(super) fn eval_block(&mut self, blk: &Block) -> Result<CtVal, String> {
         let mut env = BTreeMap::new();
         match self.eval_block_env(blk, &mut env) {
@@ -512,7 +492,6 @@ impl<'a> Evaluator<'a> {
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
                 self.eval_block_env(b, env)
             }
-            ExprKind::Loop { label, body, .. } => self.eval_loop_env(label.as_deref(), body, env),
             ExprKind::Match { scrutinee, arms } => {
                 let sv = self.eval_expr_env(scrutinee, env)?;
                 for arm in arms {

@@ -1187,15 +1187,6 @@ pub fn classify_expr_kind(ek: &ExprKind) -> CapabilityRow {
             C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("lexical scope"),
             None,
         ),
-        ExprKind::Loop { .. } => CapabilityRow::new(
-            "ExprKind", "Loop",
-            C::full(), C::full(),
-            C::partial("structured while loops proved in M5; infinite loop-with-value-break M5 in progress"),
-            C::full(), C::full(), C::full(), C::full(),
-            C::partial("while-loop TV verified; value-break loop TV planned"),
-            C::na("control flow"),
-            None,
-        ),
         ExprKind::Await(_) => CapabilityRow::new(
             "ExprKind", "Await",
             C::full(),
@@ -1274,7 +1265,6 @@ fn all_expr_kind_samples() -> Vec<ExprKind> {
         ExprKind::If { cond: Box::new(dummy_expr()), then_block: dummy_block(), else_branch: None },
         ExprKind::Match { scrutinee: Box::new(dummy_expr()), arms: vec![] },
         ExprKind::Block(dummy_block()),
-        ExprKind::Loop { label: None, invariants: vec![], body: Box::new(dummy_block()) },
         ExprKind::Await(Box::new(dummy_expr())),
         ExprKind::Old(Box::new(dummy_expr())),
         ExprKind::Quantifier { is_forall: true, var: "i".into(), var_ty: None, triggers: vec![], lo: Box::new(dummy_expr()), hi: Box::new(dummy_expr()), body: Box::new(dummy_expr()) },

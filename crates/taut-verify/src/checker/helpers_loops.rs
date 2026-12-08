@@ -719,7 +719,7 @@ impl CheckerCtx {
                             *paths = then_paths;
                         } else if matches!(
                             &expr.kind,
-                            ExprKind::Call { .. } | ExprKind::Match { .. } | ExprKind::Loop { .. }
+                            ExprKind::Call { .. } | ExprKind::Match { .. }
                         ) {
                             return false;
                         }

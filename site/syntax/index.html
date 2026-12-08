@@ -205,9 +205,9 @@ match value { whole @ Some(Point { x, y = py, .. }) if x &gt; 0 =&gt; x + py, _ 
           <h3><a href="#loops">Iteration, labels and exits</a></h3>
           <pre><code>while i &lt; xs.len() { i += 1 }
 'outer: for i in 0..n { for j in 0..m { if done { break 'outer } else { continue 'outer } } }
-let found = 'search: loop { if ok { break 'search val } }
+var found = -1; 'search: while true { if ok { found = val; break 'search } }
 for (i, item) in xs.enumerate() { … }</code></pre>
-          <p>Ranges use two dots with an exclusive upper bound (<code>a..b</code>), inclusive upper bound (<code>a..=b</code>), or stride (<code>a..b step k</code>). <code>for</code> binds a name or tuple, lowers <code>for (i, x) in xs.enumerate()</code> with zero intermediate allocation, and supports <code>invariant</code> and <code>decreases</code> loop contracts (including OOP <code>xs.len()</code> / <code>s.byte_len()</code> in L0/SMT contracts and bounds-check elision). Loops accept optional labels (<code>'label: while</code>, <code>'label: for</code>, <code>'label: loop</code>) with targeted <code>break 'label [val]</code> and <code>continue 'label</code>, and contextual <code>loop { break val }</code> expressions yield a value directly. <code>return</code> can carry a value. <code>defer</code> schedules a block at scope exit.</p>
+          <p>Ranges use two dots with an exclusive upper bound (<code>a..b</code>), inclusive upper bound (<code>a..=b</code>), or stride (<code>a..b step k</code>). <code>for</code> binds a name or tuple, lowers <code>for (i, x) in xs.enumerate()</code> with zero intermediate allocation, and supports <code>invariant</code> and <code>decreases</code> loop contracts (including OOP <code>xs.len()</code> / <code>s.byte_len()</code> in L0/SMT contracts and bounds-check elision). Loops accept optional labels (<code>'label: while</code>, <code>'label: for</code>) with targeted <code>break 'label</code> and <code>continue 'label</code>, and infinite loops use canonical <code>while true { ... }</code>. <code>return</code> can carry a value. <code>defer</code> schedules a block at scope exit.</p>
         </div>
         <div class="syntax-entry" id="async">
           <h3><a href="#async">Async, capability effects &amp; lexical <code>phase</code></a></h3>

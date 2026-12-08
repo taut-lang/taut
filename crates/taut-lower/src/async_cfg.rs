@@ -119,7 +119,6 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             block_contains_await(b)
         }
-        ExprKind::Loop { body, .. } => block_contains_await(body),
         ExprKind::Lambda { .. }
         | ExprKind::Int(_)
         | ExprKind::Float(_)

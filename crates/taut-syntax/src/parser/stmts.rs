@@ -776,18 +776,16 @@ impl Parser {
         match &self.peek().kind {
             TokenKind::While => self.parse_while_stmt(Some(lbl)),
             TokenKind::For => self.parse_for_stmt(Some(lbl)),
-            TokenKind::Ident(s) if s == "loop" => {
-                let e = self.parse_loop_expr(Some(lbl), start)?;
-                let sp = e.span;
-                Ok(Stmt::Expr {
-                    expr: e,
-                    is_discard: false,
-                    span: sp,
-                })
-            }
+            TokenKind::Ident(s) if s == "loop" => Err(ParseError {
+                message: format!(
+                    "labeled `loop` (`'{}: loop {{ ... }}`) has been retired (D-02); use `'{}: while true {{ ... }}` instead",
+                    lbl, lbl
+                ),
+                span: start.merge(self.peek().span),
+            }),
             other => Err(ParseError {
                 message: format!(
-                    "expected `while`, `for`, or `loop` after label `'{}`, found {:?}",
+                    "expected `while` or `for` after label `'{}`, found {:?}",
                     lbl, other
                 ),
                 span: self.peek().span,
@@ -804,17 +802,13 @@ impl Parser {
         let start = self.bump().span;
         self.expect(TokenKind::Colon)?;
         self.skip_newlines();
-        if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "loop") {
-            self.parse_loop_expr(Some(lbl), start)
-        } else {
-            Err(ParseError {
-                message: format!(
-                    "expected `loop` after label `'{} ` in expression position",
-                    lbl
-                ),
-                span: self.peek().span,
-            })
-        }
+        Err(ParseError {
+            message: format!(
+                "labeled loop expressions (`'{}: loop {{ ... }}`) have been retired (D-02); bind a `var` and use `'{}: while true {{ ... }}` instead",
+                lbl, lbl
+            ),
+            span: start.merge(self.peek().span),
+        })
     }
 
     #[inline(never)]
@@ -848,32 +842,6 @@ impl Parser {
                 span: sp,
             }),
             span: sp,
-         id: Default::default() })
-    }
-
-    #[inline(never)]
-    pub(super) fn parse_loop_expr(&mut self, label: Option<String>, start: Span) -> Result<Expr, ParseError> {
-        // Consume contextual `loop` identifier
-        self.bump();
-        let mut invariants = Vec::new();
-        loop {
-            self.skip_newlines();
-            if self.is_kw("invariant") {
-                self.bump();
-                invariants.push(self.parse_expr_no_struct_lit()?);
-            } else {
-                break;
-            }
-        }
-        let body = self.parse_block()?;
-        let span = start.merge(body.span);
-        Ok(Expr {
-            kind: ExprKind::Loop {
-                label,
-                invariants,
-                body: Box::new(body),
-            },
-            span,
          id: Default::default() })
     }
 

@@ -281,18 +281,6 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
                     .collect(),
             }
         }
-        ExprKind::Loop {
-            label,
-            invariants,
-            body,
-        } => ExprKind::Loop {
-            label: label.clone(),
-            invariants: invariants
-                .iter()
-                .map(|e| subst_expr_types(e, subst))
-                .collect(),
-            body: Box::new(subst_block_types(body, subst)),
-        },
         ExprKind::Tuple(es) => ExprKind::Tuple(es.iter().map(|e| subst_expr_types(e, subst)).collect()),
         ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
             target: Box::new(subst_expr_types(target, subst)),
@@ -2104,19 +2092,6 @@ fn erase_ghost_records_in_expr(
                 is_ghost_ty,
             );
         }
-        ExprKind::Loop { body, .. } => {
-            erase_ghost_records_in_block(
-                body,
-                ghost_records,
-                fn_ghost_param_idxs,
-                fn_ghost_ret_names,
-                fn_is_pure_no_inout,
-                erased_ghost_fns,
-                erased_locals,
-                false,
-                is_ghost_ty,
-            );
-        }
         ExprKind::Lambda { body, .. } => {
             erase_ghost_records_in_expr(
                 body,
@@ -2321,9 +2296,6 @@ fn rewrite_simd_wrappers_expr(
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             rewrite_simd_wrappers_block(b, wrappers);
-        }
-        ExprKind::Loop { body, .. } => {
-            rewrite_simd_wrappers_block(body, wrappers);
         }
         ExprKind::Lambda { body, .. } => rewrite_simd_wrappers_expr(body, wrappers),
         _ => {}

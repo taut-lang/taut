@@ -509,15 +509,6 @@ fn expr_is_pure(
             enum_variants,
             pure_method_names,
         ),
-        ExprKind::Loop { body, .. } => block_is_pure(
-            body,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ),
         ExprKind::Lambda { body, .. } => expr_is_pure(
             body,
             candidates,
@@ -715,7 +706,6 @@ fn expr_mutates_target_field_outside_mutate(expr: &Expr, target: &str) -> bool {
             .iter()
             .any(|a| expr_mutates_target_field_outside_mutate(&a.body, target)),
         ExprKind::Block(b) => block_mutates_target_field_outside_mutate(b, target),
-        ExprKind::Loop { body, .. } => block_mutates_target_field_outside_mutate(body, target),
         _ => false,
     }
 }

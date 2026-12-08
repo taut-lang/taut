@@ -4,6 +4,16 @@ This file is automatically loaded by AI coding agents working in this repository
 
 ---
 
+## 0. Sole Authoritative Decisions Baseline (`docs/DECISIONS.md`) — MANDATORY
+
+- **[`docs/DECISIONS.md`](docs/DECISIONS.md)** is the **single, canonical, authoritative decisions file** for Taut's language surface, compiler architecture, memory/arithmetic semantics, formal verification stack, and completeness governance.
+- **Mandatory Agent Protocol**:
+  1. Read [`docs/DECISIONS.md`](docs/DECISIONS.md) before designing, modifying, or reviewing any language, compiler, verification, or stdlib change. Never deviate from or silently contradict any finalized decision (`D-01`–`D-17`).
+  2. Keep [`docs/DECISIONS.md`](docs/DECISIONS.md) strictly normative: it MUST contain **ONLY finalized active decisions** (zero pros/cons comparisons, zero debate prose, zero superseded/old proposals; enforced by `H14:decisions-governance` in `scripts/audit_hygiene.py`).
+  3. Record engineering discussions, trade-offs, and chronological rationale exclusively in [`docs/decision-log.md`](docs/decision-log.md).
+
+---
+
 ## 1. Workspace Architecture & Crate Dependency Direction
 
 The workspace is strictly layered to preserve fast incremental rebuilds and clear ownership:

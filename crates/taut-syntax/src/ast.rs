@@ -930,13 +930,6 @@ pub enum ExprKind {
         arms: Vec<MatchArm>,
     },
     Block(Block),
-    Loop {
-        #[serde(default)]
-        label: Option<String>,
-        #[serde(default)]
-        invariants: Vec<Expr>,
-        body: Box<Block>,
-    },
     Await(Box<Expr>),
     Old(Box<Expr>),
     Quantifier {

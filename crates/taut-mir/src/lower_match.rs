@@ -1371,12 +1371,6 @@ pub(crate) fn collect_bound_slots_in_expr(
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             collect_bound_slots_in_block(var_map, b, out)
         }
-        ExprKind::Loop { invariants, body, .. } => {
-            for inv in invariants {
-                collect_bound_slots_in_expr(var_map, inv, out);
-            }
-            collect_bound_slots_in_block(var_map, body, out);
-        }
         ExprKind::Lambda { params, body, .. } => {
             let mut inner = var_map.clone();
             for p in params {

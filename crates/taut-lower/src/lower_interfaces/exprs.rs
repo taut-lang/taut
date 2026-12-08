@@ -993,17 +993,6 @@ impl LowerCtx {
                 let mut lv = var_types.clone();
                 ExprKind::Block(self.lower_block(b, &mut lv, expected_ty))
             }
-            ExprKind::Loop { label, invariants, body } => {
-                let mut lv = var_types.clone();
-                ExprKind::Loop {
-                    label: label.clone(),
-                    invariants: invariants
-                        .iter()
-                        .map(|e| self.lower_expr(e, var_types, ret_ty, None))
-                        .collect(),
-                    body: Box::new(self.lower_block(body, &mut lv, ret_ty)),
-                }
-            }
             ExprKind::Await(inner) => {
                 ExprKind::Await(Box::new(self.lower_expr(inner, var_types, ret_ty, None)))
             }

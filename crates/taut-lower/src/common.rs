@@ -173,7 +173,6 @@ fn expr_has_unsafe_or_control_exit(expr: &Expr) -> bool {
                 })
         }
         ExprKind::Block(blk) => block_has_unsafe_or_control_exit(blk),
-        ExprKind::Loop { body, .. } => block_has_unsafe_or_control_exit(body),
         // Constructing a lambda value does not execute its body immediately.
         ExprKind::Lambda { .. } => false,
         ExprKind::Try(_)
@@ -299,9 +298,6 @@ fn expr_mentions_ident(expr: &Expr, var: &str) -> bool {
                 })
         }
         ExprKind::Block(blk) => block_mentions_ident(blk, var),
-        ExprKind::Loop { invariants, body, .. } => {
-            invariants.iter().any(|e| expr_mentions_ident(e, var)) || block_mentions_ident(body, var)
-        }
         ExprKind::Unsafe(_)
         | ExprKind::Comptime(_)
         | ExprKind::ComptimeIf { .. }
@@ -389,7 +385,6 @@ fn expr_is_pure_read_only(expr: &Expr) -> bool {
                 })
         }
         ExprKind::Block(blk) => block_is_pure_read_only(blk),
-        ExprKind::Loop { .. } => false,
         ExprKind::Quantifier { lo, hi, body, .. } => {
             expr_is_pure_read_only(lo)
                 && expr_is_pure_read_only(hi)

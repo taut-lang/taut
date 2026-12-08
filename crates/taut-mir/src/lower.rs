@@ -513,21 +513,50 @@ impl<'a> FnLowerer<'a> {
                         self.emit(MirInst::StoreLocal { name: slot, val: v });
                     }
                 }
-                Stmt::LetTuple { names, value, .. } => {
-                    let Some(v) = self.lower_expr(value, None) else {
+                Stmt::LetTuple { names, ty, value, span, .. } => {
+                    let prev_exp = self.pending_expected_ast.take();
+                    if let Some(t) = ty {
+                        self.pending_expected_ast = Some(self.resolve_self_ty(t));
+                    }
+                    let res = self.lower_expr(value, None);
+                    self.pending_expected_ast = prev_exp;
+                    let Some(v) = res else {
                         break;
                     };
-                    self.has_try_or_closure_or_loop_break = true;
+                    let tuple_ast_ty = ty
+                        .as_ref()
+                        .map(|t| self.resolve_self_ty(t))
+                        .or_else(|| self.val_ast_types.get(&v).cloned());
+                    let elem_ast_tys: Option<Vec<TypeExpr>> = match tuple_ast_ty {
+                        Some(TypeExpr::Tuple(ts, _)) => Some(ts),
+                        _ => None,
+                    };
                     for (idx, n) in names.iter().enumerate() {
                         if n != "_" {
-                            let elem = self.fresh_val(MirType::Any);
+                            let elem_ast = elem_ast_tys.as_ref().and_then(|ts| ts.get(idx)).cloned();
+                            let elem_mty = elem_ast
+                                .as_ref()
+                                .map(|t| resolve_mir_type(t, self.aliases))
+                                .unwrap_or(MirType::Any);
+                            let elem = self.fresh_val(elem_mty);
+                            self.val_lines.insert(elem, span.line as u32);
                             self.emit(MirInst::TupleLoad {
                                 dst: elem,
                                 target: v,
                                 index: idx,
-                                ty: MirType::Any,
+                                ty: elem_mty,
                             });
-                            let slot = self.alloc_local_slot(n, MirType::Any);
+                            let slot = self.alloc_local_slot(n, elem_mty);
+                            if let Some(at) = elem_ast {
+                                if let Some(spec) = resolve_int_cast_spec(&at, self.aliases, self.refined_aliases) {
+                                    self.local_int_specs.insert(slot.clone(), spec);
+                                }
+                                if let Some(rn) = resolve_record_name_ty(&at, self.aliases, self.known_records) {
+                                    self.local_records.insert(slot.clone(), rn);
+                                }
+                                self.val_ast_types.insert(elem, at.clone());
+                                self.local_ast_types.insert(slot.clone(), at);
+                            }
                             self.emit(MirInst::StoreLocal { name: slot, val: elem });
                         }
                     }
@@ -609,6 +638,7 @@ impl<'a> FnLowerer<'a> {
                                         .hints
                                         .proved_no_overflow
                                         .contains_for(*stmt_id, Some(&self.fn_name));
+                                    self.val_lines.insert(d, assign_span.line as u32);
                                     self.emit(MirInst::BinOp {
                                         dst: d,
                                         op: bop.to_string(),
@@ -752,6 +782,7 @@ impl<'a> FnLowerer<'a> {
                                         .hints
                                         .proved_no_overflow
                                         .contains_for(*stmt_id, Some(&self.fn_name));
+                                    self.val_lines.insert(d, assign_span.line as u32);
                                     self.emit(MirInst::BinOp {
                                         dst: d,
                                         op: bop.to_string(),
@@ -2607,45 +2638,6 @@ impl<'a> FnLowerer<'a> {
                     reason: "macro call not modeled in MIR Milestone 1".into(),
                 });
                 Some(d)
-            }
-            ExprKind::Loop { label, body, .. } => {
-                self.has_try_or_closure_or_loop_break = true;
-                for frame in &self.loop_stack {
-                    if let Some(pidx) = frame.loop_info_idx {
-                        self.loops[pidx].has_nested_loop = true;
-                    }
-                }
-                let res_slot = self.alloc_local_slot("__loop_val", MirType::Any);
-                let unit_v = self.fresh_val(MirType::Unit);
-                self.emit(MirInst::ConstUnit { dst: unit_v });
-                self.emit(MirInst::StoreLocal { name: res_slot.clone(), val: unit_v });
-                let hdr = self.new_block("loop_hdr");
-                let exit = self.new_block("loop_exit");
-                self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });
-                self.switch_to(hdr);
-                self.loop_stack.push(LoopFrame {
-                    label: label.clone(),
-                    hdr_bb: hdr,
-                    exit_bb: exit,
-                    loop_info_idx: None,
-                    result_slot: Some(res_slot.clone()),
-                    defer_depth: self.defer_scopes.len(),
-                });
-                let _ = self.lower_block(body);
-                self.loop_stack.pop();
-                if !self.cur_terminated {
-                    self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });
-                }
-                self.switch_to(exit);
-                let out = self.fresh_val(MirType::Any);
-                self.emit(MirInst::LoadLocal {
-                    dst: out,
-                    name: res_slot,
-                    ty: MirType::Any,
-                    is_last_use_move: false,
-                    node_id: NodeId::DUMMY,
-                });
-                Some(out)
             }
             ExprKind::UnitValue { .. }
             | ExprKind::QuoteExpr(_)

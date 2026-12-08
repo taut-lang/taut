@@ -1053,11 +1053,6 @@ fn subst_expr_self(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
         },
         ExprKind::Block(b) => ExprKind::Block(subst_block_self(b, subst)),
         ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_block_self(b, subst)),
-        ExprKind::Loop { label, invariants, body } => ExprKind::Loop {
-            label: label.clone(),
-            invariants: invariants.iter().map(|e| subst_expr_self(e, subst)).collect(),
-            body: Box::new(subst_block_self(body, subst)),
-        },
         ExprKind::Await(inner) => ExprKind::Await(Box::new(subst_expr_self(inner, subst))),
         ExprKind::Old(inner) => ExprKind::Old(Box::new(subst_expr_self(inner, subst))),
         other => other.clone(),

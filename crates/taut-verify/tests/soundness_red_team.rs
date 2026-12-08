@@ -674,13 +674,13 @@ pub ghost pure fn vacuous_loop(n Int)
         r_vac.diagnostics
     );
 
-    // 2. Unbounded `loop` inside `ghost pure fn` MUST be rejected with E0433!
+    // 2. Unbounded `while true` inside `ghost pure fn` MUST be rejected with E0433!
     let r_unbounded = check_fresh(
         r#"
 pub ghost pure fn bad_unbounded_loop(n Int)
     ensures n == 0
 {
-    loop {
+    while true {
         if n == 0 {
             break
         }
@@ -690,7 +690,7 @@ pub ghost pure fn bad_unbounded_loop(n Int)
     );
     assert!(
         r_unbounded.diagnostics.iter().any(|d| d.code == "E0433"),
-        "unbounded ghost loop MUST fail with E0433, got {:?}",
+        "unbounded ghost while true MUST fail with E0433, got {:?}",
         r_unbounded.diagnostics
     );
 
