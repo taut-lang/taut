@@ -17,20 +17,23 @@ Production verified toolchains (CompCert, seL4, CakeML, Lean4Lean, Verus) resolv
         │               (100+ metamorphic pairs + 42 `construct × invariant` cells: AST == MIR == Runtime)
         ▼
    taut-verify (3 Universal Soundness Chokepoints: Tot/Div, Unsealed Escape, Recursive Refinement)
-        │       + Parallel Exact-Two's-Complement MIR Verifier (`mir_verify` M3–M5)
+        │       + Parallel Exact-Two's-Complement MIR Verifier (`mir_verify` M3–M5: generic monomorphs, nested `List[Record]`, `Tuple`)
+        │       + Exhaustive Capability & Completeness Auditor (`taut audit-completeness`, zero-wildcard AST/MIR/Scalar/KernelRule checks)
+        │       + GPU Barrier Uniformity (`E0842`), Disjoint-Write (`E0843`), & Intra-Workgroup Shared-Memory Race Freedom (`E0845`)
         │
-        ├──► Emits `kernel_proofs.json` (Farkas + EUF + BV + SAT/RUP + SHA-256)
-        │         ├──► [Pillar 1A] Rust Minimal Proof Kernel (`taut verify-proofs --solver kernel`)
+        ├──► Emits `kernel_proofs.json` (Farkas + EUF + BV + SAT/RUP + Alethe L1 + SHA-256)
+        │         ├──► [Pillar 1A] Rust Minimal Proof Kernel (`taut verify-proofs --solver kernel` & `--solver alethe`)
         │         ├──► [Pillar 1B] Independent Python Auditor (`scripts/audit_proof_kernel_independent.py`)
-        │         ├──► [Pillar 1C] Self-Verified Pure-Taut 5-Theory Kernel (`packages/taut-math-proofs/proof_kernel_ref.taut`)
-        │         └──► [Pillar 1D] External Lean 4 Zero-`sorry` Export (`taut check --export-lean4`)
+        │         ├──► [Pillar 1C] Self-Verified Pure-Taut 6-Theory Kernel (`packages/taut-math-proofs/proof_kernel_ref.taut`)
+        │         └──► [Pillar 1D] Layer-3 De Bruijn LCF Kernel (`@proof.inductive`, `Type[u]`) & External Lean 4 Zero-`sorry` Export (`taut check --emit-lean4`)
         ▼
-   taut-mir (Typed SSA CFG) ──► [Pillar 3] Translation Validation (`--validate-lowering`)
-        │                                   • QF_BV / QF_FPBV bit-exact MIR == LLVM IR
+   taut-mir (Typed SSA CFG) ──► Live Single-Source `taut-mir -> LLVM AOT` Lowering (`mir_lower.rs`, default-on)
+        │                   ──► [Pillar 3] Pre-`O0` & Post-`O2` Translation Validation (`--validate-lowering`)
+        │                                   • QF_BV / QF_FPBV bit-exact MIR == pre-opt LLVM IR == post-`O2` LLVM IR
         │                                     (unbounded loops + break/continue, Enum/Option/Result, List/CoW, Float, Records, Calls)
         │                                   • Inter-block CFG Perceus RC balance & UAF audit
         ▼
-   [Pillar 4] Verified Core Self-Hosting (`examples/bootstrap/stage3/verified_core_mir.taut` + Stage-3 Bit-Exact Fixed Point)
+   [Pillar 4] Verified Core Self-Hosting (Live Linear `UnsealedIrModule -> SealedIrModule` Gate in Stage-3 + Bit-Exact Stage-3 == Stage-4 Fixed Point)
         ▼
    Native / Wasm / GPU Binary
 ```
@@ -46,7 +49,8 @@ The untrusted solver stack (L0 abstract interpreter + Z3 SMT solver + tactic sea
 2. **`EufUnsat` (Equality & Uninterpreted Functions)**: Ground congruence closure over first-order terms $f(t_1, \dots, t_k)$ proving $E \models s = t$ contradicting $s \neq t$.
 3. **`BvBoundsUnsat` (Fixed-Width Bit-Vectors)**: Exact `i128` two's-complement / unsigned interval arithmetic proving non-wraparound and disjointness from forbidden regions across 8/16/32/64-bit operations (`+`, `-`, `*`, `&`, `|`, `>>`).
 4. **`ResolutionUnsat` (Propositional SAT / DRAT-LRAT RUP)**: Reverse Unit Propagation checking every derived clause $C_k$ by assuming $\neg C_k$ and deriving a unit-propagation conflict until the empty clause `[]` is reached.
-5. **Layer-3 De Bruijn LCF Kernel (`dep_kernel.rs`)**: Independent pure type-checker for constructive proofs (`proof fn`) with zero-`sorry` export to **Lean 4** (`taut check --emit-lean4`).
+5. **`AletheUnsat` (L1 Zero-Solver SMT Proof Checking, `--solver alethe`)**: Independently replays cvc5/SMT-LIB Alethe proof scripts (`assume`, `refl`, `symm`, `trans`, `cong`, propositional rules, `resolution`/`th_resolution`, and exact-rational `la_generic` Farkas refutations) in Rust ([alethe.rs](../crates/taut-prove/src/alethe.rs)), Python ([audit_proof_kernel_independent.py](../scripts/audit_proof_kernel_independent.py)), and pure Taut ([proof_kernel_ref.taut](../packages/taut-math-proofs/proof_kernel_ref.taut)) with zero SMT solver invocation.
+6. **Layer-3 De Bruijn LCF Kernel (`dep_kernel.rs` & `tactic.rs`)**: Independent pure CIC type-checker for constructive proofs (`proof fn`), user-defined `@proof.inductive` families (with strict positivity checking, subsingleton restriction, and automatic `<Name>.rec` recursors + generic `induction`/`cases`), universe polymorphism (`Type[u]`), and zero-`sorry` export to **Lean 4** (`taut check --emit-lean4`), all strictly isolated inside `import std.proof` with 0 new lexer keywords.
 
 **3-Way Independent Kernel Cross-Audit**:
 - Every `kernel_proofs.json` bundle (including real `std/math` and `std/collections/algo` bundles) is cross-audited by **three independent implementations** with **zero placeholder certificates** (`certified_l0_obligations` vs `uncertified_l0_obligations` transparently accounted), and all three independently reject forged certificates across every theory even with recomputed SHA-256:
@@ -76,23 +80,25 @@ Because subtle frontend/verifier bugs often arise at feature interactions (e.g. 
     7. Total Correctness in `ghost` lemmas (`decreases` on both `while` loops and recursive `fn`s)
     8. Layer-3 `proof fn` -> Layer-1 theorem bridging
 
-### Pillar 3 · End-to-End Lowering & Memory-Safety Translation Validation
-Source verification is meaningless if code generation miscompiles verified IR or emits unbalanced Perceus reference-count operations. `taut build --validate-lowering` ([translation_validation.rs](../crates/taut-llvm/src/translation_validation.rs)) closes this gap by:
-- Proving `QF_BV` / `QF_FPBV` bit-exact equivalence (`MIR == LLVM IR`) across all $2^{64k}$ inputs for scalar integer & IEEE-754 `Float` (`double`) functions, multi-arm `match`/`switch`, tagged `Option`/`Result`/multi-field `enum` payloads, `List` indexing/CoW mutation/`push`/`len`, bounded loops, **unbounded `while` loops (including `break` and `continue`) via inductive cutpoints**, scalar helper calls, and scalar record fields — each covered by fault-injection negative controls.
+### Pillar 3 · End-to-End Lowering, Post-`O2` Optimization & Memory-Safety Translation Validation
+Source verification is meaningless if code generation or LLVM optimization miscompiles verified IR or emits unbalanced Perceus reference-count operations. `taut build --validate-lowering` ([translation_validation/mod.rs](../crates/taut-llvm/src/translation_validation/mod.rs)) paired with default-on single-source MIR→LLVM lowering ([mir_lower.rs](../crates/taut-llvm/src/llvm_aot/mir_lower.rs)) closes this gap by:
+- Proving `QF_BV` / `QF_FPBV` bit-exact equivalence (`MIR == pre-opt LLVM IR == post-O2 LLVM IR` via `opt -S -passes='default<O2>'` / `clang -x ir -O2 -S -emit-llvm`) across all $2^{64k}$ inputs for scalar integer & IEEE-754 `Float` (`double`) functions, multi-arm `match`/`switch`, tagged `Option`/`Result`/multi-field `enum` payloads, `List` indexing/CoW mutation/`push`/`len`, bounded loops, **unbounded `while` loops (including `break` and `continue`) via inductive cutpoints**, scalar helper calls, and scalar record fields — each covered by fault-injection negative controls.
 - Running a **CFG-level inter-block Perceus RC dataflow audit** across all basic blocks and branches to detect double-release (`rc_dec` twice without `rc_inc`) and cross-block use-after-release.
+- Enforcing **all-8-width checked overflow traps** (`Int8`/`UInt8`/`Int16`/`UInt16`/`Int32`/`UInt32`/`Int`/`UInt64`), shift-range `E0412` guards, and real source-line diagnostics uniformly across LLVM AOT, Cranelift JIT, and WasmDirect, while eliding traps to zero runtime overhead whenever `proved_no_overflow` holds.
 
-### Pillar 4 · Verified Core Self-Hosting
+### Pillar 4 · Verified Core Self-Hosting & Exhaustive Completeness Gate
 To steadily shrink the remaining trusted compiler base without inflating compiler complexity:
-- **Self-Verified 5-Theory Proof Kernel** ([proof_kernel_ref.taut](../packages/taut-math-proofs/proof_kernel_ref.taut)): Full solver-free checkers + soundness lemmas for Farkas matrices, fixed-width BV bounds, EUF congruence closure, multi-clause RUP refutations, and Dependent-Type equality, cross-audited live against Rust and Python kernels.
+- **Exhaustive Zero-Wildcard Completeness Auditor** ([completeness.rs](../crates/taut-verify/src/completeness.rs), `taut audit-completeness`, [docs/completeness-matrix.md](completeness-matrix.md)): Compile-time exhaustive match over all 148 AST/MIR/Scalar/KernelRule variants, Cartesian `ScalarKind × Operation` parity checks, and cross-cutting `Verification Properties × Proof Tiers`, with live anti-drift tests preventing documentation drift.
+- **Self-Verified 6-Theory Proof Kernel** ([proof_kernel_ref.taut](../packages/taut-math-proofs/proof_kernel_ref.taut)): Full solver-free checkers + soundness lemmas for Farkas matrices, fixed-width BV bounds, EUF congruence closure, multi-clause RUP refutations, Alethe resolution/`la_generic`, and Dependent-Type equality, cross-audited live against Rust and Python kernels.
 - **Verified Core MIR Chokepoint Module** ([verified_core_mir.taut](../examples/bootstrap/stage3/verified_core_mir.taut)): Implements Taut's core soundness chokepoints directly in Taut using *Correct-by-Construction* types — linear `UnsealedHandle → SealedHandle` sealing (making unsealed escape a compile-time linear type error), bounds-elided CFG well-formedness, fixed-point `Tot`/`Div` call-graph termination analysis, and refined container store checks.
-- **Stage-3 Bit-Exact Self-Hosting Fixed Point** ([taut_selfhost.taut](../examples/bootstrap/stage3/taut_selfhost.taut) + [verify_fixed_point.sh](../examples/bootstrap/stage3/verify_fixed_point.sh)): Compiles itself with 0% Rust across Stage-2 → Stage-3 → Stage-4, enforces L0 `E0401`/`E0402`/`E0433` (including unguarded `while` in `ghost fn`), and proves bit-exact `SHA-256(Stage-3) == SHA-256(Stage-4)` on both `.ll` IR and `.o` machine code on every CI run.
+- **Stage-3 Bit-Exact Self-Hosting Fixed Point with Live Linear Gate** ([taut_selfhost.taut](../examples/bootstrap/stage3/taut_selfhost.taut) + [verify_fixed_point.sh](../examples/bootstrap/stage3/verify_fixed_point.sh)): Wires `pub linear record UnsealedIrModule` → `UnsealedIrModule::seal()` → `pub record SealedIrModule where ...` → `finish_verified_ir` directly into `compile_taut_file` (enforced statically by `taut check` AND self-compiled with 0% Rust across Stage-2 → Stage-3 → Stage-4), proving bit-exact `SHA-256(Stage-3) == SHA-256(Stage-4)` on both `.ll` IR and `.o` machine code on every CI run.
 
 ---
 
 ## 3. Explicit Remaining TCB Inventory (Honest Disclosure)
 
 Even with all 4 pillars active, the following components remain in Taut's trusted computing base and are transparently documented:
-1. **External `clang` / LLVM `-O3` optimizer & system linker** (mitigated for MIR->LLVM IR lowering by `--validate-lowering`, though post-IR LLVM backend passes are trusted).
-2. **Z3 SMT solver** for proof obligations outside the 4 kernel-audited theories (e.g. nonlinear real/integer arithmetic, arbitrary quantified array axioms, floating-point `QF_FP`).
+1. **LLVM backend machine-code lowering & system linker (`SelectionDAG`/`GlobalISel` → asm → `.o`)** (MIR → pre-opt IR and pre-opt IR → post-`O2` IR are validated by `--validate-lowering`, while LLVM's final target codegen and linker remain trusted).
+2. **Z3 / cvc5 SMT solver** for proof obligations outside the 5 kernel-audited & Alethe-checked theories (e.g. nonlinear real/integer arithmetic, arbitrary quantified array axioms, floating-point `QF_FP`).
 3. **C11 runtime kernel** (`crates/taut-rt-src/c/`) and `@ffi` / `unsafe` OS boundaries (mitigated by single-source C11, ASan/TSan/UBSan testing, hardened closed-handle guards, and Perceus `live_objects == 0` invariants).
 4. **Physical hardware execution** (ESP32, NVIDIA SM90/SM120, AMD ROCm) when tested via cross-compilation/QEMU/HIPRTC without attached physical boards.

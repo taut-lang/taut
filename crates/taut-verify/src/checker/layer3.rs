@@ -35,20 +35,29 @@ pub(super) fn run_layer3_verification(
     // Strictly isolated behind `import std.proof` (or inside `std/proof/*.taut` itself) so Layer 0–1
     // code incurs zero complexity or syntax pollution.
     let mut layer3_proof_spans: Vec<(String, Span)> = Vec::new();
+    let mut layer3_inductive_spans: Vec<(String, Span)> = Vec::new();
     for item in &program.items {
-        if let Item::Fn(f) = item {
-            let has_proof_attr = f.attrs.iter().any(|a| a.name == "proof.fn");
-            let has_proof_block = f
-                .body
-                .stmts
-                .iter()
-                .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }));
-            if has_proof_attr || has_proof_block {
-                layer3_proof_spans.push((f.name.clone(), f.span));
+        match item {
+            Item::Fn(f) => {
+                let has_proof_attr = f.attrs.iter().any(|a| a.name == "proof.fn");
+                let has_proof_block = f
+                    .body
+                    .stmts
+                    .iter()
+                    .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }));
+                if has_proof_attr || has_proof_block {
+                    layer3_proof_spans.push((f.name.clone(), f.span));
+                }
             }
+            Item::Enum(ed) => {
+                if ed.attrs.iter().any(|a| a.name == "proof.inductive") {
+                    layer3_inductive_spans.push((ed.name.clone(), ed.span));
+                }
+            }
+            _ => {}
         }
     }
-    if layer3_proof_spans.is_empty() {
+    if layer3_proof_spans.is_empty() && layer3_inductive_spans.is_empty() {
         return out;
     }
 
@@ -81,7 +90,7 @@ pub(super) fn run_layer3_verification(
     });
 
     if !imports_std_proof {
-        for (fname, sp) in &layer3_proof_spans {
+        for (fname, sp) in layer3_proof_spans.iter().chain(layer3_inductive_spans.iter()) {
             diagnostics.push(Diagnostic {
                 code: "E0750".into(),
                 message: format!(

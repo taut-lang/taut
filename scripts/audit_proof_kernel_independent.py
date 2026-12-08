@@ -20,6 +20,7 @@ Strictly Fail-Closed:
 
 from __future__ import annotations
 
+from fractions import Fraction
 import hashlib
 import json
 import sys
@@ -458,6 +459,8 @@ def verify_rule(step: Dict[str, Any], cert_dir: Path) -> str:
     elif rule == "equal_subst":
         if step["template"].replace(step["lhs"], step["rhs"]) != step["substituted"]:
             raise ValueError("equal_subst mismatch")
+    elif rule == "alethe_unsat":
+        verify_alethe_unsat(step)
     elif rule == "smt_cert_integrity":
         smt_file = step["smt_file"]
         expected = step["sha256"]
@@ -472,6 +475,373 @@ def verify_rule(step: Dict[str, Any], cert_dir: Path) -> str:
     else:
         raise ValueError(f"unknown kernel rule `{rule}` (Fail-Closed)")
     return rule
+
+
+def verify_alethe_unsat(step: Dict[str, Any]) -> None:
+    """Independent zero-solver Alethe UNSAT verifier using exact Python `Fraction` arithmetic."""
+    premises_raw = step["premises"]
+    script = step["script"]
+    if not isinstance(premises_raw, list) or not isinstance(script, str):
+        raise ValueError("alethe_unsat requires list `premises` and string `script`")
+
+    def parse_sexps(src: str) -> List[Any]:
+        n = len(src)
+        pos = [0]
+
+        def skip_ws() -> None:
+            while pos[0] < n:
+                ch = src[pos[0]]
+                if ch.isspace():
+                    pos[0] += 1
+                elif ch == ";":
+                    while pos[0] < n and src[pos[0]] != "\n":
+                        pos[0] += 1
+                else:
+                    break
+
+        def parse_one(depth: int) -> Any:
+            if depth > 128:
+                raise ValueError("alethe_unsat S-expression depth exceeded")
+            skip_ws()
+            if pos[0] >= n:
+                raise ValueError("alethe_unsat unexpected EOF")
+            ch = src[pos[0]]
+            if ch == "(":
+                pos[0] += 1
+                items = []
+                while True:
+                    skip_ws()
+                    if pos[0] >= n:
+                        raise ValueError("alethe_unsat unclosed `(`")
+                    if src[pos[0]] == ")":
+                        pos[0] += 1
+                        return tuple(items)
+                    items.append(parse_one(depth + 1))
+            if ch == ")":
+                raise ValueError(f"alethe_unsat unexpected `)` at {pos[0]}")
+            if ch == "|":
+                pos[0] += 1
+                start = pos[0]
+                while pos[0] < n and src[pos[0]] != "|":
+                    pos[0] += 1
+                if pos[0] >= n:
+                    raise ValueError("alethe_unsat unclosed `|...|`")
+                sym = src[start:pos[0]]
+                pos[0] += 1
+                return sym
+            start = pos[0]
+            while pos[0] < n and not src[pos[0]].isspace() and src[pos[0]] not in "();":
+                pos[0] += 1
+            return src[start:pos[0]]
+
+        out = []
+        while True:
+            skip_ws()
+            if pos[0] >= n:
+                break
+            out.append(parse_one(0))
+        return out
+
+    def parse_single(s: str) -> Any:
+        xs = parse_sexps(s)
+        if len(xs) != 1:
+            raise ValueError(f"alethe_unsat premise `{s}` must be a single S-expression")
+        return xs[0]
+
+    def is_not_of(a: Any, b: Any) -> bool:
+        return isinstance(a, tuple) and len(a) == 2 and a[0] == "not" and a[1] == b
+
+    def is_comp(a: Any, b: Any) -> bool:
+        return is_not_of(a, b) or is_not_of(b, a)
+
+    def as_eq(e: Any) -> Optional[Tuple[Any, Any]]:
+        if isinstance(e, tuple) and len(e) == 3 and e[0] == "=":
+            return (e[1], e[2])
+        return None
+
+    def parse_frac(e: Any) -> Fraction:
+        if isinstance(e, str):
+            return Fraction(e)
+        if isinstance(e, tuple) and len(e) == 2 and e[0] == "-":
+            return -parse_frac(e[1])
+        if isinstance(e, tuple) and len(e) == 3 and e[0] == "/":
+            return parse_frac(e[1]) / parse_frac(e[2])
+        raise ValueError(f"alethe_unsat expected rational, got {e!r}")
+
+    def parse_lin(e: Any) -> Tuple[Dict[Any, Fraction], Fraction]:
+        try:
+            return ({}, parse_frac(e))
+        except Exception:
+            pass
+        if isinstance(e, str):
+            return ({e: Fraction(1)}, Fraction(0))
+        if isinstance(e, tuple) and e:
+            op = e[0]
+            if op == "+":
+                cs: Dict[Any, Fraction] = {}
+                k = Fraction(0)
+                for a in e[1:]:
+                    ac, ak = parse_lin(a)
+                    k += ak
+                    for v, c in ac.items():
+                        nv = cs.get(v, Fraction(0)) + c
+                        if nv == 0:
+                            cs.pop(v, None)
+                        else:
+                            cs[v] = nv
+                return (cs, k)
+            if op == "-":
+                if len(e) == 2:
+                    ac, ak = parse_lin(e[1])
+                    return ({v: -c for v, c in ac.items()}, -ak)
+                cs, k = parse_lin(e[1])
+                cs = dict(cs)
+                for a in e[2:]:
+                    ac, ak = parse_lin(a)
+                    k -= ak
+                    for v, c in ac.items():
+                        nv = cs.get(v, Fraction(0)) - c
+                        if nv == 0:
+                            cs.pop(v, None)
+                        else:
+                            cs[v] = nv
+                return (cs, k)
+            if op == "*" and len(e) == 3:
+                try:
+                    s = parse_frac(e[1])
+                    ac, ak = parse_lin(e[2])
+                    return ({v: c * s for v, c in ac.items() if c * s != 0}, ak * s)
+                except Exception:
+                    s = parse_frac(e[2])
+                    ac, ak = parse_lin(e[1])
+                    return ({v: c * s for v, c in ac.items() if c * s != 0}, ak * s)
+            return ({e: Fraction(1)}, Fraction(0))
+        raise ValueError(f"alethe_unsat non-linear term {e!r}")
+
+    def neg_la_lit(lit: Any) -> Tuple[Dict[Any, Fraction], Fraction, bool, bool]:
+        negated = isinstance(lit, tuple) and len(lit) == 2 and lit[0] == "not"
+        atom = lit[1] if negated else lit
+        if not (isinstance(atom, tuple) and len(atom) == 3 and isinstance(atom[0], str)):
+            raise ValueError(f"alethe_unsat la_generic non-relation {lit!r}")
+        rel, l_e, r_e = atom
+        lc, lk = parse_lin(l_e)
+        rc, rk = parse_lin(r_e)
+
+        def sub_lin(c1, k1, c2, k2):
+            out = dict(c1)
+            for v, c in c2.items():
+                nv = out.get(v, Fraction(0)) - c
+                if nv == 0:
+                    out.pop(v, None)
+                else:
+                    out[v] = nv
+            return (out, k1 - k2)
+
+        l_m_r = sub_lin(lc, lk, rc, rk)
+        r_m_l = sub_lin(rc, rk, lc, lk)
+        table = {
+            (True, "<="): (*l_m_r, False, False),
+            (True, "<"): (*l_m_r, True, False),
+            (True, ">="): (*r_m_l, False, False),
+            (True, ">"): (*r_m_l, True, False),
+            (True, "="): (*l_m_r, False, True),
+            (False, "<="): (*r_m_l, True, False),
+            (False, "<"): (*r_m_l, False, False),
+            (False, ">="): (*l_m_r, True, False),
+            (False, ">"): (*l_m_r, False, False),
+        }
+        if (negated, rel) not in table:
+            raise ValueError(f"alethe_unsat unsupported la_generic relation {rel!r}")
+        return table[(negated, rel)]
+
+    allowed = {parse_single(p) for p in premises_raw}
+    cmds = parse_sexps(script)
+    if not cmds:
+        raise ValueError("alethe_unsat empty script")
+
+    derived: Dict[str, Tuple[Any, ...]] = {}
+    last_clause: Optional[Tuple[Any, ...]] = None
+    steps_n = 0
+
+    for cmd in cmds:
+        if not isinstance(cmd, tuple) or not cmd or not isinstance(cmd[0], str):
+            raise ValueError(f"alethe_unsat malformed command {cmd!r}")
+        head = cmd[0]
+        if head == "assume":
+            if len(cmd) != 3 or not isinstance(cmd[1], str):
+                raise ValueError("alethe_unsat malformed assume")
+            sid, form = cmd[1], cmd[2]
+            if form not in allowed:
+                raise ValueError(f"alethe_unsat undeclared assumption `{sid}`")
+            if sid in derived:
+                raise ValueError(f"alethe_unsat duplicate id `{sid}`")
+            derived[sid] = (form,)
+        elif head == "step":
+            if len(cmd) < 5 or not isinstance(cmd[1], str):
+                raise ValueError("alethe_unsat malformed step")
+            sid = cmd[1]
+            cl = cmd[2]
+            if not (isinstance(cl, tuple) and cl and cl[0] == "cl"):
+                raise ValueError(f"alethe_unsat step `{sid}` missing (cl ...)")
+            concl = cl[1:]
+            rule_name = None
+            prem_ids: List[str] = []
+            rule_args: Tuple[Any, ...] = ()
+            i = 3
+            while i < len(cmd):
+                kw = cmd[i]
+                if i + 1 >= len(cmd):
+                    raise ValueError(f"alethe_unsat step `{sid}` dangling keyword {kw!r}")
+                val = cmd[i + 1]
+                if kw == ":rule":
+                    rule_name = val
+                elif kw == ":premises":
+                    prem_ids = list(val)
+                elif kw == ":args":
+                    rule_args = tuple(val)
+                else:
+                    raise ValueError(f"alethe_unsat step `{sid}` unsupported attr {kw!r}")
+                i += 2
+            if not isinstance(rule_name, str):
+                raise ValueError(f"alethe_unsat step `{sid}` missing :rule")
+            p_clauses = [derived[pid] for pid in prem_ids]
+            if rule_name == "true":
+                if concl != ("true",):
+                    raise ValueError(f"step `{sid}` invalid true")
+            elif rule_name == "false":
+                if concl != (("not", "false"),):
+                    raise ValueError(f"step `{sid}` invalid false")
+            elif rule_name == "refl":
+                eq = as_eq(concl[0]) if len(concl) == 1 else None
+                if not eq or eq[0] != eq[1]:
+                    raise ValueError(f"step `{sid}` invalid refl")
+            elif rule_name == "symm":
+                peq = as_eq(p_clauses[0][0]) if len(p_clauses) == 1 and len(p_clauses[0]) == 1 else None
+                ceq = as_eq(concl[0]) if len(concl) == 1 else None
+                if not peq or not ceq or ceq != (peq[1], peq[0]):
+                    raise ValueError(f"step `{sid}` invalid symm")
+            elif rule_name == "trans":
+                ceq = as_eq(concl[0]) if len(concl) == 1 else None
+                if not ceq or len(p_clauses) < 2:
+                    raise ValueError(f"step `{sid}` invalid trans")
+                first_l = None
+                cur_r = None
+                for pc in p_clauses:
+                    peq = as_eq(pc[0]) if len(pc) == 1 else None
+                    if not peq:
+                        raise ValueError(f"step `{sid}` trans non-eq premise")
+                    if cur_r is None:
+                        first_l = peq[0]
+                    elif peq[0] != cur_r:
+                        raise ValueError(f"step `{sid}` trans broken chain")
+                    cur_r = peq[1]
+                if (first_l, cur_r) != ceq:
+                    raise ValueError(f"step `{sid}` trans endpoint mismatch")
+            elif rule_name == "cong":
+                ceq = as_eq(concl[0]) if len(concl) == 1 else None
+                if not ceq or not (isinstance(ceq[0], tuple) and isinstance(ceq[1], tuple)):
+                    raise ValueError(f"step `{sid}` invalid cong")
+                if len(ceq[0]) != len(ceq[1]) or not ceq[0] or ceq[0][0] != ceq[1][0]:
+                    raise ValueError(f"step `{sid}` cong head/arity mismatch")
+                peqs = {as_eq(pc[0]) for pc in p_clauses if len(pc) == 1 and as_eq(pc[0])}
+                for la, ra in zip(ceq[0][1:], ceq[1][1:]):
+                    if la != ra and (la, ra) not in peqs:
+                        raise ValueError(f"step `{sid}` cong missing premise")
+            elif rule_name == "and_elim":
+                p = p_clauses[0][0]
+                if not (isinstance(p, tuple) and p and p[0] == "and" and len(concl) == 1):
+                    raise ValueError(f"step `{sid}` invalid and_elim")
+                if rule_args:
+                    k = int(rule_args[0])
+                    if p[1 + k] != concl[0]:
+                        raise ValueError(f"step `{sid}` and_elim idx mismatch")
+                elif concl[0] not in p[1:]:
+                    raise ValueError(f"step `{sid}` and_elim member mismatch")
+            elif rule_name == "not_or":
+                p = p_clauses[0][0]
+                if not (isinstance(p, tuple) and len(p) == 2 and p[0] == "not" and isinstance(p[1], tuple) and p[1] and p[1][0] == "or" and len(concl) == 1):
+                    raise ValueError(f"step `{sid}` invalid not_or")
+                disj = p[1][1:]
+                if rule_args:
+                    if not is_not_of(concl[0], disj[int(rule_args[0])]):
+                        raise ValueError(f"step `{sid}` not_or idx mismatch")
+                elif not any(is_not_of(concl[0], d) for d in disj):
+                    raise ValueError(f"step `{sid}` not_or mismatch")
+            elif rule_name == "or":
+                p = p_clauses[0][0]
+                if not (isinstance(p, tuple) and p and p[0] == "or" and p[1:] == concl):
+                    raise ValueError(f"step `{sid}` invalid or")
+            elif rule_name == "not_not":
+                if len(concl) != 1 or p_clauses[0][0] != ("not", ("not", concl[0])):
+                    raise ValueError(f"step `{sid}` invalid not_not")
+            elif rule_name == "contraction":
+                if len(p_clauses) != 1 or set(p_clauses[0]) != set(concl):
+                    raise ValueError(f"step `{sid}` invalid contraction")
+            elif rule_name == "reordering":
+                if len(p_clauses) != 1 or sorted(p_clauses[0], key=repr) != sorted(concl, key=repr):
+                    raise ValueError(f"step `{sid}` invalid reordering")
+            elif rule_name in ("resolution", "th_resolution"):
+                if len(p_clauses) < 2:
+                    raise ValueError(f"step `{sid}` resolution needs >=2 premises")
+                cur = list(p_clauses[0])
+                for si in range(1, len(p_clauses)):
+                    nxt = list(p_clauses[si])
+                    cands = []
+                    for l1 in cur:
+                        for l2 in nxt:
+                            if is_comp(l1, l2):
+                                merged = [x for x in cur if x != l1] + [x for x in nxt if x != l2]
+                                cands.append(merged)
+                    if not cands:
+                        raise ValueError(f"step `{sid}` resolution has no pivot")
+                    if si + 1 == len(p_clauses):
+                        matched = [c for c in cands if set(c) == set(concl)]
+                        if not matched:
+                            raise ValueError(f"step `{sid}` resolution conclusion mismatch")
+                        cur = matched[0]
+                    else:
+                        cur = cands[0]
+                if set(cur) != set(concl):
+                    raise ValueError(f"step `{sid}` resolution mismatch")
+            elif rule_name == "la_generic":
+                if not concl or len(concl) != len(rule_args):
+                    raise ValueError(f"step `{sid}` la_generic arity mismatch")
+                comb: Dict[Any, Fraction] = {}
+                comb_k = Fraction(0)
+                any_strict = False
+                any_nz = False
+                for lit, arg in zip(concl, rule_args):
+                    lam = parse_frac(arg)
+                    lc, lk, is_strict, is_eq = neg_la_lit(lit)
+                    if not is_eq and lam < 0:
+                        raise ValueError(f"step `{sid}` la_generic negative multiplier")
+                    if lam != 0:
+                        any_nz = True
+                        if is_strict:
+                            any_strict = True
+                        comb_k += lam * lk
+                        for v, c in lc.items():
+                            nv = comb.get(v, Fraction(0)) + lam * c
+                            if nv == 0:
+                                comb.pop(v, None)
+                            else:
+                                comb[v] = nv
+                if not any_nz or comb:
+                    raise ValueError(f"step `{sid}` la_generic variables did not cancel")
+                if not ((comb_k >= 0) if any_strict else (comb_k > 0)):
+                    raise ValueError(f"step `{sid}` la_generic no contradiction")
+            else:
+                raise ValueError(f"alethe_unsat unsupported rule `{rule_name}` (Fail-Closed)")
+            if sid in derived:
+                raise ValueError(f"alethe_unsat duplicate id `{sid}`")
+            derived[sid] = concl
+            last_clause = concl
+            steps_n += 1
+        else:
+            raise ValueError(f"alethe_unsat unsupported command `{head}` (Fail-Closed)")
+
+    if steps_n == 0 or last_clause != ():
+        raise ValueError("alethe_unsat did not derive empty clause `(cl)`")
 
 
 def audit_bundle_dir(cert_dir: Path) -> Dict[str, int]:

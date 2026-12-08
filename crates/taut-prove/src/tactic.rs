@@ -8,7 +8,7 @@
 //! - Every tactic step records exact `GoalDisplay` before/after snapshots (indexed by source `Span`)
 //!   to power the LSP Live Goal Panel (`taut/proofGoals` & hover).
 
-use crate::dep_kernel::{DefDecl, EnvEntry, KernelEnv, Level, LocalCtx, Term};
+use crate::dep_kernel::{CtorDecl, DefDecl, EnvEntry, InductiveDecl, KernelEnv, Level, LocalCtx, Term};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
@@ -59,12 +59,24 @@ pub struct ProofScriptResult {
 pub fn pretty_term(term: &Term, names: &BTreeMap<u64, String>, bvars: &[String]) -> String {
     match term {
         Term::Sort(l) => {
-            if l.is_zero() {
+            let nl = l.normalize();
+            if nl.is_zero() {
                 "Prop".into()
-            } else if l.as_nat() == Some(1) {
+            } else if nl.as_nat() == Some(1) {
                 "Type".into()
+            } else if let Level::Succ(inner) = nl {
+                match *inner {
+                    Level::Param(u) => format!("Type {}", u),
+                    other => {
+                        if let Some(k) = other.as_nat() {
+                            format!("Type {}", k)
+                        } else {
+                            format!("Type {:?}", other)
+                        }
+                    }
+                }
             } else {
-                format!("Sort {:?}", l.normalize())
+                format!("Sort {:?}", nl)
             }
         }
         Term::BVar(i) => {
@@ -407,8 +419,14 @@ impl<'a> TacticEngine<'a> {
         if tok == "Prop" {
             return Ok(Term::prop());
         }
-        if tok == "Type" {
+        if tok == "Type" || tok == "Type0" {
             return Ok(Term::type0());
+        }
+        if tok == "Type1" {
+            return Ok(Term::Sort(Level::from_nat(2)));
+        }
+        if tok == "Type2" {
+            return Ok(Term::Sort(Level::from_nat(3)));
         }
         if let Some((fv, _)) = goal.lookup_hyp(tok) {
             return Ok(Term::FVar(fv));
@@ -940,7 +958,7 @@ impl<'a> TacticEngine<'a> {
                 Ok(())
             }
             "Nat" => self.tac_induction(hyp_name),
-            other => Err(format!("`cases` does not yet support inductive `{}`", other)),
+            _ => self.tac_induction(hyp_name),
         }
     }
 
@@ -950,63 +968,186 @@ impl<'a> TacticEngine<'a> {
             .lookup_hyp(var_name)
             .ok_or_else(|| format!("`induction`: unknown variable `{}`", var_name))?;
         let xty = self.env.whnf(&g.ctx, xty_ref).map_err(|e| e.0)?;
-        if !matches!(&xty, Term::Const(n, _) if n == "Nat") {
-            return Err(format!("`induction {}`: expected `Nat`", var_name));
+        if matches!(&xty, Term::Const(n, _) if n == "Nat") {
+            let tsort = self.env.infer_sort(&g.ctx, &g.target).map_err(|e| e.0)?;
+            let nat = Term::c("Nat");
+            let motive_body = g.target.abstract_fvar(xfv, 0);
+            let motive = Term::lam(var_name, nat.clone(), motive_body.clone());
+
+            // Base case: `motive_body[0 := Nat.zero]`
+            let id_zero = self.alloc_goal_id();
+            let g_zero = Goal {
+                id: id_zero,
+                ctx: g.ctx.clone(),
+                hyps: g.hyps.clone(),
+                target: motive_body.instantiate(&Term::c("Nat.zero")),
+            };
+
+            // Inductive step: `k : Nat`, `ih : motive_body[0 := k] ⊢ motive_body[0 := Nat.succ k]`
+            let mut ctx_s = g.ctx.clone();
+            let k_name = g.fresh_name("k");
+            let k_fv = ctx_s.push(k_name.clone(), nat.clone(), None);
+            let ih_ty = motive_body.instantiate(&Term::FVar(k_fv));
+            let ih_name = g.fresh_name("ih");
+            let ih_fv = ctx_s.push(ih_name.clone(), ih_ty.clone(), None);
+            let mut hyps_s = g.hyps.clone();
+            hyps_s.push((k_name.clone(), k_fv, nat.clone()));
+            hyps_s.push((ih_name.clone(), ih_fv, ih_ty.clone()));
+            let id_succ = self.alloc_goal_id();
+            let g_succ = Goal {
+                id: id_succ,
+                ctx: ctx_s,
+                hyps: hyps_s,
+                target: motive_body.instantiate(&Term::app(Term::c("Nat.succ"), Term::FVar(k_fv))),
+            };
+
+            let minor_succ = ProofBuilder::Lam {
+                name: k_name,
+                dom: nat,
+                fv: k_fv,
+                body: Box::new(ProofBuilder::Lam {
+                    name: ih_name,
+                    dom: ih_ty,
+                    fv: ih_fv,
+                    body: Box::new(ProofBuilder::Hole(id_succ)),
+                }),
+            };
+
+            let pf = ProofBuilder::apps(
+                ProofBuilder::Complete(Term::Const("Nat.rec".into(), vec![tsort])),
+                vec![
+                    ProofBuilder::Complete(motive),
+                    ProofBuilder::Hole(id_zero),
+                    minor_succ,
+                    ProofBuilder::Complete(Term::FVar(xfv)),
+                ],
+            );
+            self.replace_goal(g.id, pf, vec![g_zero, g_succ]);
+            return Ok(());
+        }
+
+        // Generic structural induction over ANY `@proof.inductive` registered in `KernelEnv`!
+        let (head, ind_args) = xty.split_app();
+        let Term::Const(ind_name, ind_levels) = head else {
+            return Err(format!(
+                "`induction {}`: expected an inductive type, found `{}`",
+                var_name,
+                pretty_term(&xty, &BTreeMap::new(), &[])
+            ));
+        };
+        let rec_name = format!("{}.rec", ind_name);
+        let Some(EnvEntry::Recursor(rinfo)) = self.env.entries.get(&rec_name).cloned() else {
+            return Err(format!(
+                "`induction {}`: no recursor `{}` registered in De Bruijn kernel",
+                var_name, rec_name
+            ));
+        };
+        if rinfo.num_indices != 0 || ind_args.len() != rinfo.num_params {
+            return Err(format!(
+                "`induction {}`: recursor `{}` expects {} params and 0 indices",
+                var_name, rec_name, rinfo.num_params
+            ));
         }
         let tsort = self.env.infer_sort(&g.ctx, &g.target).map_err(|e| e.0)?;
-        let nat = Term::c("Nat");
+        let mut rec_levels = Vec::with_capacity(rinfo.level_params.len());
+        if rinfo.elim_level_param.is_some() {
+            rec_levels.push(tsort);
+        } else if !tsort.is_zero() {
+            return Err(format!(
+                "`induction {}`: `{}` is a non-subsingleton `Prop` inductive and cannot eliminate into `{:?}`",
+                var_name, ind_name, tsort
+            ));
+        }
+        rec_levels.extend(ind_levels.iter().cloned());
+
         let motive_body = g.target.abstract_fvar(xfv, 0);
-        let motive = Term::lam(var_name, nat.clone(), motive_body.clone());
+        let motive = Term::lam(var_name, xty.clone(), motive_body);
 
-        // Base case: `motive_body[0 := Nat.zero]`
-        let id_zero = self.alloc_goal_id();
-        let g_zero = Goal {
-            id: id_zero,
-            ctx: g.ctx.clone(),
-            hyps: g.hyps.clone(),
-            target: motive_body.instantiate(&Term::c("Nat.zero")),
-        };
+        // Instantiate `rinfo.ty` with `rec_levels`, params, and `motive` to extract exact minor types.
+        let mut cur_ty = rinfo.ty.subst_levels(&rinfo.level_params, &rec_levels);
+        for p_arg in &ind_args {
+            let Term::Pi(_, _, cod) = self.env.whnf(&g.ctx, &cur_ty).map_err(|e| e.0)? else {
+                return Err(format!("`induction {}`: malformed recursor parameter telescope", var_name));
+            };
+            cur_ty = cod.instantiate(p_arg);
+        }
+        {
+            let Term::Pi(_, _, cod) = self.env.whnf(&g.ctx, &cur_ty).map_err(|e| e.0)? else {
+                return Err(format!("`induction {}`: missing recursor motive binder", var_name));
+            };
+            cur_ty = cod.instantiate(&motive);
+        }
 
-        // Inductive step: `k : Nat`, `ih : motive_body[0 := k] ⊢ motive_body[0 := Nat.succ k]`
-        let mut ctx_s = g.ctx.clone();
-        let k_name = g.fresh_name("k");
-        let k_fv = ctx_s.push(k_name.clone(), nat.clone(), None);
-        let ih_ty = motive_body.instantiate(&Term::FVar(k_fv));
-        let ih_name = g.fresh_name("ih");
-        let ih_fv = ctx_s.push(ih_name.clone(), ih_ty.clone(), None);
-        let mut hyps_s = g.hyps.clone();
-        hyps_s.push((k_name.clone(), k_fv, nat.clone()));
-        hyps_s.push((ih_name.clone(), ih_fv, ih_ty.clone()));
-        let id_succ = self.alloc_goal_id();
-        let g_succ = Goal {
-            id: id_succ,
-            ctx: ctx_s,
-            hyps: hyps_s,
-            target: motive_body.instantiate(&Term::app(Term::c("Nat.succ"), Term::FVar(k_fv))),
-        };
+        let mut subgoals = Vec::with_capacity(rinfo.num_minors);
+        let mut minor_builders = Vec::with_capacity(rinfo.num_minors);
+        for m_idx in 0..rinfo.num_minors {
+            let Term::Pi(_, m_dom, m_cod) = self.env.whnf(&g.ctx, &cur_ty).map_err(|e| e.0)? else {
+                return Err(format!("`induction {}`: missing minor premise #{}", var_name, m_idx));
+            };
+            let mut sub_ctx = g.ctx.clone();
+            let mut sub_hyps = g.hyps.clone();
+            let mut binders: Vec<(String, Term, u64)> = Vec::new();
+            let mut minor_cur = (*m_dom).clone();
+            let rule = &rinfo.rules[m_idx];
+            let expected_binders = rule.num_fields + rule.rec_field_positions.len();
+            for b_i in 0..expected_binders {
+                let Term::Pi(bname, bdom, bcod) = self.env.whnf(&sub_ctx, &minor_cur).map_err(|e| e.0)? else {
+                    break;
+                };
+                let base = if bname.is_empty() || bname == "_" {
+                    if b_i < rule.num_fields {
+                        format!("f{}", b_i)
+                    } else {
+                        format!("ih{}", b_i - rule.num_fields)
+                    }
+                } else {
+                    bname
+                };
+                let chosen = Goal {
+                    id: 0,
+                    ctx: sub_ctx.clone(),
+                    hyps: sub_hyps.clone(),
+                    target: Term::prop(),
+                }
+                .fresh_name(&base);
+                let fv = sub_ctx.push(chosen.clone(), (*bdom).clone(), None);
+                sub_hyps.push((chosen.clone(), fv, (*bdom).clone()));
+                binders.push((chosen, (*bdom).clone(), fv));
+                minor_cur = bcod.instantiate(&Term::FVar(fv));
+            }
+            let sub_id = self.alloc_goal_id();
+            subgoals.push(Goal {
+                id: sub_id,
+                ctx: sub_ctx,
+                hyps: sub_hyps,
+                target: minor_cur,
+            });
+            let mut m_builder = ProofBuilder::Hole(sub_id);
+            for (bname, bdom, fv) in binders.into_iter().rev() {
+                m_builder = ProofBuilder::Lam {
+                    name: bname,
+                    dom: bdom,
+                    fv,
+                    body: Box::new(m_builder),
+                };
+            }
+            minor_builders.push(m_builder);
+            cur_ty = m_cod.instantiate(&Term::c("True.intro"));
+        }
 
-        let minor_succ = ProofBuilder::Lam {
-            name: k_name,
-            dom: nat,
-            fv: k_fv,
-            body: Box::new(ProofBuilder::Lam {
-                name: ih_name,
-                dom: ih_ty,
-                fv: ih_fv,
-                body: Box::new(ProofBuilder::Hole(id_succ)),
-            }),
-        };
+        let mut rec_args = Vec::with_capacity(ind_args.len() + 1 + minor_builders.len() + 1);
+        for p_arg in ind_args {
+            rec_args.push(ProofBuilder::Complete(p_arg.clone()));
+        }
+        rec_args.push(ProofBuilder::Complete(motive));
+        rec_args.extend(minor_builders);
+        rec_args.push(ProofBuilder::Complete(Term::FVar(xfv)));
 
         let pf = ProofBuilder::apps(
-            ProofBuilder::Complete(Term::Const("Nat.rec".into(), vec![tsort])),
-            vec![
-                ProofBuilder::Complete(motive),
-                ProofBuilder::Hole(id_zero),
-                minor_succ,
-                ProofBuilder::Complete(Term::FVar(xfv)),
-            ],
+            ProofBuilder::Complete(Term::Const(rec_name, rec_levels)),
+            rec_args,
         );
-        self.replace_goal(g.id, pf, vec![g_zero, g_succ]);
+        self.replace_goal(g.id, pf, subgoals);
         Ok(())
     }
 
@@ -1893,9 +2034,27 @@ pub fn build_default_proof_kernel_env() -> KernelEnv {
     env
 }
 
-/// Translates a Taut `TypeExpr` into a dependent-kernel `Term` (using `bvars` for bound De Bruijn indices).
+fn parse_universe_level_arg(raw: &str, level_params: &mut Vec<String>) -> Level {
+    if let Ok(k) = raw.parse::<u32>() {
+        Level::from_nat(k)
+    } else {
+        if !level_params.iter().any(|p| p == raw) {
+            level_params.push(raw.to_string());
+        }
+        Level::param(raw)
+    }
+}
+
+/// Translates a Taut `TypeExpr` into a dependent-kernel `Term` (supporting `Prop`, `Type`,
+/// `Type0`, `Type1`, `Type2`, universe-polymorphic `Type[u]`, and user `@proof.inductive` families).
 /// Strictly Fail-Closed: returns `Err` on any type outside the Layer-3 dependent kernel universe.
-fn taut_ty_to_kernel_term(ty: &TypeExpr, bvars: &[String]) -> Result<Term, String> {
+fn taut_ty_to_kernel_term_env(
+    ty: &TypeExpr,
+    bvars: &[String],
+    env: Option<&KernelEnv>,
+    level_params: &mut Vec<String>,
+    self_ind: Option<(&str, &[String])>,
+) -> Result<Term, String> {
     match ty {
         TypeExpr::Named { name, args, .. } => {
             if let Some(pos) = bvars.iter().rposition(|b| b == name) {
@@ -1904,40 +2063,91 @@ fn taut_ty_to_kernel_term(ty: &TypeExpr, bvars: &[String]) -> Result<Term, Strin
             match name.as_str() {
                 "Nat" | "Int" | "UInt64" | "Int64" => Ok(Term::c("Nat")),
                 "Prop" => Ok(Term::prop()),
-                "Type" => Ok(Term::type0()),
+                "Type" | "Type0" => {
+                    if args.is_empty() {
+                        Ok(Term::type0())
+                    } else if args.len() == 1 {
+                        if let TypeExpr::Named { name: uarg, args: ua, .. } = &args[0]
+                            && ua.is_empty()
+                        {
+                            let lvl = parse_universe_level_arg(uarg, level_params);
+                            return Ok(Term::type_u(lvl));
+                        }
+                        Err(format!(
+                            "invalid universe argument in `{}` (expected `Type[u]` or `Type[0]`)",
+                            ty.display_name()
+                        ))
+                    } else {
+                        Err(format!(
+                            "universe `Type` accepts at most 1 level parameter, got {}",
+                            args.len()
+                        ))
+                    }
+                }
+                "Type1" => Ok(Term::Sort(Level::from_nat(2))),
+                "Type2" => Ok(Term::Sort(Level::from_nat(3))),
                 "True" => Ok(Term::c("True")),
                 "False" => Ok(Term::c("False")),
                 "And" if args.len() == 2 => Ok(Term::apps(
                     Term::c("And"),
                     [
-                        taut_ty_to_kernel_term(&args[0], bvars)?,
-                        taut_ty_to_kernel_term(&args[1], bvars)?,
+                        taut_ty_to_kernel_term_env(&args[0], bvars, env, level_params, self_ind)?,
+                        taut_ty_to_kernel_term_env(&args[1], bvars, env, level_params, self_ind)?,
                     ],
                 )),
                 "Or" if args.len() == 2 => Ok(Term::apps(
                     Term::c("Or"),
                     [
-                        taut_ty_to_kernel_term(&args[0], bvars)?,
-                        taut_ty_to_kernel_term(&args[1], bvars)?,
+                        taut_ty_to_kernel_term_env(&args[0], bvars, env, level_params, self_ind)?,
+                        taut_ty_to_kernel_term_env(&args[1], bvars, env, level_params, self_ind)?,
                     ],
                 )),
                 other => {
                     let short = other.rsplit('.').next().unwrap_or(other);
-                    let mut head = Term::c(short);
+                    let levels: Vec<Level> = if let Some((sname, slp)) = self_ind
+                        && sname == short
+                    {
+                        slp.iter().map(|u| Level::param(u.clone())).collect()
+                    } else if let Some(e) = env
+                        && let Some(entry) = e.entries.get(short)
+                    {
+                        let lcount = match entry {
+                            EnvEntry::Def { level_params: lp, .. }
+                            | EnvEntry::Inductive { level_params: lp, .. }
+                            | EnvEntry::Ctor { level_params: lp, .. } => lp.len(),
+                            EnvEntry::Recursor(r) => r.level_params.len(),
+                        };
+                        (0..lcount)
+                            .map(|i| {
+                                level_params
+                                    .get(i)
+                                    .map(|u| Level::param(u.clone()))
+                                    .unwrap_or_else(Level::zero)
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let mut head = Term::Const(short.to_string(), levels);
                     for a in args {
-                        head = Term::app(head, taut_ty_to_kernel_term(a, bvars)?);
+                        head = Term::app(
+                            head,
+                            taut_ty_to_kernel_term_env(a, bvars, env, level_params, self_ind)?,
+                        );
                     }
                     Ok(head)
                 }
             }
         }
         TypeExpr::Fn { params, ret, .. } => {
+            // Non-dependent function arrow `fn(T1, ..., Tk) R`: each param lifts inner bvars via `Term::arrow`.
             let mut acc = match ret.as_deref() {
-                Some(r) => taut_ty_to_kernel_term(r, bvars)?,
+                Some(r) => taut_ty_to_kernel_term_env(r, bvars, env, level_params, self_ind)?,
                 None => Term::prop(),
             };
             for p in params.iter().rev() {
-                acc = Term::arrow(taut_ty_to_kernel_term(p, bvars)?, acc);
+                let pterm = taut_ty_to_kernel_term_env(p, bvars, env, level_params, self_ind)?;
+                acc = Term::arrow(pterm, acc);
             }
             Ok(acc)
         }
@@ -1948,9 +2158,147 @@ fn taut_ty_to_kernel_term(ty: &TypeExpr, bvars: &[String]) -> Result<Term, Strin
     }
 }
 
+fn taut_ty_to_kernel_term(ty: &TypeExpr, bvars: &[String]) -> Result<Term, String> {
+    let mut lp = Vec::new();
+    taut_ty_to_kernel_term_env(ty, bvars, None, &mut lp, None)
+}
+
+/// Lowers a user-defined `@proof.inductive` `Item::Enum` into a `dep_kernel::InductiveDecl`
+/// and registers it inside `env` (running strict positivity, universe-level, subsingleton,
+/// and automatic `<Name>.rec` recursor + ι-reduction checks with ZERO Z3 dependency).
+pub fn register_proof_inductive_enum(
+    env: &mut KernelEnv,
+    ed: &EnumDecl,
+    attr: &Attr,
+) -> ProofScriptResult {
+    let fail = |msg: String| ProofScriptResult {
+        ok: false,
+        theorem_name: ed.name.clone(),
+        goal_type_pretty: format!("@proof.inductive {}", ed.name),
+        proof_term: None,
+        initial_goals: Vec::new(),
+        remaining_goals: Vec::new(),
+        trace: Vec::new(),
+        error: Some(msg),
+    };
+
+    let mut level_params: Vec<String> = Vec::new();
+    let mut target_sort = Term::type0();
+    if let Some(arg0) = attr.args.first() {
+        let raw = match &arg0.value.kind {
+            ExprKind::Str(s) | ExprKind::Ident(s) => Some(s.clone()),
+            ExprKind::Int(n) if *n >= 0 => Some(n.to_string()),
+            _ => None,
+        };
+        match raw.as_deref() {
+            Some("Prop") => target_sort = Term::prop(),
+            Some("Type") | Some("Type0") | Some("0") => target_sort = Term::type0(),
+            Some("Type1") | Some("1") => target_sort = Term::Sort(Level::from_nat(2)),
+            Some("Type2") | Some("2") => target_sort = Term::Sort(Level::from_nat(3)),
+            Some(u) if !u.is_empty() => {
+                let lvl = parse_universe_level_arg(u, &mut level_params);
+                target_sort = Term::type_u(lvl);
+            }
+            _ => {
+                return fail(format!(
+                    "@proof.inductive on `{}` expects optional universe arg (`\"Prop\"`, `\"Type\"`, or universe param `\"u\"`)",
+                    ed.name
+                ));
+            }
+        }
+    }
+
+    let param_sort = if let Some(u0) = level_params.first() {
+        Term::type_u(Level::param(u0.clone()))
+    } else {
+        Term::type0()
+    };
+
+    let mut ind_ty = target_sort;
+    for tp in ed.type_params.iter().rev() {
+        ind_ty = Term::pi(tp.clone(), param_sort.clone(), ind_ty);
+    }
+
+    let ind_levels: Vec<Level> = level_params
+        .iter()
+        .map(|u| Level::param(u.clone()))
+        .collect();
+    let mut ctors = Vec::with_capacity(ed.variants.len());
+    for v in &ed.variants {
+        let mut bvars: Vec<String> = ed.type_params.clone();
+        let mut field_tys: Vec<Term> = Vec::with_capacity(v.fields.len());
+        let self_lps = level_params.clone();
+        for fty in &v.fields {
+            let kt = match taut_ty_to_kernel_term_env(
+                &fty.ty,
+                &bvars,
+                Some(env),
+                &mut level_params,
+                Some((&ed.name, &self_lps)),
+            ) {
+                Ok(t) => t,
+                Err(e) => return fail(e),
+            };
+            field_tys.push(kt);
+            bvars.push("_".into());
+        }
+        let n_params = ed.type_params.len();
+        let n_fields = field_tys.len();
+        let mut ret_ty = Term::Const(ed.name.clone(), ind_levels.clone());
+        for p_i in 0..n_params {
+            let bidx = (n_fields + n_params - 1 - p_i) as u32;
+            ret_ty = Term::app(ret_ty, Term::bvar(bidx));
+        }
+        let mut ctor_ty = ret_ty;
+        for (f_i, ft) in field_tys.into_iter().enumerate().rev() {
+            ctor_ty = Term::pi(format!("f{}", f_i), ft, ctor_ty);
+        }
+        for tp in ed.type_params.iter().rev() {
+            ctor_ty = Term::pi(tp.clone(), param_sort.clone(), ctor_ty);
+        }
+        ctors.push(CtorDecl {
+            name: format!("{}.{}", ed.name, v.name),
+            ty: ctor_ty,
+        });
+    }
+
+    let decl = InductiveDecl {
+        name: ed.name.clone(),
+        level_params: level_params.clone(),
+        num_params: ed.type_params.len(),
+        ty: ind_ty.clone(),
+        ctors,
+    };
+    let pretty_ty = pretty_term(&ind_ty, &BTreeMap::new(), &[]);
+    match env.add_inductive(decl) {
+        Ok(()) => ProofScriptResult {
+            ok: true,
+            theorem_name: ed.name.clone(),
+            goal_type_pretty: format!("inductive {} : {}", ed.name, pretty_ty),
+            proof_term: Some(Term::Const(ed.name.clone(), ind_levels)),
+            initial_goals: Vec::new(),
+            remaining_goals: Vec::new(),
+            trace: Vec::new(),
+            error: None,
+        },
+        Err(ke) => fail(format!(
+            "@proof.inductive `{}` rejected by De Bruijn kernel: {}",
+            ed.name, ke
+        )),
+    }
+}
+
 /// Translates a Taut logical/arithmetic `Expr` (in `requires`/`ensures`) into a dependent-kernel `Term`.
 /// Strictly Fail-Closed: NEVER silently substitutes `True` for unsupported operators or out-of-range literals.
 pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, String> {
+    taut_expr_to_kernel_term_typed(expr, bvars, &BTreeMap::new())
+}
+
+fn taut_expr_to_kernel_term_typed(
+    expr: &Expr,
+    bvars: &[String],
+    var_eq_types: &BTreeMap<String, (usize, Term, Level)>,
+) -> Result<Term, String> {
     match &expr.kind {
         ExprKind::Int(n) => {
             if *n < 0 {
@@ -1981,7 +2329,7 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, S
             }
         }
         ExprKind::Unary { op: UnOp::Not, expr: inner } => Ok(Term::arrow(
-            taut_expr_to_kernel_term(inner, bvars)?,
+            taut_expr_to_kernel_term_typed(inner, bvars, var_eq_types)?,
             Term::c("False"),
         )),
         ExprKind::Unary { op, .. } => Err(format!(
@@ -1989,22 +2337,33 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, S
             op
         )),
         ExprKind::Binary { op, left, right } => {
-            let l = taut_expr_to_kernel_term(left, bvars)?;
-            let r = taut_expr_to_kernel_term(right, bvars)?;
+            let l = taut_expr_to_kernel_term_typed(left, bvars, var_eq_types)?;
+            let r = taut_expr_to_kernel_term_typed(right, bvars, var_eq_types)?;
+            let eq_ty_and_lvl = || -> (Term, Level) {
+                for side in [left.as_ref(), right.as_ref()] {
+                    if let ExprKind::Ident(v) = &side.kind
+                        && let Some((decl_depth, ty_t, eq_lvl)) = var_eq_types.get(v)
+                    {
+                        let shift = bvars.len().saturating_sub(*decl_depth) as u32;
+                        return (ty_t.lift(shift, 0), eq_lvl.clone());
+                    }
+                }
+                (Term::c("Nat"), Level::zero())
+            };
             match op {
                 BinOp::Add => Ok(Term::apps(Term::c("nat_add"), [l, r])),
                 BinOp::Mul => Ok(Term::apps(Term::c("nat_mul"), [l, r])),
-                BinOp::Eq => Ok(Term::apps(
-                    Term::c_levels("Eq", vec![Level::zero()]),
-                    [Term::c("Nat"), l, r],
-                )),
-                BinOp::Ne => Ok(Term::arrow(
-                    Term::apps(
-                        Term::c_levels("Eq", vec![Level::zero()]),
-                        [Term::c("Nat"), l, r],
-                    ),
-                    Term::c("False"),
-                )),
+                BinOp::Eq => {
+                    let (eq_ty, eq_lvl) = eq_ty_and_lvl();
+                    Ok(Term::apps(Term::c_levels("Eq", vec![eq_lvl]), [eq_ty, l, r]))
+                }
+                BinOp::Ne => {
+                    let (eq_ty, eq_lvl) = eq_ty_and_lvl();
+                    Ok(Term::arrow(
+                        Term::apps(Term::c_levels("Eq", vec![eq_lvl]), [eq_ty, l, r]),
+                        Term::c("False"),
+                    ))
+                }
                 BinOp::Le => Ok(Term::apps(Term::c("nat_le"), [l, r])),
                 BinOp::Lt => Ok(Term::apps(
                     Term::c("nat_le"),
@@ -2032,7 +2391,7 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, S
                         if t == "Nat" && field == "succ" && args.len() == 1 {
                             return Ok(Term::app(
                                 Term::c("Nat.succ"),
-                                taut_expr_to_kernel_term(&args[0].value, bvars)?,
+                                taut_expr_to_kernel_term_typed(&args[0].value, bvars, var_eq_types)?,
                             ));
                         }
                         if t == "Nat" && field == "zero" {
@@ -2046,13 +2405,13 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, S
             if cname == "succ" && args.len() == 1 {
                 return Ok(Term::app(
                     Term::c("Nat.succ"),
-                    taut_expr_to_kernel_term(&args[0].value, bvars)?,
+                    taut_expr_to_kernel_term_typed(&args[0].value, bvars, var_eq_types)?,
                 ));
             }
             if cname == "implies" && args.len() == 2 {
                 return Ok(Term::arrow(
-                    taut_expr_to_kernel_term(&args[0].value, bvars)?,
-                    taut_expr_to_kernel_term(&args[1].value, bvars)?,
+                    taut_expr_to_kernel_term_typed(&args[0].value, bvars, var_eq_types)?,
+                    taut_expr_to_kernel_term_typed(&args[1].value, bvars, var_eq_types)?,
                 ));
             }
             if cname == "eq" && args.len() == 2 {
@@ -2060,14 +2419,14 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, S
                     Term::c_levels("Eq", vec![Level::zero()]),
                     [
                         Term::c("Nat"),
-                        taut_expr_to_kernel_term(&args[0].value, bvars)?,
-                        taut_expr_to_kernel_term(&args[1].value, bvars)?,
+                        taut_expr_to_kernel_term_typed(&args[0].value, bvars, var_eq_types)?,
+                        taut_expr_to_kernel_term_typed(&args[1].value, bvars, var_eq_types)?,
                     ],
                 ));
             }
-            let mut acc = taut_expr_to_kernel_term(callee, bvars)?;
+            let mut acc = taut_expr_to_kernel_term_typed(callee, bvars, var_eq_types)?;
             for a in args {
-                acc = Term::app(acc, taut_expr_to_kernel_term(&a.value, bvars)?);
+                acc = Term::app(acc, taut_expr_to_kernel_term_typed(&a.value, bvars, var_eq_types)?);
             }
             Ok(acc)
         }
@@ -2096,7 +2455,7 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, S
             };
             let mut nb = bvars.to_vec();
             nb.push(var.clone());
-            let b = taut_expr_to_kernel_term(body, &nb)?;
+            let b = taut_expr_to_kernel_term_typed(body, &nb, var_eq_types)?;
             if *is_forall {
                 Ok(Term::pi(var.clone(), vty, b))
             } else {
@@ -2114,6 +2473,7 @@ pub fn taut_expr_to_kernel_term(expr: &Expr, bvars: &[String]) -> Result<Term, S
 }
 
 /// Builds the full dependent-kernel theorem type `Π params, req1 -> ... -> ens` for a `proof fn`,
+/// supporting universe-polymorphic `Type[u]` binders and user-defined `@proof.inductive` types,
 /// then runs the `proof { ... }` tactic steps inside `env`!
 pub fn check_proof_fn_tactic_block(
     env: &mut KernelEnv,
@@ -2133,26 +2493,52 @@ pub fn check_proof_fn_tactic_block(
     // 1. Construct theorem goal type: `Π (p1 : T1) ... (pk : Tk), req1 -> ... -> goal`
     let mut bvars: Vec<String> = Vec::new();
     let mut param_tys: Vec<(String, Term)> = Vec::new();
+    let mut fn_level_params: Vec<String> = Vec::new();
+    let mut var_eq_types: BTreeMap<String, (usize, Term, Level)> = BTreeMap::new();
+    let mut sort_of_var: BTreeMap<String, Level> = BTreeMap::new();
     for tp in &f.type_params {
         param_tys.push((tp.clone(), Term::prop()));
         bvars.push(tp.clone());
     }
     for p in &f.params {
-        let kty = match taut_ty_to_kernel_term(&p.ty, &bvars) {
+        let decl_depth = bvars.len();
+        let kty = match taut_ty_to_kernel_term_env(&p.ty, &bvars, Some(env), &mut fn_level_params, None) {
             Ok(t) => t,
             Err(e) => return fail(e),
         };
+        if let Term::Sort(l) = &kty {
+            // `p : Type u` (Sort (u+1)) => elements of `p` live in `Type u` so `Eq.{u} p a b`!
+            if let Level::Succ(inner) = l.normalize() {
+                sort_of_var.insert(p.name.clone(), *inner);
+            }
+        } else {
+            let eq_lvl = match &p.ty {
+                TypeExpr::Named { name, .. } if sort_of_var.contains_key(name) => {
+                    sort_of_var[name].clone()
+                }
+                _ => {
+                    if let Term::Const(_, ls) = kty.split_app().0
+                        && let Some(l0) = ls.first()
+                    {
+                        l0.clone()
+                    } else {
+                        Level::zero()
+                    }
+                }
+            };
+            var_eq_types.insert(p.name.clone(), (decl_depth, kty.clone(), eq_lvl));
+        }
         param_tys.push((p.name.clone(), kty));
         bvars.push(p.name.clone());
     }
     let mut goal_body = if !f.ensures.is_empty() {
         let mut iter = f.ensures.iter().rev();
-        let mut acc = match taut_expr_to_kernel_term(iter.next().unwrap(), &bvars) {
+        let mut acc = match taut_expr_to_kernel_term_typed(iter.next().unwrap(), &bvars, &var_eq_types) {
             Ok(t) => t,
             Err(e) => return fail(e),
         };
         for e in iter {
-            let et = match taut_expr_to_kernel_term(e, &bvars) {
+            let et = match taut_expr_to_kernel_term_typed(e, &bvars, &var_eq_types) {
                 Ok(t) => t,
                 Err(e) => return fail(e),
             };
@@ -2160,7 +2546,7 @@ pub fn check_proof_fn_tactic_block(
         }
         acc
     } else if let Some(rt) = &f.ret_ty {
-        match taut_ty_to_kernel_term(rt, &bvars) {
+        match taut_ty_to_kernel_term_env(rt, &bvars, Some(env), &mut fn_level_params, None) {
             Ok(t) => t,
             Err(e) => return fail(e),
         }
@@ -2168,7 +2554,7 @@ pub fn check_proof_fn_tactic_block(
         Term::c("True")
     };
     for req in f.requires.iter().rev() {
-        let rterm = match taut_expr_to_kernel_term(req, &bvars) {
+        let rterm = match taut_expr_to_kernel_term_typed(req, &bvars, &var_eq_types) {
             Ok(t) => t,
             Err(e) => return fail(e),
         };
@@ -2183,7 +2569,7 @@ pub fn check_proof_fn_tactic_block(
         if let Some(ref pf) = res.proof_term {
             let _ = env.add_def(DefDecl {
                 name: f.name.clone(),
-                level_params: vec![],
+                level_params: fn_level_params,
                 ty: goal_body,
                 val: pf.clone(),
                 is_theorem: true,
@@ -2193,23 +2579,33 @@ pub fn check_proof_fn_tactic_block(
     res
 }
 
-/// Checks ALL `proof fn`s in a `Program` (in declaration order so later theorems can cite earlier ones!),
-/// returning every theorem's `ProofScriptResult` (used by both `taut-verify` and LSP `taut/proofGoals`).
+/// Checks ALL `@proof.inductive` enums and `proof fn`s in a `Program` (in declaration order so
+/// later inductives and theorems can cite earlier ones!), returning every item's `ProofScriptResult`.
 pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, ProofScriptResult)> {
     let mut env = build_default_proof_kernel_env();
     let mut out = Vec::new();
     for item in &program.items {
-        let Item::Fn(f) = item else { continue };
-        for st in &f.body.stmts {
-            if let Stmt::Ghost {
-                proof_steps: Some(steps),
-                span,
-                ..
-            } = st
-            {
-                let res = check_proof_fn_tactic_block(&mut env, f, steps);
-                out.push((f.name.clone(), *span, res));
+        match item {
+            Item::Enum(ed) => {
+                if let Some(attr) = ed.attrs.iter().find(|a| a.name == "proof.inductive") {
+                    let res = register_proof_inductive_enum(&mut env, ed, attr);
+                    out.push((ed.name.clone(), ed.span, res));
+                }
             }
+            Item::Fn(f) => {
+                for st in &f.body.stmts {
+                    if let Stmt::Ghost {
+                        proof_steps: Some(steps),
+                        span,
+                        ..
+                    } = st
+                    {
+                        let res = check_proof_fn_tactic_block(&mut env, f, steps);
+                        out.push((f.name.clone(), *span, res));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     out

@@ -210,6 +210,13 @@ pub enum KernelRule {
         clauses: Vec<Vec<i32>>,
         rup_lemmas: Vec<Vec<i32>>,
     },
+    /// Independent solver-free L1 Alethe proof-checking certificate (`cvc5 --dump-proofs
+    /// --proof-format-mode=alethe`): verifies every `(assume ...)` against declared `premises`
+    /// and every `(step ... :rule ...)` down to the empty clause `(cl)`.
+    AletheUnsat {
+        premises: Vec<String>,
+        script: String,
+    },
     /// Binds an L1/L2 SMT proof obligation to its exact SHA-256 `.smt2` certificate on disk.
     SmtCertIntegrity {
         smt_file: String,
@@ -547,6 +554,9 @@ pub fn verify_kernel_rule(rule: &KernelRule, cert_dir: Option<&Path>) -> Result<
             clauses,
             rup_lemmas,
         } => verify_resolution_rup_unsat(clauses, rup_lemmas),
+        KernelRule::AletheUnsat { premises, script } => {
+            crate::alethe::verify_alethe_script(premises, script).map(|_| ())
+        }
         KernelRule::SmtCertIntegrity { smt_file, sha256 } => {
             if Path::new(smt_file).file_name().and_then(|s| s.to_str()) != Some(smt_file.as_str()) {
                 return Err(format!("invalid certificate filename `{}`", smt_file));
@@ -626,6 +636,7 @@ pub fn build_kernel_proof_bundle_with_witnesses(
                 KernelRule::OctagonTriangle { .. } => "L0-OctagonKernel",
                 KernelRule::InductionTermination { .. } => "L0-InductionKernel",
                 KernelRule::EqualSubst { .. } => "L0-SubstKernel",
+                KernelRule::AletheUnsat { .. } => "L1-AletheKernel",
                 KernelRule::SmtCertIntegrity { .. } => "L1/L2-SMT",
             };
             let norm_ob = obligation

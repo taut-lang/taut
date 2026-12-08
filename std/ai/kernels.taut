@@ -87,6 +87,7 @@ pub fn wg_simd_sum_256(inout sh List[Float32], ss Float32) Float32 {
     if lane == 0 { sh[sg] = sg_sum }
     gpu_barrier()
     let partial = if lane < 8 { sh[lane] } else { 0.0f32 }
+    gpu_barrier()
     gpu_simd_sum(partial)
 }
 

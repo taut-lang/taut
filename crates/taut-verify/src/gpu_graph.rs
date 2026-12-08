@@ -905,6 +905,163 @@ fn shader_pattern_supported(pattern: &Pattern, value: &Expr, alternatives: bool)
     }
 }
 
+fn is_unit_stride_local_base(idx: &SymIdx) -> bool {
+    match idx {
+        SymIdx::Coord(GpuCoord::LocalX | GpuCoord::LocalY | GpuCoord::LocalZ) => true,
+        SymIdx::Add(a, b) | SymIdx::Sub(a, b) => {
+            is_unit_stride_local_base(a) || is_unit_stride_local_base(b)
+        }
+        _ => false,
+    }
+}
+
+fn is_gpu_shared_alloc_builtin(fname: &str) -> bool {
+    matches!(
+        fname,
+        "gpu_shared_f32" | "gpu_shared_f16" | "gpu_shared_i32" | "gpu_shared_u32"
+    )
+}
+
+fn peel_cast(idx: &SymIdx) -> &SymIdx {
+    let mut cur = idx;
+    while let SymIdx::Cast(_, inner) = cur {
+        cur = inner;
+    }
+    cur
+}
+
+/// Returns `true` when `read_idx` is provably disjoint from `write_idx` under an active
+/// tree-reduction guard:
+/// 1. Full-workgroup guard: `write_idx < step` with `read_idx == write_idx + step`
+///    (writers access `[0, step)`, reads access `[step, 2*step)`).
+/// 2. Sub-workgroup lane guard: `(write_idx & mask) < s` (or `write_idx % m < s`) with
+///    `read_idx == write_idx + s` and `0 < s && 2 * s <= lane_group_size`
+///    (e.g., `lane = tid & 15; if lane < 8 { sh[tid] = sh[tid] + sh[tid + 8] }`).
+fn is_tree_reduce_disjoint(
+    write_idx: &SymIdx,
+    read_idx: &SymIdx,
+    upper_bounds: &[(SymIdx, SymIdx)],
+) -> bool {
+    if let SymIdx::Add(a, b) = peel_cast(read_idx) {
+        let w = peel_cast(write_idx);
+        let pa = peel_cast(a);
+        let pb = peel_cast(b);
+        let step = if pa == w {
+            pb
+        } else if pb == w {
+            pa
+        } else {
+            return false;
+        };
+        // 3. Bit-masked / modulo-bounded write index `w = x & mask` (in `[0, mask]`) or `x % m`
+        //    vs shifted read `w + c` with `c > mask` (or `c >= m`) — ranges `[0, mask]` and
+        //    `[c, c + mask]` are strictly disjoint across all threads!
+        if let SymIdx::Const(c) = step
+            && *c > 0
+        {
+            match w {
+                SymIdx::Bit(BinOp::BitAnd, _, mask) => {
+                    if let SymIdx::Const(m) = peel_cast(mask)
+                        && *m >= 0
+                        && *c > *m
+                    {
+                        return true;
+                    }
+                }
+                SymIdx::Mod(_, modulus) => {
+                    if let SymIdx::Const(m) = peel_cast(modulus)
+                        && *m > 0
+                        && *c >= *m
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (lhs, bound) in upper_bounds {
+            let pl = peel_cast(lhs);
+            let pbound = peel_cast(bound);
+            if pl == w && step == pbound {
+                return true;
+            }
+            if let (SymIdx::Const(s), SymIdx::Const(bs)) = (step, pbound)
+                && *s > 0
+                && *s == *bs
+            {
+                match pl {
+                    SymIdx::Bit(BinOp::BitAnd, inner, mask) => {
+                        if peel_cast(inner) == w
+                            && let SymIdx::Const(m) = peel_cast(mask)
+                            && *m > 0
+                            && (*m & (*m + 1)) == 0
+                            && s.saturating_mul(2) <= *m + 1
+                        {
+                            return true;
+                        }
+                    }
+                    SymIdx::Mod(inner, modulus) => {
+                        if peel_cast(inner) == w
+                            && let SymIdx::Const(m) = peel_cast(modulus)
+                            && *m > 0
+                            && s.saturating_mul(2) <= *m
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if two branch paths are mutually exclusive (one took `then` and the other took
+/// `else` of the same `if` statement).
+fn branch_paths_mutually_exclusive(a: &[(usize, bool)], b: &[(usize, bool)]) -> bool {
+    for &(id_a, side_a) in a {
+        for &(id_b, side_b) in b {
+            if id_a == id_b && side_a != side_b {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Extracts explicit `workgroup_size = (wx, wy, wz)` from `@gpu.kernel(...)` attributes when present.
+fn extract_kernel_workgroup_dims(f: &FnDecl) -> Option<(i64, i64, i64)> {
+    for attr in &f.attrs {
+        if attr.name == "gpu.kernel" {
+            for arg in &attr.args {
+                if arg.key.as_deref() == Some("workgroup_size") {
+                    if let ExprKind::Tuple(es) = &arg.value.kind
+                        && es.len() == 3
+                        && let (ExprKind::Int(x), ExprKind::Int(y), ExprKind::Int(z)) =
+                            (&es[0].kind, &es[1].kind, &es[2].kind)
+                    {
+                        return Some((*x, *y, *z));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+struct SharedAccessSite {
+    buf_id: usize,
+    buf_name: String,
+    epoch: usize,
+    index: SymIdx,
+    single_thread: bool,
+    upper_bounds: Vec<(SymIdx, SymIdx)>,
+    branch_path: Vec<(usize, bool)>,
+    span: Span,
+}
+
 #[derive(Debug, Clone)]
 struct KernelWriteSite {
     buf_name: String,
@@ -914,7 +1071,12 @@ struct KernelWriteSite {
 
 struct KernelCheckState<'a> {
     fn_name: &'a str,
+    wg_dims: Option<(i64, i64, i64)>,
     inout_buffer_ids: BTreeSet<usize>,
+    shared_buffer_ids: BTreeSet<usize>,
+    shared_buf_names: BTreeMap<usize, String>,
+    has_shared_memory: bool,
+    shared_passed_to_helper: bool,
     /// Lexical name -> unique binding ID (`VarId`) in the current scope.
     env: BTreeMap<String, usize>,
     next_var_id: usize,
@@ -923,6 +1085,12 @@ struct KernelCheckState<'a> {
     /// Symbolic index store keyed by lexical `VarId`.
     sym_store: BTreeMap<usize, SymIdx>,
     loop_depth: usize,
+    barrier_epoch: usize,
+    next_if_id: usize,
+    branch_path: Vec<(usize, bool)>,
+    single_thread_guard: bool,
+    lane_leader_guard: bool,
+    upper_bounds: Vec<(SymIdx, SymIdx)>,
     divergent_return: bool,
     divergent_loop_exit: bool,
     emit_diags: bool,
@@ -931,7 +1099,10 @@ struct KernelCheckState<'a> {
     barrier_unproved_reasons: Vec<String>,
     barrier_diags: Vec<Diagnostic>,
     kernel_diags: Vec<Diagnostic>,
+    shared_diags: Vec<Diagnostic>,
     write_sites: Vec<KernelWriteSite>,
+    shared_writes: Vec<SharedAccessSite>,
+    shared_reads: Vec<SharedAccessSite>,
     seen_diags: BTreeSet<(String, usize, usize)>,
 }
 
@@ -986,6 +1157,318 @@ impl<'a> KernelCheckState<'a> {
         });
     }
 
+    fn push_shared_race_diag(&mut self, span: Span, message: String, notes: Vec<String>) {
+        if !self.emit_diags {
+            return;
+        }
+        let key = ("E0845".to_string(), span.start, span.end);
+        if !self.seen_diags.insert(key) {
+            return;
+        }
+        self.shared_diags.push(Diagnostic {
+            code: "E0845".into(),
+            message,
+            span,
+            notes,
+            counterexample: BTreeMap::new(),
+        });
+    }
+
+    fn eval_sym_readonly(&self, expr: &Expr) -> SymIdx {
+        match &expr.kind {
+            ExprKind::Int(n) => SymIdx::Const(*n),
+            ExprKind::Ident(s) => {
+                if let Some(&id) = self.env.get(s) {
+                    self.sym_store
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| SymIdx::Var(id, s.clone()))
+                } else {
+                    SymIdx::Var(usize::MAX, s.clone())
+                }
+            }
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    if let Some(coord) = gpu_coord_of_builtin(fname) {
+                        return SymIdx::Coord(coord);
+                    }
+                }
+                SymIdx::Opaque {
+                    has_global: false,
+                    has_local: false,
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let ls = self.eval_sym_readonly(left);
+                let rs = self.eval_sym_readonly(right);
+                simplify_sym_binop(*op, ls, rs)
+            }
+            ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+                let sym = self.eval_sym_readonly(inner);
+                if ty.display_name() == "Int" && !sym_contains_opaque_or_var(&sym) {
+                    sym
+                } else {
+                    SymIdx::Cast(ty.display_name(), Box::new(sym))
+                }
+            }
+            _ => SymIdx::Opaque {
+                has_global: false,
+                has_local: false,
+            },
+        }
+    }
+
+    /// Extracts intra-workgroup guard facts from an `if` condition:
+    /// - `single_thread`: e.g. `tid == 0` / `gpu_local_id_x() == c`
+    /// - `lane_leader`: e.g. `lane == 0` / `(tid & 31) == 0` / `(tid % 32) == 0`
+    /// - `upper_bounds`: `(lhs, rhs)` pairs from `lhs < rhs` (tree-reduction disjointness)
+    fn extract_branch_guards(&self, cond: &Expr) -> (bool, bool, Vec<(SymIdx, SymIdx)>) {
+        match &cond.kind {
+            ExprKind::Binary {
+                op: BinOp::And,
+                left,
+                right,
+            } => {
+                let (s1, l1, mut u1) = self.extract_branch_guards(left);
+                let (s2, l2, u2) = self.extract_branch_guards(right);
+                u1.extend(u2);
+                (s1 || s2, l1 || l2, u1)
+            }
+            ExprKind::Binary {
+                op: BinOp::Eq,
+                left,
+                right,
+            } => {
+                let ls = self.eval_sym_readonly(left);
+                let rs = self.eval_sym_readonly(right);
+                let (side, is_const) = match (peel_cast(&ls), peel_cast(&rs)) {
+                    (other, SymIdx::Const(_)) | (SymIdx::Const(_), other) => (other, true),
+                    _ => (peel_cast(&ls), false),
+                };
+                if is_const {
+                    let single = matches!(
+                        side,
+                        SymIdx::Coord(GpuCoord::LocalX | GpuCoord::LocalY | GpuCoord::LocalZ)
+                    );
+                    let lane = single
+                        || matches!(
+                            side,
+                            SymIdx::Bit(BinOp::BitAnd | BinOp::Shr, lhs, _)
+                                | SymIdx::Mod(lhs, _)
+                                | SymIdx::Div(lhs, _)
+                                if sym_coord_presence(lhs).1
+                        );
+                    return (single, lane, Vec::new());
+                }
+                (false, false, Vec::new())
+            }
+            ExprKind::Binary {
+                op: BinOp::Lt,
+                left,
+                right,
+            } => {
+                let ls = self.eval_sym_readonly(left);
+                let rs = self.eval_sym_readonly(right);
+                (false, false, vec![(ls, rs)])
+            }
+            _ => (false, false, Vec::new()),
+        }
+    }
+
+    fn check_shared_write(&mut self, buf_id: usize, buf_name: &str, sidx: SymIdx, span: Span) {
+        if !self.emit_diags {
+            return;
+        }
+        if !self.single_thread_guard {
+            let (has_global, has_local) = sym_coord_presence(&sidx);
+            if !has_local && !has_global {
+                self.push_shared_race_diag(
+                    span,
+                    format!(
+                        "intra-workgroup shared-memory data race in `@gpu.kernel` `{}`: shared buffer `{}` written at thread-invariant index without a single-thread guard",
+                        self.fn_name, buf_name
+                    ),
+                    vec![
+                        "index workgroup shared memory by a local thread coordinate (`gpu_local_id_*`) or guard scalar writes with `if tid == 0 { ... }`".into(),
+                    ],
+                );
+                return;
+            }
+            if !self.lane_leader_guard && is_collapsing_projection(&sidx) {
+                self.push_shared_race_diag(
+                    span,
+                    format!(
+                        "intra-workgroup shared-memory data race in `@gpu.kernel` `{}`: shared buffer `{}` written via non-injective projection across threads",
+                        self.fn_name, buf_name
+                    ),
+                    vec![
+                        "collapsing indices such as `tid / k`, `tid % k`, `tid & mask`, or `tid >> k` cause concurrent WAW collisions unless guarded by a single-thread or warp/lane-leader condition".into(),
+                    ],
+                );
+                return;
+            }
+        }
+        self.shared_writes.push(SharedAccessSite {
+            buf_id,
+            buf_name: buf_name.to_string(),
+            epoch: self.barrier_epoch,
+            index: sidx,
+            single_thread: self.single_thread_guard,
+            upper_bounds: self.upper_bounds.clone(),
+            branch_path: self.branch_path.clone(),
+            span,
+        });
+    }
+
+    fn record_shared_read(&mut self, buf_id: usize, buf_name: &str, sidx: SymIdx, span: Span) {
+        if !self.emit_diags {
+            return;
+        }
+        self.shared_reads.push(SharedAccessSite {
+            buf_id,
+            buf_name: buf_name.to_string(),
+            epoch: self.barrier_epoch,
+            index: sidx,
+            single_thread: self.single_thread_guard,
+            upper_bounds: self.upper_bounds.clone(),
+            branch_path: self.branch_path.clone(),
+            span,
+        });
+    }
+
+    fn check_shared_epoch_pair_conflicts(
+        &mut self,
+        w_sites: &[SharedAccessSite],
+        r_sites: &[SharedAccessSite],
+        w_epoch: usize,
+        r_epoch: usize,
+        cross_iteration: bool,
+    ) {
+        // 1. WAW conflicts between writes in `w_epoch` and `r_epoch`
+        for i in 0..w_sites.len() {
+            if w_sites[i].epoch != w_epoch {
+                continue;
+            }
+            let j_start = if w_epoch == r_epoch { i + 1 } else { 0 };
+            for j in j_start..w_sites.len() {
+                if w_sites[j].epoch != r_epoch || w_sites[i].buf_id != w_sites[j].buf_id {
+                    continue;
+                }
+                if w_epoch == r_epoch && w_sites[i].span == w_sites[j].span {
+                    continue;
+                }
+                let wi = &w_sites[i];
+                let wj = &w_sites[j];
+                if !cross_iteration && branch_paths_mutually_exclusive(&wi.branch_path, &wj.branch_path) {
+                    continue;
+                }
+                if wi.single_thread && wj.single_thread {
+                    continue;
+                }
+                if wi.single_thread != wj.single_thread {
+                    self.push_shared_race_diag(
+                        wj.span,
+                        format!(
+                            "intra-workgroup shared-memory WAW race in `@gpu.kernel` `{}`: `{}` written by both single-thread and workgroup-wide paths without intervening `gpu_barrier()`",
+                            self.fn_name, wj.buf_name
+                        ),
+                        vec![format!(
+                            "conflicts with write to `{}` at line {}; separate single-thread and parallel phases with `gpu_barrier()`",
+                            wi.buf_name, wi.span.line
+                        )],
+                    );
+                    continue;
+                }
+                let (base_a, off_a) = split_base_const_offset(&wi.index);
+                let (base_b, off_b) = split_base_const_offset(&wj.index);
+                if base_a == base_b && off_a != off_b && is_unit_stride_local_base(&base_a) {
+                    let diff = off_b.wrapping_sub(off_a);
+                    let abs_diff = diff.unsigned_abs() as i128;
+                    let wg_disjoint = match (self.wg_dims, peel_cast(&base_a)) {
+                        (Some((wx, _, _)), SymIdx::Coord(GpuCoord::LocalX)) if wx > 0 => {
+                            abs_diff >= wx as i128
+                        }
+                        (Some((_, wy, _)), SymIdx::Coord(GpuCoord::LocalY)) if wy > 0 => {
+                            abs_diff >= wy as i128
+                        }
+                        (Some((_, _, wz)), SymIdx::Coord(GpuCoord::LocalZ)) if wz > 0 => {
+                            abs_diff >= wz as i128
+                        }
+                        _ => false,
+                    };
+                    if wg_disjoint {
+                        continue;
+                    }
+                    self.push_shared_race_diag(
+                        wj.span,
+                        format!(
+                            "intra-workgroup shared-memory WAW race in `@gpu.kernel` `{}`: `{}` written at overlapping unit-stride local offsets (delta {}) without `gpu_barrier()`",
+                            self.fn_name, wj.buf_name, diff
+                        ),
+                        vec![format!(
+                            "conflicts with earlier write to `{}` at line {}",
+                            wi.buf_name, wi.span.line
+                        )],
+                    );
+                }
+            }
+        }
+
+        // 2. RAW / WAR conflicts between writes in `w_epoch` and reads in `r_epoch`
+        for w in w_sites {
+            if w.epoch != w_epoch {
+                continue;
+            }
+            for r in r_sites {
+                if r.epoch != r_epoch || w.buf_id != r.buf_id {
+                    continue;
+                }
+                if !cross_iteration && branch_paths_mutually_exclusive(&w.branch_path, &r.branch_path) {
+                    continue;
+                }
+                if w.single_thread && r.single_thread {
+                    continue;
+                }
+                if !w.single_thread && !r.single_thread && w.index == r.index {
+                    continue;
+                }
+                if !w.single_thread
+                    && !r.single_thread
+                    && is_tree_reduce_disjoint(&w.index, &r.index, &w.upper_bounds)
+                {
+                    continue;
+                }
+                let detail = if cross_iteration {
+                    "across loop iterations (missing trailing `gpu_barrier()` before next iteration overwrites shared memory)"
+                } else {
+                    "in the same barrier epoch (missing `gpu_barrier()` between write and cross-thread read)"
+                };
+                self.push_shared_race_diag(
+                    r.span,
+                    format!(
+                        "intra-workgroup shared-memory RAW/WAR race in `@gpu.kernel` `{}`: read from `{}` conflicts with write at line {} {}",
+                        self.fn_name, r.buf_name, w.span.line, detail
+                    ),
+                    vec![
+                        "insert a workgroup-uniform `gpu_barrier()` between writing shared memory and reading elements written by other threads".into(),
+                    ],
+                );
+            }
+        }
+    }
+
+    fn check_shared_memory_epoch_races(&mut self) {
+        let writes = self.shared_writes.clone();
+        let reads = self.shared_reads.clone();
+        let mut epochs = BTreeSet::new();
+        for w in &writes {
+            epochs.insert(w.epoch);
+        }
+        for ep in epochs {
+            self.check_shared_epoch_pair_conflicts(&writes, &reads, ep, ep, false);
+        }
+    }
+
     fn mark_barrier_unproved(&mut self, reason: String) {
         if !self.barrier_unproved_reasons.contains(&reason) {
             self.barrier_unproved_reasons.push(reason);
@@ -1035,7 +1518,16 @@ impl<'a> KernelCheckState<'a> {
                         .sym_store
                         .get(&id)
                         .cloned()
-                        .unwrap_or_else(|| SymIdx::Var(id, s.clone()));
+                        .unwrap_or_else(|| {
+                            if varies {
+                                SymIdx::Opaque {
+                                    has_global: false,
+                                    has_local: true,
+                                }
+                            } else {
+                                SymIdx::Var(id, s.clone())
+                            }
+                        });
                     (varies, sym)
                 } else {
                     (false, SymIdx::Var(usize::MAX, s.clone()))
@@ -1047,22 +1539,36 @@ impl<'a> KernelCheckState<'a> {
                 let mut hl = false;
                 match &callee.kind {
                     ExprKind::Ident(fname) => {
-                        if fname == "gpu_barrier" && eff_div {
-                            let reason = if self.divergent_return {
-                                "after thread-divergent early return"
-                            } else if self.divergent_loop_exit {
-                                "inside loop with thread-divergent `break`/`continue`"
+                        if fname == "gpu_barrier" {
+                            if eff_div {
+                                let reason = if self.divergent_return {
+                                    "after thread-divergent early return"
+                                } else if self.divergent_loop_exit {
+                                    "inside loop with thread-divergent `break`/`continue`"
+                                } else {
+                                    "inside thread-dependent control flow"
+                                };
+                                self.push_barrier_diag(expr.span, reason);
                             } else {
-                                "inside thread-dependent control flow"
-                            };
-                            self.push_barrier_diag(expr.span, reason);
+                                self.barrier_epoch += 1;
+                            }
+                        } else if fname == "gpu_simd_barrier" {
+                            self.barrier_epoch += 1;
                         } else if !is_known_safe_kernel_builtin(fname) {
                             self.mark_barrier_unproved(format!(
                                 "unanalyzed call to `{}` at line {}",
                                 fname, expr.span.line
                             ));
                         }
+                        let is_builtin = is_known_safe_kernel_builtin(fname);
                         for a in args {
+                            if !is_builtin
+                                && let ExprKind::Ident(aname) = &a.value.kind
+                                && let Some(&aid) = self.env.get(aname)
+                                && self.shared_buffer_ids.contains(&aid)
+                            {
+                                self.shared_passed_to_helper = true;
+                            }
                             let (av, asy) = self.check_expr(&a.value, in_divergent);
                             any_arg_varies |= av;
                             let (g, l) = sym_coord_presence(&asy);
@@ -1170,6 +1676,7 @@ impl<'a> KernelCheckState<'a> {
             }
             ExprKind::If { cond, then_block, else_branch } => {
                 let (cond_varies, cond_sym) = self.check_expr(cond, in_divergent);
+                let (g_single, g_lane, g_ubs) = self.extract_branch_guards(cond);
                 let eff_div_after_cond =
                     in_divergent || self.divergent_return || self.divergent_loop_exit;
                 let branch_div = eff_div_after_cond || cond_varies;
@@ -1178,22 +1685,45 @@ impl<'a> KernelCheckState<'a> {
                 let saved_sym = self.sym_store.clone();
                 let saved_ret = self.divergent_return;
                 let saved_lexit = self.divergent_loop_exit;
+                let saved_epoch = self.barrier_epoch;
+                let saved_single = self.single_thread_guard;
+                let saved_lane = self.lane_leader_guard;
+                let saved_ubs_len = self.upper_bounds.len();
+                let saved_bpath_len = self.branch_path.len();
+                let if_id = self.next_if_id;
+                self.next_if_id += 1;
                 let entry_var_id = self.next_var_id;
 
+                self.single_thread_guard = saved_single || g_single;
+                self.lane_leader_guard = saved_lane || g_lane;
+                self.upper_bounds.extend(g_ubs);
+                if !branch_div {
+                    self.branch_path.push((if_id, true));
+                }
                 let (then_v, then_s) = self.check_block(then_block, branch_div);
                 let then_wg = self.wg_varying.clone();
                 let then_sym = self.sym_store.clone();
                 let then_ret = self.divergent_return;
                 let then_lexit = self.divergent_loop_exit;
+                let then_epoch = self.barrier_epoch;
 
                 self.env = saved_env.clone();
                 self.wg_varying = saved_wg.clone();
                 self.sym_store = saved_sym.clone();
                 self.divergent_return = saved_ret;
                 self.divergent_loop_exit = saved_lexit;
+                self.barrier_epoch = saved_epoch;
+                self.single_thread_guard = saved_single;
+                self.lane_leader_guard = saved_lane;
+                self.upper_bounds.truncate(saved_ubs_len);
+                self.branch_path.truncate(saved_bpath_len);
 
                 let (else_v, else_s) = if let Some(eb) = else_branch {
+                    if !branch_div {
+                        self.branch_path.push((if_id, false));
+                    }
                     let res = self.check_expr(eb, branch_div);
+                    self.branch_path.truncate(saved_bpath_len);
                     self.prune_locals_from(entry_var_id);
                     res
                 } else {
@@ -1203,6 +1733,8 @@ impl<'a> KernelCheckState<'a> {
                 let else_sym = self.sym_store.clone();
                 let else_ret = self.divergent_return;
                 let else_lexit = self.divergent_loop_exit;
+                let else_epoch = self.barrier_epoch;
+                self.barrier_epoch = then_epoch.max(else_epoch);
 
                 // Merge post-branch state strictly over outer lexical `VarId`s (< entry_var_id).
                 let mut merged_wg: BTreeSet<usize> = then_wg
@@ -1488,6 +2020,12 @@ impl<'a> KernelCheckState<'a> {
             ExprKind::Index { target, index } => {
                 let (tv, ts) = self.check_expr(target, in_divergent);
                 let (iv, isy) = self.check_expr(index, in_divergent);
+                if let ExprKind::Ident(buf_name) = &target.kind
+                    && let Some(&buf_id) = self.env.get(buf_name)
+                    && self.shared_buffer_ids.contains(&buf_id)
+                {
+                    self.record_shared_read(buf_id, buf_name, isy.clone(), expr.span);
+                }
                 let (gt, lt) = sym_coord_presence(&ts);
                 let (gi, li) = sym_coord_presence(&isy);
                 (
@@ -1637,6 +2175,11 @@ impl<'a> KernelCheckState<'a> {
             let eff_div = in_divergent || self.divergent_return || self.divergent_loop_exit;
             match stmt {
                 Stmt::Let { name, value, .. } => {
+                    let is_shared_alloc = matches!(
+                        &value.kind,
+                        ExprKind::Call { callee, .. }
+                            if matches!(&callee.kind, ExprKind::Ident(fnm) if is_gpu_shared_alloc_builtin(fnm))
+                    );
                     let (rhs_varies, sym_v) = self.check_expr(value, in_divergent);
                     let eff_div_after =
                         eff_div || self.divergent_return || self.divergent_loop_exit;
@@ -1650,6 +2193,11 @@ impl<'a> KernelCheckState<'a> {
                     };
                     let id = self.alloc_var_id();
                     self.env.insert(name.clone(), id);
+                    if is_shared_alloc {
+                        self.shared_buffer_ids.insert(id);
+                        self.shared_buf_names.insert(id, name.clone());
+                        self.has_shared_memory = true;
+                    }
                     if varies {
                         self.wg_varying.insert(id);
                     }
@@ -1711,7 +2259,13 @@ impl<'a> KernelCheckState<'a> {
                         if let ExprKind::Ident(buf_name) = &arr.kind {
                             if let Some(&buf_id) = self.env.get(buf_name) {
                                 if self.inout_buffer_ids.contains(&buf_id) {
-                                    self.check_inout_write(buf_name, idx_sym, *span);
+                                    self.check_inout_write(buf_name, idx_sym.clone(), *span);
+                                }
+                                if self.shared_buffer_ids.contains(&buf_id) {
+                                    if *op != AssignOp::Set {
+                                        self.record_shared_read(buf_id, buf_name, idx_sym.clone(), *span);
+                                    }
+                                    self.check_shared_write(buf_id, buf_name, idx_sym, *span);
                                 }
                             }
                         }
@@ -1774,6 +2328,7 @@ impl<'a> KernelCheckState<'a> {
                     let base_sym = self.sym_store.clone();
                     let saved_lexit = self.divergent_loop_exit;
                     let saved_emit = self.emit_diags;
+                    let saved_epoch = self.barrier_epoch;
                     let saved_conts = std::mem::take(&mut self.continue_wgs);
                     let saved_breaks = std::mem::take(&mut self.break_wgs);
 
@@ -1795,6 +2350,7 @@ impl<'a> KernelCheckState<'a> {
                         self.sym_store = base_sym.clone();
                         self.divergent_return = header_ret;
                         self.divergent_loop_exit = header_lexit;
+                        self.barrier_epoch = saved_epoch;
                         self.continue_wgs.clear();
                         self.break_wgs.clear();
 
@@ -1855,11 +2411,27 @@ impl<'a> KernelCheckState<'a> {
                     self.sym_store = base_sym.clone();
                     self.divergent_return = header_ret;
                     self.divergent_loop_exit = header_lexit;
+                    self.barrier_epoch = saved_epoch;
                     self.continue_wgs.clear();
                     self.break_wgs.clear();
                     if saved_emit {
+                        let loop_start_epoch = self.barrier_epoch;
+                        let w_start = self.shared_writes.len();
+                        let r_start = self.shared_reads.len();
                         let _ = self.check_expr(cond, header_loop_div);
                         let _ = self.check_block(body, header_loop_div);
+                        let loop_end_epoch = self.barrier_epoch;
+                        if loop_end_epoch > loop_start_epoch {
+                            let lw = self.shared_writes[w_start..].to_vec();
+                            let lr = self.shared_reads[r_start..].to_vec();
+                            self.check_shared_epoch_pair_conflicts(
+                                &lw,
+                                &lr,
+                                loop_start_epoch,
+                                loop_end_epoch,
+                                true,
+                            );
+                        }
                         all_breaks = self.break_wgs.clone();
                     }
 
@@ -1913,6 +2485,7 @@ impl<'a> KernelCheckState<'a> {
                     let base_sym = self.sym_store.clone();
                     let saved_lexit = self.divergent_loop_exit;
                     let saved_emit = self.emit_diags;
+                    let saved_epoch = self.barrier_epoch;
                     let saved_conts = std::mem::take(&mut self.continue_wgs);
                     let saved_breaks = std::mem::take(&mut self.break_wgs);
 
@@ -1940,6 +2513,7 @@ impl<'a> KernelCheckState<'a> {
                         self.sym_store = base_sym.clone();
                         self.divergent_return = header_ret;
                         self.divergent_loop_exit = header_lexit;
+                        self.barrier_epoch = saved_epoch;
                         self.continue_wgs.clear();
                         self.break_wgs.clear();
 
@@ -1997,10 +2571,26 @@ impl<'a> KernelCheckState<'a> {
                     self.sym_store = base_sym.clone();
                     self.divergent_return = header_ret;
                     self.divergent_loop_exit = header_lexit;
+                    self.barrier_epoch = saved_epoch;
                     self.continue_wgs.clear();
                     self.break_wgs.clear();
                     if saved_emit {
+                        let loop_start_epoch = self.barrier_epoch;
+                        let w_start = self.shared_writes.len();
+                        let r_start = self.shared_reads.len();
                         let _ = self.check_block(body, header_loop_div);
+                        let loop_end_epoch = self.barrier_epoch;
+                        if loop_end_epoch > loop_start_epoch {
+                            let lw = self.shared_writes[w_start..].to_vec();
+                            let lr = self.shared_reads[r_start..].to_vec();
+                            self.check_shared_epoch_pair_conflicts(
+                                &lw,
+                                &lr,
+                                loop_start_epoch,
+                                loop_end_epoch,
+                                true,
+                            );
+                        }
                         all_breaks = self.break_wgs.clone();
                     }
 
@@ -2148,12 +2738,23 @@ pub fn verify_gpu_kernel_safety(f: &FnDecl) -> (Vec<Diagnostic>, Vec<ProofRecord
 
     let mut st = KernelCheckState {
         fn_name: &f.name,
+        wg_dims: extract_kernel_workgroup_dims(f),
         inout_buffer_ids,
+        shared_buffer_ids: BTreeSet::new(),
+        shared_buf_names: BTreeMap::new(),
+        has_shared_memory: false,
+        shared_passed_to_helper: false,
         env,
         next_var_id,
         wg_varying: BTreeSet::new(),
         sym_store,
         loop_depth: 0,
+        barrier_epoch: 0,
+        next_if_id: 0,
+        branch_path: Vec::new(),
+        single_thread_guard: false,
+        lane_leader_guard: false,
+        upper_bounds: Vec::new(),
         divergent_return: false,
         divergent_loop_exit: false,
         emit_diags: true,
@@ -2162,11 +2763,15 @@ pub fn verify_gpu_kernel_safety(f: &FnDecl) -> (Vec<Diagnostic>, Vec<ProofRecord
         barrier_unproved_reasons: Vec::new(),
         barrier_diags: Vec::new(),
         kernel_diags: Vec::new(),
+        shared_diags: Vec::new(),
         write_sites: Vec::new(),
+        shared_writes: Vec::new(),
+        shared_reads: Vec::new(),
         seen_diags: BTreeSet::new(),
     };
     st.check_block(&f.body, false);
     st.check_cross_site_conflicts();
+    st.check_shared_memory_epoch_races();
 
     let mut proofs = Vec::new();
     if st.barrier_diags.is_empty() && st.barrier_unproved_reasons.is_empty() {
@@ -2179,16 +2784,32 @@ pub fn verify_gpu_kernel_safety(f: &FnDecl) -> (Vec<Diagnostic>, Vec<ProofRecord
             span: f.span,
         });
     }
+    if st.has_shared_memory
+        && !st.shared_passed_to_helper
+        && st.shared_diags.is_empty()
+        && st.barrier_diags.is_empty()
+        && st.barrier_unproved_reasons.is_empty()
+    {
+        proofs.push(ProofRecord {
+            obligation: format!(
+                "@gpu.kernel intra-workgroup shared-memory race-freedom proved for `{}` (E0845: injective/guarded writes & barrier-separated epochs)",
+                f.name
+            ),
+            tier: ProofTier::L0Fast,
+            span: f.span,
+        });
+    }
 
     let mut diags = st.barrier_diags;
     diags.extend(st.kernel_diags);
     if let Some(result) = crate::gpu_writes::verify(f) {
         diags.retain(|d| d.code != "E0843");
         match result {
-            Ok(record) if diags.is_empty() => proofs.push(record),
+            Ok(record) if diags.is_empty() && st.shared_diags.is_empty() => proofs.push(record),
             Ok(_) => {}
             Err(diag) => diags.push(diag),
         }
     }
+    diags.extend(st.shared_diags);
     (diags, proofs)
 }
