@@ -6,4 +6,6 @@ license.workspace = true
 
 [dependencies]
 taut-syntax.workspace = true
+
+[dev-dependencies]
 taut-mir.workspace = true

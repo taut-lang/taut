@@ -1,0 +1,146 @@
+//! Layer-3 Complete Formal Verification & Iris Separation-Logic Orchestration.
+//!
+//! Unifies Layer-3 (`import std.proof` isolation, zero-dep De Bruijn LCF tactic proofs,
+//! and Iris-style PCM / atomic-invariant-mask / linear-prophecy checks) onto `VerifiedHir`
+//! so `VerifiedHir` stays the single semantic source of truth across lowering, codegen, and LSP.
+
+use super::{Diagnostic, ProofRecord, ProofTier};
+use std::collections::BTreeMap;
+use taut_syntax::*;
+
+/// Runs Layer-3 verification passes (Iris separation logic + De Bruijn LCF tactic engine)
+/// and synchronizes proved Layer-3 theorem functions into `hir.ghost_plan.erased_spec_fns`
+/// for guaranteed 0-byte runtime erasure.
+pub(super) fn run_layer3_verification(
+    program: &Program,
+    hir: &mut VerifiedHir,
+    diagnostics: &mut Vec<Diagnostic>,
+    proofs: &mut Vec<ProofRecord>,
+) {
+    // 1. Iris-style Concurrent Separation Logic PCM / Atomic-Invariant Mask / Prophecy pass:
+    let (sep_diags, sep_proofs) = crate::sep_logic::check_program_sep_logic(program);
+    diagnostics.extend(sep_diags);
+    proofs.extend(sep_proofs);
+
+    // 2. Layer-3 De Bruijn LCF Tactic Engine (`proof fn`, `proof { ... }`, `by { ... }`):
+    // Strictly isolated behind `import std.proof` (or inside `std/proof/*.taut` itself) so Layer 0–1
+    // code incurs zero complexity or syntax pollution.
+    let mut layer3_proof_spans: Vec<(String, Span)> = Vec::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            let has_proof_attr = f.attrs.iter().any(|a| a.name == "proof.fn");
+            let has_proof_block = f
+                .body
+                .stmts
+                .iter()
+                .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }));
+            if has_proof_attr || has_proof_block {
+                layer3_proof_spans.push((f.name.clone(), f.span));
+            }
+        }
+    }
+    if layer3_proof_spans.is_empty() {
+        return;
+    }
+
+    let imports_std_proof = program.items.iter().any(|it| match it {
+        Item::Import { path, kind, .. } => {
+            path.contains("std/proof")
+                || path == "std.proof"
+                || path.starts_with("std.proof.")
+                || match kind {
+                    Some(ImportKind::Package(segs)) => {
+                        segs.first().map(|s| s.as_str()) == Some("std")
+                            && segs.get(1).map(|s| s.as_str()) == Some("proof")
+                    }
+                    Some(ImportKind::FilePath(p)) => p.contains("std/proof"),
+                    _ => false,
+                }
+        }
+        Item::AttrDecl(a) => {
+            a.span.file_id > 0
+                && (a.canonical().starts_with("proof.")
+                    || a.canonical().starts_with("std.proof."))
+        }
+        _ => false,
+    }) || program.source_files.iter().any(|sf| {
+        sf.contains("std/proof/")
+            || sf.ends_with("std/proof.taut")
+            || sf.contains("std.proof")
+    });
+
+    if !imports_std_proof {
+        for (fname, sp) in &layer3_proof_spans {
+            diagnostics.push(Diagnostic {
+                code: "E0750".into(),
+                message: format!(
+                    "Layer-3 proof syntax in `{}` requires explicit `import std.proof`",
+                    fname
+                ),
+                span: *sp,
+                notes: vec![
+                    "add `import std.proof` at the top of the file to opt into Layer-3 dependent proofs"
+                        .into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+        return;
+    }
+
+    // Ensure every Layer-3 proof function is recorded in `VerifiedHir.ghost_plan.erased_spec_fns`
+    // so downstream backends consume a single authoritative erasure plan from `VerifiedHir`.
+    let plan = hir
+        .ghost_plan
+        .get_or_insert_with(GhostErasurePlan::default);
+    for (fname, _) in &layer3_proof_spans {
+        plan.erased_spec_fns.insert(fname.clone());
+    }
+
+    let results = crate::tactic::evaluate_program_proof_scripts(program);
+    for (fn_name, block_span, res) in results {
+        if res.ok {
+            proofs.push(ProofRecord {
+                obligation: format!(
+                    "dep-kernel LCF proof `{}`: {}",
+                    fn_name, res.goal_type_pretty
+                ),
+                tier: ProofTier::L0Fast,
+                span: block_span,
+            });
+        } else {
+            let fail_span = res
+                .trace
+                .iter()
+                .rev()
+                .find(|t| t.error.is_some())
+                .map(|t| t.span)
+                .unwrap_or(block_span);
+            let mut notes = Vec::new();
+            for g in &res.remaining_goals {
+                let hyps_s: Vec<String> = g
+                    .hyps
+                    .iter()
+                    .map(|h| format!("{} : {}", h.name, h.ty))
+                    .collect();
+                notes.push(format!(
+                    "open goal #{}: [{}] ⊢ {}",
+                    g.id,
+                    hyps_s.join(", "),
+                    g.target
+                ));
+            }
+            diagnostics.push(Diagnostic {
+                code: "E0751".into(),
+                message: format!(
+                    "proof script in `{}` failed: {}",
+                    fn_name,
+                    res.error.unwrap_or_else(|| "incomplete proof".into())
+                ),
+                span: fail_span,
+                notes,
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+}
