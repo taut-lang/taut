@@ -440,10 +440,10 @@ pub fn emit_spirv_glsl(program: &Program, _verified: &GpuProgramAnalysis) -> Str
                 .replace("threadgroup_barrier(mem_flags::mem_threadgroup);", "barrier();")
                 .replace("rsqrt(", "inversesqrt(")
                 .replace("(void)(", "(")
-                .replace("((half)(", "float16_t(")
-                .replace("((float)(", "float(")
-                .replace("((int)(", "int(")
-                .replace("((uint)(", "uint(")
+                .replace("((half)(", "(float16_t(")
+                .replace("((float)(", "(float(")
+                .replace("((int)(", "(int(")
+                .replace("((uint)(", "(uint(")
                 .replace("(int)(", "int(");
             if glsl_body.contains("float16_t") { uses_f16 = true; }
             body.push_str(&glsl_body);

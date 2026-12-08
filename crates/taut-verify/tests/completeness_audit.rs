@@ -294,3 +294,171 @@ pub pure fn bad_uneg_{ty}(x {ty}) {ty}
     assert!(CoverageStatus::gap("g").is_gap_or_partial());
     assert!(!CoverageStatus::na("n").is_applicable());
 }
+
+#[test]
+fn layer1_registry_builtins_diagnostics_fmt_idempotence_and_std_ledger() {
+    let report = build_completeness_report();
+
+    // 1. All 13 core enums (incl. 7 SimdKind variants) & zero-anomaly BuiltinDecl registry
+    assert!(
+        report.total_enum_variants >= 177,
+        "expected >= 177 exhaustive enum variants across 13 enums (incl. SimdKind), got {}",
+        report.total_enum_variants
+    );
+    assert!(
+        report.builtin_registry.total >= 300,
+        "expected >= 300 BUILTIN_DECLS entries, got {}",
+        report.builtin_registry.total
+    );
+    assert!(
+        report.builtin_registry.zero_target_anomalies.is_empty(),
+        "every BuiltinDecl must declare at least one backend target: {:?}",
+        report.builtin_registry.zero_target_anomalies
+    );
+    assert!(
+        report.attribute_families.len() >= 11,
+        "expected >= 11 attribute families, got {}",
+        report.attribute_families.len()
+    );
+    assert_eq!(
+        report.gpu_backend_matrix.len(),
+        6,
+        "expected 6 GPU capability rows × 6 backends"
+    );
+
+    // 2. Live negative-control (`compile_fail`) audit across all 9 diagnostic families (`E01xx`..`E09xx`)!
+    assert_eq!(report.diagnostic_families.len(), 9);
+    for probe in &report.diagnostic_families {
+        let parsed = parse(&probe.probe_src);
+        match parsed {
+            Err(pe) => {
+                assert_eq!(
+                    probe.expected_prefix, "E01",
+                    "diagnostic family `{}` failed to parse unexpectedly: {}",
+                    probe.family, pe
+                );
+            }
+            Ok(mut prog) => {
+                let _ = taut_syntax::expand_program(&mut prog);
+                let rep = check_program(&prog);
+                let matched = rep
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code.starts_with(&probe.expected_prefix));
+                assert!(
+                    matched,
+                    "negative-control probe for `{}` ({}) MUST emit `{}*`, got {:?}",
+                    probe.family, probe.title, probe.expected_prefix, rep.diagnostics
+                );
+            }
+        }
+    }
+
+    // 3. `taut fmt` AST round-trip idempotence (`fmt(fmt(src)) == fmt(src)` & AST parity)!
+    let fmt_samples = [
+        r#"
+pub record Point {
+    x Int
+    y Int
+} where x >= 0 && y >= 0
+
+pub enum Shape {
+    Empty
+    Circle(Int)
+    Rect(Int, Int)
+}
+
+pub pure fn compute(p Point, s Shape, n Int) Int
+    requires n >= 0 && n <= 20
+    ensures result >= 0
+{
+    let t = (p.x + 1, p.y + 2)
+    let (a, b) = t
+    var acc = a + b
+    var i = 0
+    while i < n invariant i >= 0 && i <= n && acc >= 0 decreases n - i {
+        acc += 1
+        i += 1
+    }
+    let delta = match s {
+        Shape.Empty => 0
+        Shape.Circle(r) => if r > 0 { r } else { 0 }
+        Shape.Rect(w, h) => if w > 0 && h > 0 { w + h } else { 0 }
+    }
+    acc + delta
+}
+"#,
+        r#"
+pub pure fn bitwise_and_closure(a UInt64, b UInt64) UInt64
+    requires b >= 1
+{
+    let q = (a / b) >> 1
+    let f = |z UInt64| (z & (255 as UInt64)) | (1 as UInt64)
+    f(q)
+}
+"#,
+    ];
+    for (idx, sample) in fmt_samples.iter().enumerate() {
+        let f1 = taut_syntax::format_taut_source(sample);
+        let f2 = taut_syntax::format_taut_source(&f1);
+        assert_eq!(
+            f1, f2,
+            "taut fmt sample #{} is NOT idempotent!\n--- fmt 1 ---\n{}\n--- fmt 2 ---\n{}",
+            idx, f1, f2
+        );
+        let ast_orig = parse(sample).expect("parse original fmt sample");
+        let ast_fmt = parse(&f1).expect("parse formatted sample");
+        assert_eq!(
+            ast_orig.items.len(),
+            ast_fmt.items.len(),
+            "taut fmt sample #{} changed top-level item count!",
+            idx
+        );
+    }
+
+    // 4. `std/` module coverage ledger (`scan_std_modules`)
+    let ledger = taut_verify::completeness::scan_std_modules(&workspace_root());
+    assert!(
+        ledger.total_modules >= 100,
+        "expected >= 100 std/ modules in ledger, got {}",
+        ledger.total_modules
+    );
+    assert!(
+        ledger.modules_with_pub_items >= 80,
+        "expected >= 80 std/ modules with public items, got {}",
+        ledger.modules_with_pub_items
+    );
+}
+
+#[test]
+fn layer2_mir_pairwise_covering_array_100pct_and_seeded_deep_metamorphic_smoke() {
+    let pw = taut_verify::pairwise::run_pairwise_in_process_audit();
+    assert!(
+        pw.failures.is_empty(),
+        "Layer-2 MIR 2-way pairwise covering array failures ({}):\n  - {}",
+        pw.failures.len(),
+        pw.failures.join("\n  - ")
+    );
+    assert_eq!(
+        pw.summary.covered_2way_pairs,
+        pw.summary.total_legal_2way_pairs,
+        "2-way pairwise covering array MUST cover 100% of legal pairs"
+    );
+    assert_eq!(pw.legal_passed, pw.summary.legal_case_count);
+    assert_eq!(pw.illegal_rejected, pw.summary.illegal_negative_controls);
+    assert!(
+        pw.m3_m5_proved >= 10,
+        "expected >= 10 pairwise cases proved by MIR M3/M5, got {}",
+        pw.m3_m5_proved
+    );
+
+    // Deterministic seeded deep nested differential + metamorphic smoke (20 cases, < 1s).
+    let deep = taut_verify::pairwise::run_deep_differential_audit(0x7A07_C0DE_2026, 20);
+    assert!(
+        deep.failures.is_empty(),
+        "Deep differential/metamorphic smoke failures:\n  - {}",
+        deep.failures.join("\n  - ")
+    );
+    assert_eq!(deep.cases_passed, 20);
+    assert_eq!(deep.metamorphic_pairs_verified, 20);
+}

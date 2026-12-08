@@ -2117,4 +2117,85 @@ pub fn f6(x Int where self >= 5 && self <= 15) Int ensures result >= 0 {
         let p_obs: Vec<&str> = parallel.proofs.iter().map(|p| p.obligation.as_str()).collect();
         assert_eq!(s_obs, p_obs, "parallel verification proof order must match serial deterministically");
     }
+
+    #[test]
+    fn upstream_declaration_mutations_invalidate_downstream_fn_cache_matrix() {
+        // Exhaustive upstream mutation invalidation matrix (`D-17`):
+        // Mutating ANY upstream declaration (`const`, `type ... where`, `record ... where`,
+        // `enum`, `interface`, `impl`, `extern fn`, `pure fn` body) MUST invalidate downstream
+        // verification keys (via either `base_env_hash` or per-function `compute_fn_item_key`).
+        let base_src = r#"
+pub const BASE_CAP Int = 100
+pub type Bounded = Int where self >= 0 && self <= 50
+pub record Boxed {
+    lo Int
+    hi Int
+} where lo <= hi
+pub enum Mode {
+    Fast
+    Safe(Int)
+}
+pub interface Scorer {
+    pure fn score(self) Int ensures result >= 0
+}
+impl Scorer for Boxed {
+    pub pure fn score(self) Int ensures result >= 0 {
+        self.hi - self.lo
+    }
+}
+extern "C" fn c_ext_probe(x Int) Int
+pub pure fn pure_bias(x Int) Int {
+    x + 1
+}
+
+pub fn consumer(b Boxed, m Mode, v Bounded) Int
+    ensures result >= 0
+{
+    let s = b.score()
+    let mv = match m {
+        Mode.Fast => 1
+        Mode.Safe(k) => if k >= 0 { k } else { 0 }
+    }
+    let pb = pure_bias(v)
+    if pb >= 0 && s >= 0 && BASE_CAP > 0 { s + mv + pb } else { 0 }
+}
+"#;
+        let mutations: Vec<(&str, String)> = vec![
+            ("const_value", base_src.replace("BASE_CAP Int = 100", "BASE_CAP Int = 200")),
+            ("type_alias_where", base_src.replace("self <= 50", "self <= 80")),
+            ("record_where", base_src.replace("where lo <= hi", "where lo <= hi && lo >= 0")),
+            ("enum_variant", base_src.replace("Safe(Int)", "Safe(Int)\n    Turbo")),
+            ("interface_ensures", base_src.replace("pure fn score(self) Int ensures result >= 0", "pure fn score(self) Int ensures result >= 1")),
+            ("impl_method_body", base_src.replace("self.hi - self.lo", "self.hi - self.lo + 1")),
+            ("extern_fn_sig", base_src.replace("c_ext_probe(x Int) Int", "c_ext_probe(x Int, y Int) Int")),
+            ("pure_fn_body", base_src.replace("x + 1", "x + 2")),
+        ];
+
+        let p_base = parse(base_src).expect("parse base");
+        let empty = BTreeMap::new();
+        let env_base = compute_fn_env_index(&p_base, &empty);
+        let consumer_base = p_base
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name == "consumer"))
+            .expect("consumer fn");
+        let key_base = compute_fn_item_key(&env_base, consumer_base, &p_base);
+
+        for (label, mutated_src) in mutations {
+            let p_mut = parse(&mutated_src)
+                .unwrap_or_else(|e| panic!("parse mutation `{}` failed: {}", label, e));
+            let env_mut = compute_fn_env_index(&p_mut, &empty);
+            let consumer_mut = p_mut
+                .items
+                .iter()
+                .find(|it| matches!(it, Item::Fn(f) if f.name == "consumer"))
+                .expect("consumer fn in mutated");
+            let key_mut = compute_fn_item_key(&env_mut, consumer_mut, &p_mut);
+            assert!(
+                env_base.base_env_hash != env_mut.base_env_hash || key_base != key_mut,
+                "CACHE SOUNDNESS FAILURE: upstream `{}` mutation failed to invalidate downstream `consumer` cache key!",
+                label
+            );
+        }
+    }
 }

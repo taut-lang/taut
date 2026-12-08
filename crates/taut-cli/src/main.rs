@@ -119,7 +119,7 @@ USAGE:
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
-  taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>]
+  taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>] [--deep [--seed <u64>] [--cases <N>]]
                                                   Print exhaustive enum×layer & Scalar×Op capability completeness scorecard
   taut run <file.taut> [--backend auto|jit|aot|mir]
                                                   Verify and execute `main()` via JIT, cached AOT, or pure MIR

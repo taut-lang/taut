@@ -5,6 +5,7 @@ pub mod db;
 pub mod gpu_graph;
 pub mod gpu_writes;
 pub mod mir;
+pub mod pairwise;
 
 pub use taut_prove::{
     dep_kernel, ghost, l0, lean4, mir_verify, modelcheck, proof_kernel, sep_logic, smt,
