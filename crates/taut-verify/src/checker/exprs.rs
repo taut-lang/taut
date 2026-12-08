@@ -288,10 +288,45 @@ impl CheckerCtx {
             return;
         }
         let (ty_min, ty_max, bits, is_unsigned) = scalar_int_bounds_and_bits(sk);
+        let v_iv = env.eval_abs_int(inner, None).interval;
         if is_unsigned {
+            if v_iv.min > 0 {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!("unsigned {}-bit negation overflow (`-x` with `x > 0`)", bits),
+                    span,
+                    notes: vec!["unsigned integers cannot represent negative values; cast to a signed integer first".into()],
+                    counterexample: BTreeMap::new(),
+                });
+                return;
+            }
+            if v_iv.min == 0 && v_iv.max == 0 {
+                self.record_proved_no_overflow(node_id, ty_dep);
+                return;
+            }
+            if self.strict_overflow {
+                if self.smt_proves_int_bounds(inner, 0, 0, env, smt_int_vars, smt_premises) {
+                    self.record_proved_no_overflow(node_id, ty_dep);
+                    self.proofs.push(ProofRecord {
+                        obligation: format!("unsigned {}-bit negation operand == 0", bits),
+                        tier: ProofTier::L1Smt,
+                        span,
+                    });
+                } else {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0412".into(),
+                        message: format!(
+                            "potential unsigned {}-bit negation overflow (operand not proved `== 0`)",
+                            bits
+                        ),
+                        span,
+                        notes: vec!["cast to a signed integer before negation".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
             return;
         }
-        let v_iv = env.eval_abs_int(inner, None).interval;
         if v_iv.min == ty_min && v_iv.max == ty_min {
             self.diagnostics.push(Diagnostic {
                 code: "E0412".into(),
@@ -344,7 +379,7 @@ impl CheckerCtx {
         smt_premises: &[(Expr, BTreeMap<String, String>)],
         span: Span,
     ) {
-        if !self.strict_overflow || cur_fn.is_ghost || self.in_ghost {
+        if cur_fn.is_ghost || self.in_ghost {
             return;
         }
         let (ty_min, ty_max, bits, _) = scalar_int_bounds_and_bits(sk);
@@ -357,6 +392,30 @@ impl CheckerCtx {
             span,
             id: Default::default(),
         };
+        let res_iv = env.eval_abs_int(&synth, None).interval;
+        if res_iv.min <= res_iv.max && (res_iv.min > ty_max || res_iv.max < ty_min) {
+            self.diagnostics.push(Diagnostic {
+                code: "E0412".into(),
+                message: format!(
+                    "guaranteed {}-bit integer overflow in `{}` (interval [{}..={}] outside `{}..={}`)",
+                    bits,
+                    binop_sym(op),
+                    res_iv.min,
+                    res_iv.max,
+                    ty_min,
+                    ty_max
+                ),
+                span,
+                notes: vec![
+                    "use wider integer types, tighten input bounds, or use `wrapping_add`/`wrapping_sub`/`wrapping_mul` for explicit modular arithmetic".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        if !self.strict_overflow {
+            return;
+        }
         if self.smt_proves_int_bounds(&synth, ty_min, ty_max, env, smt_int_vars, smt_premises) {
             self.record_proved_no_overflow(node_id, ty_dep);
             self.proofs.push(ProofRecord {
@@ -1508,20 +1567,15 @@ impl CheckerCtx {
                             smt_premises,
                         ) {
                             self.record_proved_safe_index(expr.id);
+                            let ob = format!(
+                                "list index `{}[...]` proved in bounds `0 <= idx < len({})` (bounds-check elided)",
+                                lpath, lpath
+                            );
                             if let Some(rule) = self.try_audit_list_bounds_farkas(&lpath, index, env) {
-                                self.record_farkas_audit(
-                                    format!(
-                                        "list index `{}[...]` in bounds `0 <= idx < len({})`",
-                                        lpath, lpath
-                                    ),
-                                    rule,
-                                );
+                                self.record_farkas_audit(ob.clone(), rule);
                             }
                             self.proofs.push(ProofRecord {
-                                obligation: format!(
-                                    "list index `{}[...]` proved in bounds `0 <= idx < len({})` (bounds-check elided)",
-                                    lpath, lpath
-                                ),
+                                obligation: ob,
                                 tier,
                                 span: index.span,
                             });

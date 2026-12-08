@@ -1658,6 +1658,19 @@ impl L0Env {
                     non_zero: a.non_zero,
                 }
             }
+            ExprKind::Unary {
+                op: UnOp::BitNot,
+                expr: inner,
+            } => {
+                let a = self.eval_abs_int(inner, self_var);
+                let lo = a.interval.max.saturating_neg().saturating_sub(1);
+                let hi = a.interval.min.saturating_neg().saturating_sub(1);
+                AbsInt {
+                    interval: Interval { min: lo, max: hi },
+                    cong: Congruence::exact(-1).sub(a.cong),
+                    non_zero: hi < 0 || lo > 0,
+                }
+            }
             ExprKind::Binary { op, left, right } => {
                 let l = self.eval_abs_int(left, self_var);
                 let r = self.eval_abs_int(right, self_var);

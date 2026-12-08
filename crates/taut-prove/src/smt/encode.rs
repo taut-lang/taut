@@ -1992,7 +1992,7 @@ pub(super) fn encode_expr_with_mode(
                     }
                 }
                 UnOp::Not => Ok(format!("(not {})", inner)),
-                UnOp::BitNot => Ok(format!("(bv2nat (bvnot ((_ int2bv 64) {})))", inner)),
+                UnOp::BitNot => Ok(format!("(- (- 1) {})", inner)),
             }
         }
         ExprKind::Binary { op, left, right } => {

@@ -233,12 +233,18 @@ pub struct KernelProofBundle {
     /// Total `ProofTier::L0Fast` obligations observed during verification.
     #[serde(default)]
     pub total_l0_obligations: usize,
-    /// Concrete L0 obligations backed by an independently kernel-verified witness (Farkas/BV/EUF/RUP/algebraic).
+    /// Concrete L0 certificates backed by an independently kernel-verified witness (Farkas/BV/EUF/RUP/algebraic).
     #[serde(default)]
     pub certified_l0_obligations: usize,
     /// L0 obligations without an extracted concrete kernel witness (honestly reported, NEVER fabricated!).
     #[serde(default)]
     pub uncertified_l0_obligations: usize,
+    /// Exact 1-to-1 matched primary `ProofTier::L0Fast` obligations (<= `total_l0_obligations`, never inflated by auxiliary `nsw` witnesses).
+    #[serde(default)]
+    pub primary_l0_matched: usize,
+    /// Primary `ProofTier::L0Fast` obligations with no direct 1-to-1 matching kernel witness.
+    #[serde(default)]
+    pub primary_l0_unmatched: usize,
     /// Exported SMT-LIB2 query certificates (`SmtCertIntegrity`).
     #[serde(default)]
     pub smt_obligations: usize,
@@ -260,6 +266,8 @@ impl KernelProofBundle {
             total_l0_obligations: certified_l0_obligations,
             certified_l0_obligations,
             uncertified_l0_obligations: 0,
+            primary_l0_matched: certified_l0_obligations,
+            primary_l0_unmatched: 0,
             smt_obligations,
             certificates,
         }
@@ -600,6 +608,8 @@ pub fn build_kernel_proof_bundle_with_witnesses(
         .filter(|p| matches!(p.tier, ProofTier::L0Fast))
         .count();
 
+    let mut witness_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     for (obligation, rule) in witnesses {
         if verify_kernel_rule(rule, None).is_ok() {
             let tier_label = match rule {
@@ -607,8 +617,23 @@ pub fn build_kernel_proof_bundle_with_witnesses(
                 KernelRule::BvBoundsUnsat { .. } => "L0-BvKernel",
                 KernelRule::EufUnsat { .. } => "L0-EufKernel",
                 KernelRule::ResolutionUnsat { .. } => "L0-ResolutionKernel",
-                _ => "L0-Kernel",
+                KernelRule::IntervalContains { .. } | KernelRule::IntervalAdd { .. } => {
+                    "L0-IntervalKernel"
+                }
+                KernelRule::CongruenceAdd { .. } => "L0-CongruenceKernel",
+                KernelRule::LinearCombination { .. } => "L0-LinearKernel",
+                KernelRule::BoundsIndexSafe { .. } => "L0-BoundsKernel",
+                KernelRule::OctagonTriangle { .. } => "L0-OctagonKernel",
+                KernelRule::InductionTermination { .. } => "L0-InductionKernel",
+                KernelRule::EqualSubst { .. } => "L0-SubstKernel",
+                KernelRule::SmtCertIntegrity { .. } => "L1/L2-SMT",
             };
+            let norm_ob = obligation
+                .strip_prefix("EUF congruence: ")
+                .or_else(|| obligation.strip_prefix("SAT/RUP resolution: "))
+                .unwrap_or(obligation.as_str())
+                .to_string();
+            *witness_counts.entry(norm_ob).or_insert(0) += 1;
             certs.push(KernelProofCert::new(
                 next_id,
                 obligation.clone(),
@@ -619,6 +644,16 @@ pub fn build_kernel_proof_bundle_with_witnesses(
         }
     }
     let certified_l0_obligations = certs.len();
+    let mut primary_l0_matched = 0usize;
+    for p in proofs.iter().filter(|p| matches!(p.tier, ProofTier::L0Fast)) {
+        if let Some(cnt) = witness_counts.get_mut(&p.obligation) {
+            if *cnt > 0 {
+                *cnt -= 1;
+                primary_l0_matched += 1;
+            }
+        }
+    }
+    let primary_l0_unmatched = total_l0_obligations.saturating_sub(primary_l0_matched);
 
     for sc in smt_certs {
         let prefix = &sc.sha256[..12.min(sc.sha256.len())];
@@ -646,6 +681,8 @@ pub fn build_kernel_proof_bundle_with_witnesses(
         total_l0_obligations,
         certified_l0_obligations,
         uncertified_l0_obligations,
+        primary_l0_matched,
+        primary_l0_unmatched,
         smt_obligations,
         certificates: certs,
     }

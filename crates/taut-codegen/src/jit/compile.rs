@@ -3275,6 +3275,8 @@ impl<'a, 'b> FnLower<'a, 'b> {
         op: AssignOp,
         is_float: bool,
         sk: Option<ScalarKind>,
+        proved_no_ov: bool,
+        line: usize,
     ) -> Value {
         if matches!(sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
             let (to_f64, from_f64) = if sk == Some(ScalarKind::F16) {
@@ -3323,59 +3325,17 @@ impl<'a, 'b> FnLower<'a, 'b> {
             };
             return self.builder.ins().bitcast(types::I64, MemFlags::new(), res);
         }
-        let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
-        let is_i64_signed = matches!(sk, None | Some(ScalarKind::I64));
         let out = match op {
             AssignOp::Set => rhs,
-            AssignOp::AddSet => {
-                if self.checked_overflow && is_i64_signed {
-                    self.emit_checked_i64_add(cur, rhs, 0)
-                } else {
-                    self.builder.ins().iadd(cur, rhs)
-                }
-            }
-            AssignOp::SubSet => {
-                if self.checked_overflow && is_i64_signed {
-                    self.emit_checked_i64_sub(cur, rhs, 0)
-                } else {
-                    self.builder.ins().isub(cur, rhs)
-                }
-            }
-            AssignOp::MulSet => {
-                if self.checked_overflow && is_i64_signed {
-                    self.emit_checked_i64_mul(cur, rhs, 0)
-                } else {
-                    self.builder.ins().imul(cur, rhs)
-                }
-            }
-            AssignOp::DivSet => {
-                if is_unsigned {
-                    self.builder.ins().udiv(cur, rhs)
-                } else if self.checked_overflow && is_i64_signed {
-                    self.emit_checked_i64_div_or_rem(cur, rhs, false, 0)
-                } else {
-                    self.builder.ins().sdiv(cur, rhs)
-                }
-            }
+            AssignOp::AddSet => self.emit_checked_int_arith(cur, rhs, BinOp::Add, sk, proved_no_ov, line),
+            AssignOp::SubSet => self.emit_checked_int_arith(cur, rhs, BinOp::Sub, sk, proved_no_ov, line),
+            AssignOp::MulSet => self.emit_checked_int_arith(cur, rhs, BinOp::Mul, sk, proved_no_ov, line),
+            AssignOp::DivSet => self.emit_checked_int_div_rem(cur, rhs, false, sk, proved_no_ov, line),
             AssignOp::BitAndSet => self.builder.ins().band(cur, rhs),
             AssignOp::BitOrSet => self.builder.ins().bor(cur, rhs),
             AssignOp::BitXorSet => self.builder.ins().bxor(cur, rhs),
-            AssignOp::ShlSet => {
-                if self.checked_overflow && matches!(sk, None | Some(ScalarKind::I64 | ScalarKind::U64)) {
-                    self.emit_checked_i64_shift(cur, rhs, BinOp::Shl, is_unsigned, 0)
-                } else {
-                    self.builder.ins().ishl(cur, rhs)
-                }
-            }
-            AssignOp::ShrSet => {
-                if self.checked_overflow && matches!(sk, None | Some(ScalarKind::I64 | ScalarKind::U64)) {
-                    self.emit_checked_i64_shift(cur, rhs, BinOp::Shr, is_unsigned, 0)
-                } else if is_unsigned {
-                    self.builder.ins().ushr(cur, rhs)
-                } else {
-                    self.builder.ins().sshr(cur, rhs)
-                }
-            }
+            AssignOp::ShlSet => self.emit_checked_int_shift(cur, rhs, BinOp::Shl, sk, proved_no_ov, line),
+            AssignOp::ShrSet => self.emit_checked_int_shift(cur, rhs, BinOp::Shr, sk, proved_no_ov, line),
         };
         if let Some(k) = sk {
             self.normalize_scalar(out, k)
@@ -3405,6 +3365,157 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.builder.switch_to_block(merge_b);
         self.builder.seal_block(merge_b);
         self.builder.block_params(merge_b)[0]
+    }
+
+    pub(super) fn emit_checked_int_arith(
+        &mut self,
+        l: Value,
+        r: Value,
+        op: BinOp,
+        sk: Option<ScalarKind>,
+        proved_no_ov: bool,
+        line: usize,
+    ) -> Value {
+        if self.checked_overflow && !proved_no_ov {
+            match sk {
+                None | Some(ScalarKind::I64) => match op {
+                    BinOp::Add => return self.emit_checked_i64_add(l, r, line),
+                    BinOp::Sub => return self.emit_checked_i64_sub(l, r, line),
+                    _ => return self.emit_checked_i64_mul(l, r, line),
+                },
+                Some(ScalarKind::U64) => match op {
+                    BinOp::Add => {
+                        let sum = self.builder.ins().iadd(l, r);
+                        let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, sum, l);
+                        return self.emit_overflow_trap_branch(ov, sum, line);
+                    }
+                    BinOp::Sub => {
+                        let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r);
+                        let diff = self.builder.ins().isub(l, r);
+                        return self.emit_overflow_trap_branch(ov, diff, line);
+                    }
+                    _ => {
+                        let lo = self.builder.ins().imul(l, r);
+                        let hi = self.builder.ins().umulhi(l, r);
+                        let z = self.builder.ins().iconst(types::I64, 0);
+                        let ov = self.builder.ins().icmp(IntCC::NotEqual, hi, z);
+                        return self.emit_overflow_trap_branch(ov, lo, line);
+                    }
+                },
+                Some(k @ (ScalarKind::I8 | ScalarKind::I16 | ScalarKind::I32)) => {
+                    let res = match op {
+                        BinOp::Add => self.builder.ins().iadd(l, r),
+                        BinOp::Sub => self.builder.ins().isub(l, r),
+                        _ => self.builder.ins().imul(l, r),
+                    };
+                    let lo_c = self.builder.ins().iconst(types::I64, k.min_i128().unwrap() as i64);
+                    let hi_c = self.builder.ins().iconst(types::I64, k.max_i128().unwrap() as i64);
+                    let under = self.builder.ins().icmp(IntCC::SignedLessThan, res, lo_c);
+                    let over = self.builder.ins().icmp(IntCC::SignedGreaterThan, res, hi_c);
+                    let ov = self.builder.ins().bor(under, over);
+                    return self.emit_overflow_trap_branch(ov, res, line);
+                }
+                Some(k @ (ScalarKind::U8 | ScalarKind::U16 | ScalarKind::U32)) => {
+                    if op == BinOp::Sub {
+                        let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r);
+                        let diff = self.builder.ins().isub(l, r);
+                        return self.emit_overflow_trap_branch(ov, diff, line);
+                    } else {
+                        let res = if op == BinOp::Add {
+                            self.builder.ins().iadd(l, r)
+                        } else {
+                            self.builder.ins().imul(l, r)
+                        };
+                        let hi_c = self.builder.ins().iconst(types::I64, k.max_i128().unwrap() as i64);
+                        let ov = self.builder.ins().icmp(IntCC::UnsignedGreaterThan, res, hi_c);
+                        return self.emit_overflow_trap_branch(ov, res, line);
+                    }
+                }
+                _ => {}
+            }
+        }
+        match op {
+            BinOp::Add => self.builder.ins().iadd(l, r),
+            BinOp::Sub => self.builder.ins().isub(l, r),
+            _ => self.builder.ins().imul(l, r),
+        }
+    }
+
+    pub(super) fn emit_checked_int_neg(
+        &mut self,
+        v: Value,
+        sk: Option<ScalarKind>,
+        proved_no_ov: bool,
+        line: usize,
+    ) -> Value {
+        if self.checked_overflow && !proved_no_ov {
+            match sk {
+                None | Some(ScalarKind::I64) => return self.emit_checked_i64_neg(v, line),
+                Some(k @ (ScalarKind::I8 | ScalarKind::I16 | ScalarKind::I32)) => {
+                    let lo_c = self.builder.ins().iconst(types::I64, k.min_i128().unwrap() as i64);
+                    let ov = self.builder.ins().icmp(IntCC::Equal, v, lo_c);
+                    let neg = self.builder.ins().ineg(v);
+                    return self.emit_overflow_trap_branch(ov, neg, line);
+                }
+                Some(k) if k.is_unsigned() => {
+                    let z = self.builder.ins().iconst(types::I64, 0);
+                    let ov = self.builder.ins().icmp(IntCC::NotEqual, v, z);
+                    let neg = self.builder.ins().ineg(v);
+                    return self.emit_overflow_trap_branch(ov, neg, line);
+                }
+                _ => {}
+            }
+        }
+        self.builder.ins().ineg(v)
+    }
+
+    pub(super) fn emit_checked_int_div_rem(
+        &mut self,
+        l: Value,
+        r: Value,
+        is_rem: bool,
+        sk: Option<ScalarKind>,
+        proved_no_ov: bool,
+        line: usize,
+    ) -> Value {
+        let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
+        if is_unsigned {
+            return if is_rem {
+                self.builder.ins().urem(l, r)
+            } else {
+                self.builder.ins().udiv(l, r)
+            };
+        }
+        if self.checked_overflow && !proved_no_ov {
+            let ty_min = sk.and_then(|k| k.min_i128()).unwrap_or(i64::MIN as i128) as i64;
+            return self.emit_checked_signed_div_or_rem(l, r, ty_min, is_rem, line);
+        }
+        if is_rem {
+            self.builder.ins().srem(l, r)
+        } else {
+            self.builder.ins().sdiv(l, r)
+        }
+    }
+
+    pub(super) fn emit_checked_int_shift(
+        &mut self,
+        l: Value,
+        r: Value,
+        op: BinOp,
+        sk: Option<ScalarKind>,
+        proved_no_ov: bool,
+        line: usize,
+    ) -> Value {
+        let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
+        let bits = sk.map(|k| k.bit_width()).unwrap_or(64) as i64;
+        if self.checked_overflow && !proved_no_ov {
+            return self.emit_checked_width_shift(l, r, op, is_unsigned, bits, line);
+        }
+        match op {
+            BinOp::Shl => self.builder.ins().ishl(l, r),
+            _ if is_unsigned => self.builder.ins().ushr(l, r),
+            _ => self.builder.ins().sshr(l, r),
+        }
     }
 
     pub(super) fn emit_checked_i64_add(&mut self, l: Value, r: Value, line: usize) -> Value {
@@ -3442,14 +3553,15 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.emit_overflow_trap_branch(ov, neg, line)
     }
 
-    pub(super) fn emit_checked_i64_div_or_rem(
+    pub(super) fn emit_checked_signed_div_or_rem(
         &mut self,
         l: Value,
         r: Value,
+        ty_min: i64,
         is_rem: bool,
         line: usize,
     ) -> Value {
-        let min_c = self.builder.ins().iconst(types::I64, i64::MIN);
+        let min_c = self.builder.ins().iconst(types::I64, ty_min);
         let m1_c = self.builder.ins().iconst(types::I64, -1);
         let is_min = self.builder.ins().icmp(IntCC::Equal, l, min_c);
         let is_m1 = self.builder.ins().icmp(IntCC::Equal, r, m1_c);
@@ -3481,15 +3593,16 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.builder.block_params(merge_b)[0]
     }
 
-    pub(super) fn emit_checked_i64_shift(
+    pub(super) fn emit_checked_width_shift(
         &mut self,
         l: Value,
         r: Value,
         op: BinOp,
         is_unsigned: bool,
+        bits: i64,
         line: usize,
     ) -> Value {
-        let w = self.builder.ins().iconst(types::I64, 64);
+        let w = self.builder.ins().iconst(types::I64, bits);
         let bad = self.builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, r, w);
         let trap_b = self.builder.create_block();
         let ok_b = self.builder.create_block();

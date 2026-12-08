@@ -1163,11 +1163,17 @@ fn try_eval_llvm_overflow_op(
         }
     }
     if rhs.starts_with("call ") && rhs.contains(".with.overflow.i64(") {
-        let bv_op = if rhs.contains("@llvm.sadd.with.overflow.i64(") {
+        let bv_op = if rhs.contains("@llvm.sadd.with.overflow.i64(")
+            || rhs.contains("@llvm.uadd.with.overflow.i64(")
+        {
             "bvadd"
-        } else if rhs.contains("@llvm.ssub.with.overflow.i64(") {
+        } else if rhs.contains("@llvm.ssub.with.overflow.i64(")
+            || rhs.contains("@llvm.usub.with.overflow.i64(")
+        {
             "bvsub"
-        } else if rhs.contains("@llvm.smul.with.overflow.i64(") {
+        } else if rhs.contains("@llvm.smul.with.overflow.i64(")
+            || rhs.contains("@llvm.umul.with.overflow.i64(")
+        {
             "bvmul"
         } else {
             return None;

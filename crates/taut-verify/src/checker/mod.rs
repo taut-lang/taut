@@ -326,6 +326,9 @@ pub fn check_program_with_strict_overflow(
     // FIRST so only kernel-verified `proof fn` theorems are eligible for Layer-3 -> Layer-1
     // bridging (strictly Fail-Closed against broken/unverified proofs!).
     let l3_out = layer3::run_layer3_verification(program, &mut ctx.diagnostics, &mut ctx.proofs);
+    for (ob, rule) in l3_out.kernel_witnesses {
+        ctx.record_farkas_audit(ob, rule);
+    }
     ctx.verified_layer3_proof_fns = Arc::new(l3_out.verified_proof_fns);
 
     ctx.check_all_with_options(program, force_serial, bypass_fn_cache);

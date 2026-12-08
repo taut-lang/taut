@@ -3903,7 +3903,7 @@ impl CheckerCtx {
                     let mut body_mut = mutable_vars.clone();
 
                     match &iter_ty {
-                        TypeExpr::Named { name, args, .. } if name == "Range" => match binding {
+                        TypeExpr::Named { name, .. } if name == "Range" => match binding {
                             ForBinding::Ident(v) => {
                                 if v != "_" {
                                     body_types.insert(v.clone(), named_ty("Int"));

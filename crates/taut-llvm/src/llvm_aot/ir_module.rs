@@ -878,6 +878,9 @@ fn emit_llvm_ir_units_inner(
         ("@llvm.sadd.with.overflow.i64", "declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n"),
         ("@llvm.ssub.with.overflow.i64", "declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)\n"),
         ("@llvm.smul.with.overflow.i64", "declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n"),
+        ("@llvm.uadd.with.overflow.i64", "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)\n"),
+        ("@llvm.usub.with.overflow.i64", "declare { i64, i1 } @llvm.usub.with.overflow.i64(i64, i64)\n"),
+        ("@llvm.umul.with.overflow.i64", "declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)\n"),
         ("@llvm.vector.reduce.add.v16i8", "declare i8 @llvm.vector.reduce.add.v16i8(<16 x i8>)\n"),
     ];
 

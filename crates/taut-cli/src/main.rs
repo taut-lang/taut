@@ -49,6 +49,7 @@ fn run_main() -> ExitCode {
         "targets" => cli::build::cmd_targets(&args[2..]),
         "build-wasm" => cli::build::cmd_build_wasm(&args[2..]),
         "verify-proofs" => cli::check::cmd_verify_proofs(&args[2..]),
+        "audit-completeness" => cli::check::cmd_audit_completeness(&args[2..]),
         "pkg" => cli::pkg::cmd_pkg(&args[2..]),
         "cache" => cli::pkg::cmd_cache(&args[2..]),
         "new" => cli::tools::cmd_new(&args[2..]),
@@ -118,6 +119,8 @@ USAGE:
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
+  taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>]
+                                                  Print exhaustive enum×layer & Scalar×Op capability completeness scorecard
   taut run <file.taut> [--backend auto|jit|aot|mir]
                                                   Verify and execute `main()` via JIT, cached AOT, or pure MIR
   taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--filter <substr>] [-r|--recursive] [--no-leak-check]

@@ -1287,7 +1287,43 @@ fn pillar1d_honest_kernel_certification_zero_placeholders() {
     let unbacked = taut_verify::build_kernel_proof_bundle(&rep.proofs, &[]);
     assert_eq!(unbacked.count, 0);
     assert_eq!(unbacked.certified_l0_obligations, 0);
+    assert_eq!(unbacked.primary_l0_matched, 0);
     assert_eq!(unbacked.uncertified_l0_obligations, unbacked.total_l0_obligations);
+
+    // Regression gate: genuine zero-placeholder 1-to-1 primary L0 certification MUST be >= 95%
+    // across std/math, std/collections/algo, and packages/taut-math-proofs/proof_kernel_ref.
+    for rel in [
+        "std/math/math.taut",
+        "std/collections/algo.taut",
+        "packages/taut-math-proofs/proof_kernel_ref.taut",
+    ] {
+        let p = root.join(rel);
+        let pr = taut_pkg::load_package(&p, taut_pkg::LoadMode::Production)
+            .unwrap_or_else(|e| panic!("load {}: {}", rel, e));
+        taut_verify::begin_proof_recording();
+        let r = taut_verify::check_program(&pr);
+        let sc = taut_verify::end_proof_recording();
+        assert!(r.ok, "{} failed check: {:?}", rel, r.diagnostics);
+        let b = taut_verify::build_kernel_proof_bundle_with_witnesses(
+            &r.proofs,
+            &sc,
+            &r.kernel_witnesses,
+        );
+        assert!(
+            b.primary_l0_matched <= b.total_l0_obligations,
+            "1-to-1 matched count cannot exceed total L0 obligations on {}",
+            rel
+        );
+        let pct = (b.primary_l0_matched as f64) * 100.0 / (b.total_l0_obligations.max(1) as f64);
+        assert!(
+            pct >= 95.0,
+            "{} true 1-to-1 primary L0 certification dropped below 95%: {}/{} ({:.1}%)",
+            rel,
+            b.primary_l0_matched,
+            b.total_l0_obligations,
+            pct
+        );
+    }
 }
 
 #[test]
