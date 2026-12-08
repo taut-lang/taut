@@ -412,11 +412,14 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 self.temp_rc_scopes.pop();
                 Ok(obj)
             }
-            ExprKind::Unary { op, expr } => {
-                let sk = self.scalar_kind_of_expr(expr);
-                let is_flt = self.is_float_expr(expr);
+            ExprKind::Unary { op, expr: inner } => {
+                if *op == UnOp::Neg && matches!(inner.kind, ExprKind::Int(n) if n == i64::MIN) {
+                    return Ok(self.builder.ins().iconst(types::I64, i64::MIN));
+                }
+                let sk = self.scalar_kind_of_expr(inner);
+                let is_flt = self.is_float_expr(inner);
                 let mut temps = Vec::new();
-                let v = self.lower_expr_borrowed(expr, &mut temps)?;
+                let v = self.lower_expr_borrowed(inner, &mut temps)?;
                 if self.terminated {
                     return Ok(v);
                 }
@@ -437,7 +440,15 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             let neg = self.builder.ins().fneg(fv);
                             Ok(self.builder.ins().bitcast(types::I64, MemFlags::new(), neg))
                         } else {
-                            let neg = self.builder.ins().ineg(v);
+                            let is_i64_signed = matches!(sk, None | Some(ScalarKind::I64));
+                            let neg = if self.checked_overflow
+                                && is_i64_signed
+                                && !self.is_op_proved_no_overflow(expr.id)
+                            {
+                                self.emit_checked_i64_neg(v, expr.span.line)
+                            } else {
+                                self.builder.ins().ineg(v)
+                            };
                             Ok(if let Some(k) = sk { self.normalize_scalar(neg, k) } else { neg })
                         }
                     }
@@ -785,18 +796,40 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     return Ok(v);
                 }
                 let is_unsigned = eff_sk.is_some_and(|k| k.is_unsigned());
-                let is_signed_narrow = matches!(eff_sk, Some(ScalarKind::I8 | ScalarKind::I16 | ScalarKind::I32));
+                let is_i64_signed = matches!(eff_sk, None | Some(ScalarKind::I64));
+                let is_proved_no_ov = self.is_op_proved_no_overflow(expr.id);
+                let emit_checked_i64 = self.checked_overflow && !is_proved_no_ov && is_i64_signed;
                 let is_cmp = matches!(
                     op,
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                 );
                 let v = match op {
-                    BinOp::Add => self.builder.ins().iadd(l, r),
-                    BinOp::Sub => self.builder.ins().isub(l, r),
-                    BinOp::Mul => self.builder.ins().imul(l, r),
+                    BinOp::Add => {
+                        if emit_checked_i64 {
+                            self.emit_checked_i64_add(l, r, expr.span.line)
+                        } else {
+                            self.builder.ins().iadd(l, r)
+                        }
+                    }
+                    BinOp::Sub => {
+                        if emit_checked_i64 {
+                            self.emit_checked_i64_sub(l, r, expr.span.line)
+                        } else {
+                            self.builder.ins().isub(l, r)
+                        }
+                    }
+                    BinOp::Mul => {
+                        if emit_checked_i64 {
+                            self.emit_checked_i64_mul(l, r, expr.span.line)
+                        } else {
+                            self.builder.ins().imul(l, r)
+                        }
+                    }
                     BinOp::Div => {
                         if is_unsigned {
                             self.builder.ins().udiv(l, r)
+                        } else if emit_checked_i64 {
+                            self.emit_checked_i64_div_or_rem(l, r, false, expr.span.line)
                         } else {
                             self.builder.ins().sdiv(l, r)
                         }
@@ -804,6 +837,8 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     BinOp::Mod => {
                         if is_unsigned {
                             self.builder.ins().urem(l, r)
+                        } else if emit_checked_i64 {
+                            self.emit_checked_i64_div_or_rem(l, r, true, expr.span.line)
                         } else {
                             self.builder.ins().srem(l, r)
                         }
@@ -811,12 +846,26 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     BinOp::BitAnd => self.builder.ins().band(l, r),
                     BinOp::BitOr => self.builder.ins().bor(l, r),
                     BinOp::BitXor => self.builder.ins().bxor(l, r),
-                    BinOp::Shl => self.builder.ins().ishl(l, r),
-                    BinOp::Shr => {
-                        if is_signed_narrow {
-                            self.builder.ins().sshr(l, r)
+                    BinOp::Shl => {
+                        if self.checked_overflow
+                            && !is_proved_no_ov
+                            && matches!(eff_sk, None | Some(ScalarKind::I64 | ScalarKind::U64))
+                        {
+                            self.emit_checked_i64_shift(l, r, BinOp::Shl, is_unsigned, expr.span.line)
                         } else {
+                            self.builder.ins().ishl(l, r)
+                        }
+                    }
+                    BinOp::Shr => {
+                        if self.checked_overflow
+                            && !is_proved_no_ov
+                            && matches!(eff_sk, None | Some(ScalarKind::I64 | ScalarKind::U64))
+                        {
+                            self.emit_checked_i64_shift(l, r, BinOp::Shr, is_unsigned, expr.span.line)
+                        } else if is_unsigned {
                             self.builder.ins().ushr(l, r)
+                        } else {
+                            self.builder.ins().sshr(l, r)
                         }
                     }
                     BinOp::Eq => {

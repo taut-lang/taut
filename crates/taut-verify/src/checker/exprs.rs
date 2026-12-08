@@ -1,6 +1,388 @@
 use super::*;
 
+pub(super) fn scalar_int_bounds_and_bits(sk: Option<ScalarKind>) -> (i128, i128, i128, bool) {
+    match sk {
+        Some(ScalarKind::I8) => (i8::MIN as i128, i8::MAX as i128, 8, false),
+        Some(ScalarKind::I16) => (i16::MIN as i128, i16::MAX as i128, 16, false),
+        Some(ScalarKind::I32) => (i32::MIN as i128, i32::MAX as i128, 32, false),
+        Some(ScalarKind::U8) => (0, u8::MAX as i128, 8, true),
+        Some(ScalarKind::U16) => (0, u16::MAX as i128, 16, true),
+        Some(ScalarKind::U32) => (0, u32::MAX as i128, 32, true),
+        Some(ScalarKind::U64) => (0, u64::MAX as i128, 64, true),
+        _ => (i64::MIN as i128, i64::MAX as i128, 64, false),
+    }
+}
+
+fn binop_sym(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        _ => "op",
+    }
+}
+
+fn fmt_smt_i128(v: i128) -> String {
+    if v < 0 {
+        format!("(- {})", v.unsigned_abs())
+    } else {
+        v.to_string()
+    }
+}
+
 impl CheckerCtx {
+    pub(super) fn smt_proves_int_bounds(
+        &self,
+        expr: &Expr,
+        lo: i128,
+        hi: i128,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) -> bool {
+        let mut q = self.new_smt_query();
+        self.declare_query_vars(&mut q, smt_int_vars);
+        for v in smt_int_vars {
+            if let Some(ai) = env.ints.get(v) {
+                if ai.interval.min > i128::MIN / 4 {
+                    q.premises.push(format!("(>= {} {})", v, fmt_smt_i128(ai.interval.min)));
+                }
+                if ai.interval.max < i128::MAX / 4 {
+                    q.premises.push(format!("(<= {} {})", v, fmt_smt_i128(ai.interval.max)));
+                }
+            }
+        }
+        for (p, s) in smt_premises {
+            let _ = q.add_premise_expr(p, s);
+        }
+        let Ok(enc) = q.encode_expr(expr, &BTreeMap::new()) else {
+            return false;
+        };
+        q.goal = format!(
+            "(and (>= {} {}) (<= {} {}))",
+            enc,
+            fmt_smt_i128(lo),
+            enc,
+            fmt_smt_i128(hi)
+        );
+        matches!(q.solve(), SmtOutcome::Proved)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_shift_count_safety(
+        &mut self,
+        node_id: NodeId,
+        op: BinOp,
+        right: &Expr,
+        sk: Option<ScalarKind>,
+        ty_dep: bool,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        span: Span,
+    ) {
+        if cur_fn.is_ghost || self.in_ghost {
+            return;
+        }
+        let (_, _, bits, _) = scalar_int_bounds_and_bits(sk);
+        let r_iv = env.eval_abs_int(right, None).interval;
+        if r_iv.max < 0 || r_iv.min >= bits {
+            self.diagnostics.push(Diagnostic {
+                code: "E0412".into(),
+                message: format!(
+                    "shift count out of range in `{}` for {}-bit integer (must satisfy `0 <= shift < {}`)",
+                    binop_sym(op),
+                    bits,
+                    bits
+                ),
+                span,
+                notes: vec![format!(
+                    "mask or refine the shift amount to `0 <= shift < {}` to prevent undefined behavior",
+                    bits
+                )],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        let ge0 = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Ge,
+                left: Box::new(right.clone()),
+                right: Box::new(Expr {
+                    kind: ExprKind::Int(0),
+                    span: right.span,
+                    id: Default::default(),
+                }),
+            },
+            span: right.span,
+            id: Default::default(),
+        };
+        let ltw = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Lt,
+                left: Box::new(right.clone()),
+                right: Box::new(Expr {
+                    kind: ExprKind::Int(bits as i64),
+                    span: right.span,
+                    id: Default::default(),
+                }),
+            },
+            span: right.span,
+            id: Default::default(),
+        };
+        let l0_ok = (r_iv.min >= 0 && r_iv.max < bits)
+            || (matches!(env.check_predicate(&ge0, None), L0Result::Proved)
+                && matches!(env.check_predicate(&ltw, None), L0Result::Proved));
+        if l0_ok {
+            self.record_proved_no_overflow(node_id, ty_dep);
+            return;
+        }
+        if self.strict_overflow {
+            if self.smt_proves_int_bounds(right, 0, bits - 1, env, smt_int_vars, smt_premises) {
+                self.record_proved_no_overflow(node_id, ty_dep);
+                self.proofs.push(ProofRecord {
+                    obligation: format!("shift count in 0..{} for `{}`", bits, binop_sym(op)),
+                    tier: ProofTier::L1Smt,
+                    span,
+                });
+            } else {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "potential out-of-range shift count in `{}` for {}-bit integer (not proved `0 <= shift < {}`)",
+                        binop_sym(op),
+                        bits,
+                        bits
+                    ),
+                    span,
+                    notes: vec![format!(
+                        "refine shift amount with `where self >= 0 && self < {}` or guard before shifting",
+                        bits
+                    )],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_signed_div_overflow_safety(
+        &mut self,
+        node_id: NodeId,
+        left: &Expr,
+        right: &Expr,
+        sk: Option<ScalarKind>,
+        ty_dep: bool,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        span: Span,
+    ) {
+        if cur_fn.is_ghost || self.in_ghost {
+            return;
+        }
+        let (ty_min, _, bits, is_unsigned) = scalar_int_bounds_and_bits(sk);
+        if is_unsigned {
+            self.record_proved_no_overflow(node_id, ty_dep);
+            return;
+        }
+        let l_iv = env.eval_abs_int(left, None).interval;
+        let r_iv = env.eval_abs_int(right, None).interval;
+        if l_iv.min == ty_min && l_iv.max == ty_min && r_iv.min == -1 && r_iv.max == -1 {
+            self.diagnostics.push(Diagnostic {
+                code: "E0412".into(),
+                message: format!(
+                    "signed {}-bit division/modulo overflow (`{} / -1`)",
+                    bits, ty_min
+                ),
+                span,
+                notes: vec![format!(
+                    "guard against `lhs == {} && rhs == -1` to prevent signed division trap/UB",
+                    ty_min
+                )],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        if l_iv.min > ty_min || r_iv.min >= 0 || r_iv.max < -1 {
+            self.record_proved_no_overflow(node_id, ty_dep);
+            return;
+        }
+        if self.strict_overflow {
+            let mut q = self.new_smt_query();
+            self.declare_query_vars(&mut q, smt_int_vars);
+            for v in smt_int_vars {
+                if let Some(ai) = env.ints.get(v) {
+                    if ai.interval.min > i128::MIN / 4 {
+                        q.premises.push(format!("(>= {} {})", v, fmt_smt_i128(ai.interval.min)));
+                    }
+                    if ai.interval.max < i128::MAX / 4 {
+                        q.premises.push(format!("(<= {} {})", v, fmt_smt_i128(ai.interval.max)));
+                    }
+                }
+            }
+            for (p, s) in smt_premises {
+                let _ = q.add_premise_expr(p, s);
+            }
+            let proved = match (
+                q.encode_expr(left, &BTreeMap::new()),
+                q.encode_expr(right, &BTreeMap::new()),
+            ) {
+                (Ok(le), Ok(re)) => {
+                    q.goal = format!("(or (> {} {}) (not (= {} (- 1))))", le, fmt_smt_i128(ty_min), re);
+                    matches!(q.solve(), SmtOutcome::Proved)
+                }
+                _ => false,
+            };
+            if proved {
+                self.record_proved_no_overflow(node_id, ty_dep);
+                self.proofs.push(ProofRecord {
+                    obligation: "signed division/modulo != MIN / -1".into(),
+                    tier: ProofTier::L1Smt,
+                    span,
+                });
+            } else {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "potential signed {}-bit division/modulo overflow (`lhs == {} && rhs == -1` not excluded)",
+                        bits, ty_min
+                    ),
+                    span,
+                    notes: vec![format!(
+                        "constrain dividend `> {}` or divisor `> 0` / `!= -1`",
+                        ty_min
+                    )],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_signed_neg_overflow_safety(
+        &mut self,
+        node_id: NodeId,
+        inner: &Expr,
+        sk: Option<ScalarKind>,
+        ty_dep: bool,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        span: Span,
+    ) {
+        if cur_fn.is_ghost || self.in_ghost {
+            return;
+        }
+        // Negative literal `-9223372036854775808` is lexed as `Unary(Neg, Int(i64::MIN))`;
+        // it represents the literal value `i64::MIN` itself, not a runtime negation of `i64::MIN`.
+        if matches!(inner.kind, ExprKind::Int(n) if n == i64::MIN) {
+            self.record_proved_no_overflow(node_id, ty_dep);
+            return;
+        }
+        let (ty_min, ty_max, bits, is_unsigned) = scalar_int_bounds_and_bits(sk);
+        if is_unsigned {
+            return;
+        }
+        let v_iv = env.eval_abs_int(inner, None).interval;
+        if v_iv.min == ty_min && v_iv.max == ty_min {
+            self.diagnostics.push(Diagnostic {
+                code: "E0412".into(),
+                message: format!("signed {}-bit negation overflow (`-({})`)", bits, ty_min),
+                span,
+                notes: vec![format!("require operand `> {}` before unary negation", ty_min)],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        if v_iv.min > ty_min {
+            self.record_proved_no_overflow(node_id, ty_dep);
+            return;
+        }
+        if self.strict_overflow {
+            if self.smt_proves_int_bounds(inner, ty_min + 1, ty_max, env, smt_int_vars, smt_premises) {
+                self.record_proved_no_overflow(node_id, ty_dep);
+                self.proofs.push(ProofRecord {
+                    obligation: format!("signed negation != {}", ty_min),
+                    tier: ProofTier::L1Smt,
+                    span,
+                });
+            } else {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "potential signed {}-bit negation overflow (operand not proved `> {}`)",
+                        bits, ty_min
+                    ),
+                    span,
+                    notes: vec![format!("refine operand with `where self > {}`", ty_min)],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_strict_binop_overflow(
+        &mut self,
+        node_id: NodeId,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        sk: Option<ScalarKind>,
+        ty_dep: bool,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        span: Span,
+    ) {
+        if !self.strict_overflow || cur_fn.is_ghost || self.in_ghost {
+            return;
+        }
+        let (ty_min, ty_max, bits, _) = scalar_int_bounds_and_bits(sk);
+        let synth = Expr {
+            kind: ExprKind::Binary {
+                op,
+                left: Box::new(left.clone()),
+                right: Box::new(right.clone()),
+            },
+            span,
+            id: Default::default(),
+        };
+        if self.smt_proves_int_bounds(&synth, ty_min, ty_max, env, smt_int_vars, smt_premises) {
+            self.record_proved_no_overflow(node_id, ty_dep);
+            self.proofs.push(ProofRecord {
+                obligation: format!("overflow-free `{}` within {}-bit bounds", binop_sym(op), bits),
+                tier: ProofTier::L1Smt,
+                span,
+            });
+        } else {
+            self.diagnostics.push(Diagnostic {
+                code: "E0412".into(),
+                message: format!(
+                    "potential {}-bit integer overflow in `{}` (not proved within `{}..={}`)",
+                    bits,
+                    binop_sym(op),
+                    ty_min,
+                    ty_max
+                ),
+                span,
+                notes: vec![
+                    "tighten refinement bounds (e.g. `where self >= ... && self <= ...`) or use `wrapping_add`/`wrapping_sub`/`wrapping_mul` for explicit modular arithmetic".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+
     pub(super) fn record_hir_method_call(
         &mut self,
         expr: &Expr,
@@ -337,38 +719,53 @@ impl CheckerCtx {
                         } else if l_int
                             && r_int
                             && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                            && prove_binop_no_overflow(*op, left, right, l_sk.or(r_sk), env)
                         {
                             let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
                                 || self.type_depends_on_active_tparam(&rt);
-                            self.record_proved_no_overflow(expr.id, ty_dep);
-                            if let Some(rule) = self.try_audit_overflow_farkas(
-                                *op,
-                                left,
-                                right,
-                                l_sk.or(r_sk),
-                                env,
-                            ) {
-                                self.record_farkas_audit(
-                                    format!("overflow-free `{:?}` (nsw)", op),
-                                    rule,
-                                );
-                            }
-                            if let Some(sk) = l_sk.or(r_sk) {
-                                if sk != ScalarKind::I64 {
-                                    if let Some(bv_rule) = self.try_audit_bv_bounds_kernel(
-                                        *op,
-                                        left,
-                                        right,
-                                        Some(sk),
-                                        env,
-                                    ) {
-                                        self.record_farkas_audit(
-                                            format!("BV no-wrap `{:?}` ({})", op, sk.canonical_name()),
-                                            bv_rule,
-                                        );
+                            if prove_binop_no_overflow(*op, left, right, l_sk.or(r_sk), env) {
+                                self.record_proved_no_overflow(expr.id, ty_dep);
+                                if let Some(rule) = self.try_audit_overflow_farkas(
+                                    *op,
+                                    left,
+                                    right,
+                                    l_sk.or(r_sk),
+                                    env,
+                                ) {
+                                    self.record_farkas_audit(
+                                        format!("overflow-free `{:?}` (nsw)", op),
+                                        rule,
+                                    );
+                                }
+                                if let Some(sk) = l_sk.or(r_sk) {
+                                    if sk != ScalarKind::I64 {
+                                        if let Some(bv_rule) = self.try_audit_bv_bounds_kernel(
+                                            *op,
+                                            left,
+                                            right,
+                                            Some(sk),
+                                            env,
+                                        ) {
+                                            self.record_farkas_audit(
+                                                format!("BV no-wrap `{:?}` ({})", op, sk.canonical_name()),
+                                                bv_rule,
+                                            );
+                                        }
                                     }
                                 }
+                            } else {
+                                self.check_strict_binop_overflow(
+                                    expr.id,
+                                    *op,
+                                    left,
+                                    right,
+                                    l_sk.or(r_sk),
+                                    ty_dep,
+                                    cur_fn,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    expr.span,
+                                );
                             }
                         }
                     }
@@ -395,21 +792,36 @@ impl CheckerCtx {
                                 notes: vec!["convert explicitly with `as` cast".into()],
                                 counterexample: BTreeMap::new(),
                             });
-                        } else if l_int
-                            && r_int
-                            && matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::Shr)
-                        {
-                            if let Some(bv_rule) = self.try_audit_bv_bounds_kernel(
-                                *op,
-                                left,
-                                right,
-                                l_sk.or(r_sk),
-                                env,
-                            ) {
-                                self.record_farkas_audit(
-                                    format!("BV bitwise bounds `{:?}`", op),
-                                    bv_rule,
+                        } else if l_int && r_int {
+                            if matches!(op, BinOp::Shl | BinOp::Shr) {
+                                let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
+                                    || self.type_depends_on_active_tparam(&rt);
+                                self.check_shift_count_safety(
+                                    expr.id,
+                                    *op,
+                                    right,
+                                    l_sk.or(r_sk),
+                                    ty_dep,
+                                    cur_fn,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    expr.span,
                                 );
+                            }
+                            if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::Shr) {
+                                if let Some(bv_rule) = self.try_audit_bv_bounds_kernel(
+                                    *op,
+                                    left,
+                                    right,
+                                    l_sk.or(r_sk),
+                                    env,
+                                ) {
+                                    self.record_farkas_audit(
+                                        format!("BV bitwise bounds `{:?}`", op),
+                                        bv_rule,
+                                    );
+                                }
                             }
                         }
                     }
@@ -523,6 +935,20 @@ impl CheckerCtx {
                             span: expr.span,
                         });
                     }
+                    let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
+                        || self.type_depends_on_active_tparam(&rt);
+                    self.check_signed_div_overflow_safety(
+                        expr.id,
+                        left,
+                        right,
+                        l_sk.or(r_sk),
+                        ty_dep,
+                        cur_fn,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        expr.span,
+                    );
                 }
             }
             ExprKind::Quantifier {
@@ -586,6 +1012,20 @@ impl CheckerCtx {
                             var_types,
                             mutable_vars,
                             active_mutate,
+                            expr.span,
+                        );
+                    } else if self.is_int_ty(&raw_it) && !self.is_float_ty(&raw_it) {
+                        let sk = self.scalar_kind_of_ty(&raw_it);
+                        let ty_dep = self.type_depends_on_active_tparam(&raw_it);
+                        self.check_signed_neg_overflow_safety(
+                            expr.id,
+                            inner,
+                            sk,
+                            ty_dep,
+                            cur_fn,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
                             expr.span,
                         );
                     }

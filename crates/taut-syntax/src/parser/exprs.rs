@@ -401,6 +401,16 @@ impl Parser {
                 let start = self.bump().span;
                 let expr = self.parse_unary()?;
                 let span = start.merge(expr.span);
+                // Fold `-9223372036854775808` (whose unsigned magnitude lexes as `Int(i64::MIN)`)
+                // directly into `ExprKind::Int(i64::MIN)` so L0, SMT, MIR, JIT, and LLVM all see
+                // the exact negative literal `-2^63` instead of `-(-2^63) == +2^63`!
+                if matches!(expr.kind, ExprKind::Int(n) if n == i64::MIN) {
+                    return Ok(Expr {
+                        kind: ExprKind::Int(i64::MIN),
+                        span,
+                        id: Default::default(),
+                    });
+                }
                 Ok(Expr {
                     kind: ExprKind::Unary {
                         op: UnOp::Neg,

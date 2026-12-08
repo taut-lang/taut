@@ -397,7 +397,7 @@ impl<'a> WasmFnEmitter<'a> {
                         (WasmTy::I64, AssignOp::BitOrSet) => self.code.push(0x84), // i64.or
                         (WasmTy::I64, AssignOp::BitXorSet) => self.code.push(0x85), // i64.xor
                         (WasmTy::I64, AssignOp::ShlSet) => self.code.push(0x86), // i64.shl
-                        (WasmTy::I64, AssignOp::ShrSet) => self.code.push(0x88), // i64.shr_u
+                        (WasmTy::I64, AssignOp::ShrSet) => self.code.push(0x87), // i64.shr_s
                         (WasmTy::F32, AssignOp::AddSet) => self.code.push(0x92),
                         (WasmTy::F32, AssignOp::SubSet) => self.code.push(0x93),
                         (WasmTy::F32, AssignOp::MulSet) => self.code.push(0x94),
@@ -596,7 +596,7 @@ impl<'a> WasmFnEmitter<'a> {
                     (WasmTy::I64, BinOp::BitOr) => { self.code.push(0x84); Ok(WasmTy::I64) }
                     (WasmTy::I64, BinOp::BitXor) => { self.code.push(0x85); Ok(WasmTy::I64) }
                     (WasmTy::I64, BinOp::Shl) => { self.code.push(0x86); Ok(WasmTy::I64) }
-                    (WasmTy::I64, BinOp::Shr) => { self.code.push(0x88); Ok(WasmTy::I64) }
+                    (WasmTy::I64, BinOp::Shr) => { self.code.push(0x87); Ok(WasmTy::I64) }
                     (WasmTy::I64, BinOp::Eq) => { self.code.extend_from_slice(&[0x51, 0xAD]); Ok(WasmTy::I64) }
                     (WasmTy::I64, BinOp::Ne) => { self.code.extend_from_slice(&[0x52, 0xAD]); Ok(WasmTy::I64) }
                     (WasmTy::I64, BinOp::Lt) => { self.code.extend_from_slice(&[0x53, 0xAD]); Ok(WasmTy::I64) }

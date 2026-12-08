@@ -1134,6 +1134,61 @@ fn parse_llvm_direct_call(
     Ok(Some((sym, args)))
 }
 
+fn is_llvm_overflow_trap_block(blocks: &BTreeMap<String, Vec<String>>, lbl: &str) -> bool {
+    let Some(lines) = blocks.get(lbl) else {
+        return false;
+    };
+    let has_trap = lines
+        .iter()
+        .any(|l| l.contains("@taut_rt_overflow_trap("));
+    let ends_unreach = lines.last().is_some_and(|l| l.trim() == "unreachable");
+    has_trap && ends_unreach
+}
+
+fn try_eval_llvm_overflow_op(
+    rhs: &str,
+    regs: &BTreeMap<String, BvExpr>,
+) -> Option<Result<BvExpr, String>> {
+    if let Some(rest) = rhs.strip_prefix("extractvalue ") {
+        // `extractvalue { i64, i1 } %tup, 0` or `, 1`
+        let comma = rest.rfind(',')?;
+        let idx_str = rest[comma + 1..].trim();
+        let before = rest[..comma].trim();
+        let tup_tok = before.split_whitespace().last()?;
+        if idx_str == "0" {
+            return Some(parse_llvm_operand(tup_tok, regs));
+        }
+        if idx_str == "1" {
+            return Some(Ok(BvExpr::Const(0)));
+        }
+    }
+    if rhs.starts_with("call ") && rhs.contains(".with.overflow.i64(") {
+        let bv_op = if rhs.contains("@llvm.sadd.with.overflow.i64(") {
+            "bvadd"
+        } else if rhs.contains("@llvm.ssub.with.overflow.i64(") {
+            "bvsub"
+        } else if rhs.contains("@llvm.smul.with.overflow.i64(") {
+            "bvmul"
+        } else {
+            return None;
+        };
+        let open = rhs.find('(')?;
+        let close = rhs.rfind(')')?;
+        let arg_str = &rhs[open + 1..close];
+        let parts: Vec<&str> = arg_str.split(',').map(|s| s.trim()).collect();
+        if parts.len() == 2 {
+            let a_tok = parts[0].split_whitespace().nth(1)?;
+            let b_tok = parts[1].split_whitespace().nth(1)?;
+            return Some((|| {
+                let a = parse_llvm_operand(a_tok, regs)?;
+                let b = parse_llvm_operand(b_tok, regs)?;
+                Ok(BvExpr::Bin(bv_op, Box::new(a), Box::new(b)))
+            })());
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_llvm_block(
     llvm_fns: &BTreeMap<String, TvLlvmFn>,
@@ -1245,6 +1300,18 @@ fn eval_llvm_block(
             let e_lbl = parts[2]
                 .strip_prefix("label %")
                 .ok_or_else(|| format!("bad br target `{}`", parts[2]))?;
+            if is_llvm_overflow_trap_block(blocks, t_lbl) && !is_llvm_overflow_trap_block(blocks, e_lbl) {
+                prev_label_owned = Some(cur_label);
+                cur_label = e_lbl.to_string();
+                depth += 1;
+                continue 'cfg;
+            }
+            if is_llvm_overflow_trap_block(blocks, e_lbl) && !is_llvm_overflow_trap_block(blocks, t_lbl) {
+                prev_label_owned = Some(cur_label);
+                cur_label = t_lbl.to_string();
+                depth += 1;
+                continue 'cfg;
+            }
             if let BvExpr::Const(v) = c {
                 let tgt = if v != 0 { t_lbl } else { e_lbl }.to_string();
                 prev_label_owned = Some(cur_label);
@@ -1366,6 +1433,10 @@ fn eval_llvm_block(
         if let Some((lhs_raw, rhs_raw)) = line.split_once(" = ") {
             let dst = lhs_raw.trim().to_string();
             let rhs = rhs_raw.trim();
+            if let Some(ov_res) = try_eval_llvm_overflow_op(rhs, &regs) {
+                regs.insert(dst, ov_res?);
+                continue;
+            }
             if rhs.starts_with("alloca ") {
                 mem.ptr_map.insert(dst.clone(), (dst.clone(), 0));
                 mem.slots.entry(dst).or_insert(BvExpr::Const(0));
@@ -2797,6 +2868,32 @@ fn eval_llvm_segment_block(
             let cond_bv = parse_llvm_operand(parts[0], &regs)?.simplify();
             let t_lbl = parts[1].strip_prefix("label %").ok_or("bad then label")?.to_string();
             let e_lbl = parts[2].strip_prefix("label %").ok_or("bad else label")?.to_string();
+            if stop_label != Some("__HEADER_COND__") {
+                if is_llvm_overflow_trap_block(blocks, &t_lbl) && !is_llvm_overflow_trap_block(blocks, &e_lbl) {
+                    return eval_llvm_segment_block(
+                        llvm_fns,
+                        blocks,
+                        &e_lbl,
+                        stop_label,
+                        break_label,
+                        regs,
+                        mem,
+                        depth + 1,
+                    );
+                }
+                if is_llvm_overflow_trap_block(blocks, &e_lbl) && !is_llvm_overflow_trap_block(blocks, &t_lbl) {
+                    return eval_llvm_segment_block(
+                        llvm_fns,
+                        blocks,
+                        &t_lbl,
+                        stop_label,
+                        break_label,
+                        regs,
+                        mem,
+                        depth + 1,
+                    );
+                }
+            }
             if stop_label == Some("__HEADER_COND__") {
                 return Ok(LlvmSegOut {
                     did_break: BvExpr::Const(0),
@@ -2895,6 +2992,10 @@ fn eval_llvm_segment_block(
         if let Some((lhs, rhs)) = line.split_once(" = ") {
             let dst = lhs.trim().to_string();
             let rhs = rhs.trim();
+            if let Some(ov_res) = try_eval_llvm_overflow_op(rhs, &regs) {
+                regs.insert(dst, ov_res?);
+                continue;
+            }
             if rhs.starts_with("alloca ") {
                 mem.ptr_map.insert(dst.clone(), (dst.clone(), 0));
                 mem.slots.entry(dst).or_insert(BvExpr::Const(0));
@@ -4053,8 +4154,16 @@ pub fn main() Int {
         );
 
         // 2. Fault Injection #1: corrupt `sub` -> `add` inside `abs_diff` -> MUST FAIL CLOSED with counterexample!
-        let bad_ir = ir.replacen("sub i64", "add i64", 1);
-        assert_ne!(bad_ir, ir, "expected to inject fault into sub i64");
+        let bad_ir = if ir.contains("call { i64, i1 } @llvm.ssub.with.overflow.i64(") {
+            ir.replacen(
+                "call { i64, i1 } @llvm.ssub.with.overflow.i64(",
+                "call { i64, i1 } @llvm.sadd.with.overflow.i64(",
+                1,
+            )
+        } else {
+            ir.replacen("sub i64", "add i64", 1)
+        };
+        assert_ne!(bad_ir, ir, "expected to inject fault into sub i64 / ssub.with.overflow");
         let rep_bad = validate_program_lowering(&prog, &bad_ir).expect("run TV on corrupted IR");
         assert!(
             !rep_bad.ok && rep_bad.failed >= 1,
@@ -4182,11 +4291,16 @@ pub fn main() Int {
             rep_bad
         );
 
-        // Fault injection #2: corrupt unbounded loop body (`add i64` -> `sub i64` inside `unbounded_sum`) -> MUST be caught!
+        // Fault injection #2: corrupt unbounded loop body (`add` -> `sub` inside `unbounded_sum`) -> MUST be caught!
         let unb_start = ir.find("@taut_fn_unbounded_sum").expect("unbounded_sum in IR");
         let (head, tail) = ir.split_at(unb_start);
-        let bad_unb_ir = format!("{}{}", head, tail.replacen("add i64", "sub i64", 1));
-        assert_ne!(bad_unb_ir, ir, "expected add i64 in unbounded_sum");
+        let bad_tail = if tail.contains("@llvm.sadd.with.overflow.i64(") {
+            tail.replacen("@llvm.sadd.with.overflow.i64(", "@llvm.ssub.with.overflow.i64(", 1)
+        } else {
+            tail.replacen("add i64", "sub i64", 1)
+        };
+        let bad_unb_ir = format!("{}{}", head, bad_tail);
+        assert_ne!(bad_unb_ir, ir, "expected add i64 / sadd.with.overflow in unbounded_sum");
         let rep_bad_unb = validate_program_lowering(&prog, &bad_unb_ir).expect("run TV on buggy unbounded loop");
         assert!(
             !rep_bad_unb.ok
@@ -4196,6 +4310,41 @@ pub fn main() Int {
                     .any(|f| f.fn_name == "unbounded_sum" && matches!(f.status, TvStatus::Mismatch { .. })),
             "unbounded loop body miscompilation MUST be caught as Mismatch: {:?}",
             rep_bad_unb
+        );
+    }
+
+    #[test]
+    fn translation_validation_proves_signed_arithmetic_shr_and_catches_lshr_bug() {
+        let src = r#"
+pub pure fn signed_shr_const(x Int) Int {
+    x >> 3
+}
+
+pub pure fn signed_shr_masked(x Int, k Int) Int {
+    x >> (k & 63)
+}
+
+pub fn main() Int {
+    signed_shr_const(-16) + signed_shr_masked(-32, 2)
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let ir = emit_llvm_ir_with_options(&prog, false).expect("emit llvm ir");
+        assert!(ir.contains("ashr i64"), "signed Int `>>` MUST emit `ashr i64`, got:\n{}", ir);
+        let rep = validate_program_lowering(&prog, &ir).expect("run TV");
+        assert!(rep.ok, "signed `>>` lowering MUST prove QF_BV equivalent: {:?}", rep);
+        for fname in ["signed_shr_const", "signed_shr_masked"] {
+            let r = rep.functions.iter().find(|f| f.fn_name == fname).expect(fname);
+            assert_eq!(r.status, TvStatus::ProvedEquivalent, "expected {} proved: {:?}", fname, r);
+        }
+        // Fault injection: corrupt `ashr i64` -> `lshr i64` (the old P0 bug!) -> MUST be caught!
+        let bad_ir = ir.replacen("ashr i64", "lshr i64", 1);
+        assert_ne!(bad_ir, ir);
+        let rep_bad = validate_program_lowering(&prog, &bad_ir).expect("run TV on lshr bug");
+        assert!(
+            !rep_bad.ok && rep_bad.failed >= 1,
+            "corrupting signed `ashr` to unsigned `lshr` MUST be caught as Mismatch: {:?}",
+            rep_bad
         );
     }
 

@@ -2084,9 +2084,12 @@ impl<'a> LlvmFnGen<'a> {
                 self.temp_rc_scopes.pop();
                 Ok(obj)
             }
-            ExprKind::Unary { op, expr } => {
+            ExprKind::Unary { op, expr: inner } => {
                 if *op == UnOp::Neg {
-                    if let ExprKind::Float(x) = expr.kind {
+                    if matches!(inner.kind, ExprKind::Int(n) if n == i64::MIN) {
+                        return Ok("-9223372036854775808".to_string());
+                    }
+                    if let ExprKind::Float(x) = inner.kind {
                         if matches!(
                             expected_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)),
                             Some(ScalarKind::F32 | ScalarKind::F16 | ScalarKind::BF16)
@@ -2095,10 +2098,10 @@ impl<'a> LlvmFnGen<'a> {
                         }
                     }
                 }
-                let sk = self.scalar_kind_of_expr(expr);
-                let is_flt = self.is_float_expr(expr);
+                let sk = self.scalar_kind_of_expr(inner);
+                let is_flt = self.is_float_expr(inner);
                 let mut temps = Vec::new();
-                let v = self.lower_expr_borrowed(expr, &mut temps)?;
+                let v = self.lower_expr_borrowed(inner, &mut temps)?;
                 if self.terminated {
                     return Ok("0".into());
                 }
@@ -2125,7 +2128,22 @@ impl<'a> LlvmFnGen<'a> {
                                 fv, v, nf, fv, r, nf
                             ));
                         } else {
-                            self.code.push_str(&format!("  {} = sub i64 0, {}\n", r, v));
+                            let is_i64_signed = matches!(sk, None | Some(ScalarKind::I64));
+                            let is_proved_no_ov = self.is_op_proved_no_overflow(expr.id);
+                            if self.checked_overflow && !is_proved_no_ov && is_i64_signed {
+                                let ov_tup = self.fresh_tmp();
+                                let ov_bit = self.fresh_tmp();
+                                let ok_lbl = self.fresh_lbl("neg_ok");
+                                let trap_lbl = self.fresh_lbl("neg_trap");
+                                self.code.push_str(&format!(
+                                    "  {} = call {{ i64, i1 }} @llvm.ssub.with.overflow.i64(i64 0, i64 {})\n  {} = extractvalue {{ i64, i1 }} {}, 1\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n  {} = extractvalue {{ i64, i1 }} {}, 0\n",
+                                    ov_tup, v, ov_bit, ov_tup, ov_bit, trap_lbl, ok_lbl, trap_lbl, expr.span.line, ok_lbl, r, ov_tup
+                                ));
+                            } else if is_proved_no_ov && is_i64_signed {
+                                self.code.push_str(&format!("  {} = sub nsw i64 0, {}\n", r, v));
+                            } else {
+                                self.code.push_str(&format!("  {} = sub i64 0, {}\n", r, v));
+                            }
                             if let Some(k) = sk {
                                 return Ok(self.normalize_scalar(&r, k));
                             }
@@ -2467,7 +2485,6 @@ impl<'a> LlvmFnGen<'a> {
                     return Ok(res);
                 }
                 let is_unsigned = eff_sk.is_some_and(|k| k.is_unsigned());
-                let is_signed_narrow = matches!(eff_sk, Some(ScalarKind::I8 | ScalarKind::I16 | ScalarKind::I32));
                 let is_cmp = matches!(
                     op,
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
@@ -2526,19 +2543,61 @@ impl<'a> LlvmFnGen<'a> {
                         }
                     }
                     BinOp::Div => {
+                        if emit_checked_i64 && !is_unsigned {
+                            let is_min = self.fresh_tmp();
+                            let is_m1 = self.fresh_tmp();
+                            let bad = self.fresh_tmp();
+                            let ok_lbl = self.fresh_lbl("div_ok");
+                            let trap_lbl = self.fresh_lbl("div_trap");
+                            self.code.push_str(&format!(
+                                "  {} = icmp eq i64 {}, -9223372036854775808\n  {} = icmp eq i64 {}, -1\n  {} = and i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
+                                is_min, l, is_m1, r, bad, is_min, is_m1, bad, trap_lbl, ok_lbl, trap_lbl, expr.span.line, ok_lbl
+                            ));
+                        }
                         let iop = if is_unsigned { "udiv" } else { "sdiv" };
                         self.code.push_str(&format!("  {} = {} i64 {}, {}\n", res, iop, l, r));
                     }
                     BinOp::Mod => {
+                        if emit_checked_i64 && !is_unsigned {
+                            let is_min = self.fresh_tmp();
+                            let is_m1 = self.fresh_tmp();
+                            let bad = self.fresh_tmp();
+                            let ok_lbl = self.fresh_lbl("rem_ok");
+                            let trap_lbl = self.fresh_lbl("rem_trap");
+                            self.code.push_str(&format!(
+                                "  {} = icmp eq i64 {}, -9223372036854775808\n  {} = icmp eq i64 {}, -1\n  {} = and i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
+                                is_min, l, is_m1, r, bad, is_min, is_m1, bad, trap_lbl, ok_lbl, trap_lbl, expr.span.line, ok_lbl
+                            ));
+                        }
                         let iop = if is_unsigned { "urem" } else { "srem" };
                         self.code.push_str(&format!("  {} = {} i64 {}, {}\n", res, iop, l, r));
                     }
                     BinOp::BitAnd => self.code.push_str(&format!("  {} = and i64 {}, {}\n", res, l, r)),
                     BinOp::BitOr => self.code.push_str(&format!("  {} = or i64 {}, {}\n", res, l, r)),
                     BinOp::BitXor => self.code.push_str(&format!("  {} = xor i64 {}, {}\n", res, l, r)),
-                    BinOp::Shl => self.code.push_str(&format!("  {} = shl i64 {}, {}\n", res, l, r)),
+                    BinOp::Shl => {
+                        if self.checked_overflow && !is_proved_no_ov && matches!(eff_sk, None | Some(ScalarKind::I64 | ScalarKind::U64)) {
+                            let bad = self.fresh_tmp();
+                            let ok_lbl = self.fresh_lbl("shl_ok");
+                            let trap_lbl = self.fresh_lbl("shl_trap");
+                            self.code.push_str(&format!(
+                                "  {} = icmp uge i64 {}, 64\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
+                                bad, r, bad, trap_lbl, ok_lbl, trap_lbl, expr.span.line, ok_lbl
+                            ));
+                        }
+                        self.code.push_str(&format!("  {} = shl i64 {}, {}\n", res, l, r));
+                    }
                     BinOp::Shr => {
-                        let iop = if is_signed_narrow { "ashr" } else { "lshr" };
+                        if self.checked_overflow && !is_proved_no_ov && matches!(eff_sk, None | Some(ScalarKind::I64 | ScalarKind::U64)) {
+                            let bad = self.fresh_tmp();
+                            let ok_lbl = self.fresh_lbl("shr_ok");
+                            let trap_lbl = self.fresh_lbl("shr_trap");
+                            self.code.push_str(&format!(
+                                "  {} = icmp uge i64 {}, 64\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
+                                bad, r, bad, trap_lbl, ok_lbl, trap_lbl, expr.span.line, ok_lbl
+                            ));
+                        }
+                        let iop = if is_unsigned { "lshr" } else { "ashr" };
                         self.code.push_str(&format!("  {} = {} i64 {}, {}\n", res, iop, l, r));
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {

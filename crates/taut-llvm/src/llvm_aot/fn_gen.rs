@@ -4516,23 +4516,86 @@ impl<'a> LlvmFnGen<'a> {
             return res;
         }
         let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
-        let is_signed_narrow = matches!(sk, Some(ScalarKind::I8 | ScalarKind::I16 | ScalarKind::I32));
-        let use_nsw = nsw && matches!(sk, None | Some(ScalarKind::I64));
-        let iop = match op {
-            AssignOp::Set => return rhs.to_string(),
-            AssignOp::AddSet => if use_nsw { "add nsw" } else { "add" },
-            AssignOp::SubSet => if use_nsw { "sub nsw" } else { "sub" },
-            AssignOp::MulSet => if use_nsw { "mul nsw" } else { "mul" },
-            AssignOp::DivSet => if is_unsigned { "udiv" } else { "sdiv" },
-            AssignOp::BitAndSet => "and",
-            AssignOp::BitOrSet => "or",
-            AssignOp::BitXorSet => "xor",
-            AssignOp::ShlSet => "shl",
-            AssignOp::ShrSet => if is_signed_narrow { "ashr" } else { "lshr" },
-        };
+        let is_i64_signed = matches!(sk, None | Some(ScalarKind::I64));
+        let use_nsw = nsw && is_i64_signed;
+        let emit_checked_i64 = self.checked_overflow && !nsw && is_i64_signed;
         let res = self.fresh_tmp();
-        self.code
-            .push_str(&format!("  {} = {} i64 {}, {}\n", res, iop, cur, rhs));
+        match op {
+            AssignOp::Set => return rhs.to_string(),
+            AssignOp::AddSet if emit_checked_i64 => {
+                let ov_tup = self.fresh_tmp();
+                let ov_bit = self.fresh_tmp();
+                let ok_lbl = self.fresh_lbl("cov_ok");
+                let trap_lbl = self.fresh_lbl("cov_trap");
+                self.code.push_str(&format!(
+                    "  {} = call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {}, i64 {})\n  {} = extractvalue {{ i64, i1 }} {}, 1\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 0)\n  unreachable\n{}:\n  {} = extractvalue {{ i64, i1 }} {}, 0\n",
+                    ov_tup, cur, rhs, ov_bit, ov_tup, ov_bit, trap_lbl, ok_lbl, trap_lbl, ok_lbl, res, ov_tup
+                ));
+            }
+            AssignOp::SubSet if emit_checked_i64 => {
+                let ov_tup = self.fresh_tmp();
+                let ov_bit = self.fresh_tmp();
+                let ok_lbl = self.fresh_lbl("cov_ok");
+                let trap_lbl = self.fresh_lbl("cov_trap");
+                self.code.push_str(&format!(
+                    "  {} = call {{ i64, i1 }} @llvm.ssub.with.overflow.i64(i64 {}, i64 {})\n  {} = extractvalue {{ i64, i1 }} {}, 1\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 0)\n  unreachable\n{}:\n  {} = extractvalue {{ i64, i1 }} {}, 0\n",
+                    ov_tup, cur, rhs, ov_bit, ov_tup, ov_bit, trap_lbl, ok_lbl, trap_lbl, ok_lbl, res, ov_tup
+                ));
+            }
+            AssignOp::MulSet if emit_checked_i64 => {
+                let ov_tup = self.fresh_tmp();
+                let ov_bit = self.fresh_tmp();
+                let ok_lbl = self.fresh_lbl("cov_ok");
+                let trap_lbl = self.fresh_lbl("cov_trap");
+                self.code.push_str(&format!(
+                    "  {} = call {{ i64, i1 }} @llvm.smul.with.overflow.i64(i64 {}, i64 {})\n  {} = extractvalue {{ i64, i1 }} {}, 1\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 0)\n  unreachable\n{}:\n  {} = extractvalue {{ i64, i1 }} {}, 0\n",
+                    ov_tup, cur, rhs, ov_bit, ov_tup, ov_bit, trap_lbl, ok_lbl, trap_lbl, ok_lbl, res, ov_tup
+                ));
+            }
+            AssignOp::DivSet if emit_checked_i64 && !is_unsigned => {
+                let is_min = self.fresh_tmp();
+                let is_m1 = self.fresh_tmp();
+                let bad = self.fresh_tmp();
+                let ok_lbl = self.fresh_lbl("cdiv_ok");
+                let trap_lbl = self.fresh_lbl("cdiv_trap");
+                self.code.push_str(&format!(
+                    "  {} = icmp eq i64 {}, -9223372036854775808\n  {} = icmp eq i64 {}, -1\n  {} = and i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 0)\n  unreachable\n{}:\n  {} = sdiv i64 {}, {}\n",
+                    is_min, cur, is_m1, rhs, bad, is_min, is_m1, bad, trap_lbl, ok_lbl, trap_lbl, ok_lbl, res, cur, rhs
+                ));
+            }
+            AssignOp::ShlSet | AssignOp::ShrSet
+                if self.checked_overflow && !nsw && matches!(sk, None | Some(ScalarKind::I64 | ScalarKind::U64)) =>
+            {
+                let bad = self.fresh_tmp();
+                let ok_lbl = self.fresh_lbl("csh_ok");
+                let trap_lbl = self.fresh_lbl("csh_trap");
+                let iop = match op {
+                    AssignOp::ShlSet => "shl",
+                    _ if is_unsigned => "lshr",
+                    _ => "ashr",
+                };
+                self.code.push_str(&format!(
+                    "  {} = icmp uge i64 {}, 64\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 0)\n  unreachable\n{}:\n  {} = {} i64 {}, {}\n",
+                    bad, rhs, bad, trap_lbl, ok_lbl, trap_lbl, ok_lbl, res, iop, cur, rhs
+                ));
+            }
+            _ => {
+                let iop = match op {
+                    AssignOp::Set => return rhs.to_string(),
+                    AssignOp::AddSet => if use_nsw { "add nsw" } else { "add" },
+                    AssignOp::SubSet => if use_nsw { "sub nsw" } else { "sub" },
+                    AssignOp::MulSet => if use_nsw { "mul nsw" } else { "mul" },
+                    AssignOp::DivSet => if is_unsigned { "udiv" } else { "sdiv" },
+                    AssignOp::BitAndSet => "and",
+                    AssignOp::BitOrSet => "or",
+                    AssignOp::BitXorSet => "xor",
+                    AssignOp::ShlSet => "shl",
+                    AssignOp::ShrSet => if is_unsigned { "lshr" } else { "ashr" },
+                };
+                self.code
+                    .push_str(&format!("  {} = {} i64 {}, {}\n", res, iop, cur, rhs));
+            }
+        }
         if let Some(k) = sk {
             self.normalize_scalar(&res, k)
         } else {

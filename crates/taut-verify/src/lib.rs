@@ -21,8 +21,8 @@ pub use taut_prove::modelcheck::{
 
 pub use checker::{
     CastVerdict, CheckReport, Diagnostic, ProofRecord, ProofTier, ScopedBindingDef, ScopedVarTypes,
-    SemanticIndex, VerificationSummary, check_program,
-    check_type_subsumption, emit_repro_test_from_diagnostics,
+    SemanticIndex, VerificationSummary, check_program, check_program_strict_overflow,
+    check_program_with_strict_overflow, check_type_subsumption, emit_repro_test_from_diagnostics,
 };
 pub use checker_builtins::{
     BUILTIN_SIGS, BuiltinSig, BuiltinTier, builtin_tier, core_builtin_names,

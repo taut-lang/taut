@@ -1896,16 +1896,55 @@ impl CheckerCtx {
                                                     self.record_farkas_audit("`/=` denominator != 0", rule);
                                                 }
                                             }
+                                            let lhs_ty = var_types.get(vname);
+                                            let target_sk = lhs_ty.and_then(|t| self.scalar_kind_of_ty(t));
+                                            let ty_dep = lhs_ty
+                                                .is_some_and(|t| self.type_depends_on_active_tparam(t));
+                                            self.check_signed_div_overflow_safety(
+                                                *stmt_id,
+                                                target,
+                                                value,
+                                                target_sk,
+                                                ty_dep,
+                                                cur_fn,
+                                                env,
+                                                smt_int_vars,
+                                                smt_premises,
+                                                *span,
+                                            );
+                                        }
+                                    }
+                                    if matches!(bop, BinOp::Shl | BinOp::Shr) {
+                                        let lhs_ty = var_types.get(vname);
+                                        let lhs_is_float = lhs_ty.is_some_and(|t| self.is_float_ty(t));
+                                        if !lhs_is_float {
+                                            let lhs_ty = var_types.get(vname);
+                                            let target_sk = lhs_ty.and_then(|t| self.scalar_kind_of_ty(t));
+                                            let ty_dep = lhs_ty
+                                                .is_some_and(|t| self.type_depends_on_active_tparam(t));
+                                            self.check_shift_count_safety(
+                                                *stmt_id,
+                                                bop,
+                                                value,
+                                                target_sk,
+                                                ty_dep,
+                                                cur_fn,
+                                                env,
+                                                smt_int_vars,
+                                                smt_premises,
+                                                *span,
+                                            );
                                         }
                                     }
                                     if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
                                         let lhs_ty = var_types.get(vname);
                                         let lhs_is_float = lhs_ty.is_some_and(|t| self.is_float_ty(t));
                                         if !lhs_is_float {
+                                            let lhs_ty = var_types.get(vname);
                                             let target_sk = lhs_ty.and_then(|t| self.scalar_kind_of_ty(t));
+                                            let ty_dep = lhs_ty
+                                                .is_some_and(|t| self.type_depends_on_active_tparam(t));
                                             if crate::mir::prove_binop_no_overflow(bop, target, value, target_sk, env) {
-                                                let ty_dep = lhs_ty
-                                                    .is_some_and(|t| self.type_depends_on_active_tparam(t));
                                                 self.record_proved_no_overflow(*stmt_id, ty_dep);
                                                 if let Some(rule) = self.try_audit_overflow_farkas(
                                                     bop,
@@ -1919,6 +1958,20 @@ impl CheckerCtx {
                                                         rule,
                                                     );
                                                 }
+                                            } else {
+                                                self.check_strict_binop_overflow(
+                                                    *stmt_id,
+                                                    bop,
+                                                    target,
+                                                    value,
+                                                    target_sk,
+                                                    ty_dep,
+                                                    cur_fn,
+                                                    env,
+                                                    smt_int_vars,
+                                                    smt_premises,
+                                                    *span,
+                                                );
                                             }
                                         }
                                     }
@@ -2372,13 +2425,13 @@ impl CheckerCtx {
                                             }
                                         }
                                         if let Some(bop) = assign_op_to_binop(*op) {
-                                            if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                                                let f_is_float = field_decl.is_some_and(|f| self.is_float_ty(&f.ty));
-                                                if !f_is_float {
-                                                    let target_sk = field_decl.and_then(|f| self.scalar_kind_of_ty(&f.ty));
+                                            let f_is_float = field_decl.is_some_and(|f| self.is_float_ty(&f.ty));
+                                            if !f_is_float {
+                                                let target_sk = field_decl.and_then(|f| self.scalar_kind_of_ty(&f.ty));
+                                                let ty_dep = field_decl
+                                                    .is_some_and(|f| self.type_depends_on_active_tparam(&f.ty));
+                                                if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
                                                     if crate::mir::prove_binop_no_overflow(bop, target, value, target_sk, env) {
-                                                        let ty_dep = field_decl
-                                                            .is_some_and(|f| self.type_depends_on_active_tparam(&f.ty));
                                                         self.record_proved_no_overflow(*stmt_id, ty_dep);
                                                         if let Some(rule) = self.try_audit_overflow_farkas(
                                                             bop,
@@ -2392,7 +2445,47 @@ impl CheckerCtx {
                                                                 rule,
                                                             );
                                                         }
+                                                    } else {
+                                                        self.check_strict_binop_overflow(
+                                                            *stmt_id,
+                                                            bop,
+                                                            target,
+                                                            value,
+                                                            target_sk,
+                                                            ty_dep,
+                                                            cur_fn,
+                                                            env,
+                                                            smt_int_vars,
+                                                            smt_premises,
+                                                            *span,
+                                                        );
                                                     }
+                                                } else if matches!(bop, BinOp::Div | BinOp::Mod) {
+                                                    self.check_signed_div_overflow_safety(
+                                                        *stmt_id,
+                                                        target,
+                                                        value,
+                                                        target_sk,
+                                                        ty_dep,
+                                                        cur_fn,
+                                                        env,
+                                                        smt_int_vars,
+                                                        smt_premises,
+                                                        *span,
+                                                    );
+                                                } else if matches!(bop, BinOp::Shl | BinOp::Shr) {
+                                                    self.check_shift_count_safety(
+                                                        *stmt_id,
+                                                        bop,
+                                                        value,
+                                                        target_sk,
+                                                        ty_dep,
+                                                        cur_fn,
+                                                        env,
+                                                        smt_int_vars,
+                                                        smt_premises,
+                                                        *span,
+                                                    );
                                                 }
                                             }
                                         }

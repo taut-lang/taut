@@ -335,13 +335,7 @@ pub extern "C" fn taut_rt_overflow_trap(line: i64) {
     } else {
         format!("TAUT INTEGER OVERFLOW TRAP at line {}\n{}", line, bt)
     };
-    LAST_BACKTRACE.with(|b| {
-        *b.borrow_mut() = Some(full.clone());
-    });
-    if ABORT_ON_HOST_ERROR.load(Ordering::SeqCst) {
-        eprintln!("{}", full);
-        std::process::exit(1);
-    }
+    record_host_error(full, 1);
 }
 
 pub fn new_jit_exec() -> JitExecToken {

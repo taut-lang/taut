@@ -241,10 +241,14 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
         taut_rt::perceus::reset_stats();
-        let jit = match JitProgram::compile_with_hir(
+        let checked_overflow = !args.iter().any(|a| a == "--unchecked-overflow")
+            && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+        let jit = match JitProgram::compile_with_options(
             &jit_prog,
             Some(&report.mir.infallible_casts),
             report.verified_hir(),
+            Some(&report.mir.proved_no_overflow),
+            checked_overflow,
         ) {
             Ok(j) => j,
             Err(e) => {
@@ -688,10 +692,14 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                 total_failed += selected.len();
                 continue;
             }
-            let jit = match JitProgram::compile_with_hir(
+            let checked_overflow = !args.iter().any(|a| a == "--unchecked-overflow")
+                && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+            let jit = match JitProgram::compile_with_options(
                 &jit_prog,
                 Some(&report.mir.infallible_casts),
                 report.verified_hir(),
+                Some(&report.mir.proved_no_overflow),
+                checked_overflow,
             ) {
                 Ok(j) => j,
                 Err(e) => {

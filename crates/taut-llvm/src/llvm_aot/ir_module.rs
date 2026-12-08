@@ -898,7 +898,12 @@ fn emit_llvm_ir_units_inner(
             }
         }
         ir.push_str("declare void @taut_rt_assert_fail(i64) cold noreturn\n");
-        ir.push_str("declare void @taut_rt_overflow_trap(i64) cold noreturn\n");
+        if opts.output_kind == OutputKind::Object {
+            ir.push_str("declare void @llvm.trap() cold noreturn\n");
+            ir.push_str("define linkonce_odr void @taut_rt_overflow_trap(i64 %0) cold noreturn {\n  call void @llvm.trap()\n  unreachable\n}\n");
+        } else {
+            ir.push_str("declare void @taut_rt_overflow_trap(i64) cold noreturn\n");
+        }
         ir.push_str("declare i64 @taut_rt_panic(i64, i64, i64) cold noreturn\n");
         ir.push_str("declare void @taut_trace_push(i64, i64, i64)\n");
         ir.push_str("declare void @taut_trace_pop()\n");

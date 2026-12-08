@@ -44,7 +44,7 @@ pub pure fn kv_hash_block(parent_hash Int, tokens List[Int], start Int) Int {
     var i = 0
     while i < KV_BLOCK_SIZE && start + i < len(tokens) {
         let tok = tokens[start + i]
-        h = (h ^ (tok + 1)) * 1099511628211
+        h = (h ^ (tok + 1)).wrapping_mul(1099511628211)
         h = h ^ (h >> 27)
         i += 1
     }

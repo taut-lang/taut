@@ -26,6 +26,7 @@ use taut_lower::layout::{EnumVariantLayout, FieldLayout, FnMeta, LayoutTable, Re
 #[derive(Clone, Copy)]
 struct RtFuncs {
     assert_fail: FuncId,
+    overflow_trap: FuncId,
     rt_panic: FuncId,
     trace_push: FuncId,
     trace_pop: FuncId,
@@ -227,6 +228,9 @@ struct FnLower<'a, 'b> {
     fn_ret_ty: Option<TypeExpr>,
     self_var: Option<String>,
     check_host_errors: bool,
+    checked_overflow: bool,
+    proved_no_overflow: Option<&'a ProofSet>,
+    cur_fn_name: Option<String>,
     terminated: bool,
 }
 
@@ -1692,6 +1696,125 @@ pub fn spawn_sched(ready_ch Int, release_ch Int) Int {
             perceus::snapshot_stats().live_objects,
             0,
             "background thread/sched closures must leave 0 leaked Perceus objects"
+        );
+    }
+
+    #[test]
+    fn signed_shr_and_default_checked_overflow_traps_match_across_jit_and_aot() {
+        let _perceus_guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+pub pure fn test_signed_shr() Int {
+    let a = (-16) >> 2
+    var b = -32
+    b >>= 3
+    let c = (100 as UInt64) >> 2
+    a + b + (c as Int)
+}
+
+pub pure fn test_wrapping_explicit() Int {
+    let mx = 9223372036854775807
+    let w = wrapping_add(mx, 1)
+    if w == -9223372036854775808 { 1 } else { 0 }
+}
+
+pub fn trigger_add_ov(x Int) Int { x + 1 }
+pub fn trigger_sub_ov(x Int) Int { x - 1 }
+pub fn trigger_mul_ov(x Int) Int { x * 2 }
+pub fn trigger_neg_ov(x Int) Int { -x }
+pub fn trigger_div_ov(x Int, y Int where self != 0) Int { x / y }
+pub fn trigger_shl_oob(x Int, s Int) Int { x << s }
+
+pub fn main() Int {
+    test_signed_shr() * 10 + test_wrapping_explicit()
+}
+"#;
+        let prog = parse(src).expect("parse");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        // 1. Cranelift JIT: signed `>>` parity (`-4 + -4 + 25 == 17`, *10 + 1 == 171) + explicit wrapping
+        perceus::reset_stats();
+        let jit = JitProgram::compile_with_options(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+            Some(&rep.mir.proved_no_overflow),
+            true,
+        )
+        .expect("JIT compile");
+        assert_eq!(jit.call_0("test_signed_shr").unwrap(), 17);
+        assert_eq!(jit.call_0("test_wrapping_explicit").unwrap(), 1);
+        assert_eq!(jit.call_0("main").unwrap(), 171);
+
+        // 2. Cranelift JIT: ALL 6 overflow/UB cases MUST trap (never silently wrap / SIGFPE / UB)!
+        let min_i64 = i64::MIN;
+        let max_i64 = i64::MAX;
+        let call_1 = |name: &str, arg: i64| -> Result<i64, String> {
+            perceus::clear_assert_failed();
+            perceus::clear_runtime_error();
+            let addr = *jit.func_ptrs.get(name).unwrap();
+            let exec_state = perceus::new_jit_exec();
+            let _g = perceus::enter_jit_exec(exec_state.clone());
+            let f: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(addr) };
+            let r = f(arg);
+            if let Some(err) = exec_state.take_error().or_else(perceus::last_runtime_error) {
+                return Err(err);
+            }
+            Ok(r)
+        };
+        for (fname, arg) in [
+            ("trigger_add_ov", max_i64),
+            ("trigger_sub_ov", min_i64),
+            ("trigger_mul_ov", max_i64),
+            ("trigger_neg_ov", min_i64),
+        ] {
+            let err = call_1(fname, arg).expect_err(&format!("JIT {} must trap on overflow", fname));
+            assert!(
+                err.contains("OVERFLOW TRAP"),
+                "expected OVERFLOW TRAP from {}, got: {}",
+                fname,
+                err
+            );
+        }
+        let err_div = jit
+            .call_2("trigger_div_ov", min_i64, -1)
+            .expect_err("JIT i64::MIN / -1 must trap safely (no SIGFPE!)");
+        assert!(err_div.contains("OVERFLOW TRAP"), "got: {}", err_div);
+        let err_shl = jit
+            .call_2("trigger_shl_oob", 1, 64)
+            .expect_err("JIT shift >= 64 must trap safely (no UB!)");
+        assert!(err_shl.contains("OVERFLOW TRAP"), "got: {}", err_shl);
+
+        // 3. LLVM AOT (default `checked_overflow = true`): normal path matches JIT (`171`),
+        //    AND overflowing binary exits non-zero with `OVERFLOW TRAP`!
+        let pid = std::process::id();
+        let bin_ok = std::env::temp_dir().join(format!("taut_p0_shr_ok_{}", pid));
+        let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
+        opts.opt_level = "O0".into();
+        opts.apply_verified_mir(&rep.mir);
+        let (_a, out_ok) = taut_llvm::llvm_aot::compile_and_run_for_test(&prog, &bin_ok, &opts).unwrap();
+        let stdout_ok = String::from_utf8_lossy(&out_ok.stdout);
+        assert!(
+            out_ok.status.success() && stdout_ok.contains("main() => 171"),
+            "LLVM AOT signed shr/wrapping mismatch: {}",
+            stdout_ok
+        );
+
+        let ov_prog = parse(
+            r#"
+pub fn inc(x Int) Int ensures result > x { x + 1 }
+pub fn main() Int { inc(9223372036854775807) }
+"#,
+        )
+        .expect("parse ov");
+        let bin_ov = std::env::temp_dir().join(format!("taut_p0_ov_trap_{}", pid));
+        let (_a2, out_ov) = taut_llvm::llvm_aot::compile_and_run_for_test(&ov_prog, &bin_ov, &opts).unwrap();
+        let stderr_ov = String::from_utf8_lossy(&out_ov.stderr);
+        assert!(
+            !out_ov.status.success() && stderr_ov.contains("OVERFLOW"),
+            "LLVM AOT default checked_overflow MUST trap on `inc(i64::MAX)` instead of violating `ensures result > x`! status={:?}, stderr={}",
+            out_ov.status,
+            stderr_ov
         );
     }
 }
