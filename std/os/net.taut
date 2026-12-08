@@ -285,6 +285,10 @@ pub fn last_would_block() Bool {
     net_last_would_block()
 }
 
+pub fn has_reuseport_lb() Bool {
+    net_has_reuseport_lb()
+}
+
 pub fn raw_tcp_listen(addr Text) Int {
     net_tcp_listen(addr)
 }

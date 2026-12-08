@@ -1186,6 +1186,16 @@ impl<'a> Evaluator<'a> {
                 }
                 return Ok(Some(CtVal::Int(0)));
             }
+            "buf_push_int" if vals.len() == 2 => {
+                let h = expect_int(&vals[0])?;
+                let iv = expect_int(&vals[1])?;
+                if h >= 1 && (h as usize) <= self.bufs.len() {
+                    let b = &mut self.bufs[(h - 1) as usize];
+                    b.extend_from_slice(iv.to_string().as_bytes());
+                    return Ok(Some(CtVal::Int(b.len() as i64)));
+                }
+                return Ok(Some(CtVal::Int(0)));
+            }
             "buf_finish" if vals.len() == 1 => {
                 let h = expect_int(&vals[0])?;
                 if h >= 1 && (h as usize) <= self.bufs.len() {

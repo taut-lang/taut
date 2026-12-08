@@ -631,6 +631,31 @@ int64_t taut_buf_push_byte(int64_t h, int64_t byte_val) {
     return (int64_t)b->len;
 }
 
+int64_t taut_buf_push_int(int64_t h, int64_t v) {
+    if (TAUT_UNLIKELY(h == 0)) return 0;
+    TautBuf* b = (TautBuf*)(uintptr_t)h;
+    char tmp[24];
+    int pos = 24;
+    uint64_t uv;
+    int neg = 0;
+    if (v < 0) {
+        neg = 1;
+        uv = (uint64_t)(-(v + 1)) + 1ULL;
+    } else {
+        uv = (uint64_t)v;
+    }
+    do {
+        tmp[--pos] = (char)('0' + (uv % 10ULL));
+        uv /= 10ULL;
+    } while (uv != 0ULL);
+    if (neg) tmp[--pos] = '-';
+    size_t n = (size_t)(24 - pos);
+    if (TAUT_UNLIKELY(b->len + n > b->cap)) taut_buf_grow(b, (size_t)(b->len + n));
+    TAUT_MEMCPY(b->data + b->len, tmp + pos, n);
+    b->len += n;
+    return (int64_t)b->len;
+}
+
 #endif /* TAUT_PORTABLE_BUF */
 
 /* =========================================================================

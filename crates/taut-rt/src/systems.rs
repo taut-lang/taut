@@ -388,6 +388,7 @@ unsafe extern "C" {
     pub safe fn taut_net_set_nonblocking(handle: i64, nonblocking: i64) -> i64;
     pub safe fn taut_net_set_nodelay(handle: i64, nodelay: i64) -> i64;
     pub safe fn taut_net_last_would_block() -> i64;
+    pub safe fn taut_net_has_reuseport_lb() -> i64;
     pub safe fn taut_net_read(stream_handle: i64, max_bytes: i64) -> i64;
     pub safe fn taut_net_read_text(stream_handle: i64, max_bytes: i64) -> i64;
     pub safe fn taut_net_write(stream_handle: i64, bytes_obj: i64) -> i64;
