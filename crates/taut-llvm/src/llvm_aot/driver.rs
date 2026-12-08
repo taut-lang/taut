@@ -163,6 +163,7 @@ pub fn compile_with_options(
     // spawning per-package `clang -c` subprocesses.
     let cache_dir = resolve_build_cache_dir(opts);
     let split_by_package = cache_dir.is_some()
+        && !opts.validate_lowering
         && opts.output_kind == OutputKind::Executable
         && is_host_target
         && !is_freestanding
@@ -255,6 +256,26 @@ pub fn compile_with_options(
         String::new()
     };
     if ir_units.len() == 1 {
+        if opts.validate_lowering {
+            let tv = crate::translation_validation::validate_program_lowering(program, &ir)?;
+            if !tv.ok {
+                let mut details = String::new();
+                for f in &tv.functions {
+                    if let crate::translation_validation::TvStatus::Mismatch { counterexample } =
+                        &f.status
+                    {
+                        details.push_str(&format!(
+                            "\n  function `{}` (`@{}`): {}",
+                            f.fn_name, f.llvm_symbol, counterexample
+                        ));
+                    }
+                }
+                return Err(format!(
+                    "MIR -> LLVM IR translation validation FAILED ({} mismatch(es)):{}",
+                    tv.failed, details
+                ));
+            }
+        }
         fs::write(&tmp_ll, &ir).map_err(|e| e.to_string())?;
     }
     let uses_os = ir_units.iter().any(|(_, u)| ir_uses_os_syscalls(u));

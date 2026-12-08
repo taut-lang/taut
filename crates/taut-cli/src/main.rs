@@ -104,7 +104,7 @@ USAGE:
   taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--filter <substr>] [-r|--recursive] [--no-leak-check]
                                                   Verify and run `@test fn` tests with per-test Perceus zero-leak checks
   taut build <file.taut> -o <out> [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj]
-        [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--emit-header <h>] [--emit-llvm <ll>]
+        [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--validate-lowering] [--emit-header <h>] [--emit-llvm <ll>]
         [--export python|node|swift|java|kotlin|cpp|rust|zig|go|all] [--export-dir <dir>]
         [--emit-python <dir>] [--emit-napi <dir>] [--emit-cpp <hpp>] [--emit-jni <c>] [--emit-java <java>]
         [--emit-swift <sw>] [--emit-kotlin <kt>] [--emit-rust <rs>] [--emit-zig <zig>] [--emit-go <go>]

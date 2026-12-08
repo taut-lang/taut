@@ -612,6 +612,10 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 opts.emit_header_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--validate-lowering" => {
+                opts.validate_lowering = true;
+                i += 1;
+            }
             "--emit-abi-json" if i + 1 < args.len() => {
                 emit_abi_json = Some(PathBuf::from(&args[i + 1]));
                 i += 2;

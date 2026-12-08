@@ -83,6 +83,8 @@ pub struct BuildOptions {
     pub force_run_stats_main: bool,
     /// When non-empty, emits a single-binary multi-test AOT harness calling each listed `@test fn`.
     pub test_harness_fns: Vec<String>,
+    /// Run MIR -> LLVM IR SMT (`QF_BV`) translation validation before invoking clang (`--validate-lowering`).
+    pub validate_lowering: bool,
 }
 
 impl Default for BuildOptions {
@@ -114,6 +116,7 @@ impl Default for BuildOptions {
             verified_mir: None,
             force_run_stats_main: false,
             test_harness_fns: Vec::new(),
+            validate_lowering: false,
         }
     }
 }
