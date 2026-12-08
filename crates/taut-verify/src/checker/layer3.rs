@@ -45,7 +45,8 @@ pub(super) fn run_layer3_verification(
 
     let imports_std_proof = program.items.iter().any(|it| match it {
         Item::Import { path, kind, .. } => {
-            path.contains("std/proof")
+            let norm_path = path.replace('\\', "/");
+            norm_path.contains("std/proof")
                 || path == "std.proof"
                 || path.starts_with("std.proof.")
                 || match kind {
@@ -53,7 +54,7 @@ pub(super) fn run_layer3_verification(
                         segs.first().map(|s| s.as_str()) == Some("std")
                             && segs.get(1).map(|s| s.as_str()) == Some("proof")
                     }
-                    Some(ImportKind::FilePath(p)) => p.contains("std/proof"),
+                    Some(ImportKind::FilePath(p)) => p.replace('\\', "/").contains("std/proof"),
                     _ => false,
                 }
         }
@@ -64,9 +65,10 @@ pub(super) fn run_layer3_verification(
         }
         _ => false,
     }) || program.source_files.iter().any(|sf| {
-        sf.contains("std/proof/")
-            || sf.ends_with("std/proof.taut")
-            || sf.contains("std.proof")
+        let norm = sf.replace('\\', "/");
+        norm.contains("std/proof/")
+            || norm.ends_with("std/proof.taut")
+            || norm.contains("std.proof")
     });
 
     if !imports_std_proof {
