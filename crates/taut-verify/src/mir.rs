@@ -2301,6 +2301,38 @@ fn consume_linear_expr(
                         );
                     }
                 }
+                if let Some(guard) = &arm.guard {
+                    let mut guard_live = arm_live.clone();
+                    let mut guard_cons = arm_cons.clone();
+                    consume_linear_expr(
+                        guard,
+                        fn_name,
+                        linear_records,
+                        linear_enum_payloads,
+                        all_variants_linear_enums,
+                        infer_ty_name,
+                        is_param_borrowing,
+                        &mut arm_tys,
+                        &mut guard_live,
+                        &mut guard_cons,
+                        false,
+                        diags,
+                    );
+                    for (k, (ty, sp)) in arm_live.iter() {
+                        if !guard_live.contains_key(k) {
+                            diags.push(Diagnostic {
+                                code: "E0821".into(),
+                                message: format!(
+                                    "linear resource `{}` of type `{}` cannot be consumed inside a `match` guard in `{}`",
+                                    k, ty, fn_name
+                                ),
+                                span: *sp,
+                                notes: vec!["a failed match guard falls through to subsequent arms; consume linear resources inside arm bodies instead".into()],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
+                }
                 let mut arm_ret = false;
                 if let ExprKind::Block(ablk) = &arm.body.kind {
                     check_linear_block(
@@ -2487,7 +2519,7 @@ fn consume_linear_expr(
                 diags,
             );
         }
-        ExprKind::Binary { left, right, .. } => {
+        ExprKind::Binary { op, left, right } => {
             consume_linear_expr(
                 left,
                 fn_name,
@@ -2502,20 +2534,53 @@ fn consume_linear_expr(
                 false,
                 diags,
             );
-            consume_linear_expr(
-                right,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
-                var_ty_names,
-                live,
-                consumed,
-                false,
-                diags,
-            );
+            if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) {
+                let mut live_r = live.clone();
+                let mut cons_r = consumed.clone();
+                consume_linear_expr(
+                    right,
+                    fn_name,
+                    linear_records,
+                    linear_enum_payloads,
+                    all_variants_linear_enums,
+                    infer_ty_name,
+                    is_param_borrowing,
+                    var_ty_names,
+                    &mut live_r,
+                    &mut cons_r,
+                    false,
+                    diags,
+                );
+                for (k, (ty, sp)) in live.iter() {
+                    if !live_r.contains_key(k) {
+                        diags.push(Diagnostic {
+                            code: "E0821".into(),
+                            message: format!(
+                                "linear resource `{}` of type `{}` is conditionally consumed in short-circuit right-hand side in `{}`",
+                                k, ty, fn_name
+                            ),
+                            span: *sp,
+                            notes: vec!["short-circuit `&&`/`||`/`=>` may skip the right-hand side; consume linear resources unconditionally or in both `if`/`else` branches".into()],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+            } else {
+                consume_linear_expr(
+                    right,
+                    fn_name,
+                    linear_records,
+                    linear_enum_payloads,
+                    all_variants_linear_enums,
+                    infer_ty_name,
+                    is_param_borrowing,
+                    var_ty_names,
+                    live,
+                    consumed,
+                    false,
+                    diags,
+                );
+            }
         }
         ExprKind::Try(e) => {
             consume_linear_expr(

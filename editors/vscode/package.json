@@ -104,8 +104,9 @@
     }
   },
   "scripts": {
-    "check": "node --check client.js",
-    "test": "node --check client.js && node --test test/smoke.test.js"
+    "check": "node --check client.js && node --check scripts/build_vsix.mjs",
+    "package": "node scripts/build_vsix.mjs",
+    "test": "node --check client.js && node --check scripts/build_vsix.mjs && node --test test/smoke.test.js"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

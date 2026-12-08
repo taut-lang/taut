@@ -289,7 +289,7 @@ pub fn check_program(program: &Program) -> CheckReport {
     check_program_with_options(program, false, false)
 }
 
-pub(crate) fn check_program_with_options(
+pub fn check_program_with_options(
     program: &Program,
     force_serial: bool,
     bypass_fn_cache: bool,
@@ -5150,20 +5150,26 @@ impl CheckerCtx {
                     });
                 }
 
-                // Liskov behavioural subtyping: merge interface `requires` (available to impl)
-                // and interface `ensures` (MUST be proved by impl body via L0/L1 Z3!)
-                for req in &expected.requires {
-                    concrete_m.requires.push(req.clone());
-                }
-                for ens in &expected.ensures {
-                    concrete_m.ensures.push(ens.clone());
-                }
+                // Liskov behavioural subtyping:
+                //   1. Alpha-rename interface `requires`/`ensures` to `concrete_m`'s parameter names.
+                //   2. Contravariant parameter refinements: `iface.param_ty <: impl.param_ty` (E0504).
+                //   3. Covariant return refinements: `impl.ret_ty <: iface.ret_ty` (E0504).
+                //   4. Contravariant preconditions: `iface.requires ==> impl.requires` (E0504).
+                //   5. Covariant postconditions: impl body must prove `iface.ensures` (and own `ensures`)
+                //      under ONLY `iface.requires` (never hiding behind an illegal strengthened `impl` precondition).
+                self.check_liskov_method_contract(
+                    &iname,
+                    &tname,
+                    im,
+                    &expected,
+                    &mut concrete_m,
+                );
                 concrete_m.name = format!("{}::{}::{}", tname, iname, im.name);
                 let diag_before = self.diagnostics.len();
                 self.check_fn(&concrete_m);
                 if self.diagnostics.len() == diag_before {
                     self.proofs.push(ProofRecord {
-                        obligation: format!("impl `{}` for `{}` satisfies `{}` contract", iname, tname, im.name),
+                        obligation: format!("impl `{}` for `{}` satisfies `{}` contract (Liskov)", iname, tname, im.name),
                         tier: ProofTier::L0Fast,
                         span: impl_m.span,
                     });
@@ -5182,6 +5188,152 @@ impl CheckerCtx {
         self.cur_type_param_bounds = prev_bounds;
         self.cur_file_id = prev_file_id;
         self.ssa_counter = prev_ssa_counter;
+    }
+
+    /// Enforces Liskov Behavioral Subtyping (`E0504`) between an interface method contract
+    /// (`expected`) and its concrete `impl` method (`concrete_m`):
+    ///   - Parameter refinement contravariance: `expected.param_ty <: impl.param_ty`
+    ///   - Return refinement covariance: `impl.ret_ty <: expected.ret_ty`
+    ///   - Precondition contravariance: `expected.requires ==> impl.requires`
+    ///   - Postcondition inheritance: merges alpha-renamed `expected.ensures` into `concrete_m.ensures`
+    ///     while checking `concrete_m`'s body under `expected.requires` (never an unproved stronger precondition).
+    #[inline(never)]
+    fn check_liskov_method_contract(
+        &mut self,
+        iname: &str,
+        tname: &str,
+        im: &InterfaceMethodDecl,
+        expected: &FnDecl,
+        concrete_m: &mut FnDecl,
+    ) {
+        // 1. Alpha-rename interface `requires` and `ensures` to match `concrete_m.params` names
+        // using a collision-free two-pass substitution (`ep.name -> __liskov_p{i} -> ap.name`).
+        let mut renamed_reqs = expected.requires.clone();
+        let mut renamed_enss = expected.ensures.clone();
+        if expected.params.len() == concrete_m.params.len() {
+            let renames: Vec<(String, String)> = expected
+                .params
+                .iter()
+                .zip(concrete_m.params.iter())
+                .filter(|(ep, ap)| ep.name != ap.name)
+                .map(|(ep, ap)| (ep.name.clone(), ap.name.clone()))
+                .collect();
+            if !renames.is_empty() {
+                for (idx, (old_n, _)) in renames.iter().enumerate() {
+                    let tmp = format!("__liskov_p{}", idx);
+                    for e in &mut renamed_reqs {
+                        rename_ident_in_expr(e, old_n, &tmp);
+                    }
+                    for e in &mut renamed_enss {
+                        rename_ident_in_expr(e, old_n, &tmp);
+                    }
+                }
+                for (idx, (_, new_n)) in renames.iter().enumerate() {
+                    let tmp = format!("__liskov_p{}", idx);
+                    for e in &mut renamed_reqs {
+                        rename_ident_in_expr(e, &tmp, new_n);
+                    }
+                    for e in &mut renamed_enss {
+                        rename_ident_in_expr(e, &tmp, new_n);
+                    }
+                }
+            }
+        }
+
+        // 2. Contravariant parameter refinements (`ep.ty <: ap.ty`)
+        if expected.params.len() == concrete_m.params.len() {
+            for (ep, ap) in expected.params.iter().zip(concrete_m.params.iter()) {
+                if self.types_compatible(&ep.ty, &ap.ty)
+                    && self.resolve_alias_predicate(&ap.ty).is_some()
+                    && !matches!(self.eval_type_subsumption(&ep.ty, &ap.ty), CastVerdict::Infallible)
+                {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0504".into(),
+                        message: format!(
+                            "Liskov parameter refinement violation in `impl {} for {}`: method `{}` narrows parameter `{}` from `{}` to `{}`",
+                            iname,
+                            tname,
+                            im.name,
+                            ap.name,
+                            ep.ty.display_name(),
+                            ap.ty.display_name()
+                        ),
+                        span: ap.span,
+                        notes: vec![
+                            "an interface implementation must accept every value permitted by the interface parameter type (contravariance)".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+
+        // 3. Semantic covariant return refinements (`impl body ==> iface.ret_ty predicate`):
+        //    If the interface return type has a refinement predicate and the impl return type
+        //    does not syntactically subsume it, inject the interface return refinement (with
+        //    `self` -> `result`) into `concrete_m.ensures` so the body MUST prove it!
+        if let (Some(ert), Some(art)) = (&expected.ret_ty, &concrete_m.ret_ty) {
+            if self.types_compatible(ert, art) {
+                if let Some(mut ret_pred) = self.resolve_alias_predicate(ert) {
+                    if !matches!(self.eval_type_subsumption(art, ert), CastVerdict::Infallible) {
+                        rename_ident_in_expr(&mut ret_pred, "self", "result");
+                        concrete_m.ensures.push(ret_pred);
+                    }
+                }
+            }
+        }
+
+        // 4. Contravariant preconditions: `expected.param_types && expected.requires ==> impl.requires`
+        if !concrete_m.requires.is_empty() && expected.params.len() == concrete_m.params.len() {
+            let mut env = L0Env {
+                pure_fns: self.pure_fns.clone(),
+                pure_fn_overloads: self.pure_fn_overloads.clone(),
+                type_aliases: self.type_aliases.clone(),
+                ..Default::default()
+            };
+            let mut smt_int_vars = BTreeSet::new();
+            let mut smt_premises = Vec::new();
+            for (ep, ap) in expected.params.iter().zip(concrete_m.params.iter()) {
+                self.assume_type_facts(
+                    &ap.name,
+                    &ep.ty,
+                    &mut env,
+                    &mut smt_int_vars,
+                    &mut smt_premises,
+                );
+            }
+            for req in &renamed_reqs {
+                env.assume_expr(req, None);
+                env.assume_float_expr(req, None);
+                if self.expr_smt_encodable(req) {
+                    smt_premises.push((req.clone(), BTreeMap::new()));
+                }
+            }
+            let impl_reqs = concrete_m.requires.clone();
+            for impl_req in &impl_reqs {
+                self.check_predicate_obligation(
+                    impl_req,
+                    None,
+                    &mut env,
+                    &mut smt_int_vars,
+                    &mut smt_premises,
+                    &format!(
+                        "Liskov precondition contravariance in `impl {} for {}` method `{}`",
+                        iname, tname, im.name
+                    ),
+                    "E0504",
+                    "E0504",
+                    impl_req.span,
+                );
+            }
+        }
+
+        // 5. Verify `concrete_m`'s body under the interface's weaker preconditions (`renamed_reqs`),
+        //    proving BOTH `concrete_m`'s own `ensures` AND the interface's `renamed_enss`!
+        concrete_m.requires = renamed_reqs;
+        for ens in renamed_enss {
+            concrete_m.ensures.push(ens);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

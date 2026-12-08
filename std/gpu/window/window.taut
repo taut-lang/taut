@@ -1,17 +1,25 @@
-// std/gpu/window/window.taut — Pure Taut Native macOS Metal Desktop Window + GPU Glyph Atlas API (`taut-gpui`)
+// std/gpu/window/window.taut — Pure Taut Cross-Platform GPUI Desktop Window + Glyph Atlas API (`taut-gpui`)
 //
-// Zero Rust dependencies: links directly against macOS Cocoa + Metal + QuartzCore + CoreGraphics + CoreText + ImageIO.
+// Zero Rust dependencies:
+//   - macOS:   Native Cocoa + Metal GPU + CoreText R8 Glyph Atlas (`metal_window.m`)
+//   - Linux:   Vulkan/Portable C11 SDF Quad Rasterizer + PNG exporter (`portable_window.c`)
+//   - Windows: Native Win32 GDI + Portable C11 SDF Quad Rasterizer + PNG exporter (`portable_window.c`)
 
 import std.core.types
 import std.ffi
 
-@ffi.c_src("metal_window.m")
-@ffi.link(framework = "Cocoa")
-@ffi.link(framework = "Metal")
-@ffi.link(framework = "QuartzCore")
-@ffi.link(framework = "CoreGraphics")
-@ffi.link(framework = "CoreText")
-@ffi.link(framework = "ImageIO")
+@ffi.c_src(os = "macos", path = "metal_window.m")
+@ffi.c_src(os = "linux", path = "portable_window.c")
+@ffi.c_src(os = "windows", path = "portable_window.c")
+@ffi.link(os = "macos", framework = "Cocoa")
+@ffi.link(os = "macos", framework = "Metal")
+@ffi.link(os = "macos", framework = "QuartzCore")
+@ffi.link(os = "macos", framework = "CoreGraphics")
+@ffi.link(os = "macos", framework = "CoreText")
+@ffi.link(os = "macos", framework = "ImageIO")
+@ffi.link(os = "linux", "dl")
+@ffi.link(os = "windows", "user32")
+@ffi.link(os = "windows", "gdi32")
 extern "C" {
     fn tn_win_open(title_cstr Ptr[UInt8], width Int, height Int, headless Int) Int
     fn tn_win_device_name() Ptr[UInt8]

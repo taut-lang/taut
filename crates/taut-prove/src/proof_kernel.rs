@@ -141,6 +141,12 @@ pub enum KernelRule {
         forbid_lo: Option<i128>,
         forbid_hi: Option<i128>,
     },
+    /// Independent solver-free Propositional Resolution / RUP (DRAT/LRAT-style Reverse Unit
+    /// Propagation) UNSAT certificate for SAT/boolean reasoning.
+    ResolutionUnsat {
+        clauses: Vec<Vec<i32>>,
+        rup_lemmas: Vec<Vec<i32>>,
+    },
     /// Binds an L1/L2 SMT proof obligation to its exact SHA-256 `.smt2` certificate on disk.
     SmtCertIntegrity {
         smt_file: String,
@@ -433,6 +439,10 @@ pub fn verify_kernel_rule(rule: &KernelRule, cert_dir: Option<&Path>) -> Result<
             *forbid_lo,
             *forbid_hi,
         ),
+        KernelRule::ResolutionUnsat {
+            clauses,
+            rup_lemmas,
+        } => verify_resolution_rup_unsat(clauses, rup_lemmas),
         KernelRule::SmtCertIntegrity { smt_file, sha256 } => {
             if Path::new(smt_file).file_name().and_then(|s| s.to_str()) != Some(smt_file.as_str()) {
                 return Err(format!("invalid certificate filename `{}`", smt_file));
@@ -975,4 +985,166 @@ fn verify_bv_bounds_unsat(
     }
 
     Ok(())
+}
+
+/// Solver-free Reverse Unit Propagation (RUP / DRAT-style) UNSAT checker.
+/// Independently verifies propositional conflict proofs with zero external solver dependencies.
+fn verify_resolution_rup_unsat(
+    clauses: &[Vec<i32>],
+    rup_lemmas: &[Vec<i32>],
+) -> Result<(), String> {
+    if clauses.is_empty() {
+        return Err("ResolutionUnsat requires at least one input clause".into());
+    }
+    if rup_lemmas.is_empty() {
+        return Err("ResolutionUnsat requires at least one derived RUP lemma ending in []".into());
+    }
+    for (ci, c) in clauses.iter().enumerate() {
+        if c.iter().any(|&lit| lit == 0 || lit == i32::MIN) {
+            return Err(format!(
+                "ResolutionUnsat clause #{} contains invalid literal 0/i32::MIN",
+                ci
+            ));
+        }
+    }
+    for (li, l) in rup_lemmas.iter().enumerate() {
+        if l.iter().any(|&lit| lit == 0 || lit == i32::MIN) {
+            return Err(format!(
+                "ResolutionUnsat lemma #{} contains invalid literal 0/i32::MIN",
+                li
+            ));
+        }
+    }
+
+    let mut db: Vec<Vec<i32>> = clauses.to_vec();
+    let mut derived_empty = false;
+
+    for (step_idx, lemma) in rup_lemmas.iter().enumerate() {
+        let mut assignment: std::collections::BTreeMap<i32, bool> = std::collections::BTreeMap::new();
+        let mut conflict = false;
+        for &lit in lemma {
+            let var = lit.abs();
+            let want_val = lit < 0;
+            if let Some(&prev) = assignment.get(&var) {
+                if prev != want_val {
+                    conflict = true;
+                    break;
+                }
+            } else {
+                assignment.insert(var, want_val);
+            }
+        }
+
+        while !conflict {
+            let mut propagated = false;
+            for clause in &db {
+                let mut satisfied = false;
+                let mut unassigned_lit: Option<i32> = None;
+                let mut unassigned_count = 0usize;
+                for &lit in clause {
+                    let var = lit.abs();
+                    match assignment.get(&var) {
+                        Some(&val) => {
+                            let lit_true = if lit > 0 { val } else { !val };
+                            if lit_true {
+                                satisfied = true;
+                                break;
+                            }
+                        }
+                        None => {
+                            unassigned_lit = Some(lit);
+                            unassigned_count += 1;
+                            if unassigned_count > 1 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if satisfied {
+                    continue;
+                }
+                if unassigned_count == 0 {
+                    conflict = true;
+                    break;
+                }
+                if unassigned_count == 1 {
+                    let lit = unassigned_lit.unwrap();
+                    assignment.insert(lit.abs(), lit > 0);
+                    propagated = true;
+                }
+            }
+            if !propagated {
+                break;
+            }
+        }
+
+        if !conflict {
+            return Err(format!(
+                "ResolutionUnsat RUP check failed at lemma #{} ({:?}): unit propagation did not reach conflict",
+                step_idx, lemma
+            ));
+        }
+        db.push(lemma.clone());
+        if lemma.is_empty() {
+            derived_empty = true;
+            break;
+        }
+    }
+
+    if !derived_empty {
+        return Err("ResolutionUnsat failed: proof did not derive empty clause []".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod resolution_kernel_tests {
+    use super::*;
+
+    #[test]
+    fn kernel_audits_valid_rup_resolution_and_rejects_tampered_proofs() {
+        let valid = KernelRule::ResolutionUnsat {
+            clauses: vec![
+                vec![1, 2],
+                vec![-1, 3],
+                vec![-2, 3],
+                vec![-3, 4],
+                vec![-3, -4],
+            ],
+            rup_lemmas: vec![vec![3], vec![]],
+        };
+        assert!(verify_kernel_rule(&valid, None).is_ok());
+
+        let cert = KernelProofCert::new(
+            0,
+            "boolean conflict".into(),
+            "L1Smt".into(),
+            vec![valid],
+        );
+        assert!(verify_kernel_cert(&cert, None).is_ok());
+        let mut tampered = cert.clone();
+        tampered.steps = vec![KernelRule::ResolutionUnsat {
+            clauses: vec![vec![1, 2]],
+            rup_lemmas: vec![vec![]],
+        }];
+        assert!(verify_kernel_cert(&tampered, None).is_err());
+
+        let bogus_step = KernelRule::ResolutionUnsat {
+            clauses: vec![vec![1, 2], vec![-1, 3]],
+            rup_lemmas: vec![vec![3], vec![]],
+        };
+        assert!(verify_kernel_rule(&bogus_step, None).is_err());
+
+        let incomplete = KernelRule::ResolutionUnsat {
+            clauses: vec![
+                vec![1, 2],
+                vec![-1, 3],
+                vec![-2, 3],
+                vec![-3, 4],
+                vec![-3, -4],
+            ],
+            rup_lemmas: vec![vec![3]],
+        };
+        assert!(verify_kernel_rule(&incomplete, None).is_err());
+    }
 }

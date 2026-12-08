@@ -1,0 +1,104 @@
+// packages/taut-math-proofs/sequences_and_order.taut
+// Verified Inductive Sequences, Closed-Form Summations, Exponential Laws & Classical Inequalities.
+
+/// Recursive sum `0 + 1 + ... + n`.
+pub pure fn sum_to(n Int) Int
+requires n >= 0
+ensures result >= 0
+{
+    if n == 0 {
+        0
+    } else {
+        n + sum_to(n - 1)
+    }
+}
+
+/// Inductive proof of Gauss's summation formula: `2 * sum_to(n) == n * (n + 1)` for all `n >= 0`.
+pub ghost pure fn lemma_gauss_sum(n Int)
+requires n >= 0
+ensures 2 * sum_to(n) == n * (n + 1)
+{
+    if n > 0 {
+        lemma_gauss_sum(n - 1)
+    }
+}
+
+/// Recursive sum of the first `n` odd integers: `1 + 3 + ... + (2*n - 1)`.
+pub pure fn sum_odds(n Int) Int
+requires n >= 0
+ensures result >= 0
+{
+    if n == 0 {
+        0
+    } else {
+        (2 * n - 1) + sum_odds(n - 1)
+    }
+}
+
+/// Inductive proof that the sum of the first `n` odd integers equals `n^2`.
+pub ghost pure fn lemma_sum_odds_eq_square(n Int)
+requires n >= 0
+ensures sum_odds(n) == n * n
+{
+    if n > 0 {
+        lemma_sum_odds_eq_square(n - 1)
+    }
+}
+
+/// Recursive power of two `2^n`.
+pub pure fn pow2(n Int) Int
+requires n >= 0
+ensures result >= 1
+{
+    if n == 0 {
+        1
+    } else {
+        2 * pow2(n - 1)
+    }
+}
+
+/// Inductive proof that `2^n > n` for every natural number `n >= 0`.
+pub ghost pure fn lemma_pow2_strictly_gt_n(n Int)
+requires n >= 0
+ensures pow2(n) > n
+{
+    if n > 0 {
+        lemma_pow2_strictly_gt_n(n - 1)
+    }
+}
+
+/// Inductive proof of the exponential law `2^(a + b) == 2^a * 2^b`.
+pub ghost pure fn lemma_pow2_add(a Int, b Int)
+requires a >= 0 && b >= 0
+ensures pow2(a + b) == pow2(a) * pow2(b)
+{
+    if a > 0 {
+        lemma_pow2_add(a - 1, b)
+    }
+}
+
+/// Integer absolute value with proven non-negativity and symmetry.
+pub pure fn abs_int(x Int) Int
+requires x > -9223372036854775807
+ensures result >= 0
+ensures result >= x && result >= -x
+{
+    if x < 0 { -x } else { x }
+}
+
+/// Triangle inequality: `|a + b| <= |a| + |b|`.
+pub ghost pure fn lemma_abs_triangle(a Int, b Int)
+requires a > -1000000000 && a < 1000000000
+requires b > -1000000000 && b < 1000000000
+ensures abs_int(a + b) <= abs_int(a) + abs_int(b)
+{}
+
+/// 2-variable AM-GM inequality in integer form: `2 * a * b <= a^2 + b^2`.
+pub ghost pure fn lemma_am_gm_2(a Int, b Int)
+ensures 2 * a * b <= a * a + b * b
+{}
+
+/// 2D Cauchy-Schwarz inequality: `(a*c + b*d)^2 <= (a^2 + b^2) * (c^2 + d^2)`.
+pub ghost pure fn lemma_cauchy_schwarz_2d(a Int, b Int, c Int, d Int)
+ensures (a * c + b * d) * (a * c + b * d) <= (a * a + b * b) * (c * c + d * d)
+{}

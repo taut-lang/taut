@@ -1054,3 +1054,127 @@ pub pure fn max_item[T ops.Ord](xs List[T]) Option[T] {
     }
     Some(best)
 }
+
+// =========================================================================
+// Verified Higher-Order Container & Slice Quantified Contract Combinators
+// =========================================================================
+
+/// Maps every element through `f`, statically proving length preservation (`len(result) == len(xs)`).
+pub pure fn list_map[T, U](xs List[T], f fn(T) U) List[U]
+ensures len(result) == len(xs)
+{
+    let n = len(xs)
+    var out List[U] = []
+    var i = 0
+    while i < n
+    invariant 0 <= i && i <= n
+    invariant len(out) == i
+    {
+        out = push(out, f(xs[i]))
+        i += 1
+    }
+    out
+}
+
+/// Filters `xs` by `pred`, statically proving `len(result) <= len(xs)`.
+pub pure fn list_filter[T](xs List[T], pred fn(T) Bool) List[T]
+ensures len(result) <= len(xs)
+{
+    let n = len(xs)
+    var out List[T] = []
+    var kept = 0
+    var i = 0
+    while i < n
+    invariant 0 <= i && i <= n
+    invariant 0 <= kept && kept <= i
+    invariant len(out) == kept
+    {
+        let keep = pred(xs[i])
+        if keep {
+            out = push(out, xs[i])
+            kept += 1
+        }
+        i += 1
+    }
+    out
+}
+
+/// Extracts sub-slice `xs[lo..hi]` with exact proven length `hi - lo`.
+pub pure fn list_slice[T](xs List[T], lo Int, hi Int) List[T]
+requires 0 <= lo && lo <= hi && hi <= len(xs)
+ensures len(result) == hi - lo
+{
+    var out List[T] = []
+    var i = lo
+    while i < hi
+    invariant lo <= i && i <= hi
+    invariant len(out) == i - lo
+    {
+        out = push(out, xs[i])
+        i += 1
+    }
+    out
+}
+
+/// Quantified bounds check: returning `true` mathematically proves
+/// `forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi` for downstream callers.
+pub pure fn list_all_in_range(xs List[Int], lo Int, hi Int) Bool
+ensures result => (forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi)
+{
+    let n = len(xs)
+    var i = 0
+    while i < n
+    invariant 0 <= i && i <= n
+    invariant forall k in 0..i: lo <= xs[k] && xs[k] <= hi
+    {
+        if xs[i] < lo || xs[i] > hi {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Clamps every element of `xs` into `[lo, hi]`, statically proving both exact length
+/// and the universal element-wise bound `forall i in 0..len(result): lo <= result[i] && result[i] <= hi`.
+pub pure fn list_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
+requires lo <= hi
+ensures len(result) == len(xs)
+ensures forall i in 0..len(result): lo <= result[i] && result[i] <= hi
+{
+    let n = len(xs)
+    var out = List.filled(n, lo)
+    var i = 0
+    while i < n
+    invariant 0 <= i && i <= n
+    invariant len(out) == n
+    invariant forall k in 0..n: lo <= out[k] && out[k] <= hi
+    {
+        let v = xs[i]
+        let clamped = if v < lo { lo } else if v > hi { hi } else { v }
+        out[i] = clamped
+        i += 1
+    }
+    out
+}
+
+/// Quantified monotonicity check: returning `true` proves every adjacent pair is non-decreasing.
+pub pure fn list_is_nondecreasing(xs List[Int]) Bool
+ensures result => (forall i in 0..len(xs) - 1: xs[i] <= xs[i + 1])
+{
+    let n = len(xs)
+    if n <= 1 {
+        return true
+    }
+    var i = 0
+    while i < n - 1
+    invariant 0 <= i && i <= n - 1
+    invariant forall k in 0..i: xs[k] <= xs[k + 1]
+    {
+        if xs[i] > xs[i + 1] {
+            return false
+        }
+        i += 1
+    }
+    true
+}

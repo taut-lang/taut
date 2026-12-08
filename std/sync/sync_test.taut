@@ -197,3 +197,27 @@ async fn drain_stream_helper(ch Channel[Int]) List[Int] {
     var st = sync.channel_stream(ch)
     await sync.async_stream_collect(st, 10)
 }
+
+@test
+fn linear_oneshot_and_linear_task_scope_zero_leaks() {
+    let (tx, rx) = sync.oneshot[Int]()
+    assert tx.send_once(42)
+    match rx.recv_once() {
+        Some(v) => { assert v == 42 }
+        None => { assert false }
+    }
+
+    let (tx2, rx2) = sync.oneshot[Int]()
+    tx2.cancel()
+    match rx2.recv_once() {
+        None => {}
+        Some(_) => { assert false }
+    }
+
+    var scope = sync.LinearTaskScope.new()
+    scope.spawn(|| 10 + 1)
+    scope.spawn(|| 20 + 2)
+    let outs = scope.join_all()
+    assert len(outs) == 2
+    assert outs[0] + outs[1] == 33
+}

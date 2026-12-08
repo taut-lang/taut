@@ -301,3 +301,89 @@ impl TaskScope {
         self.join_all()
     }
 }
+
+// =========================================================================
+// Linear Session-Typed One-Shot Channels & Must-Join Task Scopes (`E0821`)
+// =========================================================================
+
+/// Linear single-use sender: MUST be resolved via `send_once(val)` or `cancel()`.
+/// Dropping an unresolved `OneShotTx` or double-sending is a compile-time `E0821` error,
+/// statically eliminating hung waiters and protocol double-reply bugs.
+pub linear record OneShotTx[T] {
+    ch Channel[T]
+}
+
+/// Linear single-use receiver: MUST be resolved via `recv_once()` or `close()`.
+pub linear record OneShotRx[T] {
+    ch Channel[T]
+}
+
+impl[T] OneShotTx[T] {
+    pub fn send_once(self, val T) Bool {
+        let ok = self.ch.send(val)
+        self.ch.close()
+        ok
+    }
+
+    pub fn cancel(self) {
+        self.ch.close()
+    }
+}
+
+impl[T] OneShotRx[T] {
+    pub fn recv_once(self) Option[T] {
+        let v = self.ch.recv()
+        self.ch.close()
+        v
+    }
+
+    pub fn close(self) {
+        self.ch.close()
+    }
+}
+
+/// Allocates a linear one-shot request/response channel pair (`OneShotTx[T]`, `OneShotRx[T]`).
+pub fn oneshot[T]() (OneShotTx[T], OneShotRx[T]) {
+    let ch = chan_bounded[T](1)
+    (OneShotTx { ch }, OneShotRx { ch })
+}
+
+/// Linear structured-concurrency scope: MUST be terminated via `join_all(self)` or
+/// `cancel_and_join(self)` — forgetting to join spawned threads is a compile-time `E0821` error.
+pub linear record LinearTaskScope {
+    handles   List[Int]
+    cancelled AtomicInt
+}
+
+impl LinearTaskScope {
+    pub fn new() LinearTaskScope {
+        let hs List[Int] = []
+        LinearTaskScope { handles = hs, cancelled = atomic_new(0) }
+    }
+
+    pub fn spawn(inout self, f fn() Int) {
+        let h = thread_spawn(f)
+        self.handles = push(self.handles, h)
+    }
+
+    pub fn cancel(inout self) {
+        atomic_store(self.cancelled, 1, ORDER_RELEASE)
+    }
+
+    pub fn join_all(self) List[Int] {
+        var results List[Int] = []
+        var i = 0
+        let n = len(self.handles)
+        while i < n {
+            let rv = thread_join(self.handles[i])
+            results = push(results, rv)
+            i += 1
+        }
+        results
+    }
+
+    pub fn cancel_and_join(self) List[Int] {
+        atomic_store(self.cancelled, 1, ORDER_RELEASE)
+        self.join_all()
+    }
+}
