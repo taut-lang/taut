@@ -75,6 +75,7 @@ impl M5Shape {
     fn int_bounds_smt(&self) -> Option<(&'static str, &'static str)> {
         match self {
             M5Shape::Int { bits: 64, signed: true } => Some((I64_MIN_SMT, I64_MAX_SMT)),
+            M5Shape::Int { bits: 64, signed: false } => Some(("0", "18446744073709551615")),
             M5Shape::Int { bits: 32, signed: true } => Some(("(- 2147483648)", "2147483647")),
             M5Shape::Int { bits: 32, signed: false } => Some(("0", "4294967295")),
             M5Shape::Int { bits: 16, signed: true } => Some(("(- 32768)", "32767")),
@@ -176,6 +177,10 @@ struct M5SmtBuilder {
     next_id: usize,
     uses_fp: bool,
     uses_array: bool,
+    uses_bv: bool,
+    /// Maps an `Int` SSA term produced by a BV64 op back to its underlying `(_ BitVec 64)` symbol
+    /// so chained bitwise ops stay in pure BV64 without redundant `int2bv(bv2nat(...))` round-trips.
+    bv_terms: BTreeMap<String, String>,
 }
 
 impl M5SmtBuilder {
@@ -187,7 +192,19 @@ impl M5SmtBuilder {
             next_id: 0,
             uses_fp: false,
             uses_array: false,
+            uses_bv: false,
+            bv_terms: BTreeMap::new(),
         }
+    }
+
+    fn bv64_of(&self, int_term: &str) -> String {
+        if let Some(bv) = self.bv_terms.get(int_term) {
+            return bv.clone();
+        }
+        if let Some(k) = parse_smt_int_literal(int_term) {
+            return format!("#x{:016x}", k as u64);
+        }
+        format!("((_ int2bv 64) {})", int_term)
     }
 
     fn fresh(&mut self, prefix: &str) -> String {
@@ -559,11 +576,15 @@ impl M5SmtBuilder {
 
     fn check_obligation(&self, obligation: &str) -> SmtOutcome {
         let mut script = String::with_capacity(2048);
-        let logic = match (self.uses_fp, self.uses_array) {
-            (true, true) => "ALL",
-            (true, false) => "QF_FP",
-            (false, true) => "QF_AUFLIA",
-            (false, false) => "QF_NIA",
+        let logic = if self.uses_bv {
+            "ALL"
+        } else {
+            match (self.uses_fp, self.uses_array) {
+                (true, true) => "ALL",
+                (true, false) => "QF_FP",
+                (false, true) => "QF_AUFLIA",
+                (false, false) => "QF_NIA",
+            }
         };
         script.push_str(&format!("(set-logic {})\n", logic));
         script.push_str("(set-option :rlimit 4000000)\n");
@@ -607,6 +628,9 @@ fn resolve_m5_type(
         TypeExpr::Named { name, args, .. } => match name.as_str() {
             "Int" | "Int64" | "ISize" if args.is_empty() => {
                 Ok((M5Shape::Int { bits: 64, signed: true }, Vec::new()))
+            }
+            "UInt64" | "USize" if args.is_empty() => {
+                Ok((M5Shape::Int { bits: 64, signed: false }, Vec::new()))
             }
             "Int32" | "CInt" if args.is_empty() => {
                 Ok((M5Shape::Int { bits: 32, signed: true }, Vec::new()))
@@ -940,6 +964,23 @@ fn encode_m5_contract(
                     is_f32,
                 }),
                 (UnOp::Not, M5Sym::Bool(t)) => Ok(M5Sym::Bool(format!("(not {})", t))),
+                (UnOp::BitNot, M5Sym::Int { term, bits, signed }) => {
+                    let res_t = if bits == 64 && !signed {
+                        format!("(- 18446744073709551615 {})", term)
+                    } else {
+                        let raw = format!("(- (- 1) {})", term);
+                        if bits < 64 {
+                            encode_cast_int_smt(&raw, bits, signed)?
+                        } else {
+                            raw
+                        }
+                    };
+                    Ok(M5Sym::Int {
+                        term: res_t,
+                        bits,
+                        signed,
+                    })
+                }
                 _ => Err("unsupported unary op in M5 contract".into()),
             }
         }
@@ -994,31 +1035,44 @@ fn encode_m5_binop_ast(
     b: &mut M5SmtBuilder,
 ) -> Result<M5Sym, String> {
     match (lv, rv) {
-        (M5Sym::Int { term: l, .. }, M5Sym::Int { term: r, .. }) => match op {
+        (
+            M5Sym::Int {
+                term: l,
+                bits: lb,
+                signed: ls,
+            },
+            M5Sym::Int {
+                term: r,
+                bits: rb,
+                signed: rs,
+            },
+        ) => {
+            let is_u64 = (lb == 64 && !ls) || (rb == 64 && !rs);
+            match op {
             BinOp::Add => Ok(M5Sym::Int {
                 term: format!("(+ {} {})", l, r),
                 bits: 64,
-                signed: true,
+                signed: !is_u64,
             }),
             BinOp::Sub => Ok(M5Sym::Int {
                 term: format!("(- {} {})", l, r),
                 bits: 64,
-                signed: true,
+                signed: !is_u64,
             }),
             BinOp::Mul => Ok(M5Sym::Int {
                 term: format!("(* {} {})", l, r),
                 bits: 64,
-                signed: true,
+                signed: !is_u64,
             }),
             BinOp::Div => Ok(M5Sym::Int {
                 term: encode_smt_tdiv(&l, &r),
                 bits: 64,
-                signed: true,
+                signed: !is_u64,
             }),
             BinOp::Mod => Ok(M5Sym::Int {
                 term: encode_smt_tmod(&l, &r),
                 bits: 64,
-                signed: true,
+                signed: !is_u64,
             }),
             BinOp::Eq => Ok(M5Sym::Bool(format!("(= {} {})", l, r))),
             BinOp::Ne => Ok(M5Sym::Bool(format!("(not (= {} {}))", l, r))),
@@ -1026,8 +1080,26 @@ fn encode_m5_binop_ast(
             BinOp::Le => Ok(M5Sym::Bool(format!("(<= {} {})", l, r))),
             BinOp::Gt => Ok(M5Sym::Bool(format!("(> {} {})", l, r))),
             BinOp::Ge => Ok(M5Sym::Bool(format!("(>= {} {})", l, r))),
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                b.uses_bv = true;
+                let bv_op = match op {
+                    BinOp::BitAnd => "bvand",
+                    BinOp::BitOr => "bvor",
+                    BinOp::BitXor => "bvxor",
+                    BinOp::Shl => "bvshl",
+                    BinOp::Shr => if is_u64 { "bvlshr" } else { "bvashr" },
+                    _ => unreachable!(),
+                };
+                let term = encode_m5_bv64_binop(bv_op, &l, &r, is_u64, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
             _ => Err(format!("unsupported int binop {:?} in M5 contract", op)),
-        },
+            }
+        }
         (M5Sym::Bool(l), M5Sym::Bool(r)) => match op {
             BinOp::And => Ok(M5Sym::Bool(format!("(and {} {})", l, r))),
             BinOp::Or => Ok(M5Sym::Bool(format!("(or {} {})", l, r))),
@@ -1630,6 +1702,26 @@ fn verify_single_fn_m5(
                             is_f32,
                         },
                         ("Not" | "!", M5Sym::Bool(t)) => M5Sym::Bool(format!("(not {})", t)),
+                        ("BitNot" | "~", M5Sym::Int { term, bits, signed }) => {
+                            let res_t = if bits == 64 && !signed {
+                                format!("(- 18446744073709551615 {})", term)
+                            } else {
+                                let raw = format!("(- (- 1) {})", term);
+                                if bits < 64 {
+                                    match encode_cast_int_smt(&raw, bits, signed) {
+                                        Ok(c) => c,
+                                        Err(r) => return MirVerifyOutcome::Unsupported(r),
+                                    }
+                                } else {
+                                    raw
+                                }
+                            };
+                            M5Sym::Int {
+                                term: res_t,
+                                bits,
+                                signed,
+                            }
+                        }
                         _ => return MirVerifyOutcome::Unsupported(format!("unsupported unary op `{}`", op)),
                     };
                     val_syms.insert(*dst, res);
@@ -1660,12 +1752,34 @@ fn verify_single_fn_m5(
                     bits,
                     signed,
                 } => {
-                    let Some(M5Sym::Int { term, .. }) = val_syms.get(operand) else {
+                    let Some(M5Sym::Int {
+                        term,
+                        bits: src_bits,
+                        signed: src_signed,
+                    }) = val_syms.get(operand)
+                    else {
                         return MirVerifyOutcome::Unsupported("CastInt on non-Int".into());
                     };
-                    let casted = match encode_cast_int_smt(term, *bits, *signed) {
-                        Ok(t) => t,
-                        Err(r) => return MirVerifyOutcome::Unsupported(r),
+                    let casted = if *bits == 64 && !*signed {
+                        if *src_bits == 64 && !*src_signed {
+                            term.clone()
+                        } else {
+                            format!("(mod {} 18446744073709551616)", term)
+                        }
+                    } else if *bits == 64 && *signed {
+                        if *src_bits == 64 && !*src_signed {
+                            format!(
+                                "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
+                                term, term, term
+                            )
+                        } else {
+                            term.clone()
+                        }
+                    } else {
+                        match encode_cast_int_smt(term, *bits, *signed) {
+                            Ok(t) => t,
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
+                        }
                     };
                     val_syms.insert(
                         *dst,
@@ -2611,6 +2725,55 @@ fn verify_single_fn_m5(
     MirVerifyOutcome::Proved
 }
 
+fn parse_smt_int_literal(s: &str) -> Option<i64> {
+    let t = s.trim();
+    if let Ok(v) = t.parse::<i64>() {
+        return Some(v);
+    }
+    if let Some(inner) = t.strip_prefix("(- ").and_then(|r| r.strip_suffix(')')) {
+        if let Ok(mag) = inner.trim().parse::<u64>() {
+            if mag == (1u64 << 63) {
+                return Some(i64::MIN);
+            }
+            if mag < (1u64 << 63) {
+                return Some(-(mag as i64));
+            }
+        }
+    }
+    None
+}
+
+fn u64_norm_smt(term: &str, bits: u8, signed: bool) -> String {
+    if bits == 64 && !signed {
+        term.to_string()
+    } else {
+        format!("(mod {} 18446744073709551616)", term)
+    }
+}
+
+fn encode_m5_bv64_binop(
+    bv_op: &str,
+    l: &str,
+    r: &str,
+    unsigned_out: bool,
+    b: &mut M5SmtBuilder,
+) -> String {
+    let lbv = b.bv64_of(l);
+    let rbv = b.bv64_of(r);
+    let bv = b.bind_fresh("bv", "(_ BitVec 64)", format!("({} {} {})", bv_op, lbv, rbv));
+    let expr = if unsigned_out {
+        format!("(bv2nat {})", bv)
+    } else {
+        format!(
+            "(ite (bvslt {} #x0000000000000000) (- (bv2nat {}) 18446744073709551616) (bv2nat {}))",
+            bv, bv, bv
+        )
+    };
+    let bvi = b.bind_fresh("bvi", "Int", expr);
+    b.bv_terms.insert(bvi.clone(), bv);
+    bvi
+}
+
 fn encode_m5_mir_binop(
     op: &str,
     lv: M5Sym,
@@ -2621,36 +2784,67 @@ fn encode_m5_mir_binop(
     mul_obligations: &mut Vec<(String, String)>,
 ) -> Result<M5Sym, String> {
     match (lv, rv) {
-        (M5Sym::Int { term: l, .. }, M5Sym::Int { term: r, .. }) => match op {
+        (
+            M5Sym::Int {
+                term: l,
+                bits: lb,
+                signed: ls,
+            },
+            M5Sym::Int {
+                term: r,
+                bits: rb,
+                signed: rs,
+            },
+        ) => {
+            let is_u64 = (lb == 64 && !ls) || (rb == 64 && !rs);
+            match op {
             "Add" | "+" => {
-                let term = b.bind_fresh("add", "Int", encode_wrap64_add(&l, &r));
+                let expr = if is_u64 {
+                    format!(
+                        "(let ((__us (+ {} {}))) (ite (>= __us 18446744073709551616) (- __us 18446744073709551616) __us))",
+                        l, r
+                    )
+                } else {
+                    encode_wrap64_add(&l, &r)
+                };
+                let term = b.bind_fresh("add", "Int", expr);
                 Ok(M5Sym::Int {
                     term,
                     bits: 64,
-                    signed: true,
+                    signed: !is_u64,
                 })
             }
             "Sub" | "-" => {
-                let term = b.bind_fresh("sub", "Int", encode_wrap64_sub(&l, &r));
+                let expr = if is_u64 {
+                    format!(
+                        "(let ((__ud (- {} {}))) (ite (< __ud 0) (+ __ud 18446744073709551616) __ud))",
+                        l, r
+                    )
+                } else {
+                    encode_wrap64_sub(&l, &r)
+                };
+                let term = b.bind_fresh("sub", "Int", expr);
                 Ok(M5Sym::Int {
                     term,
                     bits: 64,
-                    signed: true,
+                    signed: !is_u64,
                 })
             }
             "Mul" | "*" => {
                 let prod = b.bind_fresh("mul", "Int", format!("(* {} {})", l, r));
+                let bound = if is_u64 {
+                    format!("(and (<= 0 {}) (<= {} 18446744073709551615))", prod, prod)
+                } else {
+                    format!("(and (<= {} {}) (<= {} {}))", I64_MIN_SMT, prod, prod, I64_MAX_SMT)
+                };
                 mul_obligations.push((
                     "integer multiplication overflow check".into(),
-                    implies_cond(
-                        rc,
-                        &format!("(and (<= {} {}) (<= {} {}))", I64_MIN_SMT, prod, prod, I64_MAX_SMT),
-                    ),
+                    implies_cond(rc, &bound),
                 ));
                 Ok(M5Sym::Int {
                     term: prod,
                     bits: 64,
-                    signed: true,
+                    signed: !is_u64,
                 })
             }
             "Div" | "/" => {
@@ -2681,14 +2875,226 @@ fn encode_m5_mir_binop(
                     signed: true,
                 })
             }
+            "UDiv" => {
+                let lu = u64_norm_smt(&l, lb, ls);
+                let ru = u64_norm_smt(&r, rb, rs);
+                obligations.push((
+                    "unsigned 64-bit division safety check (rhs != 0)".into(),
+                    implies_cond(rc, &format!("(not (= {} 0))", ru)),
+                ));
+                let term = b.bind_fresh("udiv", "Int", format!("(div {} {})", lu, ru));
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: false,
+                })
+            }
+            "UMod" => {
+                let lu = u64_norm_smt(&l, lb, ls);
+                let ru = u64_norm_smt(&r, rb, rs);
+                obligations.push((
+                    "unsigned 64-bit modulo safety check (rhs != 0)".into(),
+                    implies_cond(rc, &format!("(not (= {} 0))", ru)),
+                ));
+                let term = b.bind_fresh("umod", "Int", format!("(mod {} {})", lu, ru));
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: false,
+                })
+            }
+            "BitAnd" | "&" => {
+                if l == r {
+                    return Ok(M5Sym::Int {
+                        term: l,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                if let Some(m) = parse_smt_int_literal(&r) {
+                    if m == 0 {
+                        return Ok(M5Sym::Int {
+                            term: "0".into(),
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                    if m > 0 && m <= (1i64 << 60) && (m & (m + 1)) == 0 {
+                        let term = b.bind_fresh("band", "Int", format!("(mod {} {})", l, m + 1));
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                }
+                if let Some(m) = parse_smt_int_literal(&l) {
+                    if m == 0 {
+                        return Ok(M5Sym::Int {
+                            term: "0".into(),
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                    if m > 0 && m <= (1i64 << 60) && (m & (m + 1)) == 0 {
+                        let term = b.bind_fresh("band", "Int", format!("(mod {} {})", r, m + 1));
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                }
+                b.uses_bv = true;
+                let term = encode_m5_bv64_binop("bvand", &l, &r, is_u64, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "BitOr" | "|" => {
+                if l == r || parse_smt_int_literal(&r) == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: l,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                if parse_smt_int_literal(&l) == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: r,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                b.uses_bv = true;
+                let term = encode_m5_bv64_binop("bvor", &l, &r, is_u64, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "BitXor" | "^" => {
+                if l == r {
+                    return Ok(M5Sym::Int {
+                        term: "0".into(),
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                if parse_smt_int_literal(&r) == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: l,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                if parse_smt_int_literal(&l) == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: r,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                b.uses_bv = true;
+                let term = encode_m5_bv64_binop("bvxor", &l, &r, is_u64, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "Shl" | "<<" | "Shr" | ">>" | "UShr" => {
+                obligations.push((
+                    "shift amount in bounds (0 <= rhs < 64)".into(),
+                    implies_cond(rc, &format!("(and (<= 0 {}) (< {} 64))", r, r)),
+                ));
+                let is_unsigned_shift = op == "UShr" || (is_u64 && matches!(op, "Shl" | "<<"));
+                if let Some(k) = parse_smt_int_literal(&r)
+                    && (0..=60).contains(&k)
+                {
+                    if k == 0 {
+                        let term = if op == "UShr" {
+                            u64_norm_smt(&l, lb, ls)
+                        } else {
+                            l
+                        };
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: !is_unsigned_shift,
+                        });
+                    }
+                    let mult = 1i128 << k;
+                    if matches!(op, "Shl" | "<<") {
+                        let raw = format!("(mod (* {} {}) 18446744073709551616)", l, mult);
+                        let expr = if is_unsigned_shift {
+                            raw
+                        } else {
+                            format!(
+                                "(let ((__sh {})) (ite (>= __sh 9223372036854775808) (- __sh 18446744073709551616) __sh))",
+                                raw
+                            )
+                        };
+                        let term = b.bind_fresh("shl", "Int", expr);
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: !is_unsigned_shift,
+                        });
+                    } else if op == "UShr" {
+                        let lu = u64_norm_smt(&l, lb, ls);
+                        let term = b.bind_fresh("ushr", "Int", format!("(div {} {})", lu, mult));
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: false,
+                        });
+                    } else {
+                        // Signed arithmetic right shift is exact Euclidean floor division by 2^k!
+                        let term = b.bind_fresh("ashr", "Int", format!("(div {} {})", l, mult));
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: true,
+                        });
+                    }
+                }
+                b.uses_bv = true;
+                let bv_op = match op {
+                    "Shl" | "<<" => "bvshl",
+                    "UShr" => "bvlshr",
+                    _ => "bvashr",
+                };
+                let term = encode_m5_bv64_binop(bv_op, &l, &r, is_unsigned_shift, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_unsigned_shift,
+                })
+            }
             "Eq" | "==" => Ok(M5Sym::Bool(format!("(= {} {})", l, r))),
             "Ne" | "!=" => Ok(M5Sym::Bool(format!("(not (= {} {}))", l, r))),
             "Lt" | "<" => Ok(M5Sym::Bool(format!("(< {} {})", l, r))),
             "Le" | "<=" => Ok(M5Sym::Bool(format!("(<= {} {})", l, r))),
             "Gt" | ">" => Ok(M5Sym::Bool(format!("(> {} {})", l, r))),
             "Ge" | ">=" => Ok(M5Sym::Bool(format!("(>= {} {})", l, r))),
+            "ULt" | "ULe" | "UGt" | "UGe" => {
+                let lu = u64_norm_smt(&l, lb, ls);
+                let ru = u64_norm_smt(&r, rb, rs);
+                let pred = match op {
+                    "ULt" => "<",
+                    "ULe" => "<=",
+                    "UGt" => ">",
+                    _ => ">=",
+                };
+                Ok(M5Sym::Bool(format!("({} {} {})", pred, lu, ru)))
+            }
             _ => Err(format!("unsupported int MIR binop `{}`", op)),
-        },
+            }
+        }
         (M5Sym::Bool(l), M5Sym::Bool(r)) => match op {
             "And" | "&&" => Ok(M5Sym::Bool(format!("(and {} {})", l, r))),
             "Or" | "||" => Ok(M5Sym::Bool(format!("(or {} {})", l, r))),

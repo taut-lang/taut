@@ -295,7 +295,7 @@ pub use post_opt::{
 };
 pub use rc_audit::audit_llvm_ir_rc_balance;
 
-use llvm_eval::{encode_llvm_fn, parse_all_llvm_fns};
+use llvm_eval::{encode_llvm_fn_with_assumes, parse_all_llvm_fns};
 use loop_cutpoint::try_validate_unbounded_loop_cutpoint;
 use mir_eval::{TvMirCtx, encode_mir_fn};
 
@@ -303,22 +303,84 @@ use mir_eval::{TvMirCtx, encode_mir_fn};
 // 4. SMT-LIB2 `QF_BV` Equivalence Solver (`∀ args : BV64. mir_ret == llvm_ret`)
 // =================================================================================================
 
+#[allow(dead_code)]
 pub(super) fn check_bv64_equivalence(
     num_params: usize,
     mir_expr: &BvExpr,
     llvm_expr: &BvExpr,
 ) -> Result<TvStatus, String> {
+    let generic_params: Vec<(String, String)> = (0..num_params)
+        .map(|i| (format!("p{}", i), "Int".to_string()))
+        .collect();
+    check_bv64_equivalence_for_params(&generic_params, mir_expr, llvm_expr)
+}
+
+pub(super) fn check_bv64_equivalence_for_params(
+    params: &[(String, String)],
+    mir_expr: &BvExpr,
+    llvm_expr: &BvExpr,
+) -> Result<TvStatus, String> {
+    check_bv64_equivalence_with_assumes(params, mir_expr, llvm_expr, &[])
+}
+
+pub(super) fn check_bv64_equivalence_with_assumes(
+    params: &[(String, String)],
+    mir_expr: &BvExpr,
+    llvm_expr: &BvExpr,
+    no_trap_assumes: &[BvExpr],
+) -> Result<TvStatus, String> {
     if mir_expr == llvm_expr {
         return Ok(TvStatus::ProvedEquivalent);
     }
+    let num_params = params.len();
     let mut smt = String::with_capacity(1024);
-    if mir_expr.uses_fp() || llvm_expr.uses_fp() {
+    if mir_expr.uses_fp()
+        || llvm_expr.uses_fp()
+        || no_trap_assumes.iter().any(|a| a.uses_fp())
+    {
         smt.push_str("(set-logic QF_FPBV)\n");
     } else {
         smt.push_str("(set-logic QF_BV)\n");
     }
-    for i in 0..num_params {
+    for (i, (_, pty)) in params.iter().enumerate() {
         smt.push_str(&format!("(declare-const arg_{} (_ BitVec 64))\n", i));
+        match pty.as_str() {
+            "Int8" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ sign_extend 56) ((_ extract 7 0) arg_{}))))\n",
+                i, i
+            )),
+            "UInt8" | "Byte" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ zero_extend 56) ((_ extract 7 0) arg_{}))))\n",
+                i, i
+            )),
+            "Int16" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ sign_extend 48) ((_ extract 15 0) arg_{}))))\n",
+                i, i
+            )),
+            "UInt16" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ zero_extend 48) ((_ extract 15 0) arg_{}))))\n",
+                i, i
+            )),
+            "Int32" | "CInt" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ sign_extend 32) ((_ extract 31 0) arg_{}))))\n",
+                i, i
+            )),
+            "UInt32" | "CUInt" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ zero_extend 32) ((_ extract 31 0) arg_{}))))\n",
+                i, i
+            )),
+            "Bool" => smt.push_str(&format!(
+                "(assert (or (= arg_{} #x0000000000000000) (= arg_{} #x0000000000000001)))\n",
+                i, i
+            )),
+            _ => {}
+        }
+    }
+    for assume in no_trap_assumes {
+        smt.push_str(&format!(
+            "(assert (not (= {} #x0000000000000000)))\n",
+            assume.to_smt()
+        ));
     }
     smt.push_str(&format!(
         "(define-fun mir_ret () (_ BitVec 64) {})\n",
@@ -428,7 +490,7 @@ pub fn validate_program_lowering(
                     TvStatus::SkippedUnsupported { reason }
                 }
             }
-            Ok(mir_bv) => match encode_llvm_fn(&llvm_fns, &llvm_sym) {
+            Ok(mir_bv) => match encode_llvm_fn_with_assumes(&llvm_fns, &llvm_sym) {
                 Err(reason) => {
                     if let Some(loop_status) =
                         try_validate_unbounded_loop_cutpoint(mfn, &mir_ctx, &llvm_fns, &llvm_sym)?
@@ -438,7 +500,9 @@ pub fn validate_program_lowering(
                         TvStatus::SkippedUnsupported { reason }
                     }
                 }
-                Ok(llvm_bv) => check_bv64_equivalence(mfn.params.len(), &mir_bv, &llvm_bv)?,
+                Ok((llvm_bv, assumes)) => {
+                    check_bv64_equivalence_with_assumes(&mfn.params, &mir_bv, &llvm_bv, &assumes)?
+                }
             },
         };
         match &status {

@@ -5261,9 +5261,13 @@ pub fn uint64_cast_outside_subset() Int
             0,
             "eval_mir_fn must evaluate (256 as UInt8) as Int to 0"
         );
-        assert!(
-            taut_mir::eval_mir_fn(&p1_2_mir, "uint64_cast_outside_subset", &[]).is_err(),
-            "eval_mir_fn must reject unmodeled UInt64 cast"
+        assert_eq!(
+            taut_mir::eval_mir_fn(&p1_2_mir, "uint64_cast_outside_subset", &[])
+                .unwrap()
+                .as_i64()
+                .unwrap(),
+            1,
+            "eval_mir_fn models UInt64 CastInt natively"
         );
         let p1_2_rep = verify_program_via_mir(&p1_2_prog);
         assert!(

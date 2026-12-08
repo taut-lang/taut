@@ -16,7 +16,7 @@
 //!    - Pre-Optimization LLVM IR <-> Post-Optimization LLVM IR
 //! 4. Fails closed if ANY function yields a `sat` counterexample.
 
-use super::llvm_eval::{encode_llvm_fn, parse_all_llvm_fns};
+use super::llvm_eval::{encode_llvm_fn_with_assumes, parse_all_llvm_fns};
 use super::loop_cutpoint::try_validate_unbounded_loop_cutpoint;
 use super::mir_eval::{TvMirCtx, encode_mir_fn};
 use super::rc_audit::audit_llvm_ir_rc_balance;
@@ -244,7 +244,7 @@ pub fn validate_post_opt_ir(
             continue;
         }
 
-        let post_res = encode_llvm_fn(&post_llvm_fns, &llvm_sym);
+        let post_res = encode_llvm_fn_with_assumes(&post_llvm_fns, &llvm_sym);
         let status = match post_res {
             Err(post_reason) => {
                 if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
@@ -263,7 +263,7 @@ pub fn validate_post_opt_ir(
                     }
                 }
             }
-            Ok(post_bv) => {
+            Ok((post_bv, post_assumes)) => {
                 let mut mismatch: Option<String> = None;
                 let mut proved_any = false;
                 let mut skip_reasons = Vec::new();
@@ -271,7 +271,12 @@ pub fn validate_post_opt_ir(
                 // 1. Direct MIR <-> Post-Optimization LLVM IR check
                 match encode_mir_fn(mfn, &mir_ctx) {
                     Ok(mir_bv) => {
-                        match check_bv64_equivalence(mfn.params.len(), &mir_bv, &post_bv)? {
+                        match check_bv64_equivalence_with_assumes(
+                            &mfn.params,
+                            &mir_bv,
+                            &post_bv,
+                            &post_assumes,
+                        )? {
                             TvStatus::ProvedEquivalent => {
                                 proved_mir_vs_post_opt += 1;
                                 proved_any = true;
@@ -289,9 +294,14 @@ pub fn validate_post_opt_ir(
 
                 // 2. Pre-Optimization LLVM IR <-> Post-Optimization LLVM IR check
                 if mismatch.is_none() {
-                    match encode_llvm_fn(&pre_llvm_fns, &llvm_sym) {
-                        Ok(pre_bv) => {
-                            match check_bv64_equivalence(mfn.params.len(), &pre_bv, &post_bv)? {
+                    match encode_llvm_fn_with_assumes(&pre_llvm_fns, &llvm_sym) {
+                        Ok((pre_bv, pre_assumes)) => {
+                            match check_bv64_equivalence_with_assumes(
+                                &mfn.params,
+                                &pre_bv,
+                                &post_bv,
+                                &pre_assumes,
+                            )? {
                                 TvStatus::ProvedEquivalent => {
                                     proved_pre_vs_post_opt += 1;
                                     proved_any = true;
