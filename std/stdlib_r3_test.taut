@@ -164,3 +164,31 @@ fn std_encoding_csv_and_url() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn std_text_parse_int_i64_extremes_and_overflow() {
+    match "-9223372036854775808".parse_int() {
+        Ok(v) => { assert v == -9223372036854775807 - 1 }
+        Err(_) => { assert false }
+    }
+    match "9223372036854775807".parse_int() {
+        Ok(v) => { assert v == 9223372036854775807 }
+        Err(_) => { assert false }
+    }
+    match "  -42  ".parse_int() {
+        Ok(v) => { assert v == -42 }
+        Err(_) => { assert false }
+    }
+    match "0".parse_int() {
+        Ok(v) => { assert v == 0 }
+        Err(_) => { assert false }
+    }
+    match "-9223372036854775809".parse_int() {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+    match "9223372036854775808".parse_int() {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+}

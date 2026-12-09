@@ -1072,10 +1072,7 @@ impl L0Env {
                 if l_eff.is_some() || r_eff.is_some() {
                     let le = l_eff.as_ref().unwrap_or(left);
                     let re = r_eff.as_ref().unwrap_or(right);
-                    if le.kind == re.kind
-                        || (expr_var_name(le, self_var).is_some()
-                            && expr_var_name(le, self_var) == expr_var_name(re, self_var))
-                    {
+                    if self.bit_exprs_equiv(le, re, self_var) {
                         return L0Result::Proved;
                     }
                     if let (Some(lf), Some(rf)) = (

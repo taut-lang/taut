@@ -1889,3 +1889,168 @@ pub fn bad_const_range(op Int32) Int {
             err_range.message
         );
     }
+
+    #[test]
+    fn z3_list_bool_indexing_well_sorted_in_not_and_if_and_bindings() {
+        let src = r#"
+pub fn check_bool_list_z3(visited List[Bool], flags List[Bool], idx Int, ok Bool) Int
+    requires idx >= 0 && idx < len(visited) && idx < len(flags)
+    ensures result >= 0
+{
+    var acc = 0
+    if !visited[idx] {
+        acc = acc + 1
+    }
+    if visited[idx] && ok {
+        acc = acc + 2
+    }
+    let b = flags[idx]
+    if !b || flags[idx] == true {
+        acc = acc + 3
+    }
+    if flags[idx] == ok {
+        acc = acc + 4
+    }
+    acc
+}
+"#;
+        let prog = parse(src).expect("parse bool list z3 test");
+        let rep = taut_verify::checker::check_program_with_options(&prog, true, true);
+        assert!(
+            rep.ok,
+            "List[Bool] indexing in !, &&, ||, if, let, == must never trigger Z3 sort mismatch: {:?}",
+            rep.diagnostics
+        );
+        // Also force an L1-Z3 query directly on a non-L0 property involving `!visited[idx]` and `visited[idx]`:
+        let src_l1 = r#"
+pub pure fn bool_list_l1_tautology(visited List[Bool], i Int) Int
+    requires i >= 0 && i < len(visited)
+    ensures result == 1
+{
+    if visited[i] {
+        1
+    } else if !visited[i] {
+        1
+    } else {
+        0
+    }
+}
+"#;
+        let prog_l1 = parse(src_l1).expect("parse bool_list_l1_tautology");
+        let rep_l1 = taut_verify::checker::check_program_with_options(&prog_l1, true, true);
+        assert!(
+            rep_l1.ok,
+            "L1 Z3 query on visited[i] / !visited[i] must prove cleanly without Sort mismatch: {:?}",
+            rep_l1.diagnostics
+        );
+    }
+
+    #[test]
+    fn l0_bitpack_if_match_branch_join_and_masked_rhs_ensures() {
+        let pos_src = r#"
+type Reg5 = Int where self >= 0 && self <= 31
+type Cond4 = Int where self >= 0 && self <= 15
+
+// Item 6a-1: Expression-level `let base = if is_f64 { C1 } else { C2 }` branch join (`m1 & m2`, `p1 | p2`)
+pub pure fn enc_fp_add(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
+    ensures (((result as Int) >> 16) & 31) == rm
+    ensures (((result as Int) >> 5) & 31) == rn
+    ensures ((result as Int) & 31) == rd
+{
+    let base = if is_f64 { 0x1e602800 } else { 0x1e202800 }
+    (base | (rm << 16) | (rn << 5) | rd) as UInt32
+}
+
+// Item 6a-2: Statement-level `var base = 0; if is_f64 { base = C1 } else { base = C2 }`
+pub fn enc_fp_sub_stmt(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
+    ensures (((result as Int) >> 16) & 31) == rm
+    ensures (((result as Int) >> 5) & 31) == rn
+    ensures ((result as Int) & 31) == rd
+{
+    var base = 0
+    if is_f64 {
+        base = 0x1e603800
+    } else {
+        base = 0x1e203800
+    }
+    (base | (rm << 16) | (rn << 5) | rd) as UInt32
+}
+
+// Item 6b-1: Direct masked compound expression on ensures RHS (including negative signed `rel_insts`)
+pub pure fn enc_b_cond_direct(cond Cond4, rel_insts Int) UInt32
+    requires rel_insts >= -262144 && rel_insts <= 262143
+    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result as Int) & 15) == cond
+{
+    (0x54000000 | ((rel_insts & 524287) << 5) | cond) as UInt32
+}
+
+// Item 6b-2: Intermediate `let imm19 = rel_insts & 524287` alias unpacked against `(rel_insts & 524287)`
+pub pure fn enc_b_cond_let(cond Cond4, rel_insts Int) UInt32
+    requires rel_insts >= -262144 && rel_insts <= 262143
+    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result as Int) & 15) == cond
+{
+    let imm19 = rel_insts & 524287
+    (0x54000000 | (imm19 << 5) | cond) as UInt32
+}
+"#;
+        let prog = parse(pos_src).expect("parse item 6 positive bitpack suite");
+        let rep = taut_verify::checker::check_program_with_options(&prog, true, true);
+        assert!(
+            rep.ok,
+            "all item 6 bitpack functions must verify cleanly: {:?}",
+            rep.diagnostics
+        );
+        let non_l0: Vec<_> = rep
+            .proofs
+            .iter()
+            .filter(|p| p.tier != ProofTier::L0Fast)
+            .collect();
+        assert!(
+            non_l0.is_empty(),
+            "expected 100% L0Fast for branch-joined opcode masks and masked RHS ensures, got: {:?}",
+            non_l0
+        );
+
+        // Soundness negative control 1: overlapping opcode in else branch clobbers bit 0 of `rd`!
+        let neg_overlap = r#"
+type Reg5 = Int where self >= 0 && self <= 31
+pub pure fn bad_overlap(is_f64 Bool, rd Reg5, rn Reg5) UInt32
+    ensures ((result as Int) & 31) == rd
+{
+    let base = if is_f64 { 0x1e602800 } else { 0x1e202801 }
+    (base | (rn << 5) | rd) as UInt32
+}
+"#;
+        let rep_neg1 = taut_verify::checker::check_program_with_options(
+            &parse(neg_overlap).expect("parse neg_overlap"),
+            true,
+            true,
+        );
+        assert!(
+            !rep_neg1.ok,
+            "overlapping opcode bit 0 in else branch MUST NOT falsely verify!"
+        );
+
+        // Soundness negative control 2: wrong shift in masked RHS ensures MUST fail closed!
+        let neg_shift = r#"
+type Cond4 = Int where self >= 0 && self <= 15
+pub pure fn bad_b_cond_shift(cond Cond4, rel_insts Int) UInt32
+    requires rel_insts >= -262144 && rel_insts <= 262143
+    ensures (((result as Int) >> 6) & 524287) == (rel_insts & 524287)
+{
+    let imm19 = rel_insts & 524287
+    (0x54000000 | (imm19 << 5) | cond) as UInt32
+}
+"#;
+        let rep_neg2 = taut_verify::checker::check_program_with_options(
+            &parse(neg_shift).expect("parse neg_shift"),
+            true,
+            true,
+        );
+        assert!(
+            !rep_neg2.ok,
+            "wrong shift `>> 6` vs `<< 5` in masked RHS ensures MUST fail closed!"
+        );
+    }

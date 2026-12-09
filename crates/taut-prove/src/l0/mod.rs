@@ -399,6 +399,9 @@ pub struct L0Env {
     /// pairwise-disjoint non-negative bitfield packs (2..N fields, constant opcodes, shifted `let` aliases).
     /// Soundly invalidated in `remove_var_and_fields` whenever `packed_var` or any segment variable changes.
     pub bit_pack_bindings: BTreeMap<String, BitPackSpec>,
+    /// Symbolic bitwise/masked expression aliases `var -> expr` (e.g. `let imm19 = rel_insts & 524287`)
+    /// so `ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)` discharges in `L0Fast`.
+    pub bit_expr_aliases: BTreeMap<String, Expr>,
     /// Difference bounds `a - b <= c` stored as `(a, b) -> c`.
     pub diffs: BTreeMap<(String, String), i128>,
     /// Linear difference aliases `var == a - b + c` stored as `var -> (a, b, c)`
@@ -742,9 +745,17 @@ impl L0Env {
                     Some((lm >> shift, lp >> shift))
                 }
                 BinOp::BitAnd => {
-                    let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
-                    let (rm, rp) = self.eval_bit_mask_inner(right, self_var, depth + 1)?;
-                    Some((lm & rm, lp & rp))
+                    let l_mask = self.eval_bit_mask_inner(left, self_var, depth + 1);
+                    let r_mask = self.eval_bit_mask_inner(right, self_var, depth + 1);
+                    match (l_mask, r_mask) {
+                        (Some((lm, lp)), Some((rm, rp))) => Some((lm & rm, lp & rp)),
+                        // Even when one operand may be negative (arbitrary signed Int, e.g.
+                        // `rel_insts & 524287`), masking with a non-negative mask (`<= i64::MAX`)
+                        // clears sign bit 63 and soundly bounds all possible 1-bits by that mask.
+                        (Some((_, lp)), None) if lp <= i64::MAX as u64 => Some((0, lp)),
+                        (None, Some((_, rp))) if rp <= i64::MAX as u64 => Some((0, rp)),
+                        _ => None,
+                    }
                 }
                 BinOp::BitOr => {
                     let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
@@ -774,6 +785,39 @@ impl L0Env {
                     }
                 }
             },
+            ExprKind::Block(b) if b.stmts.is_empty() => b
+                .tail
+                .as_deref()
+                .and_then(|t| self.eval_bit_mask_inner(t, self_var, depth + 1)),
+            ExprKind::If {
+                then_block,
+                else_branch: Some(eb),
+                ..
+            } if then_block.stmts.is_empty() => {
+                let t_expr = then_block.tail.as_deref()?;
+                let (m1, p1) = self.eval_bit_mask_inner(t_expr, self_var, depth + 1)?;
+                let (m2, p2) = self.eval_bit_mask_inner(eb, self_var, depth + 1)?;
+                let poss = p1 | p2;
+                if poss > i64::MAX as u64 {
+                    return None;
+                }
+                Some((m1 & m2, poss))
+            }
+            ExprKind::Match { arms, .. } if !arms.is_empty() => {
+                let mut iter = arms.iter();
+                let first = iter.next()?;
+                let (mut must, mut poss) =
+                    self.eval_bit_mask_inner(&first.body, self_var, depth + 1)?;
+                for arm in iter {
+                    let (m, p) = self.eval_bit_mask_inner(&arm.body, self_var, depth + 1)?;
+                    must &= m;
+                    poss |= p;
+                }
+                if poss > i64::MAX as u64 {
+                    return None;
+                }
+                Some((must, poss))
+            }
             ExprKind::Call { callee, args } if depth < 4 => {
                 if let ExprKind::Ident(fname) = &callee.kind {
                     if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
@@ -1238,6 +1282,8 @@ impl L0Env {
         self.bit_masks.retain(|k, _| !key_matches_var(k, name));
         self.bit_pack_bindings
             .retain(|k, spec| !key_matches_var(k, name) && !spec.mentions_var(name));
+        self.bit_expr_aliases
+            .retain(|k, e| !key_matches_var(k, name) && !Self::expr_mentions_var_matching(e, name));
         self.diffs
             .retain(|(a, b), _| !key_matches_var(a, name) && !key_matches_var(b, name));
         self.diff_aliases.retain(|k, (a, b, _)| {
@@ -1367,6 +1413,9 @@ impl L0Env {
         }
         self.bit_pack_bindings
             .retain(|k, spec| !key_matches_var(k, old_sym) && !spec.mentions_var(old_sym));
+        self.bit_expr_aliases.retain(|k, e| {
+            !key_matches_var(k, old_sym) && !Self::expr_mentions_var_matching(e, old_sym)
+        });
         let diff_moves: Vec<((String, String), (String, String), i128)> = self
             .diffs
             .iter()
@@ -1605,6 +1654,16 @@ impl L0Env {
                         && !pack.mentions_var(&var)
                     {
                         self.bit_pack_bindings.insert(var.clone(), pack);
+                    }
+                    if matches!(
+                        &val_side.kind,
+                        ExprKind::Binary {
+                            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                            ..
+                        } | ExprKind::Cast { .. }
+                    ) && !Self::expr_mentions_var_matching(val_side, &var)
+                    {
+                        self.bit_expr_aliases.insert(var.clone(), val_side.clone());
                     }
                     if let Some(unpacked) = self.simplify_bit_unpack(val_side, self_var) {
                         let u_abs = self.eval_abs_int(&unpacked, self_var);
