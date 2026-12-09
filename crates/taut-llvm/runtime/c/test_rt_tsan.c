@@ -320,6 +320,134 @@ static void test_tsan_os_reactor_loopback(void) {
     close(lfd);
 }
 
+/* ---- 5. P/M Detach M Same-Pool Channel Self-Deadlock Recovery ---- */
+typedef struct {
+    int64_t ch;
+    volatile int32_t entered;
+    volatile int32_t done;
+    volatile int64_t sum;
+} TsanChanDetachCtx;
+
+static int64_t tsan_chan_detach_consumer(int64_t cl_ptr) {
+    TautObj* cl = (TautObj*)(uintptr_t)cl_ptr;
+    TsanChanDetachCtx* ctx = (TsanChanDetachCtx*)(uintptr_t)cl->fields[1];
+    tn_atom_fetch_add_i32(&ctx->entered, 1, TN_ATOM_ACQ_REL);
+    int64_t opt = taut_chan_recv(ctx->ch);
+    TautObj* o = (TautObj*)(uintptr_t)opt;
+    int64_t v = (o && o->tag == 3) ? o->fields[0] : 0;
+    taut_rc_dec(opt);
+    tn_atom_fetch_add_i64(&ctx->sum, v, TN_ATOM_ACQ_REL);
+    tn_atom_fetch_add_i32(&ctx->done, 1, TN_ATOM_ACQ_REL);
+    return v;
+}
+
+static int64_t tsan_chan_detach_producer(int64_t cl_ptr) {
+    TautObj* cl = (TautObj*)(uintptr_t)cl_ptr;
+    TsanChanDetachCtx* ctx = (TsanChanDetachCtx*)(uintptr_t)cl->fields[1];
+    int64_t val = cl->fields[2];
+    taut_chan_send(ctx->ch, val);
+    return 1;
+}
+
+static void test_tsan_pm_detach_and_channel_deadlock_recovery(void) {
+    int n_workers = (int)taut_sched_workers();
+    int n = n_workers + 4;
+    if (n > 24) n = 24;
+    TsanChanDetachCtx* ctx = (TsanChanDetachCtx*)calloc(1, sizeof(TsanChanDetachCtx));
+    ctx->ch = taut_chan_new(0);
+    taut_rc_mark_shared(ctx->ch);
+    int64_t det_before = taut_sched_detaches();
+
+    int64_t ch_h[24], ph_h[24];
+    for (int i = 0; i < n; i++) {
+        TautObj* cl = taut_rc_alloc_raw(12, 2, 2);
+        cl->fields[0] = (int64_t)(uintptr_t)&tsan_chan_detach_consumer;
+        cl->fields[1] = (int64_t)(uintptr_t)ctx;
+        ch_h[i] = taut_sched_spawn_owned((int64_t)(uintptr_t)cl);
+    }
+    /* Wait until all P-workers are blocked inside `taut_chan_recv` */
+    uint64_t w0 = tn_mono_ns();
+    while (tn_atom_load_i32(&ctx->entered, TN_ATOM_ACQUIRE) < n_workers &&
+           (tn_mono_ns() - w0) < 100000000ULL) {
+        taut_thread_sleep_ms(1);
+    }
+    /* Submit producers onto the SAME scheduler: MUST NOT deadlock (sysmon detaches blocked Ms!) */
+    for (int i = 0; i < n; i++) {
+        TautObj* cl = taut_rc_alloc_raw(12, 3, 3);
+        cl->fields[0] = (int64_t)(uintptr_t)&tsan_chan_detach_producer;
+        cl->fields[1] = (int64_t)(uintptr_t)ctx;
+        cl->fields[2] = i + 1;
+        ph_h[i] = taut_sched_spawn_owned((int64_t)(uintptr_t)cl);
+    }
+    while (tn_atom_load_i32(&ctx->done, TN_ATOM_ACQUIRE) < n) {
+        taut_thread_sleep_ms(1);
+    }
+    for (int i = 0; i < n; i++) (void)taut_sched_join(ph_h[i]);
+    for (int i = 0; i < n; i++) (void)taut_sched_join(ch_h[i]);
+
+    assert(ctx->sum == (int64_t)n * (n + 1) / 2);
+    assert(taut_sched_detaches() > det_before);
+    taut_chan_close(ctx->ch);
+    taut_rc_dec(ctx->ch);
+    free(ctx);
+}
+
+/* ---- 6. Unified M:N AsyncFrame + Blocking DNS Offload + Netpoller Timer ---- */
+static int64_t tsan_async_dns_timer_poll(int64_t frame) {
+    TautObj* f = (TautObj*)(uintptr_t)frame;
+    if (f->fields[0] == 0) {
+        int64_t host = taut_text_new((int64_t)(uintptr_t)"localhost", 9);
+        int64_t req = taut_net_dns_async_start(host);
+        taut_rc_dec(host);
+        f->fields[4] = req;
+        f->fields[0] = 1;
+        f->fields[3] = taut_async_yield_create(taut_wait_hint_blocking(req));
+        return 0;
+    } else if (f->fields[0] == 1) {
+        int64_t req = f->fields[4];
+        if (!taut_sched_blocking_is_done(req)) {
+            if (f->fields[3]) taut_rc_dec(f->fields[3]);
+            f->fields[3] = taut_async_yield_create(taut_wait_hint_blocking(req));
+            return 0;
+        }
+        int64_t ips = taut_net_dns_async_take(req);
+        int64_t cnt = taut_rc_get_len(ips);
+        taut_rc_dec(ips);
+        if (f->fields[3]) { taut_rc_dec(f->fields[3]); f->fields[3] = 0; }
+        f->fields[5] = cnt > 0 ? 1 : 0;
+        uint64_t dl = (uint64_t)taut_time_now_ms() + 2ULL;
+        f->fields[6] = (int64_t)dl;
+        f->fields[0] = 2;
+        f->fields[3] = taut_async_yield_create(taut_wait_hint_timer(dl));
+        return 0;
+    } else {
+        uint64_t dl = (uint64_t)f->fields[6];
+        if ((uint64_t)taut_time_now_ms() < dl) {
+            if (f->fields[3]) taut_rc_dec(f->fields[3]);
+            f->fields[3] = taut_async_yield_create(taut_wait_hint_timer(dl));
+            return 0;
+        }
+        if (f->fields[3]) { taut_rc_dec(f->fields[3]); f->fields[3] = 0; }
+        f->fields[2] = f->fields[5];
+        f->fields[0] = -1;
+        return 1;
+    }
+}
+
+static void test_tsan_unified_mn_async_dns_and_timer(void) {
+    enum { N_COROS = 48 };
+    int64_t handles[N_COROS];
+    for (int i = 0; i < N_COROS; i++) {
+        int64_t fr = taut_async_frame_alloc(7, (int64_t)(uintptr_t)&tsan_async_dns_timer_poll);
+        handles[i] = taut_sched_spawn_async_owned(fr);
+    }
+    int64_t ok = 0;
+    for (int i = 0; i < N_COROS; i++) {
+        ok += taut_sched_join(handles[i]);
+    }
+    assert(ok == N_COROS);
+}
+
 int main(void) {
     assert(taut_rt_live_objects() == 0);
 
@@ -336,6 +464,12 @@ int main(void) {
     assert(taut_rt_live_objects() == 0);
 
     test_tsan_os_reactor_loopback();
+    assert(taut_rt_live_objects() == 0);
+
+    test_tsan_pm_detach_and_channel_deadlock_recovery();
+    assert(taut_rt_live_objects() == 0);
+
+    test_tsan_unified_mn_async_dns_and_timer();
     assert(taut_rt_live_objects() == 0);
 
     return 0;

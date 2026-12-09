@@ -158,6 +158,7 @@ typedef HANDLE pthread_t;
 typedef SRWLOCK pthread_mutex_t;
 #      define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
 typedef CONDITION_VARIABLE pthread_cond_t;
+#      define PTHREAD_COND_INITIALIZER CONDITION_VARIABLE_INIT
 typedef INIT_ONCE pthread_once_t;
 #      define PTHREAD_ONCE_INIT INIT_ONCE_STATIC_INIT
 typedef struct { DWORD idx; } pthread_key_t;
@@ -2521,6 +2522,20 @@ int64_t taut_async_wait_hint(int64_t frame) {
 }
 #endif /* TAUT_SKIP_ASYNC */
 
+#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+void taut_sched_enter_blocking(void);
+void taut_sched_exit_blocking(void);
+#  ifndef TAUT_ENTER_BLOCKING
+#    define TAUT_ENTER_BLOCKING() taut_sched_enter_blocking()
+#    define TAUT_EXIT_BLOCKING()  taut_sched_exit_blocking()
+#  endif
+#else
+#  ifndef TAUT_ENTER_BLOCKING
+#    define TAUT_ENTER_BLOCKING() ((void)0)
+#    define TAUT_EXIT_BLOCKING()  ((void)0)
+#  endif
+#endif
+
 #ifdef TAUT_INCLUDE_PORTABLE_CORE
 #  include "taut_portable_core.c"
 #endif
@@ -2533,12 +2548,12 @@ int64_t taut_async_wait_hint(int64_t frame) {
 #  include "taut_os.c"
 #endif
 
-#ifdef TAUT_INCLUDE_NET
-#  include "taut_net.c"
-#endif
-
 #ifdef TAUT_INCLUDE_SYNC
 #  include "taut_sync.c"
+#endif
+
+#ifdef TAUT_INCLUDE_NET
+#  include "taut_net.c"
 #endif
 
 #ifdef TAUT_INCLUDE_SIMD

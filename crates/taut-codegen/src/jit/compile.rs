@@ -286,6 +286,14 @@ impl JitProgram {
         jit_builder.symbol("taut_sched_preemptions", systems::taut_sched_preemptions as *const u8);
         jit_builder.symbol("taut_sched_steals", systems::taut_sched_steals as *const u8);
         jit_builder.symbol("taut_sched_tasks_completed", systems::taut_sched_tasks_completed as *const u8);
+        jit_builder.symbol("taut_sched_spawn_async", systems::taut_sched_spawn_async as *const u8);
+        jit_builder.symbol("taut_sched_detaches", systems::taut_sched_detaches as *const u8);
+        jit_builder.symbol("taut_sched_should_preempt", systems::taut_sched_should_preempt as *const u8);
+        jit_builder.symbol("taut_sched_enter_blocking_ret", systems::taut_sched_enter_blocking_ret as *const u8);
+        jit_builder.symbol("taut_sched_exit_blocking_ret", systems::taut_sched_exit_blocking_ret as *const u8);
+        jit_builder.symbol("taut_blocking_spawn_closure", systems::taut_blocking_spawn_closure as *const u8);
+        jit_builder.symbol("taut_sched_blocking_is_done", systems::taut_sched_blocking_is_done as *const u8);
+        jit_builder.symbol("taut_sched_blocking_take", systems::taut_sched_blocking_take as *const u8);
         jit_builder.symbol("taut_atomic_new", systems::taut_atomic_new as *const u8);
         jit_builder.symbol("taut_atomic_load", systems::taut_atomic_load as *const u8);
         jit_builder.symbol("taut_atomic_store", systems::taut_atomic_store as *const u8);
@@ -331,6 +339,10 @@ impl JitProgram {
         jit_builder.symbol("taut_net_udp_recv_from", systems::taut_net_udp_recv_from as *const u8);
         jit_builder.symbol("taut_net_udp_last_peer", systems::taut_net_udp_last_peer as *const u8);
         jit_builder.symbol("taut_net_dns_lookup", systems::taut_net_dns_lookup as *const u8);
+        jit_builder.symbol("taut_net_dns_async_start", systems::taut_net_dns_async_start as *const u8);
+        jit_builder.symbol("taut_net_dns_async_take", systems::taut_net_dns_async_take as *const u8);
+        jit_builder.symbol("taut_net_tcp_connect_nb", systems::taut_net_tcp_connect_nb as *const u8);
+        jit_builder.symbol("taut_net_socket_error", systems::taut_net_socket_error as *const u8);
         jit_builder.symbol("taut_net_unix_listen", systems::taut_net_unix_listen as *const u8);
         jit_builder.symbol("taut_net_unix_accept", systems::taut_net_unix_accept as *const u8);
         jit_builder.symbol("taut_net_unix_connect", systems::taut_net_unix_connect as *const u8);

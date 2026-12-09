@@ -360,6 +360,14 @@ unsafe extern "C" {
     pub safe fn taut_sched_preemptions() -> i64;
     pub safe fn taut_sched_steals() -> i64;
     pub safe fn taut_sched_tasks_completed() -> i64;
+    pub safe fn taut_sched_spawn_async(frame_ptr: i64) -> i64;
+    pub safe fn taut_sched_detaches() -> i64;
+    pub safe fn taut_sched_should_preempt() -> i64;
+    pub safe fn taut_sched_enter_blocking_ret() -> i64;
+    pub safe fn taut_sched_exit_blocking_ret() -> i64;
+    pub safe fn taut_blocking_spawn_closure(closure_ptr: i64) -> i64;
+    pub safe fn taut_sched_blocking_is_done(req_ptr: i64) -> i64;
+    pub safe fn taut_sched_blocking_take(req_ptr: i64) -> i64;
     pub safe fn taut_atomic_new(init_val: i64) -> i64;
     pub safe fn taut_atomic_load(a: i64, ord: i64) -> i64;
     pub safe fn taut_atomic_store(a: i64, val: i64, ord: i64) -> i64;
@@ -400,6 +408,10 @@ unsafe extern "C" {
     pub safe fn taut_net_udp_recv_from(handle: i64, max_bytes: i64) -> i64;
     pub safe fn taut_net_udp_last_peer() -> i64;
     pub safe fn taut_net_dns_lookup(host_text: i64) -> i64;
+    pub safe fn taut_net_dns_async_start(host_text: i64) -> i64;
+    pub safe fn taut_net_dns_async_take(req_ptr: i64) -> i64;
+    pub safe fn taut_net_tcp_connect_nb(ip_text: i64, port: i64) -> i64;
+    pub safe fn taut_net_socket_error(fd: i64) -> i64;
     pub safe fn taut_net_unix_listen(path_text: i64) -> i64;
     pub safe fn taut_net_unix_accept(listener_handle: i64) -> i64;
     pub safe fn taut_net_unix_connect(path_text: i64) -> i64;
