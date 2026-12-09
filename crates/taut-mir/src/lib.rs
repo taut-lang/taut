@@ -175,8 +175,12 @@ pub enum MirInst {
         inout_field: Option<(String, String)>,
     },
     RcMove { var: String, node_id: NodeId },
+    /// Runtime trap instruction (e.g. unreachable exhaustive-match fallthrough).
+    /// Unlike `Unsupported`, `Trap` is a valid lowered MIR operation handled uniformly
+    /// by MIR optimization passes, `mir_verify`, reference eval, LLVM, Wasm32, and JIT.
+    Trap { reason: String },
     /// Explicit Fail-Closed placeholder emitted whenever an AST construct's exact semantics
-    /// are outside the current MIR lowering subset (e.g., `match`, narrowing casts, `try`).
+    /// are outside the current MIR lowering subset (e.g., closures, `await`, `comptime`).
     /// Never folded away by DCE; causes `eval_mir_fn` to return `Err` and `verify_program_via_mir`
     /// to return `MirVerifyOutcome::Unsupported`.
     Unsupported { dst: MirVal, reason: String },
@@ -248,6 +252,9 @@ pub struct MirFunction {
     pub blocks: Vec<BasicBlock>,
     pub loops: Vec<MirLoopInfo>,
     pub val_types: BTreeMap<MirVal, MirType>,
+    /// Exact `(bits, signed)` integer width for narrow/unsigned SSA integer values (`Int8..UInt64`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub val_int_widths: BTreeMap<MirVal, (u8, bool)>,
     /// Source line numbers for SSA value definitions (exact trap line numbers for MIR -> LLVM lowering).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub val_lines: BTreeMap<MirVal, u32>,
@@ -1019,6 +1026,7 @@ fn lower_program_core(
             blocks: pruned_blocks,
             loops: pruned_loops,
             val_types: lowerer.val_types,
+            val_int_widths: lowerer.val_int_specs,
             val_lines: lowerer.val_lines,
             val_spans: lowerer.val_spans,
             inst_spans: pruned_inst_spans,

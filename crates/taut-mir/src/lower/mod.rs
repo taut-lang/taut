@@ -641,6 +641,9 @@ impl<'a> FnLowerer<'a> {
                                     .contains_for(*stmt_id, Some(&self.fn_name));
                                 self.val_lines.insert(d, assign_span.line as u32);
                                 self.val_spans.insert(d, *assign_span);
+                                if let Some(spec) = slot_int_spec {
+                                    self.val_int_specs.insert(d, spec);
+                                }
                                 self.emit(MirInst::BinOp {
                                     dst: d,
                                     op: bop.to_string(),
@@ -700,6 +703,9 @@ impl<'a> FnLowerer<'a> {
                                         .proved_no_overflow
                                         .contains_for(*stmt_id, Some(&self.fn_name));
                                     self.val_lines.insert(d, assign_span.line as u32);
+                                    if let Some(spec) = field_int_spec {
+                                        self.val_int_specs.insert(d, spec);
+                                    }
                                     self.emit(MirInst::BinOp {
                                         dst: d,
                                         op: bop.to_string(),
@@ -763,6 +769,9 @@ impl<'a> FnLowerer<'a> {
                                                 .hints
                                                 .proved_no_overflow
                                                 .contains_for(assign_node_id, Some(&this.fn_name));
+                                            if let Some(spec) = field_int_spec {
+                                                this.val_int_specs.insert(d, spec);
+                                            }
                                             this.emit(MirInst::BinOp {
                                                 dst: d,
                                                 op: bop.to_string(),
@@ -844,6 +853,9 @@ impl<'a> FnLowerer<'a> {
                                         .proved_no_overflow
                                         .contains_for(*stmt_id, Some(&self.fn_name));
                                     self.val_lines.insert(d, assign_span.line as u32);
+                                    if let Some(&spec) = self.val_int_specs.get(&rhs) {
+                                        self.val_int_specs.insert(d, spec);
+                                    }
                                     self.emit(MirInst::BinOp {
                                         dst: d,
                                         op: bop.to_string(),
@@ -888,6 +900,9 @@ impl<'a> FnLowerer<'a> {
                                                 .hints
                                                 .proved_no_overflow
                                                 .contains_for(assign_node_id, Some(&this.fn_name));
+                                            if let Some(&spec) = this.val_int_specs.get(&rhs) {
+                                                this.val_int_specs.insert(d, spec);
+                                            }
                                             this.emit(MirInst::BinOp {
                                                 dst: d,
                                                 op: bop.to_string(),

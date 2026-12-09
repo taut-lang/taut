@@ -2,12 +2,12 @@
 //!
 //! Lowers verified `taut_mir::MirFunction` SSA/CFG directly into LLVM 22 IR, reusing
 //! MIR-level proof annotations (`proved_no_overflow`, `proved_in_bounds`, `stack_promoted`,
-//! `is_last_use_move`, `proved_no_overflow_vals`) and exact per-value source line numbers
-//! (`val_lines`) without re-lowering from the AST.
+//! `is_last_use_move`, `proved_no_overflow_vals`), exact integer widths (`val_int_widths`),
+//! and per-value source line numbers (`val_lines`) without re-lowering from the AST.
 //!
 //! Strictly fail-closed: any function containing types, attributes, or `MirInst` variants
-//! outside the verified pure scalar / control-flow / stack-record / local-list subset
-//! returns `None` and transparently falls back to `LlvmFnGen::emit_sync_fn`.
+//! outside the verified MIR-to-LLVM subset returns `None` and transparently falls back to
+//! `LlvmFnGen::emit_sync_fn`.
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -20,15 +20,41 @@ pub struct MirLlvmLoweringStats {
     pub fallback_to_ast: Vec<String>,
 }
 
-fn is_pure_i64_scalar_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
+fn is_mir_llvm_scalar_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
     match resolve_alias_ty(ty, alias_bases) {
         TypeExpr::Tuple(elems, _) if elems.is_empty() => true,
         TypeExpr::Named { name, args, .. } if args.is_empty() => matches!(
             name.as_str(),
-            "Int" | "Int64" | "ISize" | "Bool" | "Float" | "Float64" | "Unit"
+            "Int"
+                | "Int64"
+                | "ISize"
+                | "Int32"
+                | "Int16"
+                | "Int8"
+                | "UInt64"
+                | "USize"
+                | "UInt32"
+                | "UInt16"
+                | "UInt8"
+                | "Byte"
+                | "Bool"
+                | "Float"
+                | "Float64"
+                | "Unit"
         ),
         _ => false,
     }
+}
+
+fn is_mir_text_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
+    matches!(
+        resolve_alias_ty(ty, alias_bases),
+        TypeExpr::Named { ref name, ref args, .. } if args.is_empty() && name == "Text"
+    )
+}
+
+fn is_mir_llvm_sig_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
+    is_mir_llvm_scalar_ty(ty, alias_bases) || is_mir_text_ty(ty, alias_bases)
 }
 
 fn is_pure_scalar_record(
@@ -45,7 +71,7 @@ fn is_pure_scalar_record(
         && lay
             .fields
             .iter()
-            .all(|fld| is_pure_i64_scalar_ty(&fld.ty, alias_bases))
+            .all(|fld| is_mir_llvm_scalar_ty(&fld.ty, alias_bases))
 }
 
 fn is_local_prim_list_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
@@ -57,7 +83,21 @@ fn is_local_prim_list_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>
                     if args.is_empty()
                         && matches!(
                             name.as_str(),
-                            "Int" | "Int64" | "ISize" | "Bool" | "Float" | "Float64"
+                            "Int"
+                                | "Int64"
+                                | "ISize"
+                                | "Int32"
+                                | "Int16"
+                                | "Int8"
+                                | "UInt64"
+                                | "USize"
+                                | "UInt32"
+                                | "UInt16"
+                                | "UInt8"
+                                | "Byte"
+                                | "Bool"
+                                | "Float"
+                                | "Float64"
                         )
             )
         }
@@ -70,28 +110,28 @@ fn ty_allowed_in_mir_body(
     records: &BTreeMap<String, LlvmRecordLayout>,
     alias_bases: &BTreeMap<String, TypeExpr>,
 ) -> bool {
-    if is_pure_i64_scalar_ty(ty, alias_bases) || is_local_prim_list_ty(ty, alias_bases) {
+    if is_mir_llvm_sig_ty(ty, alias_bases) || is_local_prim_list_ty(ty, alias_bases) {
         return true;
     }
     match resolve_alias_ty(ty, alias_bases) {
         TypeExpr::Tuple(elems, _)
             if !elems.is_empty()
-                && elems.iter().all(|et| is_pure_i64_scalar_ty(et, alias_bases)) =>
+                && elems.iter().all(|et| is_mir_llvm_scalar_ty(et, alias_bases)) =>
         {
             true
         }
         TypeExpr::Named { name, args, .. }
             if name == "Option"
                 && args.len() == 1
-                && is_pure_i64_scalar_ty(&args[0], alias_bases) =>
+                && is_mir_llvm_scalar_ty(&args[0], alias_bases) =>
         {
             true
         }
         TypeExpr::Named { name, args, .. }
             if name == "Result"
                 && args.len() == 2
-                && is_pure_i64_scalar_ty(&args[0], alias_bases)
-                && is_pure_i64_scalar_ty(&args[1], alias_bases) =>
+                && is_mir_llvm_scalar_ty(&args[0], alias_bases)
+                && is_mir_llvm_scalar_ty(&args[1], alias_bases) =>
         {
             true
         }
@@ -113,6 +153,8 @@ fn expr_uses_only_mir_llvm_types(
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::UnitValue { .. }
         | ExprKind::Ident(_) => true,
         ExprKind::Tuple(elems) => elems
             .iter()
@@ -135,11 +177,45 @@ fn expr_uses_only_mir_llvm_types(
                 && expr_uses_only_mir_llvm_types(right, records, alias_bases)
         }
         ExprKind::Cast { expr, ty } => {
-            // Allow narrow signed/unsigned casts down to <=32 bits and signed i64 (handled by MirInst::CastInt).
             let cast_ok = match resolve_alias_ty(ty, alias_bases) {
                 TypeExpr::Named { name, args, .. } if args.is_empty() => matches!(
                     name.as_str(),
-                    "Int" | "Int64" | "ISize" | "Int32" | "UInt32" | "Int16" | "UInt16" | "Int8" | "UInt8" | "Byte"
+                    "Int"
+                        | "Int64"
+                        | "ISize"
+                        | "Int32"
+                        | "Int16"
+                        | "Int8"
+                        | "UInt64"
+                        | "USize"
+                        | "UInt32"
+                        | "UInt16"
+                        | "UInt8"
+                        | "Byte"
+                        | "Bool"
+                        | "Float"
+                        | "Float64"
+                ),
+                _ => false,
+            };
+            cast_ok && expr_uses_only_mir_llvm_types(expr, records, alias_bases)
+        }
+        ExprKind::TryCast { expr, ty } => {
+            let cast_ok = match resolve_alias_ty(ty, alias_bases) {
+                TypeExpr::Named { name, args, .. } if args.is_empty() => matches!(
+                    name.as_str(),
+                    "Int"
+                        | "Int64"
+                        | "ISize"
+                        | "Int32"
+                        | "Int16"
+                        | "Int8"
+                        | "UInt64"
+                        | "USize"
+                        | "UInt32"
+                        | "UInt16"
+                        | "UInt8"
+                        | "Byte"
                 ),
                 _ => false,
             };
@@ -170,6 +246,12 @@ fn expr_uses_only_mir_llvm_types(
         }
         ExprKind::RecordLit { name, fields, .. } => {
             is_pure_scalar_record(name, records, alias_bases)
+                && fields
+                    .iter()
+                    .all(|(_, v)| expr_uses_only_mir_llvm_types(v, records, alias_bases))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_uses_only_mir_llvm_types(base, records, alias_bases)
                 && fields
                     .iter()
                     .all(|(_, v)| expr_uses_only_mir_llvm_types(v, records, alias_bases))
@@ -205,7 +287,7 @@ fn block_uses_only_mir_llvm_types(
                 let ty_ok = ty.as_ref().is_none_or(|t| match resolve_alias_ty(t, alias_bases) {
                     TypeExpr::Tuple(ts, _) => ts
                         .iter()
-                        .all(|et| is_pure_i64_scalar_ty(et, alias_bases)),
+                        .all(|et| is_mir_llvm_scalar_ty(et, alias_bases)),
                     _ => false,
                 });
                 ty_ok && expr_uses_only_mir_llvm_types(value, records, alias_bases)
@@ -240,7 +322,9 @@ fn block_uses_only_mir_llvm_types(
                     .is_none_or(|s| expr_uses_only_mir_llvm_types(s, records, alias_bases));
                 iter_ok && step_ok && block_uses_only_mir_llvm_types(body, records, alias_bases)
             }
-            Stmt::Mutate { body, .. } => block_uses_only_mir_llvm_types(body, records, alias_bases),
+            Stmt::Mutate { body, .. } | Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
+                block_uses_only_mir_llvm_types(body, records, alias_bases)
+            }
             Stmt::Break { value, .. } => value
                 .as_ref()
                 .is_none_or(|v| expr_uses_only_mir_llvm_types(v, records, alias_bases)),
@@ -252,7 +336,6 @@ fn block_uses_only_mir_llvm_types(
                     expr_uses_only_mir_llvm_types(cond, records, alias_bases)
                 }
             }
-            _ => false,
         };
         if !ok {
             return false;
@@ -263,46 +346,65 @@ fn block_uses_only_mir_llvm_types(
         .is_none_or(|t| expr_uses_only_mir_llvm_types(t, records, alias_bases))
 }
 
-struct MirLlvmLowerer<'a> {
-    mfn: &'a MirFunction,
-    f: &'a FnDecl,
-    alias_bases: &'a BTreeMap<String, TypeExpr>,
-    records: &'a BTreeMap<String, LlvmRecordLayout>,
-    fn_metas: &'a BTreeMap<String, LlvmFnMeta>,
-    enum_tags: &'a BTreeMap<String, i64>,
-    syscall_map: &'a BTreeMap<String, &'static str>,
-    extern_fns: &'a BTreeMap<String, ExternFnDecl>,
-    sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
-    opt_unboxed_fns: &'a BTreeSet<String>,
-    checked_overflow: bool,
-    trace_active: bool,
-    tmp_seq: usize,
-    lbl_seq: usize,
-    entry_allocas: String,
-    local_slots: BTreeMap<String, String>,
-    val_operands: BTreeMap<MirVal, String>,
-    val_record_names: BTreeMap<MirVal, String>,
-    local_record_names: BTreeMap<String, String>,
+pub(super) struct MirLlvmLowerer<'a> {
+    pub(super) mfn: &'a MirFunction,
+    pub(super) f: &'a FnDecl,
+    pub(super) alias_bases: &'a BTreeMap<String, TypeExpr>,
+    pub(super) records: &'a BTreeMap<String, LlvmRecordLayout>,
+    pub(super) fn_metas: &'a BTreeMap<String, LlvmFnMeta>,
+    pub(super) enum_tags: &'a BTreeMap<String, i64>,
+    pub(super) syscall_map: &'a BTreeMap<String, &'static str>,
+    pub(super) extern_fns: &'a BTreeMap<String, ExternFnDecl>,
+    pub(super) sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
+    pub(super) opt_unboxed_fns: &'a BTreeSet<String>,
+    pub(super) checked_overflow: bool,
+    pub(super) trace_active: bool,
+    pub(super) ret_is_text: bool,
+    pub(super) tmp_seq: usize,
+    pub(super) lbl_seq: usize,
+    pub(super) entry_allocas: String,
+    pub(super) local_slots: BTreeMap<String, String>,
+    pub(super) val_operands: BTreeMap<MirVal, String>,
+    pub(super) const_text_globals: BTreeMap<MirVal, String>,
+    pub(super) val_record_names: BTreeMap<MirVal, String>,
+    pub(super) local_record_names: BTreeMap<String, String>,
     /// Stack-allocated pure-scalar non-escaping tuples (`AllocTuple` -> `TupleLoad`).
-    val_tuple_elem_tys: BTreeMap<MirVal, Vec<MirType>>,
-    local_tuple_elem_tys: BTreeMap<String, Vec<MirType>>,
+    pub(super) val_tuple_elem_tys: BTreeMap<MirVal, Vec<MirType>>,
+    pub(super) local_tuple_elem_tys: BTreeMap<String, Vec<MirType>>,
     /// Stack-allocated pure-scalar non-escaping enums (`AllocEnum` -> `EnumTagEq` / `EnumFieldLoad`).
-    val_enum_names: BTreeMap<MirVal, String>,
-    local_enum_names: BTreeMap<String, String>,
+    pub(super) val_enum_names: BTreeMap<MirVal, String>,
+    pub(super) local_enum_names: BTreeMap<String, String>,
     /// Per-enum max payload slot count across reachable `AllocEnum` instructions.
-    enum_max_arities: BTreeMap<String, usize>,
-    /// Owned local `List[Int | Bool | Float]` slots allocated once at function entry / straight-line scope,
-    /// guaranteed non-escaping so every `Return` emits a balanced `@__tn_rc_dec`.
-    owned_list_locals: BTreeSet<String>,
-    val_is_list: BTreeSet<MirVal>,
-    val_list_elem_ty: BTreeMap<MirVal, MirType>,
-    local_list_elem_ty: BTreeMap<String, MirType>,
-    inferred_val_ty: BTreeMap<MirVal, MirType>,
-    local_scalar_tys: BTreeMap<String, MirType>,
+    pub(super) enum_max_arities: BTreeMap<String, usize>,
+    /// Owned local `List[Int | Bool | Float]` slots allocated once outside loops (may self-push
+    /// in-place via `xs = push(xs, v)` even inside loops), guaranteed non-escaping so every
+    /// `Return` emits a balanced `@__tn_rc_dec`.
+    pub(super) owned_list_locals: BTreeSet<String>,
+    pub(super) val_is_list: BTreeSet<MirVal>,
+    pub(super) val_list_elem_ty: BTreeMap<MirVal, MirType>,
+    pub(super) local_list_elem_ty: BTreeMap<String, MirType>,
+    /// Owned heap-allocated `Text` locals (from `str_concat` or `Text`-returning calls) stored once
+    /// outside loops and released cleanly at every `Return`.
+    pub(super) owned_text_locals: BTreeSet<String>,
+    /// Fresh heap `Text` SSA values moved directly into `Return(Some(v))` with zero local binding.
+    pub(super) direct_return_heap_text: BTreeSet<MirVal>,
+    /// Intermediate fresh heap `Text` SSA values (e.g. `a ++ "-"`) consumed solely inside their
+    /// defining block and dropped immediately after their last use (`(bb_id, inst_idx) -> vals`).
+    pub(super) temp_heap_text_drops_after_inst: BTreeMap<(u32, usize), Vec<MirVal>>,
+    /// Constant integer values of `MirInst::ConstInt` instructions for switch-chain folding.
+    pub(super) const_ints: BTreeMap<MirVal, i64>,
+    /// Source local name for `MirInst::LoadLocal` values (for switch-chain scrutinee matching).
+    pub(super) load_local_names: BTreeMap<MirVal, String>,
+    /// Reachable CFG predecessor counts per block id (for safe switch-chain absorption).
+    pub(super) block_pred_counts: BTreeMap<u32, usize>,
+    /// Blocks absorbed into a predecessor's LLVM `switch i64` jump table.
+    pub(super) skipped_switch_blocks: BTreeSet<u32>,
+    pub(super) inferred_val_ty: BTreeMap<MirVal, MirType>,
+    pub(super) local_scalar_tys: BTreeMap<String, MirType>,
 }
 
 impl<'a> MirLlvmLowerer<'a> {
-    fn eff_val_ty(&self, v: MirVal, fallback: MirType) -> MirType {
+    pub(super) fn eff_val_ty(&self, v: MirVal, fallback: MirType) -> MirType {
         if let Some(&t) = self.inferred_val_ty.get(&v) {
             if t != MirType::Any {
                 return t;
@@ -315,33 +417,34 @@ impl<'a> MirLlvmLowerer<'a> {
         }
         fallback
     }
-    fn fresh_tmp(&mut self) -> String {
+
+    pub(super) fn fresh_tmp(&mut self) -> String {
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         format!("%mt{}", id)
     }
 
-    fn fresh_lbl(&mut self, prefix: &str) -> String {
+    pub(super) fn fresh_lbl(&mut self, prefix: &str) -> String {
         let id = self.lbl_seq;
         self.lbl_seq += 1;
         format!("m_{}_{}", prefix, id)
     }
 
-    fn val_reg(&self, v: MirVal) -> String {
+    pub(super) fn val_reg(&self, v: MirVal) -> String {
         self.val_operands
             .get(&v)
             .cloned()
             .unwrap_or_else(|| format!("%mv_{}", v.0))
     }
 
-    fn val_is_aggregate(&self, v: &MirVal) -> bool {
+    pub(super) fn val_is_aggregate(&self, v: &MirVal) -> bool {
         self.val_record_names.contains_key(v)
             || self.val_is_list.contains(v)
             || self.val_tuple_elem_tys.contains_key(v)
             || self.val_enum_names.contains_key(v)
     }
 
-    fn resolve_enum_tag_id(&self, enum_name: &str, variant: &str) -> i64 {
+    pub(super) fn resolve_enum_tag_id(&self, enum_name: &str, variant: &str) -> i64 {
         let qk = format!("{}.{}", enum_name, variant);
         if let Some(&t) = self.enum_tags.get(&qk) {
             return t;
@@ -363,7 +466,7 @@ impl<'a> MirLlvmLowerer<'a> {
         }
     }
 
-    fn val_line(&self, v: MirVal) -> usize {
+    pub(super) fn val_line(&self, v: MirVal) -> usize {
         self.mfn
             .val_lines
             .get(&v)
@@ -411,13 +514,12 @@ impl<'a> MirLlvmLowerer<'a> {
         if reachable.is_empty() {
             return false;
         }
-        // Inout parameters must refer to valid pure-scalar parameters (never aggregates).
-        if self
-            .mfn
-            .inout_params
-            .iter()
-            .any(|&idx| idx >= self.f.params.len() || !self.f.params[idx].is_inout)
-        {
+        // Inout parameters must refer to valid pure-scalar parameters (never aggregates or Text).
+        if self.mfn.inout_params.iter().any(|&idx| {
+            idx >= self.f.params.len()
+                || !self.f.params[idx].is_inout
+                || !is_mir_llvm_scalar_ty(&self.f.params[idx].ty, self.alias_bases)
+        }) {
             return false;
         }
         let loop_blocks: BTreeSet<u32> = self
@@ -427,18 +529,41 @@ impl<'a> MirLlvmLowerer<'a> {
             .flat_map(|lp| lp.loop_blocks.iter().map(|b| b.0))
             .collect();
 
-        // Track value kinds (`Record(name)` or `List`) across blocks iteratively until fixed point
-        // so we reject any escaping/aliased heap list or unknown record cleanly.
-        let mut list_store_counts: BTreeMap<String, usize> = BTreeMap::new();
+        // Seed parameter scalar/Text types so `LoadLocal` knows `Text` parameters immediately.
+        for p in &self.f.params {
+            if is_mir_text_ty(&p.ty, self.alias_bases) {
+                self.local_scalar_tys.insert(p.name.clone(), MirType::Text);
+            } else if is_float_type_expr(&p.ty, self.alias_bases) {
+                self.local_scalar_tys.insert(p.name.clone(), MirType::Float);
+            }
+        }
+
+        // Map `LoadLocal` values to their source local slot name so we can verify consuming `xs = push(xs, v)`.
+        let mut load_source_local: BTreeMap<MirVal, String> = BTreeMap::new();
+        for &bi in reachable {
+            for inst in &self.mfn.blocks[bi].insts {
+                if let MirInst::LoadLocal { dst, name, .. } = inst {
+                    load_source_local.insert(*dst, name.clone());
+                }
+            }
+        }
+
+        // Track value kinds (`Record(name)`, `Tuple`, `Enum`, `List`, `Text`, scalar) until fixed point.
+        let mut push_result_owner: BTreeMap<MirVal, String> = BTreeMap::new();
         let mut changed = true;
         let mut iters = 0usize;
-        while changed && iters < 8 {
+        while changed && iters < 10 {
             changed = false;
             iters += 1;
             for &bi in reachable {
                 let bb = &self.mfn.blocks[bi];
                 for inst in &bb.insts {
                     match inst {
+                        MirInst::ConstText { dst, .. } => {
+                            if self.inferred_val_ty.insert(*dst, MirType::Text) != Some(MirType::Text) {
+                                changed = true;
+                            }
+                        }
                         MirInst::AllocRecord { dst, record, .. } => {
                             if !is_pure_scalar_record(record, self.records, self.alias_bases) {
                                 return false;
@@ -463,7 +588,6 @@ impl<'a> MirLlvmLowerer<'a> {
                         }
                         MirInst::AllocList { dst, elems } => {
                             if loop_blocks.contains(&bb.id.0) {
-                                // Avoid unbounded heap list allocation inside loops without loop-scoped cleanup.
                                 return false;
                             }
                             if self.val_is_list.insert(*dst) {
@@ -474,7 +598,8 @@ impl<'a> MirLlvmLowerer<'a> {
                                 .map(|el| self.eff_val_ty(*el, MirType::Int))
                                 .map(|t| if t == MirType::Float { MirType::Float } else { MirType::Int })
                                 .unwrap_or(MirType::Int);
-                            if self.val_list_elem_ty.insert(*dst, elem_ty) != Some(elem_ty) {
+                            if !self.val_list_elem_ty.contains_key(dst) {
+                                self.val_list_elem_ty.insert(*dst, elem_ty);
                                 changed = true;
                             }
                         }
@@ -517,6 +642,71 @@ impl<'a> MirLlvmLowerer<'a> {
                             let fty = if *ty != MirType::Any { *ty } else { MirType::Int };
                             if self.inferred_val_ty.insert(*dst, fty) != Some(fty) {
                                 changed = true;
+                            }
+                        }
+                        MirInst::Call { dst, callee, args, ty } => {
+                            if callee == "push" && args.len() == 2 {
+                                if let Some(src_local) = load_source_local.get(&args[0]).cloned()
+                                    && self.owned_list_locals.contains(&src_local)
+                                {
+                                    if self.val_is_list.insert(*dst) {
+                                        changed = true;
+                                    }
+                                    if push_result_owner.insert(*dst, src_local.clone()).as_deref()
+                                        != Some(src_local.as_str())
+                                    {
+                                        changed = true;
+                                    }
+                                    let et = self.eff_val_ty(args[1], MirType::Int);
+                                    if et == MirType::Float {
+                                        if self.local_list_elem_ty.insert(src_local, MirType::Float)
+                                            != Some(MirType::Float)
+                                        {
+                                            changed = true;
+                                        }
+                                        if self.val_list_elem_ty.insert(*dst, MirType::Float)
+                                            != Some(MirType::Float)
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            } else if (callee == "str_concat" && args.len() == 2)
+                                || (callee == "buf_finish" && args.len() == 1)
+                            {
+                                if self.inferred_val_ty.insert(*dst, MirType::Text)
+                                    != Some(MirType::Text)
+                                {
+                                    changed = true;
+                                }
+                            } else if callee == "buf_new" || callee == "buf_push_str" {
+                                if self.inferred_val_ty.insert(*dst, MirType::Int) != Some(MirType::Int) {
+                                    changed = true;
+                                }
+                            } else if callee == "len" || callee == "text_eq" || callee == "__mir_to_int" {
+                                if self.inferred_val_ty.insert(*dst, MirType::Int) != Some(MirType::Int) {
+                                    changed = true;
+                                }
+                            } else if callee == "__mir_to_float" {
+                                if self.inferred_val_ty.insert(*dst, MirType::Float) != Some(MirType::Float) {
+                                    changed = true;
+                                }
+                            } else if let Some(meta) = self.fn_metas.get(callee) {
+                                if meta
+                                    .ret_ty
+                                    .as_ref()
+                                    .is_some_and(|rt| is_mir_text_ty(rt, self.alias_bases))
+                                {
+                                    if self.inferred_val_ty.insert(*dst, MirType::Text)
+                                        != Some(MirType::Text)
+                                    {
+                                        changed = true;
+                                    }
+                                } else if *ty != MirType::Any
+                                    && self.inferred_val_ty.insert(*dst, *ty) != Some(*ty)
+                                {
+                                    changed = true;
+                                }
                             }
                         }
                         MirInst::StoreLocal { name, val } => {
@@ -637,6 +827,7 @@ impl<'a> MirLlvmLowerer<'a> {
                                 "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge"
                                 | "ULt" | "ULe" | "UGt" | "UGe"
                                 | "And" | "Or" | "Implies" => MirType::Bool,
+                                "Concat" if lt == MirType::Text || rt == MirType::Text => MirType::Text,
                                 _ => lt.unify(rt),
                             };
                             if res_ty != MirType::Any
@@ -648,7 +839,6 @@ impl<'a> MirLlvmLowerer<'a> {
                         _ => {}
                     }
                 }
-                // Propagate aggregate/scalar kinds across CFG Jump/Branch block arguments to target block params.
                 let edge_targets: Vec<(u32, &[MirVal])> = match &bb.term {
                     MirTerminator::Jump { target, args } => vec![(target.0, args.as_slice())],
                     MirTerminator::Branch {
@@ -700,14 +890,26 @@ impl<'a> MirLlvmLowerer<'a> {
             }
         }
 
-        // Verify every instruction & terminator in every reachable block.
+        // Verify every instruction & terminator in every reachable block, tracking exact ownership of
+        // heap lists and heap `Text` values to guarantee zero leaks (`live_objects == 0`).
         let mut list_alloc_vals: BTreeSet<MirVal> = BTreeSet::new();
+        let mut list_init_store_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut push_vals_consumed: BTreeSet<MirVal> = BTreeSet::new();
+        let mut buf_new_cnt = 0usize;
+        let mut buf_finish_cnt = 0usize;
+        let mut fresh_heap_text_vals: BTreeSet<MirVal> = BTreeSet::new();
+        let mut heap_text_def_pos: BTreeMap<MirVal, (u32, usize)> = BTreeMap::new();
+        let mut heap_text_use_locs: BTreeMap<MirVal, Vec<(u32, usize)>> = BTreeMap::new();
+        let mut heap_text_store_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut heap_text_val_uses: BTreeMap<MirVal, usize> = BTreeMap::new();
+        let mut heap_text_stored_vals: BTreeSet<MirVal> = BTreeSet::new();
+
         for &bi in reachable {
             let bb = &self.mfn.blocks[bi];
             for bp in &bb.params {
                 let is_scalar = matches!(
                     self.eff_val_ty(bp.val, bp.ty),
-                    MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
+                    MirType::Int | MirType::Bool | MirType::Float | MirType::Unit | MirType::Text
                 );
                 let is_stack_agg = self.val_record_names.contains_key(&bp.val)
                     || self.val_tuple_elem_tys.contains_key(&bp.val)
@@ -716,17 +918,23 @@ impl<'a> MirLlvmLowerer<'a> {
                     return false;
                 }
             }
-            for inst in &bb.insts {
+            for (inst_idx, inst) in bb.insts.iter().enumerate() {
+                for u in taut_mir::verify::inst_uses(inst) {
+                    *heap_text_val_uses.entry(u).or_insert(0) += 1;
+                    heap_text_use_locs.entry(u).or_default().push((bb.id.0, inst_idx));
+                }
                 match inst {
                     MirInst::ConstInt { .. }
                     | MirInst::ConstFloat { .. }
                     | MirInst::ConstBool { .. }
+                    | MirInst::ConstText { .. }
                     | MirInst::ConstUnit { .. }
-                    | MirInst::RcMove { .. } => {}
+                    | MirInst::RcMove { .. }
+                    | MirInst::Trap { .. } => {}
                     MirInst::LoadLocal { dst, name, ty, .. } => {
                         let is_scalar = matches!(
                             self.eff_val_ty(*dst, *ty),
-                            MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
+                            MirType::Int | MirType::Bool | MirType::Float | MirType::Unit | MirType::Text
                         );
                         if !is_scalar
                             && !self.local_record_names.contains_key(name)
@@ -739,16 +947,33 @@ impl<'a> MirLlvmLowerer<'a> {
                     }
                     MirInst::StoreLocal { name, val } => {
                         if self.val_is_list.contains(val) {
-                            // Only permit storing a freshly-allocated `AllocList` once into one local
-                            // (no aliasing `let b = a` and no overwriting an already-owned list slot).
-                            if !list_alloc_vals.contains(val) {
+                            if list_alloc_vals.contains(val) {
+                                let cnt = list_init_store_counts.entry(name.clone()).or_insert(0);
+                                *cnt += 1;
+                                if *cnt > 1 || loop_blocks.contains(&bb.id.0) {
+                                    return false;
+                                }
+                            } else if push_result_owner.get(val).map(|s| s.as_str()) == Some(name.as_str()) {
+                                // Consuming self-update `xs = push(xs, v)` keeps exact single ownership!
+                                push_vals_consumed.insert(*val);
+                            } else {
                                 return false;
                             }
-                            let cnt = list_store_counts.entry(name.clone()).or_insert(0);
+                        } else if fresh_heap_text_vals.contains(val) {
+                            // Fresh heap Text must be stored once outside loops into a dedicated owned local.
+                            if loop_blocks.contains(&bb.id.0) {
+                                return false;
+                            }
+                            let cnt = heap_text_store_counts.entry(name.clone()).or_insert(0);
                             *cnt += 1;
-                            if *cnt > 1 || loop_blocks.contains(&bb.id.0) {
+                            if *cnt > 1 {
                                 return false;
                             }
+                            self.owned_text_locals.insert(name.clone());
+                            heap_text_stored_vals.insert(*val);
+                        } else if self.owned_text_locals.contains(name) {
+                            // Reject overwriting an owned heap-Text slot (would leak previous value).
+                            return false;
                         }
                     }
                     MirInst::UnaryOp { op, operand, ty, .. } => {
@@ -764,32 +989,54 @@ impl<'a> MirLlvmLowerer<'a> {
                         }
                     }
                     MirInst::BinOp {
-                        op, lhs, rhs, ty, ..
+                        dst,
+                        op,
+                        lhs,
+                        rhs,
+                        ty,
+                        ..
                     } => {
                         if self.val_is_aggregate(lhs) || self.val_is_aggregate(rhs) {
                             return false;
                         }
                         let lt = self.eff_val_ty(*lhs, *ty);
                         let rt = self.eff_val_ty(*rhs, *ty);
-                        if !matches!(lt, MirType::Int | MirType::Bool | MirType::Float)
-                            || !matches!(rt, MirType::Int | MirType::Bool | MirType::Float)
-                        {
-                            return false;
-                        }
-                        let op_ok = match op.as_str() {
-                            "Add" | "Sub" | "Mul" | "Div" | "Lt" | "Le" | "Gt" | "Ge" | "Eq"
-                            | "Ne" => true,
-                            "UDiv" | "UMod" | "UShr" | "ULt" | "ULe" | "UGt" | "UGe"
-                            | "Mod" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" => {
-                                lt != MirType::Float && rt != MirType::Float
+                        if lt == MirType::Text || rt == MirType::Text {
+                            if lt != MirType::Text || rt != MirType::Text {
+                                return false;
                             }
-                            "And" | "Or" | "Implies" => {
-                                lt != MirType::Float && rt != MirType::Float
+                            match op.as_str() {
+                                "Eq" | "Ne" => {}
+                                "Concat" => {
+                                    if loop_blocks.contains(&bb.id.0) {
+                                        return false;
+                                    }
+                                    fresh_heap_text_vals.insert(*dst);
+                                    heap_text_def_pos.insert(*dst, (bb.id.0, inst_idx));
+                                }
+                                _ => return false,
                             }
-                            _ => false,
-                        };
-                        if !op_ok {
-                            return false;
+                        } else {
+                            if !matches!(lt, MirType::Int | MirType::Bool | MirType::Float)
+                                || !matches!(rt, MirType::Int | MirType::Bool | MirType::Float)
+                            {
+                                return false;
+                            }
+                            let op_ok = match op.as_str() {
+                                "Add" | "Sub" | "Mul" | "Div" | "Lt" | "Le" | "Gt" | "Ge" | "Eq"
+                                | "Ne" => true,
+                                "UDiv" | "UMod" | "UShr" | "ULt" | "ULe" | "UGt" | "UGe"
+                                | "Mod" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" => {
+                                    lt != MirType::Float && rt != MirType::Float
+                                }
+                                "And" | "Or" | "Implies" => {
+                                    lt != MirType::Float && rt != MirType::Float
+                                }
+                                _ => false,
+                            };
+                            if !op_ok {
+                                return false;
+                            }
                         }
                     }
                     MirInst::CastInt { bits, .. } => {
@@ -831,7 +1078,8 @@ impl<'a> MirLlvmLowerer<'a> {
                         if !lay.fields.iter().any(|fl| fl.name == *field) {
                             return false;
                         }
-                        if self.val_record_names.contains_key(val) || self.val_is_list.contains(val)
+                        if self.val_is_aggregate(val)
+                            || self.eff_val_ty(*val, MirType::Any) == MirType::Text
                         {
                             return false;
                         }
@@ -935,6 +1183,111 @@ impl<'a> MirLlvmLowerer<'a> {
                         if callee == "__mir_assert" && args.len() == 1 {
                             continue;
                         }
+                        if matches!(
+                            callee.as_str(),
+                            "__print_int"
+                                | "__print_float"
+                                | "__print_bool"
+                                | "__print_text"
+                                | "__print_int_part"
+                                | "__print_float_part"
+                                | "__print_bool_part"
+                                | "__print_text_part"
+                        ) && args.len() == 1
+                        {
+                            if self.val_is_aggregate(&args[0]) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if callee == "len" && args.len() == 1 {
+                            let is_list_or_text = self.val_is_list.contains(&args[0])
+                                || self.eff_val_ty(args[0], MirType::Any) == MirType::Text;
+                            if !is_list_or_text {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if callee == "buf_new" && args.is_empty() {
+                            if loop_blocks.contains(&bb.id.0) {
+                                return false;
+                            }
+                            buf_new_cnt += 1;
+                            continue;
+                        }
+                        if callee == "buf_push_str" && args.len() == 2 {
+                            if self.val_is_aggregate(&args[0])
+                                || self.eff_val_ty(args[1], MirType::Any) != MirType::Text
+                            {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if callee == "buf_finish" && args.len() == 1 {
+                            if loop_blocks.contains(&bb.id.0) || self.val_is_aggregate(&args[0]) {
+                                return false;
+                            }
+                            buf_finish_cnt += 1;
+                            fresh_heap_text_vals.insert(*dst);
+                            heap_text_def_pos.insert(*dst, (bb.id.0, inst_idx));
+                            continue;
+                        }
+                        if callee == "str_concat" && args.len() == 2 {
+                            if loop_blocks.contains(&bb.id.0)
+                                || self.eff_val_ty(args[0], MirType::Any) != MirType::Text
+                                || self.eff_val_ty(args[1], MirType::Any) != MirType::Text
+                            {
+                                return false;
+                            }
+                            fresh_heap_text_vals.insert(*dst);
+                            heap_text_def_pos.insert(*dst, (bb.id.0, inst_idx));
+                            continue;
+                        }
+                        if callee == "text_eq" && args.len() == 2 {
+                            if self.eff_val_ty(args[0], MirType::Any) != MirType::Text
+                                || self.eff_val_ty(args[1], MirType::Any) != MirType::Text
+                            {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if callee == "push" && args.len() == 2 {
+                            let Some(owner) = push_result_owner.get(dst) else {
+                                return false;
+                            };
+                            let expected_ety = self
+                                .local_list_elem_ty
+                                .get(owner)
+                                .copied()
+                                .unwrap_or(MirType::Int);
+                            let vt = self.eff_val_ty(args[1], MirType::Any);
+                            let elem_ok = match expected_ety {
+                                MirType::Float => vt == MirType::Float,
+                                _ => matches!(vt, MirType::Int | MirType::Bool),
+                            };
+                            if !elem_ok || self.val_is_aggregate(&args[1]) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if matches!(
+                            callee.as_str(),
+                            "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+                        ) && args.len() == 2
+                        {
+                            if args.iter().any(|a| self.val_is_aggregate(a)) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if matches!(callee.as_str(), "__mir_to_int" | "__mir_to_float")
+                            && args.len() == 1
+                        {
+                            if self.val_is_aggregate(&args[0]) {
+                                return false;
+                            }
+                            continue;
+                        }
                         if self.extern_fns.contains_key(callee)
                             || self.syscall_map.contains_key(callee)
                             || self.sret_pod_fns.contains_key(callee)
@@ -945,18 +1298,29 @@ impl<'a> MirLlvmLowerer<'a> {
                         let Some(meta) = self.fn_metas.get(callee) else {
                             return false;
                         };
-                        if meta.returns_rc
+                        let ret_is_text_call = meta
+                            .ret_ty
+                            .as_ref()
+                            .is_some_and(|rt| is_mir_text_ty(rt, self.alias_bases));
+                        if (meta.returns_rc && !ret_is_text_call)
                             || meta.param_tys.len() != args.len()
                             || meta
                                 .param_tys
                                 .iter()
-                                .any(|pt| !is_pure_i64_scalar_ty(pt, self.alias_bases))
+                                .any(|pt| !is_mir_llvm_sig_ty(pt, self.alias_bases))
                             || meta
                                 .ret_ty
                                 .as_ref()
-                                .is_some_and(|rt| !is_pure_i64_scalar_ty(rt, self.alias_bases))
+                                .is_some_and(|rt| !is_mir_llvm_sig_ty(rt, self.alias_bases))
                         {
                             return false;
+                        }
+                        if ret_is_text_call {
+                            if loop_blocks.contains(&bb.id.0) {
+                                return false;
+                            }
+                            fresh_heap_text_vals.insert(*dst);
+                            heap_text_def_pos.insert(*dst, (bb.id.0, inst_idx));
                         }
                         if meta.params_inout.iter().any(|&io| io) {
                             let Some(wbs) = self.mfn.call_inout_writebacks.get(dst) else {
@@ -975,6 +1339,8 @@ impl<'a> MirLlvmLowerer<'a> {
                                     || self.local_tuple_elem_tys.contains_key(slot_name)
                                     || self.local_enum_names.contains_key(slot_name)
                                     || self.owned_list_locals.contains(slot_name)
+                                    || self.owned_text_locals.contains(slot_name)
+                                    || self.local_scalar_tys.get(slot_name) == Some(&MirType::Text)
                                 {
                                     return false;
                                 }
@@ -982,7 +1348,11 @@ impl<'a> MirLlvmLowerer<'a> {
                         }
                         if !matches!(
                             ty,
-                            MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
+                            MirType::Int
+                                | MirType::Bool
+                                | MirType::Float
+                                | MirType::Unit
+                                | MirType::Text
                         ) {
                             return false;
                         }
@@ -995,7 +1365,10 @@ impl<'a> MirLlvmLowerer<'a> {
             }
             match &bb.term {
                 MirTerminator::Jump { args, .. } => {
-                    if args.iter().any(|a| self.val_is_list.contains(a)) {
+                    if args
+                        .iter()
+                        .any(|a| self.val_is_list.contains(a) || fresh_heap_text_vals.contains(a))
+                    {
                         return false;
                     }
                 }
@@ -1012,7 +1385,7 @@ impl<'a> MirLlvmLowerer<'a> {
                     if then_args
                         .iter()
                         .chain(else_args.iter())
-                        .any(|a| self.val_is_list.contains(a))
+                        .any(|a| self.val_is_list.contains(a) || fresh_heap_text_vals.contains(a))
                     {
                         return false;
                     }
@@ -1021,679 +1394,54 @@ impl<'a> MirLlvmLowerer<'a> {
                     if self.val_is_aggregate(v) {
                         return false;
                     }
+                    if fresh_heap_text_vals.contains(v) {
+                        *heap_text_val_uses.entry(*v).or_insert(0) += 1;
+                        self.direct_return_heap_text.insert(*v);
+                    }
                 }
                 MirTerminator::Return(None) | MirTerminator::Unreachable => {}
             }
         }
 
-        // Every allocated list must be stored into a tracked owned local so exit cleanup is exact.
+        // Every allocated list must be stored once into its tracked owned local, and every `push`
+        // result must be stored back into its owning list slot (zero leaked list handles).
         if !list_alloc_vals.is_empty() && self.owned_list_locals.len() != list_alloc_vals.len() {
             return false;
         }
+        if push_vals_consumed.len() != push_result_owner.len() || buf_new_cnt != buf_finish_cnt {
+            return false;
+        }
+        // Every fresh heap `Text` must be EITHER:
+        // 1. Stored once into an owned local (dropped at every `Return`), OR
+        // 2. Directly returned (`Return(Some(v))`) with zero other uses, OR
+        // 3. A single-block temporary (e.g. `(a ++ "-") ++ b`) used only within its defining block,
+        //    automatically dropped via `@__tn_rc_dec` right after its final use instruction!
+        for fv in &fresh_heap_text_vals {
+            let stored = heap_text_stored_vals.contains(fv);
+            let direct_ret = self.direct_return_heap_text.contains(fv);
+            let uses = heap_text_val_uses.get(fv).copied().unwrap_or(0);
+            if stored && !direct_ret && uses == 1 {
+                continue;
+            }
+            if !stored && direct_ret && uses == 1 && self.ret_is_text {
+                continue;
+            }
+            if !stored && !direct_ret {
+                if let Some(&(def_bb, def_idx)) = heap_text_def_pos.get(fv) {
+                    let locs = heap_text_use_locs.get(fv).map(|v| v.as_slice()).unwrap_or(&[]);
+                    if locs.iter().all(|&(ubb, _)| ubb == def_bb) {
+                        let last_idx = locs.iter().map(|&(_, ii)| ii).max().unwrap_or(def_idx);
+                        self.temp_heap_text_drops_after_inst
+                            .entry((def_bb, last_idx))
+                            .or_default()
+                            .push(*fv);
+                        continue;
+                    }
+                }
+            }
+            return false;
+        }
         true
-    }
-
-    fn emit_block_body(
-        &mut self,
-        bb: &BasicBlock,
-        mut cur_lbl: String,
-        phi_edges: &mut BTreeMap<(u32, usize), Vec<(String, String)>>,
-    ) -> Result<String, String> {
-        let mut code = String::new();
-        for inst in &bb.insts {
-            match inst {
-                MirInst::ConstInt { .. }
-                | MirInst::ConstFloat { .. }
-                | MirInst::ConstBool { .. }
-                | MirInst::ConstUnit { .. }
-                | MirInst::RcMove { .. } => {}
-                MirInst::LoadLocal { dst, name, .. } => {
-                    let slot = self
-                        .local_slots
-                        .get(name)
-                        .ok_or_else(|| format!("MIR local `{}` missing slot", name))?;
-                    code.push_str(&format!("  %mv_{} = load i64, ptr {}\n", dst.0, slot));
-                }
-                MirInst::StoreLocal { name, val } => {
-                    let slot = self
-                        .local_slots
-                        .get(name)
-                        .ok_or_else(|| format!("MIR local `{}` missing slot", name))?;
-                    let vr = self.val_reg(*val);
-                    code.push_str(&format!("  store i64 {}, ptr {}\n", vr, slot));
-                }
-                MirInst::UnaryOp {
-                    dst,
-                    op,
-                    operand,
-                    ty,
-                } => {
-                    let op_r = self.val_reg(*operand);
-                    let op_ty = self.eff_val_ty(*operand, *ty);
-                    match (op.as_str(), op_ty) {
-                        ("Neg", MirType::Float) => {
-                            let fv = self.fresh_tmp();
-                            let nf = self.fresh_tmp();
-                            code.push_str(&format!(
-                                "  {} = bitcast i64 {} to double\n  {} = fneg double {}\n  %mv_{} = bitcast double {} to i64\n",
-                                fv, op_r, nf, fv, dst.0, nf
-                            ));
-                        }
-                        ("Neg", _) => {
-                            let proved = self.mfn.proved_no_overflow_vals.contains(dst);
-                            if self.checked_overflow && !proved {
-                                let line = self.val_line(*dst);
-                                let ov_tup = self.fresh_tmp();
-                                let ov_bit = self.fresh_tmp();
-                                let ok_lbl = self.fresh_lbl("neg_ok");
-                                let trap_lbl = self.fresh_lbl("neg_trap");
-                                code.push_str(&format!(
-                                    "  {} = call {{ i64, i1 }} @llvm.ssub.with.overflow.i64(i64 0, i64 {})\n  {} = extractvalue {{ i64, i1 }} {}, 1\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n  %mv_{} = extractvalue {{ i64, i1 }} {}, 0\n",
-                                    ov_tup, op_r, ov_bit, ov_tup, ov_bit, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl, dst.0, ov_tup
-                                ));
-                                cur_lbl = ok_lbl;
-                            } else if proved {
-                                code.push_str(&format!("  %mv_{} = sub nsw i64 0, {}\n", dst.0, op_r));
-                            } else {
-                                code.push_str(&format!("  %mv_{} = sub i64 0, {}\n", dst.0, op_r));
-                            }
-                        }
-                        ("Not", _) => {
-                            let c = self.fresh_tmp();
-                            code.push_str(&format!(
-                                "  {} = icmp eq i64 {}, 0\n  %mv_{} = zext i1 {} to i64\n",
-                                c, op_r, dst.0, c
-                            ));
-                        }
-                        ("BitNot", _) => {
-                            code.push_str(&format!("  %mv_{} = xor i64 {}, -1\n", dst.0, op_r));
-                        }
-                        (other, _) => return Err(format!("unsupported MIR unary `{}`", other)),
-                    }
-                }
-                MirInst::BinOp {
-                    dst,
-                    op,
-                    lhs,
-                    rhs,
-                    ty,
-                    proved_no_overflow,
-                } => {
-                    let lr = self.val_reg(*lhs);
-                    let rr = self.val_reg(*rhs);
-                    let op_ty = self.eff_val_ty(*lhs, *ty);
-                    if op_ty == MirType::Float {
-                        let lf = self.fresh_tmp();
-                        let rf = self.fresh_tmp();
-                        code.push_str(&format!(
-                            "  {} = bitcast i64 {} to double\n  {} = bitcast i64 {} to double\n",
-                            lf, lr, rf, rr
-                        ));
-                        match op.as_str() {
-                            "Add" | "Sub" | "Mul" | "Div" => {
-                                let fop = match op.as_str() {
-                                    "Add" => "fadd",
-                                    "Sub" => "fsub",
-                                    "Mul" => "fmul",
-                                    _ => "fdiv",
-                                };
-                                let fres = self.fresh_tmp();
-                                code.push_str(&format!(
-                                    "  {} = {} double {}, {}\n  %mv_{} = bitcast double {} to i64\n",
-                                    fres, fop, lf, rf, dst.0, fres
-                                ));
-                            }
-                            "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" => {
-                                let pred = match op.as_str() {
-                                    "Eq" => "oeq",
-                                    "Ne" => "une",
-                                    "Lt" => "olt",
-                                    "Le" => "ole",
-                                    "Gt" => "ogt",
-                                    _ => "oge",
-                                };
-                                let c = self.fresh_tmp();
-                                code.push_str(&format!(
-                                    "  {} = fcmp {} double {}, {}\n  %mv_{} = zext i1 {} to i64\n",
-                                    c, pred, lf, rf, dst.0, c
-                                ));
-                            }
-                            other => return Err(format!("unsupported MIR float op `{}`", other)),
-                        }
-                    } else {
-                        let line = self.val_line(*dst);
-                        match op.as_str() {
-                            "Add" | "Sub" | "Mul" => {
-                                if self.checked_overflow && !*proved_no_overflow {
-                                    let intr = match op.as_str() {
-                                        "Add" => "@llvm.sadd.with.overflow.i64",
-                                        "Sub" => "@llvm.ssub.with.overflow.i64",
-                                        _ => "@llvm.smul.with.overflow.i64",
-                                    };
-                                    let ov_tup = self.fresh_tmp();
-                                    let ov_bit = self.fresh_tmp();
-                                    let ok_lbl = self.fresh_lbl("ov_ok");
-                                    let trap_lbl = self.fresh_lbl("ov_trap");
-                                    code.push_str(&format!(
-                                        "  {} = call {{ i64, i1 }} {}(i64 {}, i64 {})\n  {} = extractvalue {{ i64, i1 }} {}, 1\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n  %mv_{} = extractvalue {{ i64, i1 }} {}, 0\n",
-                                        ov_tup, intr, lr, rr, ov_bit, ov_tup, ov_bit, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl, dst.0, ov_tup
-                                    ));
-                                    cur_lbl = ok_lbl;
-                                } else {
-                                    let iop = match op.as_str() {
-                                        "Add" => "add",
-                                        "Sub" => "sub",
-                                        _ => "mul",
-                                    };
-                                    let fl = if *proved_no_overflow { " nsw" } else { "" };
-                                    code.push_str(&format!(
-                                        "  %mv_{} = {}{} i64 {}, {}\n",
-                                        dst.0, iop, fl, lr, rr
-                                    ));
-                                }
-                            }
-                            "Div" | "Mod" => {
-                                let is_rem = op == "Mod";
-                                if self.checked_overflow && !*proved_no_overflow {
-                                    let is_min = self.fresh_tmp();
-                                    let is_m1 = self.fresh_tmp();
-                                    let bad = self.fresh_tmp();
-                                    let ok_lbl = self.fresh_lbl(if is_rem { "rem_ok" } else { "div_ok" });
-                                    let trap_lbl =
-                                        self.fresh_lbl(if is_rem { "rem_trap" } else { "div_trap" });
-                                    code.push_str(&format!(
-                                        "  {} = icmp eq i64 {}, {}\n  {} = icmp eq i64 {}, -1\n  {} = and i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
-                                        is_min, lr, i64::MIN, is_m1, rr, bad, is_min, is_m1, bad, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
-                                    ));
-                                    cur_lbl = ok_lbl;
-                                }
-                                let iop = if is_rem { "srem" } else { "sdiv" };
-                                code.push_str(&format!("  %mv_{} = {} i64 {}, {}\n", dst.0, iop, lr, rr));
-                            }
-                            "UDiv" | "UMod" => {
-                                let is_rem = op == "UMod";
-                                if self.checked_overflow && !*proved_no_overflow {
-                                    let is_z = self.fresh_tmp();
-                                    let ok_lbl = self.fresh_lbl(if is_rem { "urem_ok" } else { "udiv_ok" });
-                                    let trap_lbl = self.fresh_lbl(if is_rem { "urem_trap" } else { "udiv_trap" });
-                                    code.push_str(&format!(
-                                        "  {} = icmp eq i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
-                                        is_z, rr, is_z, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
-                                    ));
-                                    cur_lbl = ok_lbl;
-                                }
-                                let iop = if is_rem { "urem" } else { "udiv" };
-                                code.push_str(&format!("  %mv_{} = {} i64 {}, {}\n", dst.0, iop, lr, rr));
-                            }
-                            "Shl" | "Shr" | "UShr" => {
-                                let iop = match op.as_str() {
-                                    "Shl" => "shl",
-                                    "UShr" => "lshr",
-                                    _ => "ashr",
-                                };
-                                if self.checked_overflow && !*proved_no_overflow {
-                                    let bad = self.fresh_tmp();
-                                    let ok_lbl = self.fresh_lbl("shift_ok");
-                                    let trap_lbl = self.fresh_lbl("shift_trap");
-                                    code.push_str(&format!(
-                                        "  {} = icmp uge i64 {}, 64\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
-                                        bad, rr, bad, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
-                                    ));
-                                    cur_lbl = ok_lbl;
-                                }
-                                code.push_str(&format!("  %mv_{} = {} i64 {}, {}\n", dst.0, iop, lr, rr));
-                            }
-                            "BitAnd" => {
-                                code.push_str(&format!("  %mv_{} = and i64 {}, {}\n", dst.0, lr, rr));
-                            }
-                            "BitOr" => {
-                                code.push_str(&format!("  %mv_{} = or i64 {}, {}\n", dst.0, lr, rr));
-                            }
-                            "BitXor" => {
-                                code.push_str(&format!("  %mv_{} = xor i64 {}, {}\n", dst.0, lr, rr));
-                            }
-                            "And" | "Or" | "Implies" => {
-                                let lb = self.fresh_tmp();
-                                let rb = self.fresh_tmp();
-                                let comb = self.fresh_tmp();
-                                let lpred = if op == "Implies" { "eq" } else { "ne" };
-                                let lop = if op == "And" { "and" } else { "or" };
-                                code.push_str(&format!(
-                                    "  {} = icmp {} i64 {}, 0\n  {} = icmp ne i64 {}, 0\n  {} = {} i1 {}, {}\n  %mv_{} = zext i1 {} to i64\n",
-                                    lb, lpred, lr, rb, rr, comb, lop, lb, rb, dst.0, comb
-                                ));
-                            }
-                            "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt" | "UGe" => {
-                                let pred = match op.as_str() {
-                                    "Eq" => "eq",
-                                    "Ne" => "ne",
-                                    "Lt" => "slt",
-                                    "Le" => "sle",
-                                    "Gt" => "sgt",
-                                    "Ge" => "sge",
-                                    "ULt" => "ult",
-                                    "ULe" => "ule",
-                                    "UGt" => "ugt",
-                                    _ => "uge",
-                                };
-                                let c = self.fresh_tmp();
-                                code.push_str(&format!(
-                                    "  {} = icmp {} i64 {}, {}\n  %mv_{} = zext i1 {} to i64\n",
-                                    c, pred, lr, rr, dst.0, c
-                                ));
-                            }
-                            other => return Err(format!("unsupported MIR binop `{}`", other)),
-                        }
-                    }
-                }
-                MirInst::CastInt {
-                    dst,
-                    operand,
-                    bits,
-                    signed,
-                } => {
-                    let op_r = self.val_reg(*operand);
-                    if *bits == 64 {
-                        code.push_str(&format!("  %mv_{} = add i64 {}, 0\n", dst.0, op_r));
-                    } else {
-                        let tr = self.fresh_tmp();
-                        let ext = if *signed { "sext" } else { "zext" };
-                        code.push_str(&format!(
-                            "  {} = trunc i64 {} to i{}\n  %mv_{} = {} i{} {} to i64\n",
-                            tr, op_r, bits, dst.0, ext, bits, tr
-                        ));
-                    }
-                }
-                MirInst::AllocRecord {
-                    dst,
-                    record,
-                    fields,
-                    ..
-                } => {
-                    let lay = self
-                        .records
-                        .get(record)
-                        .ok_or_else(|| format!("missing record layout `{}`", record))?;
-                    let n = lay.fields.len();
-                    let sptr = self.fresh_tmp();
-                    self.entry_allocas.push_str(&format!(
-                        "  {} = alloca [{} x i64], align 8\n",
-                        sptr, n
-                    ));
-                    for (fname, fval) in fields {
-                        let fidx = lay
-                            .fields
-                            .iter()
-                            .position(|fl| fl.name == *fname)
-                            .ok_or_else(|| format!("missing field `{}` on `{}`", fname, record))?;
-                        let gep = self.fresh_tmp();
-                        let vr = self.val_reg(*fval);
-                        code.push_str(&format!(
-                            "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  store i64 {}, ptr {}\n",
-                            gep, n, sptr, fidx, vr, gep
-                        ));
-                    }
-                    code.push_str(&format!("  %mv_{} = ptrtoint ptr {} to i64\n", dst.0, sptr));
-                }
-                MirInst::FieldLoad {
-                    dst,
-                    target,
-                    field,
-                    ..
-                } => {
-                    let rn = self
-                        .val_record_names
-                        .get(target)
-                        .ok_or_else(|| "FieldLoad target missing record type".to_string())?;
-                    let lay = self.records.get(rn).unwrap();
-                    let n = lay.fields.len();
-                    let fidx = lay
-                        .fields
-                        .iter()
-                        .position(|fl| fl.name == *field)
-                        .unwrap();
-                    let tr = self.val_reg(*target);
-                    let p = self.fresh_tmp();
-                    let gep = self.fresh_tmp();
-                    code.push_str(&format!(
-                        "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  %mv_{} = load i64, ptr {}\n",
-                        p, tr, gep, n, p, fidx, dst.0, gep
-                    ));
-                }
-                MirInst::FieldStore {
-                    dst,
-                    target,
-                    field,
-                    val,
-                } => {
-                    let rn = self
-                        .val_record_names
-                        .get(target)
-                        .ok_or_else(|| "FieldStore target missing record type".to_string())?;
-                    let lay = self.records.get(rn).unwrap();
-                    let n = lay.fields.len();
-                    let fidx = lay
-                        .fields
-                        .iter()
-                        .position(|fl| fl.name == *field)
-                        .unwrap();
-                    let tr = self.val_reg(*target);
-                    let vr = self.val_reg(*val);
-                    let old_p = self.fresh_tmp();
-                    let new_p = self.fresh_tmp();
-                    self.entry_allocas.push_str(&format!(
-                        "  {} = alloca [{} x i64], align 8\n",
-                        new_p, n
-                    ));
-                    code.push_str(&format!("  {} = inttoptr i64 {} to ptr\n", old_p, tr));
-                    for i in 0..n {
-                        let dst_gep = self.fresh_tmp();
-                        code.push_str(&format!(
-                            "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n",
-                            dst_gep, n, new_p, i
-                        ));
-                        if i == fidx {
-                            code.push_str(&format!("  store i64 {}, ptr {}\n", vr, dst_gep));
-                        } else {
-                            let src_gep = self.fresh_tmp();
-                            let fv = self.fresh_tmp();
-                            code.push_str(&format!(
-                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  {} = load i64, ptr {}\n  store i64 {}, ptr {}\n",
-                                src_gep, n, old_p, i, fv, src_gep, fv, dst_gep
-                            ));
-                        }
-                    }
-                    code.push_str(&format!("  %mv_{} = ptrtoint ptr {} to i64\n", dst.0, new_p));
-                }
-                MirInst::AllocTuple { dst, elems } => {
-                    let n = elems.len();
-                    let sptr = self.fresh_tmp();
-                    self.entry_allocas.push_str(&format!(
-                        "  {} = alloca [{} x i64], align 8\n",
-                        sptr, n
-                    ));
-                    for (i, el) in elems.iter().enumerate() {
-                        let gep = self.fresh_tmp();
-                        let vr = self.val_reg(*el);
-                        code.push_str(&format!(
-                            "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  store i64 {}, ptr {}\n",
-                            gep, n, sptr, i, vr, gep
-                        ));
-                    }
-                    code.push_str(&format!("  %mv_{} = ptrtoint ptr {} to i64\n", dst.0, sptr));
-                }
-                MirInst::TupleLoad { dst, target, index, .. } => {
-                    let n = self
-                        .val_tuple_elem_tys
-                        .get(target)
-                        .map(|v| v.len())
-                        .ok_or_else(|| "TupleLoad target missing tuple arity".to_string())?;
-                    let tr = self.val_reg(*target);
-                    let p = self.fresh_tmp();
-                    let gep = self.fresh_tmp();
-                    code.push_str(&format!(
-                        "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  %mv_{} = load i64, ptr {}\n",
-                        p, tr, gep, n, p, index, dst.0, gep
-                    ));
-                }
-                MirInst::AllocEnum { dst, enum_name, variant, fields } => {
-                    let slots = 1 + self.enum_max_arities.get(enum_name).copied().unwrap_or(fields.len());
-                    let tag_id = self.resolve_enum_tag_id(enum_name, variant);
-                    let sptr = self.fresh_tmp();
-                    self.entry_allocas.push_str(&format!(
-                        "  {} = alloca [{} x i64], align 8\n",
-                        sptr, slots
-                    ));
-                    let tgep = self.fresh_tmp();
-                    code.push_str(&format!(
-                        "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n  store i64 {}, ptr {}\n",
-                        tgep, slots, sptr, tag_id, tgep
-                    ));
-                    for (i, fv) in fields.iter().enumerate() {
-                        let fgep = self.fresh_tmp();
-                        let vr = self.val_reg(*fv);
-                        code.push_str(&format!(
-                            "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  store i64 {}, ptr {}\n",
-                            fgep, slots, sptr, i + 1, vr, fgep
-                        ));
-                    }
-                    code.push_str(&format!("  %mv_{} = ptrtoint ptr {} to i64\n", dst.0, sptr));
-                }
-                MirInst::EnumTagEq { dst, target, variant } => {
-                    let en = self
-                        .val_enum_names
-                        .get(target)
-                        .cloned()
-                        .ok_or_else(|| "EnumTagEq target missing enum type".to_string())?;
-                    let slots = 1 + self.enum_max_arities.get(&en).copied().unwrap_or(0);
-                    let expected_tag = self.resolve_enum_tag_id(&en, variant);
-                    let tr = self.val_reg(*target);
-                    let p = self.fresh_tmp();
-                    let tgep = self.fresh_tmp();
-                    let tv = self.fresh_tmp();
-                    let c = self.fresh_tmp();
-                    code.push_str(&format!(
-                        "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n  {} = load i64, ptr {}\n  {} = icmp eq i64 {}, {}\n  %mv_{} = zext i1 {} to i64\n",
-                        p, tr, tgep, slots, p, tv, tgep, c, tv, expected_tag, dst.0, c
-                    ));
-                }
-                MirInst::EnumFieldLoad { dst, target, index, .. } => {
-                    let en = self
-                        .val_enum_names
-                        .get(target)
-                        .cloned()
-                        .ok_or_else(|| "EnumFieldLoad target missing enum type".to_string())?;
-                    let slots = 1 + self.enum_max_arities.get(&en).copied().unwrap_or(index + 1);
-                    let tr = self.val_reg(*target);
-                    let p = self.fresh_tmp();
-                    let fgep = self.fresh_tmp();
-                    code.push_str(&format!(
-                        "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  %mv_{} = load i64, ptr {}\n",
-                        p, tr, fgep, slots, p, index + 1, dst.0, fgep
-                    ));
-                }
-                MirInst::AllocList { dst, elems } => {
-                    code.push_str(&format!(
-                        "  %mv_{} = call i64 @taut_rc_alloc(i64 {}, i64 {})\n",
-                        dst.0,
-                        TAG_LIST,
-                        elems.len()
-                    ));
-                    for (i, el) in elems.iter().enumerate() {
-                        let er = self.val_reg(*el);
-                        code.push_str(&format!(
-                            "  call void @__tn_slot_set_prim(i64 %mv_{}, i64 {}, i64 {})\n",
-                            dst.0, i, er
-                        ));
-                    }
-                }
-                MirInst::LoadIndex {
-                    dst,
-                    target,
-                    index,
-                    proved_in_bounds,
-                } => {
-                    let tr = self.val_reg(*target);
-                    let ir = self.val_reg(*index);
-                    let helper = if *proved_in_bounds {
-                        "@__tn_list_get_unchecked"
-                    } else {
-                        "@__tn_list_get"
-                    };
-                    code.push_str(&format!(
-                        "  %mv_{} = call i64 {}(i64 {}, i64 {})\n",
-                        dst.0, helper, tr, ir
-                    ));
-                }
-                MirInst::StoreIndex {
-                    target,
-                    index,
-                    val,
-                    proved_in_bounds,
-                } => {
-                    let slot = self
-                        .local_slots
-                        .get(target)
-                        .cloned()
-                        .ok_or_else(|| format!("MIR list local `{}` missing slot", target))?;
-                    let h = self.fresh_tmp();
-                    let ir = self.val_reg(*index);
-                    let vr = self.val_reg(*val);
-                    let helper = if *proved_in_bounds {
-                        "@__tn_list_set_prim_unchecked"
-                    } else {
-                        "@__tn_list_set_prim"
-                    };
-                    code.push_str(&format!(
-                        "  {} = load i64, ptr {}\n  call void {}(i64 {}, i64 {}, i64 {})\n",
-                        h, slot, helper, h, ir, vr
-                    ));
-                }
-                MirInst::Call {
-                    dst, callee, args, ..
-                } => {
-                    if callee == "__mir_assert" && args.len() == 1 {
-                        let cr = self.val_reg(args[0]);
-                        let line = self.val_line(*dst);
-                        let c1 = self.fresh_tmp();
-                        let ok_lbl = self.fresh_lbl("assert_ok");
-                        let fail_lbl = self.fresh_lbl("assert_fail");
-                        code.push_str(&format!(
-                            "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_assert_fail(i64 {})\n  unreachable\n{}:\n",
-                            c1, cr, c1, ok_lbl, fail_lbl, fail_lbl, line, ok_lbl
-                        ));
-                        cur_lbl = ok_lbl;
-                    } else {
-                        let params_inout = self
-                            .fn_metas
-                            .get(callee)
-                            .map(|m| m.params_inout.as_slice())
-                            .unwrap_or(&[]);
-                        let wbs = self.mfn.call_inout_writebacks.get(dst);
-                        let mut cargs: Vec<String> = Vec::with_capacity(args.len());
-                        let mut writebacks: Vec<(String, String)> = Vec::new();
-                        for (idx, a) in args.iter().enumerate() {
-                            let is_io = params_inout.get(idx).copied().unwrap_or(false);
-                            if is_io {
-                                let (_, slot_name) = wbs
-                                    .and_then(|list| list.iter().find(|(i, _)| *i == idx))
-                                    .ok_or_else(|| {
-                                        format!("missing inout writeback for call `{}` arg {}", callee, idx)
-                                    })?;
-                                let tmp_slot = format!("%mio_{}_{}", dst.0, idx);
-                                self.entry_allocas
-                                    .push_str(&format!("  {} = alloca i64, align 8\n", tmp_slot));
-                                let addr_i = self.fresh_tmp();
-                                code.push_str(&format!(
-                                    "  store i64 {}, ptr {}, align 8\n  {} = ptrtoint ptr {} to i64\n",
-                                    self.val_reg(*a),
-                                    tmp_slot,
-                                    addr_i,
-                                    tmp_slot
-                                ));
-                                cargs.push(format!("i64 {}", addr_i));
-                                writebacks.push((slot_name.clone(), tmp_slot));
-                            } else {
-                                cargs.push(format!("i64 {}", self.val_reg(*a)));
-                            }
-                        }
-                        code.push_str(&format!(
-                            "  %mv_{} = call i64 @taut_fn_{}({})\n",
-                            dst.0,
-                            sanitize(callee),
-                            cargs.join(", ")
-                        ));
-                        for (slot_name, tmp_slot) in writebacks {
-                            let dst_ptr = self.local_slots.get(&slot_name).cloned().ok_or_else(|| {
-                                format!("missing local slot `{}` for inout writeback", slot_name)
-                            })?;
-                            let updated = self.fresh_tmp();
-                            code.push_str(&format!(
-                                "  {} = load i64, ptr {}, align 8\n  store i64 {}, ptr {}\n",
-                                updated, tmp_slot, updated, dst_ptr
-                            ));
-                        }
-                    }
-                }
-                other => return Err(format!("unsupported MIR inst in LLVM lowering: {:?}", other)),
-            }
-        }
-
-        match &bb.term {
-            MirTerminator::Jump { target, args } => {
-                for (pi, a) in args.iter().enumerate() {
-                    phi_edges
-                        .entry((target.0, pi))
-                        .or_default()
-                        .push((cur_lbl.clone(), self.val_reg(*a)));
-                }
-                let tgt_lbl = if target.0 == 0 {
-                    "entry".to_string()
-                } else {
-                    format!("bb_{}", target.0)
-                };
-                code.push_str(&format!("  br label %{}\n", tgt_lbl));
-            }
-            MirTerminator::Branch {
-                cond,
-                then_bb,
-                then_args,
-                else_bb,
-                else_args,
-            } => {
-                let cr = self.val_reg(*cond);
-                let c1 = self.fresh_tmp();
-                let t_lbl = if then_bb.0 == 0 {
-                    "entry".to_string()
-                } else {
-                    format!("bb_{}", then_bb.0)
-                };
-                let e_lbl = if else_bb.0 == 0 {
-                    "entry".to_string()
-                } else {
-                    format!("bb_{}", else_bb.0)
-                };
-                for (pi, a) in then_args.iter().enumerate() {
-                    phi_edges
-                        .entry((then_bb.0, pi))
-                        .or_default()
-                        .push((cur_lbl.clone(), self.val_reg(*a)));
-                }
-                for (pi, a) in else_args.iter().enumerate() {
-                    phi_edges
-                        .entry((else_bb.0, pi))
-                        .or_default()
-                        .push((cur_lbl.clone(), self.val_reg(*a)));
-                }
-                code.push_str(&format!(
-                    "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}\n",
-                    c1, cr, c1, t_lbl, e_lbl
-                ));
-            }
-            MirTerminator::Return(opt_v) => {
-                let rv = opt_v
-                    .map(|v| self.val_reg(v))
-                    .unwrap_or_else(|| "0".to_string());
-                let owned: Vec<String> = self.owned_list_locals.iter().cloned().collect();
-                for name in owned.iter().rev() {
-                    if let Some(slot) = self.local_slots.get(name).cloned() {
-                        let h = self.fresh_tmp();
-                        code.push_str(&format!(
-                            "  {} = load i64, ptr {}\n  call void @__tn_rc_dec(i64 {})\n",
-                            h, slot, h
-                        ));
-                    }
-                }
-                if self.trace_active {
-                    code.push_str("  call void @taut_trace_pop()\n");
-                }
-                code.push_str(&format!("  ret i64 {}\n", rv));
-            }
-            MirTerminator::Unreachable => {
-                code.push_str("  unreachable\n");
-            }
-        }
-        Ok(code)
     }
 }
 
@@ -1722,23 +1470,26 @@ pub(super) fn try_emit_sync_fn_from_mir(
         return Ok(None);
     }
 
-    // Require pure 64-bit scalar signature (including scalar `inout` params passed as ptrtoint i64)
-    // so ABI matches `@taut_fn_*` identically.
     if f.params
         .iter()
-        .any(|p| !is_pure_i64_scalar_ty(&p.ty, cg.alias_bases))
+        .any(|p| !is_mir_llvm_sig_ty(&p.ty, cg.alias_bases))
     {
         return Ok(None);
     }
     if f.ret_ty
         .as_ref()
-        .is_some_and(|rt| !is_pure_i64_scalar_ty(rt, cg.alias_bases))
+        .is_some_and(|rt| !is_mir_llvm_sig_ty(rt, cg.alias_bases))
     {
         return Ok(None);
     }
     if !block_uses_only_mir_llvm_types(&f.body, cg.records, cg.alias_bases) {
         return Ok(None);
     }
+
+    let ret_is_text = f
+        .ret_ty
+        .as_ref()
+        .is_some_and(|rt| is_mir_text_ty(rt, cg.alias_bases));
 
     let skip_trace_attr = f
         .attrs
@@ -1759,11 +1510,13 @@ pub(super) fn try_emit_sync_fn_from_mir(
         opt_unboxed_fns: cg.opt_unboxed_fns,
         checked_overflow: cg.checked_overflow,
         trace_active,
+        ret_is_text,
         tmp_seq: 0,
         lbl_seq: 0,
         entry_allocas: String::new(),
         local_slots: BTreeMap::new(),
         val_operands: BTreeMap::new(),
+        const_text_globals: BTreeMap::new(),
         val_record_names: BTreeMap::new(),
         local_record_names: BTreeMap::new(),
         val_tuple_elem_tys: BTreeMap::new(),
@@ -1775,6 +1528,13 @@ pub(super) fn try_emit_sync_fn_from_mir(
         val_is_list: BTreeSet::new(),
         val_list_elem_ty: BTreeMap::new(),
         local_list_elem_ty: BTreeMap::new(),
+        owned_text_locals: BTreeSet::new(),
+        direct_return_heap_text: BTreeSet::new(),
+        temp_heap_text_drops_after_inst: BTreeMap::new(),
+        const_ints: BTreeMap::new(),
+        load_local_names: BTreeMap::new(),
+        block_pred_counts: BTreeMap::new(),
+        skipped_switch_blocks: BTreeSet::new(),
         inferred_val_ty: BTreeMap::new(),
         local_scalar_tys: BTreeMap::new(),
     };
@@ -1784,12 +1544,17 @@ pub(super) fn try_emit_sync_fn_from_mir(
         return Ok(None);
     }
 
-    // Pre-populate scalar constant operands so forward/backward block order is irrelevant.
+    // Pre-populate scalar constant operands, intern immortal string globals, and compute block pred counts.
     for &bi in &reachable {
-        for inst in &mfn.blocks[bi].insts {
+        let bb = &mfn.blocks[bi];
+        for inst in &bb.insts {
             match inst {
                 MirInst::ConstInt { dst, val } => {
                     lowerer.val_operands.insert(*dst, val.to_string());
+                    lowerer.const_ints.insert(*dst, *val);
+                }
+                MirInst::LoadLocal { dst, name, .. } => {
+                    lowerer.load_local_names.insert(*dst, name.clone());
                 }
                 MirInst::ConstFloat { dst, val } => {
                     lowerer
@@ -1804,8 +1569,22 @@ pub(super) fn try_emit_sync_fn_from_mir(
                 MirInst::ConstUnit { dst } => {
                     lowerer.val_operands.insert(*dst, "0".to_string());
                 }
+                MirInst::ConstText { dst, val } => {
+                    let gname = cg.intern_string_global(val);
+                    lowerer.const_text_globals.insert(*dst, gname);
+                }
                 _ => {}
             }
+        }
+        match &bb.term {
+            MirTerminator::Jump { target, .. } => {
+                *lowerer.block_pred_counts.entry(target.0).or_insert(0) += 1;
+            }
+            MirTerminator::Branch { then_bb, else_bb, .. } => {
+                *lowerer.block_pred_counts.entry(then_bb.0).or_insert(0) += 1;
+                *lowerer.block_pred_counts.entry(else_bb.0).or_insert(0) += 1;
+            }
+            MirTerminator::Return(_) | MirTerminator::Unreachable => {}
         }
     }
 
@@ -1841,8 +1620,6 @@ pub(super) fn try_emit_sync_fn_from_mir(
         .collect();
     for (slot_idx, lname) in all_locals.iter().enumerate() {
         if let Some(&pidx) = inout_param_indices.get(lname) {
-            // `inout` scalar params arrive as `ptrtoint` `i64 %arg_<i>`; bind their local slot
-            // directly to `%io_ptr_<i>` so reads/writes observe caller storage live (matching `fn_gen.rs`).
             lowerer
                 .local_slots
                 .insert(lname.clone(), format!("%io_ptr_{}", pidx));
@@ -1883,7 +1660,6 @@ pub(super) fn try_emit_sync_fn_from_mir(
         let fn_p = cg.emit_cstr_ptr_i64(&f.name);
         let file_s = cg.source_file_for_span(f.span);
         let file_p = cg.emit_cstr_ptr_i64(&file_s);
-        // Move the two GEP+ptrtoint lines emitted onto `cg.code` into `entry_prologue`.
         entry_prologue.push_str(&std::mem::take(&mut cg.code));
         entry_prologue.push_str(&format!(
             "  call void @taut_trace_push(i64 {}, i64 {}, i64 {})\n",
@@ -1896,6 +1672,9 @@ pub(super) fn try_emit_sync_fn_from_mir(
     let mut block_bodies: Vec<(u32, String, String)> = Vec::with_capacity(reachable.len());
     for &bi in &reachable {
         let bb = &mfn.blocks[bi];
+        if lowerer.skipped_switch_blocks.contains(&bb.id.0) {
+            continue;
+        }
         let lbl = if bb.id.0 == 0 {
             "entry".to_string()
         } else {
@@ -2018,7 +1797,6 @@ pub fn float_list_dot_scale(scale Float) Int {
     var xs List[Float] = [1.5, 2.5, 4.0]
     xs[1] = xs[1] * scale
     let total = xs[0] + xs[1] + xs[2]
-    // scale=2.0 => 1.5 + 5.0 + 4.0 = 10.5
     if total > 10.4 && total < 10.6 { 11 } else { 0 }
 }
 
@@ -2029,7 +1807,6 @@ pub fn main() Int {
     let r3 = mutate_pair_sum(4, 6)
     let r4 = scalar_option_result_sum(true, 7)
     let r5 = float_list_dot_scale(2.0)
-    // acc=20, r1=20, r2=15, r3=7+12=19, r4=7+8=15, r5=11 => 100
     acc + r1 + r2 + r3 + r4 + r5
 }
 "#;
@@ -2042,7 +1819,7 @@ pub fn main() Int {
             ..Default::default()
         };
         opts.apply_verified_mir(&rep.mir);
-        let ir = emit_llvm_ir_with_build_options(&prog, &opts).expect("emit llvm ir");
+        let (ir, stats) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
         for fn_name in [
             "add_inout",
             "add_twice_nested_inout",
@@ -2052,16 +1829,20 @@ pub fn main() Int {
             "float_list_dot_scale",
             "main",
         ] {
-            let marker = format!(
-                "; lowered from single-source taut-mir\ndefine"
+            assert!(
+                stats.lowered_from_mir.iter().any(|s| s == fn_name),
+                "expected `{}` in lowered_from_mir, stats={:?}",
+                fn_name,
+                stats
             );
+            let marker = "; lowered from single-source taut-mir\ndefine";
             let fn_sig = format!("@taut_fn_{}(", fn_name);
             let pos = ir.find(&fn_sig).unwrap_or_else(|| {
                 panic!("missing LLVM fn `{}` in IR", fn_name);
             });
             let prefix = &ir[pos.saturating_sub(96)..pos];
             assert!(
-                prefix.contains(&marker),
+                prefix.contains(marker),
                 "expected `{}` to lower via single-source taut-mir, got prefix:\n{}",
                 fn_name,
                 prefix
@@ -2079,6 +1860,119 @@ pub fn main() Int {
             assert!(
                 out.status.success() && stdout.contains("main() => 100"),
                 "unexpected AOT output: status={:?}\nstdout={}\nstderr={}",
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn mir_llvm_single_source_covers_narrow_ints_text_push_defer_and_zero_leaks() {
+        let src = r#"
+pub enum Dir {
+    North
+    South
+    East
+    West
+}
+
+pub fn dir_score(d Int) Int {
+    let dir = if d == 0 { Dir.North } else if d == 1 { Dir.South } else if d == 2 { Dir.East } else { Dir.West }
+    match dir {
+        Dir.North => 10
+        Dir.South => 20
+        Dir.East => 30
+        Dir.West => 40
+    }
+}
+
+pub fn narrow_arith(a Int32, b UInt16) Int {
+    let s Int32 = a + (5 as Int32)
+    let u UInt16 = b + (3 as UInt16)
+    (s as Int) + (u as Int)
+}
+
+pub fn list_push_loop(n Int) Int {
+    var xs List[Int] = [1, 2]
+    var i = 0
+    while i < n {
+        xs.push(i + 10)
+        i = i + 1
+    }
+    var sum = 0
+    var j = 0
+    while j < len(xs) {
+        sum = sum + xs[j]
+        j = j + 1
+    }
+    sum
+}
+
+pub fn greet_tag(a Text, b Text) Text {
+    let joined = a ++ "-" ++ b
+    joined
+}
+
+pub fn defer_counter(inout acc Int) Int {
+    defer {
+        acc = acc + 7
+    }
+    acc = acc + 3
+    acc
+}
+
+pub fn main() Int {
+    let d = dir_score(2)
+    let n = narrow_arith(10 as Int32, 4 as UInt16)
+    let l = list_push_loop(3)
+    let g = greet_tag("hi", "taut")
+    let g_ok = if g == "hi-taut" && len(g) == 7 { 100 } else { 0 }
+    var c = 0
+    let before_defer = defer_counter(c)
+    // d=30, n=22, l=1+2+10+11+12=36, g_ok=100, before_defer=3, c=10 => 201
+    d + n + l + g_ok + before_defer + c
+}
+"#;
+        let prog = parse(src).expect("parse mir_lower wave2 program");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        let (_ir, stats) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
+        for fn_name in [
+            "dir_score",
+            "narrow_arith",
+            "list_push_loop",
+            "greet_tag",
+            "defer_counter",
+            "main",
+        ] {
+            assert!(
+                stats.lowered_from_mir.iter().any(|s| s == fn_name),
+                "expected `{}` to compile via single-source taut-mir -> LLVM, stats={:?}",
+                fn_name,
+                stats
+            );
+        }
+
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!(
+                "taut_mir_lower_wave2_{}",
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                .expect("AOT compile & run wave2 MIR-lowered program");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 201")
+                    && stdout.contains("live_objects=0"),
+                "unexpected wave2 AOT output: status={:?}\nstdout={}\nstderr={}",
                 out.status,
                 stdout,
                 String::from_utf8_lossy(&out.stderr)

@@ -1415,30 +1415,31 @@ pub const ALL_UNOPS: [UnOp; 3] = [UnOp::Neg, UnOp::Not, UnOp::BitNot];
 pub fn classify_mir_inst(inst: &MirInst) -> CapabilityRow {
     use CoverageStatus as C;
     match inst {
-        MirInst::ConstInt { .. } => CapabilityRow::new("MirInst", "ConstInt", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("const"), None),
-        MirInst::ConstFloat { .. } => CapabilityRow::new("MirInst", "ConstFloat", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("const"), None),
-        MirInst::ConstBool { .. } => CapabilityRow::new("MirInst", "ConstBool", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("const"), None),
-        MirInst::ConstText { .. } => CapabilityRow::new("MirInst", "ConstText", C::na("IR node"), C::full(), C::partial("opaque in M5"), C::na("IR"), C::partial("AST->LLVM fallback"), C::na("AST->JIT"), C::na("AST->Wasm"), C::partial("scalar TV"), C::na("const"), None),
-        MirInst::ConstUnit { .. } => CapabilityRow::new("MirInst", "ConstUnit", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("const"), None),
-        MirInst::LoadLocal { .. } => CapabilityRow::new("MirInst", "LoadLocal", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("slot load"), None),
-        MirInst::StoreLocal { .. } => CapabilityRow::new("MirInst", "StoreLocal", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("slot store"), None),
-        MirInst::UnaryOp { .. } => CapabilityRow::new("MirInst", "UnaryOp", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::full(), None),
-        MirInst::BinOp { .. } => CapabilityRow::new("MirInst", "BinOp", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::full(), None),
-        MirInst::LoadIndex { .. } => CapabilityRow::new("MirInst", "LoadIndex", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("bounds flag"), None),
-        MirInst::StoreIndex { .. } => CapabilityRow::new("MirInst", "StoreIndex", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("bounds flag"), None),
-        MirInst::CastInt { .. } => CapabilityRow::new("MirInst", "CastInt", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("explicit cast"), None),
-        MirInst::AllocRecord { .. } => CapabilityRow::new("MirInst", "AllocRecord", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("alloc"), None),
-        MirInst::AllocEnum { .. } => CapabilityRow::new("MirInst", "AllocEnum", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("alloc"), None),
-        MirInst::EnumTagEq { .. } => CapabilityRow::new("MirInst", "EnumTagEq", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("tag test"), None),
-        MirInst::EnumFieldLoad { .. } => CapabilityRow::new("MirInst", "EnumFieldLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("field load"), None),
-        MirInst::AllocTuple { .. } => CapabilityRow::new("MirInst", "AllocTuple", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("alloc"), None),
-        MirInst::TupleLoad { .. } => CapabilityRow::new("MirInst", "TupleLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("field load"), None),
-        MirInst::AllocList { .. } => CapabilityRow::new("MirInst", "AllocList", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("alloc"), None),
-        MirInst::FieldLoad { .. } => CapabilityRow::new("MirInst", "FieldLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("field load"), None),
-        MirInst::FieldStore { .. } => CapabilityRow::new("MirInst", "FieldStore", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("field store"), None),
-        MirInst::Call { .. } => CapabilityRow::new("MirInst", "Call", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("call"), None),
-        MirInst::MethodCall { .. } => CapabilityRow::new("MirInst", "MethodCall", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::partial("AST->LLVM fallback"), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("method call"), None),
+        MirInst::ConstInt { .. } => CapabilityRow::new("MirInst", "ConstInt", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("const"), None),
+        MirInst::ConstFloat { .. } => CapabilityRow::new("MirInst", "ConstFloat", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("const"), None),
+        MirInst::ConstBool { .. } => CapabilityRow::new("MirInst", "ConstBool", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("const"), None),
+        MirInst::ConstText { .. } => CapabilityRow::new("MirInst", "ConstText", C::na("IR node"), C::full(), C::partial("opaque in M5"), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::partial("scalar TV"), C::na("const"), None),
+        MirInst::ConstUnit { .. } => CapabilityRow::new("MirInst", "ConstUnit", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("const"), None),
+        MirInst::LoadLocal { .. } => CapabilityRow::new("MirInst", "LoadLocal", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("slot load"), None),
+        MirInst::StoreLocal { .. } => CapabilityRow::new("MirInst", "StoreLocal", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("slot store"), None),
+        MirInst::UnaryOp { .. } => CapabilityRow::new("MirInst", "UnaryOp", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::full(), None),
+        MirInst::BinOp { .. } => CapabilityRow::new("MirInst", "BinOp", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::full(), None),
+        MirInst::LoadIndex { .. } => CapabilityRow::new("MirInst", "LoadIndex", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("bounds flag"), None),
+        MirInst::StoreIndex { .. } => CapabilityRow::new("MirInst", "StoreIndex", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("bounds flag"), None),
+        MirInst::CastInt { .. } => CapabilityRow::new("MirInst", "CastInt", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("explicit cast"), None),
+        MirInst::AllocRecord { .. } => CapabilityRow::new("MirInst", "AllocRecord", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("alloc"), None),
+        MirInst::AllocEnum { .. } => CapabilityRow::new("MirInst", "AllocEnum", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("alloc"), None),
+        MirInst::EnumTagEq { .. } => CapabilityRow::new("MirInst", "EnumTagEq", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("tag test"), None),
+        MirInst::EnumFieldLoad { .. } => CapabilityRow::new("MirInst", "EnumFieldLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("field load"), None),
+        MirInst::AllocTuple { .. } => CapabilityRow::new("MirInst", "AllocTuple", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("alloc"), None),
+        MirInst::TupleLoad { .. } => CapabilityRow::new("MirInst", "TupleLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("field load"), None),
+        MirInst::AllocList { .. } => CapabilityRow::new("MirInst", "AllocList", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("alloc"), None),
+        MirInst::FieldLoad { .. } => CapabilityRow::new("MirInst", "FieldLoad", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("field load"), None),
+        MirInst::FieldStore { .. } => CapabilityRow::new("MirInst", "FieldStore", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("field store"), None),
+        MirInst::Call { .. } => CapabilityRow::new("MirInst", "Call", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("call"), None),
+        MirInst::MethodCall { .. } => CapabilityRow::new("MirInst", "MethodCall", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::partial("desugared to Call"), C::na("AST->JIT"), C::partial("desugared to Call"), C::full(), C::na("method call"), None),
         MirInst::RcMove { .. } => CapabilityRow::new("MirInst", "RcMove", C::na("IR node"), C::full(), C::na("RC lifetime annotation"), C::na("IR"), C::full(), C::full(), C::na("scalar Wasm"), C::na("memory management"), C::na("RC move"), None),
+        MirInst::Trap { .. } => CapabilityRow::new("MirInst", "Trap (runtime unreachable/match trap)", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("trap"), None),
         MirInst::Unsupported { .. } => CapabilityRow::new("MirInst", "Unsupported (Fail-Closed sentinel)", C::na("IR sentinel"), C::full(), C::full(), C::na("Fail-Closed sentinel"), C::na("never emitted"), C::na("never emitted"), C::na("never emitted"), C::na("Fail-Closed sentinel"), C::na("Fail-Closed sentinel"), None),
     }
 }
@@ -1470,6 +1471,7 @@ pub(crate) fn all_mir_inst_samples() -> Vec<MirInst> {
         MirInst::Call { dst: v, callee: "f".into(), args: vec![], ty: MirType::Int },
         MirInst::MethodCall { dst: v, receiver: v, method: "m".into(), args: vec![], ty: MirType::Int, inout_slot: None, inout_field: None },
         MirInst::RcMove { var: "x".into(), node_id: Default::default() },
+        MirInst::Trap { reason: "trap".into() },
         MirInst::Unsupported { dst: v, reason: "sentinel".into() },
     ]
 }
@@ -1477,10 +1479,10 @@ pub(crate) fn all_mir_inst_samples() -> Vec<MirInst> {
 pub fn classify_mir_terminator(term: &MirTerminator) -> CapabilityRow {
     use CoverageStatus as C;
     match term {
-        MirTerminator::Jump { .. } => CapabilityRow::new("MirTerminator", "Jump", C::na("IR"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("CFG"), None),
-        MirTerminator::Branch { .. } => CapabilityRow::new("MirTerminator", "Branch", C::na("IR"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("CFG"), None),
-        MirTerminator::Return(_) => CapabilityRow::new("MirTerminator", "Return", C::na("IR"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("CFG"), None),
-        MirTerminator::Unreachable => CapabilityRow::new("MirTerminator", "Unreachable", C::na("IR"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::na("AST->Wasm"), C::full(), C::na("CFG"), None),
+        MirTerminator::Jump { .. } => CapabilityRow::new("MirTerminator", "Jump", C::na("IR"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("CFG"), None),
+        MirTerminator::Branch { .. } => CapabilityRow::new("MirTerminator", "Branch", C::na("IR"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("CFG"), None),
+        MirTerminator::Return(_) => CapabilityRow::new("MirTerminator", "Return", C::na("IR"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("CFG"), None),
+        MirTerminator::Unreachable => CapabilityRow::new("MirTerminator", "Unreachable", C::na("IR"), C::full(), C::full(), C::na("IR"), C::full(), C::na("AST->JIT"), C::full(), C::full(), C::na("CFG"), None),
     }
 }
 

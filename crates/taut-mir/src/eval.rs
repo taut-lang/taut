@@ -818,6 +818,9 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                     vals.insert(*dst, ret_val);
                 }
                 MirInst::RcMove { .. } => {}
+                MirInst::Trap { reason } => {
+                    return Err(format!("MIR trap in `{}`: {}", f.name, reason));
+                }
                 MirInst::Unsupported { reason, .. } => {
                     return Err(format!("unsupported MIR op in `{}`: {}", f.name, reason));
                 }

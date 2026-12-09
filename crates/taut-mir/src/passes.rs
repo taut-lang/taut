@@ -391,6 +391,7 @@ pub fn format_mir(mir: &MirProgram) -> String {
                         out.push_str(&format!("    %{} = mcall %{}.{}({})\n", dst.0, receiver.0, method, av.join(", ")));
                     }
                     MirInst::RcMove { var, .. } => out.push_str(&format!("    rc.move ${}\n", var)),
+                    MirInst::Trap { reason } => out.push_str(&format!("    trap {:?}\n", reason)),
                     MirInst::Unsupported { dst, reason } => out.push_str(&format!("    %{} = unsupported {:?}\n", dst.0, reason)),
                 }
             }
@@ -541,6 +542,7 @@ pub fn let_early_ret() Int {
             ],
             loops: Vec::new(),
             val_types: BTreeMap::new(),
+            val_int_widths: BTreeMap::new(),
             val_lines: BTreeMap::new(),
             val_spans: BTreeMap::new(),
             inst_spans: BTreeMap::new(),
@@ -619,6 +621,7 @@ pub fn let_early_ret() Int {
             ],
             loops: Vec::new(),
             val_types: BTreeMap::new(),
+            val_int_widths: BTreeMap::new(),
             val_lines: BTreeMap::new(),
             val_spans: BTreeMap::new(),
             inst_spans: BTreeMap::new(),
@@ -999,9 +1002,14 @@ pub fn while_sum_continue_break(n Int) Int {
         assert_eq!(eval_mir_fn(&mir, "match_bool_exhaustive", &[MirValue::Bool(true)]).unwrap(), MirValue::Int(11));
         assert_eq!(eval_mir_fn(&mir, "match_bool_exhaustive", &[MirValue::Bool(false)]).unwrap(), MirValue::Int(22));
 
-        // Non-exhaustive Int match evaluates matched arms and errors on fallthrough
+        // Non-exhaustive Int match lowers fallthrough to first-class `MirInst::Trap` (not `Unsupported`)
+        // and traps on unmatched inputs.
         let f_ne = mir.functions.iter().find(|f| f.name == "match_non_exhaustive").unwrap();
-        assert!(has_unsupported_inst(f_ne));
+        assert!(!has_unsupported_inst(f_ne));
+        assert!(f_ne.blocks.iter().any(|bb| bb.insts.iter().any(|i| matches!(
+            i,
+            MirInst::Trap { reason } if reason == "non-exhaustive match fallthrough"
+        ))));
         assert_eq!(eval_mir_fn(&mir, "match_non_exhaustive", &[MirValue::Int(1)]).unwrap(), MirValue::Int(10));
         assert!(eval_mir_fn(&mir, "match_non_exhaustive", &[MirValue::Int(9)]).is_err());
 
