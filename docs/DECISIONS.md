@@ -214,7 +214,7 @@
   - `crates/taut-llvm/src/llvm_aot/mir_lower.rs` progressively converges backend emission onto `taut-mir::MirFunction` (covering pure scalars, `for` range loops, `mutate`, scalar `inout` parameters & nested `call_inout_writebacks`, stack-allocated scalar `Option`/`Result`/enums, tuples, records, and non-escaping local `List[Int]`) while remaining strictly fail-closed outside the verified subset.
   - Reusable AST traversal queries (`expr_brief`, `infer_expr_display_type`, `collect_call_sites_{expr,block}`) reside in `crates/taut-syntax/src/ast_helpers.rs` rather than being duplicated in `taut-cli` or downstream crates.
 - **Architectural Modularity Ratchets (`H15`)**:
-  - `scripts/audit_hygiene.py` enforces two permanent anti-regression ratchets: every `.rs` source and test file under `crates/` stays `<= 3,500` lines, and `crates/taut-cli/src/` stays `<= 5` `ExprKind::` matches.
+  - `scripts/audit_hygiene.py` enforces two permanent anti-regression ratchets: every `.rs` source and test file under `crates/` stays `<= 3,100` lines, and `crates/taut-cli/src/` stays `<= 5` `ExprKind::` matches.
 - **Cross-Platform 32-Bit C Runtime Portability**:
   - `crates/taut-rt/build.rs` probes the target C compiler for `<curl/curl.h>` on Linux cross-compilation targets (`i686`/`armv7`), falling back cleanly to `TAUT_HTTP_NO_LIBCURL` (`popen("curl ...")`) when foreign libcurl development headers are absent.
   - `crates/taut-rt-src/c/{taut_portable_core.c,taut_sync.c}` guard 64-bit-only MSVC intrinsics behind `_M_X64 || _M_ARM64` with exact 32-bit `_M_IX86` fallbacks.

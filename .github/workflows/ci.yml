@@ -134,24 +134,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ github.event_name == 'pull_request' && 'dev-opt-ubuntu-latest' || 'release-ubuntu-latest' }}
+          key: release-ubuntu-latest
       - name: Install build deps (Linux)
         run: |
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libssl-dev libcurl4-openssl-dev
-      - name: Build taut compiler (fast dev-opt on PRs, full release on main/nightly)
+      - name: Build release taut compiler (reuses main's warm release-ubuntu-latest cache)
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            cargo build --profile dev-opt --bin taut
-            mkdir -p target/release
-            cp target/dev-opt/taut target/release/taut
-            cargo check --profile dev-opt -p taut-cli --no-default-features
-          else
-            cargo build --release --bin taut
-            cargo check --release -p taut-cli --no-default-features
-          fi
+          cargo build --release --bin taut
+          cargo check --release -p taut-cli --no-default-features
       - name: Upload release binary
         uses: actions/upload-artifact@v4
         with:
@@ -509,27 +502,28 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: dev-opt-macos-15
-      - name: Install missing Z3, LLVM & LLD (macOS)
+          # Share main's warm `rust-tests-macos-15` dev cache so PRs avoid cold-rebuilding 150+ deps
+          # and share one profile between `taut` and `taut-rt --lib` (with opt-level=2 hot-path deps).
+          key: rust-tests-macos-15
+      - name: Install Z3 (macOS; Xcode CLT already provides clang & swift)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          missing=()
-          for pkg in z3 llvm lld; do
-            brew list --formula "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            brew install "${missing[@]}"
-          fi
-      - name: Build dev-opt taut & run macOS-exclusive runtime tests
+          brew list --formula z3 >/dev/null 2>&1 || brew install z3
+      - name: Build taut & run macOS-exclusive runtime tests
         run: |
-          cargo build --profile dev-opt --bin taut
+          cargo build --bin taut
           mkdir -p target/release
-          cp target/dev-opt/taut target/release/taut
+          cp target/debug/taut target/release/taut
           cargo test -p taut-rt --lib
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
         with:
           path: .taut-cache
           key: taut-cache-macos-pr-${{ hashFiles('crates/**/*.rs', 'Cargo.toml', 'Cargo.lock') }}
+          restore-keys: |
+            taut-cache-macos-pr-
       - name: Verify macOS Metal shaders & Objective-C shims
         shell: bash
         run: |
