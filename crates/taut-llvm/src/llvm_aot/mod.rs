@@ -177,6 +177,8 @@ fn ir_uses_sync_runtime(ir: &str) -> bool {
         || ir.contains("call i64 @taut_chan_")
         || ir.contains("call i64 @taut_sched_")
         || ir.contains("call void @taut_sched_")
+        || ir.contains("call i64 @taut_blocking_")
+        || ir.contains("call i64 @taut_net_dns_async_")
         || ir.contains("@taut_preempt_flag")
 }
 
@@ -287,7 +289,13 @@ fn ir_uses_ext_list_rt(ir: &str) -> bool {
 }
 
 fn ir_uses_async_rt(ir: &str) -> bool {
-    const SYMS: &[&str] = &["@taut_async_", "@taut_cell_"];
+    const SYMS: &[&str] = &[
+        "@taut_async_",
+        "@taut_cell_",
+        "@taut_sched_spawn_async",
+        "@taut_blocking_",
+        "@taut_net_dns_async_",
+    ];
     ir_calls_any_sym(ir, SYMS)
 }
 

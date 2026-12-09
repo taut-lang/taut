@@ -1,12 +1,21 @@
-// std/sync/sched.taut — M:N Preemptive Stackless Coroutine Work-Stealing Scheduler (Zero cgo Overhead!)
+// std/sync/sched.taut — Unified M:N Async + P/M Detach Preemptive Work-Stealing Scheduler
 //
-// Combines Go-style M:N work-stealing + 0.5ms `sysmon` preemptive scheduling with ZERO cgo stack-switch
-// overhead: Taut tasks execute directly on native OS worker stacks so `extern "C"` calls take ~1ns!
+// Combines Go-style P/M separation (2ms active / 10ms passive `sysmon` `detach M`),
+// Per-P 0.5ms preemption, native stackless `AsyncFrame` execution, and a bounded `AsyncBlockingPool`
+// with ZERO cgo stack-switch overhead.
 
 import std.core.types
 
+const WAIT_KIND_BLOCKING_TAG Int = 4
+const WAIT_TAG_SHIFT_BITS Int = 56
+const WAIT_PAYLOAD_MASK Int = 72057594037927935
+
 pub fn spawn(f fn() Int) Int {
     task_spawn(f)
+}
+
+pub fn spawn_async(fut Future[Int]) Int {
+    task_spawn_async(fut)
 }
 
 pub fn join(handle Int) Int {
@@ -25,10 +34,37 @@ pub fn preemptions() Int {
     sched_preemptions()
 }
 
+pub fn detaches() Int {
+    sched_detaches()
+}
+
+pub fn should_preempt() Bool {
+    sched_should_preempt()
+}
+
+pub fn enter_blocking() {
+    discard sched_enter_blocking()
+}
+
+pub fn exit_blocking() {
+    discard sched_exit_blocking()
+}
+
 pub fn steals() Int {
     sched_steals()
 }
 
 pub fn tasks_completed() Int {
     sched_tasks_completed()
+}
+
+/// Offloads a blocking closure (C FFI, DNS, synchronous file/DB I/O) onto the bounded
+/// `AsyncBlockingPool` without blocking any M:N scheduler worker thread.
+pub async fn spawn_blocking(f fn() Int) Int {
+    let req = blocking_spawn(f)
+    let hint = (WAIT_KIND_BLOCKING_TAG << WAIT_TAG_SHIFT_BITS) | (req & WAIT_PAYLOAD_MASK)
+    while !blocking_is_done(req) {
+        await yield_val(hint)
+    }
+    blocking_take(req)
 }

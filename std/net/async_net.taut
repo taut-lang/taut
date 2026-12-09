@@ -9,10 +9,11 @@ import std.net.reactor as rct
 // 1. Structured Wait Hints (Packed into `yield_val(hint)` for AsyncExecutor)
 // =========================================================================
 
-pub const WAIT_KIND_YIELD Int = 0
-pub const WAIT_KIND_READ  Int = 1
-pub const WAIT_KIND_WRITE Int = 2
-pub const WAIT_KIND_TIMER Int = 3
+pub const WAIT_KIND_YIELD    Int = 0
+pub const WAIT_KIND_READ     Int = 1
+pub const WAIT_KIND_WRITE    Int = 2
+pub const WAIT_KIND_TIMER    Int = 3
+pub const WAIT_KIND_BLOCKING Int = 4
 
 const WAIT_TAG_SHIFT Int = 56
 const WAIT_VAL_MASK  Int = 72057594037927935 // (1 << 56) - 1
@@ -29,6 +30,10 @@ pub pure fn wait_write(fd Int) Int {
 
 pub pure fn wait_timer(deadline_ms Int) Int {
     if deadline_ms <= 0 { 0 } else { (WAIT_KIND_TIMER << WAIT_TAG_SHIFT) | (deadline_ms & WAIT_VAL_MASK) }
+}
+
+pub pure fn wait_blocking(req Int) Int {
+    if req <= 0 { 0 } else { (WAIT_KIND_BLOCKING << WAIT_TAG_SHIFT) | (req & WAIT_VAL_MASK) }
 }
 
 pub pure fn wait_hint_kind(hint Int) Int {
@@ -155,6 +160,43 @@ pub async fn async_tcp_write(fd Int, data Bytes, timeout_ms Int) Int {
         n = net_write(fd, data)
     }
     n
+}
+
+/// Non-blocking DNS lookup offloaded onto the bounded `AsyncBlockingPool` (ZERO worker block,
+/// full OS `/etc/hosts` + mDNS + NSS + IPv6 support via `libc` `getaddrinfo`).
+pub async fn async_dns_lookup(host Text) List[Text] {
+    let req = net_dns_async_start(host)
+    while !blocking_is_done(req) {
+        await yield_val(wait_blocking(req))
+    }
+    net_dns_async_take(req)
+}
+
+/// Non-blocking TCP connect: resolves `host` via `async_dns_lookup` and tries each resolved IP
+/// (IPv4/IPv6 fallback) with a non-blocking socket suspended on `wait_write(fd)` via the shared Netpoller.
+pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int {
+    let ips = await async_dns_lookup(host)
+    let n = len(ips)
+    if n == 0 {
+        return -1
+    }
+    let deadline = time_now_ms() + timeout_ms
+    var idx = 0
+    while idx < n {
+        let fd = net_tcp_connect_nb(ips[idx], port)
+        if fd >= 0 {
+            if !net_last_would_block() {
+                return fd
+            }
+            await yield_val(wait_write(fd))
+            if time_now_ms() < deadline && net_socket_error(fd) == 0 {
+                return fd
+            }
+            net_close(fd)
+        }
+        idx += 1
+    }
+    -1
 }
 
 /// Backwards-compatible Reactor-coupled TCP accept.
@@ -706,6 +748,26 @@ impl AsyncScope {
         self.cancel()
         self.join_all()
     }
+}
+
+/// Runs a list of stackless `Future[Int]` coroutines directly across the unified M:N P/M
+/// work-stealing scheduler with shared Netpoller, Timer wheel, and `AsyncBlockingPool`
+/// (ZERO per-task `kqueue`/`epoll` creation and ZERO OS stack per coroutine!).
+pub fn spawn_all_mn(tasks List[Future[Int]]) List[Int] {
+    let n = len(tasks)
+    var handles List[Int] = []
+    var i = 0
+    while i < n {
+        handles = push(handles, task_spawn_async(tasks[i]))
+        i += 1
+    }
+    var results List[Int] = []
+    var j = 0
+    while j < n {
+        results = push(results, task_join(handles[j]))
+        j += 1
+    }
+    results
 }
 
 /// Runs a batch of async coroutine factories across the multi-core M:N work-stealing pool

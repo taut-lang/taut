@@ -230,8 +230,12 @@ int64_t taut_sys_http_sse_next_line(int64_t handle) {
     if (handle == 0) return taut_text_new(0, 0);
     TautHttpStream* st = (TautHttpStream*)(uintptr_t)handle;
     pthread_mutex_lock(&st->mu);
-    while (!st->head && !st->done) {
-        pthread_cond_wait(&st->cv, &st->mu);
+    if (!st->head && !st->done) {
+        TAUT_ENTER_BLOCKING();
+        while (!st->head && !st->done) {
+            pthread_cond_wait(&st->cv, &st->mu);
+        }
+        TAUT_EXIT_BLOCKING();
     }
     if (!st->head) {
         st->eof = 1;

@@ -1,0 +1,473 @@
+// Taut M:N Async + P/M Detach Scheduler — Formal L2 Protocol Proof
+//
+// Proves all 3 core concurrency properties of `crates/taut-rt-src/c/taut_sync.c` directly on
+// Taut's Shared-MIR BFS + Tarjan-SCC Weak-Fairness Liveness Model Checker (`taut modelcheck`):
+//   1. Safety (`PmHandoffState`): `M_old`, `sysmon`, and `M_new` can NEVER concurrently touch
+//      `p->ring` / `p->priv` under the 5-state `IDLE/SCHED/USER/SYSCALL/HANDOFF` CAS machine;
+//      negative control catches dropping `CAS(USER -> SCHED)` on `M_old` return.
+//   2. Fair Liveness (`PreemptFairnessState`): Go-style `globrunqput` on preemption proves
+//      `leads_to = [(short_injected, short_completed)]` under `weak_fair`;
+//      negative control catches the local-ring requeue starvation Lasso cycle.
+//   3. Deadlock Freedom (`ChannelDetachState`): `sysmon` `detach M` on blocking `chan_recv`
+//      proves `leads_to = [(producer_queued, consumer_done)]` when producer runs on the same pool;
+//      negative control catches permanent worker-pool deadlock without `detach M`.
+
+import std.verify
+
+// =========================================================================
+// 1. P/M Ownership Exclusivity & Detach M Safety (5-State Atomic Machine)
+// =========================================================================
+// p_status: 1=SCHED, 2=USER, 3=SYSCALL, 4=HANDOFF
+// m_old / m_new: 0=IDLE, 1=TOUCHING_P_RING, 2=IN_USER, 3=IN_SYSCALL, 4=DETACHED
+
+pub enum PmEvent {
+    OldEnterUser
+    OldEnterSyscall
+    OldExitSyscallCas
+    OldReturnToSchedCas
+    OldUnsafeReclaimDuringHandoff
+    OldUnsafeReclaimDualM
+    SysmonDetachSyscall
+    SysmonDetachUser
+    NewBindAfterHandoff
+    NewEnterUser
+    NewReturnSched
+}
+
+pub enum PmReject {
+    Disabled
+}
+
+pub record PmHandoffState {
+    p_status             Int
+    m_old                Int
+    m_new                Int
+    detached             Bool
+    allow_unsafe_reclaim Bool
+}
+
+pub pure fn init_pm_safe() PmHandoffState {
+    PmHandoffState {
+        p_status = 1,
+        m_old = 1,
+        m_new = 0,
+        detached = false,
+        allow_unsafe_reclaim = false,
+    }
+}
+
+pub pure fn init_pm_unsafe() PmHandoffState {
+    PmHandoffState {
+        p_status = 1,
+        m_old = 1,
+        m_new = 0,
+        detached = false,
+        allow_unsafe_reclaim = true,
+    }
+}
+
+pub pure fn pm_safe_events(s PmHandoffState) List[PmEvent] {
+    [
+        OldEnterUser,
+        OldEnterSyscall,
+        OldExitSyscallCas,
+        OldReturnToSchedCas,
+        SysmonDetachSyscall,
+        SysmonDetachUser,
+        NewBindAfterHandoff,
+        NewEnterUser,
+        NewReturnSched,
+    ]
+}
+
+pub pure fn pm_unsafe_handoff_events(s PmHandoffState) List[PmEvent] {
+    [
+        OldEnterUser,
+        OldEnterSyscall,
+        OldExitSyscallCas,
+        OldReturnToSchedCas,
+        OldUnsafeReclaimDuringHandoff,
+        SysmonDetachSyscall,
+        SysmonDetachUser,
+        NewBindAfterHandoff,
+        NewEnterUser,
+        NewReturnSched,
+    ]
+}
+
+pub pure fn pm_unsafe_dual_m_events(s PmHandoffState) List[PmEvent] {
+    [
+        OldEnterUser,
+        OldEnterSyscall,
+        OldExitSyscallCas,
+        OldReturnToSchedCas,
+        OldUnsafeReclaimDualM,
+        SysmonDetachSyscall,
+        SysmonDetachUser,
+        NewBindAfterHandoff,
+        NewEnterUser,
+        NewReturnSched,
+    ]
+}
+
+pub pure fn exclusive_p_ring_owner(s PmHandoffState) Bool {
+    !(s.m_old == 1 && s.m_new == 1)
+}
+
+pub pure fn handoff_never_overlaps_ring(s PmHandoffState) Bool {
+    !(s.p_status == 4 && (s.m_old == 1 || s.m_new == 1))
+}
+
+@verify.model_check(
+    name = "pm_handoff_safe",
+    init = init_pm_safe,
+    events = pm_safe_events,
+    invariants = [exclusive_p_ring_owner, handoff_never_overlaps_ring],
+    max_states = 512
+)
+@verify.model_check(
+    name = "pm_handoff_fault_overlap_sysmon",
+    baseline = pm_handoff_safe,
+    fault_action = OldUnsafeReclaimDuringHandoff,
+    init = init_pm_unsafe,
+    events = pm_unsafe_handoff_events,
+    invariants = [exclusive_p_ring_owner, handoff_never_overlaps_ring],
+    expect_violation = "handoff_never_overlaps_ring",
+    max_states = 512
+)
+@verify.model_check(
+    name = "pm_handoff_fault_dual_m_ring_race",
+    baseline = pm_handoff_safe,
+    fault_action = OldUnsafeReclaimDualM,
+    init = init_pm_unsafe,
+    events = pm_unsafe_dual_m_events,
+    invariants = [exclusive_p_ring_owner, handoff_never_overlaps_ring],
+    expect_violation = "exclusive_p_ring_owner",
+    max_states = 512
+)
+impl StateMachine for PmHandoffState {
+    type Event = PmEvent
+    type Rejection = PmReject
+
+    pub pure fn step(self, ev PmEvent) Result[PmHandoffState, PmReject] {
+        match ev {
+            OldEnterUser => {
+                if self.m_old == 1 && self.p_status == 1 && !self.detached {
+                    Ok(PmHandoffState { ..self, p_status = 2, m_old = 2 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            OldEnterSyscall => {
+                if self.m_old == 2 && self.p_status == 2 && !self.detached {
+                    Ok(PmHandoffState { ..self, p_status = 3, m_old = 3 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            OldExitSyscallCas => {
+                if self.m_old == 3 {
+                    if self.p_status == 3 && !self.detached {
+                        Ok(PmHandoffState { ..self, p_status = 2, m_old = 2 })
+                    } else {
+                        // CAS(SYSCALL -> USER) failed because sysmon detached P -> abandon P safely
+                        Ok(PmHandoffState { ..self, m_old = 4 })
+                    }
+                } else {
+                    Err(Disabled)
+                }
+            }
+            OldReturnToSchedCas => {
+                if self.m_old == 2 {
+                    if self.p_status == 2 && !self.detached {
+                        Ok(PmHandoffState { ..self, p_status = 1, m_old = 1 })
+                    } else {
+                        // CAS(USER -> SCHED) failed because sysmon detached P -> abandon P safely
+                        Ok(PmHandoffState { ..self, m_old = 4 })
+                    }
+                } else {
+                    Err(Disabled)
+                }
+            }
+            OldUnsafeReclaimDuringHandoff => {
+                // Fault 1: M_old touches p->ring while sysmon is mid-HANDOFF
+                if self.allow_unsafe_reclaim && (self.m_old == 2 || self.m_old == 3) && self.p_status == 4 {
+                    Ok(PmHandoffState { ..self, m_old = 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            OldUnsafeReclaimDualM => {
+                // Fault 2: M_old touches p->ring after M_new already bound P -> dual-M concurrent p->ring write!
+                if self.allow_unsafe_reclaim && (self.m_old == 2 || self.m_old == 3) && self.m_new == 1 {
+                    Ok(PmHandoffState { ..self, m_old = 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            SysmonDetachSyscall => {
+                if self.p_status == 3 && !self.detached {
+                    Ok(PmHandoffState { ..self, p_status = 4, detached = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            SysmonDetachUser => {
+                if self.p_status == 2 && !self.detached {
+                    Ok(PmHandoffState { ..self, p_status = 4, detached = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            NewBindAfterHandoff => {
+                if self.p_status == 4 && self.m_new == 0 {
+                    Ok(PmHandoffState { ..self, p_status = 1, m_new = 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            NewEnterUser => {
+                if self.m_new == 1 && self.p_status == 1 && self.detached {
+                    Ok(PmHandoffState { ..self, p_status = 2, m_new = 2 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            NewReturnSched => {
+                if self.m_new == 2 && self.p_status == 2 && self.detached {
+                    Ok(PmHandoffState { ..self, p_status = 1, m_new = 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 2. Preemption Fairness & Starvation Freedom (Go `globrunqput` Fair Liveness)
+// =========================================================================
+
+pub enum FairEvent {
+    WorkerPick
+    SysmonPreempt
+    HogPreemptYield
+}
+
+pub enum FairReject {
+    Disabled
+}
+
+pub record PreemptFairnessState {
+    local_hog         Bool
+    global_hog        Bool
+    short_injected    Bool
+    short_completed   Bool
+    running_hog       Bool
+    preempt_flag      Bool
+    requeue_local_bug Bool
+}
+
+pub pure fn init_fair_safe() PreemptFairnessState {
+    PreemptFairnessState {
+        local_hog = true,
+        global_hog = false,
+        short_injected = true,
+        short_completed = false,
+        running_hog = false,
+        preempt_flag = false,
+        requeue_local_bug = false,
+    }
+}
+
+pub pure fn init_fair_starvation_bug() PreemptFairnessState {
+    PreemptFairnessState {
+        local_hog = true,
+        global_hog = false,
+        short_injected = true,
+        short_completed = false,
+        running_hog = false,
+        preempt_flag = false,
+        requeue_local_bug = true,
+    }
+}
+
+pub pure fn fair_events(s PreemptFairnessState) List[FairEvent] {
+    [WorkerPick, SysmonPreempt, HogPreemptYield]
+}
+
+pub pure fn short_injected_pred(s PreemptFairnessState) Bool { s.short_injected }
+pub pure fn short_completed_pred(s PreemptFairnessState) Bool { s.short_completed }
+pub pure fn hog_never_duplicated(s PreemptFairnessState) Bool {
+    let c = (if s.local_hog { 1 } else { 0 }) + (if s.global_hog { 1 } else { 0 }) + (if s.running_hog { 1 } else { 0 })
+    c == 1
+}
+
+@verify.model_check(
+    name = "preempt_globrunqput_fair_liveness",
+    init = init_fair_safe,
+    events = fair_events,
+    invariants = [hog_never_duplicated],
+    leads_to = [(short_injected_pred, short_completed_pred)],
+    weak_fair = [WorkerPick, SysmonPreempt, HogPreemptYield],
+    max_states = 256
+)
+@verify.model_check(
+    name = "preempt_local_requeue_starvation_lasso",
+    init = init_fair_starvation_bug,
+    events = fair_events,
+    invariants = [hog_never_duplicated],
+    leads_to = [(short_injected_pred, short_completed_pred)],
+    weak_fair = [WorkerPick, SysmonPreempt, HogPreemptYield],
+    expect_violation = "leads_to::short_injected_pred~>short_completed_pred",
+    max_states = 256
+)
+impl StateMachine for PreemptFairnessState {
+    type Event = FairEvent
+    type Rejection = FairReject
+
+    pub pure fn step(self, ev FairEvent) Result[PreemptFairnessState, FairReject] {
+        match ev {
+            WorkerPick => {
+                if !self.running_hog {
+                    if self.local_hog {
+                        Ok(PreemptFairnessState { ..self, local_hog = false, running_hog = true, preempt_flag = false })
+                    } else if self.short_injected && !self.short_completed {
+                        Ok(PreemptFairnessState { ..self, short_completed = true })
+                    } else if self.global_hog {
+                        Ok(PreemptFairnessState { ..self, global_hog = false, running_hog = true, preempt_flag = false })
+                    } else {
+                        Err(Disabled)
+                    }
+                } else {
+                    Err(Disabled)
+                }
+            }
+            SysmonPreempt => {
+                if self.running_hog && !self.preempt_flag {
+                    Ok(PreemptFairnessState { ..self, preempt_flag = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            HogPreemptYield => {
+                if self.running_hog && self.preempt_flag {
+                    if self.requeue_local_bug {
+                        // PoC v1 bug: preempted hog returns to local ring -> infinite starvation Lasso!
+                        Ok(PreemptFairnessState { ..self, running_hog = false, preempt_flag = false, local_hog = true })
+                    } else {
+                        // Go `globrunqput` fix: preempted hog goes to global queue -> short task runs next!
+                        Ok(PreemptFairnessState { ..self, running_hog = false, preempt_flag = false, global_hog = true })
+                    }
+                } else {
+                    Err(Disabled)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. Channel Same-Pool Self-Deadlock Freedom via `sysmon` `detach M`
+// =========================================================================
+
+pub enum ChanDeadlockEvent {
+    SysmonDetachBlockedM
+    RunProducerOnFreeP
+    ResumeBlockedConsumer
+}
+
+pub enum ChanDeadlockReject {
+    Disabled
+}
+
+pub record ChannelDetachState {
+    consumer_blocked Bool
+    p_detached       Bool
+    producer_queued  Bool
+    chan_has_item    Bool
+    consumer_done    Bool
+    detach_enabled   Bool
+}
+
+pub pure fn init_chan_detach_safe() ChannelDetachState {
+    ChannelDetachState {
+        consumer_blocked = true,
+        p_detached = false,
+        producer_queued = true,
+        chan_has_item = false,
+        consumer_done = false,
+        detach_enabled = true,
+    }
+}
+
+pub pure fn init_chan_no_detach_deadlock() ChannelDetachState {
+    ChannelDetachState {
+        consumer_blocked = true,
+        p_detached = false,
+        producer_queued = true,
+        chan_has_item = false,
+        consumer_done = false,
+        detach_enabled = false,
+    }
+}
+
+pub pure fn detach_channel_events(s ChannelDetachState) List[ChanDeadlockEvent] {
+    [SysmonDetachBlockedM, RunProducerOnFreeP, ResumeBlockedConsumer]
+}
+
+pub pure fn producer_queued_pred(s ChannelDetachState) Bool { s.producer_queued }
+pub pure fn consumer_done_pred(s ChannelDetachState) Bool { s.consumer_done }
+pub pure fn consumer_consistent(s ChannelDetachState) Bool { !(s.consumer_done && s.consumer_blocked) }
+
+@verify.model_check(
+    name = "channel_detach_m_deadlock_free",
+    init = init_chan_detach_safe,
+    events = detach_channel_events,
+    invariants = [consumer_consistent],
+    leads_to = [(producer_queued_pred, consumer_done_pred)],
+    weak_fair = [SysmonDetachBlockedM, RunProducerOnFreeP, ResumeBlockedConsumer],
+    max_states = 128
+)
+@verify.model_check(
+    name = "channel_without_detach_m_deadlocks",
+    init = init_chan_no_detach_deadlock,
+    events = detach_channel_events,
+    invariants = [consumer_consistent],
+    leads_to = [(producer_queued_pred, consumer_done_pred)],
+    weak_fair = [SysmonDetachBlockedM, RunProducerOnFreeP, ResumeBlockedConsumer],
+    expect_violation = "leads_to::producer_queued_pred~>consumer_done_pred",
+    max_states = 128
+)
+impl StateMachine for ChannelDetachState {
+    type Event = ChanDeadlockEvent
+    type Rejection = ChanDeadlockReject
+
+    pub pure fn step(self, ev ChanDeadlockEvent) Result[ChannelDetachState, ChanDeadlockReject] {
+        match ev {
+            SysmonDetachBlockedM => {
+                if self.detach_enabled && self.consumer_blocked && !self.p_detached {
+                    Ok(ChannelDetachState { ..self, p_detached = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            RunProducerOnFreeP => {
+                if self.p_detached && self.producer_queued && !self.chan_has_item {
+                    Ok(ChannelDetachState { ..self, producer_queued = false, chan_has_item = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            ResumeBlockedConsumer => {
+                if self.consumer_blocked && self.chan_has_item {
+                    Ok(ChannelDetachState { ..self, consumer_blocked = false, chan_has_item = false, consumer_done = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

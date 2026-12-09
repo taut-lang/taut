@@ -123,7 +123,10 @@ static int taut_parse_ipv4_port(int64_t addr_text, struct sockaddr_in* sa) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
-    if (getaddrinfo(buf, NULL, &hints, &res) == 0 && res) {
+    TAUT_ENTER_BLOCKING();
+    int gai_rc = getaddrinfo(buf, NULL, &hints, &res);
+    TAUT_EXIT_BLOCKING();
+    if (gai_rc == 0 && res) {
         sa->sin_addr = ((struct sockaddr_in*)res->ai_addr)->sin_addr;
         freeaddrinfo(res);
         return 1;
@@ -211,7 +214,10 @@ int64_t taut_net_tcp_connect(int64_t addr_text) {
 #if defined(_WIN32)
     SOCKET fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd == INVALID_SOCKET) return -1;
-    if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) == SOCKET_ERROR) {
+    TAUT_ENTER_BLOCKING();
+    int conn_rc = connect(fd, (struct sockaddr*)&sa, sizeof(sa));
+    TAUT_EXIT_BLOCKING();
+    if (conn_rc == SOCKET_ERROR) {
         closesocket(fd);
         return -1;
     }
@@ -221,7 +227,10 @@ int64_t taut_net_tcp_connect(int64_t addr_text) {
 #else
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-    if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) < 0) {
+    TAUT_ENTER_BLOCKING();
+    int conn_rc = connect(fd, (struct sockaddr*)&sa, sizeof(sa));
+    TAUT_EXIT_BLOCKING();
+    if (conn_rc < 0) {
         close(fd);
         return -1;
     }
@@ -488,7 +497,13 @@ int64_t taut_net_dns_lookup(int64_t host_text) {
     hints.ai_socktype = SOCK_STREAM;
     char* ips[64];
     int count = 0;
-    if (host[0] != '\0' && getaddrinfo(host, NULL, &hints, &res) == 0 && res) {
+    int gai_rc = -1;
+    if (host[0] != '\0') {
+        TAUT_ENTER_BLOCKING();
+        gai_rc = getaddrinfo(host, NULL, &hints, &res);
+        TAUT_EXIT_BLOCKING();
+    }
+    if (gai_rc == 0 && res) {
         for (struct addrinfo* p = res; p != NULL && count < 64; p = p->ai_next) {
             char ipbuf[INET6_ADDRSTRLEN] = "";
             if (p->ai_family == AF_INET) {
@@ -514,6 +529,126 @@ int64_t taut_net_dns_lookup(int64_t host_text) {
     }
     return (int64_t)(uintptr_t)list;
 }
+
+/* Non-blocking IPv4/IPv6 TCP connect (`ip_text` is numeric IPv4/IPv6 or "localhost"; sets `taut_last_eagain=1` on EINPROGRESS). */
+int64_t taut_net_tcp_connect_nb(int64_t ip_text, int64_t port) {
+#if defined(_WIN32)
+    taut_wsa_ensure();
+#endif
+    taut_last_eagain = 0;
+    if (ip_text == 0 || port <= 0 || port > 65535) return -1;
+    TautObj* hdr = (TautObj*)(uintptr_t)ip_text;
+    char buf[128];
+    size_t n = (size_t)(hdr->len < 127 ? hdr->len : 127);
+    memcpy(buf, hdr->fields, n);
+    buf[n] = '\0';
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    socklen_t slen = 0;
+    int family = AF_INET;
+    if (strcmp(buf, "localhost") == 0) {
+        struct sockaddr_in* sa = (struct sockaddr_in*)&ss;
+        sa->sin_family = AF_INET;
+        sa->sin_port = htons((uint16_t)port);
+        inet_pton(AF_INET, "127.0.0.1", &sa->sin_addr);
+        slen = sizeof(*sa);
+        family = AF_INET;
+    } else {
+        struct sockaddr_in* sa4 = (struct sockaddr_in*)&ss;
+        struct sockaddr_in6* sa6 = (struct sockaddr_in6*)&ss;
+        if (inet_pton(AF_INET, buf, &sa4->sin_addr) == 1) {
+            sa4->sin_family = AF_INET;
+            sa4->sin_port = htons((uint16_t)port);
+            slen = sizeof(*sa4);
+            family = AF_INET;
+        } else if (inet_pton(AF_INET6, buf, &sa6->sin6_addr) == 1) {
+            sa6->sin6_family = AF_INET6;
+            sa6->sin6_port = htons((uint16_t)port);
+            slen = sizeof(*sa6);
+            family = AF_INET6;
+        } else {
+            return -1;
+        }
+    }
+#if defined(_WIN32)
+    SOCKET fd = socket(family, SOCK_STREAM, 0);
+    if (fd == INVALID_SOCKET) return -1;
+    u_long mode = 1;
+    ioctlsocket(fd, FIONBIO, &mode);
+    BOOL one = TRUE;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+    int rc = connect(fd, (struct sockaddr*)&ss, (int)slen);
+    if (rc == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS) {
+            taut_last_eagain = 1;
+            return (int64_t)fd;
+        }
+        closesocket(fd);
+        return -1;
+    }
+    return (int64_t)fd;
+#else
+    int fd = socket(family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    int rc = connect(fd, (struct sockaddr*)&ss, slen);
+    if (rc < 0) {
+        if (errno == EINPROGRESS || errno == EWOULDBLOCK) {
+            taut_last_eagain = 1;
+            return (int64_t)fd;
+        }
+        close(fd);
+        return -1;
+    }
+    return (int64_t)fd;
+#endif
+}
+
+int64_t taut_net_socket_error(int64_t fd) {
+    if (fd < 0) return -1;
+    int err = 0;
+    socklen_t len = sizeof(err);
+#if defined(_WIN32)
+    if (getsockopt((SOCKET)fd, SOL_SOCKET, SO_ERROR, (char*)&err, &len) == SOCKET_ERROR) return -1;
+#else
+    if (getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0) return -1;
+#endif
+    return (int64_t)err;
+}
+
+#if defined(TAUT_SYNC_INCLUDED) || defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+static int64_t taut_dns_async_trampoline(int64_t host_text) {
+    int64_t list = taut_net_dns_lookup(host_text);
+    if (list != 0) {
+        taut_rc_mark_shared(list);
+        TautObj* lo = (TautObj*)(uintptr_t)list;
+        for (int64_t i = 0; i < lo->len; i++) {
+            if (lo->fields[i] != 0) taut_rc_mark_shared(lo->fields[i]);
+        }
+    }
+    if (host_text != 0) taut_rc_dec(host_text);
+    return list;
+}
+
+int64_t taut_net_dns_async_start(int64_t host_text) {
+    if (host_text != 0) {
+        taut_rc_mark_shared(host_text);
+        taut_rc_inc(host_text);
+    }
+    return taut_sched_submit_blocking(&taut_dns_async_trampoline, host_text);
+}
+
+int64_t taut_net_dns_async_take(int64_t req_ptr) {
+    return taut_sched_blocking_take(req_ptr);
+}
+#endif
 
 int64_t taut_net_unix_listen(int64_t path_text) {
 #if !defined(_WIN32)
