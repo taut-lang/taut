@@ -712,130 +712,66 @@ impl CheckerCtx {
             }
         }
 
-        // 1c. Bitfield pack/unpack invertibility (`((a << k) | b) >> k == a`,
-        // `((a << k) | b) & ((1 << k) - 1) == b`) and in-range sign-extension identity
-        // (`(x << s) >> s == x`): certified genuinely via `KernelRule::BvBoundsUnsat`!
+        // 1c. Multi-segment bitfield pack/unpack invertibility (`((P >> k) & M) == field`,
+        // `((P & W) >> k) == field`, `(P >> k) == hi`, `(P & M) == lo`) and in-range sign-extension
+        // identity (`(x << s) >> s == x`): certified genuinely via `KernelRule::BvBoundsUnsat`!
         if op == BinOp::Eq {
             for (cand_side, other_side) in [(left, right), (right, left)] {
-                if let Some(unpacked) = env.simplify_bit_unpack(cand_side, self_var)
-                    && (unpacked.kind == other_side.kind
-                        || (taut_prove::l0::expr_var_name(&unpacked, self_var).is_some()
-                            && taut_prove::l0::expr_var_name(&unpacked, self_var)
-                                == taut_prove::l0::expr_var_name(other_side, self_var)))
-                {
-                    // Certify disjointness of the packed bitfields or sign-extension width via BvBoundsUnsat!
-                    if let ExprKind::Binary {
-                        op: BinOp::Shr,
-                        left: shr_lhs,
-                        right: shr_rhs,
-                    } = &cand_side.kind
-                    {
-                        if let Some(s) = env.eval_const_int(shr_rhs, self_var)
-                            && (1..=63).contains(&s)
-                        {
-                            if let ExprKind::Binary {
-                                op: BinOp::Shl,
-                                left: inner_x,
-                                right: shl_rhs,
-                            } = &shr_lhs.kind
-                                && env.eval_const_int(shl_rhs, self_var) == Some(s)
-                            {
-                                let w = 64 - s;
-                                let x_iv = env.eval_abs_int(inner_x, self_var).interval;
-                                let rule = KernelRule::BvBoundsUnsat {
-                                    bits: 64,
-                                    signed: true,
-                                    op: taut_prove::proof_kernel::KernelBvOp::Sext,
-                                    a_lo: x_iv.min,
-                                    a_hi: x_iv.max,
-                                    b_lo: w,
-                                    b_hi: w,
-                                    out_lo: x_iv.min,
-                                    out_hi: x_iv.max,
-                                    require_no_wrap: true,
-                                    forbid_lo: None,
-                                    forbid_hi: None,
-                                    a_mask: None,
-                                    b_mask: None,
-                                };
-                                if verify_kernel_rule(&rule, None).is_ok() {
-                                    return Some(rule);
-                                }
-                            } else if let Some((hi_e, pack_k, lo_e)) =
-                                env.extract_bit_pack(shr_lhs, self_var)
-                            {
-                                let hi_iv = env.eval_abs_int(&hi_e, self_var).interval;
-                                let lo_iv = env.eval_abs_int(&lo_e, self_var).interval;
-                                let a_lo = (hi_iv.min.max(0)) << pack_k;
-                                let a_hi = (hi_iv.max.max(0)) << pack_k;
-                                let b_lo = lo_iv.min.max(0);
-                                let b_hi = lo_iv.max.max(0);
-                                let ma = (i64::MAX as u64) & (!((1u64 << pack_k) - 1));
-                                let mb = (1u64 << pack_k) - 1;
-                                if a_lo <= a_hi && b_lo <= b_hi && a_hi <= i128::from(ma) && b_hi <= i128::from(mb) {
-                                    let rule = KernelRule::BvBoundsUnsat {
-                                        bits: 64,
-                                        signed: true,
-                                        op: taut_prove::proof_kernel::KernelBvOp::BitAnd,
-                                        a_lo,
-                                        a_hi,
-                                        b_lo,
-                                        b_hi,
-                                        out_lo: 0,
-                                        out_hi: 0,
-                                        require_no_wrap: true,
-                                        forbid_lo: Some(1),
-                                        forbid_hi: Some(i64::MAX as i128),
-                                        a_mask: Some(ma),
-                                        b_mask: Some(mb),
-                                    };
-                                    if verify_kernel_rule(&rule, None).is_ok() {
-                                        return Some(rule);
-                                    }
-                                }
+                if let Some(witness) = env.simplify_bit_unpack_witness(cand_side, self_var) {
+                    let matches_other = witness.unpacked.kind == other_side.kind
+                        || (taut_prove::l0::expr_var_name(&witness.unpacked, self_var).is_some()
+                            && taut_prove::l0::expr_var_name(&witness.unpacked, self_var)
+                                == taut_prove::l0::expr_var_name(other_side, self_var))
+                        || (L0Env::extract_linear_form(&witness.unpacked, self_var)
+                            .zip(L0Env::extract_linear_form(other_side, self_var))
+                            .and_then(|(lf, rf)| L0Env::sub_linear_forms(&lf, &rf))
+                            .is_some_and(|diff| env.linear_implies_zero(&diff)));
+                    if !matches_other {
+                        continue;
+                    }
+                    let rule = match witness.proof {
+                        taut_prove::l0::BitUnpackProof::SignExtIdentity { width, x_lo, x_hi } => {
+                            KernelRule::BvBoundsUnsat {
+                                bits: 64,
+                                signed: true,
+                                op: taut_prove::proof_kernel::KernelBvOp::Sext,
+                                a_lo: x_lo,
+                                a_hi: x_hi,
+                                b_lo: i128::from(width),
+                                b_hi: i128::from(width),
+                                out_lo: x_lo,
+                                out_hi: x_hi,
+                                require_no_wrap: true,
+                                forbid_lo: None,
+                                forbid_hi: None,
+                                a_mask: None,
+                                b_mask: None,
                             }
                         }
-                    } else if let ExprKind::Binary {
-                        op: BinOp::BitAnd,
-                        left: al,
-                        right: ar,
-                    } = &cand_side.kind
-                    {
-                        for packed_side in [al.as_ref(), ar.as_ref()] {
-                            if let Some((hi_e, pack_k, lo_e)) =
-                                env.extract_bit_pack(packed_side, self_var)
-                            {
-                                let hi_iv = env.eval_abs_int(&hi_e, self_var).interval;
-                                let lo_iv = env.eval_abs_int(&lo_e, self_var).interval;
-                                let a_lo = (hi_iv.min.max(0)) << pack_k;
-                                let a_hi = (hi_iv.max.max(0)) << pack_k;
-                                let b_lo = lo_iv.min.max(0);
-                                let b_hi = lo_iv.max.max(0);
-                                let ma = (i64::MAX as u64) & (!((1u64 << pack_k) - 1));
-                                let mb = (1u64 << pack_k) - 1;
-                                if a_lo <= a_hi && b_lo <= b_hi && a_hi <= i128::from(ma) && b_hi <= i128::from(mb) {
-                                    let rule = KernelRule::BvBoundsUnsat {
-                                        bits: 64,
-                                        signed: true,
-                                        op: taut_prove::proof_kernel::KernelBvOp::BitAnd,
-                                        a_lo,
-                                        a_hi,
-                                        b_lo,
-                                        b_hi,
-                                        out_lo: 0,
-                                        out_hi: 0,
-                                        require_no_wrap: true,
-                                        forbid_lo: Some(1),
-                                        forbid_hi: Some(i64::MAX as i128),
-                                        a_mask: Some(ma),
-                                        b_mask: Some(mb),
-                                    };
-                                    if verify_kernel_rule(&rule, None).is_ok() {
-                                        return Some(rule);
-                                    }
-                                }
-                            }
-                        }
+                        taut_prove::l0::BitUnpackProof::DisjointFieldExtract {
+                            window_mask,
+                            target_lo,
+                            target_hi,
+                            other_mask,
+                        } => KernelRule::BvBoundsUnsat {
+                            bits: 64,
+                            signed: true,
+                            op: taut_prove::proof_kernel::KernelBvOp::BitAnd,
+                            a_lo: i128::from(target_lo),
+                            a_hi: i128::from(target_hi),
+                            b_lo: 0,
+                            b_hi: i128::from(other_mask),
+                            out_lo: 0,
+                            out_hi: 0,
+                            require_no_wrap: true,
+                            forbid_lo: Some(1),
+                            forbid_hi: Some(i64::MAX as i128),
+                            a_mask: Some(window_mask),
+                            b_mask: Some(other_mask),
+                        },
+                    };
+                    if verify_kernel_rule(&rule, None).is_ok() {
+                        return Some(rule);
                     }
                 }
             }

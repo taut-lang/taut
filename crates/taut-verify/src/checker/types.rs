@@ -393,7 +393,7 @@ impl CheckerCtx {
                         }
                     }
                     if self.scalar_kind_of_ty(&it).is_some() {
-                        it
+                        self.resolve_base_type(&it)
                     } else if matches!(op, UnOp::Neg) && self.is_float_ty(&it) {
                         named_ty("Float")
                     } else {
@@ -436,7 +436,7 @@ impl CheckerCtx {
                         if (left_untyped_int && self.is_int_ty(&rt))
                             || (left_untyped_float && self.is_float_ty(&rt))
                         {
-                            return rt;
+                            return self.resolve_base_type(&rt);
                         }
                     }
                     let lt = self.infer_expr_type_expected(left, expected, var_types);
@@ -466,11 +466,11 @@ impl CheckerCtx {
                     if (left_untyped_int && self.is_int_ty(&rt))
                         || (left_untyped_float && self.is_float_ty(&rt))
                     {
-                        rt
+                        self.resolve_base_type(&rt)
                     } else if self.scalar_kind_of_ty(&lt).is_some() {
-                        lt
+                        self.resolve_base_type(&lt)
                     } else if self.scalar_kind_of_ty(&rt).is_some() {
-                        rt
+                        self.resolve_base_type(&rt)
                     } else {
                         named_ty("Int")
                     }

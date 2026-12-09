@@ -491,7 +491,41 @@ fn mark_escapes_expr(
                     }
                 }
             } else {
-                mark_escapes_expr(callee, false, cands, escaped);
+                let method_target_and_name = match &callee.kind {
+                    ExprKind::Field { target, field } => Some((target.as_ref(), field.as_str())),
+                    ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                        ExprKind::Field { target, field } => Some((target.as_ref(), field.as_str())),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((target, field)) = method_target_and_name {
+                    let is_non_escaping_container_method = matches!(
+                        field,
+                        "len"
+                            | "is_empty"
+                            | "get"
+                            | "push"
+                            | "pop"
+                            | "clear"
+                            | "push_u8"
+                            | "push_u16_le"
+                            | "push_u16_be"
+                            | "push_u32_le"
+                            | "push_u32_be"
+                            | "push_u64_le"
+                            | "push_u64_be"
+                            | "append_range"
+                            | "extend"
+                    );
+                    if !is_non_escaping_container_method {
+                        mark_all_mentioned(target, cands, escaped);
+                    } else if !matches!(&target.kind, ExprKind::Ident(_)) {
+                        mark_escapes_expr(target, false, cands, escaped);
+                    }
+                } else {
+                    mark_escapes_expr(callee, false, cands, escaped);
+                }
                 for a in args {
                     mark_all_mentioned(&a.value, cands, escaped);
                 }
@@ -873,7 +907,20 @@ fn check_stack_uses_expr(
             check_stack_uses_expr(index, candidates, disqualified, false);
         }
         ExprKind::Call { callee, args } => {
-            check_stack_uses_expr(callee, candidates, disqualified, false);
+            // A method call `x.m(...)` or `x.m[T](...)` passes `x` as `self` / `inout self` to a callee;
+            // it is NOT a plain field read and MUST disqualify `x` from `rc = -2` stack promotion.
+            match &callee.kind {
+                ExprKind::Field { target, .. } => {
+                    check_stack_uses_expr(target, candidates, disqualified, false);
+                }
+                ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                    ExprKind::Field { target, .. } => {
+                        check_stack_uses_expr(target, candidates, disqualified, false);
+                    }
+                    _ => check_stack_uses_expr(inner, candidates, disqualified, false),
+                },
+                _ => check_stack_uses_expr(callee, candidates, disqualified, false),
+            }
             for a in args {
                 check_stack_uses_expr(&a.value, candidates, disqualified, false);
             }

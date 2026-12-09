@@ -1125,10 +1125,9 @@ impl L0Env {
             }
             ExprKind::Binary { op, left, right } => {
                 if let Some(v) = expr_var_name(left, self_var) {
-                    let v_is_float = !self.ints.contains_key(&v)
-                        && (self.float_precisions.contains_key(&v)
-                            || self.floats.contains_key(&v)
-                            || self.expr_is_float(right, self_var));
+                    let v_is_float = self.float_precisions.contains_key(&v)
+                        || self.floats.contains_key(&v)
+                        || (!self.ints.contains_key(&v) && self.expr_is_float(right, self_var));
                     let v_sk = self.float_precisions.get(&v).copied();
                     if v_is_float && !matches!(v_sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
                         if let Some((r0_raw, r1_raw)) = self.eval_abs_float_with_prec(right, self_var, v_sk) {
@@ -1165,10 +1164,9 @@ impl L0Env {
                     }
                 }
                 if let Some(v) = expr_var_name(right, self_var) {
-                    let v_is_float = !self.ints.contains_key(&v)
-                        && (self.float_precisions.contains_key(&v)
-                            || self.floats.contains_key(&v)
-                            || self.expr_is_float(left, self_var));
+                    let v_is_float = self.float_precisions.contains_key(&v)
+                        || self.floats.contains_key(&v)
+                        || (!self.ints.contains_key(&v) && self.expr_is_float(left, self_var));
                     let v_sk = self.float_precisions.get(&v).copied();
                     if v_is_float && !matches!(v_sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
                         if let Some((l0_raw, l1_raw)) = self.eval_abs_float_with_prec(left, self_var, v_sk) {

@@ -1979,6 +1979,11 @@ impl CheckerCtx {
                 if expr_is_finite {
                     fenv.finite_floats.insert(val_sym.clone());
                 }
+                if taut_prove::l0::expr_var_name(expr, None)
+                    .is_some_and(|v| env.nonzero_floats.contains(&v))
+                {
+                    fenv.nonzero_floats.insert(val_sym.clone());
+                }
                 if let Some((lo, hi)) = env.eval_abs_float_with_prec(expr, None, val_fscalar) {
                     fenv.floats.insert(val_sym.clone(), (lo, hi));
                 }
