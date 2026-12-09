@@ -99,15 +99,81 @@ pub fn main() Int {
     }
 
     #[test]
-    fn kova_kir_fails_closed_on_unsupported_float() {
+    fn kova_kir_supports_float_text_records_tuples_enums_inout_and_10_args() {
         let src = r#"
-pub fn fadd(a Float, b Float) Float {
-    a + b
+record Vec2 {
+    x Int
+    y Int
+}
+
+enum Shape {
+    Circle(Int),
+    Square(Int),
+}
+
+fn bump(inout v Int, delta Int) {
+    v = v + delta
+}
+
+fn sum10(a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int, a6 Int, a7 Int, a8 Int, a9 Int) Int {
+    a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9
+}
+
+fn area(s Shape) Int {
+    match s {
+        Shape.Circle(r) => r * r * 3,
+        Shape.Square(w) => w * w,
+    }
+}
+
+pub fn main() Int {
+    let f = 2.5 * 4.0 + 1.5
+    print(f)
+    print("Hello from Taut+Kova!")
+    var acc = sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+    bump(acc, 5)
+    let p = Vec2 { x = 10, y = 20 }
+    let t = (3, 7)
+    let a = area(Shape.Circle(2))
+    acc + p.x + p.y + t.0 + t.1 + a + (f as Int)
+}
+"#;
+        let (_prog, _report, mir) = lower_and_verify(src);
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "full_lang".into(),
+                checked_overflow: true,
+                rename_main_for_c_entry: true,
+                root_fns: Some(vec!["main".into()]),
+            },
+        )
+        .expect("emit full-language KIR");
+        assert!(kir.has_rodata, "expected .rodata for string literal");
+        assert!(kir.kir_text.contains("fmul.f64"), "{}", kir.kir_text);
+        assert!(kir.kir_text.contains("sym_addr.ptr<as0>"), "{}", kir.kir_text);
+
+        if find_kova_binary().is_ok() {
+            let res = run_mir_with_kova(&mir, "full_lang", true).expect("kova run full_lang");
+            assert_eq!(res.exit_code, 0);
+            assert!(res.stdout.contains("11.500000\n"), "stdout: {}", res.stdout);
+            assert!(res.stdout.contains("Hello from Taut+Kova!\n"), "stdout: {}", res.stdout);
+            // 55 + 5 + 10 + 20 + 3 + 7 + 12 + 11 = 123
+            assert!(res.stdout.contains("main() => 123"), "stdout: {}", res.stdout);
+        }
+    }
+
+    #[test]
+    fn kova_kir_fails_closed_on_unsupported_heap_list() {
+        let src = r#"
+pub fn mk_list() Int {
+    let xs = [1, 2, 3]
+    xs[0]
 }
 "#;
         let (_prog, _report, mir) = lower_and_verify(src);
         let err = emit_kir_from_mir(&mir, &KirEmitOptions::default())
-            .expect_err("Float must fail closed on KIR v0.1");
-        assert!(err.contains("Float"), "unexpected err: {}", err);
+            .expect_err("heap List must fail closed on zero-GC Kova KIR");
+        assert!(err.contains("Kova"), "unexpected err: {}", err);
     }
 }

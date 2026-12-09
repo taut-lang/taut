@@ -245,6 +245,111 @@ pub fn main() Int {
         );
     }
 
+    // 2f. Wave 4: Full-language zero-cc executable (Float + Text + Record + Tuple + Enum + inout + 10 args)
+    //     and `--lib static` / `--lib shared` C-ABI library builds!
+    let full_src = dir.join("full_wave4.taut");
+    fs::write(
+        &full_src,
+        r#"
+record Pt { x Int, y Int }
+enum Kind { A(Int), B(Int) }
+fn inc(inout v Int, d Int) { v = v + d }
+fn sum10(a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int, a6 Int, a7 Int, a8 Int, a9 Int) Int {
+    a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9
+}
+fn eval_k(k Kind) Int {
+    match k { Kind.A(x) => x * 2, Kind.B(y) => y + 1 }
+}
+pub fn main() Int {
+    let f = 1.5 * 6.0 + 0.5
+    print(f)
+    print("wave4 ok")
+    var acc = sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+    inc(acc, 5)
+    let p = Pt { x = 4, y = 6 }
+    let t = (1, 2)
+    acc + p.x + p.y + t.0 + t.1 + eval_k(Kind.A(5)) + (f as Int)
+}
+"#,
+    )
+    .expect("write full_wave4.taut");
+    let full_bin = dir.join("full_wave4_bin");
+    let full_build = Command::new(taut_bin())
+        .args([
+            "build",
+            full_src.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "-o",
+            full_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build full_wave4");
+    assert!(
+        full_build.status.success(),
+        "full_wave4 build failed:\n{}\n{}",
+        String::from_utf8_lossy(&full_build.stdout),
+        String::from_utf8_lossy(&full_build.stderr)
+    );
+    let full_run = Command::new(&full_bin).output().expect("exec full_wave4");
+    assert!(full_run.status.success());
+    let full_stdout = String::from_utf8_lossy(&full_run.stdout);
+    assert!(full_stdout.contains("9.500000\n"), "stdout: {}", full_stdout);
+    assert!(full_stdout.contains("wave4 ok\n"), "stdout: {}", full_stdout);
+    // 55 + 5 + 4 + 6 + 1 + 2 + 10 + 9 = 92
+    assert!(full_stdout.contains("main() => 92"), "stdout: {}", full_stdout);
+
+    let lib_src = dir.join("math_lib.taut");
+    fs::write(&lib_src, "pub fn add2(a Int, b Int) Int { a + b }\n").expect("write math_lib.taut");
+    let static_a = dir.join("libmath_kova.a");
+    let st_out = Command::new(taut_bin())
+        .args([
+            "build",
+            lib_src.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--lib",
+            "static",
+            "-o",
+            static_a.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build static lib");
+    assert!(
+        st_out.status.success(),
+        "static lib failed:\n{}\n{}",
+        String::from_utf8_lossy(&st_out.stdout),
+        String::from_utf8_lossy(&st_out.stderr)
+    );
+    let a_bytes = fs::read(&static_a).expect("read .a");
+    assert_eq!(&a_bytes[..8], b"!<arch>\n");
+
+    let shared_lib = dir.join(if cfg!(target_os = "macos") {
+        "libmath_kova.dylib"
+    } else {
+        "libmath_kova.so"
+    });
+    let sh_out = Command::new(taut_bin())
+        .args([
+            "build",
+            lib_src.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--lib",
+            "shared",
+            "-o",
+            shared_lib.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build shared lib");
+    assert!(
+        sh_out.status.success(),
+        "shared lib failed:\n{}\n{}",
+        String::from_utf8_lossy(&sh_out.stdout),
+        String::from_utf8_lossy(&sh_out.stderr)
+    );
+    assert!(fs::metadata(&shared_lib).map(|m| m.len()).unwrap_or(0) > 1000);
+
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -1021,15 +1021,14 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         let kmir_ms = t_kmir.elapsed().as_secs_f64() * 1000.0;
         let kova_out_kind = match opts.output_kind {
             taut_llvm::llvm_aot::OutputKind::Object => taut_llvm::kova::KovaOutputKind::Object,
+            taut_llvm::llvm_aot::OutputKind::StaticLib => {
+                taut_llvm::kova::KovaOutputKind::StaticLib
+            }
+            taut_llvm::llvm_aot::OutputKind::SharedLib => {
+                taut_llvm::kova::KovaOutputKind::SharedLib
+            }
             taut_llvm::llvm_aot::OutputKind::Executable => {
                 taut_llvm::kova::KovaOutputKind::Executable
-            }
-            other => {
-                eprintln!(
-                    "`--backend kova` currently supports executable, `--lib obj`, and `--target wasm32` outputs (got {:?})",
-                    other
-                );
-                return ExitCode::from(2);
             }
         };
         let kova_opts = taut_llvm::kova::KovaBuildOptions {

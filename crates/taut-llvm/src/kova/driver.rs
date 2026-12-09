@@ -31,6 +31,8 @@ pub fn prepare_ssa_mir_for_kova(prog: &Program, report: &CheckReport) -> Result<
 pub enum KovaOutputKind {
     Executable,
     Object,
+    StaticLib,
+    SharedLib,
 }
 
 #[derive(Debug, Clone)]
@@ -230,6 +232,8 @@ pub fn compile_mir_with_kova(
     let kova_bin = find_kova_binary()?;
     let target = map_target_to_kova(opts.target_spec.as_deref(), out_path)?;
     let wants_exec = opts.output_kind == KovaOutputKind::Executable && !target.is_wasm;
+    let wants_static = opts.output_kind == KovaOutputKind::StaticLib;
+    let wants_shared = opts.output_kind == KovaOutputKind::SharedLib;
     if wants_exec && !target.supports_direct_exe {
         return Err(format!(
             "`--backend kova` target `{}` emits relocatable objects; pass `--lib obj` (or `-o out.{}`)",
@@ -287,6 +291,12 @@ pub fn compile_mir_with_kova(
     // Zero-cc / Zero-ld direct executable emission via `kova exe` (with built-in ad-hoc SHA-256 signing on macOS)!
     let t_kova = Instant::now();
     let mut kova_cmd = Command::new(&kova_bin);
+    let tmp_obj = if wants_static || wants_shared {
+        Some(unique_temp_path(&opts.module_name, target.obj_ext))
+    } else {
+        None
+    };
+    let compile_dest = tmp_obj.as_deref().unwrap_or(out_path);
     if wants_exec {
         kova_cmd
             .arg("exe")
@@ -307,7 +317,7 @@ pub fn compile_mir_with_kova(
             .arg("compile")
             .arg(&kir_path)
             .arg(target.kova_name)
-            .arg(out_path);
+            .arg(compile_dest);
         if let Some(flag) = kova_opt_flag(&opts.opt_level) {
             kova_cmd.arg(flag);
         }
@@ -321,6 +331,9 @@ pub fn compile_mir_with_kova(
         let _ = fs::remove_file(&kir_path);
     }
     if !kova_out.status.success() {
+        if let Some(p) = &tmp_obj {
+            let _ = fs::remove_file(p);
+        }
         return Err(format!(
             "`kova {}` failed (exit {:?}):\n{}\n{}",
             if wants_exec { "exe" } else { "compile" },
@@ -328,6 +341,38 @@ pub fn compile_mir_with_kova(
             String::from_utf8_lossy(&kova_out.stdout),
             String::from_utf8_lossy(&kova_out.stderr)
         ));
+    }
+
+    let mut link_ms = 0.0;
+    if let Some(obj_p) = tmp_obj {
+        let t_link = Instant::now();
+        let status = if wants_static {
+            let _ = fs::remove_file(out_path);
+            Command::new("ar")
+                .args(["rcs", out_path.to_str().unwrap(), obj_p.to_str().unwrap()])
+                .output()
+                .map_err(|e| format!("failed to execute `ar`: {e}"))?
+        } else {
+            let mut cc = Command::new("cc");
+            if cfg!(target_os = "macos") {
+                cc.arg("-dynamiclib");
+            } else {
+                cc.arg("-shared");
+            }
+            cc.arg(&obj_p)
+                .arg("-o")
+                .arg(out_path)
+                .output()
+                .map_err(|e| format!("failed to execute `cc` for shared lib: {e}"))?
+        };
+        link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+        let _ = fs::remove_file(&obj_p);
+        if !status.status.success() {
+            return Err(format!(
+                "library packaging failed:\n{}",
+                String::from_utf8_lossy(&status.stderr)
+            ));
+        }
     }
 
     let binary_bytes = fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
@@ -342,7 +387,7 @@ pub fn compile_mir_with_kova(
         tailcalls: kir.tailcalls,
         kir_emit_ms,
         kova_compile_ms,
-        link_ms: 0.0,
+        link_ms,
     })
 }
 
@@ -370,7 +415,11 @@ pub fn run_mir_with_kova(
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
 
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) && kir_pure.extern_fns.is_empty() {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && kir_pure.extern_fns.is_empty()
+        && !kir_pure.has_rodata
+        && !kir_pure.entry_returns_float
+    {
         let kir_path = unique_temp_path(module_name, "kir");
         fs::write(&kir_path, &kir_pure.kir_text)
             .map_err(|e| format!("failed to write temp KIR: {e}"))?;
