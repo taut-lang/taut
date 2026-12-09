@@ -1308,7 +1308,14 @@ impl Parser {
                         None
                     };
                     self.expect(TokenKind::FatArrow)?;
-                    let body = self.parse_expr()?;
+                    let body = if matches!(
+                        self.peek().kind,
+                        TokenKind::Return | TokenKind::Break | TokenKind::Continue
+                    ) {
+                        self.parse_match_arm_control_flow_expr()?
+                    } else {
+                        self.parse_expr()?
+                    };
                     let arm_span = arm_start.merge(body.span);
                     arms.push(MatchArm {
                         patterns,
@@ -1660,17 +1667,114 @@ impl Parser {
         }
     }
 
+    fn parse_match_arm_control_flow_expr(&mut self) -> Result<Expr, ParseError> {
+        let tok = self.peek().clone();
+        let stmt = match tok.kind {
+            TokenKind::Return => {
+                let start = self.bump().span;
+                if matches!(
+                    self.peek().kind,
+                    TokenKind::Newline | TokenKind::Semi | TokenKind::Comma | TokenKind::RBrace
+                ) {
+                    Stmt::Return {
+                        value: None,
+                        span: start,
+                    }
+                } else {
+                    let val = self.parse_expr()?;
+                    let span = start.merge(val.span);
+                    Stmt::Return {
+                        value: Some(val),
+                        span,
+                    }
+                }
+            }
+            TokenKind::Break => {
+                let start = self.bump().span;
+                let label = if let TokenKind::Label(lbl) = &self.peek().kind {
+                    let s = lbl.clone();
+                    self.bump();
+                    Some(s)
+                } else {
+                    None
+                };
+                if matches!(
+                    self.peek().kind,
+                    TokenKind::Newline | TokenKind::Semi | TokenKind::Comma | TokenKind::RBrace
+                ) {
+                    Stmt::Break {
+                        label,
+                        value: None,
+                        span: start,
+                    }
+                } else {
+                    let val = self.parse_expr()?;
+                    let span = start.merge(val.span);
+                    Stmt::Break {
+                        label,
+                        value: Some(Box::new(val)),
+                        span,
+                    }
+                }
+            }
+            TokenKind::Continue => {
+                let start = self.bump().span;
+                let (label, span) = if let TokenKind::Label(lbl) = &self.peek().kind {
+                    let s = lbl.clone();
+                    let lsp = self.bump().span;
+                    (Some(s), start.merge(lsp))
+                } else {
+                    (None, start)
+                };
+                Stmt::Continue { label, span }
+            }
+            _ => unreachable!("checked by caller"),
+        };
+        let sp = match &stmt {
+            Stmt::Return { span, .. } | Stmt::Break { span, .. } | Stmt::Continue { span, .. } => {
+                *span
+            }
+            _ => tok.span,
+        };
+        Ok(Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![stmt],
+                tail: None,
+                span: sp,
+            }),
+            span: sp,
+            id: Default::default(),
+        })
+    }
+
+    fn eat_int_pattern_suffix(&mut self, int_span: Span) -> Span {
+        if let TokenKind::Ident(ref sfx) = self.peek().kind
+            && self.peek().span.start == int_span.end
+            && matches!(
+                sfx.as_str(),
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+            )
+        {
+            let sfx_span = self.bump().span;
+            int_span.merge(sfx_span)
+        } else {
+            int_span
+        }
+    }
+
     pub(super) fn parse_int_pat_bound(&mut self) -> Result<(i64, Span), ParseError> {
         let tok = self.peek().clone();
         match tok.kind {
             TokenKind::Int(n) => {
                 self.bump();
-                Ok((n, tok.span))
+                let sp = self.eat_int_pattern_suffix(tok.span);
+                Ok((n, sp))
             }
             TokenKind::Minus => {
                 self.bump();
                 if let TokenKind::Int(n) = self.peek().kind {
                     let nspan = self.bump().span;
+                    let nspan = self.eat_int_pattern_suffix(nspan);
                     Ok((n.wrapping_neg(), tok.span.merge(nspan)))
                 } else {
                     Err(ParseError {
@@ -1686,6 +1790,38 @@ impl Parser {
         }
     }
 
+    fn parse_range_pat_bound(
+        &mut self,
+    ) -> Result<(Option<String>, Option<i64>, Span), ParseError> {
+        let tok = self.peek().clone();
+        match tok.kind {
+            TokenKind::Int(_) | TokenKind::Minus => {
+                let (v, sp) = self.parse_int_pat_bound()?;
+                Ok((None, Some(v), sp))
+            }
+            TokenKind::Ident(s) => {
+                self.bump();
+                let mut full_name = s;
+                let mut end = tok.span;
+                while self.peek().kind == TokenKind::Dot {
+                    self.bump();
+                    let (part, pspan) = self.expect_ident()?;
+                    full_name.push('.');
+                    full_name.push_str(&part);
+                    end = pspan;
+                }
+                Ok((Some(full_name), None, tok.span.merge(end)))
+            }
+            _ => Err(ParseError {
+                message: format!(
+                    "expected integer or const bound in range pattern, found {:?}",
+                    tok.kind
+                ),
+                span: tok.span,
+            }),
+        }
+    }
+
     pub(super) fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
         self.skip_newlines();
         let tok = self.peek().clone();
@@ -1695,13 +1831,24 @@ impl Parser {
                 if matches!(self.peek().kind, TokenKind::DotDotEq | TokenKind::DotDot) {
                     let inclusive = self.peek().kind == TokenKind::DotDotEq;
                     self.bump();
-                    let (hi, hi_span) = self.parse_int_pat_bound()?;
-                    Ok(Pattern::Range {
-                        start: lo,
-                        end: hi,
-                        inclusive,
-                        span: lo_span.merge(hi_span),
-                    })
+                    let (end_const, end_int, hi_span) = self.parse_range_pat_bound()?;
+                    if let Some(hi) = end_int {
+                        Ok(Pattern::Range {
+                            start: lo,
+                            end: hi,
+                            inclusive,
+                            span: lo_span.merge(hi_span),
+                        })
+                    } else {
+                        Ok(Pattern::ConstRange {
+                            start_const: None,
+                            start_int: Some(lo),
+                            end_const,
+                            end_int: None,
+                            inclusive,
+                            span: lo_span.merge(hi_span),
+                        })
+                    }
                 } else {
                     Ok(Pattern::Int(lo, lo_span))
                 }
@@ -1804,11 +1951,25 @@ impl Parser {
                 } else if full_name.contains('.')
                     || full_name.chars().next().is_some_and(|c| c.is_uppercase())
                 {
-                    Ok(Pattern::Variant {
-                        name: full_name,
-                        binding: None,
-                        span: tok.span.merge(end),
-                    })
+                    if matches!(self.peek().kind, TokenKind::DotDotEq | TokenKind::DotDot) {
+                        let inclusive = self.peek().kind == TokenKind::DotDotEq;
+                        self.bump();
+                        let (end_const, end_int, hi_span) = self.parse_range_pat_bound()?;
+                        Ok(Pattern::ConstRange {
+                            start_const: Some(full_name),
+                            start_int: None,
+                            end_const,
+                            end_int,
+                            inclusive,
+                            span: tok.span.merge(hi_span),
+                        })
+                    } else {
+                        Ok(Pattern::Variant {
+                            name: full_name,
+                            binding: None,
+                            span: tok.span.merge(end),
+                        })
+                    }
                 } else {
                     Ok(Pattern::Ident(full_name, tok.span))
                 }

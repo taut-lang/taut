@@ -48,6 +48,48 @@ impl CheckerCtx {
         }
     }
 
+    fn check_unresolved_const_or_variant_pat(
+        &mut self,
+        pat: &Pattern,
+        scrutinee_base: &TypeExpr,
+        finite_ctors: Option<&[(String, Vec<TypeExpr>)]>,
+    ) {
+        match pat {
+            Pattern::Variant {
+                name,
+                binding: None,
+                span,
+            } => {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                let is_builtin = matches!(short, "Some" | "None" | "Ok" | "Err");
+                let is_known_enum_var = self.enum_variants.contains_key(name)
+                    || self.enum_variants.contains_key(short)
+                    || finite_ctors
+                        .is_some_and(|cs| cs.iter().any(|(cn, _)| cn == short));
+                if !is_builtin && !is_known_enum_var {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0303".into(),
+                        message: format!(
+                            "unknown enum variant or constant `{}` in `match` pattern on `{}`",
+                            name,
+                            scrutinee_base.display_name()
+                        ),
+                        span: *span,
+                        notes: vec![format!(
+                            "declare a scalar `const {} = ...` (or import it) to match by constant value, or use a lowercase identifier to bind a variable",
+                            short
+                        )],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+            Pattern::Bind { pat: inner, .. } => {
+                self.check_unresolved_const_or_variant_pat(inner, scrutinee_base, finite_ctors);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn pat_is_wildcard_for_exhaustiveness(&self, pat: &Pattern) -> bool {
         match pat {
             Pattern::Wildcard(_) => true,
@@ -469,6 +511,16 @@ impl CheckerCtx {
         span: Span,
     ) {
         let base = self.resolve_base_type(scrutinee_ty);
+        // Reject unresolved uppercase/qualified `Pattern::Variant { name, binding: None }` (e.g. a typo
+        // for a `const` like `OP_ADDD` or an unknown enum variant) instead of silently compiling stale tags.
+        if base.display_name() != "Any" && !self.type_depends_on_active_tparam(&base) {
+            let finite_ctors = self.finite_constructors_for_type(&base);
+            for arm in arms {
+                for pat in &arm.patterns {
+                    self.check_unresolved_const_or_variant_pat(pat, &base, finite_ctors.as_deref());
+                }
+            }
+        }
         let has_range_pat = arms.iter().any(|a| {
             a.patterns.iter().any(|p| {
                 let mut cur = p;

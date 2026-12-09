@@ -1008,6 +1008,17 @@ pub enum Pattern {
         inclusive: bool,
         span: Span,
     },
+    /// Range pattern with one or both endpoints referencing named `const` values
+    /// (e.g. `OP_ADD..=OP_XOR`, `0..=MAX_OP`, `types.OP_ADD..=types.OP_XOR`);
+    /// desugared to `Pattern::Range` during `expand_comptime_and_macros` (`D-03`).
+    ConstRange {
+        start_const: Option<String>,
+        start_int: Option<i64>,
+        end_const: Option<String>,
+        end_int: Option<i64>,
+        inclusive: bool,
+        span: Span,
+    },
     Bind {
         name: String,
         pat: Box<Pattern>,
@@ -1028,6 +1039,7 @@ impl Pattern {
             | Pattern::VariantMulti { span: s, .. }
             | Pattern::Record { span: s, .. }
             | Pattern::Range { span: s, .. }
+            | Pattern::ConstRange { span: s, .. }
             | Pattern::Bind { span: s, .. } => *s,
         }
     }

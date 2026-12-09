@@ -200,8 +200,400 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
     }
     program.items = kept;
     expand_record_updates(program, &mut prov_out, &mut next_prov_id);
+    resolve_const_patterns(program)?;
     program.node_provenance = prov_out;
     crate::assign_node_ids(program);
+    Ok(())
+}
+
+#[derive(Clone)]
+enum ResolvedConstPat {
+    Int(i64),
+    Bool(bool),
+    Str(String),
+}
+
+fn resolve_const_patterns(program: &mut Program) -> Result<(), String> {
+    let ctx = ComptimeContext::from_program(program);
+    if ctx.consts.is_empty() && !program_has_const_range(program) {
+        return Ok(());
+    }
+    // Collect all declared enum variant names (both short and qualified) plus built-in Option/Result variants
+    // so enum variants always keep precedence over identically-named constants.
+    let mut enum_variants: BTreeSet<String> = ["Some", "None", "Ok", "Err"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    for item in &program.items {
+        if let Item::Enum(ed) = item {
+            for v in &ed.variants {
+                enum_variants.insert(v.name.clone());
+                enum_variants.insert(format!("{}.{}", ed.name, v.name));
+            }
+        }
+    }
+
+    let mut const_vals: BTreeMap<String, ResolvedConstPat> = BTreeMap::new();
+    for (cname, cexpr) in &ctx.consts {
+        let mut eval = Evaluator::new(&ctx);
+        if let Ok(val) = eval.eval_expr(cexpr) {
+            match val {
+                CtVal::Int(n) => {
+                    const_vals.insert(cname.clone(), ResolvedConstPat::Int(n));
+                }
+                CtVal::Bool(b) => {
+                    const_vals.insert(cname.clone(), ResolvedConstPat::Bool(b));
+                }
+                CtVal::Text(s) => {
+                    const_vals.insert(cname.clone(), ResolvedConstPat::Str(s));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for item in &mut program.items {
+        match item {
+            Item::Fn(f) => resolve_const_pats_in_fn(f, &const_vals, &enum_variants)?,
+            Item::Impl(imp) => {
+                for m in &mut imp.methods {
+                    resolve_const_pats_in_fn(m, &const_vals, &enum_variants)?;
+                }
+            }
+            Item::Interface(iface) => {
+                for m in &mut iface.methods {
+                    if let Some(b) = &mut m.default_body {
+                        resolve_const_pats_in_block(b, &const_vals, &enum_variants)?;
+                    }
+                }
+            }
+            Item::Const(c) => resolve_const_pats_in_expr(&mut c.value, &const_vals, &enum_variants)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn program_has_const_range(program: &Program) -> bool {
+    fn pat_has(p: &Pattern) -> bool {
+        match p {
+            Pattern::ConstRange { .. } => true,
+            Pattern::Tuple(ps, _) | Pattern::VariantMulti { patterns: ps, .. } => {
+                ps.iter().any(pat_has)
+            }
+            Pattern::Record { fields, .. } => fields.iter().any(|(_, p)| pat_has(p)),
+            Pattern::Bind { pat, .. } => pat_has(pat),
+            _ => false,
+        }
+    }
+    fn expr_has(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Match { scrutinee, arms } => {
+                expr_has(scrutinee)
+                    || arms.iter().any(|a| {
+                        a.patterns.iter().any(pat_has)
+                            || a.guard.as_ref().is_some_and(expr_has)
+                            || expr_has(&a.body)
+                    })
+            }
+            ExprKind::Block(b) => block_has(b),
+            ExprKind::If { cond, then_block, else_branch } => {
+                expr_has(cond)
+                    || block_has(then_block)
+                    || else_branch.as_deref().is_some_and(expr_has)
+            }
+            ExprKind::Lambda { body, .. } => expr_has(body),
+            _ => false,
+        }
+    }
+    fn block_has(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::Expr { expr: value, .. } => expr_has(value),
+            Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has),
+            Stmt::Break { value, .. } => value.as_deref().is_some_and(expr_has),
+            Stmt::While { cond, body, .. } => expr_has(cond) || block_has(body),
+            Stmt::For { iter, body, .. } => expr_has(iter) || block_has(body),
+            Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } => block_has(body),
+            _ => false,
+        }) || b.tail.as_deref().is_some_and(expr_has)
+    }
+    program.items.iter().any(|it| match it {
+        Item::Fn(f) => block_has(&f.body),
+        Item::Impl(imp) => imp.methods.iter().any(|m| block_has(&m.body)),
+        _ => false,
+    })
+}
+
+fn resolve_const_pats_in_fn(
+    f: &mut FnDecl,
+    consts: &BTreeMap<String, ResolvedConstPat>,
+    enum_variants: &BTreeSet<String>,
+) -> Result<(), String> {
+    for r in &mut f.requires {
+        resolve_const_pats_in_expr(r, consts, enum_variants)?;
+    }
+    for e in &mut f.ensures {
+        resolve_const_pats_in_expr(e, consts, enum_variants)?;
+    }
+    resolve_const_pats_in_block(&mut f.body, consts, enum_variants)
+}
+
+fn resolve_const_pats_in_pat(
+    pat: &mut Pattern,
+    consts: &BTreeMap<String, ResolvedConstPat>,
+    enum_variants: &BTreeSet<String>,
+) -> Result<(), String> {
+    match pat {
+        Pattern::Variant {
+            name,
+            binding: None,
+            span,
+        } => {
+            if !enum_variants.contains(name.as_str())
+                && let Some(cv) = consts.get(name.as_str())
+            {
+                let sp = *span;
+                *pat = match cv {
+                    ResolvedConstPat::Int(n) => Pattern::Int(*n, sp),
+                    ResolvedConstPat::Bool(b) => Pattern::Bool(*b, sp),
+                    ResolvedConstPat::Str(s) => Pattern::Str(s.clone(), sp),
+                };
+            }
+        }
+        Pattern::ConstRange {
+            start_const,
+            start_int,
+            end_const,
+            end_int,
+            inclusive,
+            span,
+        } => {
+            let resolve_bound = |cname: &Option<String>, cint: Option<i64>| -> Result<i64, String> {
+                if let Some(n) = cint {
+                    return Ok(n);
+                }
+                let name = cname
+                    .as_deref()
+                    .ok_or_else(|| format!("missing range pattern bound at {}", span))?;
+                match consts.get(name) {
+                    Some(ResolvedConstPat::Int(n)) => Ok(*n),
+                    Some(_) => Err(format!(
+                        "range pattern bound `{}` at {} must be an integer constant",
+                        name, span
+                    )),
+                    None => Err(format!(
+                        "unresolved constant `{}` in match range pattern at {}",
+                        name, span
+                    )),
+                }
+            };
+            let lo = resolve_bound(start_const, *start_int)?;
+            let hi = resolve_bound(end_const, *end_int)?;
+            let inc = *inclusive;
+            let sp = *span;
+            *pat = Pattern::Range {
+                start: lo,
+                end: hi,
+                inclusive: inc,
+                span: sp,
+            };
+        }
+        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
+            for p in patterns {
+                resolve_const_pats_in_pat(p, consts, enum_variants)?;
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                resolve_const_pats_in_pat(p, consts, enum_variants)?;
+            }
+        }
+        Pattern::Bind { pat: inner, .. } => {
+            resolve_const_pats_in_pat(inner, consts, enum_variants)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn resolve_const_pats_in_block(
+    blk: &mut Block,
+    consts: &BTreeMap<String, ResolvedConstPat>,
+    enum_variants: &BTreeSet<String>,
+) -> Result<(), String> {
+    for stmt in &mut blk.stmts {
+        match stmt {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::Expr { expr: value, .. } => {
+                resolve_const_pats_in_expr(value, consts, enum_variants)?;
+            }
+            Stmt::Assign { target, value, .. } => {
+                resolve_const_pats_in_expr(target, consts, enum_variants)?;
+                resolve_const_pats_in_expr(value, consts, enum_variants)?;
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    resolve_const_pats_in_expr(v, consts, enum_variants)?;
+                }
+            }
+            Stmt::Break { value, .. } => {
+                if let Some(v) = value {
+                    resolve_const_pats_in_expr(v, consts, enum_variants)?;
+                }
+            }
+            Stmt::Assert { cond, proof, .. } => {
+                resolve_const_pats_in_expr(cond, consts, enum_variants)?;
+                if let Some(pb) = proof {
+                    resolve_const_pats_in_block(pb, consts, enum_variants)?;
+                }
+            }
+            Stmt::While {
+                cond,
+                invariants,
+                decreases,
+                body,
+                ..
+            } => {
+                resolve_const_pats_in_expr(cond, consts, enum_variants)?;
+                for inv in invariants {
+                    resolve_const_pats_in_expr(inv, consts, enum_variants)?;
+                }
+                if let Some(dec) = decreases {
+                    resolve_const_pats_in_expr(dec, consts, enum_variants)?;
+                }
+                resolve_const_pats_in_block(body, consts, enum_variants)?;
+            }
+            Stmt::For {
+                iter,
+                step,
+                invariants,
+                body,
+                ..
+            } => {
+                resolve_const_pats_in_expr(iter, consts, enum_variants)?;
+                if let Some(st) = step {
+                    resolve_const_pats_in_expr(st, consts, enum_variants)?;
+                }
+                for inv in invariants {
+                    resolve_const_pats_in_expr(inv, consts, enum_variants)?;
+                }
+                resolve_const_pats_in_block(body, consts, enum_variants)?;
+            }
+            Stmt::Defer { body, .. }
+            | Stmt::Mutate { body, .. }
+            | Stmt::Ghost { body, .. } => {
+                resolve_const_pats_in_block(body, consts, enum_variants)?;
+            }
+            Stmt::Continue { .. } => {}
+            _ => {}
+        }
+    }
+    if let Some(t) = &mut blk.tail {
+        resolve_const_pats_in_expr(t, consts, enum_variants)?;
+    }
+    Ok(())
+}
+
+fn resolve_const_pats_in_expr(
+    expr: &mut Expr,
+    consts: &BTreeMap<String, ResolvedConstPat>,
+    enum_variants: &BTreeSet<String>,
+) -> Result<(), String> {
+    match &mut expr.kind {
+        ExprKind::Match { scrutinee, arms } => {
+            resolve_const_pats_in_expr(scrutinee, consts, enum_variants)?;
+            for arm in arms {
+                for p in &mut arm.patterns {
+                    resolve_const_pats_in_pat(p, consts, enum_variants)?;
+                }
+                if let Some(g) = &mut arm.guard {
+                    resolve_const_pats_in_expr(g, consts, enum_variants)?;
+                }
+                resolve_const_pats_in_expr(&mut arm.body, consts, enum_variants)?;
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            resolve_const_pats_in_expr(cond, consts, enum_variants)?;
+            resolve_const_pats_in_block(then_block, consts, enum_variants)?;
+            if let Some(eb) = else_branch {
+                resolve_const_pats_in_expr(eb, consts, enum_variants)?;
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            resolve_const_pats_in_block(b, consts, enum_variants)?;
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::Await(e)
+        | ExprKind::Old(e)
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. } => {
+            resolve_const_pats_in_expr(e, consts, enum_variants)?;
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range {
+            start: left,
+            end: right,
+            ..
+        }
+        | ExprKind::Index {
+            target: left,
+            index: right,
+        } => {
+            resolve_const_pats_in_expr(left, consts, enum_variants)?;
+            resolve_const_pats_in_expr(right, consts, enum_variants)?;
+        }
+        ExprKind::Call { callee, args } => {
+            resolve_const_pats_in_expr(callee, consts, enum_variants)?;
+            for a in args {
+                resolve_const_pats_in_expr(&mut a.value, consts, enum_variants)?;
+            }
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            for e in es {
+                resolve_const_pats_in_expr(e, consts, enum_variants)?;
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                resolve_const_pats_in_expr(v, consts, enum_variants)?;
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            resolve_const_pats_in_expr(base, consts, enum_variants)?;
+            for (_, v) in fields {
+                resolve_const_pats_in_expr(v, consts, enum_variants)?;
+            }
+        }
+        ExprKind::Lambda { body, .. } => {
+            resolve_const_pats_in_expr(body, consts, enum_variants)?;
+        }
+        ExprKind::Quantifier {
+            triggers,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            for t in triggers {
+                resolve_const_pats_in_expr(t, consts, enum_variants)?;
+            }
+            resolve_const_pats_in_expr(lo, consts, enum_variants)?;
+            resolve_const_pats_in_expr(hi, consts, enum_variants)?;
+            resolve_const_pats_in_expr(body, consts, enum_variants)?;
+        }
+        _ => {}
+    }
     Ok(())
 }
 

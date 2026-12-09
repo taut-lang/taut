@@ -3,7 +3,7 @@ use super::*;
 impl<'a> FnLowerer<'a> {
     pub(crate) fn lower_pattern_test_and_bind(&mut self, val: MirVal, pat: &Pattern, fail_bb: BlockId) {
         match pat {
-            Pattern::Wildcard(_) => {}
+            Pattern::Wildcard(_) | Pattern::ConstRange { .. } => {}
             Pattern::Int(n, _) => {
                 let c = self.fresh_val(MirType::Int);
                 self.emit(MirInst::ConstInt { dst: c, val: *n });
@@ -1095,6 +1095,7 @@ pub(crate) fn can_lower_scalar_match(sv_ty: MirType, arms: &[MatchArm]) -> bool 
                 (Pattern::Wildcard(_), _) => true,
                 (Pattern::Ident(_, _), _) => true,
                 (Pattern::Int(_, _), MirType::Int) => true,
+                (Pattern::Range { .. }, MirType::Int) => true,
                 (Pattern::Bool(_, _), MirType::Bool) => true,
                 _ => false,
             };
@@ -1107,6 +1108,7 @@ pub(crate) fn can_lower_scalar_match(sv_ty: MirType, arms: &[MatchArm]) -> bool 
                 let ok = match (p, sv_ty) {
                     (Pattern::Wildcard(_), _) => true,
                     (Pattern::Int(_, _), MirType::Int) => true,
+                    (Pattern::Range { .. }, MirType::Int) => true,
                     (Pattern::Bool(_, _), MirType::Bool) => true,
                     _ => false,
                 };

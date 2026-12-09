@@ -117,7 +117,7 @@ pub(super) fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>
             }
             collect_pattern_bindings(pat, out);
         }
-        Pattern::Range { .. } => {}
+        Pattern::Range { .. } | Pattern::ConstRange { .. } => {}
         _ => {}
     }
 }
@@ -161,6 +161,25 @@ pub(super) fn rewrite_pattern_bindings(
             rewrite_pattern_bindings(pat, bindings, vis);
         }
         Pattern::Range { .. } => {}
+        Pattern::ConstRange {
+            start_const,
+            end_const,
+            span,
+            ..
+        } => {
+            if let Some(sc) = start_const.as_mut()
+                && let Some((resolved, pkgs)) = resolve_qualified_symbol(sc, bindings)
+            {
+                *sc = resolved;
+                record_qualified_span(vis, *span, pkgs);
+            }
+            if let Some(ec) = end_const.as_mut()
+                && let Some((resolved, pkgs)) = resolve_qualified_symbol(ec, bindings)
+            {
+                *ec = resolved;
+                record_qualified_span(vis, *span, pkgs);
+            }
+        }
         _ => {}
     }
 }

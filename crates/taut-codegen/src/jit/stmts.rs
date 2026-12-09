@@ -1550,7 +1550,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
     ) -> Result<(), String> {
         let base = resolve_alias_ty(ty, self.alias_bases);
         match pat {
-            Pattern::Wildcard(_) => Ok(()),
+            Pattern::Wildcard(_) | Pattern::ConstRange { .. } => Ok(()),
             Pattern::Ident(name, _) => {
                 if name != "_" {
                     bindings.push((name.clone(), val, ty.clone()));

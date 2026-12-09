@@ -175,6 +175,29 @@ fn check_stmt_closed(stmt: &Stmt, ctx: &str) -> Result<(), String> {
     }
 }
 
+fn check_pat_closed(pat: &Pattern, ctx: &str) -> Result<(), String> {
+    match pat {
+        Pattern::ConstRange { span, .. } => Err(format!(
+            "post-expansion closure violation ({}): unexpanded `ConstRange` pattern at {}",
+            ctx, span
+        )),
+        Pattern::Tuple(ps, _) | Pattern::VariantMulti { patterns: ps, .. } => {
+            for p in ps {
+                check_pat_closed(p, ctx)?;
+            }
+            Ok(())
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                check_pat_closed(p, ctx)?;
+            }
+            Ok(())
+        }
+        Pattern::Bind { pat: inner, .. } => check_pat_closed(inner, ctx),
+        _ => Ok(()),
+    }
+}
+
 fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
     match &expr.kind {
         ExprKind::Comptime(_) => Err(format!(
@@ -268,6 +291,9 @@ fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
         ExprKind::Match { scrutinee, arms } => {
             check_expr_closed(scrutinee, ctx)?;
             for arm in arms {
+                for p in &arm.patterns {
+                    check_pat_closed(p, ctx)?;
+                }
                 if let Some(g) = &arm.guard {
                     check_expr_closed(g, ctx)?;
                 }

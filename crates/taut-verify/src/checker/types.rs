@@ -1305,6 +1305,7 @@ impl CheckerCtx {
                     span: *span,
                 }
             }
+            Pattern::ConstRange { .. } => pat.clone(),
         }
     }
 

@@ -930,6 +930,10 @@ impl<'a> LensEval<'a> {
     ) -> Result<Option<(String, BTreeMap<String, SymVal>)>, String> {
         match pat {
             Pattern::Wildcard(_) => Ok(Some(("true".into(), BTreeMap::new()))),
+            Pattern::ConstRange { span, .. } => Err(format!(
+                "unexpanded ConstRange pattern at {}",
+                span
+            )),
             Pattern::Ident(name, _) => {
                 let mut binds = BTreeMap::new();
                 if name != "_" {

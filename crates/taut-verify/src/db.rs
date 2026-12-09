@@ -887,6 +887,18 @@ fn collect_refs_pat(pat: &Pattern, out: &mut BTreeSet<String>) {
             }
         }
         Pattern::Range { .. } => {}
+        Pattern::ConstRange {
+            start_const,
+            end_const,
+            ..
+        } => {
+            if let Some(s) = start_const {
+                insert_sym_and_short(s, out);
+            }
+            if let Some(e) = end_const {
+                insert_sym_and_short(e, out);
+            }
+        }
         Pattern::Bind { pat, .. } => collect_refs_pat(pat, out),
     }
 }

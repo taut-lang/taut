@@ -1080,28 +1080,76 @@ impl<'a> FnLowerer<'a> {
                     if !pat_always_matches {
                         let mut pat_cond: Option<MirVal> = None;
                         for p in &arm.patterns {
-                            let lit_v = match p {
+                            let eq = match p {
                                 Pattern::Int(n, _) => {
                                     let c = self.fresh_val(MirType::Int);
                                     self.emit(MirInst::ConstInt { dst: c, val: *n });
-                                    c
+                                    let cmp = self.fresh_val(MirType::Bool);
+                                    self.emit(MirInst::BinOp {
+                                        dst: cmp,
+                                        op: "Eq".into(),
+                                        lhs: sv,
+                                        rhs: c,
+                                        ty: MirType::Bool,
+                                        proved_no_overflow: false,
+                                    });
+                                    cmp
+                                }
+                                Pattern::Range {
+                                    start,
+                                    end,
+                                    inclusive,
+                                    ..
+                                } => {
+                                    let lo = self.fresh_val(MirType::Int);
+                                    self.emit(MirInst::ConstInt { dst: lo, val: *start });
+                                    let hi = self.fresh_val(MirType::Int);
+                                    self.emit(MirInst::ConstInt { dst: hi, val: *end });
+                                    let c_lo = self.fresh_val(MirType::Bool);
+                                    self.emit(MirInst::BinOp {
+                                        dst: c_lo,
+                                        op: "Ge".into(),
+                                        lhs: sv,
+                                        rhs: lo,
+                                        ty: MirType::Bool,
+                                        proved_no_overflow: false,
+                                    });
+                                    let c_hi = self.fresh_val(MirType::Bool);
+                                    self.emit(MirInst::BinOp {
+                                        dst: c_hi,
+                                        op: if *inclusive { "Le" } else { "Lt" }.into(),
+                                        lhs: sv,
+                                        rhs: hi,
+                                        ty: MirType::Bool,
+                                        proved_no_overflow: false,
+                                    });
+                                    let both = self.fresh_val(MirType::Bool);
+                                    self.emit(MirInst::BinOp {
+                                        dst: both,
+                                        op: "And".into(),
+                                        lhs: c_lo,
+                                        rhs: c_hi,
+                                        ty: MirType::Bool,
+                                        proved_no_overflow: false,
+                                    });
+                                    both
                                 }
                                 Pattern::Bool(b, _) => {
                                     let c = self.fresh_val(MirType::Bool);
                                     self.emit(MirInst::ConstBool { dst: c, val: *b });
-                                    c
+                                    let cmp = self.fresh_val(MirType::Bool);
+                                    self.emit(MirInst::BinOp {
+                                        dst: cmp,
+                                        op: "Eq".into(),
+                                        lhs: sv,
+                                        rhs: c,
+                                        ty: MirType::Bool,
+                                        proved_no_overflow: false,
+                                    });
+                                    cmp
                                 }
                                 _ => unreachable!("validated by can_lower_scalar_match"),
                             };
-                            let eq = self.fresh_val(MirType::Bool);
-                            self.emit(MirInst::BinOp {
-                                dst: eq,
-                                op: "Eq".into(),
-                                lhs: sv,
-                                rhs: lit_v,
-                                ty: MirType::Bool,
-                                proved_no_overflow: false,
-                            });
                             pat_cond = Some(match pat_cond {
                                 None => eq,
                                 Some(prev) => {
