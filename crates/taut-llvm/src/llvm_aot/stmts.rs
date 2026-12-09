@@ -91,15 +91,14 @@ impl<'a> LlvmFnGen<'a> {
         }
         let done_lbl = "st_done".to_string();
 
-        self.code
-            .push_str(&format!("  switch i64 {}, label %{} [\n", cur_st, done_lbl));
-        self.code.push_str("    i64 0, label %st_bb_0\n");
-        for (pstate, plbl) in poll_states.values() {
-            self.code
-                .push_str(&format!("    i64 {}, label %{}\n", pstate, plbl));
-        }
-        self.code.push_str("  ]\n");
-        self.code.push_str(&format!("{}:\n  ret i64 1\n", done_lbl));
+        // Save entry frame-slot loads + state load; emit switch AFTER lowering all CFG blocks
+        // so stackless loop back-edge preemption states can register direct resume targets.
+        let entry_setup_code = std::mem::take(&mut self.code);
+        self.async_preempt_ctx = Some(AsyncPreemptCtx {
+            frame_slots: cfg.frame_slots.clone(),
+            next_state_id: next_poll_state,
+            extra_switch_cases: Vec::new(),
+        });
 
         for (bi, blk) in cfg.blocks.iter().enumerate() {
             self.code.push_str(&format!("st_bb_{}:\n", bi));
@@ -116,6 +115,10 @@ impl<'a> LlvmFnGen<'a> {
             match &blk.term {
                 crate::async_cfg::AsyncCfgTerm::Goto(target) => {
                     self.code.push_str(&format!("  br label %st_bb_{}\n", target));
+                }
+                crate::async_cfg::AsyncCfgTerm::PreemptBackEdge(target) => {
+                    let tgt = format!("st_bb_{}", target);
+                    self.emit_async_stackless_preempt_backedge(&tgt);
                 }
                 crate::async_cfg::AsyncCfgTerm::Branch {
                     cond,
@@ -227,11 +230,61 @@ impl<'a> LlvmFnGen<'a> {
             }
         }
 
+        let actx = self.async_preempt_ctx.take().expect("async_preempt_ctx active");
+        let blocks_code = std::mem::take(&mut self.code);
+        let mut switch_ir = format!("  switch i64 {}, label %{} [\n", cur_st, done_lbl);
+        switch_ir.push_str("    i64 0, label %st_bb_0\n");
+        for (pstate, plbl) in poll_states.values() {
+            switch_ir.push_str(&format!("    i64 {}, label %{}\n", pstate, plbl));
+        }
+        for (rstate, rlbl) in &actx.extra_switch_cases {
+            switch_ir.push_str(&format!("    i64 {}, label %{}\n", rstate, rlbl));
+        }
+        switch_ir.push_str("  ]\n");
+        switch_ir.push_str(&format!("{}:\n  ret i64 1\n", done_lbl));
+
         let poll_ir = format!(
-            "define {}i64 @taut_fn_{}__poll(i64 %frame) {{\nentry:\n{}{}}}\n",
-            linkage, sname, self.entry_allocas, self.code
+            "define {}i64 @taut_fn_{}__poll(i64 %frame) {{\nentry:\n{}{}{}{}}}\n",
+            linkage, sname, self.entry_allocas, entry_setup_code, switch_ir, blocks_code
         );
         Ok(format!("{}{}", ctor_ir, poll_ir))
+    }
+
+    fn emit_async_stackless_preempt_backedge(&mut self, target_lbl: &str) {
+        let Some(actx) = self.async_preempt_ctx.as_mut() else {
+            self.code.push_str(&format!("  br label %{}\n", target_lbl));
+            return;
+        };
+        let resume_st = actx.next_state_id;
+        actx.next_state_id += 1;
+        actx.extra_switch_cases.push((resume_st, target_lbl.to_string()));
+        let frame_slots = actx.frame_slots.clone();
+
+        let pf = self.fresh_tmp();
+        let need = self.fresh_tmp();
+        let chk_l = self.fresh_lbl("apchk");
+        let yield_l = self.fresh_lbl("apyield");
+        let sp = self.fresh_tmp();
+        let do_y = self.fresh_tmp();
+        self.code.push_str(&format!(
+            "  {} = load atomic i32, ptr @taut_preempt_flag monotonic, align 4\n  {} = icmp ne i32 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = call i64 @taut_async_should_preempt()\n  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n",
+            pf, need, pf, need, chk_l, target_lbl,
+            chk_l, sp, do_y, sp, do_y, yield_l, target_lbl,
+            yield_l
+        ));
+        for (vname, slot) in &frame_slots {
+            if let Some(vp) = self.var_ptrs.get(vname).cloned() {
+                let lv = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = load i64, ptr {}\n  call void @__tn_slot_set_prim(i64 %frame, i64 {}, i64 {})\n",
+                    lv, vp, slot, lv
+                ));
+            }
+        }
+        self.code.push_str(&format!(
+            "  call void @__tn_slot_set_prim(i64 %frame, i64 3, i64 0)\n  call void @__tn_slot_set_prim(i64 %frame, i64 0, i64 {})\n  ret i64 0\n",
+            resume_st
+        ));
     }
 
     pub(super) fn load_ident_val(&mut self, s: &str) -> Result<String, String> {
@@ -2436,6 +2489,14 @@ impl<'a> LlvmFnGen<'a> {
                     ));
                 }
                 Stmt::While { label, cond, body, .. } => {
+                    let can_async_preempt = if let Some(ref actx) = self.async_preempt_ctx {
+                        self.rc_scopes.iter().all(|s| s.is_empty())
+                            && self.stack_rc_scopes.iter().all(|s| s.is_empty())
+                            && self.temp_rc_scopes.iter().all(|s| s.is_empty())
+                            && self.var_ptrs.keys().all(|k| actx.frame_slots.contains_key(k))
+                    } else {
+                        false
+                    };
                     // Guarded loop-invariant `rc_ensure_unique` hoisting:
                     // When `cond` is side-effect-free and `body` mutates `xs[i] = ...` or
                     // `rec.field[i] = ...` without ever aliasing or reassigning those containers,
@@ -2444,7 +2505,7 @@ impl<'a> LlvmFnGen<'a> {
                     // mark them unique inside the loop body.
                     let mut hoist_vars: Vec<String> = Vec::new();
                     let mut hoist_fields: Vec<(String, String, usize)> = Vec::new();
-                    if expr_is_pure_loop_cond(cond) {
+                    if !can_async_preempt && expr_is_pure_loop_cond(cond) {
                         let mut cand_vars = BTreeSet::new();
                         let mut cand_fields = BTreeSet::new();
                         collect_loop_index_mutated_targets(body, &mut cand_vars, &mut cand_fields);
@@ -2496,6 +2557,7 @@ impl<'a> LlvmFnGen<'a> {
                     // `cond`, no reads/escapes/returns/breaks in `body`). Promotes `obj->len` and
                     // `obj->cap` out of heap memory into SSA registers across all iterations!
                     let mut cached_flat_pods: Vec<(String, String, String)> = Vec::new();
+                    if !can_async_preempt {
                     for v in self.known_flat_pod_list_vars.clone() {
                         if !self.always_unique_vars.contains(&v)
                             || self.inout_vars.contains(&v)
@@ -2542,6 +2604,7 @@ impl<'a> LlvmFnGen<'a> {
                         self.flat_pod_push_cache
                             .insert(v.clone(), (len_slot.clone(), cap_slot.clone()));
                         cached_flat_pods.push((v, len_slot, cap_slot));
+                    }
                     }
 
                     if !hoist_vars.is_empty() || !hoist_fields.is_empty() {
@@ -2646,9 +2709,14 @@ impl<'a> LlvmFnGen<'a> {
                         ));
                     }
 
+                    let async_latch = if can_async_preempt {
+                        Some(self.fresh_lbl("wlatch"))
+                    } else {
+                        None
+                    };
                     self.loop_stack.push(LlvmLoopCtx {
                         label: label.clone(),
-                        hdr_lbl: hdr.clone(),
+                        hdr_lbl: async_latch.clone().unwrap_or_else(|| hdr.clone()),
                         exit_lbl: ex.clone(),
                         rc_scope_depth: self.rc_scopes.len(),
                         temp_scope_depth: self.temp_rc_scopes.len(),
@@ -2661,7 +2729,13 @@ impl<'a> LlvmFnGen<'a> {
                     self.always_unique_vars = prev_unique_vars;
                     self.always_unique_fields = prev_unique_fields;
                     self.flat_pod_push_cache = prev_flat_pod_cache;
-                    if !self.terminated {
+                    if let Some(latch) = async_latch {
+                        if !self.terminated {
+                            self.code.push_str(&format!("  br label %{}\n", latch));
+                        }
+                        self.code.push_str(&format!("{}:\n", latch));
+                        self.emit_async_stackless_preempt_backedge(&hdr);
+                    } else if !self.terminated {
                         if self.cur_fn_preemptible {
                             let pf = self.fresh_tmp();
                             let need = self.fresh_tmp();

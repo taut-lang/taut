@@ -130,3 +130,24 @@
 - Any change to serialized `VerifiedHir` or proof cache format MUST bump `VERIFY_CACHE_VERSION` / `FN_VERIFY_CACHE_VERSION` in `crates/taut-verify/src/db.rs`.
 - Upstream declaration mutations (`const`, `type ... where`, `record ... where`, `enum`, `interface`, `impl`, `extern fn`, inferred purity, and `modifies` frame summaries) MUST invalidate downstream verification caches.
 - Every PR MUST pass `scripts/audit_hygiene.py` (`H1`–`H14`), `scripts/sync_site.py --check`, `scripts/verify_site_and_examples.py`, `cargo check -p taut-cli --no-default-features`, `cargo test --workspace`, `taut check --workspace`, `taut fmt --check std packages`, `taut audit-completeness --check-doc docs/completeness-matrix.md`, and `examples/bootstrap/stage3/verify_fixed_point.sh`.
+
+---
+
+## 6. Runtime Concurrency & Stackless Async Scheduling
+
+### D-18 · Unified M:N Stackless Async, P/M Detach & Per-P Preemptive Concurrency
+- **Target `libc` Policy**: Hosted native targets (macOS, Linux, Windows) retain system `libc` for OS/DNS/TLS/FFI interoperability; generated native binaries have zero Rust runtime dependency and zero `setjmp`/`longjmp` usage. Wasm32 and Freestanding targets remain strictly zero-`libc`.
+- **Unified M:N Task Model**: The C11 work-stealing runtime (`crates/taut-rt-src/c/taut_sync.c`) executes both synchronous closures (`TN_TASK_SYNC_CLOSURE`) and stackless `async fn` state machines (`TN_TASK_ASYNC_FRAME`) inside a single 64-byte `TautTask` on decoupled logical processors (`TautP`) and OS worker threads (`TautM`). Suspending an `AsyncFrame` unwinds completely with zero OS stack growth.
+- **P/M Ownership & Timeout `detach M`**:
+  - Each `TautP` obeys a strict 5-state CAS ownership protocol (`IDLE` / `SCHED` / `USER` / `SYSCALL` / `HANDOFF`) guaranteeing exclusive `P->ring` access.
+  - The background `sysmon` watchdog enforces a **0.5ms** Per-P preemption quantum (`1ms` on Windows), **2ms** active `detach M` for runtime-guarded blocking calls (`TAUT_ENTER_BLOCKING`/`TAUT_EXIT_BLOCKING` wrapping `taut_chan_*`, `taut_net_*`, and `taut_http.c`), and **10ms** passive `detach M` for unmarked blocking `extern "C"` calls, handing off the detached `TautP` to a recycled or spawned `TautM`.
+- **Compiler Stackless Loop Preemption, Coop Poll Budget & Global Fairness**:
+  - Both LLVM AOT and Cranelift JIT emit a two-level loop back-edge preemption check (`@taut_preempt_flag` relaxed load fast-path -> cold `@taut_async_should_preempt()` slow-path) on every `while` (and pre-lowered `for`) loop in `async fn`. When triggered inside an M:N async task, the frame spills live slots, sets `frame[3] = 0` (`WAIT_KIND_YIELD`) and `frame[0] = resume_state`, and returns `0` (`Pending`) with zero stack nesting.
+  - Each `TautM` enforces a **64-poll Coop Poll Budget** (`TN_ASYNC_POLL_BUDGET = 64`) on nested ready-future polls (`taut_async_poll_frame`), triggering stackless preemption when exhausted.
+  - Single-threaded `async fn` AOT programs link only `taut_perceus_core.c` (`taut_preempt_flag == 0`, stub `taut_async_should_preempt() -> 0`) with zero `taut_sync.c` / `pthread` bloat.
+  - Preempted tasks always re-enter the global queue (`globrunqput`), and workers poll global/injection shards at least once every 16 local dispatches to prevent local-ring starvation.
+- **Integrated Netpoller, Timer Wheel & Bounded Blocking Pool**:
+  - A lazy shared OS Netpoller (`kqueue`/`epoll`/`WSAPoll`) handles non-blocking sockets (with 50ms fd timeout watchdog) and monotonic timers (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on Linux, `QueryPerformanceCounter` on Windows).
+  - Blocking `libc` operations (including DNS `getaddrinfo` via `std.net.async_net.async_dns_lookup` and arbitrary blocking closures via `std.sync.sched.spawn_blocking`) offload to a lazy bounded `AsyncBlockingPool` (max 64 OS threads) driving `WAIT_KIND_BLOCKING` async continuations.
+- **Formal & Runtime Verification Gate**:
+  - `examples/protocols/mn_scheduler_protocol.taut` (7/7 `taut modelcheck` checks: P/M ownership safety + dual-M/handoff negative controls, `globrunqput` fairness + local-ring starvation Lasso negative control, and channel `detach M` deadlock freedom + stutter negative control), C11 TSAN/ASAN suites, and JIT + LLVM AOT `-O2` `live_objects == 0` E2E tests (`crates/taut-cli/tests/async_mn_scheduler_e2e.rs`) are mandatory CI gates.

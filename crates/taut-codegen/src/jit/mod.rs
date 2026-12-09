@@ -55,6 +55,7 @@ struct RtFuncs {
     async_block_on: FuncId,
     async_take_result: FuncId,
     async_wait_hint: FuncId,
+    async_should_preempt: FuncId,
     cstruct_alloc: FuncId,
     cstruct_data_ptr: FuncId,
     raw_memcpy: FuncId,
@@ -192,6 +193,14 @@ struct SavedLexical {
     borrowed_rc_vars: BTreeSet<String>,
 }
 
+struct JitAsyncPreemptCtx {
+    frame_val: Value,
+    frame_slots: BTreeMap<String, i64>,
+    frame_vars: BTreeMap<String, Variable>,
+    next_state_id: i64,
+    extra_resume_states: Vec<(i64, ClifBlock)>,
+}
+
 struct FnLower<'a, 'b> {
     module: &'a mut JITModule,
     builder: &'a mut FunctionBuilder<'b>,
@@ -231,6 +240,7 @@ struct FnLower<'a, 'b> {
     checked_overflow: bool,
     proved_no_overflow: Option<&'a ProofSet>,
     cur_fn_name: Option<String>,
+    async_preempt_ctx: Option<JitAsyncPreemptCtx>,
     terminated: bool,
 }
 
