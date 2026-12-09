@@ -1,8 +1,101 @@
-use crate::authority::{DEFAULT_LEASE_TTL_MS, ExecSlice};
+use crate::authority::{AuthorityStore, DEFAULT_LEASE_TTL_MS, ExecSlice};
 use crate::sandbox::run_fenced_sandbox;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+
+/// RAII background lease-heartbeat guard that periodically renews a claimed execution slice's
+/// lease (`lease_ttl_ms / 3`) so long-running LLM/tool/sandbox turns are never falsely stolen,
+/// flips `is_fenced()` on `409` / `FencedOut`, and aborts automatically on drop.
+pub struct LeaseHeartbeatGuard {
+    handle: tokio::task::JoinHandle<()>,
+    fenced: Arc<AtomicBool>,
+}
+
+impl LeaseHeartbeatGuard {
+    pub fn start_http(
+        authority_addr: impl Into<String>,
+        auth_token: Option<String>,
+        slice: ExecSlice,
+        lease_ttl_ms: i64,
+        interval: Duration,
+    ) -> Self {
+        let addr = authority_addr.into();
+        let fenced = Arc::new(AtomicBool::new(false));
+        let fenced_bg = fenced.clone();
+        let handle = tokio::spawn(async move {
+            let mut rpc = HttpRpcClient::new(addr, auth_token);
+            let hb_req = serde_json::json!({
+                "slice": slice,
+                "lease_ttl_ms": lease_ttl_ms
+            })
+            .to_string();
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await; // consume immediate first tick
+            loop {
+                ticker.tick().await;
+                match rpc.call("POST", "/rpc/heartbeat", &hb_req).await {
+                    Ok((409, _)) => {
+                        fenced_bg.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    Ok((200, _)) => {}
+                    _ => {
+                        // Transient transport error: keep retrying on subsequent ticks until lease expires or succeeds.
+                    }
+                }
+            }
+        });
+        Self { handle, fenced }
+    }
+
+    pub fn start_local(
+        authority: AuthorityStore,
+        slice: ExecSlice,
+        lease_ttl_ms: i64,
+        interval: Duration,
+    ) -> Self {
+        let fenced = Arc::new(AtomicBool::new(false));
+        let fenced_bg = fenced.clone();
+        let handle = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let auth_c = authority.clone();
+                let sl_c = slice.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    auth_c.renew_lease_fenced(&sl_c, lease_ttl_ms)
+                })
+                .await;
+                match res {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(crate::authority::FencingError::Storage(_))) => {}
+                    Ok(Err(_)) => {
+                        fenced_bg.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { handle, fenced }
+    }
+
+    pub fn is_fenced(&self) -> bool {
+        self.fenced.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for LeaseHeartbeatGuard {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
 
 /// Persistent HTTP/1.1 Keep-Alive RPC client reusing a single TCP connection across
 /// claim, heartbeat, token streaming, steering drain, and fenced commit RPCs.
@@ -156,7 +249,7 @@ pub async fn run_external_worker(
     let auth_token = std::env::var("TAUT_DIST_AUTH_TOKEN")
         .ok()
         .filter(|s| !s.is_empty());
-    let mut rpc = HttpRpcClient::new(authority_addr, auth_token);
+    let mut rpc = HttpRpcClient::new(authority_addr, auth_token.clone());
     let mut takeover_flag = force_takeover;
 
     loop {
@@ -172,6 +265,15 @@ pub async fn run_external_worker(
             takeover_flag = false;
             let slice: ExecSlice =
                 serde_json::from_str(&resp_body).map_err(|e| format!("bad slice json: {}", e))?;
+            // Spawn background periodic lease heartbeat for the full duration of sandbox + streaming.
+            let hb_interval = Duration::from_millis(((DEFAULT_LEASE_TTL_MS / 3).max(50)) as u64);
+            let hb_guard = LeaseHeartbeatGuard::start_http(
+                authority_addr,
+                auth_token.clone(),
+                slice.clone(),
+                DEFAULT_LEASE_TTL_MS,
+                hb_interval,
+            );
             println!(
                 "[worker {} pid={}] claimed session={} branch={} epoch={} run={}",
                 worker_id,
@@ -213,21 +315,15 @@ pub async fn run_external_worker(
             let mut fenced_out = false;
 
             for (idx, tok) in tokens.iter().enumerate() {
+                if hb_guard.is_fenced() {
+                    fenced_out = true;
+                    break;
+                }
                 if token_delay_ms > 0 {
                     tokio::time::sleep(Duration::from_millis(token_delay_ms)).await;
                 }
                 if idx == 3 {
-                    // Renew execution lease + check P0 Steering at mid-run safe point!
-                    let hb_req = serde_json::json!({
-                        "slice": slice,
-                        "lease_ttl_ms": DEFAULT_LEASE_TTL_MS
-                    })
-                    .to_string();
-                    let (hb_code, _) = rpc.call("POST", "/rpc/heartbeat", &hb_req).await?;
-                    if hb_code == 409 {
-                        fenced_out = true;
-                        break;
-                    }
+                    // Check P0 Steering at mid-run safe point (lease renewal runs in background)!
                     let steer_req = serde_json::json!({ "slice": slice }).to_string();
                     let (st_code, st_body) = rpc.call("POST", "/rpc/steer/drain", &steer_req).await?;
                     if st_code == 409 {

@@ -54,6 +54,7 @@ pub enum RaftFenceError {
         leader_term: u64,
         observed_higher_term: u64,
     },
+    PersistenceFailed(String),
 }
 
 #[derive(Debug, Clone)]
