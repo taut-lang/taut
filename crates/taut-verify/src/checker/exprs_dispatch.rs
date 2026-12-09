@@ -1541,6 +1541,35 @@ impl CheckerCtx {
                                     self.check_spawn_closure_send(&arg0.value, base_fn, var_types);
                                 }
                             }
+                            let is_ffi_scoped_slice_fn = matches!(
+                                base_fn,
+                                "with_bytes_slice"
+                                    | "with_text_cstr"
+                                    | "with_list_i32_slice"
+                                    | "with_list_u32_slice"
+                                    | "with_list_f32_slice"
+                                    | "with_list_i64_slice"
+                                    | "with_list_u64_slice"
+                                    | "with_list_f64_slice"
+                                    | "with_list_int_slice"
+                                    | "with_list_raw_slice"
+                            ) && self
+                                .source_files
+                                .get(fdecl.span.file_id as usize)
+                                .is_some_and(|p| {
+                                    p.ends_with("std/ffi/ffi.taut")
+                                        || p.ends_with("std\\ffi\\ffi.taut")
+                                });
+                            if is_ffi_scoped_slice_fn && args.len() >= 2 {
+                                let call_ret_ty = self.infer_expr_type(expr, var_types);
+                                self.check_ffi_slice_no_ptr_escape(
+                                    base_fn,
+                                    &args[1].value,
+                                    &call_ret_ty,
+                                    var_types,
+                                    expr.span,
+                                );
+                            }
                             self.check_direct_fn_call(
                                 fname,
                                 &fdecl,

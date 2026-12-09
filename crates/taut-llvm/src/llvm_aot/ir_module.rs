@@ -548,11 +548,13 @@ fn emit_llvm_ir_units_inner(
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
         cg.cross_unit_linkage = multi_unit;
+        cg.lib_export_mode = matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
         cg.string_prefix = spfx.clone();
         cg.enable_trace = enable_trace_flag;
         cg.target_cpu_attr = fn_target_cpu.is_some();
         cg.interproc_uniqueness = &interproc_uniqueness;
-        let is_user_pub_method = f.is_pub
+        let is_user_pub_method = opts.output_kind != OutputKind::SharedLib
+            && f.is_pub
             && f.name.starts_with("__m__")
             && (f.span.file_id == 0
                 || program.file_packages.get(f.span.file_id as usize).copied() == Some(1)
@@ -658,10 +660,18 @@ fn emit_llvm_ir_units_inner(
             acc.fn_defs.push('\n');
         }
         if let Some(cname) = extract_export_name(&f.attrs, &f.name) {
+            let export_is_windows = target_triple.is_some_and(|t| {
+                t.contains("windows") || t.contains("msvc") || t.contains("mingw")
+            }) || (target_triple.is_none() && cfg!(target_os = "windows"));
+            let export_link = if opts.output_kind == OutputKind::SharedLib && export_is_windows {
+                "dllexport "
+            } else {
+                ""
+            };
             acc.fn_defs.push_str(&emit_c_abi_wrapper(
                 f,
                 &cname,
-                "",
+                export_link,
                 c_abi_arch,
                 &alias_bases,
                 &records,

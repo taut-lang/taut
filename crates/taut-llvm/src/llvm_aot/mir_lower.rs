@@ -1734,7 +1734,7 @@ pub(super) fn try_emit_sync_fn_from_mir(
     }
 
     // Pass 2: assemble final LLVM IR with exact SSA `phi` nodes at every block-param merge!
-    let linkage = if f.name == "main" || f.is_test || export_external {
+    let linkage = if (f.name == "main" && !cg.lib_export_mode) || f.is_test || export_external {
         ""
     } else if cg.cross_unit_linkage {
         "hidden "

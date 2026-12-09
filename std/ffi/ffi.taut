@@ -158,3 +158,93 @@ pub comptime fn verify_ffi_metadata() {
         comptime_emit_artifact("ffi.metadata", "[" ++ join(meta_entries, ",") ++ "]")
     }
 }
+
+// ===== Lexical-Scoped Zero-Copy FFI Slice Views (H10-Compliant, Non-Escaping) =====
+// Each `with_*` helper pins its MVS value parameter for the entire dynamic extent of `f`
+// and passes a raw `(ptr, count)` view with zero heap copy on LLVM AOT. The verifier (`E0808`)
+// statically forbids returning or storing raw pointers out of the callback scope.
+
+pub fn with_bytes_slice[R](buf Bytes, f fn(Ptr[UInt8], Int) R) R {
+    f(bytes_ptr(buf), len(buf))
+}
+
+pub fn with_text_cstr[R](s Text, f fn(Ptr[UInt8], Int) R) R {
+    f(text_cstr_ptr(s), len(s))
+}
+
+pub fn with_list_i32_slice[R](xs List[Int32], f fn(Ptr[Int32], Int) R) R {
+    let n = len(xs)
+    if n == 0 || list_elem_stride(xs) == 4 {
+        return f(list_data_ptr(xs) as Ptr[Int32], n)
+    }
+    var buf = bytes_filled(n * 4, 0)
+    var i = 0
+    while i < n {
+        let v = xs[i] as Int
+        let off = i * 4
+        buf = bytes_set(buf, off, v & 255)
+        buf = bytes_set(buf, off + 1, (v >> 8) & 255)
+        buf = bytes_set(buf, off + 2, (v >> 16) & 255)
+        buf = bytes_set(buf, off + 3, (v >> 24) & 255)
+        i = i + 1
+    }
+    f(bytes_ptr(buf) as Ptr[Int32], n)
+}
+
+pub fn with_list_u32_slice[R](xs List[UInt32], f fn(Ptr[UInt32], Int) R) R {
+    let n = len(xs)
+    if n == 0 || list_elem_stride(xs) == 4 {
+        return f(list_data_ptr(xs) as Ptr[UInt32], n)
+    }
+    var buf = bytes_filled(n * 4, 0)
+    var i = 0
+    while i < n {
+        let v = xs[i] as Int
+        let off = i * 4
+        buf = bytes_set(buf, off, v & 255)
+        buf = bytes_set(buf, off + 1, (v >> 8) & 255)
+        buf = bytes_set(buf, off + 2, (v >> 16) & 255)
+        buf = bytes_set(buf, off + 3, (v >> 24) & 255)
+        i = i + 1
+    }
+    f(bytes_ptr(buf) as Ptr[UInt32], n)
+}
+
+pub fn with_list_f32_slice[R](xs List[Float32], f fn(Ptr[Float32], Int) R) R {
+    let n = len(xs)
+    if n == 0 || list_elem_stride(xs) == 4 {
+        return f(list_data_ptr(xs) as Ptr[Float32], n)
+    }
+    var buf = bytes_filled(n * 4, 0)
+    var i = 0
+    while i < n {
+        let v = f32_to_bits(xs[i])
+        let off = i * 4
+        buf = bytes_set(buf, off, v & 255)
+        buf = bytes_set(buf, off + 1, (v >> 8) & 255)
+        buf = bytes_set(buf, off + 2, (v >> 16) & 255)
+        buf = bytes_set(buf, off + 3, (v >> 24) & 255)
+        i = i + 1
+    }
+    f(bytes_ptr(buf) as Ptr[Float32], n)
+}
+
+pub fn with_list_i64_slice[R](xs List[Int64], f fn(Ptr[Int64], Int) R) R {
+    f(list_data_ptr(xs) as Ptr[Int64], len(xs))
+}
+
+pub fn with_list_u64_slice[R](xs List[UInt64], f fn(Ptr[UInt64], Int) R) R {
+    f(list_data_ptr(xs) as Ptr[UInt64], len(xs))
+}
+
+pub fn with_list_f64_slice[R](xs List[Float64], f fn(Ptr[Float64], Int) R) R {
+    f(list_data_ptr(xs) as Ptr[Float64], len(xs))
+}
+
+pub fn with_list_int_slice[R](xs List[Int], f fn(Ptr[Int], Int) R) R {
+    f(list_data_ptr(xs) as Ptr[Int], len(xs))
+}
+
+pub fn with_list_raw_slice[T, R](xs List[T], f fn(Ptr[UInt8], Int) R) R {
+    f(list_data_ptr(xs), len(xs))
+}

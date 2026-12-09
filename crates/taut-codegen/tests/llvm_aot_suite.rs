@@ -12555,6 +12555,498 @@ pub fn main() Int {
     let _ = fs::remove_dir_all(&tmp_dir);
 }
 
+#[test]
+fn llvm_aot_kova_p0_compact_pod_oop_push_zero_alloc_and_16b_stride() {
+    if !has_clang() {
+        return;
+    }
+    let src = r#"
+record InstData {
+    op  Int32
+    dst Int32
+    a   Int32
+    b   Int32
+}
+
+record MixedPod {
+    tag UInt8
+    id  Int32
+    val Int64
+}
+
+pub fn bench_oop_pod_push() Int {
+    var acc = 0
+    var r = 0
+    while r < 3 {
+        var insts List[InstData] = []
+        var i = 0
+        while i < 1000 {
+            let op_v = (if (i & 1) == 0 { i } else { -i }) as Int32
+            insts.push(InstData {
+                op = op_v,
+                dst = i as Int32,
+                a = (i + 1) as Int32,
+                b = (i - 7) as Int32,
+            })
+            i += 1
+        }
+        // Mutate via index and read both direct fields (`xs[k].op`) and full record (`xs[k]`)
+        if len(insts) == 1000 {
+            insts[0] = InstData { op = -13 as Int32, dst = 5 as Int32, a = 11 as Int32, b = -2 as Int32 }
+            let head = insts[0]
+            acc += (head.op as Int) + (head.dst as Int) + (head.a as Int) + (head.b as Int)
+            var j = 0
+            while j < len(insts) {
+                acc += (insts[j].op as Int) + (insts[j].b as Int)
+                j += 1
+            }
+        }
+        r += 1
+    }
+    // Verify mixed-width padding POD layout (UInt8 + Int32 + Int64 -> 16B stride)
+    var mixed List[MixedPod] = []
+    var k = 0
+    while k < 32 {
+        mixed.push(MixedPod {
+            tag = (200 + k) as UInt8,
+            id = (-1000 + k) as Int32,
+            val = (k * 1000000) as Int64,
+        })
+        k += 1
+    }
+    var m = 0
+    while m < len(mixed) {
+        acc += (mixed[m].tag as Int) + (mixed[m].id as Int) + (mixed[m].val as Int)
+        m += 1
+    }
+    acc
+}
+
+pub fn main() Int {
+    bench_oop_pod_push()
+}
+"#;
+    let prog = parse(src).expect("parse compact pod push");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_kova_p0_pod_{}", pid));
+    let ll = std::env::temp_dir().join(format!("taut_kova_p0_pod_{}.ll", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ll.clone()),
+        force_run_stats_main: true,
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("compile/run compact pod");
+    let ir = fs::read_to_string(&ll).expect("read IR");
+    let _ = fs::remove_file(&ll);
+    let _ = fs::remove_file(&bin);
+
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("live_objects=0"),
+        "compact POD AOT failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // Extract alloc count from `Perceus stats: allocs=N, ...` — 3x1000 pushes MUST NOT allocate 3000+ temps!
+    let allocs: i64 = out
+        .split("allocs=")
+        .nth(1)
+        .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse().ok())
+        .expect(&format!("missing allocs= in stdout:\n{}", out));
+    assert!(
+        allocs <= 40,
+        "expected ZERO per-push heap temporaries on OOP `insts.push(InstData {{ ... }})`, got allocs={} (stdout:\n{})",
+        allocs,
+        out
+    );
+    // Verify 16-byte compact stride & narrow i32 loads/stores in emitted LLVM IR!
+    assert!(
+        ir.contains("@taut_flat_pod_list_push(i64 ")
+            && ir.contains(", i64 16, ptr ")
+            && ir.contains("store i32 ")
+            && ir.contains("load i32, ptr "),
+        "expected compact 16B stride and i32 loads/stores for 4xInt32 POD record in LLVM IR"
+    );
+
+    // Cranelift JIT parity!
+    let aot_val: i64 = out
+        .split("main() => ")
+        .nth(1)
+        .and_then(|s| s.lines().next())
+        .and_then(|n| n.trim().parse().ok())
+        .expect(&format!("missing main() => in stdout:\n{}", out));
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile compact pod");
+        let jit_val = jit.call_0("main").expect("JIT main compact pod");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(jit_val, aot_val, "JIT vs AOT mismatch on compact POD list");
+        assert_eq!(stats.live_objects, 0, "JIT leaked objects: {:?}", stats);
+    }
+}
+
+#[test]
+fn llvm_aot_kova_p0_shared_lib_symbol_hiding_and_static_no_runtime_colink() {
+    if !has_clang() || cfg!(windows) {
+        return;
+    }
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir().join(format!("taut_kova_p0_lib_{}", pid));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. `--lib shared`: hides all internal `taut_*` runtime & `taut_fn_*` symbols, exporting ONLY `@ffi.export`!
+    let shared_src = r#"
+fn internal_helper(xs List[Int]) Int {
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    s
+}
+
+@ffi.export("kova_shared_sum")
+pub fn kova_shared_sum(a Int64, b Int64) Int64 {
+    var xs List[Int] = [a as Int, b as Int]
+    xs.push((a + b) as Int)
+    internal_helper(xs) as Int64
+}
+
+pub fn main() Int { 0 }
+"#;
+    let shared_prog = parse(shared_src).expect("parse shared lib");
+    let shared_ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let shared_path = tmp.join(format!("libkova_shared.{}", shared_ext));
+    let shared_opts = BuildOptions {
+        opt_level: "O2".into(),
+        output_kind: OutputKind::SharedLib,
+        ..Default::default()
+    };
+    compile_with_options(&shared_prog, &shared_path, &shared_opts)
+        .expect("compile --lib shared");
+
+    let nm_args: &[&str] = if cfg!(target_os = "macos") {
+        &["-gU", shared_path.to_str().unwrap()]
+    } else {
+        &["-D", "--defined-only", shared_path.to_str().unwrap()]
+    };
+    let nm_out = Command::new("nm").args(nm_args).output().expect("run nm");
+    assert!(
+        nm_out.status.success(),
+        "nm failed: {}",
+        String::from_utf8_lossy(&nm_out.stderr)
+    );
+    let nm_txt = String::from_utf8_lossy(&nm_out.stdout);
+    assert!(
+        nm_txt.contains("kova_shared_sum"),
+        "expected `@ffi.export` symbol `kova_shared_sum` in shared lib exports:\n{}",
+        nm_txt
+    );
+    for forbidden in ["taut_rc_alloc", "taut_list_push", "taut_fn_main", "taut_fn_internal_helper"] {
+        assert!(
+            !nm_txt.contains(forbidden),
+            "internal symbol `{}` leaked into `--lib shared` dynamic exports:\n{}",
+            forbidden,
+            nm_txt
+        );
+    }
+
+    // 2. Two `--lib static` libraries co-linked into ONE C binary using `--no-runtime` on the second!
+    let lib_a_src = r#"
+@ffi.export("kova_lib_a")
+pub fn kova_lib_a(x Int64) Int64 {
+    var xs List[Int] = []
+    xs.push(x as Int)
+    xs.push((x * 2) as Int)
+    (xs[0] + xs[1]) as Int64
+}
+pub fn main() Int { 0 }
+"#;
+    let lib_b_src = r#"
+@ffi.export("kova_lib_b")
+pub fn kova_lib_b(y Int64) Int64 {
+    var ys List[Int] = []
+    ys.push((y + 10) as Int)
+    ys.push((y + 20) as Int)
+    (ys[0] + ys[1]) as Int64
+}
+pub fn main() Int { 0 }
+"#;
+    let prog_a = parse(lib_a_src).expect("parse lib_a");
+    let prog_b = parse(lib_b_src).expect("parse lib_b");
+    let path_a = tmp.join("libkova_a.a");
+    let path_b = tmp.join("libkova_b.a");
+    compile_with_options(
+        &prog_a,
+        &path_a,
+        &BuildOptions {
+            opt_level: "O2".into(),
+            output_kind: OutputKind::StaticLib,
+            no_runtime: false,
+            ..Default::default()
+        },
+    )
+    .expect("compile libkova_a.a");
+    compile_with_options(
+        &prog_b,
+        &path_b,
+        &BuildOptions {
+            opt_level: "O2".into(),
+            output_kind: OutputKind::StaticLib,
+            no_runtime: true,
+            ..Default::default()
+        },
+    )
+    .expect("compile libkova_b.a --no-runtime");
+
+    let c_host = tmp.join("host.c");
+    let c_bin = tmp.join("host_bin");
+    fs::write(
+        &c_host,
+        r#"
+#include <stdint.h>
+#include <stdio.h>
+extern int64_t kova_lib_a(int64_t x);
+extern int64_t kova_lib_b(int64_t y);
+int main(void) {
+    int64_t a = kova_lib_a(10); // 10 + 20 = 30
+    int64_t b = kova_lib_b(20); // 30 + 40 = 70
+    printf("colink=%lld\n", (long long)(a + b));
+    return (a + b == 100) ? 0 : 1;
+}
+"#,
+    )
+    .unwrap();
+    let cc = Command::new("clang")
+        .args([
+            "-O2",
+            c_host.to_str().unwrap(),
+            path_a.to_str().unwrap(),
+            path_b.to_str().unwrap(),
+            "-lm",
+            "-lpthread",
+            "-o",
+            c_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link two Taut static libs");
+    assert!(
+        cc.status.success(),
+        "co-linking libkova_a.a + libkova_b.a (--no-runtime) failed:\n{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let run = Command::new(&c_bin).output().expect("run co-linked C host");
+    let run_out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && run_out.contains("colink=100"),
+        "co-linked C host failed: status={:?} stdout={} stderr={}",
+        run.status,
+        run_out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn llvm_aot_kova_p0_std_ffi_scoped_zero_copy_slices_and_escape_rejection() {
+    if !has_clang() {
+        return;
+    }
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir().join(format!("taut_kova_p0_ffi_slice_{}", pid));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let shim_c = tmp.join("slice_shim.c");
+    fs::write(
+        &shim_c,
+        r#"
+#include <stdint.h>
+int64_t kova_sum_bytes(const uint8_t* p, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += (int64_t)p[i];
+    return s;
+}
+int64_t kova_sum_i32(const int32_t* p, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += (int64_t)p[i];
+    return s;
+}
+int64_t kova_sum_u32(const uint32_t* p, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += (int64_t)p[i];
+    return s;
+}
+int64_t kova_sum_i64(const int64_t* p, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += p[i];
+    return s;
+}
+int64_t kova_sum_pod4x32(const uint8_t* raw, int64_t count) {
+    const int32_t* p = (const int32_t*)raw;
+    int64_t s = 0;
+    for (int64_t i = 0; i < count; i++) {
+        s += (int64_t)p[i * 4 + 0] + (int64_t)p[i * 4 + 1]
+           + (int64_t)p[i * 4 + 2] + (int64_t)p[i * 4 + 3];
+    }
+    return s;
+}
+"#,
+    )
+    .unwrap();
+
+    let main_taut = tmp.join("main.taut");
+    fs::write(
+        &main_taut,
+        r#"
+import std.ffi
+import std.collections.bytes
+
+record Inst4 {
+    op  Int32
+    dst Int32
+    a   Int32
+    b   Int32
+}
+
+@ffi.c_src("slice_shim.c")
+extern "C" {
+    fn kova_sum_bytes(p Ptr[UInt8], n Int) Int
+    fn kova_sum_i32(p Ptr[Int32], n Int) Int
+    fn kova_sum_u32(p Ptr[UInt32], n Int) Int
+    fn kova_sum_i64(p Ptr[Int64], n Int) Int
+    fn kova_sum_pod4x32(p Ptr[UInt8], count Int) Int
+}
+
+pub fn main() Int {
+    var b = Bytes.new(8)
+    b.push(10)
+    b.push(20)
+    b.push(30)
+    let sb = ffi.with_bytes_slice(b, |p, n| {
+        unsafe { kova_sum_bytes(p, n) }
+    })
+
+    let st = ffi.with_text_cstr("ABC", |p, n| {
+        unsafe { kova_sum_bytes(p, n) }
+    })
+
+    var xi32 List[Int32] = [-5 as Int32, 12 as Int32, 33 as Int32]
+    let si32 = ffi.with_list_i32_slice(xi32, |p, n| {
+        unsafe { kova_sum_i32(p, n) }
+    })
+
+    var xu32 List[UInt32] = [100 as UInt32, 200 as UInt32]
+    let su32 = ffi.with_list_u32_slice(xu32, |p, n| {
+        unsafe { kova_sum_u32(p, n) }
+    })
+
+    var xi64 List[Int64] = [1000 as Int64, -250 as Int64]
+    let si64 = ffi.with_list_i64_slice(xi64, |p, n| {
+        unsafe { kova_sum_i64(p, n) }
+    })
+
+    var insts List[Inst4] = []
+    insts.push(Inst4 { op = 1 as Int32, dst = 2 as Int32, a = 3 as Int32, b = 4 as Int32 })
+    insts.push(Inst4 { op = 10 as Int32, dst = 20 as Int32, a = -5 as Int32, b = 5 as Int32 })
+    let spod = ffi.with_list_raw_slice(insts, |p, count| {
+        unsafe { kova_sum_pod4x32(p, count) }
+    })
+
+    // 60 + 198 + 40 + 300 + 750 + 40 = 1388
+    sb + st + si32 + su32 + si64 + spod
+}
+"#,
+    )
+    .unwrap();
+
+    let loaded = taut_pkg::load_program_with_imports(&main_taut).expect("load std.ffi scoped slice program");
+    let rep = taut_verify::check_program(&loaded);
+    assert!(rep.ok, "std.ffi scoped slice verify failed: {:?}", rep.diagnostics);
+
+    let bin = tmp.join("ffi_slice_bin");
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        force_run_stats_main: true,
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    compile_with_options(&loaded, &bin, &opts).expect("AOT compile ffi slice");
+    let run = Command::new(&bin).output().expect("run ffi slice bin");
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 1388") && out.contains("live_objects=0"),
+        "std.ffi scoped slice AOT failed: status={:?} stdout={} stderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Negative control 1: returning raw Ptr[UInt8] out of `ffi.with_bytes_slice` MUST fail with E0808!
+    let bad_ret = tmp.join("bad_ret.taut");
+    fs::write(
+        &bad_ret,
+        r#"
+import std.ffi
+import std.collections.bytes
+pub fn leak() Ptr[UInt8] {
+    let b = Bytes.filled(4, 1)
+    ffi.with_bytes_slice(b, |p, _| p)
+}
+"#,
+    )
+    .unwrap();
+    let bad_ret_prog = taut_pkg::load_program_with_imports(&bad_ret).expect("load bad_ret");
+    let bad_ret_rep = taut_verify::check_program(&bad_ret_prog);
+    assert!(
+        !bad_ret_rep.ok && bad_ret_rep.diagnostics.iter().any(|d| d.code == "E0808"),
+        "expected E0808 for returning Ptr out of ffi.with_bytes_slice, got: {:?}",
+        bad_ret_rep.diagnostics
+    );
+
+    // Negative control 2: storing raw Ptr into captured outer `var` MUST fail with E0808!
+    let bad_cap = tmp.join("bad_cap.taut");
+    fs::write(
+        &bad_cap,
+        r#"
+import std.ffi
+import std.collections.bytes
+pub fn leak_cap() Int {
+    let b = Bytes.filled(4, 1)
+    var saved = 0 as Ptr[UInt8]
+    ffi.with_bytes_slice(b, |p, n| {
+        saved = p
+        n
+    })
+}
+"#,
+    )
+    .unwrap();
+    let bad_cap_prog = taut_pkg::load_program_with_imports(&bad_cap).expect("load bad_cap");
+    let bad_cap_rep = taut_verify::check_program(&bad_cap_prog);
+    assert!(
+        !bad_cap_rep.ok && bad_cap_rep.diagnostics.iter().any(|d| d.code == "E0808"),
+        "expected E0808 for capturing Ptr out of ffi.with_bytes_slice, got: {:?}",
+        bad_cap_rep.diagnostics
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+
 
 
 

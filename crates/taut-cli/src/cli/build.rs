@@ -714,6 +714,10 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 opts.strip_symbols = true;
                 i += 1;
             }
+            "--no-runtime" => {
+                opts.no_runtime = true;
+                i += 1;
+            }
             "--report-size" => {
                 report_size = true;
                 i += 1;

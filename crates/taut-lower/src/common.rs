@@ -527,6 +527,7 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "text_to_bytes", c_symbol: "taut_text_to_bytes", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Bytes" },
     CoreSyscallSpec { taut_name: "bytes_ptr", c_symbol: "taut_bytes_ptr", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Ptr[UInt8]" },
     CoreSyscallSpec { taut_name: "list_data_ptr", c_symbol: "taut_list_data_ptr", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Ptr[UInt8]" },
+    CoreSyscallSpec { taut_name: "list_elem_stride", c_symbol: "taut_list_elem_stride", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "gpu_global_id_x", c_symbol: "taut_gpu_gid_x", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "gpu_global_id_y", c_symbol: "taut_gpu_gid_y", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "gpu_global_id_z", c_symbol: "taut_gpu_gid_z", arity: 0, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },

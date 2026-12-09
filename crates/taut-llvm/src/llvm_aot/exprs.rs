@@ -566,10 +566,11 @@ impl<'a> LlvmFnGen<'a> {
                             temps.extend(ttemps);
                             temps.extend(itemps);
                             let is_safe = self.is_index_proved_safe(target.id);
+                            let fpod = self.flat_pod_layout_for(&pod_lay);
                             return Ok(self.emit_flat_pod_field_load(
                                 &t,
                                 &i,
-                                pod_lay.fields.len(),
+                                &fpod,
                                 fidx,
                                 is_safe,
                             ));

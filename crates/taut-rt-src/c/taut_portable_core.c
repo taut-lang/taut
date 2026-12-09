@@ -1209,7 +1209,20 @@ int64_t taut_bytes_ptr(int64_t b) {
 
 int64_t taut_list_data_ptr(int64_t xs) {
     if (xs == 0) return 0;
-    return (int64_t)(uintptr_t)((TautObj*)(uintptr_t)xs)->fields;
+    TautObj* obj = (TautObj*)(uintptr_t)xs;
+    int64_t pad = (obj->tag == 17 || obj->tag == 18 || obj->tag == 21) ? 3 : 0;
+    return (int64_t)(uintptr_t)(obj->fields + pad);
+}
+
+int64_t taut_list_elem_stride(int64_t xs) {
+    if (xs == 0) return 8;
+    TautObj* obj = (TautObj*)(uintptr_t)xs;
+    if (obj->tag == 20) return 2;
+    if (obj->tag == 19) return 4;
+    if (obj->tag == 17) return 16;
+    if (obj->tag == 18) return 32;
+    if (obj->tag == 21) return obj->fields[0] > 0 ? obj->fields[0] : 8;
+    return 8;
 }
 
 /* Portable GPU host stubs & scalar half/bf16/fma helpers (zero libc) */

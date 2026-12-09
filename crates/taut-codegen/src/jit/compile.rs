@@ -216,6 +216,7 @@ impl JitProgram {
         jit_builder.symbol("taut_text_to_bytes", systems::taut_text_to_bytes as *const u8);
         jit_builder.symbol("taut_bytes_ptr", systems::taut_bytes_ptr as *const u8);
         jit_builder.symbol("taut_list_data_ptr", systems::taut_list_data_ptr as *const u8);
+        jit_builder.symbol("taut_list_elem_stride", systems::taut_list_elem_stride as *const u8);
         jit_builder.symbol("taut_gpu_gid_x", systems::taut_gpu_gid_x as *const u8);
         jit_builder.symbol("taut_gpu_gid_y", systems::taut_gpu_gid_y as *const u8);
         jit_builder.symbol("taut_gpu_gid_z", systems::taut_gpu_gid_z as *const u8);

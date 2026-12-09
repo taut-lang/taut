@@ -617,7 +617,7 @@ pub fn compile_with_options(
                 ));
             }
 
-            let compile_rt = is_host_target || is_freestanding || opts.sysroot.is_some();
+            let compile_rt = !opts.no_runtime && (is_host_target || is_freestanding || opts.sysroot.is_some());
             if compile_rt {
                 let mut c2 = Command::new("clang");
                 c2.arg(opt_flag).arg("-c");
@@ -1168,6 +1168,46 @@ pub fn compile_with_options(
                     cmd.arg("-shared");
                     if !windows_target {
                         cmd.arg("-fPIC");
+                        cmd.arg("-fvisibility=hidden");
+                    }
+                    let mut exported_c_symbols: Vec<String> = Vec::new();
+                    for item in &program.items {
+                        if let Item::Fn(f) = item
+                            && f.type_params.is_empty()
+                            && let Some(cname) =
+                                taut_syntax::layout::extract_export_name(&f.attrs, &f.name)
+                            && !exported_c_symbols.contains(&cname)
+                        {
+                            exported_c_symbols.push(cname);
+                        }
+                    }
+                    if !exported_c_symbols.is_empty() {
+                        if apple_target {
+                            let sym_path = std::env::temp_dir()
+                                .join(format!("taut_exports_{}_{}.txt", pid, seq));
+                            let mut body = String::new();
+                            for sym in &exported_c_symbols {
+                                body.push('_');
+                                body.push_str(sym);
+                                body.push('\n');
+                            }
+                            fs::write(&sym_path, &body).map_err(|e| e.to_string())?;
+                            cmd.arg(format!("-Wl,-exported_symbols_list,{}", sym_path.display()));
+                            temp_objs_to_clean.push(sym_path);
+                        } else if !windows_target {
+                            let ver_path = std::env::temp_dir()
+                                .join(format!("taut_exports_{}_{}.ver", pid, seq));
+                            let mut body = String::from("{\n  global:\n");
+                            for sym in &exported_c_symbols {
+                                body.push_str("    ");
+                                body.push_str(sym);
+                                body.push_str(";\n");
+                            }
+                            body.push_str("  local:\n    *;\n};\n");
+                            fs::write(&ver_path, &body).map_err(|e| e.to_string())?;
+                            cmd.arg(format!("-Wl,--version-script,{}", ver_path.display()));
+                            temp_objs_to_clean.push(ver_path);
+                        }
                     }
                 } else if use_thin_lto {
                     cmd.arg("-flto=thin");

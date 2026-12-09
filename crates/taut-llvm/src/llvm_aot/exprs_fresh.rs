@@ -359,7 +359,8 @@ impl<'a> LlvmFnGen<'a> {
                     .or_else(|| elems.first().and_then(|e| self.pod_record_elem_info(&self.infer_expr_type(e))))
                 {
                     let nfields = pod_lay.fields.len();
-                    let elem_bytes = nfields * 8;
+                    let fpod = self.flat_pod_layout_for(&pod_lay);
+                    let elem_bytes = fpod.elem_bytes;
                     let obj = self.fresh_tmp();
                     self.code.push_str(&format!(
                         "  {} = call i64 @taut_flat_pod_list_filled(i64 {}, i64 {}, ptr null)\n",
@@ -392,15 +393,17 @@ impl<'a> LlvmFnGen<'a> {
                                 self.temp_rc_scopes.pop();
                                 return Ok("0".into());
                             }
-                            for fi in 0..nfields {
-                                let sp = self.fresh_tmp();
-                                let fv = self.fresh_tmp();
-                                let dp = self.fresh_tmp();
+                            let elem_ptr = if idx == 0 {
+                                data.clone()
+                            } else {
+                                let ep = self.fresh_tmp();
                                 self.code.push_str(&format!(
-                                    "  {} = getelementptr inbounds i64, ptr {}, i64 {}\n  {} = load i64, ptr {}, align 8, !tbaa !10\n  {} = getelementptr inbounds i64, ptr {}, i64 {}\n  store i64 {}, ptr {}, align 8, !tbaa !16\n",
-                                    sp, fptr, fi, fv, sp, dp, data, idx * nfields + fi, fv, dp
+                                    "  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                    ep, data, idx * elem_bytes
                                 ));
-                            }
+                                ep
+                            };
+                            self.emit_pack_fields_to_packed(&fptr, &elem_ptr, &fpod, "!16");
                         }
                         self.temp_rc_scopes.pop();
                     }
