@@ -1,9 +1,12 @@
-use crate::authority::{AuthorityStore, ExecSlice, FencingError, SessionStateView};
+use crate::authority::{AuthorityStore, DEFAULT_LEASE_TTL_MS, ExecSlice, FencingError, SessionStateView};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use taut_verify::{DistributedAppManifest, TraceEvent};
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
+
+/// Bounded trace ring buffer capacity to prevent unbounded memory growth under sustained load.
+pub const DEFAULT_MAX_TRACE_EVENTS: usize = 8192;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveOverlay {
@@ -75,17 +78,30 @@ pub struct ChannelDeliveryStats {
 pub struct UniversalSyncKernel {
     pub authority: AuthorityStore,
     pub manifest: DistributedAppManifest,
+    /// Legacy global broadcast bus (kept for backward compatibility); per-session subscribers
+    /// should use `subscribe_session(session_id)` for isolated backpressure & zero cross-talk.
     pub mux_tx: broadcast::Sender<MuxFrame>,
+    session_mux: Arc<Mutex<BTreeMap<String, broadcast::Sender<MuxFrame>>>>,
+    pub work_notify: Arc<Notify>,
     overlays: Arc<Mutex<BTreeMap<String, ActiveOverlay>>>,
     head_seq: Arc<Mutex<u64>>,
     pub channel_stats: Arc<Mutex<BTreeMap<String, ChannelDeliveryStats>>>,
     pub db_token_writes: Arc<Mutex<usize>>,
     pub fenced_proxy_rejections: Arc<Mutex<usize>>,
-    pub trace: Arc<Mutex<Vec<TraceEvent>>>,
+    pub trace: Arc<Mutex<VecDeque<TraceEvent>>>,
+    max_trace_events: usize,
 }
 
 impl UniversalSyncKernel {
     pub fn new(authority: AuthorityStore, manifest: DistributedAppManifest) -> Self {
+        Self::with_max_trace_events(authority, manifest, DEFAULT_MAX_TRACE_EVENTS)
+    }
+
+    pub fn with_max_trace_events(
+        authority: AuthorityStore,
+        manifest: DistributedAppManifest,
+        max_trace_events: usize,
+    ) -> Self {
         let (mux_tx, _) = broadcast::channel(512);
         let mut ch_map = BTreeMap::new();
         for sub in &manifest.subscribers {
@@ -108,21 +124,52 @@ impl UniversalSyncKernel {
             authority,
             manifest,
             mux_tx,
+            session_mux: Arc::new(Mutex::new(BTreeMap::new())),
+            work_notify: Arc::new(Notify::new()),
             overlays: Arc::new(Mutex::new(BTreeMap::new())),
             head_seq: Arc::new(Mutex::new(1)),
             channel_stats: Arc::new(Mutex::new(ch_map)),
             db_token_writes: Arc::new(Mutex::new(0)),
             fenced_proxy_rejections: Arc::new(Mutex::new(0)),
-            trace: Arc::new(Mutex::new(Vec::new())),
+            trace: Arc::new(Mutex::new(VecDeque::with_capacity(
+                max_trace_events.min(1024),
+            ))),
+            max_trace_events: max_trace_events.max(1),
         }
     }
 
+    /// Subscribe to a dedicated per-session broadcast channel (isolated from other sessions' load).
+    pub fn subscribe_session(&self, session_id: &str) -> broadcast::Receiver<MuxFrame> {
+        let mut map = self.session_mux.lock().unwrap();
+        let tx = map
+            .entry(session_id.to_string())
+            .or_insert_with(|| broadcast::channel(512).0);
+        tx.subscribe()
+    }
+
+    fn broadcast_session_frame(&self, session_id: &str, frame: MuxFrame) {
+        if let Some(tx) = self.session_mux.lock().unwrap().get(session_id).cloned() {
+            let _ = tx.send(frame.clone());
+        }
+        if self.mux_tx.receiver_count() > 0 {
+            let _ = self.mux_tx.send(frame);
+        }
+    }
+
+    pub fn notify_work(&self) {
+        self.work_notify.notify_waiters();
+    }
+
     pub fn record_trace(&self, ev: TraceEvent) {
-        self.trace.lock().unwrap().push(ev);
+        let mut q = self.trace.lock().unwrap();
+        if q.len() >= self.max_trace_events {
+            q.pop_front();
+        }
+        q.push_back(ev);
     }
 
     pub fn snapshot_trace(&self) -> Vec<TraceEvent> {
-        self.trace.lock().unwrap().clone()
+        self.trace.lock().unwrap().iter().cloned().collect()
     }
 
     pub fn web_coalesce_ms(&self) -> u64 {
@@ -207,15 +254,18 @@ impl UniversalSyncKernel {
             entry.text.push_str(delta);
         }
 
-        // Fan-out to MuxStream (Web/Native clients)
-        let _ = self.mux_tx.send(MuxFrame::Delta {
-            session_id: slice.session_id.clone(),
-            branch_id: slice.branch_id,
-            run_id: slice.run_id.clone(),
-            stream_id: slice.stream_id.clone(),
-            seq,
-            delta: delta.to_string(),
-        });
+        // Fan-out to isolated per-session MuxStream (plus legacy global bus if subscribed)
+        self.broadcast_session_frame(
+            &slice.session_id,
+            MuxFrame::Delta {
+                session_id: slice.session_id.clone(),
+                branch_id: slice.branch_id,
+                run_id: slice.run_id.clone(),
+                stream_id: slice.stream_id.clone(),
+                seq,
+                delta: delta.to_string(),
+            },
+        );
 
         // Dispatch to channels respecting Dead-Stream Elimination!
         let mut ch = self.channel_stats.lock().unwrap();
@@ -294,12 +344,15 @@ impl UniversalSyncKernel {
         };
         if let Ok(frame) = self.build_snapshot_frame(session_id) {
             let epoch = self.authority.current_epoch(session_id);
-            let _ = self.mux_tx.send(MuxFrame::Head {
-                scope: format!("session:{}", session_id),
-                epoch,
-                seq,
-            });
-            let _ = self.mux_tx.send(frame);
+            self.broadcast_session_frame(
+                session_id,
+                MuxFrame::Head {
+                    scope: format!("session:{}", session_id),
+                    epoch,
+                    seq,
+                },
+            );
+            self.broadcast_session_frame(session_id, frame);
         }
     }
 
@@ -416,8 +469,11 @@ impl UniversalSyncKernel {
             if token_delay_ms > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(token_delay_ms)).await;
             }
-            // Mid-run safe point: check P0 Steering queue!
+            // Mid-run safe point: renew lease & check P0 Steering queue!
             if idx == 4 {
+                let _ = self
+                    .authority
+                    .renew_lease_fenced(&slice, DEFAULT_LEASE_TTL_MS);
                 match self.authority.drain_steering_fenced(&slice) {
                     Ok(steers) => {
                         for st in steers {
@@ -450,7 +506,7 @@ impl UniversalSyncKernel {
         }
 
         match self.authority.commit_turn_fenced(&slice, &full) {
-            Ok(_promoted_followup) => {
+            Ok(promoted_followup) => {
                 self.record_trace(TraceEvent::CommitTurn {
                     session_id: slice.session_id.clone(),
                     branch_id: slice.branch_id,
@@ -458,6 +514,9 @@ impl UniversalSyncKernel {
                     run_id: slice.run_id.clone(),
                 });
                 self.publish_snapshot(&slice.session_id, Some(&full));
+                if promoted_followup.is_some() {
+                    self.notify_work();
+                }
                 Ok(true)
             }
             Err(_) => {

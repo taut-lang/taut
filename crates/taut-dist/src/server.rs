@@ -1,11 +1,70 @@
-use crate::authority::{ExecSlice, SyncSinceResult};
+use crate::authority::{DEFAULT_LEASE_TTL_MS, ExecSlice, SyncSinceResult};
 use crate::sync_kernel::{MuxFrame, UniversalSyncKernel};
 use std::sync::Arc;
+use std::time::Duration;
 use taut_verify::{TraceEvent, verify_runtime_trace};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-/// Minimal HTTP/1.1 + Unified Multiplexed SSE Gateway (`GET /api/client/stream`)
+/// Hard cap on incoming HTTP request bodies to prevent single-header OOM DoS.
+pub const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Per-request read timeout on idle/slow keep-alive connections.
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub enable_builtin_worker: bool,
+    /// Optional Bearer token required for `/rpc/*` and `/api/admin/*` endpoints.
+    /// Defaults to `TAUT_DIST_AUTH_TOKEN` environment variable when non-empty.
+    pub auth_token: Option<String>,
+}
+
+impl ServerConfig {
+    pub fn from_env(enable_builtin_worker: bool) -> Self {
+        let auth_token = std::env::var("TAUT_DIST_AUTH_TOKEN")
+            .ok()
+            .filter(|s| !s.is_empty());
+        Self {
+            enable_builtin_worker,
+            auth_token,
+        }
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn parse_session_route(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix("/api/sessions/")?;
+    let path_only = rest.split('?').next().unwrap_or(rest);
+    let (sid, action) = path_only.split_once('/')?;
+    if sid.is_empty() || sid.len() > 128 {
+        return None;
+    }
+    Some((sid, action))
+}
+
+fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
+    let (_, query) = path.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Minimal HTTP/1.1 (Keep-Alive) + Unified Multiplexed SSE Gateway (`GET /api/client/stream`)
 /// + live Web UI demonstrating compiled `coalesce_window(33ms)` frame batching & Anti-Join overlay!
 pub async fn serve_http(kernel: Arc<UniversalSyncKernel>, addr: &str) -> Result<String, String> {
     serve_http_with_options(kernel, addr, true).await
@@ -18,25 +77,47 @@ pub async fn serve_http_with_options(
     addr: &str,
     enable_builtin_worker: bool,
 ) -> Result<String, String> {
+    serve_http_with_config(kernel, addr, ServerConfig::from_env(enable_builtin_worker)).await
+}
+
+pub async fn serve_http_with_config(
+    kernel: Arc<UniversalSyncKernel>,
+    addr: &str,
+    config: ServerConfig,
+) -> Result<String, String> {
     let listener = TcpListener::bind(addr).await.map_err(|e| e.to_string())?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?.to_string();
 
-    if enable_builtin_worker {
+    if config.enable_builtin_worker {
         let wk = kernel.clone();
         tokio::spawn(async move {
             loop {
-                let _ = wk.run_worker_once("main", "worker-auto-1", 40).await;
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let target_sid = wk
+                    .authority
+                    .find_runnable_session(crate::authority::now_unix_ms())
+                    .unwrap_or_else(|| "main".to_string());
+                match wk.run_worker_once(&target_sid, "worker-auto-1", 40).await {
+                    Ok(true) => continue,
+                    _ => {
+                        tokio::select! {
+                            _ = wk.work_notify.notified() => {}
+                            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                        }
+                    }
+                }
             }
         });
     }
 
+    let auth_token = Arc::new(config.auth_token);
     tokio::spawn(async move {
         loop {
             if let Ok((stream, _)) = listener.accept().await {
+                let _ = stream.set_nodelay(true);
                 let k = kernel.clone();
+                let tok = auth_token.clone();
                 tokio::spawn(async move {
-                    let _ = handle_conn(stream, k).await;
+                    let _ = handle_conn(stream, k, tok).await;
                 });
             }
         }
@@ -48,44 +129,176 @@ pub async fn serve_http_with_options(
 async fn handle_conn(
     stream: TcpStream,
     kernel: Arc<UniversalSyncKernel>,
+    auth_token: Arc<Option<String>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut reader = BufReader::new(stream);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).await? == 0 {
-        return Ok(());
-    }
-    let parts: Vec<&str> = req_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        return Ok(());
-    }
-    let method = parts[0];
-    let path = parts[1];
-
-    let mut content_len = 0usize;
     loop {
-        let mut h = String::new();
-        reader.read_line(&mut h).await?;
-        let trimmed = h.trim();
-        if trimmed.is_empty() {
-            break;
+        let mut req_line = String::new();
+        match tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_line(&mut req_line)).await {
+            Ok(Ok(0)) | Err(_) => return Ok(()),
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => return Err(e.into()),
         }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
+        let parts: Vec<&str> = req_line.split_whitespace().collect();
+        if parts.len() < 2 {
+            return Ok(());
+        }
+        let method = parts[0].to_string();
+        let path = parts[1].to_string();
+        let http_ver = parts.get(2).copied().unwrap_or("HTTP/1.1");
+
+        let mut content_len = 0usize;
+        let mut auth_header: Option<String> = None;
+        let mut keep_alive = http_ver.eq_ignore_ascii_case("HTTP/1.1");
+        let mut header_count = 0usize;
+        loop {
+            let mut h = String::new();
+            let n = tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_line(&mut h))
+                .await
+                .map_err(|_| "header read timeout")??;
+            if n == 0 {
+                return Ok(());
+            }
+            let trimmed = h.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            header_count += 1;
+            if header_count > 128 {
+                let sock = reader.get_mut();
+                write_http(sock, 431, "text/plain", "too many headers", false).await?;
+                return Ok(());
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let v = v.trim();
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_len = v.parse().unwrap_or(usize::MAX);
+                } else if k.eq_ignore_ascii_case("authorization") {
+                    auth_header = Some(v.to_string());
+                } else if k.eq_ignore_ascii_case("connection") {
+                    if v.eq_ignore_ascii_case("close") {
+                        keep_alive = false;
+                    } else if v.eq_ignore_ascii_case("keep-alive") {
+                        keep_alive = true;
+                    }
+                }
             }
         }
-    }
 
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader.read_exact(&mut body).await?;
-    }
-    let body_str = String::from_utf8_lossy(&body).to_string();
-    let mut sock = reader.into_inner();
+        if content_len > MAX_HTTP_BODY_BYTES {
+            let sock = reader.get_mut();
+            write_http(
+                sock,
+                413,
+                "application/json",
+                r#"{"ok":false,"error":"payload too large"}"#,
+                false,
+            )
+            .await?;
+            return Ok(());
+        }
 
+        let mut body = vec![0u8; content_len];
+        if content_len > 0 {
+            tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_exact(&mut body))
+                .await
+                .map_err(|_| "body read timeout")??;
+        }
+        let body_str = String::from_utf8_lossy(&body).to_string();
+
+        // Enforce optional Bearer token authentication on privileged `/rpc/*` & `/api/admin/*` routes.
+        if let Some(expected) = auth_token.as_deref()
+            && (path.starts_with("/rpc/") || path.starts_with("/api/admin/"))
+        {
+            let provided = auth_header
+                .as_deref()
+                .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
+                .unwrap_or("");
+            if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+                let sock = reader.get_mut();
+                write_http(
+                    sock,
+                    401,
+                    "application/json",
+                    r#"{"ok":false,"error":"unauthorized"}"#,
+                    keep_alive,
+                )
+                .await?;
+                if !keep_alive {
+                    return Ok(());
+                }
+                continue;
+            }
+        }
+
+        if method == "GET" && path.starts_with("/api/client/stream") {
+            let sid = query_param(&path, "session").unwrap_or("main").to_string();
+            let mut sock = reader.into_inner();
+            // Unified Multiplexed SSE: Subscribe BEFORE first authoritative read!
+            let mut rx = kernel.subscribe_session(&sid);
+            let initial = kernel.build_snapshot_frame(&sid)?;
+            let hello = MuxFrame::Hello {
+                conn_id: format!("conn_{}", std::process::id()),
+                coalesce_ms: kernel.web_coalesce_ms(),
+            };
+
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n",
+            )
+            .await?;
+            write_sse(&mut sock, &hello).await?;
+            write_sse(&mut sock, &initial).await?;
+
+            let mut hb = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                tokio::select! {
+                    msg = rx.recv() => {
+                        match msg {
+                            Ok(frame) => {
+                                if write_sse(&mut sock, &frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                if let Ok(snap) = kernel.build_snapshot_frame(&sid) {
+                                    if write_sse(&mut sock, &snap).await.is_err() { break; }
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    _ = hb.tick() => {
+                        let frame = MuxFrame::Heartbeat {
+                            session_id: sid.clone(),
+                            stream_id: None,
+                            high_water_seq: 0,
+                        };
+                        if write_sse(&mut sock, &frame).await.is_err() { break; }
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        let sock = reader.get_mut();
+        dispatch_http_request(sock, &kernel, &method, &path, &body_str, keep_alive).await?;
+        if !keep_alive {
+            return Ok(());
+        }
+    }
+}
+
+async fn dispatch_http_request(
+    sock: &mut TcpStream,
+    kernel: &Arc<UniversalSyncKernel>,
+    method: &str,
+    path: &str,
+    body_str: &str,
+    keep_alive: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if method == "GET" && path == "/" {
         let html = render_web_ui(kernel.web_coalesce_ms());
-        write_http(&mut sock, 200, "text/html; charset=utf-8", &html).await?;
+        write_http(sock, 200, "text/html; charset=utf-8", &html, keep_alive).await?;
         return Ok(());
     }
 
@@ -97,9 +310,11 @@ async fn handle_conn(
                 debounce_cards_ms: kernel.web_debounce_cards_ms() as u32,
             },
         );
+        let conn_hdr = if keep_alive { "keep-alive" } else { "close" };
         let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/wasm\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            wasm_bytes.len()
+            "HTTP/1.1 200 OK\r\nContent-Type: application/wasm\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n",
+            wasm_bytes.len(),
+            conn_hdr
         );
         sock.write_all(header.as_bytes()).await?;
         sock.write_all(&wasm_bytes).await?;
@@ -108,79 +323,59 @@ async fn handle_conn(
 
     if method == "GET" && path == "/api/manifest" {
         let json = serde_json::to_string_pretty(&kernel.manifest)?;
-        write_http(&mut sock, 200, "application/json", &json).await?;
+        write_http(sock, 200, "application/json", &json, keep_alive).await?;
         return Ok(());
     }
 
     if method == "GET" && path == "/api/channels" {
         let stats = kernel.channel_stats.lock().unwrap().clone();
         let json = serde_json::to_string_pretty(&stats)?;
-        write_http(&mut sock, 200, "application/json", &json).await?;
+        write_http(sock, 200, "application/json", &json, keep_alive).await?;
         return Ok(());
     }
 
-    if method == "GET" && path == "/api/state" {
-        let view = kernel.authority.read_session_view("main")?;
+    if method == "GET" && (path == "/api/state" || path.starts_with("/api/state?")) {
+        let sid = query_param(path, "session").unwrap_or("main");
+        let view = kernel.authority.read_session_view(sid)?;
         let json = serde_json::to_string_pretty(&view)?;
-        write_http(&mut sock, 200, "application/json", &json).await?;
+        write_http(sock, 200, "application/json", &json, keep_alive).await?;
         return Ok(());
     }
 
     if method == "GET" && path == "/api/trace" {
         let report = verify_runtime_trace(&kernel.snapshot_trace());
         let json = serde_json::to_string_pretty(&report)?;
-        write_http(&mut sock, 200, "application/json", &json).await?;
-        return Ok(());
-    }
-
-    if method == "GET" && path.starts_with("/api/sessions/main/sync") {
-        let since_seq: i64 = path
-            .split_once("since_seq=")
-            .and_then(|(_, q)| q.split('&').next())
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        match kernel.authority.sync_since("main", since_seq)? {
-            SyncSinceResult::ResetRequired {
-                floor_seq,
-                head_seq,
-            } => {
-                kernel.record_trace(TraceEvent::SyncGapReset410 {
-                    session_id: "main".into(),
-                    since_seq: since_seq.max(0) as u64,
-                    floor_seq: floor_seq.max(0) as u64,
-                });
-                let body = serde_json::json!({
-                    "error": "reset_required",
-                    "floor_seq": floor_seq,
-                    "head_seq": head_seq
-                })
-                .to_string();
-                write_http(&mut sock, 410, "application/json", &body).await?;
-            }
-            inc => {
-                write_http(&mut sock, 200, "application/json", &serde_json::to_string(&inc)?).await?;
-            }
-        }
+        write_http(sock, 200, "application/json", &json, keep_alive).await?;
         return Ok(());
     }
 
     if method == "POST" && path == "/api/admin/gc_floor" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+        let sid = v["session_id"].as_str().unwrap_or("main");
         let retain = v["retain_last"].as_i64().unwrap_or(1);
-        let (floor, head) = kernel.authority.gc_journal_floor("main", retain)?;
-        let resp = serde_json::json!({ "ok": true, "floor_seq": floor, "head_seq": head }).to_string();
-        write_http(&mut sock, 200, "application/json", &resp).await?;
+        let (floor, head) = kernel.authority.gc_journal_floor(sid, retain)?;
+        let resp =
+            serde_json::json!({ "ok": true, "session_id": sid, "floor_seq": floor, "head_seq": head })
+                .to_string();
+        write_http(sock, 200, "application/json", &resp, keep_alive).await?;
         return Ok(());
     }
 
-    // --- External Worker OS Process RPCs (Hard-Fenced!) ---
+    // --- External Worker OS Process RPCs (Hard-Fenced, Keep-Alive Pooled!) ---
     if method == "POST" && path == "/rpc/claim" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let sid = v["session_id"].as_str().unwrap_or("main");
         let wid = v["worker_id"].as_str().unwrap_or("worker-ext");
         let force = v["force_takeover"].as_bool().unwrap_or(false);
+        let lease_ttl_ms = v["lease_ttl_ms"].as_i64().unwrap_or(DEFAULT_LEASE_TTL_MS);
         kernel.authority.ensure_session(sid)?;
-        if let Some(slice) = kernel.authority.claim_slice(sid, wid, force)? {
+        if let Some(slice) = kernel.authority.claim_slice_with_lease(
+            sid,
+            wid,
+            force,
+            lease_ttl_ms,
+            crate::authority::now_unix_ms(),
+        )? {
             kernel.record_trace(TraceEvent::ClaimSlice {
                 session_id: slice.session_id.clone(),
                 worker_id: slice.worker_id.clone(),
@@ -188,45 +383,62 @@ async fn handle_conn(
                 exec_epoch: slice.exec_epoch,
             });
             kernel.publish_snapshot(sid, None);
-            write_http(&mut sock, 200, "application/json", &serde_json::to_string(&slice)?).await?;
+            write_http(sock, 200, "application/json", &serde_json::to_string(&slice)?, keep_alive).await?;
         } else {
-            write_http(&mut sock, 204, "application/json", "").await?;
+            write_http(sock, 204, "application/json", "", keep_alive).await?;
+        }
+        return Ok(());
+    }
+
+    if method == "POST" && path == "/rpc/heartbeat" {
+        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+        let slice: ExecSlice = serde_json::from_value(v["slice"].clone())?;
+        let lease_ttl_ms = v["lease_ttl_ms"].as_i64().unwrap_or(DEFAULT_LEASE_TTL_MS);
+        match kernel.authority.renew_lease_fenced(&slice, lease_ttl_ms) {
+            Ok(exp) => {
+                let resp = serde_json::json!({ "ok": true, "lease_expires_at_ms": exp }).to_string();
+                write_http(sock, 200, "application/json", &resp, keep_alive).await?;
+            }
+            Err(e) => {
+                let err = serde_json::json!({ "ok": false, "error": e.to_string() }).to_string();
+                write_http(sock, 409, "application/json", &err, keep_alive).await?;
+            }
         }
         return Ok(());
     }
 
     if method == "POST" && path == "/rpc/proxy/token" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let slice: ExecSlice = serde_json::from_value(v["slice"].clone())?;
         let seq = v["seq"].as_u64().unwrap_or(1);
         let delta = v["delta"].as_str().unwrap_or("");
         match kernel.proxy_emit_token(&slice, seq, delta) {
-            Ok(()) => write_http(&mut sock, 200, "application/json", r#"{"ok":true}"#).await?,
+            Ok(()) => write_http(sock, 200, "application/json", r#"{"ok":true}"#, keep_alive).await?,
             Err(e) => {
                 let err = serde_json::json!({ "ok": false, "error": e.to_string() }).to_string();
-                write_http(&mut sock, 409, "application/json", &err).await?;
+                write_http(sock, 409, "application/json", &err, keep_alive).await?;
             }
         }
         return Ok(());
     }
 
     if method == "POST" && path == "/rpc/steer/drain" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let slice: ExecSlice = serde_json::from_value(v["slice"].clone())?;
         match kernel.authority.drain_steering_fenced(&slice) {
             Ok(items) => {
-                write_http(&mut sock, 200, "application/json", &serde_json::to_string(&items)?).await?;
+                write_http(sock, 200, "application/json", &serde_json::to_string(&items)?, keep_alive).await?;
             }
             Err(e) => {
                 let err = serde_json::json!({ "ok": false, "error": e.to_string() }).to_string();
-                write_http(&mut sock, 409, "application/json", &err).await?;
+                write_http(sock, 409, "application/json", &err, keep_alive).await?;
             }
         }
         return Ok(());
     }
 
     if method == "POST" && path == "/rpc/commit" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let slice: ExecSlice = serde_json::from_value(v["slice"].clone())?;
         let text = v["assistant_text"].as_str().unwrap_or("");
         match kernel.authority.commit_turn_fenced(&slice, text) {
@@ -238,8 +450,11 @@ async fn handle_conn(
                     run_id: slice.run_id.clone(),
                 });
                 kernel.publish_snapshot(&slice.session_id, Some(text));
+                if promoted.is_some() {
+                    kernel.notify_work();
+                }
                 let resp = serde_json::json!({ "ok": true, "promoted_run": promoted }).to_string();
-                write_http(&mut sock, 200, "application/json", &resp).await?;
+                write_http(sock, 200, "application/json", &resp, keep_alive).await?;
             }
             Err(e) => {
                 let auth_epoch = kernel.authority.current_epoch(&slice.session_id);
@@ -249,14 +464,14 @@ async fn handle_conn(
                     auth_epoch,
                 });
                 let err = serde_json::json!({ "ok": false, "error": e.to_string() }).to_string();
-                write_http(&mut sock, 409, "application/json", &err).await?;
+                write_http(sock, 409, "application/json", &err, keep_alive).await?;
             }
         }
         return Ok(());
     }
 
     if method == "POST" && path == "/rpc/receipt" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let attempt_id = v["attempt_id"].as_str().unwrap_or("att_ext");
         let session_id = v["session_id"].as_str().unwrap_or("main");
         let branch_id = v["branch_id"].as_i64().unwrap_or(1);
@@ -271,107 +486,100 @@ async fn handle_conn(
             branch_id,
             exec_epoch,
         });
-        write_http(&mut sock, 200, "application/json", r#"{"ok":true}"#).await?;
+        write_http(sock, 200, "application/json", r#"{"ok":true}"#, keep_alive).await?;
         return Ok(());
     }
 
-    if method == "GET" && path.starts_with("/api/client/stream") {
-        // Unified Multiplexed SSE: Subscribe BEFORE first authoritative read (dast-os-kernel docs/11 §6.1!)
-        let mut rx = kernel.mux_tx.subscribe();
-        let initial = kernel.build_snapshot_frame("main")?;
-        let hello = MuxFrame::Hello {
-            conn_id: format!("conn_{}", std::process::id()),
-            coalesce_ms: kernel.web_coalesce_ms(),
-        };
-
-        sock.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n",
-        )
-        .await?;
-        write_sse(&mut sock, &hello).await?;
-        write_sse(&mut sock, &initial).await?;
-
-        let mut hb = tokio::time::interval(std::time::Duration::from_secs(15));
-        loop {
-            tokio::select! {
-                msg = rx.recv() => {
-                    match msg {
-                        Ok(frame) => {
-                            if write_sse(&mut sock, &frame).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            // Slow consumer recovery: send fresh authoritative snapshot!
-                            if let Ok(snap) = kernel.build_snapshot_frame("main") {
-                                if write_sse(&mut sock, &snap).await.is_err() { break; }
-                            }
-                        }
-                        Err(_) => break,
-                    }
+    // --- Multi-Session Client API (`/api/sessions/<sid>/{state,sync,send,steer,followup,interrupt}`) ---
+    if let Some((sid, action)) = parse_session_route(path) {
+        if method == "GET" && action == "state" {
+            let view = kernel.authority.read_session_view(sid)?;
+            let json = serde_json::to_string_pretty(&view)?;
+            write_http(sock, 200, "application/json", &json, keep_alive).await?;
+            return Ok(());
+        }
+        if method == "GET" && action == "sync" {
+            let since_seq: i64 = query_param(path, "since_seq")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            match kernel.authority.sync_since(sid, since_seq)? {
+                SyncSinceResult::ResetRequired {
+                    floor_seq,
+                    head_seq,
+                } => {
+                    kernel.record_trace(TraceEvent::SyncGapReset410 {
+                        session_id: sid.into(),
+                        since_seq: since_seq.max(0) as u64,
+                        floor_seq: floor_seq.max(0) as u64,
+                    });
+                    let body = serde_json::json!({
+                        "error": "reset_required",
+                        "floor_seq": floor_seq,
+                        "head_seq": head_seq
+                    })
+                    .to_string();
+                    write_http(sock, 410, "application/json", &body, keep_alive).await?;
                 }
-                _ = hb.tick() => {
-                    let frame = MuxFrame::Heartbeat {
-                        session_id: "main".into(),
-                        stream_id: None,
-                        high_water_seq: 0,
-                    };
-                    if write_sse(&mut sock, &frame).await.is_err() { break; }
+                inc => {
+                    write_http(sock, 200, "application/json", &serde_json::to_string(&inc)?, keep_alive).await?;
                 }
             }
+            return Ok(());
         }
-        return Ok(());
-    }
-
-    if method == "POST" && path == "/api/sessions/main/send" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
-        let text = v["text"].as_str().unwrap_or("hello");
-        let cid = v["client_msg_id"].as_str().unwrap_or("c1");
-        let (id, started) = kernel.authority.send_message("main", cid, text)?;
-        kernel.publish_snapshot("main", None);
-        let resp = serde_json::json!({ "ok": true, "id": id, "started": started }).to_string();
-        write_http(&mut sock, 200, "application/json", &resp).await?;
-        return Ok(());
-    }
-
-    if method == "POST" && path == "/api/sessions/main/steer" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
-        let text = v["text"].as_str().unwrap_or("be concise");
-        let cid = v["client_msg_id"].as_str().unwrap_or("s1");
-        kernel.authority.enqueue_steer("main", cid, text)?;
-        kernel.publish_snapshot("main", None);
-        write_http(&mut sock, 200, "application/json", r#"{"ok":true}"#).await?;
-        return Ok(());
-    }
-
-    if method == "POST" && path == "/api/sessions/main/followup" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
-        let text = v["text"].as_str().unwrap_or("next task");
-        let cid = v["client_msg_id"].as_str().unwrap_or("f1");
-        kernel.authority.enqueue_followup("main", cid, text)?;
-        kernel.publish_snapshot("main", None);
-        write_http(&mut sock, 200, "application/json", r#"{"ok":true}"#).await?;
-        return Ok(());
-    }
-
-    if method == "POST" && path == "/api/sessions/main/interrupt" {
-        let v: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
-        let text = v["text"].as_str().unwrap_or("stop and switch topic");
-        let cid = v["cmd_id"].as_str().unwrap_or("int1");
-        match kernel.authority.interrupt("main", cid, text) {
-            Ok(out) => {
-                kernel.publish_snapshot("main", None);
-                write_http(&mut sock, 200, "application/json", &serde_json::to_string(&out)?).await?;
-            }
-            Err(e) => {
-                let err = serde_json::json!({ "ok": false, "error": e.to_string() }).to_string();
-                write_http(&mut sock, 409, "application/json", &err).await?;
-            }
+        if method == "POST" && action == "send" {
+            let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+            let text = v["text"].as_str().unwrap_or("hello");
+            let cid = v["client_msg_id"].as_str().unwrap_or("c1");
+            let (id, started) = kernel.authority.send_message(sid, cid, text)?;
+            kernel.publish_snapshot(sid, None);
+            kernel.notify_work();
+            let resp = serde_json::json!({ "ok": true, "id": id, "started": started }).to_string();
+            write_http(sock, 200, "application/json", &resp, keep_alive).await?;
+            return Ok(());
         }
-        return Ok(());
+        if method == "POST" && action == "steer" {
+            let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+            let text = v["text"].as_str().unwrap_or("be concise");
+            let cid = v["client_msg_id"].as_str().unwrap_or("s1");
+            kernel.authority.enqueue_steer(sid, cid, text)?;
+            kernel.publish_snapshot(sid, None);
+            write_http(sock, 200, "application/json", r#"{"ok":true}"#, keep_alive).await?;
+            return Ok(());
+        }
+        if method == "POST" && action == "followup" {
+            let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+            let text = v["text"].as_str().unwrap_or("next task");
+            let cid = v["client_msg_id"].as_str().unwrap_or("f1");
+            kernel.authority.enqueue_followup(sid, cid, text)?;
+            kernel.publish_snapshot(sid, None);
+            write_http(sock, 200, "application/json", r#"{"ok":true}"#, keep_alive).await?;
+            return Ok(());
+        }
+        if method == "POST" && action == "interrupt" {
+            let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+            let text = v["text"].as_str().unwrap_or("stop and switch topic");
+            let cid = v["cmd_id"].as_str().unwrap_or("int1");
+            match kernel.authority.interrupt(sid, cid, text) {
+                Ok(out) => {
+                    kernel.record_trace(TraceEvent::Interrupt {
+                        session_id: sid.into(),
+                        new_branch: out.new_branch,
+                        new_epoch: out.new_epoch,
+                    });
+                    kernel.publish_snapshot(sid, None);
+                    kernel.notify_work();
+                    write_http(sock, 200, "application/json", &serde_json::to_string(&out)?, keep_alive).await?;
+                }
+                Err(e) => {
+                    let err = serde_json::json!({ "ok": false, "error": e.to_string() }).to_string();
+                    write_http(sock, 409, "application/json", &err, keep_alive).await?;
+                }
+            }
+            return Ok(());
+        }
     }
 
-    write_http(&mut sock, 404, "text/plain", "not found").await?;
+    write_http(sock, 404, "text/plain", "not found", keep_alive).await?;
     Ok(())
 }
 
@@ -380,24 +588,31 @@ async fn write_http(
     status: u16,
     ctype: &str,
     body: &str,
+    keep_alive: bool,
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
         204 => "No Content",
+        401 => "Unauthorized",
         404 => "Not Found",
         409 => "Conflict",
         410 => "Gone",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
         _ => "Status",
     };
+    let conn_hdr = if keep_alive { "keep-alive" } else { "close" };
     let header = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n",
         status,
         reason,
         ctype,
-        body.len()
+        body.len(),
+        conn_hdr
     );
     sock.write_all(header.as_bytes()).await?;
     sock.write_all(body.as_bytes()).await?;
+    sock.flush().await?;
     Ok(())
 }
 

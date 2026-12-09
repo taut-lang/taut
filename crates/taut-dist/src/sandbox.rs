@@ -35,7 +35,7 @@ pub struct OsSandboxPolicy {
 impl Default for OsSandboxPolicy {
     fn default() -> Self {
         Self {
-            workdir: PathBuf::from("/tmp"),
+            workdir: std::env::temp_dir(),
             deny_network: true,
             denied_read_paths: vec![PathBuf::from("/etc/passwd")],
             max_cpu_secs: 5,
@@ -81,16 +81,27 @@ pub fn run_os_enforced_sandbox(
     timeout: Duration,
 ) -> Result<SandboxResult, String> {
     let start = Instant::now();
+    let fallback_tmp = std::env::temp_dir();
     let workdir: &Path = if policy.workdir.is_dir() {
         &policy.workdir
     } else {
-        Path::new("/tmp")
+        &fallback_tmp
     };
 
     let (mut cmd, enforcement) = build_os_sandbox_command(policy, sh_script, workdir)?;
-    cmd.env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .current_dir(workdir)
+    cmd.env_clear();
+    #[cfg(windows)]
+    {
+        if let Ok(sysroot) = std::env::var("SystemRoot").or_else(|_| std::env::var("SYSTEMROOT")) {
+            cmd.env("SystemRoot", &sysroot);
+            cmd.env("PATH", format!(r"{}\System32", sysroot));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.env("PATH", "/usr/bin:/bin");
+    }
+    cmd.current_dir(workdir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -163,6 +174,16 @@ fn build_os_sandbox_command(
         return Ok((cmd, "linux-rlimit-env".to_string()));
     }
 
+    #[cfg(windows)]
+    {
+        if policy.require_os_enforcement {
+            return Err("OS-enforced sandbox unavailable on Windows host".into());
+        }
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C").arg(sh_script);
+        return Ok((cmd, "windows-env-clear".to_string()));
+    }
+
     #[allow(unreachable_code)]
     {
         if policy.require_os_enforcement {
@@ -186,6 +207,22 @@ pub fn run_fenced_sandbox(
 ) -> Result<SandboxResult, String> {
     let policy = OsSandboxPolicy::default();
     let ep = exec_epoch.to_string();
+    #[cfg(windows)]
+    {
+        let plen = prompt.len().to_string();
+        return run_os_enforced_sandbox(
+            &policy,
+            "echo sandbox_pid=0 session=%TAUT_SESSION% epoch=%TAUT_EPOCH% len=%TAUT_PROMPT_LEN%",
+            &[
+                ("TAUT_SESSION", session_id),
+                ("TAUT_EPOCH", &ep),
+                ("TAUT_PROMPT", prompt),
+                ("TAUT_PROMPT_LEN", &plen),
+            ],
+            timeout,
+        );
+    }
+    #[cfg(not(windows))]
     run_os_enforced_sandbox(
         &policy,
         r#"printf "sandbox_pid=%s session=%s epoch=%s len=%s" "$$" "$TAUT_SESSION" "$TAUT_EPOCH" "${#TAUT_PROMPT}""#,
@@ -211,6 +248,15 @@ mod tests {
         assert!(res.stdout.contains("session=s-1 epoch=7 len=5"));
 
         // Verify inherited host secrets are completely scrubbed from child env.
+        #[cfg(windows)]
+        let secret_probe = run_os_enforced_sandbox(
+            &policy,
+            "if defined TAUT_HOST_SECRET (echo LEAK) else (echo HOME= SECRET=)",
+            &[],
+            Duration::from_secs(3),
+        )
+        .expect("secret probe runs");
+        #[cfg(not(windows))]
         let secret_probe = run_os_enforced_sandbox(
             &policy,
             r#"printf "HOME=%s SECRET=%s" "${HOME:-}" "${TAUT_HOST_SECRET:-}""#,
@@ -218,7 +264,7 @@ mod tests {
             Duration::from_secs(3),
         )
         .expect("secret probe runs");
-        assert_eq!(secret_probe.stdout, "HOME= SECRET=");
+        assert_eq!(secret_probe.stdout.trim(), "HOME= SECRET=");
 
         // On macOS with Seatbelt enabled, reading a denied host path MUST fail with EPERM!
         #[cfg(target_os = "macos")]

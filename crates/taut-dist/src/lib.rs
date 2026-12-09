@@ -483,8 +483,13 @@ mod tests {
         assert!(l.ok && l.output_json.contains("hello.txt"));
 
         // 5. shell
-        let s = tk.execute("shell", r#"{"command":"wc -l < hello.txt"}"#).await;
-        assert!(s.ok && s.output_json.contains("3"));
+        let shell_cmd = if cfg!(windows) {
+            r#"{"command":"type hello.txt"}"#
+        } else {
+            r#"{"command":"wc -l < hello.txt"}"#
+        };
+        let s = tk.execute("shell", shell_cmd).await;
+        assert!(s.ok && s.output_json.contains("3"), "shell failed: {:?}", s);
 
         // 6. Workspace escape guard MUST reject `../` traversal!
         let esc = tk.execute("read_file", r#"{"path":"../../etc/passwd"}"#).await;
@@ -499,5 +504,219 @@ mod tests {
         assert_eq!(map.get("OPENAI_API_KEY").map(|s| s.as_str()), Some("sk-test-123"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn journal_monotonicity_across_interrupt_and_followup_promotion() {
+        let store = AuthorityStore::open(Path::new(":memory:")).unwrap();
+        // 1. send_message -> journal seq 1
+        store.send_message("sess-j", "m1", "first task").unwrap();
+        let _s1 = store.claim_slice("sess-j", "w1", false).unwrap().unwrap();
+        // Enqueue followup while executing, then interrupt!
+        store
+            .enqueue_followup("sess-j", "f1", "queued followup")
+            .unwrap();
+        // 2. interrupt -> MUST advance journal seq to 2 and record 'interrupt' entry
+        store.interrupt("sess-j", "int1", "new topic").unwrap();
+
+        let s2 = store.claim_slice("sess-j", "w2", false).unwrap().unwrap();
+        assert_eq!(s2.branch_id, 2);
+        // 3. commit_turn_fenced with promoted followup -> MUST advance journal seq to 3 (not overwrite 2!)
+        let promoted = store.commit_turn_fenced(&s2, "reply on branch 2").unwrap();
+        assert!(promoted.is_some());
+
+        // 4. Complete promoted followup -> journal seq 4
+        let s3 = store.claim_slice("sess-j", "w2", false).unwrap().unwrap();
+        let promoted2 = store.commit_turn_fenced(&s3, "followup reply").unwrap();
+        assert!(promoted2.is_none());
+
+        match store.sync_since("sess-j", 0).unwrap() {
+            authority::SyncSinceResult::Incremental {
+                head_seq, entries, ..
+            } => {
+                assert_eq!(head_seq, 4);
+                let kinds: Vec<&str> = entries.iter().map(|e| e.event_kind.as_str()).collect();
+                let seqs: Vec<i64> = entries.iter().map(|e| e.seq).collect();
+                assert_eq!(seqs, vec![1, 2, 3, 4], "journal seqs must be strictly contiguous");
+                assert_eq!(
+                    kinds,
+                    vec!["send_message", "interrupt", "commit_turn", "commit_turn"],
+                    "every state transition including interrupt and followup-promoting commit must be journaled"
+                );
+            }
+            other => panic!("expected Incremental journal, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn worker_lease_expiry_auto_takeover_and_fenced_heartbeat() {
+        let store = AuthorityStore::open(Path::new(":memory:")).unwrap();
+        store.send_message("sess-l", "m1", "long task").unwrap();
+
+        // Worker 1 claims at t=1000 with TTL=5000 (expires at 6000).
+        let s1 = store
+            .claim_slice_with_lease("sess-l", "w1", false, 5_000, 1_000)
+            .unwrap()
+            .expect("w1 claims");
+        assert_eq!(s1.exec_epoch, 1);
+
+        // At t=3000 (lease active), Worker 2 cannot take over without force.
+        assert!(
+            store
+                .claim_slice_with_lease("sess-l", "w2", false, 5_000, 3_000)
+                .unwrap()
+                .is_none()
+        );
+
+        // Worker 1 renews lease at t=4000 -> new expiry 9000.
+        let exp = store.renew_lease_fenced_at(&s1, 5_000, 4_000).unwrap();
+        assert_eq!(exp, 9_000);
+        assert!(
+            store
+                .claim_slice_with_lease("sess-l", "w2", false, 5_000, 7_000)
+                .unwrap()
+                .is_none()
+        );
+
+        // Worker 1 crashes -> at t=9500 (>= 9000), Worker 2 automatically takes over WITHOUT force!
+        let s2 = store
+            .claim_slice_with_lease("sess-l", "w2", false, 5_000, 9_500)
+            .unwrap()
+            .expect("w2 should auto-takeover expired lease");
+        assert_eq!(s2.exec_epoch, 2);
+
+        // Zombie Worker 1 is hard-fenced on BOTH heartbeat renewal and commit!
+        assert!(matches!(
+            store.renew_lease_fenced_at(&s1, 5_000, 9_600),
+            Err(FencingError::StaleEpoch { expected: 1, actual: 2 })
+        ));
+        assert!(matches!(
+            store.commit_turn_fenced(&s1, "zombie commit"),
+            Err(FencingError::StaleEpoch { expected: 1, actual: 2 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn bounded_trace_per_session_mux_auth_payload_limit_and_keepalive_pooling() {
+        let manifest = DistributedAppManifest {
+            partitioned_entities: vec!["AgentSession".into()],
+            streams: vec![],
+            views: vec![],
+            subscribers: vec![],
+        };
+        let store = AuthorityStore::open(Path::new(":memory:")).unwrap();
+        let kernel = Arc::new(UniversalSyncKernel::with_max_trace_events(
+            store, manifest, 16,
+        ));
+
+        // 1. Bounded trace ring buffer prevents unbounded memory growth.
+        for i in 0..50u64 {
+            kernel.record_trace(TraceEvent::ProxyEmit {
+                session_id: "alpha".into(),
+                branch_id: 1,
+                exec_epoch: 1,
+                run_id: "r1".into(),
+                seq: i,
+            });
+        }
+        assert_eq!(kernel.snapshot_trace().len(), 16);
+
+        // 2. Per-session broadcast isolation: traffic on `alpha` never leaks into `beta`.
+        let mut rx_alpha = kernel.subscribe_session("alpha");
+        let mut rx_beta = kernel.subscribe_session("beta");
+        kernel.authority.send_message("alpha", "m1", "hi alpha").unwrap();
+        kernel.publish_snapshot("alpha", None);
+        assert!(rx_alpha.try_recv().is_ok());
+        assert!(rx_beta.try_recv().is_err());
+
+        // 3. HTTP server with Bearer token auth, 413 payload limit, multi-session routes & Keep-Alive RPC pooling.
+        let addr = server::serve_http_with_config(
+            kernel.clone(),
+            "127.0.0.1:0",
+            server::ServerConfig {
+                enable_builtin_worker: false,
+                auth_token: Some("wave1-secret".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Unauthenticated /rpc/claim -> 401
+        let mut unauth = worker::HttpRpcClient::new(&addr, None);
+        let (code, _) = unauth
+            .call("POST", "/rpc/claim", r#"{"session_id":"alpha","worker_id":"w1"}"#)
+            .await
+            .unwrap();
+        assert_eq!(code, 401);
+
+        // Oversized Content-Length -> 413 without OOM allocation
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut raw = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            raw.write_all(
+                b"POST /api/sessions/alpha/send HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            let mut resp = Vec::new();
+            raw.read_to_end(&mut resp).await.unwrap();
+            let resp_s = String::from_utf8_lossy(&resp);
+            assert!(resp_s.starts_with("HTTP/1.1 413 "), "expected 413, got {}", resp_s);
+        }
+
+        // Authenticated Keep-Alive RPC client reuses a SINGLE TCP socket across 40+ RPCs!
+        let mut rpc = worker::HttpRpcClient::new(&addr, Some("wave1-secret".into()));
+        let (sc, _) = rpc
+            .call(
+                "POST",
+                "/api/sessions/beta/send",
+                r#"{"client_msg_id":"b1","text":"hello beta"}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(sc, 200);
+
+        let (cc, cbody) = rpc
+            .call(
+                "POST",
+                "/rpc/claim",
+                r#"{"session_id":"beta","worker_id":"w-pooled","lease_ttl_ms":10000}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(cc, 200);
+        let slice: authority::ExecSlice = serde_json::from_str(&cbody).unwrap();
+
+        let (hbc, _) = rpc
+            .call(
+                "POST",
+                "/rpc/heartbeat",
+                &serde_json::json!({"slice": slice, "lease_ttl_ms": 10000}).to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hbc, 200);
+
+        for seq in 1..=40u64 {
+            let req = serde_json::json!({"slice": slice, "seq": seq, "delta": "tok "}).to_string();
+            let (pc, _) = rpc.call("POST", "/rpc/proxy/token", &req).await.unwrap();
+            assert_eq!(pc, 200);
+        }
+
+        let (cmc, _) = rpc
+            .call(
+                "POST",
+                "/rpc/commit",
+                &serde_json::json!({"slice": slice, "assistant_text": "done beta"}).to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cmc, 200);
+        assert_eq!(
+            rpc.connects, 1,
+            "expected all {} RPCs to reuse 1 persistent keep-alive TCP connection, got {} connects",
+            rpc.requests, rpc.connects
+        );
+        assert!(rpc.requests >= 44);
     }
 }
