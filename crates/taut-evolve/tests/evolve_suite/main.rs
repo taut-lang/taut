@@ -1,0 +1,5 @@
+mod common;
+mod part_01_lenses_and_schemas;
+mod part_02_migrations_and_invariants;
+mod part_03_protocols_and_effects;
+mod part_04_governance_and_soundness;
