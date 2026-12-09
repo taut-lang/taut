@@ -453,7 +453,7 @@ fn synthesize_pairwise_fn(
             "let na = (a as UInt8)\n    let nb = (b as Int16)\n    let base = (na as Int) + (nb as Int) + 5".to_string()
         }
         MirShape::UInt64 => {
-            "let ua = (a as UInt64) + (4 as UInt64)\n    let ub = (b as UInt64) + (1 as UInt64)\n    let uq = (ua / ub) + (ua >> 1)\n    let base = (uq as Int) & 255".to_string()
+            "let ua = (a as UInt64) + (4 as UInt64)\n    let ub = (b as UInt64) + (1 as UInt64)\n    let uq = (ua / ub) & (255 as UInt64)\n    let us = (ua >> 1) & (255 as UInt64)\n    let base = ((uq + us) as Int) & 255".to_string()
         }
         MirShape::FlatRecord => {
             "let rec = PwPair { a = a + 2, b = b + 3 }\n    let base = rec.a + rec.b".to_string()
