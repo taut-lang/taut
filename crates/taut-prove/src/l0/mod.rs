@@ -392,6 +392,10 @@ pub struct L0Env {
     /// (`actual & !possible_ones == 0` and `actual & must_ones == must_ones`), enabling zero-annotation
     /// L0 proofs of disjoint bitfield ORs (`(lhs & rhs) == 0`) and exact narrow-width `UInt32` fits.
     pub bit_masks: BTreeMap<String, (u64, u64)>,
+    /// Symbolic bitfield pack provenance `packed_var -> (hi_expr, shift_k, lo_expr)` recording
+    /// non-overlapping packs `(hi << k) | lo` where `0 <= lo < (1 << k)` and `0 <= (hi << k) <= i64::MAX`.
+    /// Soundly invalidated in `remove_var_and_fields` whenever `packed_var`, `hi_expr`, or `lo_expr` changes.
+    pub bit_pack_bindings: BTreeMap<String, (Expr, u32, Expr)>,
     /// Difference bounds `a - b <= c` stored as `(a, b) -> c`.
     pub diffs: BTreeMap<(String, String), i128>,
     /// Linear difference aliases `var == a - b + c` stored as `var -> (a, b, c)`
@@ -587,6 +591,143 @@ impl L0Env {
             u64::MAX >> diff.leading_zeros()
         };
         (lo & !vary, hi | vary)
+    }
+
+    /// Extracts a non-overlapping bitfield pack `(hi_expr, shift_k, lo_expr)` from either an inline
+    /// `(hi << k) | lo` / `lo | (hi << k)` expression or a variable bound in `self.bit_pack_bindings`,
+    /// verifying `1 <= k <= 62`, `0 <= lo < (1 << k)`, `hi >= 0`, and `(hi << k) <= i64::MAX`.
+    pub fn extract_bit_pack(&self, expr: &Expr, self_var: Option<&str>) -> Option<(Expr, u32, Expr)> {
+        if let Some(v) = expr_var_name(expr, self_var)
+            && let Some(pack) = self.bit_pack_bindings.get(&v)
+        {
+            return Some(pack.clone());
+        }
+        if let ExprKind::Binary {
+            op: BinOp::BitOr,
+            left,
+            right,
+        } = &expr.kind
+        {
+            for (sh_side, lo_side) in [(left.as_ref(), right.as_ref()), (right.as_ref(), left.as_ref())] {
+                if let ExprKind::Binary {
+                    op: BinOp::Shl,
+                    left: hi_expr,
+                    right: shift_expr,
+                } = &sh_side.kind
+                {
+                    let Some(k_i) = self.eval_const_int(shift_expr, self_var) else {
+                        continue;
+                    };
+                    if !(1..=62).contains(&k_i) {
+                        continue;
+                    }
+                    let k = k_i as u32;
+                    let low_max = (1i128 << k) - 1;
+                    let lo_iv = self.eval_abs_int(lo_side, self_var).interval;
+                    if lo_iv.min < 0 || lo_iv.max > low_max {
+                        continue;
+                    }
+                    let hi_iv = self.eval_abs_int(hi_expr, self_var).interval;
+                    let max_hi = (i64::MAX as i128) >> k;
+                    if hi_iv.min < 0 || hi_iv.max > max_hi {
+                        continue;
+                    }
+                    return Some((hi_expr.as_ref().clone(), k, lo_side.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    /// Simplifies invertible bitfield unpacks and in-range arithmetic sign-extensions in `L0Fast`:
+    /// - `((a << k) | b) >> k` -> `a` (when `0 <= b < (1 << k)` and `0 <= a <= (i64::MAX >> k)`)
+    /// - `((a << k) | b) & ((1 << k) - 1)` -> `b`
+    /// - `(x << s) >> s` -> `x` (when `x` is already proved in `[-2^(64-s-1), 2^(64-s-1)-1]`)
+    pub fn simplify_bit_unpack(&self, expr: &Expr, self_var: Option<&str>) -> Option<Expr> {
+        let ExprKind::Binary { op, left, right } = &expr.kind else {
+            return None;
+        };
+        match op {
+            BinOp::Shr => {
+                let k_i = self.eval_const_int(right, self_var)?;
+                if !(1..=63).contains(&k_i) {
+                    return None;
+                }
+                let k = k_i as u32;
+                // Case 1: Sign-extension identity `(x << s) >> s == x` when `x` already fits in `w = 64 - s` signed bits.
+                if let ExprKind::Binary {
+                    op: BinOp::Shl,
+                    left: inner_x,
+                    right: shl_amt,
+                } = &left.kind
+                    && self.eval_const_int(shl_amt, self_var) == Some(k_i)
+                {
+                    let w = 64u32 - k;
+                    let half = 1i128 << (w - 1);
+                    let x_iv = self.eval_abs_int(inner_x, self_var).interval;
+                    if x_iv.min >= -half && x_iv.max <= half - 1 {
+                        return Some(inner_x.as_ref().clone());
+                    }
+                }
+                // Case 2: High-field bitfield unpack `((a << k) | b) >> k == a`.
+                if let Some((hi_expr, pack_k, _lo_expr)) = self.extract_bit_pack(left, self_var)
+                    && pack_k == k
+                {
+                    return Some(hi_expr);
+                }
+                None
+            }
+            BinOp::BitAnd => {
+                for (packed_side, mask_side) in
+                    [(left.as_ref(), right.as_ref()), (right.as_ref(), left.as_ref())]
+                {
+                    if let Some(mask_val) = self.eval_const_int(mask_side, self_var)
+                        && let Some((_hi_expr, pack_k, lo_expr)) =
+                            self.extract_bit_pack(packed_side, self_var)
+                    {
+                        let expected_mask = (1i128 << pack_k) - 1;
+                        if mask_val == expected_mask {
+                            return Some(lo_expr);
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn expr_mentions_var_matching(expr: &Expr, name: &str) -> bool {
+        if let Some(v) = expr_var_name(expr, None)
+            && key_matches_var(&v, name)
+        {
+            return true;
+        }
+        match &expr.kind {
+            ExprKind::Ident(s) => key_matches_var(s, name),
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index { target: left, index: right }
+            | ExprKind::Range { start: left, end: right } => {
+                Self::expr_mentions_var_matching(left, name)
+                    || Self::expr_mentions_var_matching(right, name)
+            }
+            ExprKind::Unary { expr: e, .. }
+            | ExprKind::Field { target: e, .. }
+            | ExprKind::TupleIndex { target: e, .. }
+            | ExprKind::Cast { expr: e, .. }
+            | ExprKind::TryCast { expr: e, .. }
+            | ExprKind::Old(e) => Self::expr_mentions_var_matching(e, name),
+            ExprKind::Call { callee, args } => {
+                Self::expr_mentions_var_matching(callee, name)
+                    || args
+                        .iter()
+                        .any(|a| Self::expr_mentions_var_matching(&a.value, name))
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                es.iter().any(|e| Self::expr_mentions_var_matching(e, name))
+            }
+            _ => false,
+        }
     }
 
     pub fn set_bit_mask(&mut self, name: impl Into<String>, must_ones: u64, possible_ones: u64) {
@@ -1196,6 +1337,11 @@ impl L0Env {
         self.nonzero_floats.retain(|k| !key_matches_var(k, name));
         self.float_precisions.retain(|k, _| !key_matches_var(k, name));
         self.bit_masks.retain(|k, _| !key_matches_var(k, name));
+        self.bit_pack_bindings.retain(|k, (hi, _, lo)| {
+            !key_matches_var(k, name)
+                && !Self::expr_mentions_var_matching(hi, name)
+                && !Self::expr_mentions_var_matching(lo, name)
+        });
         self.diffs
             .retain(|(a, b), _| !key_matches_var(a, name) && !key_matches_var(b, name));
         self.diff_aliases.retain(|k, (a, b, _)| {
@@ -1323,6 +1469,11 @@ impl L0Env {
                 self.bit_masks.insert(nk, (m, p));
             }
         }
+        self.bit_pack_bindings.retain(|k, (hi, _, lo)| {
+            !key_matches_var(k, old_sym)
+                && !Self::expr_mentions_var_matching(hi, old_sym)
+                && !Self::expr_mentions_var_matching(lo, old_sym)
+        });
         let diff_moves: Vec<((String, String), (String, String), i128)> = self
             .diffs
             .iter()
@@ -1552,6 +1703,40 @@ impl L0Env {
                 expr_var_name(right, self_var),
             ) {
                 self.set_bit_mask(var, m, p);
+            }
+            // Record non-overlapping bitfield packs (`packed == (hi << k) | lo`) and propagate
+            // invertible unpacks (`hi == packed >> k`, `lo == packed & ((1 << k) - 1)`) into RREF!
+            for (var_side, val_side) in [(left, right), (right, left)] {
+                if let Some(var) = expr_var_name(var_side, self_var) {
+                    if let Some((hi_e, k, lo_e)) = self.extract_bit_pack(val_side, self_var)
+                        && !Self::expr_mentions_var_matching(&hi_e, &var)
+                        && !Self::expr_mentions_var_matching(&lo_e, &var)
+                    {
+                        self.bit_pack_bindings.insert(var.clone(), (hi_e, k, lo_e));
+                    }
+                    if let Some(unpacked) = self.simplify_bit_unpack(val_side, self_var) {
+                        let u_abs = self.eval_abs_int(&unpacked, self_var);
+                        let cur = self.get_int(&var);
+                        self.set_int(
+                            var.clone(),
+                            AbsInt {
+                                interval: cur.interval.intersect(u_abs.interval),
+                                cong: cur.cong.meet(u_abs.cong),
+                                non_zero: cur.non_zero || u_abs.non_zero,
+                            },
+                        );
+                        if let Some((um, up)) = self.eval_bit_mask(&unpacked, self_var) {
+                            self.set_bit_mask(var.clone(), um, up);
+                        }
+                        if let (Some(lf), Some(rf)) = (
+                            Self::extract_linear_form(var_side, self_var),
+                            Self::extract_linear_form(&unpacked, self_var),
+                        ) && let Some(diff) = Self::sub_linear_forms(&lf, &rf)
+                        {
+                            self.add_linear_eq(diff);
+                        }
+                    }
+                }
             }
             if let (Some(lf), Some(rf)) = (
                 Self::extract_linear_form(left, self_var),
@@ -2055,6 +2240,10 @@ impl L0Env {
                         AbsInt::top()
                     }
                     BinOp::BitAnd => {
+                        // Invertible low-field bitfield unpack `((a << k) | b) & ((1 << k) - 1) == b`:
+                        if let Some(lo_expr) = self.simplify_bit_unpack(expr, self_var) {
+                            return self.eval_abs_int(&lo_expr, self_var);
+                        }
                         if let (Some((lm, lp)), Some((rm, rp))) = (
                             self.eval_bit_mask(left, self_var),
                             self.eval_bit_mask(right, self_var),
@@ -2141,6 +2330,41 @@ impl L0Env {
                     BinOp::Shr => {
                         if r.interval.min == r.interval.max {
                             let k = r.interval.min;
+                            // Signed immediate arithmetic sign-extension `(x << s) >> s` for `s in 1..=63`:
+                            // exact output width is `w = 64 - s`, bounded in `[-2^(w-1), 2^(w-1) - 1]`
+                            // (e.g., `imm12` `s=52` -> `[-2048, 2047]`, `imm19` `s=45` -> `[-262144, 262143]`).
+                            if (1..=63).contains(&k)
+                                && let ExprKind::Binary {
+                                    op: BinOp::Shl,
+                                    left: inner_x,
+                                    right: shl_amt,
+                                } = &left.kind
+                                && self.eval_const_int(shl_amt, self_var) == Some(k)
+                            {
+                                let w = (64 - k) as u32;
+                                let half = 1i128 << (w - 1);
+                                let sext_lo = -half;
+                                let sext_hi = half - 1;
+                                let x_abs = self.eval_abs_int(inner_x, self_var);
+                                if x_abs.interval.min >= sext_lo && x_abs.interval.max <= sext_hi {
+                                    return x_abs;
+                                }
+                                return AbsInt {
+                                    interval: Interval {
+                                        min: sext_lo,
+                                        max: sext_hi,
+                                    },
+                                    cong: Congruence::TOP,
+                                    non_zero: false,
+                                };
+                            }
+                            // Invertible high-field bitfield unpack `((a << k) | b) >> k == a`:
+                            if (1..=62).contains(&k)
+                                && let Some((hi_expr, pack_k, _)) = self.extract_bit_pack(left, self_var)
+                                && pack_k == k as u32
+                            {
+                                return self.eval_abs_int(&hi_expr, self_var);
+                            }
                             if (0..=62).contains(&k)
                                 && l.interval.min >= i64::MIN as i128
                                 && l.interval.max <= i64::MAX as i128
@@ -2835,6 +3059,28 @@ impl L0Env {
                 }
             }
             BinOp::Eq => {
+                // Bitfield pack/unpack invertibility & in-range sign-extension identity in `L0Fast`:
+                // e.g. `((a << k) | b) >> k == a`, `((a << k) | b) & ((1 << k) - 1) == b`, `((x << s) >> s) == x`.
+                let l_eff = self.simplify_bit_unpack(left, self_var);
+                let r_eff = self.simplify_bit_unpack(right, self_var);
+                if l_eff.is_some() || r_eff.is_some() {
+                    let le = l_eff.as_ref().unwrap_or(left);
+                    let re = r_eff.as_ref().unwrap_or(right);
+                    if le.kind == re.kind
+                        || (expr_var_name(le, self_var).is_some()
+                            && expr_var_name(le, self_var) == expr_var_name(re, self_var))
+                    {
+                        return L0Result::Proved;
+                    }
+                    if let (Some(lf), Some(rf)) = (
+                        Self::extract_linear_form(le, self_var),
+                        Self::extract_linear_form(re, self_var),
+                    ) && let Some(diff) = Self::sub_linear_forms(&lf, &rf)
+                        && self.linear_implies_zero(&diff)
+                    {
+                        return L0Result::Proved;
+                    }
+                }
                 if li.min == li.max && ri.min == ri.max && li.min == ri.min {
                     L0Result::Proved
                 } else if li.max < ri.min || ri.max < li.min {
@@ -2893,7 +3139,7 @@ fn resolve_self(name: &str, self_var: Option<&str>) -> String {
     }
 }
 
-fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
+pub fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
     match &expr.kind {
         ExprKind::Ident(s) => Some(resolve_self(s, self_var)),
         ExprKind::Field { target, field } => {

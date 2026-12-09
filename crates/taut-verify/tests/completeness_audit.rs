@@ -821,3 +821,149 @@ pub pure fn m5_bad_f32(a Float32) Float64
         );
     }
 }
+
+#[test]
+fn wave3_bv_pack_unpack_signed_imm_float_kernel_positive_and_negative() {
+    // 1. Positive: zero-L1 (100% L0Fast + Kernel certified!) bitfield pack/unpack invertibility,
+    //    signed imm12/imm19 sign-extension bounds & round-trip identity, and finite float interval cert!
+    let ok_src = r#"
+pub pure fn pack_unpack_both(
+    a Int where self >= 0 && self <= 255,
+    b Int where self >= 0 && self <= 255
+) Int
+    ensures result == a + b
+{
+    let packed = (a << 8) | b
+    let hi = packed >> 8
+    let lo = packed & 255
+    assert hi == a
+    assert lo == b
+    assert ((a << 8) | b) >> 8 == a
+    assert (((a << 8) | b) & 255) == b
+    hi + lo
+}
+
+pub pure fn decode_imm12(raw Int) Int
+    ensures result >= -2048 && result <= 2047
+{
+    (raw << 52) >> 52
+}
+
+pub pure fn decode_imm19(raw Int) Int
+    ensures result >= -262144 && result <= 262143
+{
+    (raw << 45) >> 45
+}
+
+pub pure fn roundtrip_imm12(imm Int where self >= -2048 && self <= 2047) Int
+    ensures result == imm
+{
+    (imm << 52) >> 52
+}
+
+pub pure fn float_interval_cert(x Float64) Bool
+    requires is_finite(x) && x >= 1.5 && x <= 10.0
+    ensures result
+{
+    x + 2.0 >= 3.0
+}
+
+pub pure fn float_interval_sum(x Float64) Float64
+    requires is_finite(x) && x >= 1.5 && x <= 10.0
+    ensures is_finite(result) && result >= 3.0 && result <= 12.5
+{
+    x + 2.0
+}
+"#;
+    let _ = taut_prove::smt::begin_proof_recording();
+    let rep = taut_verify::checker::check_program_with_options(&parse(ok_src).expect("parse wave3 ok"), true, true);
+    let _ = taut_prove::smt::end_proof_recording();
+    assert!(
+        rep.ok && rep.diagnostics.is_empty(),
+        "Wave 3 BV pack/unpack + signed imm + float kernel suite must verify cleanly: {:?}",
+        rep.diagnostics
+    );
+    let l1_count = rep
+        .proofs
+        .iter()
+        .filter(|p| matches!(p.tier, taut_verify::ProofTier::L1Smt))
+        .count();
+    assert!(
+        l1_count == 0,
+        "Expected 100% L0Fast zero-Z3 discharge for Wave 3 pack/unpack/imm12/imm19/float interval, got l1_count={} proofs={:?}",
+        l1_count,
+        rep.proofs
+    );
+    assert!(
+        rep.kernel_witnesses.iter().any(|(_, r)| matches!(
+            r,
+            taut_prove::proof_kernel::KernelRule::BvBoundsUnsat {
+                op: taut_prove::proof_kernel::KernelBvOp::Sext,
+                ..
+            }
+        )),
+        "Expected genuine KernelBvOp::Sext kernel witness in rep.kernel_witnesses: {:?}",
+        rep.kernel_witnesses
+    );
+    for (label, rule) in &rep.kernel_witnesses {
+        taut_prove::proof_kernel::verify_kernel_rule(rule, None)
+            .unwrap_or_else(|e| panic!("kernel rule `{}` failed verification: {}", label, e));
+    }
+
+    // 2. Negative controls: MUST fail closed!
+    // (a) Overlapping low bits (`b` up to 300 > 255): `packed >> 8 == a` is FALSE (e.g. a=0, b=256 -> 1 != 0)!
+    let bad_overlap = r#"
+pub pure fn bad_pack_overlap(
+    a Int where self >= 0 && self <= 255,
+    b Int where self >= 0 && self <= 300
+) Int
+    ensures result == a
+{
+    let packed = (a << 8) | b
+    packed >> 8
+}
+"#;
+    let r_ov = check_program(&parse(bad_overlap).expect("parse bad_overlap"));
+    assert!(
+        !r_ov.ok,
+        "Overlapping bitfield pack MUST fail closed, got ok with {:?}",
+        r_ov.proofs
+    );
+
+    // (b) Out-of-range imm12 (`imm` up to 3000 > 2047): `(imm << 52) >> 52 == imm` is FALSE!
+    let bad_sext = r#"
+pub pure fn bad_imm12_rt(imm Int where self >= 0 && self <= 3000) Int
+    ensures result == imm
+{
+    (imm << 52) >> 52
+}
+"#;
+    let r_sext = check_program(&parse(bad_sext).expect("parse bad_sext"));
+    assert!(
+        !r_sext.ok,
+        "Out-of-range imm12 sign-ext identity MUST fail closed, got ok with {:?}",
+        r_sext.proofs
+    );
+
+    // (c) Stale `bit_pack_bindings` after mutating `a` (`var a`): MUST NOT use stale `packed >> 8 == a`!
+    let bad_stale = r#"
+pub pure fn bad_stale_pack(
+    x Int where self >= 0 && self <= 255,
+    b Int where self >= 0 && self <= 255
+) Int
+    ensures result == x + 1
+{
+    var a = x
+    let packed = (a << 8) | b
+    a = x + 1
+    let hi = packed >> 8
+    hi
+}
+"#;
+    let r_stale = check_program(&parse(bad_stale).expect("parse bad_stale"));
+    assert!(
+        !r_stale.ok,
+        "Mutated source var MUST invalidate bit_pack_bindings and fail closed, got ok with {:?}",
+        r_stale.proofs
+    );
+}

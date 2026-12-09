@@ -92,6 +92,41 @@ impl CheckerCtx {
         if let Some(te) = tail_expr {
             let abs = env.eval_abs_int(te, None);
             check_env.set_int(ret_sym.clone(), abs);
+            if let Some((bm, bp)) = env.eval_bit_mask(te, None) {
+                check_env.set_bit_mask(ret_sym.clone(), bm, bp);
+            }
+            if let Some(unpacked) = env.simplify_bit_unpack(te, None) {
+                let unpack_eq = Expr::new(
+                    ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr::new(ExprKind::Ident(ret_sym.clone()), te.span)),
+                        right: Box::new(unpacked),
+                    },
+                    te.span,
+                );
+                check_env.assume_expr(&unpack_eq, None);
+            } else if taut_prove::l0::L0Env::extract_linear_form(te, None).is_some() {
+                let lin_eq = Expr::new(
+                    ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr::new(ExprKind::Ident(ret_sym.clone()), te.span)),
+                        right: Box::new(te.clone()),
+                    },
+                    te.span,
+                );
+                check_env.assume_expr(&lin_eq, None);
+            }
+            if matches!(f.ret_ty.as_ref().map(|rt| self.resolve_base_type(rt).display_name()).as_deref(), Some("Bool")) {
+                match env.check_predicate(te, None) {
+                    L0Result::Proved => {
+                        check_env.bools.insert(ret_sym.clone(), true);
+                    }
+                    L0Result::Disproved(_) => {
+                        check_env.bools.insert(ret_sym.clone(), false);
+                    }
+                    L0Result::Unknown => {}
+                }
+            }
             if let Some(sk) = f
                 .ret_ty
                 .as_ref()

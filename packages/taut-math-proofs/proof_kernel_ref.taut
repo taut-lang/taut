@@ -473,6 +473,29 @@ requires width_lo <= width_hi
         }
         exp_lo = a_lo * m_lo
         exp_hi = a_hi * m_hi
+    } else if op_code == 7 {
+        // Sext: arithmetic sign-extension of w-bit signed immediate (b_lo == b_hi == w in [1, 62])
+        if width_lo >= 0 || b_lo != b_hi || b_lo < 1 || b_lo > 62 {
+            return false
+        }
+        var half = 1
+        var sw = 1
+        while sw < b_lo
+        invariant 1 <= sw && sw <= b_lo && half >= 1
+        decreases b_lo - sw
+        {
+            half = half * 2
+            sw += 1
+        }
+        let sext_lo = -half
+        let sext_hi = half - 1
+        if a_lo >= sext_lo && a_hi <= sext_hi {
+            exp_lo = a_lo
+            exp_hi = a_hi
+        } else {
+            exp_lo = sext_lo
+            exp_hi = sext_hi
+        }
     } else {
         return false
     }

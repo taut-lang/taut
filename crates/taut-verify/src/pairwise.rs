@@ -154,6 +154,13 @@ pub linear record PwTok {
 }
 
 impl PwTok {
+    pub pure fn bump(inout self, d Int)
+        requires self.id >= 0 && self.id <= 100000 && d >= 0 && d <= 1000
+        ensures self.id == old(self.id) + d
+    {
+        self.id = self.id + d
+    }
+
     pub pure fn consume(self) Int
         ensures result == self.id
     {
@@ -773,7 +780,7 @@ pub fn run_deep_differential_audit(seed: u64, cases: usize) -> DeepAuditReport {
         let b_in = (rng.gen_range(19) + 1) as i64;
         let k1 = (rng.gen_range(13) + 1) as i64;
         let k2 = (rng.gen_range(7) + 1) as i64;
-        let flavor = rng.gen_range(5);
+        let flavor = rng.gen_range(7);
         let meta_kind = rng.gen_range(4);
 
         let (body_orig, body_twin) = match flavor {
@@ -829,13 +836,33 @@ pub fn run_deep_differential_audit(seed: u64, cases: usize) -> DeepAuditReport {
                 );
                 (orig, twin)
             }
-            _ => {
+            4 => {
                 // UInt64 unsigned division/modulo/shift + local list indexing
                 let orig = format!(
                     "let ua = ((a + {k1}) as UInt64)\n    let ub = ((b + 1) as UInt64)\n    let q = ((ua / ub) as Int) & 255\n    let r = ((ua % ub) as Int) & 255\n    let xs = [q, r, (q + r)]\n    (xs[0] & 255) + (xs[1] & 255) + (xs[2] & 511)"
                 );
                 let twin = format!(
                     "let ua = ((a + {k1}) as UInt64)\n    let ub = ((b + 1) as UInt64)\n    let q = ((ua / ub) as Int) & 255\n    let r = ((ua % ub) as Int) & 255\n    let sum_qr = q + r\n    let xs = [q, r, sum_qr]\n    ((xs[2] & 511) + (xs[1] & 255)) + (xs[0] & 255)"
+                );
+                (orig, twin)
+            }
+            5 => {
+                // Known-bits bitfield pack/unpack invertibility + signed imm12 sign-extension
+                let orig = format!(
+                    "let packed = (a << 8) | (b + {k2})\n    let hi = packed >> 8\n    let lo = packed & 255\n    let se = ((a + {k1}) << 52) >> 52\n    hi + lo + se"
+                );
+                let twin = format!(
+                    "let lo_v = b + {k2}\n    let hi_v = a\n    let se = a + {k1}\n    (lo_v + hi_v) + se"
+                );
+                (orig, twin)
+            }
+            _ => {
+                // Linear record (`inout self` mutation + linear `consume`) + Perceus zero-leak
+                let orig = format!(
+                    "var tok = PwTok {{ id = a }}\n    tok.bump(b)\n    tok.bump({k1})\n    tok.consume()"
+                );
+                let twin = format!(
+                    "var tok = PwTok {{ id = a + {k1} }}\n    tok.bump(b)\n    tok.consume()"
                 );
                 (orig, twin)
             }

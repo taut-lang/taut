@@ -756,3 +756,120 @@ pub fn main() Int {
     let _ = std::fs::remove_file(&ll_path);
     let _ = std::fs::remove_file(&bin_path);
 }
+
+#[test]
+fn e2e_async_mn_scheduler_x_linear_record_inout_seal_zero_leak() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let root = workspace_root();
+    let unique = std::process::id();
+    let src_path = std::env::temp_dir().join(format!("taut_wave3_async_linear_{}.taut", unique));
+    let bin_path = std::env::temp_dir().join(format!(
+        "taut_wave3_async_linear_bin_{}{}",
+        unique,
+        if cfg!(windows) { ".exe" } else { "" }
+    ));
+
+    let taut_src = r#"
+import std.sync.sched as sched
+import std.os.io
+
+pub linear record WorkBatch {
+    id Int
+    acc Int
+}
+
+pub record SealedBatch {
+    id Int
+    acc Int
+    where acc >= 0
+}
+
+impl WorkBatch {
+    pub pure fn push_val(inout self, v Int where self >= 0 && self <= 1000)
+        requires self.acc >= 0 && self.acc <= 1000000
+        ensures self.acc == old(self.acc) + v
+    {
+        self.acc = self.acc + v
+    }
+
+    pub pure fn seal(self) SealedBatch
+        requires self.acc >= 0
+        ensures result.acc == self.acc
+    {
+        SealedBatch { id = self.id, acc = self.acc }
+    }
+}
+
+async fn run_linear_worker(seed Int where self >= 1 && self <= 10) Int {
+    var b = WorkBatch { id = seed, acc = 0 }
+    var i = 0
+    while i < 8 invariant i >= 0 && i <= 8 && b.acc >= 0 && b.acc <= i * 100 decreases 8 - i {
+        b.push_val(seed + i)
+        i += 1
+    }
+    let s = b.seal()
+    s.acc
+}
+
+pub fn main() Int {
+    let t1 = sched.spawn(|| { block_on(run_linear_worker(1)) })
+    let t2 = sched.spawn(|| { block_on(run_linear_worker(2)) })
+    let t3 = sched.spawn(|| { block_on(run_linear_worker(3)) })
+    let t4 = sched.spawn(|| { block_on(run_linear_worker(4)) })
+    let total = sched.join(t1) + sched.join(t2) + sched.join(t3) + sched.join(t4)
+    io.println(f"ASYNC_LINEAR_SUM={total}")
+    0
+}
+"#;
+    std::fs::write(&src_path, taut_src).expect("write wave3 async+linear source");
+
+    // Expected: sum_{seed=1..=4} sum_{i=0..7} (seed + i) = 4*(0+1+2+3+4+5+6+7) + 8*(1+2+3+4) = 112 + 80 = 192
+    let jit_out = Command::new(taut_bin)
+        .current_dir(&root)
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run JIT async+linear");
+    let jit_stdout = String::from_utf8_lossy(&jit_out.stdout);
+    assert!(
+        jit_out.status.success() && jit_stdout.contains("ASYNC_LINEAR_SUM=192"),
+        "JIT async+linear failed!\nstdout:\n{}\nstderr:\n{}",
+        jit_stdout,
+        String::from_utf8_lossy(&jit_out.stderr)
+    );
+
+    if taut_llvm::llvm_aot::has_clang() {
+        let build_out = Command::new(taut_bin)
+            .current_dir(&root)
+            .args([
+                "build",
+                src_path.to_str().unwrap(),
+                "-o",
+                bin_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build AOT async+linear");
+        assert!(
+            build_out.status.success(),
+            "AOT build async+linear failed!\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&build_out.stdout),
+            String::from_utf8_lossy(&build_out.stderr)
+        );
+        let aot_out = Command::new(&bin_path)
+            .env("TAUT_CHECK_LEAKS", "1")
+            .output()
+            .expect("run AOT async+linear");
+        let aot_stdout = String::from_utf8_lossy(&aot_out.stdout);
+        let aot_stderr = String::from_utf8_lossy(&aot_out.stderr);
+        assert!(
+            aot_out.status.success()
+                && aot_stdout.contains("ASYNC_LINEAR_SUM=192")
+                && !aot_stderr.contains("LEAK"),
+            "AOT async+linear leak/result check failed!\nstdout:\n{}\nstderr:\n{}",
+            aot_stdout,
+            aot_stderr
+        );
+    }
+
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
+}

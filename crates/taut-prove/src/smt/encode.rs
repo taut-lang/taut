@@ -2167,39 +2167,43 @@ pub(super) fn encode_expr_with_mode(
                     ));
                 }
                 BinOp::Shl => {
-                    // Exact pure-LIA identity for constant shift `x << k` (0 <= k <= 60):
-                    // `(bv2nat (bvshl ((_ int2bv 64) l) ((_ int2bv 64) k))) == (mod (* l 2^k) 2^64)`
-                    // holds for ALL integers `l` (positive, zero, and negative) under SMT-LIB
-                    // Euclidean `mod`, avoiding 64-bit `int2bv` SAT bit-blasting in Z3!
+                    // Exact pure-LIA two's-complement 64-bit signed left shift for constant `k in 0..=62`:
+                    // wraps modulo 2^64 and sign-interprets bit 63 (`>= 2^63 => - 2^64`), matching
+                    // MIR/JIT/LLVM `i64` semantics for both positive shifts and sign-extension `(x << s) >> s`!
                     if let ExprKind::Int(k) = right.kind {
-                        if (0..=60).contains(&k) {
+                        if (0..=62).contains(&k) {
                             let mult = 1i128 << k;
-                            if k == 0 {
-                                return Ok(format!("(mod {} 18446744073709551616)", l));
-                            }
-                            return Ok(format!("(mod (* {} {}) 18446744073709551616)", l, mult));
+                            let raw = if k == 0 {
+                                format!("(mod {} 18446744073709551616)", l)
+                            } else {
+                                format!("(mod (* {} {}) 18446744073709551616)", l, mult)
+                            };
+                            return Ok(format!(
+                                "(let ((__sh {})) (ite (>= __sh 9223372036854775808) (- __sh 18446744073709551616) __sh))",
+                                raw
+                            ));
                         }
                     }
                     return Ok(format!(
-                        "(bv2nat (bvshl ((_ int2bv 64) {}) ((_ int2bv 64) {})))",
+                        "(let ((__sh (bv2nat (bvshl ((_ int2bv 64) {}) ((_ int2bv 64) {}))))) (ite (>= __sh 9223372036854775808) (- __sh 18446744073709551616) __sh))",
                         l, r
                     ));
                 }
                 BinOp::Shr => {
-                    // Pure-LIA exact encoding for constant arithmetic right shift `x >> k` (0 <= k <= 60):
+                    // Pure-LIA exact encoding for constant arithmetic right shift `x >> k` (0 <= k <= 62):
                     // Two's-complement arithmetic shift right by `k` is exact floor division by `2^k`,
                     // which equals SMT-LIB Euclidean `(div x 2^k)` for all signed `i64` (and unsigned >= 0)!
                     if let ExprKind::Int(k) = right.kind {
                         if k == 0 {
                             return Ok(l);
                         }
-                        if (1..=60).contains(&k) {
-                            let d = 1i64 << k;
+                        if (1..=62).contains(&k) {
+                            let d = 1i128 << k;
                             return Ok(format!("(div {} {})", l, d));
                         }
                     }
                     return Ok(format!(
-                        "(bv2nat (bvlshr ((_ int2bv 64) {}) ((_ int2bv 64) {})))",
+                        "(let ((__sr (bv2nat (bvashr ((_ int2bv 64) {}) ((_ int2bv 64) {}))))) (ite (>= __sr 9223372036854775808) (- __sr 18446744073709551616) __sr))",
                         l, r
                     ));
                 }

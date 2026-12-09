@@ -291,6 +291,15 @@ def verify_bv_bounds_unsat(step: Dict[str, Any]) -> None:
         if a_lo < 0 or b_lo < 0 or b_hi >= bits:
             raise ValueError("bv_bounds_unsat shr requires non-negative LHS and valid shift")
         exact_lo, exact_hi = a_lo >> b_hi, a_hi >> b_lo
+    elif op == "sext":
+        if (not signed) or b_lo != b_hi or b_lo < 1 or b_lo >= bits:
+            raise ValueError("bv_bounds_unsat sext requires signed domain and exact width w in [1, bits)")
+        half = 1 << (b_lo - 1)
+        sext_lo, sext_hi = -half, half - 1
+        if a_lo >= sext_lo and a_hi <= sext_hi:
+            exact_lo, exact_hi = a_lo, a_hi
+        else:
+            exact_lo, exact_hi = sext_lo, sext_hi
     else:
         raise ValueError(f"bv_bounds_unsat unsupported op `{op}`")
 

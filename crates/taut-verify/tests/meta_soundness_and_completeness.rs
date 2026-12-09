@@ -77,8 +77,9 @@ pub pure fn audit_all_four(
     let s UInt8 = a + b
     let m = x & 127
     let k = m >> 1
+    let se = (x << 52) >> 52
     let v = xs[3]
-    v + (s as Int) + k
+    v + (s as Int) + k + (se & 15)
 }
 "#;
     let prog = parse(src).expect("parse");
@@ -1570,6 +1571,7 @@ fn eval_rule_with_self_hosted_taut_kernel(
                 KernelBvOp::BitAnd => 3,
                 KernelBvOp::Shr => 4,
                 KernelBvOp::Shl => 6,
+                KernelBvOp::Sext => 7,
                 _ => return None,
             };
             let (w_lo, w_hi): (i64, i64) = match (*bits, *signed) {
@@ -1807,8 +1809,9 @@ pub pure fn audit_all_four_3way(
     let s UInt8 = a + b
     let m = x & 127
     let k = m >> 1
+    let se = (x << 52) >> 52
     let v = xs[3]
-    v + (s as Int) + k
+    v + (s as Int) + k + (se & 15)
 }
 "#;
     let prog = parse(src).expect("parse");
@@ -1908,6 +1911,25 @@ pub pure fn audit_all_four_3way(
                 b_hi: 100,
                 out_lo: 0,
                 out_hi: 255,
+                require_no_wrap: true,
+                forbid_lo: None,
+                forbid_hi: None,
+                a_mask: None,
+                b_mask: None,
+            },
+        ),
+        (
+            "forged_bv_sext_overflow",
+            KernelRule::BvBoundsUnsat {
+                bits: 64,
+                signed: true,
+                op: KernelBvOp::Sext,
+                a_lo: 0,
+                a_hi: 4095,
+                b_lo: 12,
+                b_hi: 12,
+                out_lo: 0,
+                out_hi: 2047,
                 require_no_wrap: true,
                 forbid_lo: None,
                 forbid_hi: None,
