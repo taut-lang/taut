@@ -1787,6 +1787,8 @@ static void tn_sysmon_detach_p(TautP* p, int32_t expected_status) {
     }
 }
 
+static inline TautM* tn_sched_get_or_claim_m(void);
+
 /* Executes ONE `TautTask` (either SyncClosure or Stackless AsyncFrame) on M (with optional bound P). */
 static void tn_sched_run_task(TautTask* t, TautM* m) {
     TautP* p = (m != NULL) ? m->p : NULL;
@@ -1818,21 +1820,24 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
         taut_rc_dec(cl);
     } else {
 #ifndef TAUT_SKIP_ASYNC
-        /* Stackless AsyncFrame polling directly on M:N worker (ZERO stack growth on suspend!) */
+        /* Stackless AsyncFrame polling directly on M:N worker (ZERO stack growth on suspend!).
+         * Use `tn_sched_get_or_claim_m()` when `m == NULL` (e.g., main-thread `sched.join` inline help)
+         * so the 64-poll Coop Poll Budget applies identically on helper/main threads too! */
         int64_t frame = t->closure;
+        TautM* budget_m = (m != NULL) ? m : tn_sched_get_or_claim_m();
         int prev_in_async = 0;
         int32_t prev_budget = TN_ASYNC_POLL_BUDGET;
-        if (m != NULL) {
-            prev_in_async = m->in_async_task;
-            prev_budget = m->async_poll_budget;
-            m->in_async_task = 1;
-            m->async_poll_budget = TN_ASYNC_POLL_BUDGET;
+        if (budget_m != NULL) {
+            prev_in_async = budget_m->in_async_task;
+            prev_budget = budget_m->async_poll_budget;
+            budget_m->in_async_task = 1;
+            budget_m->async_poll_budget = TN_ASYNC_POLL_BUDGET;
         }
         int64_t ready = taut_async_poll_frame(frame);
-        int budget_exhausted = (m != NULL && m->async_poll_budget <= 0);
-        if (m != NULL) {
-            m->in_async_task = prev_in_async;
-            m->async_poll_budget = prev_budget;
+        int budget_exhausted = (budget_m != NULL && budget_m->async_poll_budget <= 0);
+        if (budget_m != NULL) {
+            budget_m->in_async_task = prev_in_async;
+            budget_m->async_poll_budget = prev_budget;
         }
 #ifdef TAUT_JIT_RUNTIME
         if (ready == 0 && taut_rt_has_host_error() != 0) {
@@ -2293,11 +2298,11 @@ int64_t taut_blocking_spawn_closure(int64_t closure_ptr) {
 void taut_sched_consume_poll_budget(void) {
     if (TAUT_UNLIKELY(!tn_atom_load_i32(&g_sched_inited, TN_ATOM_RELAXED))) return;
     TautM* m = tn_tls_get_m();
-    if (TAUT_LIKELY(m != NULL && m->in_async_task && m->p != NULL)) {
+    if (TAUT_LIKELY(m != NULL && m->in_async_task)) {
         if (m->async_poll_budget > 0) {
             m->async_poll_budget--;
             if (TAUT_UNLIKELY(m->async_poll_budget == 0)) {
-                tn_atom_store_u32(&m->p->preempt_flag, 1, TN_ATOM_RELAXED);
+                if (m->p != NULL) tn_atom_store_u32(&m->p->preempt_flag, 1, TN_ATOM_RELAXED);
                 tn_atom_store_u32(&taut_preempt_flag, 1, TN_ATOM_RELAXED);
             }
         }
@@ -2305,11 +2310,15 @@ void taut_sched_consume_poll_budget(void) {
 }
 
 /* Compiler-emitted stackless `async fn` loop back-edge preemption check (Per-P + Coop Poll Budget).
- * Returns 1 ONLY when executing inside an M:N-scheduled async task whose bound P was preempted. */
+ * Returns 1 ONLY when executing inside an M:N-scheduled async task whose bound P was preempted
+ * or whose 64-poll Coop Poll Budget has been exhausted. */
 int64_t taut_async_should_preempt(void) {
     TautM* m = tn_tls_get_m();
-    if (TAUT_LIKELY(m != NULL && m->in_async_task && m->p != NULL)) {
-        return (int64_t)(tn_atom_load_u32(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
+    if (TAUT_LIKELY(m != NULL && m->in_async_task)) {
+        if (TAUT_UNLIKELY(m->async_poll_budget <= 0)) return 1;
+        if (m->p != NULL) {
+            return (int64_t)(tn_atom_load_u32(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
+        }
     }
     return 0;
 }
