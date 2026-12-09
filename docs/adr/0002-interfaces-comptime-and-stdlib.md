@@ -75,6 +75,8 @@ impl Tool for ShellTool {
 例如，旧版订单允许金额为 0，新版要求金额大于 0。下面是可运行的普通函数片段，`OrderV1` 和 `OrderV2` 各有一个满足相应约束的 `amount` 字段。两个旧订单的金额 0 和 1 升级后都是 1，归档枚举保留回滚所需的区别。
 
 ```taut
+record OrderV1 { amount Int where self >= 0 }
+record OrderV2 { amount Int where self > 0 }
 enum Archive { WasZero, Unchanged }
 
 pure fn upgrade(old OrderV1) (OrderV2, Archive) {

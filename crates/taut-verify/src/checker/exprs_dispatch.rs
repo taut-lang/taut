@@ -473,7 +473,17 @@ impl CheckerCtx {
             }
         }
         // Check non-lambda arguments upfront; lambda arguments are checked with bidirectional expected fn types!
-        for a in args {
+        // Skip arg 0 for type/function-name reflection builtins (`size_of`, `align_of`, `offset_of`, `c_fn_ptr`)
+        // whose first argument is a TypeName or function identifier rather than a value expression.
+        let skip_special_arg0 = matches!(
+            &callee.kind,
+            ExprKind::Ident(fname)
+                if matches!(fname.as_str(), "size_of" | "align_of" | "offset_of" | "c_fn_ptr")
+        );
+        for (arg_idx, a) in args.iter().enumerate() {
+            if arg_idx == 0 && skip_special_arg0 {
+                continue;
+            }
             if !matches!(a.value.kind, ExprKind::Lambda { .. }) {
                 self.check_expr(
                     &a.value,

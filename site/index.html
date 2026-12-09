@@ -616,8 +616,8 @@ pub fn attach_taut_method() {
               <h3>Zero Extra Syntax — Automatic Safety</h3>
               <p>Ordinary records, enums, exhaustive <code>match</code>, and <code>mutate</code> — with automatic zero-GC Perceus memory safety, automatic loop bounds elision, and <code>nsw</code> overflow proofs at 0% annotation burden.</p>
             </div>
-            <pre class="ladder-snippet"><code data-lang="taut">var next = cart
-mutate next { next.total = total }</code></pre>
+            <pre class="ladder-snippet"><code data-lang="taut">record Cart { total Int }
+fn set_total(inout c Cart, v Int) { mutate c { c.total = v } }</code></pre>
           </article>
 
           <article class="ladder-step">

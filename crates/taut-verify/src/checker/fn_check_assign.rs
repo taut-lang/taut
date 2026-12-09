@@ -48,6 +48,37 @@ impl CheckerCtx {
                     };
                     match &target.kind {
                         ExprKind::Ident(vname) => {
+                            if !var_types.contains_key(vname) {
+                                if !self.cur_shadowed_consts.contains(vname) {
+                                    if let Some((cdecl, _, _)) = self.consts.get(vname) {
+                                        let def_fid = cdecl.span.file_id;
+                                        self.check_symbol_visible(vname, def_fid, target.span);
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0203".into(),
+                                            message: format!(
+                                                "cannot assign to immutable constant `{}`",
+                                                vname
+                                            ),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                        return;
+                                    }
+                                }
+                                let disp = unshadow_semantic_name(vname).unwrap_or_else(|| vname.clone());
+                                self.diagnostics.push(Diagnostic {
+                                    code: "E0201".into(),
+                                    message: format!(
+                                        "cannot assign to undefined variable `{}` in `{}`",
+                                        disp, cur_fn.name
+                                    ),
+                                    span: *span,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                                return;
+                            }
                             if !mutable_vars.contains(vname) && var_types.contains_key(vname) {
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0203".into(),
@@ -556,6 +587,20 @@ impl CheckerCtx {
                             field,
                         } => {
                             if let ExprKind::Ident(var) = &obj.kind {
+                                if !var_types.contains_key(var) {
+                                    let disp = unshadow_semantic_name(var).unwrap_or_else(|| var.clone());
+                                    self.diagnostics.push(Diagnostic {
+                                        code: "E0201".into(),
+                                        message: format!(
+                                            "undefined variable `{}` in field assignment `{}.{}`",
+                                            disp, disp, field
+                                        ),
+                                        span: *span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                    return;
+                                }
                                 if !mutable_vars.contains(var) && var_types.contains_key(var) {
                                     self.diagnostics.push(Diagnostic {
                                         code: "E0203".into(),
@@ -570,8 +615,95 @@ impl CheckerCtx {
                                 }
                                 let is_inside_mutate = active_mutate.as_deref() == Some(var.as_str());
                                 if let Some(ty) = var_types.get(var).cloned() {
-                                    let rec_name = type_head_name(&self.resolve_base_type(&ty));
+                                    let resolved_ty = self.resolve_base_type(&ty);
+                                    let rec_name = type_head_name(&resolved_ty);
                                     if let Some(rec) = self.records.get(&rec_name).cloned() {
+                                        let field_decl = rec.fields.iter().find(|f| f.name == *field);
+                                        let Some(fdecl) = field_decl else {
+                                            self.diagnostics.push(Diagnostic {
+                                                code: "E0206".into(),
+                                                message: format!(
+                                                    "unknown field `{}` on record `{}`",
+                                                    field, rec_name
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                            return;
+                                        };
+                                        let mut eff_fty = fdecl.ty.clone();
+                                        if let TypeExpr::Named { args: obj_args, .. } = &resolved_ty {
+                                            if !rec.type_params.is_empty() && !obj_args.is_empty() {
+                                                let mut fsubst = BTreeMap::new();
+                                                for (tp, ta) in rec.type_params.iter().zip(obj_args.iter()) {
+                                                    fsubst.insert(tp.clone(), ta.clone());
+                                                }
+                                                eff_fty = subst_type_expr(&eff_fty, &fsubst);
+                                            }
+                                        }
+                                        if matches!(op, AssignOp::ShlSet | AssignOp::ShrSet) {
+                                            if self.is_float_ty(&eff_fty) {
+                                                self.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "bitwise shift assignment is not supported on `Float` field `{}.{}`",
+                                                        rec_name, field
+                                                    ),
+                                                    span: *span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            } else {
+                                                let rhs_base = self.resolve_base_type(&self.infer_expr_type(value, var_types));
+                                                if rhs_base.display_name() != "Any" && !self.is_int_ty(&rhs_base) {
+                                                    self.diagnostics.push(Diagnostic {
+                                                        code: "E0205".into(),
+                                                        message: format!(
+                                                            "shift count for `{}.{}` expects an integer, found `{}`",
+                                                            rec_name,
+                                                            field,
+                                                            rhs_base.display_name()
+                                                        ),
+                                                        span: *span,
+                                                        notes: vec![],
+                                                        counterexample: BTreeMap::new(),
+                                                    });
+                                                }
+                                            }
+                                        } else if matches!(
+                                            op,
+                                            AssignOp::BitAndSet | AssignOp::BitOrSet | AssignOp::BitXorSet
+                                        ) && self.is_float_ty(&eff_fty)
+                                        {
+                                            self.diagnostics.push(Diagnostic {
+                                                code: "E0205".into(),
+                                                message: format!(
+                                                    "bitwise assignment is not supported on `Float` field `{}.{}`",
+                                                    rec_name, field
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        } else {
+                                            let rhs_ty = self.infer_expr_type_expected(value, Some(&eff_fty), var_types);
+                                            if !self.types_compatible(&eff_fty, &rhs_ty) {
+                                                self.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "type mismatch assigning to field `{}.{}`: expected `{}`, found `{}`",
+                                                        rec_name,
+                                                        field,
+                                                        eff_fty.display_name(),
+                                                        rhs_ty.display_name()
+                                                    ),
+                                                    span: *span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            }
+                                        }
                                         let has_cross_inv = !rec.where_clauses.is_empty()
                                             || rec.fields.iter().any(|f| {
                                                 f.predicate.is_some()
@@ -606,10 +738,9 @@ impl CheckerCtx {
                                                 span: *span,
                                              id: Default::default() },
                                         };
-                                        let field_decl = rec.fields.iter().find(|f| f.name == *field);
                                         if self.in_ghost
                                             && !cur_fn.is_ghost
-                                            && !field_decl.is_some_and(|f| f.is_ghost)
+                                            && !fdecl.is_ghost
                                         {
                                             self.diagnostics.push(Diagnostic {
                                                 code: "E0702".into(),
@@ -622,36 +753,33 @@ impl CheckerCtx {
                                                 counterexample: BTreeMap::new(),
                                             });
                                         }
-                                        if let Some(fdecl) = field_decl {
-                                            if let Some(bw) = fdecl.bit_width {
-                                                if !self.is_bool_ty(&fdecl.ty) {
-                                                    let max_v = if bw >= 64 {
-                                                        u64::MAX as i128
-                                                    } else {
-                                                        ((1u64 << bw) - 1) as i128
-                                                    };
-                                                    let babs = env.eval_abs_int(&new_val_expr, None);
-                                                    if babs.interval.max < 0 || babs.interval.min > max_v {
-                                                        self.diagnostics.push(Diagnostic {
-                                                            code: "E0410".into(),
-                                                            message: format!(
-                                                                "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                                                                rec.name, field, bw, max_v
-                                                            ),
-                                                            span: *span,
-                                                            notes: vec![],
-                                                            counterexample: BTreeMap::new(),
-                                                        });
-                                                    }
+                                        if let Some(bw) = fdecl.bit_width {
+                                            if !self.is_bool_ty(&fdecl.ty) {
+                                                let max_v = if bw >= 64 {
+                                                    u64::MAX as i128
+                                                } else {
+                                                    ((1u64 << bw) - 1) as i128
+                                                };
+                                                let babs = env.eval_abs_int(&new_val_expr, None);
+                                                if babs.interval.max < 0 || babs.interval.min > max_v {
+                                                    self.diagnostics.push(Diagnostic {
+                                                        code: "E0410".into(),
+                                                        message: format!(
+                                                            "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                                                            rec.name, field, bw, max_v
+                                                        ),
+                                                        span: *span,
+                                                        notes: vec![],
+                                                        counterexample: BTreeMap::new(),
+                                                    });
                                                 }
                                             }
                                         }
                                         if let Some(bop) = assign_op_to_binop(*op) {
-                                            let f_is_float = field_decl.is_some_and(|f| self.is_float_ty(&f.ty));
+                                            let f_is_float = self.is_float_ty(&eff_fty);
                                             if !f_is_float {
-                                                let target_sk = field_decl.and_then(|f| self.scalar_kind_of_ty(&f.ty));
-                                                let ty_dep = field_decl
-                                                    .is_some_and(|f| self.type_depends_on_active_tparam(&f.ty));
+                                                let target_sk = self.scalar_kind_of_ty(&eff_fty);
+                                                let ty_dep = self.type_depends_on_active_tparam(&eff_fty);
                                                 if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
                                                     if crate::mir::prove_binop_no_overflow(bop, target, value, target_sk, env) {
                                                         self.record_proved_no_overflow(*stmt_id, ty_dep);
@@ -683,6 +811,21 @@ impl CheckerCtx {
                                                         );
                                                     }
                                                 } else if matches!(bop, BinOp::Div | BinOp::Mod) {
+                                                    let denom = env.eval_abs_int(value, None);
+                                                    if !denom.non_zero {
+                                                        self.diagnostics.push(Diagnostic {
+                                                            code: "E0430".into(),
+                                                            message: "potential division by zero in `/=`: denominator is not proved NonZero".into(),
+                                                            span: *span,
+                                                            notes: vec!["guard denominator with `if denom != 0`".into()],
+                                                            counterexample: BTreeMap::new(),
+                                                        });
+                                                    } else {
+                                                        self.record_proved_nonzero_div(*stmt_id, ty_dep);
+                                                        if let Some(rule) = self.try_audit_nonzero_div_farkas(value, env) {
+                                                            self.record_farkas_audit("field `/=` denominator != 0", rule);
+                                                        }
+                                                    }
                                                     self.check_signed_div_overflow_safety(
                                                         *stmt_id,
                                                         target,
@@ -1074,6 +1217,48 @@ impl CheckerCtx {
                                                 counterexample: BTreeMap::new(),
                                             });
                                         }
+                                    } else if let Some(u) = self.unions.get(&rec_name).cloned() {
+                                        if let Some(uf) = u.fields.iter().find(|f| f.name == *field) {
+                                            let rhs_ty = self.infer_expr_type_expected(value, Some(&uf.ty), var_types);
+                                            if !self.types_compatible(&uf.ty, &rhs_ty) {
+                                                self.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "type mismatch assigning to union field `{}.{}`: expected `{}`, found `{}`",
+                                                        u.name,
+                                                        field,
+                                                        uf.ty.display_name(),
+                                                        rhs_ty.display_name()
+                                                    ),
+                                                    span: *span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            }
+                                        } else {
+                                            self.diagnostics.push(Diagnostic {
+                                                code: "E0206".into(),
+                                                message: format!(
+                                                    "unknown field `{}` on union `{}`",
+                                                    field, u.name
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
+                                    } else if rec_name != "Any" && !self.cur_type_params.contains(&rec_name) {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0206".into(),
+                                            message: format!(
+                                                "cannot assign to field `{}` on non-record type `{}`",
+                                                field,
+                                                resolved_ty.display_name()
+                                            ),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
                                     }
                                 }
                             } else {
@@ -1141,6 +1326,38 @@ impl CheckerCtx {
                                             counterexample: BTreeMap::new(),
                                         });
                                     }
+                                } else if let Some(bf) = self.bitfields.get(&rec_name).cloned() {
+                                    if !bf.fields.iter().any(|f| f.name == *field) {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0206".into(),
+                                            message: format!("unknown field `{}` on bitfield `{}`", field, bf.name),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                } else if let Some(u) = self.unions.get(&rec_name).cloned() {
+                                    if !u.fields.iter().any(|f| f.name == *field) {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0206".into(),
+                                            message: format!("unknown field `{}` on union `{}`", field, u.name),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                } else if rec_name != "Any" && !self.cur_type_params.contains(&rec_name) {
+                                    self.diagnostics.push(Diagnostic {
+                                        code: "E0206".into(),
+                                        message: format!(
+                                            "cannot assign to field `{}` on non-record type `{}`",
+                                            field,
+                                            obj_ty.display_name()
+                                        ),
+                                        span: *span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
                                 }
                             }
                         }
@@ -1148,7 +1365,22 @@ impl CheckerCtx {
                             target: list_expr,
                             index,
                         } => {
-                            if !matches!(list_expr.kind, ExprKind::Ident(_)) {
+                            if let ExprKind::Ident(v) = &list_expr.kind {
+                                if !var_types.contains_key(v) {
+                                    let disp = unshadow_semantic_name(v).unwrap_or_else(|| v.clone());
+                                    self.diagnostics.push(Diagnostic {
+                                        code: "E0201".into(),
+                                        message: format!(
+                                            "undefined variable `{}` in index assignment in `{}`",
+                                            disp, cur_fn.name
+                                        ),
+                                        span: *span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                    return;
+                                }
+                            } else {
                                 self.check_expr(
                                     list_expr,
                                     cur_fn,

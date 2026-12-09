@@ -1634,6 +1634,16 @@ impl CheckerCtx {
                             }
                             return;
                         }
+                        if self.enums.contains_key(ename) {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0206".into(),
+                                message: format!("unknown variant `{}` on enum `{}`", field, ename),
+                                span: expr.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                            return;
+                        }
                         let use_fid = if target.span.file_id != 0 {
                             target.span.file_id
                         } else {
@@ -1718,6 +1728,14 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(),
                             });
                         }
+                    } else if rname != "Any" && !self.cur_type_params.contains(&rname) {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0206".into(),
+                            message: format!("unknown field `{}` on type `{}`", field, rname),
+                            span: expr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
                     }
                 }
             }
@@ -1993,6 +2011,19 @@ impl CheckerCtx {
                     saw_return,
                 );
             }
+            ExprKind::GenericInst { expr: inner, .. } => {
+                self.check_expr(
+                    inner,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
             ExprKind::Ident(name) => {
                 if !self.cur_shadowed_consts.contains(name) {
                     if let Some((cdecl, _, _)) = self.consts.get(name) {
@@ -2011,7 +2042,199 @@ impl CheckerCtx {
                                 self.check_symbol_visible(name, def_fid, expr.span);
                             }
                         }
+                    } else if !self.is_value_ident_defined(name, var_types) {
+                        let disp = unshadow_semantic_name(name).unwrap_or_else(|| name.clone());
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0201".into(),
+                            message: format!(
+                                "undefined variable `{}` in `{}`",
+                                disp, cur_fn.name
+                            ),
+                            span: expr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
                     }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn is_value_ident_defined(
+        &self,
+        name: &str,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> bool {
+        var_types.contains_key(name)
+            || name == "None"
+            || name == "_"
+            || (!self.cur_shadowed_consts.contains(name) && self.consts.contains_key(name))
+            || self.enum_variants.contains_key(name)
+            || self.fn_overloads.contains_key(name)
+            || self.all_fns.contains_key(name)
+            || self.extern_fns.contains_key(name)
+            || self.cur_type_params.contains(name)
+            || taut_syntax::builtins::lookup_builtin_decl(name).is_some()
+    }
+
+    pub(super) fn check_spec_expr_idents_defined(
+        &mut self,
+        expr: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        bound: &BTreeSet<String>,
+        allow_result: bool,
+        cur_fn_name: &str,
+    ) {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                if bound.contains(name)
+                    || (allow_result && name == "result")
+                    || self.is_value_ident_defined(name, var_types)
+                {
+                    return;
+                }
+                let disp = unshadow_semantic_name(name).unwrap_or_else(|| name.clone());
+                self.diagnostics.push(Diagnostic {
+                    code: "E0201".into(),
+                    message: format!(
+                        "undefined variable `{}` in specification of `{}`",
+                        disp, cur_fn_name
+                    ),
+                    span: expr.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.check_spec_expr_idents_defined(left, var_types, bound, allow_result, cur_fn_name);
+                self.check_spec_expr_idents_defined(right, var_types, bound, allow_result, cur_fn_name);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Await(inner)
+            | ExprKind::Old(inner)
+            | ExprKind::Try(inner)
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::GenericInst { expr: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::ArrayRepeat { value: inner, .. } => {
+                self.check_spec_expr_idents_defined(inner, var_types, bound, allow_result, cur_fn_name);
+            }
+            ExprKind::Index { target, index } => {
+                self.check_spec_expr_idents_defined(target, var_types, bound, allow_result, cur_fn_name);
+                self.check_spec_expr_idents_defined(index, var_types, bound, allow_result, cur_fn_name);
+            }
+            ExprKind::Range { start, end } => {
+                self.check_spec_expr_idents_defined(start, var_types, bound, allow_result, cur_fn_name);
+                self.check_spec_expr_idents_defined(end, var_types, bound, allow_result, cur_fn_name);
+            }
+            ExprKind::Field { target, field } => {
+                if let ExprKind::Ident(ename) = &target.kind {
+                    if !var_types.contains_key(ename)
+                        && !bound.contains(ename)
+                        && (self.enum_variants.contains_key(&format!("{}.{}", ename, field))
+                            || self.is_known_type_name(ename))
+                    {
+                        return;
+                    }
+                }
+                self.check_spec_expr_idents_defined(target, var_types, bound, allow_result, cur_fn_name);
+            }
+            ExprKind::Call { callee, args } => {
+                let skip_arg0 = matches!(
+                    &callee.kind,
+                    ExprKind::Ident(fname)
+                        if matches!(fname.as_str(), "size_of" | "align_of" | "offset_of" | "reveal" | "c_fn_ptr")
+                );
+                if let ExprKind::Field { target, .. } = &callee.kind {
+                    let is_static_recv = matches!(
+                        &target.kind,
+                        ExprKind::Ident(tname) if !var_types.contains_key(tname) && !bound.contains(tname) && self.is_known_type_name(tname)
+                    ) || matches!(
+                        &target.kind,
+                        ExprKind::GenericInst { expr: inner, .. }
+                            if matches!(&inner.kind, ExprKind::Ident(tname) if !var_types.contains_key(tname) && !bound.contains(tname) && self.is_known_type_name(tname))
+                    );
+                    if !is_static_recv {
+                        self.check_spec_expr_idents_defined(target, var_types, bound, allow_result, cur_fn_name);
+                    }
+                }
+                for (idx, a) in args.iter().enumerate() {
+                    if idx == 0 && skip_arg0 {
+                        continue;
+                    }
+                    self.check_spec_expr_idents_defined(&a.value, var_types, bound, allow_result, cur_fn_name);
+                }
+            }
+            ExprKind::Quantifier { var, var_ty, triggers, lo, hi, body, .. } => {
+                if var_ty.is_none() {
+                    self.check_spec_expr_idents_defined(lo, var_types, bound, allow_result, cur_fn_name);
+                    self.check_spec_expr_idents_defined(hi, var_types, bound, allow_result, cur_fn_name);
+                }
+                let mut inner_bound = bound.clone();
+                inner_bound.insert(var.clone());
+                for t in triggers {
+                    self.check_spec_expr_idents_defined(t, var_types, &inner_bound, allow_result, cur_fn_name);
+                }
+                self.check_spec_expr_idents_defined(body, var_types, &inner_bound, allow_result, cur_fn_name);
+            }
+            ExprKind::If { cond, then_block, else_branch } => {
+                self.check_spec_expr_idents_defined(cond, var_types, bound, allow_result, cur_fn_name);
+                let mut tb = bound.clone();
+                for st in &then_block.stmts {
+                    if let Stmt::Let { name, value, .. } = st {
+                        self.check_spec_expr_idents_defined(value, var_types, &tb, allow_result, cur_fn_name);
+                        tb.insert(name.clone());
+                    }
+                }
+                if let Some(t) = &then_block.tail {
+                    self.check_spec_expr_idents_defined(t, var_types, &tb, allow_result, cur_fn_name);
+                }
+                if let Some(eb) = else_branch {
+                    self.check_spec_expr_idents_defined(eb, var_types, bound, allow_result, cur_fn_name);
+                }
+            }
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Comptime(blk) => {
+                let mut bb = bound.clone();
+                for st in &blk.stmts {
+                    if let Stmt::Let { name, value, .. } = st {
+                        self.check_spec_expr_idents_defined(value, var_types, &bb, allow_result, cur_fn_name);
+                        bb.insert(name.clone());
+                    }
+                }
+                if let Some(t) = &blk.tail {
+                    self.check_spec_expr_idents_defined(t, var_types, &bb, allow_result, cur_fn_name);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.check_spec_expr_idents_defined(scrutinee, var_types, bound, allow_result, cur_fn_name);
+                for arm in arms {
+                    let mut ab = bound.clone();
+                    for pat in &arm.patterns {
+                        collect_pattern_bindings(pat, &mut ab);
+                    }
+                    if let Some(g) = &arm.guard {
+                        self.check_spec_expr_idents_defined(g, var_types, &ab, allow_result, cur_fn_name);
+                    }
+                    self.check_spec_expr_idents_defined(&arm.body, var_types, &ab, allow_result, cur_fn_name);
+                }
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let mut lb = bound.clone();
+                for p in params {
+                    lb.insert(p.name.clone());
+                }
+                self.check_spec_expr_idents_defined(body, var_types, &lb, allow_result, cur_fn_name);
+            }
+            ExprKind::Tuple(xs) | ExprKind::List(xs) => {
+                for e in xs {
+                    self.check_spec_expr_idents_defined(e, var_types, bound, allow_result, cur_fn_name);
+                }
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, e) in fields {
+                    self.check_spec_expr_idents_defined(e, var_types, bound, allow_result, cur_fn_name);
                 }
             }
             _ => {}
