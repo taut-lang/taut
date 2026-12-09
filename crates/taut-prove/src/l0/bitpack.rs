@@ -656,4 +656,150 @@ impl L0Env {
         self.simplify_bit_unpack_witness(expr, self_var)
             .map(|w| w.unpacked)
     }
+
+    /// Span-insensitive structural equivalence for bitfield/masked expressions in `L0Fast`,
+    /// supporting `bit_expr_aliases` expansion (`let imm19 = rel_insts & 524287`), lossless
+    /// integer casts (`x as Int`), commutative bitwise/arithmetic ops, constant folding
+    /// (`0x7ffff == 524287`), and redundant mask stripping (`x & M == x` when `x_poss <= M`).
+    pub fn bit_exprs_equiv(&self, a: &Expr, b: &Expr, self_var: Option<&str>) -> bool {
+        self.bit_exprs_equiv_depth(a, b, self_var, 0)
+    }
+
+    fn strip_redundant_bit_wrappers<'a>(&self, mut e: &'a Expr, self_var: Option<&str>) -> &'a Expr {
+        loop {
+            e = Self::unwrap_transparent_block(e);
+            if let ExprKind::Cast { expr: inner, ty } = &e.kind {
+                if let Some((_, inner_poss)) = self.eval_bit_mask(inner, self_var)
+                    && self.cast_preserves_nonneg_mask(ty, inner_poss)
+                {
+                    e = inner;
+                    continue;
+                }
+                // Widening signed/unsigned integer cast into `Int` (`i64`) preserves all in-range integers.
+                if let Some(sk) = self.resolve_base_scalar(ty)
+                    && matches!(sk, ScalarKind::I64)
+                {
+                    let iv = self.eval_abs_int(inner, self_var).interval;
+                    if iv.fits_i64() {
+                        e = inner;
+                        continue;
+                    }
+                }
+            }
+            if let ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left,
+                right,
+            } = &e.kind
+            {
+                if let Some(m) = self.eval_const_int(right, self_var)
+                    && m >= 0
+                    && m <= i64::MAX as i128
+                    && let Some((_, lp)) = self.eval_bit_mask(left, self_var)
+                    && (lp & !(m as u64)) == 0
+                {
+                    e = left;
+                    continue;
+                }
+                if let Some(m) = self.eval_const_int(left, self_var)
+                    && m >= 0
+                    && m <= i64::MAX as i128
+                    && let Some((_, rp)) = self.eval_bit_mask(right, self_var)
+                    && (rp & !(m as u64)) == 0
+                {
+                    e = right;
+                    continue;
+                }
+            }
+            return e;
+        }
+    }
+
+    fn bit_exprs_equiv_depth(
+        &self,
+        a: &Expr,
+        b: &Expr,
+        self_var: Option<&str>,
+        depth: usize,
+    ) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let a = self.strip_redundant_bit_wrappers(a, self_var);
+        let b = self.strip_redundant_bit_wrappers(b, self_var);
+
+        if let (Some(va), Some(vb)) = (expr_var_name(a, self_var), expr_var_name(b, self_var))
+            && va == vb
+        {
+            return true;
+        }
+        if let (Some(ca), Some(cb)) = (
+            self.eval_const_int(a, self_var),
+            self.eval_const_int(b, self_var),
+        ) && ca == cb
+        {
+            return true;
+        }
+        if let Some(va) = expr_var_name(a, self_var)
+            && let Some(alias) = self.bit_expr_aliases.get(&va)
+            && self.bit_exprs_equiv_depth(alias, b, self_var, depth + 1)
+        {
+            return true;
+        }
+        if let Some(vb) = expr_var_name(b, self_var)
+            && let Some(alias) = self.bit_expr_aliases.get(&vb)
+            && self.bit_exprs_equiv_depth(a, alias, self_var, depth + 1)
+        {
+            return true;
+        }
+        match (&a.kind, &b.kind) {
+            (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+            (ExprKind::Bool(x), ExprKind::Bool(y)) => x == y,
+            (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
+            (
+                ExprKind::Unary {
+                    op: op1,
+                    expr: e1,
+                },
+                ExprKind::Unary {
+                    op: op2,
+                    expr: e2,
+                },
+            ) => op1 == op2 && self.bit_exprs_equiv_depth(e1, e2, self_var, depth + 1),
+            (
+                ExprKind::Binary {
+                    op: op1,
+                    left: l1,
+                    right: r1,
+                },
+                ExprKind::Binary {
+                    op: op2,
+                    left: l2,
+                    right: r2,
+                },
+            ) if op1 == op2 => {
+                if self.bit_exprs_equiv_depth(l1, l2, self_var, depth + 1)
+                    && self.bit_exprs_equiv_depth(r1, r2, self_var, depth + 1)
+                {
+                    return true;
+                }
+                if matches!(
+                    op1,
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Add | BinOp::Mul
+                ) {
+                    return self.bit_exprs_equiv_depth(l1, r2, self_var, depth + 1)
+                        && self.bit_exprs_equiv_depth(r1, l2, self_var, depth + 1);
+                }
+                false
+            }
+            (
+                ExprKind::Cast { expr: e1, ty: t1 },
+                ExprKind::Cast { expr: e2, ty: t2 },
+            ) => {
+                self.resolve_base_scalar(t1) == self.resolve_base_scalar(t2)
+                    && self.bit_exprs_equiv_depth(e1, e2, self_var, depth + 1)
+            }
+            _ => false,
+        }
+    }
 }

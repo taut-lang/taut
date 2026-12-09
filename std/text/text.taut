@@ -408,16 +408,40 @@ impl Text {
             return Err("missing digits after '-'")
         }
         var acc = 0
-        while i < n {
+        if neg {
+            let min_div10 = -922337203685477580
+            while i < n
+                invariant i >= 0 && i <= n
+                invariant acc <= 0
+            {
+                let b = byte_at(trimmed, i)
+                if !types.is_digit_byte(b) {
+                    return Err("invalid digit in integer `" ++ trimmed ++ "`")
+                }
+                let d = b - 48
+                if acc < min_div10 || (acc == min_div10 && d > 8) {
+                    return Err("integer overflow in `" ++ trimmed ++ "`")
+                }
+                acc = acc * 10 - d
+                i += 1
+            }
+            return Ok(acc)
+        }
+        let max_div10 = 922337203685477580
+        while i < n
+            invariant i >= 0 && i <= n
+            invariant acc >= 0
+        {
             let b = byte_at(trimmed, i)
             if !types.is_digit_byte(b) {
                 return Err("invalid digit in integer `" ++ trimmed ++ "`")
             }
-            acc = acc * 10 + (b - 48)
+            let d = b - 48
+            if acc > max_div10 || (acc == max_div10 && d > 7) {
+                return Err("integer overflow in `" ++ trimmed ++ "`")
+            }
+            acc = acc * 10 + d
             i += 1
-        }
-        if neg {
-            return Ok(-acc)
         }
         Ok(acc)
     }

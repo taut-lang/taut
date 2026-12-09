@@ -347,7 +347,10 @@ pub(in crate::smt) fn encode_expr_with_mode(
                         Ok(format!("(- {})", inner))
                     }
                 }
-                UnOp::Not => Ok(format!("(not {})", inner)),
+                UnOp::Not => {
+                    let inner_b = coerce_smt_term_to_bool(expr, inner);
+                    Ok(format!("(not {})", inner_b))
+                }
                 UnOp::BitNot => Ok(format!("(- (- 1) {})", inner)),
             }
         }
@@ -525,11 +528,29 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 _ => {}
             }
             let sym = match op {
-                BinOp::And => "and",
-                BinOp::Or => "or",
-                BinOp::Implies => "=>",
-                BinOp::Eq => "=",
-                BinOp::Ne => return Ok(format!("(not (= {} {}))", l, r)),
+                BinOp::And => {
+                    let lb = coerce_smt_term_to_bool(left, l);
+                    let rb = coerce_smt_term_to_bool(right, r);
+                    return Ok(format!("(and {} {})", lb, rb));
+                }
+                BinOp::Or => {
+                    let lb = coerce_smt_term_to_bool(left, l);
+                    let rb = coerce_smt_term_to_bool(right, r);
+                    return Ok(format!("(or {} {})", lb, rb));
+                }
+                BinOp::Implies => {
+                    let lb = coerce_smt_term_to_bool(left, l);
+                    let rb = coerce_smt_term_to_bool(right, r);
+                    return Ok(format!("(=> {} {})", lb, rb));
+                }
+                BinOp::Eq => {
+                    let (lb, rb) = align_bool_int_pair(left, l, right, r);
+                    return Ok(format!("(= {} {})", lb, rb));
+                }
+                BinOp::Ne => {
+                    let (lb, rb) = align_bool_int_pair(left, l, right, r);
+                    return Ok(format!("(not (= {} {}))", lb, rb));
+                }
                 BinOp::Lt => "<",
                 BinOp::Le => "<=",
                 BinOp::Gt => ">",
@@ -554,16 +575,19 @@ pub(in crate::smt) fn encode_expr_with_mode(
             then_block,
             else_branch,
         } => {
-            let c = encode_expr_with_mode(
+            let c = coerce_smt_term_to_bool(
                 cond,
-                subst,
-                float_vars,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-                BlockMode::ValueExpr,
-            )?;
+                encode_expr_with_mode(
+                    cond,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    BlockMode::ValueExpr,
+                )?,
+            );
             let t = encode_stmts(
                 &then_block.stmts,
                 then_block.tail.as_deref(),
@@ -587,6 +611,10 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     mode,
                 )?,
                 None => return Err("if without else in pure SMT expression".into()),
+            };
+            let (t, e) = match (then_block.tail.as_deref(), else_branch.as_deref()) {
+                (Some(te), Some(ee)) => align_bool_int_pair(te, t, ee, e),
+                _ => (t, e),
             };
             Ok(format!("(ite {} {} {})", c, t, e))
         }
@@ -1585,16 +1613,19 @@ pub(in crate::smt) fn encode_match_arms(
             format!("(or {})", conds.join(" "))
         };
         let cond = if let Some(guard) = &arm.guard {
-            let guard_s = encode_expr_with_mode(
+            let guard_s = coerce_smt_term_to_bool(
                 guard,
-                &arm_subst,
-                &arm_floats,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-                BlockMode::ValueExpr,
-            )?;
+                encode_expr_with_mode(
+                    guard,
+                    &arm_subst,
+                    &arm_floats,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    BlockMode::ValueExpr,
+                )?,
+            );
             if pat_cond == "true" {
                 guard_s
             } else {
@@ -1606,4 +1637,126 @@ pub(in crate::smt) fn encode_match_arms(
         acc = format!("(ite {} {} {})", cond, body, acc);
     }
     Ok(acc)
+}
+
+std::thread_local! {
+    static ACTIVE_SMT_BOOL_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `bool_vars` installed as the active set of SMT `Bool`-sorted variables,
+/// allowing sort alignment when `List[Bool]` indexing (`flags[i]`, encoded as SMT `Int`)
+/// is compared against or merged with a `Bool` variable.
+pub(in crate::smt) fn with_active_bool_vars<R>(
+    bool_vars: &BTreeSet<String>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeSet<String> = bool_vars;
+    ACTIVE_SMT_BOOL_VARS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(&'a std::cell::RefCell<Option<*const BTreeSet<String>>>, Option<*const BTreeSet<String>>);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+fn is_active_bool_var(name: &str) -> bool {
+    ACTIVE_SMT_BOOL_VARS.with(|cell| {
+        cell.borrow().is_some_and(|ptr| {
+            // SAFETY: `with_active_bool_vars` restores the previous pointer via RAII guard before returning.
+            let set = unsafe { &*ptr };
+            set.contains(name)
+        })
+    })
+}
+
+/// Returns `true` when `expr` encodes to an SMT `Int` term even when Taut types it as `Bool`
+/// (e.g. `flags[i]` on `List[Bool]`, which lowers via `(Array Int Int)` with `0`/`1`, or
+/// `__smt_list_get(...)`).
+pub(in crate::smt) fn expr_encodes_as_int_in_bool_ctx(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Index { .. } => true,
+        ExprKind::Call { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get")
+        }
+        ExprKind::Block(b) => b
+            .tail
+            .as_deref()
+            .is_some_and(expr_encodes_as_int_in_bool_ctx),
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            let t_int = then_block
+                .tail
+                .as_deref()
+                .is_some_and(expr_encodes_as_int_in_bool_ctx);
+            let e_int = else_branch
+                .as_deref()
+                .is_some_and(expr_encodes_as_int_in_bool_ctx);
+            t_int && e_int
+        }
+        _ => false,
+    }
+}
+
+fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Bool(_) => true,
+        ExprKind::Ident(v) => is_active_bool_var(v),
+        ExprKind::Unary { op: UnOp::Not, .. } => true,
+        ExprKind::Binary { op, .. } => matches!(
+            op,
+            BinOp::And
+                | BinOp::Or
+                | BinOp::Implies
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+        ),
+        ExprKind::Block(b) => b.tail.as_deref().is_some_and(expr_encodes_as_bool_term),
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            then_block
+                .tail
+                .as_deref()
+                .is_some_and(expr_encodes_as_bool_term)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_encodes_as_bool_term)
+        }
+        _ => false,
+    }
+}
+
+/// Coerces an SMT term produced for `expr` to SMT sort `Bool` when `expr` encodes as `Int`
+/// (e.g. `List[Bool]` indexing `flags[i]` -> `(not (= <term> 0))`).
+pub(in crate::smt) fn coerce_smt_term_to_bool(expr: &Expr, term: String) -> String {
+    if expr_encodes_as_int_in_bool_ctx(expr) {
+        format!("(not (= {} 0))", term)
+    } else {
+        term
+    }
+}
+
+fn align_bool_int_pair(le: &Expr, l: String, re: &Expr, r: String) -> (String, String) {
+    if expr_encodes_as_bool_term(le) && expr_encodes_as_int_in_bool_ctx(re) {
+        (l, format!("(not (= {} 0))", r))
+    } else if expr_encodes_as_bool_term(re) && expr_encodes_as_int_in_bool_ctx(le) {
+        (format!("(not (= {} 0))", l), r)
+    } else {
+        (l, r)
+    }
 }

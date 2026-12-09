@@ -301,16 +301,19 @@ pub(in crate::smt) fn encode_stmts(
             if mode == BlockMode::ValueExpr {
                 return Err("statement-position if inside value-position block in SMT".into());
             }
-            let c = encode_expr_with_mode(
+            let c = coerce_smt_term_to_bool(
                 cond,
-                subst,
-                float_vars,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-                BlockMode::ValueExpr,
-            )?;
+                encode_expr_with_mode(
+                    cond,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    BlockMode::ValueExpr,
+                )?,
+            );
             // A statement-position `if` can only short-circuit the enclosing function when
             // `then_block` explicitly returns on EVERY path (`BlockMode::MustReturn`).
             let t = encode_stmts(

@@ -871,16 +871,23 @@ impl SmtQuery {
         } else {
             subst
         };
+        let bool_vars: BTreeSet<String> = self
+            .vars
+            .iter()
+            .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
+            .collect();
         with_active_adt_registry(&self.adt_registry, || {
-            encode_expr_with_float_env_and_aliases(
-                expr,
-                eff_subst,
-                &fvars,
-                &ffns,
-                &fparams,
-                &self.type_aliases,
-                eff_default,
-            )
+            with_active_bool_vars(&bool_vars, || {
+                encode_expr_with_float_env_and_aliases(
+                    expr,
+                    eff_subst,
+                    &fvars,
+                    &ffns,
+                    &fparams,
+                    &self.type_aliases,
+                    eff_default,
+                )
+            })
         })
     }
 
@@ -929,16 +936,23 @@ impl SmtQuery {
         } else {
             subst
         };
+        let bool_vars: BTreeSet<String> = self
+            .vars
+            .iter()
+            .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
+            .collect();
         with_active_adt_registry(&self.adt_registry, || {
-            encode_block_with_float_env_and_aliases(
-                blk,
-                eff_subst,
-                &fvars,
-                &ffns,
-                &fparams,
-                &self.type_aliases,
-                eff_default,
-            )
+            with_active_bool_vars(&bool_vars, || {
+                encode_block_with_float_env_and_aliases(
+                    blk,
+                    eff_subst,
+                    &fvars,
+                    &ffns,
+                    &fparams,
+                    &self.type_aliases,
+                    eff_default,
+                )
+            })
         })
     }
 
@@ -974,6 +988,7 @@ impl SmtQuery {
             expr_float_sort_with_aliases(rhs, eff_subst, &fvars, &ffns, &self.type_aliases, default_fp);
         let rhs_coerced = match lhs_sort {
             Some(target) if target.is_float_like() => coerce_to_float_sort(rhs_s, rhs_sort, target),
+            Some(SmtSort::Bool) => coerce_smt_term_to_bool(rhs, rhs_s),
             _ => rhs_s,
         };
         self.premises
@@ -1042,7 +1057,7 @@ impl SmtQuery {
     pub fn add_premise_expr(&mut self, expr: &Expr, subst: &BTreeMap<String, String>) -> Result<(), String> {
         if self.is_expr_declared(expr, subst) {
             if let Ok(s) = self.encode_expr(expr, subst) {
-                self.premises.push(s);
+                self.premises.push(coerce_smt_term_to_bool(expr, s));
                 return Ok(());
             }
         }
@@ -1348,7 +1363,7 @@ impl SmtQuery {
                 missing
             ));
         }
-        self.goal = self.encode_expr(&canon, subst)?;
+        self.goal = coerce_smt_term_to_bool(&canon, self.encode_expr(&canon, subst)?);
         Ok(())
     }
 

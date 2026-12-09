@@ -2159,6 +2159,7 @@ impl CheckerCtx {
             let mut joined_finites: Vec<String> = Vec::new();
             let mut joined_nonzeros: Vec<String> = Vec::new();
             let mut joined_precs: Vec<(String, ScalarKind)> = Vec::new();
+            let mut joined_bit_masks: Vec<(String, (u64, u64))> = Vec::new();
             for k in &cand_keys {
                 if let Some(&iv0) = first.ints.get(k) {
                     if rest.iter().all(|b| b.ints.contains_key(k)) {
@@ -2203,6 +2204,22 @@ impl CheckerCtx {
                         joined_precs.push((k.clone(), sk0));
                     }
                 }
+                let k_expr = Expr::new(ExprKind::Ident(k.clone()), Span::default());
+                if let Some((mut bm, mut bp)) = first.eval_bit_mask(&k_expr, None) {
+                    let mut all_ok = true;
+                    for b in rest {
+                        if let Some((m, p)) = b.eval_bit_mask(&k_expr, None) {
+                            bm &= m;
+                            bp |= p;
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    if all_ok && bp <= i64::MAX as u64 {
+                        joined_bit_masks.push((k.clone(), (bm, bp)));
+                    }
+                }
             }
 
             // 2. Wipe pre-branch L0 facts for `mv` (and `mv.*`, `__len__*`, `__arr__*`).
@@ -2245,6 +2262,9 @@ impl CheckerCtx {
             // 5. Merge sound branch-joined L0 facts back into `env` (and integer bounds into SMT).
             for (k, sk) in joined_precs {
                 env.float_precisions.insert(k, sk);
+            }
+            for (k, (bm, bp)) in joined_bit_masks {
+                env.set_bit_mask(k, bm, bp);
             }
             for k in joined_finites {
                 env.finite_floats.insert(k);
