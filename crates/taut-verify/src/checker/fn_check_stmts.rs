@@ -695,16 +695,43 @@ impl CheckerCtx {
                     );
                 }
                 Stmt::Mutate { target, body, span } => {
+                    if !var_types.contains_key(target) {
+                        let disp = unshadow_semantic_name(target).unwrap_or_else(|| target.clone());
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0201".into(),
+                            message: format!(
+                                "undefined variable `{}` in `mutate {}` block in `{}`",
+                                disp, disp, cur_fn.name
+                            ),
+                            span: *span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    } else if !mutable_vars.contains(target) {
+                        let disp = unshadow_semantic_name(target).unwrap_or_else(|| target.clone());
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0203".into(),
+                            message: format!(
+                                "cannot mutate immutable binding `{}` in `mutate {}` block",
+                                disp, disp
+                            ),
+                            span: *span,
+                            notes: vec![format!("declare `{}` with `var` or `inout`", disp)],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
                     let pre_mutate_premises = smt_premises.clone();
                     let prev = active_mutate.replace(target.clone());
+                    let mut m_types = var_types.clone();
+                    let mut m_mut = mutable_vars.clone();
                     let _ = self.check_block(
                         body,
                         cur_fn,
                         env,
                         smt_int_vars,
                         smt_premises,
-                        var_types,
-                        mutable_vars,
+                        &mut m_types,
+                        &mut m_mut,
                         active_mutate,
                         saw_return,
                     );
@@ -739,14 +766,16 @@ impl CheckerCtx {
                             counterexample: BTreeMap::new(),
                         });
                     }
+                    let mut p_types = var_types.clone();
+                    let mut p_mut = mutable_vars.clone();
                     let _ = self.check_block(
                         body,
                         cur_fn,
                         env,
                         smt_int_vars,
                         smt_premises,
-                        var_types,
-                        mutable_vars,
+                        &mut p_types,
+                        &mut p_mut,
                         active_mutate,
                         saw_return,
                     );
@@ -782,7 +811,9 @@ impl CheckerCtx {
                         });
                     }
                     // 1. Base Case: BEFORE widening loop-mutated variables, prove every `invariant` holds on loop entry!
+                    let empty_bound = BTreeSet::new();
                     for inv in invariants {
+                        self.check_spec_expr_idents_defined(inv, var_types, &empty_bound, false, &cur_fn.name);
                         self.check_predicate_obligation(
                             inv,
                             None,
@@ -794,6 +825,9 @@ impl CheckerCtx {
                             "E0431",
                             inv.span,
                         );
+                    }
+                    if let Some(dec) = decreases.as_deref() {
+                        self.check_spec_expr_idents_defined(dec, var_types, &empty_bound, false, &cur_fn.name);
                     }
 
                     // 1b. Sound Canonical Counting Loop Auto-Invariant Synthesis (`0 <= i && i <= bound`):
@@ -1891,6 +1925,13 @@ impl CheckerCtx {
                         self.push_semantic_scope(body.span, for_scope_vars);
                     }
                     let dec_entry_name = if !invariants.is_empty() || decreases.is_some() {
+                        let empty_bound = BTreeSet::new();
+                        for inv in invariants {
+                            self.check_spec_expr_idents_defined(inv, &body_types, &empty_bound, false, &cur_fn.name);
+                        }
+                        if let Some(dec) = decreases.as_deref() {
+                            self.check_spec_expr_idents_defined(dec, &body_types, &empty_bound, false, &cur_fn.name);
+                        }
                         self.setup_for_body_contracts(
                             invariants,
                             decreases.as_deref(),

@@ -160,7 +160,7 @@ pub record JournalEntry {
       = note: `29 <= 28` is false
    ```
 3. **流敏感动态构造**：
-   ```taut
+   ```taut,ignore
    if 1 <= y && y <= 9999 && 1 <= m && m <= 12 && 1 <= d && d <= 28 {
        // 利用 days_in_month 的 ensures (result >= 28)，L0 自动证明 d <= 28 <= days_in_month(y, m)！
        let valid = Date { year = y, month = m, day = d } // 静态通过，零重复检查！

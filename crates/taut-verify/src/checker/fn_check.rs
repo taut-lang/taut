@@ -463,11 +463,19 @@ impl CheckerCtx {
             self.check_dyn_type_valid(rt, f_canon.span);
         }
 
-        // 2. Assume function `requires`
+        // 2. Assume function `requires` (and validate spec identifiers fail-closed!)
+        let empty_spec_bound = BTreeSet::new();
         for req in &f_canon.requires {
+            self.check_spec_expr_idents_defined(req, &var_types, &empty_spec_bound, false, &f_canon.name);
             env.assume_expr(req, None);
             env.assume_float_expr(req, None);
             smt_premises.push((req.clone(), BTreeMap::new()));
+        }
+        for dec in &f_canon.decreases {
+            self.check_spec_expr_idents_defined(dec, &var_types, &empty_spec_bound, false, &f_canon.name);
+        }
+        for ens in &f_canon.ensures {
+            self.check_spec_expr_idents_defined(ens, &var_types, &empty_spec_bound, true, &f_canon.name);
         }
 
         // 2b. Verify explicit recursive `decreases` measures are non-negative on entry and

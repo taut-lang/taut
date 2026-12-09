@@ -2137,3 +2137,293 @@ pub pure fn enc_bad(is_f64 Bool, rd Reg5, rn Reg5) UInt32
             "overlapping opcode inside multi-statement macro MUST NOT falsely verify!"
         );
     }
+
+    #[test]
+    fn scope_leak_undefined_ident_and_field_compound_assign_soundness_matrix() {
+        // 1. Positive control: valid sibling loops, valid record field `=`/`+=`/`/=`, `size_of`/`offset_of`,
+        //    quantifiers, `result` in `ensures`, and nested record field mutation all verify cleanly.
+        let pos_src = r#"
+pub enum Color { Red, Blue }
+pub record Inner { count Int }
+pub record Stats { folded_consts Int, inner Inner, ratio Float }
+
+pub fn valid_sibling_loops_and_fields(inout stats Stats, n Int, d Int) Int
+    requires n >= 0 && n <= 10
+    requires d != 0
+    ensures result >= 0
+{
+    var i = 0
+    while i < n {
+        let extra = i + 1
+        stats.folded_consts += extra
+        i += 1
+    }
+    var j = 0
+    while j < n {
+        let extra = j + 2
+        stats.inner.count += extra
+        j += 1
+    }
+    stats.folded_consts /= d
+    stats.ratio += 1.5
+    let _sz = size_of[Stats]()
+    let _al = align_of[Stats]()
+    let _off = offset_of(Stats, "folded_consts")
+    let _c = Color.Red
+    var acc = 0
+    for k in 0..n invariant acc >= 0 {
+        let local_k = k
+        acc += local_k
+    }
+    acc
+}
+"#;
+        let pos_rep = check_program(&parse(pos_src).expect("parse positive matrix"));
+        assert!(
+            pos_rep.ok,
+            "valid sibling loops and field assignments must pass: {:?}",
+            pos_rep.diagnostics
+        );
+
+        // 2. Negative controls: lexical scope leaks across EVERY block boundary MUST emit E0201!
+        let scope_leaks: &[(&str, &str)] = &[
+            (
+                "sibling_while_loop",
+                r#"
+pub fn f(n Int) Int {
+    var i = 0
+    while i < n {
+        let extra = i + 1
+        i += 1
+    }
+    var ai = 0
+    while ai < extra {
+        ai += 1
+    }
+    ai
+}
+"#,
+            ),
+            (
+                "sibling_for_loop",
+                r#"
+pub fn f(n Int) Int {
+    for k in 0..n {
+        let local_k = k + 1
+    }
+    local_k
+}
+"#,
+            ),
+            (
+                "if_branch_leak",
+                r#"
+pub fn f(flag Bool) Int {
+    if flag {
+        let inner = 42
+    }
+    inner
+}
+"#,
+            ),
+            (
+                "match_arm_leak",
+                r#"
+pub fn f(x Option[Int]) Int {
+    match x {
+        Some(v) => { let y = v + 1 }
+        None => {}
+    }
+    y
+}
+"#,
+            ),
+            (
+                "block_expr_leak",
+                r#"
+pub fn f() Int {
+    { let secret = 7 }
+    secret
+}
+"#,
+            ),
+            (
+                "mutate_block_leak",
+                r#"
+pub record Box1 { v Int }
+pub fn f(inout b Box1) Int {
+    mutate b {
+        let tmp = 1
+        b.v += tmp
+    }
+    tmp
+}
+"#,
+            ),
+            (
+                "defer_block_leak",
+                r#"
+pub fn f() Int {
+    defer { let d = 1 }
+    d
+}
+"#,
+            ),
+            (
+                "ghost_block_leak",
+                r#"
+pub fn f() Int {
+    ghost { let g = 1 }
+    g
+}
+"#,
+            ),
+            (
+                "totally_undefined_ident_expr",
+                r#"
+pub fn f() Int { no_such_var + 1 }
+"#,
+            ),
+            (
+                "undefined_ident_assign_and_compound",
+                r#"
+pub fn f() { no_such_var += 1 }
+"#,
+            ),
+            (
+                "undefined_ident_field_assign",
+                r#"
+pub fn f() { no_such_rec.x += 1 }
+"#,
+            ),
+            (
+                "undefined_ident_index_assign",
+                r#"
+pub fn f() { no_such_list[0] = 1 }
+"#,
+            ),
+            (
+                "undefined_ident_in_requires",
+                r#"
+pub fn f(x Int) Int
+    requires phantom > 0
+{ x }
+"#,
+            ),
+            (
+                "undefined_ident_in_ensures",
+                r#"
+pub fn f(x Int) Int
+    ensures result == phantom
+{ x }
+"#,
+            ),
+            (
+                "undefined_ident_in_while_invariant",
+                r#"
+pub fn f(n Int) Int {
+    var i = 0
+    while i < n invariant phantom >= 0 {
+        i += 1
+    }
+    i
+}
+"#,
+            ),
+        ];
+        for (label, src) in scope_leaks {
+            let rep = check_program(&parse(src).unwrap_or_else(|e| panic!("parse {}: {:?}", label, e)));
+            assert!(
+                !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0201"),
+                "scope/ident negative control `{}` MUST fail with E0201, got: {:?}",
+                label,
+                rep.diagnostics
+            );
+        }
+
+        // 3. Negative controls: unknown fields on direct `=`, compound `op=`, nested `a.b.c += 1`,
+        //    non-record field assign, and unknown enum variant MUST emit E0206!
+        let bad_fields: &[(&str, &str)] = &[
+            (
+                "compound_add_unknown_field",
+                r#"
+pub record Stats { folded_consts Int }
+pub fn f(inout stats Stats) { stats.const_folded += 1 }
+"#,
+            ),
+            (
+                "compound_sub_unknown_field",
+                r#"
+pub record Stats { folded_consts Int }
+pub fn f(inout stats Stats) { stats.const_folded -= 1 }
+"#,
+            ),
+            (
+                "compound_bitor_unknown_field",
+                r#"
+pub record Stats { folded_consts Int }
+pub fn f(inout stats Stats) { stats.const_folded |= 1 }
+"#,
+            ),
+            (
+                "plain_set_unknown_field",
+                r#"
+pub record Stats { folded_consts Int }
+pub fn f(inout stats Stats) { stats.const_folded = 1 }
+"#,
+            ),
+            (
+                "nested_compound_unknown_field",
+                r#"
+pub record Inner { ok Int }
+pub record Outer { inner Inner }
+pub fn f(inout o Outer) { o.inner.missing += 1 }
+"#,
+            ),
+            (
+                "non_record_field_assign",
+                r#"
+pub fn f(inout x Int) { x.foo += 1 }
+"#,
+            ),
+            (
+                "unknown_enum_variant",
+                r#"
+pub enum Color { Red, Blue }
+pub fn f() Color { Color.Purple }
+"#,
+            ),
+        ];
+        for (label, src) in bad_fields {
+            let rep = check_program(&parse(src).unwrap_or_else(|e| panic!("parse {}: {:?}", label, e)));
+            assert!(
+                !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0206"),
+                "field negative control `{}` MUST fail with E0206, got: {:?}",
+                label,
+                rep.diagnostics
+            );
+        }
+
+        // 4. Negative controls: record field type mismatch (`E0205`) & field `/=` div-by-zero (`E0430`)!
+        let field_type_err = r#"
+pub record Stats { folded_consts Int }
+pub fn f(inout stats Stats) { stats.folded_consts += "bad" }
+"#;
+        let rep_ty = check_program(&parse(field_type_err).unwrap());
+        assert!(
+            !rep_ty.ok && rep_ty.diagnostics.iter().any(|d| d.code == "E0205"),
+            "field compound type mismatch MUST fail with E0205, got: {:?}",
+            rep_ty.diagnostics
+        );
+
+        let field_div_zero = r#"
+pub record Stats { folded_consts Int }
+pub fn f(inout stats Stats, d Int) { stats.folded_consts /= d }
+"#;
+        let rep_div = check_program(&parse(field_div_zero).unwrap());
+        assert!(
+            !rep_div.ok && rep_div.diagnostics.iter().any(|d| d.code == "E0430"),
+            "unguarded field `/=` MUST fail with E0430, got: {:?}",
+            rep_div.diagnostics
+        );
+    }

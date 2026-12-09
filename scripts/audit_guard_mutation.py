@@ -100,6 +100,36 @@ MUTATIONS: tuple[GuardMutation, ...] = (
             "alethe::tests::alethe_kernel_rejects_tampered_assumptions_farkas_and_congruence_fail_closed",
         ),
     ),
+    GuardMutation(
+        id="G6_undefined_ident_resolution_guard",
+        rel_path="crates/taut-verify/src/checker/exprs.rs",
+        needle='    pub(super) fn is_value_ident_defined(\n        &self,\n        name: &str,\n        var_types: &BTreeMap<String, TypeExpr>,\n    ) -> bool {',
+        replacement='    pub(super) fn is_value_ident_defined(\n        &self,\n        name: &str,\n        var_types: &BTreeMap<String, TypeExpr>,\n    ) -> bool {\n        if true { return true; }',
+        test_cmd=(
+            "cargo",
+            "test",
+            "-p",
+            "taut-verify",
+            "--test",
+            "verifier_suite",
+            "part_06_proofs_and_bitfields::scope_leak_undefined_ident_and_field_compound_assign_soundness_matrix",
+        ),
+    ),
+    GuardMutation(
+        id="G7_field_assign_unknown_field_guard",
+        rel_path="crates/taut-verify/src/checker/fn_check_assign.rs",
+        needle='                                        let Some(fdecl) = field_decl else {',
+        replacement='                                        let Some(fdecl) = field_decl else {\n                                            if true { return; }',
+        test_cmd=(
+            "cargo",
+            "test",
+            "-p",
+            "taut-verify",
+            "--test",
+            "verifier_suite",
+            "part_06_proofs_and_bitfields::scope_leak_undefined_ident_and_field_compound_assign_soundness_matrix",
+        ),
+    ),
 )
 
 

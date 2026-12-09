@@ -367,5 +367,102 @@ pub fn leak_on_early_ret(flag Bool) Int {
         .unwrap();
     assert!(!bad_sk.status.success());
 
+    // =========================================================================
+    // Vector 9: Vacuous Spec Injection via Undefined Variable in `requires`
+    // =========================================================================
+    let v9_src = tmp.join("v9_vacuous_spec.taut");
+    fs::write(
+        &v9_src,
+        r#"
+pub pure fn forged_spec(x Int) Int
+    requires phantom > 0 && phantom < 0
+    ensures result == 999999
+{
+    0
+}
+"#,
+    )
+    .unwrap();
+    let v9_out = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["check", v9_src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let v9_txt = format!(
+        "{}{}",
+        String::from_utf8_lossy(&v9_out.stdout),
+        String::from_utf8_lossy(&v9_out.stderr)
+    );
+    assert!(
+        !v9_out.status.success() && v9_txt.contains("E0201"),
+        "vacuous spec using undefined ident MUST fail with E0201: {}",
+        v9_txt
+    );
+
+    // =========================================================================
+    // Vector 10: Frontend-vs-Codegen Bypass (Sibling Loop Leak + Unknown Field `+=`)
+    // =========================================================================
+    let v10_scope = tmp.join("v10_scope_leak.taut");
+    fs::write(
+        &v10_scope,
+        r#"
+pub fn leak_loop(n Int) Int {
+    var i = 0
+    while i < n {
+        let extra = i + 1
+        i += 1
+    }
+    var ai = 0
+    while ai < extra {
+        ai += 1
+    }
+    ai
+}
+"#,
+    )
+    .unwrap();
+    let v10s_out = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["check", v10_scope.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let v10s_txt = format!(
+        "{}{}",
+        String::from_utf8_lossy(&v10s_out.stdout),
+        String::from_utf8_lossy(&v10s_out.stderr)
+    );
+    assert!(
+        !v10s_out.status.success() && v10s_txt.contains("E0201"),
+        "sibling while-loop variable leak MUST be rejected at `taut check` with E0201: {}",
+        v10s_txt
+    );
+
+    let v10_field = tmp.join("v10_bad_field.taut");
+    fs::write(
+        &v10_field,
+        r#"
+pub record Stats { folded_consts Int }
+pub fn bad_bump(inout stats Stats) {
+    stats.const_folded += 1
+}
+"#,
+    )
+    .unwrap();
+    let v10f_out = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["check", v10_field.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let v10f_txt = format!(
+        "{}{}",
+        String::from_utf8_lossy(&v10f_out.stdout),
+        String::from_utf8_lossy(&v10f_out.stderr)
+    );
+    assert!(
+        !v10f_out.status.success() && v10f_txt.contains("E0206"),
+        "compound `+=` on unknown record field MUST be rejected at `taut check` with E0206: {}",
+        v10f_txt
+    );
+
     let _ = fs::remove_dir_all(&tmp);
 }
