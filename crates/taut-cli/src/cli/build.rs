@@ -1011,13 +1011,14 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     }
     if backend_spec == "kova" {
         let t_kmir = std::time::Instant::now();
-        let kova_mir = match taut_llvm::kova::prepare_ssa_mir_for_kova(&prog, &report) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("Kova MIR lowering error: {}", e);
-                return ExitCode::from(1);
-            }
-        };
+        let (kova_mir, kova_meta) =
+            match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref()) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("Kova MIR lowering error: {}", e);
+                    return ExitCode::from(1);
+                }
+            };
         let kmir_ms = t_kmir.elapsed().as_secs_f64() * 1000.0;
         let kova_out_kind = match opts.output_kind {
             taut_llvm::llvm_aot::OutputKind::Object => taut_llvm::kova::KovaOutputKind::Object,
@@ -1039,6 +1040,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             target_spec: target_spec.clone(),
             emit_kir_path: emit_kir.clone(),
             print_return_value: true,
+            meta: Some(kova_meta),
         };
         return match taut_llvm::kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts) {
             Ok(art) => {
@@ -1085,13 +1087,14 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         };
     }
     if let Some(p) = &emit_kir {
-        let kova_mir = match taut_llvm::kova::prepare_ssa_mir_for_kova(&prog, &report) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("KIR lowering error: {}", e);
-                return ExitCode::from(1);
-            }
-        };
+        let (kova_mir, kova_meta) =
+            match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref()) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("KIR lowering error: {}", e);
+                    return ExitCode::from(1);
+                }
+            };
         let kir = match taut_llvm::kova::emit_kir_from_mir(
             &kova_mir,
             &taut_llvm::kova::KirEmitOptions {
@@ -1099,6 +1102,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 checked_overflow: opts.checked_overflow,
                 rename_main_for_c_entry: false,
                 root_fns: None,
+                meta: Some(kova_meta),
             },
         ) {
             Ok(k) => k,

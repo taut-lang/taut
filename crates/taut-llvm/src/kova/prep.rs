@@ -1,0 +1,652 @@
+//! Kova Backend AST Preprocessing & Program Metadata Extraction.
+//!
+//! Runs *after* `taut-verify` and `prepare_program_for_codegen_with_hir` (zero impact on
+//! verifier soundness):
+//! 1. Extracts per-record ordered field layouts (`RecordDecl`), `extern "C"` signatures,
+//!    and `@ffi.c_src(...)` / `@ffi.link(...)` metadata.
+//! 2. Unwraps verified `unsafe { ... }` blocks into plain `Block`s for SSA MIR lowering.
+//! 3. Inline-expands H10 lexical FFI slice/CStr scopes (`with_bytes_slice`, `with_text_cstr`,
+//!    `with_list_*_slice`) into zero-copy direct pointer helpers.
+//! 4. Lifts non-capturing `ExprKind::Lambda` closures into synthetic top-level `Item::Fn`s
+//!    referenced via `__kova_fn_ptr(...)` -> Kova `OP_SYM_ADDR` + `OP_CALL_INDIRECT`!
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use taut_syntax::*;
+
+#[derive(Debug, Clone, Default)]
+pub struct KovaProgramMeta {
+    /// Record name -> ordered `(field_name, base_type_name)` list.
+    pub record_fields: BTreeMap<String, Vec<(String, String)>>,
+    /// `(enum_name, variant_name)` -> ordered payload field type names.
+    pub enum_variant_fields: BTreeMap<(String, String), Vec<String>>,
+    /// Function/method name -> exact generic return type string (e.g. `Tuple[A, B]`, `Result[M, Text]`).
+    pub fn_ret_tys: BTreeMap<String, String>,
+    /// Function/method name -> local variable name -> explicit AST type annotation.
+    pub fn_local_tys: BTreeMap<String, BTreeMap<String, String>>,
+    /// User `extern "C"` functions -> `(param_type_names, ret_type_name)`.
+    pub extern_fns: BTreeMap<String, (Vec<String>, Option<String>)>,
+    /// Resolved companion `@ffi.c_src(...)` C/ObjC source files.
+    pub c_sources: Vec<PathBuf>,
+    /// `@ffi.link("lib")` libraries.
+    pub link_libs: Vec<String>,
+    /// `@ffi.link(framework = "...")` macOS frameworks.
+    pub link_frameworks: Vec<String>,
+}
+
+pub fn type_expr_base_name(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            if args.is_empty() {
+                name.clone()
+            } else {
+                let inner: Vec<String> = args.iter().map(type_expr_base_name).collect();
+                format!("{}[{}]", name, inner.join(", "))
+            }
+        }
+        TypeExpr::Dyn { interface, .. } => interface.clone(),
+        TypeExpr::Tuple(elems, _) => {
+            if elems.is_empty() {
+                "Tuple".to_string()
+            } else {
+                let inner: Vec<String> = elems.iter().map(type_expr_base_name).collect();
+                format!("Tuple[{}]", inner.join(", "))
+            }
+        }
+        TypeExpr::Fn { .. } => "Fn".to_string(),
+        TypeExpr::Array { elem, .. } => format!("List[{}]", type_expr_base_name(elem)),
+    }
+}
+
+pub fn current_target_os_tag(target_spec: Option<&str>) -> &'static str {
+    if let Some(t) = target_spec {
+        let low = t.to_ascii_lowercase();
+        if low.contains("win") {
+            return "windows";
+        }
+        if low.contains("linux") {
+            return "linux";
+        }
+        if low.contains("macos") || low.contains("darwin") {
+            return "macos";
+        }
+    }
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+/// Extract per-record field layouts, `extern "C"` declarations, and `@ffi.c_src`/`@ffi.link`
+/// attributes from a verified `Program`.
+pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta {
+    let mut meta = KovaProgramMeta::default();
+    for item in &prog.items {
+        match item {
+            Item::Record(r) => {
+                let fields: Vec<(String, String)> = r
+                    .fields
+                    .iter()
+                    .map(|fd| (fd.name.clone(), type_expr_base_name(&fd.ty)))
+                    .collect();
+                meta.record_fields.insert(r.name.clone(), fields);
+            }
+            Item::Enum(e) => {
+                for v in &e.variants {
+                    let vfields: Vec<String> = v
+                        .fields
+                        .iter()
+                        .map(|fd| type_expr_base_name(&fd.ty))
+                        .collect();
+                    meta.enum_variant_fields
+                        .insert((e.name.clone(), v.name.clone()), vfields);
+                }
+            }
+            Item::ExternFn(ef) => {
+                let params: Vec<String> = ef
+                    .params
+                    .iter()
+                    .map(|p| type_expr_base_name(&p.ty))
+                    .collect();
+                let ret = ef.ret_ty.as_ref().map(type_expr_base_name);
+                meta.extern_fns.insert(ef.name.clone(), (params, ret));
+                collect_ffi_attrs(&ef.attrs, ef.span.file_id, prog, target_os, &mut meta);
+            }
+            Item::Fn(f) => {
+                collect_ffi_attrs(&f.attrs, f.span.file_id, prog, target_os, &mut meta);
+                if let Some(rt) = &f.ret_ty {
+                    meta.fn_ret_tys
+                        .insert(f.name.clone(), type_expr_base_name(rt));
+                }
+                let mut locals = BTreeMap::new();
+                collect_block_local_tys(&f.body, &mut locals);
+                if !locals.is_empty() {
+                    meta.fn_local_tys.insert(f.name.clone(), locals);
+                }
+            }
+            Item::Impl(imp) => {
+                let target_base = type_expr_base_name(&imp.target_ty);
+                let target_short = target_base
+                    .split('[')
+                    .next()
+                    .unwrap_or(&target_base)
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&target_base)
+                    .to_string();
+                for m in &imp.methods {
+                    collect_ffi_attrs(&m.attrs, m.span.file_id, prog, target_os, &mut meta);
+                    let mangled = format!("__m__{}__{}", target_short, m.name);
+                    if let Some(rt) = &m.ret_ty {
+                        let rts = type_expr_base_name(rt);
+                        meta.fn_ret_tys.insert(mangled.clone(), rts.clone());
+                        meta.fn_ret_tys.entry(m.name.clone()).or_insert(rts);
+                    }
+                    let mut locals = BTreeMap::new();
+                    collect_block_local_tys(&m.body, &mut locals);
+                    if !locals.is_empty() {
+                        meta.fn_local_tys.insert(mangled, locals);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    meta
+}
+
+fn collect_block_local_tys(block: &Block, out: &mut BTreeMap<String, String>) {
+    for stmt in &block.stmts {
+        collect_stmt_local_tys(stmt, out);
+    }
+    if let Some(tail) = &block.tail {
+        collect_expr_local_tys(tail, out);
+    }
+}
+
+fn collect_stmt_local_tys(stmt: &Stmt, out: &mut BTreeMap<String, String>) {
+    match stmt {
+        Stmt::Let { name, ty, value, .. } => {
+            if let Some(t) = ty {
+                out.insert(name.clone(), type_expr_base_name(t));
+            }
+            collect_expr_local_tys(value, out);
+        }
+        Stmt::LetTuple { value, .. } => collect_expr_local_tys(value, out),
+        Stmt::Assign { target, value, .. } => {
+            collect_expr_local_tys(target, out);
+            collect_expr_local_tys(value, out);
+        }
+        Stmt::Return { value: Some(v), .. } => {
+            collect_expr_local_tys(v, out);
+        }
+        Stmt::Break { value: Some(v), .. } => {
+            collect_expr_local_tys(v, out);
+        }
+        Stmt::Assert { cond, .. } => collect_expr_local_tys(cond, out),
+        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            collect_block_local_tys(body, out);
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_expr_local_tys(cond, out);
+            collect_block_local_tys(body, out);
+        }
+        Stmt::For { iter, body, .. } => {
+            collect_expr_local_tys(iter, out);
+            collect_block_local_tys(body, out);
+        }
+        Stmt::Expr { expr, .. } => collect_expr_local_tys(expr, out),
+        _ => {}
+    }
+}
+
+fn collect_expr_local_tys(expr: &Expr, out: &mut BTreeMap<String, String>) {
+    match &expr.kind {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => collect_block_local_tys(b, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_expr_local_tys(cond, out);
+            collect_block_local_tys(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_expr_local_tys(eb, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_expr_local_tys(scrutinee, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_expr_local_tys(g, out);
+                }
+                collect_expr_local_tys(&arm.body, out);
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            collect_expr_local_tys(callee, out);
+            for a in args {
+                collect_expr_local_tys(&a.value, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_expr_local_tys(left, out);
+            collect_expr_local_tys(right, out);
+        }
+        ExprKind::Unary { expr: inner, .. } => collect_expr_local_tys(inner, out),
+        ExprKind::List(xs) | ExprKind::Tuple(xs) => {
+            for x in xs {
+                collect_expr_local_tys(x, out);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_expr_local_tys(v, out);
+            }
+        }
+        ExprKind::Index { target, index } => {
+            collect_expr_local_tys(target, out);
+            collect_expr_local_tys(index, out);
+        }
+        ExprKind::Field { target, .. } => collect_expr_local_tys(target, out),
+        ExprKind::Lambda { body, .. } => collect_expr_local_tys(body, out),
+        _ => {}
+    }
+}
+
+fn collect_ffi_attrs(
+    attrs: &[Attr],
+    span_fid: u32,
+    prog: &Program,
+    target_os: &str,
+    meta: &mut KovaProgramMeta,
+) {
+    for lib in taut_syntax::layout::extract_link_libs_for_os(attrs, target_os) {
+        if !meta.link_libs.contains(&lib) {
+            meta.link_libs.push(lib);
+        }
+    }
+    for fw in taut_syntax::layout::extract_link_frameworks_for_os(attrs, target_os) {
+        if !meta.link_frameworks.contains(&fw) {
+            meta.link_frameworks.push(fw);
+        }
+    }
+    let src_dir = prog
+        .source_files
+        .get(span_fid as usize)
+        .and_then(|sf| Path::new(sf).parent().map(|p| p.to_path_buf()));
+    for rel in taut_syntax::layout::extract_c_sources_for_os(attrs, target_os) {
+        let candidate = if let Some(dir) = &src_dir {
+            let p = dir.join(&rel);
+            if p.exists() { p } else { PathBuf::from(&rel) }
+        } else {
+            PathBuf::from(&rel)
+        };
+        let canon = fs::canonicalize(&candidate).unwrap_or(candidate);
+        if !meta.c_sources.contains(&canon) {
+            meta.c_sources.push(canon);
+        }
+    }
+}
+
+struct KovaAstPrep {
+    counter: usize,
+    lifted_fns: Vec<Item>,
+}
+
+impl KovaAstPrep {
+    fn new() -> Self {
+        Self {
+            counter: 0,
+            lifted_fns: Vec::new(),
+        }
+    }
+
+    fn fresh_id(&mut self) -> usize {
+        let n = self.counter;
+        self.counter += 1;
+        n
+    }
+
+    fn rewrite_block(&mut self, block: &mut Block) {
+        for stmt in &mut block.stmts {
+            self.rewrite_stmt(stmt);
+        }
+        if let Some(tail) = &mut block.tail {
+            self.rewrite_expr(tail);
+        }
+    }
+
+    fn rewrite_stmt(&mut self, stmt: &mut Stmt) {
+        match stmt {
+            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => self.rewrite_expr(value),
+            Stmt::Assign { target, value, .. } => {
+                self.rewrite_expr(target);
+                self.rewrite_expr(value);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    self.rewrite_expr(v);
+                }
+            }
+            Stmt::Assert { cond, .. } => self.rewrite_expr(cond),
+            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                self.rewrite_block(body);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.rewrite_expr(cond);
+                self.rewrite_block(body);
+            }
+            Stmt::For {
+                iter, step, body, ..
+            } => {
+                self.rewrite_expr(iter);
+                if let Some(s) = step {
+                    self.rewrite_expr(s);
+                }
+                self.rewrite_block(body);
+            }
+            Stmt::Break { value, .. } => {
+                if let Some(v) = value {
+                    self.rewrite_expr(v);
+                }
+            }
+            Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
+            Stmt::Expr { expr, .. } => self.rewrite_expr(expr),
+        }
+    }
+
+    fn callee_base_name(callee: &Expr) -> Option<&str> {
+        match &callee.kind {
+            ExprKind::Ident(s) => Some(s.as_str()),
+            ExprKind::Field { field, .. } => Some(field.as_str()),
+            _ => None,
+        }
+    }
+
+    fn rewrite_expr(&mut self, expr: &mut Expr) {
+        let span = expr.span;
+
+        // 1. Intercept H10 scoped FFI views BEFORE lifting their lambda argument!
+        if let ExprKind::Call { callee, args } = &mut expr.kind {
+            if args.len() == 2 {
+                let helper_fn = match Self::callee_base_name(callee) {
+                    Some("with_bytes_slice") => Some("__kova_bytes_data_ptr"),
+                    Some("with_text_cstr") => Some("__kova_text_cstr_ptr"),
+                    Some(n) if n.starts_with("with_list_") && n.ends_with("_slice") => {
+                        Some("__kova_list_data_ptr")
+                    }
+                    _ => None,
+                };
+                if let Some(ptr_helper) = helper_fn {
+                    if matches!(args[1].value.kind, ExprKind::Lambda { .. }) {
+                        let mut target_arg = args[0].value.clone();
+                        self.rewrite_expr(&mut target_arg);
+                        let lambda_arg = args[1].value.clone();
+                        if let ExprKind::Lambda { params, body, .. } = lambda_arg.kind {
+                            let mut body_expr = *body;
+                            self.rewrite_expr(&mut body_expr);
+                            let cid = self.fresh_id();
+                            let tmp_var = format!("__kova_scope_obj_{}", cid);
+                            let ptr_param = params
+                                .first()
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| format!("__kova_p_{}", cid));
+                            let len_param = params
+                                .get(1)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| format!("__kova_n_{}", cid));
+
+                            let stmts = vec![
+                                Stmt::Let {
+                                    name: tmp_var.clone(),
+                                    ty: None,
+                                    value: target_arg,
+                                    is_mut: false,
+                                    span,
+                                },
+                                Stmt::Let {
+                                    name: ptr_param,
+                                    ty: None,
+                                    value: Expr::new(
+                                        ExprKind::Call {
+                                            callee: Box::new(Expr::new(
+                                                ExprKind::Ident(ptr_helper.to_string()),
+                                                span,
+                                            )),
+                                            args: vec![CallArg {
+                                                name: None,
+                                                value: Expr::new(
+                                                    ExprKind::Ident(tmp_var.clone()),
+                                                    span,
+                                                ),
+                                            }],
+                                        },
+                                        span,
+                                    ),
+                                    is_mut: false,
+                                    span,
+                                },
+                                Stmt::Let {
+                                    name: len_param,
+                                    ty: None,
+                                    value: Expr::new(
+                                        ExprKind::Call {
+                                            callee: Box::new(Expr::new(
+                                                ExprKind::Ident("len".to_string()),
+                                                span,
+                                            )),
+                                            args: vec![CallArg {
+                                                name: None,
+                                                value: Expr::new(ExprKind::Ident(tmp_var), span),
+                                            }],
+                                        },
+                                        span,
+                                    ),
+                                    is_mut: false,
+                                    span,
+                                },
+                            ];
+                            expr.kind = ExprKind::Block(Block {
+                                stmts,
+                                tail: Some(Box::new(body_expr)),
+                                span,
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Recursively rewrite children
+        match &mut expr.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::Ident(_) | ExprKind::UnitValue { .. } | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_) => {}
+            ExprKind::Binary { left, right, .. } => {
+                self.rewrite_expr(left);
+                self.rewrite_expr(right);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::GenericInst { expr: inner, .. }
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::Try(inner)
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::Await(inner)
+            | ExprKind::Old(inner) => self.rewrite_expr(inner),
+            ExprKind::Call { callee, args } => {
+                self.rewrite_expr(callee);
+                for a in args {
+                    self.rewrite_expr(&mut a.value);
+                }
+            }
+            ExprKind::Index { target, index } => {
+                self.rewrite_expr(target);
+                self.rewrite_expr(index);
+            }
+            ExprKind::Range { start, end } => {
+                self.rewrite_expr(start);
+                self.rewrite_expr(end);
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, fe) in fields {
+                    self.rewrite_expr(fe);
+                }
+            }
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                self.rewrite_expr(base);
+                for (_, fe) in fields {
+                    self.rewrite_expr(fe);
+                }
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
+                for e in es {
+                    self.rewrite_expr(e);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => self.rewrite_expr(value),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.rewrite_expr(cond);
+                self.rewrite_block(then_block);
+                if let Some(eb) = else_branch {
+                    self.rewrite_expr(eb);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.rewrite_expr(scrutinee);
+                for arm in arms {
+                    if let Some(g) = &mut arm.guard {
+                        self.rewrite_expr(g);
+                    }
+                    self.rewrite_expr(&mut arm.body);
+                }
+            }
+            ExprKind::Block(b) => self.rewrite_block(b),
+            ExprKind::Unsafe(b) => {
+                let mut inner_b = b.clone();
+                self.rewrite_block(&mut inner_b);
+                expr.kind = ExprKind::Block(inner_b);
+            }
+            ExprKind::Comptime(b) => self.rewrite_block(b),
+            ExprKind::ComptimeIf {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.rewrite_expr(cond);
+                self.rewrite_block(then_block);
+                if let Some(eb) = else_branch {
+                    self.rewrite_expr(eb);
+                }
+            }
+            ExprKind::ComptimeFor { iter, body, .. } => {
+                self.rewrite_expr(iter);
+                self.rewrite_block(body);
+            }
+            ExprKind::Quantifier { lo, hi, body, .. } => {
+                self.rewrite_expr(lo);
+                self.rewrite_expr(hi);
+                self.rewrite_expr(body);
+            }
+            ExprKind::Lambda {
+                params,
+                ret_ty,
+                body,
+            } => {
+                // Lift non-capturing lambda into a synthetic top-level function + `__kova_fn_ptr`!
+                let mut body_expr = (**body).clone();
+                self.rewrite_expr(&mut body_expr);
+                let lid = self.fresh_id();
+                let lname = format!("__kova_lambda_{}", lid);
+                let fn_params: Vec<ParamDecl> = params
+                    .iter()
+                    .map(|p| ParamDecl {
+                        is_inout: false,
+                        is_comptime: false,
+                        is_variadic: false,
+                        name: p.name.clone(),
+                        ty: p.ty.clone().unwrap_or(TypeExpr::Named {
+                            name: "Int".to_string(),
+                            version: None,
+                            args: vec![],
+                            span: p.span,
+                        }),
+                        predicate: None,
+                        default: None,
+                        span: p.span,
+                    })
+                    .collect();
+                let ret_t = ret_ty.clone().or(Some(TypeExpr::Named {
+                    name: "Int".to_string(),
+                    version: None,
+                    args: vec![],
+                    span,
+                }));
+                let body_blk = match body_expr.kind {
+                    ExprKind::Block(b) => b,
+                    _ => Block {
+                        stmts: vec![],
+                        tail: Some(Box::new(body_expr)),
+                        span,
+                    },
+                };
+                self.lifted_fns.push(Item::Fn(FnDecl {
+                    attrs: vec![],
+                    is_pub: false,
+                    is_pub_pkg: false,
+                    is_pure: false,
+                    is_async: false,
+                    is_test: false,
+                    is_unsafe: false,
+                    is_comptime: false,
+                    is_ghost: false,
+                    name: lname.clone(),
+                    type_params: vec![],
+                    type_param_bounds: BTreeMap::new(),
+                    type_param_where: BTreeMap::new(),
+                    params: fn_params,
+                    ret_ty: ret_t,
+                    effects: vec![],
+                    requires: vec![],
+                    ensures: vec![],
+                    decreases: vec![],
+                    body: body_blk,
+                    span,
+                }));
+                expr.kind = ExprKind::Call {
+                    callee: Box::new(Expr::new(
+                        ExprKind::Ident("__kova_fn_ptr".to_string()),
+                        span,
+                    )),
+                    args: vec![CallArg {
+                        name: None,
+                        value: Expr::new(ExprKind::Str(lname), span),
+                    }],
+                };
+            }
+        }
+    }
+}
+
+/// Post-verification AST preprocessing for the Kova backend:
+/// unwraps `unsafe` blocks, inline-expands H10 lexical FFI scopes, and lifts lambdas.
+pub fn preprocess_program_for_kova(prog: &mut Program) {
+    let mut prep = KovaAstPrep::new();
+    for item in &mut prog.items {
+        if let Item::Fn(f) = item {
+            prep.rewrite_block(&mut f.body);
+        }
+    }
+    prog.items.extend(prep.lifted_fns);
+}

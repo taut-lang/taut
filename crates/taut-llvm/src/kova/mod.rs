@@ -5,13 +5,15 @@
 
 pub mod driver;
 pub mod lower;
+pub mod prep;
 
 pub use driver::{
     KovaBuildArtifact, KovaBuildOptions, KovaOutputKind, KovaRunResult, KovaTarget,
-    compile_mir_with_kova, find_kova_binary, map_target_to_kova, prepare_ssa_mir_for_kova,
-    run_mir_with_kova,
+    compile_mir_with_kova, find_kova_binary, map_target_to_kova, prepare_ssa_mir_and_meta_for_kova,
+    prepare_ssa_mir_for_kova, run_mir_with_kova,
 };
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};
+pub use prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta};
 
 #[cfg(test)]
 mod tests {
@@ -84,6 +86,7 @@ pub fn main() Int {
                 checked_overflow: true,
                 rename_main_for_c_entry: true,
                 root_fns: Some(vec!["main".into()]),
+                meta: None,
             },
         )
         .expect("emit KIR with print");
@@ -146,6 +149,7 @@ pub fn main() Int {
                 checked_overflow: true,
                 rename_main_for_c_entry: true,
                 root_fns: Some(vec!["main".into()]),
+                meta: None,
             },
         )
         .expect("emit full-language KIR");
@@ -216,6 +220,7 @@ pub fn main() Int {
                 checked_overflow: true,
                 rename_main_for_c_entry: true,
                 root_fns: Some(vec!["main".into()]),
+                meta: None,
             },
         )
         .expect("emit Wave 5 heap + switch KIR");
@@ -233,6 +238,105 @@ pub fn main() Int {
             assert_eq!(res.exit_code, 0);
             assert!(res.stdout.contains("hi!\n"), "stdout: {}", res.stdout);
             assert!(res.stdout.contains("main() => 269"), "stdout: {}", res.stdout);
+        }
+    }
+
+    #[test]
+    fn kova_kir_supports_float_bits_closures_per_record_layouts_and_unsafe() {
+        let src = r#"
+record RecA {
+    a Int
+    shared Int
+}
+
+record RecB {
+    x Int
+    y Int
+    shared Int
+}
+
+fn apply_fn(f fn(Int) Int, v Int) Int {
+    f(v)
+}
+
+pub fn main() Int {
+    // 1. Two distinct records sharing a field name `.shared` at DIFFERENT slots (1 vs 2) in List[T]!
+    var as_list List[RecA] = []
+    as_list.push(RecA { a = 10, shared = 77 })
+    var bs_list List[RecB] = []
+    bs_list.push(RecB { x = 1, y = 2, shared = 88 })
+    let s_diff = as_list[0].shared + bs_list[0].shared
+
+    // 2. Non-capturing & capturing closures via OP_SYM_ADDR + OP_CALL_INDIRECT
+    let f1 = |k Int| k * 3
+    let bias = 5
+    let f2 = |k Int| k + bias
+    let c_res = apply_fn(f1, 4) + apply_fn(f2, 6)
+
+    // 3. IEEE-754 bit reinterpretation (`Float.from_bits` / `f64_to_bits` / `f32_to_bits`)
+    let f_val = Float.from_bits(4607182418800017408) // 1.0f64
+    let f_ok = if is_finite(f_val) && !float_is_nan(f_val) && f64_to_bits(f_val) == 4607182418800017408 {
+        10
+    } else {
+        0
+    }
+
+    // 4. Verified `unsafe` block lowering
+    let u_val = unsafe { 2 }
+    // s_diff=165, c_res=12+11=23, f_ok=10, u_val=2 => total=200
+    s_diff + c_res + f_ok + u_val
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse step7 taut source");
+        let report = taut_verify::check_program(&prog);
+        assert!(report.ok, "verify failed: {:?}", report.diagnostics);
+        let (mir, meta) =
+            prepare_ssa_mir_and_meta_for_kova(&prog, &report, None).expect("prepare ssa mir + meta");
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "step7_selfhost_feats".into(),
+                checked_overflow: true,
+                rename_main_for_c_entry: true,
+                root_fns: Some(vec!["main".into()]),
+                meta: Some(meta.clone()),
+            },
+        )
+        .expect("emit Step 7 KIR");
+        assert!(
+            kir.kir_text.contains("call_indirect"),
+            "expected indirect closure call:\n{}",
+            kir.kir_text
+        );
+        assert!(
+            kir.kir_text.contains("@kova_taut_f64_to_bits"),
+            "expected float bitcast bridge:\n{}",
+            kir.kir_text
+        );
+
+        if find_kova_binary().is_ok() {
+            let out_bin = std::env::temp_dir().join(format!(
+                "kova_step7_test_{}",
+                std::process::id()
+            ));
+            let build_opts = KovaBuildOptions {
+                module_name: "step7_selfhost_feats".into(),
+                opt_level: "O2".into(),
+                checked_overflow: true,
+                output_kind: KovaOutputKind::Executable,
+                target_spec: None,
+                emit_kir_path: None,
+                print_return_value: true,
+                meta: Some(meta),
+            };
+            compile_mir_with_kova(&mir, &out_bin, &build_opts).expect("build step7 native binary");
+            let out = std::process::Command::new(&out_bin)
+                .output()
+                .expect("execute step7 native binary");
+            let _ = std::fs::remove_file(&out_bin);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(stdout.contains("main() => 200"), "stdout: {}", stdout);
         }
     }
 }

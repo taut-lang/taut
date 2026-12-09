@@ -381,8 +381,8 @@ fn run_tests_via_kova(
             return;
         }
     };
-    let mir = match taut_llvm::kova::prepare_ssa_mir_for_kova(prog, report) {
-        Ok(m) => m,
+    let (mir, meta) = match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
+        Ok(v) => v,
         Err(e) => {
             eprintln!("FAIL `{}` Kova MIR lowering error: {}", pkg.display(), e);
             *total_failed += selected.len();
@@ -400,6 +400,7 @@ fn run_tests_via_kova(
             checked_overflow: std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1"),
             rename_main_for_c_entry: false,
             root_fns: Some(selected.to_vec()),
+            meta: Some(meta),
         },
     ) {
         Ok(k) => k,

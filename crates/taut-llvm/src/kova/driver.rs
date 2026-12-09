@@ -2,6 +2,7 @@
 //! and links tiny C11 host entry/print shims when producing standalone host executables.
 
 use super::lower::{KirEmitOptions, emit_kir_from_mir};
+use super::prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta, preprocess_program_for_kova};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,20 +12,34 @@ use taut_mir::MirProgram;
 use taut_syntax::Program;
 use taut_verify::CheckReport;
 
-/// Lower a verified Taut AST `Program` through interface/for-loop/print desugaring into SSA MIR
-/// ready for Kova KIR emission.
-pub fn prepare_ssa_mir_for_kova(prog: &Program, report: &CheckReport) -> Result<MirProgram, String> {
+/// Lower a verified Taut AST `Program` through interface/for-loop/print desugaring + Kova
+/// post-verification AST preprocessing (`unsafe`, H10 FFI scopes, closures) into SSA MIR
+/// plus per-record / `extern "C"` / `@ffi.c_src` metadata ready for Kova KIR emission.
+pub fn prepare_ssa_mir_and_meta_for_kova(
+    prog: &Program,
+    report: &CheckReport,
+    target_spec: Option<&str>,
+) -> Result<(MirProgram, KovaProgramMeta), String> {
+    let target_os = current_target_os_tag(target_spec);
     let gpu_analysis = report.mir.gpu_analysis();
-    let prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
+    let mut prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
         prog,
         Some(&report.mir.infallible_casts),
         report.verified_hir(),
         |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
-    Ok(taut_mir::lower_program_to_ssa_mir(
+    let meta = extract_program_meta(&prepared.program, target_os);
+    preprocess_program_for_kova(&mut prepared.program);
+    let mir = taut_mir::lower_program_to_ssa_mir(
         &prepared.program,
         &report.mir.to_mir_hints(),
-    ))
+    );
+    Ok((mir, meta))
+}
+
+/// Lower a verified Taut AST `Program` into SSA MIR ready for Kova KIR emission.
+pub fn prepare_ssa_mir_for_kova(prog: &Program, report: &CheckReport) -> Result<MirProgram, String> {
+    Ok(prepare_ssa_mir_and_meta_for_kova(prog, report, None)?.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +68,7 @@ pub struct KovaBuildOptions {
     pub target_spec: Option<String>,
     pub emit_kir_path: Option<PathBuf>,
     pub print_return_value: bool,
+    pub meta: Option<KovaProgramMeta>,
 }
 
 impl Default for KovaBuildOptions {
@@ -65,6 +81,7 @@ impl Default for KovaBuildOptions {
             target_spec: None,
             emit_kir_path: None,
             print_return_value: false,
+            meta: None,
         }
     }
 }
@@ -258,6 +275,7 @@ pub fn compile_mir_with_kova(
         } else {
             None
         },
+        meta: opts.meta.clone(),
     };
 
     let t_kir = Instant::now();
@@ -288,7 +306,12 @@ pub fn compile_mir_with_kova(
         }
     };
 
-    let needs_rt_link = wants_exec && kir.uses_taut_rt;
+    let has_c_sources = opts
+        .meta
+        .as_ref()
+        .is_some_and(|m| !m.c_sources.is_empty() || !m.link_libs.is_empty());
+    let has_non_kova_extern = kir.extern_fns.iter().any(|s| !s.starts_with("kova_rt_"));
+    let needs_rt_link = wants_exec && (kir.uses_taut_rt || has_c_sources || has_non_kova_extern);
     let direct_exe = wants_exec && !needs_rt_link;
 
     // Tier A (`!uses_taut_rt`): Zero-cc / Zero-ld direct executable emission via `kova exe`!
@@ -361,11 +384,29 @@ pub fn compile_mir_with_kova(
             );
             fs::write(&entry_c, ret_stub)
                 .map_err(|e| format!("failed to write Kova entry stub: {e}"))?;
-            let status = Command::new("cc")
+            let mut cc_cmd = Command::new("cc");
+            cc_cmd
                 .arg("-O2")
                 .arg(&obj_p)
                 .arg(&rt_obj)
-                .arg(&entry_c)
+                .arg(&entry_c);
+            if let Some(meta) = &opts.meta {
+                for csrc in &meta.c_sources {
+                    cc_cmd.arg(csrc);
+                }
+                for lib in &meta.link_libs {
+                    cc_cmd.arg(format!("-l{}", lib));
+                }
+                if cfg!(target_os = "macos") {
+                    for fw in &meta.link_frameworks {
+                        cc_cmd.arg("-framework").arg(fw);
+                    }
+                }
+            }
+            if !cfg!(windows) {
+                cc_cmd.arg("-lpthread");
+            }
+            let status = cc_cmd
                 .arg("-lm")
                 .arg("-o")
                 .arg(out_path)
@@ -447,6 +488,7 @@ pub fn run_mir_with_kova(
             checked_overflow,
             rename_main_for_c_entry: false,
             root_fns: Some(vec!["main".to_string()]),
+            meta: None,
         },
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
@@ -505,6 +547,7 @@ pub fn run_mir_with_kova(
         target_spec: None,
         emit_kir_path: None,
         print_return_value: true,
+        meta: None,
     };
     let art = compile_mir_with_kova(mir, &tmp_bin, &build_opts)?;
     let t_run = Instant::now();
@@ -695,11 +738,208 @@ void kova_taut_print_text(void* s) {
     if (o) printf("%.*s", (int)o->len, (const char*)o->fields);
 }
 
+void kova_taut_eprintln_text(void* s) {
+    TautObj* o = (TautObj*)s;
+    if (o) fprintf(stderr, "%.*s\n", (int)o->len, (const char*)o->fields);
+    else fprintf(stderr, "\n");
+}
+
+void kova_taut_eprint_text(void* s) {
+    TautObj* o = (TautObj*)s;
+    if (o) fprintf(stderr, "%.*s", (int)o->len, (const char*)o->fields);
+}
+
+void kova_taut_panic(void* s) {
+    TautObj* o = (TautObj*)s;
+    if (o) fprintf(stderr, "TAUT PANIC: %.*s\n", (int)o->len, (const char*)o->fields);
+    else fprintf(stderr, "TAUT PANIC\n");
+    fflush(stderr);
+    exit(101);
+}
+
 void kova_taut_println_i64(int64_t v) { printf("%lld\n", (long long)v); }
 void kova_taut_print_i64(int64_t v) { printf("%lld", (long long)v); }
 void kova_taut_println_f64(double v) { printf("%.6f\n", v); }
 void kova_taut_println_bool(int8_t v) { printf("%s\n", v ? "true" : "false"); }
 void kova_taut_print_bool(int8_t v) { printf("%s", v ? "true" : "false"); }
+
+// IEEE-754 Float32 / Float64 bitcast & formatting shims bridging Kova's native C-ABI FP registers
+// (`d0`/`xmm0`) to `taut_portable_core.c`'s `int64_t`-bit helpers!
+int64_t kova_taut_f32_to_bits(double v) {
+    float f = (float)v;
+    uint32_t u = 0;
+    memcpy(&u, &f, sizeof(u));
+    return (int64_t)u;
+}
+
+double kova_taut_f32_from_bits(int64_t bits) {
+    uint32_t u = (uint32_t)(uint64_t)bits;
+    float f = 0.0f;
+    memcpy(&f, &u, sizeof(f));
+    return (double)f;
+}
+
+int64_t kova_taut_f64_to_bits(double v) {
+    int64_t b = 0;
+    memcpy(&b, &v, sizeof(b));
+    return b;
+}
+
+double kova_taut_f64_from_bits(int64_t bits) {
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+}
+
+double kova_taut_f32_round(double v) {
+    float f = (float)v;
+    return (double)f;
+}
+
+void* kova_taut_float_fmt_fixed(double v, int64_t prec) {
+    int64_t b = kova_taut_f64_to_bits(v);
+    return (void*)(uintptr_t)taut_float_fmt_fixed(b, prec);
+}
+
+void* kova_taut_float_to_text(double v) {
+    int64_t b = kova_taut_f64_to_bits(v);
+    return (void*)(uintptr_t)taut_float_to_text(b);
+}
+
+void* kova_taut_f32_to_text(double v) {
+    int64_t b = kova_taut_f32_to_bits(v);
+    return (void*)(uintptr_t)taut_f32_to_text(b);
+}
+
+double kova_taut_parse_float(void* s) {
+    int64_t b = taut_parse_float((int64_t)(uintptr_t)s);
+    return kova_taut_f64_from_bits(b);
+}
+
+double kova_taut_parse_f32(void* s) {
+    int64_t b = taut_parse_float((int64_t)(uintptr_t)s);
+    double d = kova_taut_f64_from_bits(b);
+    return (double)(float)d;
+}
+
+void* kova_taut_byte_to_text(int64_t b) {
+    uint8_t ch = (uint8_t)(b & 0xFF);
+    return (void*)(uintptr_t)taut_text_new((int64_t)(uintptr_t)&ch, 1);
+}
+
+void* kova_taut_text_from_cstr(const void* cstr) {
+    if (!cstr) return (void*)(uintptr_t)taut_text_new(0, 0);
+    const char* p = (const char*)cstr;
+    return (void*)(uintptr_t)taut_text_new((int64_t)(uintptr_t)p, (int64_t)strlen(p));
+}
+
+// Unified slice dispatcher (`Text`, `Bytes`, `List`)
+void* kova_taut_slice(void* obj_ptr, int64_t start, int64_t end) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return obj_ptr;
+    if (o->tag == 5) {
+        return (void*)(uintptr_t)taut_str_slice((int64_t)(uintptr_t)obj_ptr, start, end);
+    }
+    if (o->tag == 10) {
+        int64_t s = start < 0 ? 0 : start;
+        int64_t e = end > o->len ? o->len : end;
+        if (e < s) e = s;
+        int64_t n = e - s;
+        int64_t nb = taut_bytes_new(n);
+        TautObj* dst = (TautObj*)(uintptr_t)nb;
+        if (n > 0) {
+            memcpy((uint8_t*)dst->fields, ((const uint8_t*)o->fields) + s, (size_t)n);
+            dst->len = n;
+        }
+        return (void*)(uintptr_t)nb;
+    }
+    return (void*)(uintptr_t)taut_list_slice((int64_t)(uintptr_t)obj_ptr, start, end);
+}
+
+// H10 Lexical Scoped FFI zero-copy data pointer views
+void* kova_taut_bytes_data_ptr(void* obj_ptr) {
+    TautObj* o = (TautObj*)obj_ptr;
+    return o ? (void*)o->fields : NULL;
+}
+
+void* kova_taut_text_cstr_ptr(void* obj_ptr) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return (void*)"";
+    char* buf = (char*)malloc((size_t)o->len + 1);
+    if (!buf) return (void*)"";
+    if (o->len > 0) memcpy(buf, (const void*)o->fields, (size_t)o->len);
+    buf[o->len] = '\0';
+    return (void*)buf;
+}
+
+void* kova_taut_list_data_ptr(void* obj_ptr) {
+    TautObj* o = (TautObj*)obj_ptr;
+    return o ? (void*)o->fields : NULL;
+}
+
+// Bytes multi-width LE/BE helpers & List pop/clear
+void* kova_taut_bytes_push_u16_le(void* b, int64_t v) {
+    return (void*)(uintptr_t)taut_bytes_push_u16_le((int64_t)(uintptr_t)b, v);
+}
+void* kova_taut_bytes_push_u64_le(void* b, int64_t v) {
+    return (void*)(uintptr_t)taut_bytes_push_u64_le((int64_t)(uintptr_t)b, v);
+}
+void* kova_taut_bytes_write_u16_le(void* b, int64_t off, int64_t v) {
+    return (void*)(uintptr_t)taut_bytes_write_u16_le((int64_t)(uintptr_t)b, off, v);
+}
+void* kova_taut_bytes_write_u32_le(void* b, int64_t off, int64_t v) {
+    return (void*)(uintptr_t)taut_bytes_write_u32_le((int64_t)(uintptr_t)b, off, v);
+}
+void* kova_taut_bytes_write_u64_le(void* b, int64_t off, int64_t v) {
+    return (void*)(uintptr_t)taut_bytes_write_u64_le((int64_t)(uintptr_t)b, off, v);
+}
+int64_t kova_taut_bytes_read_u16_le(void* b, int64_t off) {
+    return taut_bytes_read_u16_le((int64_t)(uintptr_t)b, off);
+}
+int64_t kova_taut_bytes_read_u64_le(void* b, int64_t off) {
+    return taut_bytes_read_u64_le((int64_t)(uintptr_t)b, off);
+}
+
+void* kova_taut_list_pop_shrink(void* obj_ptr) {
+    return (void*)(uintptr_t)taut_list_pop_shrink((int64_t)(uintptr_t)obj_ptr);
+}
+
+int64_t kova_taut_list_last_i64(void* obj_ptr) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o || o->len <= 0) return 0;
+    return o->fields[o->len - 1];
+}
+
+void* kova_taut_list_clear(void* obj_ptr) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return obj_ptr;
+    if (o->tag == 10) return (void*)(uintptr_t)taut_bytes_new(0);
+    return (void*)(uintptr_t)taut_rc_alloc(4, 0);
+}
+
+// Perceus RC explicit inc/dec bridge hooks
+void kova_taut_rc_inc(void* obj_ptr) {
+    if (obj_ptr) taut_rc_inc((int64_t)(uintptr_t)obj_ptr);
+}
+
+void kova_taut_rc_dec(void* obj_ptr) {
+    if (obj_ptr) taut_rc_dec((int64_t)(uintptr_t)obj_ptr);
+}
+
+// SIMD 16-byte compare mask bridge
+int64_t taut_simd_bytes_cmpeq_mask16(int64_t buf, int64_t off, int64_t target) {
+    if (buf == 0 || off < 0) return 0;
+    TautObj* hdr = (TautObj*)(uintptr_t)buf;
+    int64_t len = hdr->len > 0 ? hdr->len : 0;
+    if (off > len || (len - off) < 16) return 0;
+    const uint8_t* p = ((const uint8_t*)hdr->fields) + (size_t)off;
+    uint8_t t = (uint8_t)((uint64_t)target & 0xFFu);
+    int64_t mask = 0;
+    for (int i = 0; i < 16; i++) {
+        if (p[i] == t) mask |= (1LL << i);
+    }
+    return mask;
+}
 "#;
 
 fn build_c_entry_stub(
@@ -732,19 +972,33 @@ fn build_c_entry_stub(
 }
 
 fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v2.o");
+    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v3.o");
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }
     let tmp_c = unique_temp_path("kova_rt_bridge", "c");
     let tmp_o = unique_temp_path("kova_rt_bridge", "o");
     let base_rt = crate::llvm_aot_rt::taut_aot_runtime_c();
-    let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
-    let mut full_c = String::with_capacity(base_rt.len() + portable.len() + KOVA_TAUT_RT_BRIDGE_EXT_C.len() + 128);
+    let sys_core = crate::llvm_runtime::taut_aot_systems_core_c();
+    let sync_c = crate::llvm_runtime::TAUT_AOT_SYNC_C;
+    let net_c = crate::llvm_runtime::TAUT_AOT_NET_C;
+    let os_c = crate::llvm_aot_rt::TAUT_AOT_OS_C;
+    let mut full_c = String::with_capacity(
+        base_rt.len()
+            + sys_core.len()
+            + sync_c.len()
+            + net_c.len()
+            + os_c.len()
+            + KOVA_TAUT_RT_BRIDGE_EXT_C.len()
+            + 256,
+    );
+    full_c.push_str("#define TAUT_THREAD_SAFE 1\n#define TAUT_USE_SYNC 1\n");
     full_c.push_str(base_rt);
-    full_c.push_str("\n#undef TAUT_PORTABLE_CORE_INCLUDED\n#define TAUT_PORTABLE_SYSTEMS 1\n");
-    full_c.push_str(portable);
-    full_c.push_str("\n#undef TAUT_PORTABLE_SYSTEMS\n");
+    full_c.push_str("\n#undef TAUT_PORTABLE_CORE_INCLUDED\n");
+    full_c.push_str(sys_core);
+    full_c.push_str(sync_c);
+    full_c.push_str(net_c);
+    full_c.push_str(os_c);
     full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
     fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
     let out = Command::new("cc")
