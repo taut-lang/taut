@@ -1,6 +1,6 @@
 use super::*;
 
-impl Parser {
+impl<'a> Parser<'a> {
     pub(super) fn parse_expr(&mut self) -> Result<Expr, ParseError> {
         self.parse_implies()
     }
@@ -1609,18 +1609,25 @@ impl Parser {
                          id: Default::default() });
                     } else {
                         self.expect(TokenKind::LBrace)?;
+                        self.quote_items_depth += 1;
                         let mut qitems = Vec::new();
-                        loop {
+                        let res = loop {
                             self.skip_newlines();
                             if self.peek().kind == TokenKind::RBrace {
                                 let end = self.bump().span;
-                                return Ok(Expr {
+                                break Ok(Expr {
                                     kind: ExprKind::QuoteItems(qitems),
                                     span: start.merge(end),
-                                 id: Default::default() });
+                                    id: Default::default(),
+                                });
                             }
-                            qitems.extend(self.parse_items()?);
-                        }
+                            match self.parse_items() {
+                                Ok(its) => qitems.extend(its),
+                                Err(e) => break Err(e),
+                            }
+                        };
+                        self.quote_items_depth -= 1;
+                        return res;
                     }
                 }
                 // First-class verification quantifiers:
@@ -2317,10 +2324,12 @@ impl Parser {
                     t.span.file_id = span.file_id;
                 }
                 let mut sub_parser = Parser {
+                    src: self.src,
                     tokens: inner_toks,
                     pos: 0,
                     no_struct_lit: false,
                     paren_depth: 0,
+                    quote_items_depth: 0,
                     recover: false,
                     errors: Vec::new(),
                 };

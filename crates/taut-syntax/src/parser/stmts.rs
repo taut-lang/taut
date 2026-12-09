@@ -1,6 +1,6 @@
 use super::*;
 
-impl Parser {
+impl<'a> Parser<'a> {
     pub(super) fn parse_block(&mut self) -> Result<Block, ParseError> {
         let start = self.expect(TokenKind::LBrace)?.span;
         let mut stmts = Vec::new();

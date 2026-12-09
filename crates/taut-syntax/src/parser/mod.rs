@@ -24,10 +24,12 @@ pub fn parse(src: &str) -> Result<Program, ParseError> {
 pub fn parse_with_file_id(src: &str, file_id: u32) -> Result<Program, ParseError> {
     let tokens = lex_with_file_id(src, file_id)?;
     let mut parser = Parser {
+        src,
         tokens,
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        quote_items_depth: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -61,10 +63,12 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
         }
     };
     let mut parser = Parser {
+        src,
         tokens,
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        quote_items_depth: 0,
         recover: true,
         errors: Vec::new(),
     };
@@ -97,10 +101,12 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
 pub fn parse_expr_str(src: &str, file_id: u32) -> Result<Expr, ParseError> {
     let tokens = lex_with_file_id(src, file_id)?;
     let mut parser = Parser {
+        src,
         tokens,
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        quote_items_depth: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -111,10 +117,12 @@ pub fn parse_expr_str(src: &str, file_id: u32) -> Result<Expr, ParseError> {
 pub fn parse_type_str(src: &str, file_id: u32) -> Result<TypeExpr, ParseError> {
     let tokens = lex_with_file_id(src, file_id)?;
     let mut parser = Parser {
+        src,
         tokens,
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        quote_items_depth: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -135,16 +143,65 @@ fn expr_to_dotted_name(expr: &Expr) -> Option<String> {
     }
 }
 
-struct Parser {
+struct Parser<'a> {
+    src: &'a str,
     tokens: Vec<Token>,
     pos: usize,
     no_struct_lit: bool,
     paren_depth: usize,
+    quote_items_depth: usize,
     recover: bool,
     errors: Vec<ParseError>,
 }
 
-impl Parser {
+impl<'a> Parser<'a> {
+    /// Parses a declaration identifier, or — when inside `quote items { ... }` — an explicit
+    /// `unquote_ident(<expr>)` splice in declaration name position (e.g.
+    /// `pub pure fn unquote_ident(nm)(x Int) Int`). When `require_following_open` is true (`fn`),
+    /// only consumes `unquote_ident(...)` if immediately followed by `(` or `[`, preserving
+    /// literal `fn unquote_ident(x Int)` declarations.
+    pub(super) fn parse_decl_name(
+        &mut self,
+        require_following_open: bool,
+    ) -> Result<(String, Span), ParseError> {
+        if self.quote_items_depth > 0
+            && matches!(&self.peek().kind, TokenKind::Ident(s) if s == "unquote_ident")
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::LParen)
+            )
+        {
+            let saved_pos = self.pos;
+            let start_span = self.bump().span;
+            self.bump(); // `(`
+            self.paren_depth += 1;
+            self.skip_newlines();
+            let expr_res = self.parse_expr();
+            self.skip_newlines();
+            let end_res = expr_res.and_then(|expr| {
+                let end = self.expect(TokenKind::RParen)?.span;
+                Ok((expr, end))
+            });
+            self.paren_depth -= 1;
+            if let Ok((expr, end)) = end_res {
+                let ok_follow = !require_following_open
+                    || matches!(self.peek().kind, TokenKind::LParen | TokenKind::LBracket);
+                if ok_follow {
+                    let raw = self
+                        .src
+                        .get(expr.span.start..expr.span.end)
+                        .unwrap_or("")
+                        .trim();
+                    return Ok((
+                        format!("{}{}", crate::UNQUOTE_IDENT_NAME_PREFIX, raw),
+                        start_span.merge(end),
+                    ));
+                }
+            }
+            self.pos = saved_pos;
+        }
+        self.expect_ident()
+    }
     fn sync_to_stmt_end(&mut self) {
         let mut brace_depth = 0usize;
         if self.peek().kind != TokenKind::Eof && self.peek().kind != TokenKind::RBrace {

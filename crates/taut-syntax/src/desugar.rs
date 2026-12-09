@@ -19,6 +19,16 @@ use crate::span::Span;
 /// Generic templates (`type_params` non-empty) may legitimately defer `comptime if`/`comptime for`
 /// until monomorphization (`eval_comptime_in_fn`); every top-level item and every concrete
 /// function/method/const/record MUST be 100% free of macro/comptime/RecordUpdate nodes.
+fn check_decl_name_closed(kind: &str, name: &str, span: Span) -> Result<(), String> {
+    if name.starts_with(crate::UNQUOTE_IDENT_NAME_PREFIX) {
+        return Err(format!(
+            "post-expansion closure violation: unresolved `unquote_ident(...)` on {} `{}` leaked at {}",
+            kind, name, span
+        ));
+    }
+    Ok(())
+}
+
 pub fn assert_post_expansion_closed(program: &Program) -> Result<(), String> {
     for item in &program.items {
         match item {
@@ -40,31 +50,45 @@ pub fn assert_post_expansion_closed(program: &Program) -> Result<(), String> {
                     blk.span
                 ));
             }
-            Item::Fn(f) if f.type_params.is_empty() => {
-                check_fn_closed(f, &f.name)?;
+            Item::Fn(f) => {
+                check_decl_name_closed("fn", &f.name, f.span)?;
+                if f.type_params.is_empty() {
+                    check_fn_closed(f, &f.name)?;
+                }
             }
-            Item::Impl(imp) if imp.type_params.is_empty() => {
+            Item::Impl(imp) => {
                 for m in &imp.methods {
-                    if m.type_params.is_empty() {
+                    check_decl_name_closed("method", &m.name, m.span)?;
+                    if imp.type_params.is_empty() && m.type_params.is_empty() {
                         check_fn_closed(m, &format!("{}::{}", imp.target_ty.display_name(), m.name))?;
                     }
                 }
             }
             Item::Const(c) => {
+                check_decl_name_closed("const", &c.name, c.span)?;
                 check_expr_closed(&c.value, &format!("const {}", c.name))?;
             }
-            Item::Record(r) if r.type_params.is_empty() => {
-                for f in &r.fields {
-                    if let Some(d) = &f.default {
-                        check_expr_closed(d, &format!("record {}.{}", r.name, f.name))?;
+            Item::Record(r) => {
+                check_decl_name_closed("record", &r.name, r.span)?;
+                if r.type_params.is_empty() {
+                    for f in &r.fields {
+                        if let Some(d) = &f.default {
+                            check_expr_closed(d, &format!("record {}.{}", r.name, f.name))?;
+                        }
+                        if let Some(p) = &f.predicate {
+                            check_expr_closed(p, &format!("record {}.{} where", r.name, f.name))?;
+                        }
                     }
-                    if let Some(p) = &f.predicate {
-                        check_expr_closed(p, &format!("record {}.{} where", r.name, f.name))?;
+                    for p in &r.where_clauses {
+                        check_expr_closed(p, &format!("record {} where", r.name))?;
                     }
                 }
-                for p in &r.where_clauses {
-                    check_expr_closed(p, &format!("record {} where", r.name))?;
-                }
+            }
+            Item::Enum(e) => {
+                check_decl_name_closed("enum", &e.name, e.span)?;
+            }
+            Item::TypeAlias(ta) => {
+                check_decl_name_closed("type", &ta.name, ta.span)?;
             }
             _ => {}
         }

@@ -271,9 +271,13 @@ pub fn main() Int { let tmp = 40; add_one!(tmp) }</code></pre>
         </div>
         <div class="syntax-entry" id="generators">
           <h3><a href="#generators">Generating expressions and declarations</a></h3>
-          <pre><code>comptime fn answer() Text { "pub fn generated() Int { 42 }" }
-answer!()</code></pre>
-          <p>At item scope a generator or comptime block can return Text or a list of source strings. The compiler parses those strings as declarations. In expressions, a typed generator can inspect argument TypeInfo and return a source template such as "$0 + 1". The expander substitutes printed argument text and reparses the expression. Repeating a placeholder can evaluate the argument more than once.</p>
+          <pre><code>comptime fn emit_adder(nm Text, bias Int) Any {
+    quote items {
+        pub pure fn unquote_ident(nm)(x Int) Int { x + unquote(bias) }
+    }
+}
+comptime { emit_adder("add_ten", 10) }</code></pre>
+          <p>Inside <code>quote items { ... }</code>, use <code>unquote_ident(expr)</code> directly in <code>fn</code>, <code>const</code>, <code>record</code>, <code>enum</code>, or <code>type</code> declaration names (validated fail-closed against lexer rules; legacy <code>let __unquote_fn = nm</code> remains supported) and <code>unquote(val)</code> for values. Self-contained <code>comptime { ... }</code> blocks expand in Stage 1 so generated <code>pub</code> items are exported across modules; generators may also return <code>Text</code> or a list of source strings.</p>
         </div>
         <div class="syntax-entry" id="attributes">
           <h3><a href="#attributes">Importable domain attributes and metaprogramming</a></h3>

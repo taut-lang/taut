@@ -27,7 +27,26 @@ pub macro gen_answer() {
 }
 ```
 
-**已实现的绑定与片段规则。** 每次展开都为模板引入的局部变量、模式绑定和循环变量分配唯一展开标识，再执行 `unquote(x)` 与形参替换；因此模板局部变量绝不捕获调用方绑定，嵌套展开（如 `add_one_quoted!(add_one_quoted!(tmp))`）互不冲突。`quote expr` 用于表达式位置，`quote items`（及别名 `quote decl`）用于顶层声明位置；混用片段类别会在编译期报错 `fragment kind mismatch`。需要单次求值有副作用的入参时，在 `quote expr` 中先 `let val = unquote(x)` 再复用 `val`。
+**已实现的绑定与片段规则。** 每次展开都为模板引入的局部变量、模式绑定和循环变量分配唯一展开标识，再执行 `unquote(x)` 与形参替换；因此模板局部变量绝不捕获调用方绑定，嵌套展开（如 `add_one_quoted!(add_one_quoted!(tmp))`）互不冲突。`quote expr` 用于表达式位置，`quote items` 用于顶层声明位置；混用片段类别会在编译期报错 `fragment kind mismatch`。需要单次求值有副作用的入参时，在 `quote expr` 中先 `let val = unquote(x)` 再复用 `val`。
+
+### 1.1 `quote items` 动态声明命名：`unquote_ident(expr)` 与跨模块 Stage-1 展开
+
+在 `comptime fn` 或声明式 `macro` 的 `quote items { ... }` 块中，可直接在 `fn`、`const`、`record`、`enum`、`type` 的声明名称位置（以及表达式标识符位置）使用 `unquote_ident(expr)` 动态拼接标识符，编译器会按词法规则严格校验结果为合法非关键字标识符（拒绝空串、关键字或非法字符），并在 Stage-1 包内前置展开阶段将自包含 `comptime { ... }` 生成的 `pub` 声明自动导出给跨模块调用方：
+
+```taut
+comptime fn emit_adder(nm Text, delta Int) Any {
+    quote items {
+        pub pure fn unquote_ident(nm)(x Int) Int {
+            x + unquote(delta)
+        }
+    }
+}
+comptime { emit_adder("add_ten", 10) }
+
+pub pure fn use_generated() Int { add_ten(32) }
+```
+
+> 兼容说明：早期代码采用的 `let __unquote_fn = nm; pub pure fn __unquote_fn(...)` 约定仍保持兼容，但新代码推荐直接使用显式且支持任意表达式（如 `unquote_ident("enc_" ++ op)`）的 `unquote_ident(expr)` 语法。
 
 ## 2. 泛型精化复用接口约束
 

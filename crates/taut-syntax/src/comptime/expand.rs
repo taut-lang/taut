@@ -747,6 +747,45 @@ fn expand_local_top_level_macro(
     expand_top_level_macro(ctx, name, args, span).map(Some)
 }
 
+/// Resolves `$unquote_ident$<expr>` declaration names inside a declarative `macro` returning
+/// `quote items { ... }` (supports both bare identifier args `def_fn!(foo)` and `Text` expressions
+/// like `def_fn!("enc_" ++ "add")`), validating the resulting identifier fail-closed.
+fn resolve_macro_decl_name(
+    ctx: &ComptimeContext,
+    name: &mut String,
+    subst: &BTreeMap<String, Expr>,
+    span: Span,
+) -> Result<(), String> {
+    let Some(expr_src) = name.strip_prefix(crate::UNQUOTE_IDENT_NAME_PREFIX) else {
+        return Ok(());
+    };
+    let mut expr = parse_expr_str(expr_src, span.file_id).map_err(|e| {
+        format!(
+            "invalid expression `{}` inside `unquote_ident(...)`: {}",
+            expr_src, e.message
+        )
+    })?;
+    subst_expr_params(&mut expr, subst);
+    let resolved = if let ExprKind::Ident(id) = &expr.kind {
+        id.clone()
+    } else {
+        let mut eval = Evaluator::new(ctx);
+        let val = eval.eval_expr(&expr)?;
+        match val {
+            CtVal::Text(s) => s,
+            other => {
+                return Err(format!(
+                    "`unquote_ident(...)` expects Text or identifier argument, got {:?}",
+                    other
+                ));
+            }
+        }
+    };
+    eval::validate_unquote_ident(&resolved)?;
+    *name = resolved;
+    Ok(())
+}
+
 pub(super) fn expand_top_level_macro(
     ctx: &ComptimeContext,
     name: &str,
@@ -787,10 +826,35 @@ pub(super) fn expand_top_level_macro(
                 let hyg_id = HYGIENE_COUNTER.fetch_add(1, Ordering::Relaxed);
                 let param_set: BTreeSet<String> = mdecl.params.iter().cloned().collect();
                 for it in &mut out_items {
-                    if let Item::Fn(f) = it {
-                        let mut renames = BTreeMap::new();
-                        hygienize_block(&mut f.body, &param_set, &mut renames, hyg_id);
-                        subst_block_params(&mut f.body, &subst);
+                    match it {
+                        Item::Fn(f) => {
+                            resolve_macro_decl_name(ctx, &mut f.name, &subst, f.span)?;
+                            let mut renames = BTreeMap::new();
+                            hygienize_block(&mut f.body, &param_set, &mut renames, hyg_id);
+                            subst_block_params(&mut f.body, &subst);
+                        }
+                        Item::Impl(imp) => {
+                            for m in &mut imp.methods {
+                                resolve_macro_decl_name(ctx, &mut m.name, &subst, m.span)?;
+                                let mut renames = BTreeMap::new();
+                                hygienize_block(&mut m.body, &param_set, &mut renames, hyg_id);
+                                subst_block_params(&mut m.body, &subst);
+                            }
+                        }
+                        Item::Const(c) => {
+                            resolve_macro_decl_name(ctx, &mut c.name, &subst, c.span)?;
+                            subst_expr_params(&mut c.value, &subst);
+                        }
+                        Item::Record(r) => {
+                            resolve_macro_decl_name(ctx, &mut r.name, &subst, r.span)?;
+                        }
+                        Item::Enum(e) => {
+                            resolve_macro_decl_name(ctx, &mut e.name, &subst, e.span)?;
+                        }
+                        Item::TypeAlias(ta) => {
+                            resolve_macro_decl_name(ctx, &mut ta.name, &subst, ta.span)?;
+                        }
+                        _ => {}
                     }
                 }
                 return Ok(out_items);

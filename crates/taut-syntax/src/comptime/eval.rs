@@ -1,4 +1,30 @@
 use super::*;
+use crate::lexer::TokenKind;
+
+/// Validates that a string produced by `unquote_ident(...)` or `__unquote_*` is a single,
+/// non-keyword Taut identifier according to the canonical lexer (fail-closed against AST injection).
+pub(super) fn validate_unquote_ident(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("`unquote_ident(...)` cannot produce an empty identifier".into());
+    }
+    let toks = crate::lexer::lex_with_file_id(name, 0).map_err(|e| {
+        format!(
+            "invalid identifier `{}` produced by `unquote_ident(...)`: {}",
+            name, e.message
+        )
+    })?;
+    if toks.len() == 2
+        && matches!(&toks[0].kind, TokenKind::Ident(id) if id == name)
+        && toks[1].kind == TokenKind::Eof
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid identifier `{}` produced by `unquote_ident(...)` (must be a single non-keyword Taut identifier)",
+            name
+        ))
+    }
+}
 
 // =========================================================================
 // Pure Taut Compile-Time Evaluator
@@ -576,6 +602,7 @@ impl<'a> Evaluator<'a> {
                 Ok(())
             }
             Item::Record(r) => {
+                self.splice_quoted_name(&mut r.name, env, r.span)?;
                 for f in &mut r.fields {
                     self.splice_quoted_type(&mut f.ty, env)?;
                     if let Some(p) = &mut f.predicate {
@@ -590,11 +617,22 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(())
             }
+            Item::Enum(e) => {
+                self.splice_quoted_name(&mut e.name, env, e.span)?;
+                for v in &mut e.variants {
+                    for f in &mut v.fields {
+                        self.splice_quoted_type(&mut f.ty, env)?;
+                    }
+                }
+                Ok(())
+            }
             Item::Const(c) => {
+                self.splice_quoted_name(&mut c.name, env, c.span)?;
                 self.splice_quoted_type(&mut c.ty, env)?;
                 self.splice_quoted_expr(&mut c.value, env)
             }
             Item::TypeAlias(ta) => {
+                self.splice_quoted_name(&mut ta.name, env, ta.span)?;
                 self.splice_quoted_type(&mut ta.base, env)?;
                 if let Some(p) = &mut ta.predicate {
                     self.splice_quoted_expr(p, env)?;
@@ -605,16 +643,40 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    pub(super) fn splice_quoted_name(
+        &mut self,
+        name: &mut String,
+        env: &mut BTreeMap<String, CtVal>,
+        span: Span,
+    ) -> Result<(), Flow> {
+        if let Some(expr_src) = name.strip_prefix(crate::UNQUOTE_IDENT_NAME_PREFIX) {
+            let expr = parse_expr_str(expr_src, span.file_id).map_err(|e| {
+                Flow::Err(format!(
+                    "invalid expression `{}` inside `unquote_ident(...)`: {}",
+                    expr_src, e.message
+                ))
+            })?;
+            let val = self.eval_expr_env(&expr, env)?;
+            let resolved = expect_text(&val)?;
+            validate_unquote_ident(&resolved).map_err(Flow::Err)?;
+            *name = resolved;
+            return Ok(());
+        }
+        if name.starts_with("__unquote_")
+            && let Some(CtVal::Text(n)) = env.get(name.as_str())
+        {
+            validate_unquote_ident(n).map_err(Flow::Err)?;
+            *name = n.clone();
+        }
+        Ok(())
+    }
+
     pub(super) fn splice_quoted_fn(
         &mut self,
         f: &mut FnDecl,
         env: &mut BTreeMap<String, CtVal>,
     ) -> Result<(), Flow> {
-        if let Some(CtVal::Text(n)) = env.get(&f.name) {
-            if f.name.starts_with("__unquote_") {
-                f.name = n.clone();
-            }
-        }
+        self.splice_quoted_name(&mut f.name, env, f.span)?;
         for p in &mut f.params {
             self.splice_quoted_type(&mut p.ty, env)?;
             if let Some(pred) = &mut p.predicate {
@@ -860,6 +922,7 @@ impl<'a> Evaluator<'a> {
                 }
                 if fname == "unquote_ident" && args.len() == 1 {
                     let name = expect_text(&self.eval_expr_env(&args[0].value, env)?)?;
+                    validate_unquote_ident(&name).map_err(Flow::Err)?;
                     *expr = Expr {
                         kind: ExprKind::Ident(name),
                         span: sp,
