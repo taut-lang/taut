@@ -493,3 +493,183 @@ fn cross_module_same_package_pub_fn_isolation_and_unqualified_ambiguity_e0202() 
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn cross_module_pub_fn_edge_cases_pkg_rename_preload_private_and_facade() {
+    let pid = std::process::id();
+
+    // Case A: Directory package gets `pkg_renames` due to external package collision,
+    // then a subsequent `import backend.macho` file import MUST see the mangled target!
+    {
+        let base = std::env::temp_dir().join(format!("taut_cm_edge_a_{}", pid));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("ir")).unwrap();
+        fs::create_dir_all(base.join("backend")).unwrap();
+        fs::write(base.join("taut.toml"), "[package]\nname = \"ea\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(base.join("ir/foo.taut"), "pub pure fn emit(x Int) Int { x + 100 }\n").unwrap();
+        fs::write(base.join("backend/macho.taut"), "pub pure fn emit(x Int) Int { x + 200 }\n").unwrap();
+        fs::write(base.join("backend/other.taut"), "pub pure fn ping() Int { 1 }\n").unwrap();
+        fs::write(
+            base.join("main.taut"),
+            "import ir.foo\nimport backend\nimport backend.macho\n\npub fn main() Int {\n    foo.emit(1) * 1000000 + backend.emit(1) * 1000 + macho.emit(1)\n}\n",
+        ).unwrap();
+        let prog = load_package(&base.join("main.taut"), LoadMode::Production).expect("load A");
+        let rep = check_program(&prog);
+        assert!(rep.ok, "Case A verify failed: {:?}", rep.diagnostics);
+        {
+            let _guard = PERCEUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            taut_rt::perceus::reset_stats();
+            let jit = JitProgram::compile(&prog).expect("JIT A");
+            assert_eq!(jit.call_0("main").expect("run A"), 101_201_201);
+            assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // Case B: Preloading one or both colliding sibling files BEFORE `import backend`
+    // MUST still fail closed with E0202 on `backend.emit(...)` and sibling unqualified `emit(...)`,
+    // while qualified `exe_macho.emit` / `exe_elf.emit` succeed!
+    {
+        let base = std::env::temp_dir().join(format!("taut_cm_edge_b_{}", pid));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("backend")).unwrap();
+        fs::write(base.join("taut.toml"), "[package]\nname = \"eb\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(base.join("backend/exe_macho.taut"), "pub pure fn emit(x Int) Int { x + 100 }\n").unwrap();
+        fs::write(
+            base.join("backend/exe_elf.taut"),
+            "pub pure fn emit(x Int) Int { x + 200 }\npub pure fn run_elf(x Int) Int { emit(x) }\n",
+        ).unwrap();
+
+        // B1: 1 preloaded file + dir import -> backend.emit fails closed E0202
+        fs::write(
+            base.join("main.taut"),
+            "import backend.exe_macho\nimport backend\n\npub fn main() Int { exe_macho.emit(1) + backend.emit(1) }\n",
+        ).unwrap();
+        let p = load_package(&base.join("main.taut"), LoadMode::Production).expect("load B1");
+        let r = check_program(&p);
+        assert!(
+            !r.ok && r.diagnostics.iter().any(|d| d.code == "E0202"),
+            "Case B1 expected E0202, got: {:?}",
+            r.diagnostics
+        );
+
+        // B2: 2 preloaded files + dir import -> backend.emit fails closed E0202
+        fs::write(
+            base.join("main.taut"),
+            "import backend.exe_macho\nimport backend.exe_elf\nimport backend\n\npub fn main() Int { backend.emit(1) }\n",
+        ).unwrap();
+        let p = load_package(&base.join("main.taut"), LoadMode::Production).expect("load B2");
+        let r = check_program(&p);
+        assert!(
+            !r.ok && r.diagnostics.iter().any(|d| d.code == "E0202"),
+            "Case B2 expected E0202, got: {:?}",
+            r.diagnostics
+        );
+
+        // B3: 1 preloaded file + dir import + qualified calls succeed
+        fs::write(
+            base.join("main.taut"),
+            "import backend.exe_macho\nimport backend\nimport backend.exe_elf\n\npub fn main() Int {\n    exe_macho.emit(1) * 1000000 + exe_elf.emit(1) * 1000 + backend.run_elf(1)\n}\n",
+        ).unwrap();
+        let p = load_package(&base.join("main.taut"), LoadMode::Production).expect("load B3");
+        let r = check_program(&p);
+        assert!(r.ok, "Case B3 verify failed: {:?}", r.diagnostics);
+        {
+            let _guard = PERCEUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            taut_rt::perceus::reset_stats();
+            let jit = JitProgram::compile(&p).expect("JIT B3");
+            assert_eq!(jit.call_0("main").expect("run B3"), 101_201_201);
+            assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+        }
+
+        // B4: 1 preloaded file + dir import + third sibling unqualified `emit(1)` -> E0202
+        fs::write(base.join("backend/exe_link.taut"), "pub pure fn bad() Int { emit(1) }\n").unwrap();
+        fs::write(
+            base.join("main.taut"),
+            "import backend.exe_macho\nimport backend\n\npub fn main() Int { exe_macho.emit(1) + backend.bad() }\n",
+        ).unwrap();
+        let p = load_package(&base.join("main.taut"), LoadMode::Production).expect("load B4");
+        let r = check_program(&p);
+        assert!(
+            !r.ok && r.diagnostics.iter().any(|d| d.code == "E0202"),
+            "Case B4 expected E0202, got: {:?}",
+            r.diagnostics
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // Case C: 1 `pub fn` + 1 private sibling `fn` with same signature -> sole `pub fn` stays
+    // cleanly exported as `backend.emit` and unqualified sibling calls resolve to it!
+    {
+        let base = std::env::temp_dir().join(format!("taut_cm_edge_c_{}", pid));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("backend")).unwrap();
+        fs::write(base.join("taut.toml"), "[package]\nname = \"ec\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(base.join("backend/exe_macho.taut"), "pub pure fn emit(x Int) Int { x + 100 }\n").unwrap();
+        fs::write(
+            base.join("backend/exe_elf.taut"),
+            "pure fn emit(x Int) Int { x + 200 }\npub pure fn run_elf(x Int) Int { emit(x) }\n",
+        ).unwrap();
+        fs::write(
+            base.join("backend/exe_link.taut"),
+            "pub pure fn via_unqual(x Int) Int { emit(x) }\n",
+        ).unwrap();
+        fs::write(
+            base.join("main.taut"),
+            "import backend\n\npub fn main() Int {\n    backend.emit(1) * 1000000 + backend.run_elf(1) * 1000 + backend.via_unqual(1)\n}\n",
+        ).unwrap();
+        let prog = load_package(&base.join("main.taut"), LoadMode::Production).expect("load C");
+        let rep = check_program(&prog);
+        assert!(rep.ok, "Case C verify failed: {:?}", rep.diagnostics);
+        {
+            let _guard = PERCEUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            taut_rt::perceus::reset_stats();
+            let jit = JitProgram::compile(&prog).expect("JIT C");
+            assert_eq!(jit.call_0("main").expect("run C"), 101_201_101);
+            assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // Case D: `pub import` facade re-exporting a colliding sibling resolves cleanly via
+    // `facade.emit` and aliased `backend.macho_emit`, without unmasking `backend.emit` ambiguity!
+    {
+        let base = std::env::temp_dir().join(format!("taut_cm_edge_d_{}", pid));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("backend")).unwrap();
+        fs::write(base.join("taut.toml"), "[package]\nname = \"ed\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(base.join("backend/exe_macho.taut"), "pub pure fn emit(x Int) Int { x + 100 }\n").unwrap();
+        fs::write(base.join("backend/exe_elf.taut"), "pub pure fn emit(x Int) Int { x + 200 }\n").unwrap();
+        fs::write(
+            base.join("backend/facade.taut"),
+            "pub import backend.exe_macho\npub import backend.exe_macho.emit as macho_emit\n",
+        ).unwrap();
+        fs::write(
+            base.join("main.taut"),
+            "import backend\nimport backend.facade\nimport backend.exe_elf\n\npub fn main() Int {\n    facade.emit(1) * 1000000 + exe_elf.emit(1) * 1000 + backend.macho_emit(1)\n}\n",
+        ).unwrap();
+        let prog = load_package(&base.join("main.taut"), LoadMode::Production).expect("load D1");
+        let rep = check_program(&prog);
+        assert!(rep.ok, "Case D1 verify failed: {:?}", rep.diagnostics);
+        {
+            let _guard = PERCEUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            taut_rt::perceus::reset_stats();
+            let jit = JitProgram::compile(&prog).expect("JIT D1");
+            assert_eq!(jit.call_0("main").expect("run D1"), 101_201_101);
+            assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+        }
+
+        fs::write(
+            base.join("main.taut"),
+            "import backend\n\npub fn main() Int { backend.emit(1) }\n",
+        ).unwrap();
+        let ambig_p = load_package(&base.join("main.taut"), LoadMode::Production).expect("load D2");
+        let ambig_r = check_program(&ambig_p);
+        assert!(
+            !ambig_r.ok && ambig_r.diagnostics.iter().any(|d| d.code == "E0202"),
+            "Case D2 expected E0202 on backend.emit, got: {:?}",
+            ambig_r.diagnostics
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+}
