@@ -170,20 +170,35 @@
   - `std/ffi/ffi.taut` exposes lexical-scoped zero-copy slice bridges (`with_bytes_slice`, `with_text_cstr`, and typed `with_list_*_slice`) yielding `(Ptr[T], Int)` strictly inside the callback body.
   - Returning or capturing the raw pointer outside the lexical scope is statically rejected at compile time with `E0808` (preserving `H10` firewall and MVS invariants), with identical element strides across Cranelift JIT and LLVM AOT.
 
-### D-20 · Cross-Program `std/` Proof Cache, Quiet CLI Check, Universal `--help` & Toolchain Locking
+### D-20 · Cross-Program `std/` Proof Cache, Quiet CLI Check, File-Private Scoping & Toolchain Locking
 - **Cross-Program `std/` Verification Cache & Quiet `taut check`**:
   - `crates/taut-verify/src/db.rs` caches `std/` items under program-independent `std_` keys derived from canonical per-package `std/...` file sets and `file_id`-agnostic AST/signature digests, re-anchoring `span.file_id` on cache hit across distinct user projects.
-  - `taut check` folds `std/` proof lines into a single summary line (`(+ N std/ proof(s) verified; pass --verbose-std to list)`) and filters `std/` entries from `--profile-proofs` unless `--verbose-std` is passed or the target itself resides under `std/`.
-- **Universal CLI Help & L0 OOP Push Counting-Loop Length Inference**:
+  - `taut cache warmup-std` pre-warms the persistent `std/` proof cache; `--profile-compile` prints per-phase compile timings (`parse/expand`, `verify`, `codegen`).
+  - `taut check` accepts multiple positional `.taut` files, folds `std/` proof lines into a single summary line (`(+ N std/ proof(s) verified; pass --verbose-std to list)`), filters `std/` entries from `--profile-proofs` unless `--verbose-std` is passed or the target resides under `std/`, and handles Unix `SIGPIPE` / `BrokenPipe` cleanly with zero panic.
+- **File-Private Package Scoping**:
+  - Non-`pub` `fn` and `const` declarations in multi-file packages are file-private: distinct `.taut` files in the same package directory may define private helpers with the same name without triggering `E0202`, while `pub` and `pub(pkg)` items remain package-visible.
+- **Universal CLI Help & L0 Loop Length Inference**:
   - Every `taut` subcommand accepts `-h` / `--help` and `taut help <subcommand>` (while preserving `taut run <file> --help` forwarding to user `os.args()`).
-  - `taut-verify` and `taut-prove` discharge post-loop `len(xs) == n` in `L0Fast` (with dual-verified `KernelRule::FarkasUnsat` auditing) for canonical counting loops (`while i < n { xs.push(...); i += 1 }` and `for i in 0..n { xs.push(...) }`) as well as straight-line OOP `xs.push(...)` on `List[T]` and `Bytes`.
+  - `taut-verify` and `taut-prove` discharge post-loop `len(xs) == n` in `L0Fast` (with dual-verified `KernelRule::FarkasUnsat` auditing) for canonical counting loops (`while i < n { xs.push(...); i += 1 }` and `for i in 0..n { xs.push(...) }`), monotonic lower bounds `len(xs) >= l0` inside push-only loops (discharging `NonZero` `E0430` without redundant guards), and straight-line OOP `xs.push(...)` on `List[T]` and `Bytes`.
 - **Fail-Closed `taut.toml` Toolchain Version Locking**:
   - `crates/taut-pkg` enforces `min_taut_version` and exact `taut_version` SemVer constraints declared under `[package]`, `[module]`, or `[toolchain]` fail-closed on manifest load.
 
-### D-21 · Known-Bits `BvBoundsUnsat` Disjoint Bitfields & `linear record` `inout self` Ergonomics
-- **Known-Bits Bitfield Disjointness & Narrowing Proofs**:
+### D-21 · Known-Bits `BvBoundsUnsat`, 3-Way `KernelBvOp::Sext`, Float Certs, Alethe 2.0 & `linear record` `inout self`
+- **Known-Bits Bitfield Disjointness, Pack/Unpack Invertibility & Narrowing Proofs**:
   - `L0Env` tracks a sound `(must_ones, possible_ones)` known-bits abstract domain across integer constants, bounded non-negative refinements, `<<`, `>>`, `&`, `|`, `^`, `let`/assignment bindings, and non-recursive pure bitwise helpers.
-  - Disjoint bitfield checks `(lhs & rhs) == 0`, tight bit-OR bounds (`0x8b000000 | (rm << 16) | (rn << 5) | rd`), and zero-truncation narrowing casts (`as UInt32`, etc.) discharge in `L0Fast` and certify through `KernelRule::BvBoundsUnsat` (with optional `a_mask`/`b_mask` and `KernelBvOp::Shl`, verified independently across Rust, Python, and pure Taut proof kernels).
+  - Disjoint bitfield checks `(lhs & rhs) == 0`, pack/unpack invertibility (`((a << k) | b) >> k == a`, `((a << k) | b) & ((1 << k) - 1) == b` with sound mutation invalidation), tight bit-OR bounds, two's-complement signed-immediate roundtrips `(x << s) >> s`, and zero-truncation narrowing casts discharge in `L0Fast` and certify through `KernelRule::BvBoundsUnsat` (including `a_mask`/`b_mask`, `KernelBvOp::Shl`, and `KernelBvOp::Sext`, verified in lockstep across Rust, Python, and pure Taut proof kernels).
+  - Fallible narrow integer casts (`as? UInt8`/`Int16`/`UInt32`/`UInt64`) enforce target scalar range bounds in both `taut-verify::eval_refinement_cast` and `taut-lower::lower_fallible_refinement_check`.
+- **IEEE-754 Finite Float Order-Key Certs & Expanded Zero-Solver Alethe 2.0 Replay**:
+  - Finite IEEE-754 binary64 interval comparisons certify via exact order-preserving total-order key `KernelRule::IntervalContains`.
+  - Zero-solver Alethe 2.0 replay (`taut-prove::alethe`) covers core propositional, equality/congruence (`eq_reflexive`, `eq_transitive`, `eq_congruent`), linear arithmetic (`la_generic`, `la_disequality`), implication (`implies*`), conjunction (`and`/`not_and`), and `ite` (`ite_pos1`/`ite_pos2`) rules.
 - **`linear record` + `inout self` In-Place Mutation Ergonomics**:
   - Calling an `inout self` method or `@mem.borrow` / `inout` helper on a `linear record` mutates the binding in place while keeping the resource live in both the AST linear checker and MIR CFG auditor (`crates/taut-mir/src/cfg_audit.rs`), requiring an explicit consuming call (e.g. `seal(self)`) on all exit paths.
   - Dropping an unconsumed linear resource, using/mutating it after consumption, double-consuming it, or consuming an outer linear resource inside a loop fails closed with `E0821`.
+
+### D-22 · Universal 6-Backend GPU Parity & Standalone Wasm 1.0 MVP Direct Backend
+- **6-Backend GPU Parity**:
+  - All 6 GPU shader backends (Apple Metal MSL, NVIDIA CUDA, WebGPU WGSL, Vulkan SPIR-V GLSL 460, AMD ROCm HIP, Google TPU StableHLO) provide full parity across `@gpu.kernel` compute emission, `@gpu.struct` layouts, workgroup shared memory & barriers, mixed/half precision (`Float16`, `BFloat16`, `Float32`), subgroup/warp reductions (with `gpu_target_has_subgroups()` portable shared-memory fallback), and `@gpu.graph` Horizontal/Vertical SRAM Tile Fusion.
+  - WGSL preserves exact 2-byte `BFloat16` memory representation via packed `array<u32>` (readonly), race-free `array<atomic<u32>>` CAS writes (`inout`), packed `_bf16_words` `@gpu.struct` fields, and zero-extension IEEE-754 RNE conversion helpers validated by `naga`.
+- **Standalone Wasm 1.0 MVP Direct Backend (`taut build-wasm` / `wasm_general`)**:
+  - Emits self-contained `.wasm` 1.0 MVP binaries with zero external toolchain dependencies using a Section 6 mutable `$heap_ptr` bump allocator (auto `memory.grow`) and Section 11 interned `Text` data segment.
+  - Supports all 12 scalar types (including IEEE-754 RNE `Float16` and `BFloat16`), `Record`/`RecordUpdate`/`Mutate`/`impl`/`inout`/`Bitfield`/`GenericInst`, `Enum`/`Option`/`Result`/`?`/`as?`, `Tuple`/`LetTuple`, `List`/`ArrayRepeat`/`Index`/`push`/`pop`/`len`, `Text`/`++`/`==`, exhaustive `Match` across all 11 `Pattern` forms + guards, `For` (ranges, `step`, lists, `break`/`continue`), `Defer` (LIFO), and `Phase`.

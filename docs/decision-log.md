@@ -129,4 +129,33 @@ Real-world compiler engineering probes (Kova Phase 0.5 Host Readiness Spikes 1�
    - Added a sound `(must_ones, possible_ones)` known-bits abstract domain in `L0Env` (with bounded non-recursive pure bitwise helper expansion) discharging AArch64 bitfield non-overlap `(lhs & rhs) == 0`, tight bit-OR bounds, and zero-truncation `as UInt32` narrowing in `L0Fast` with genuine `KernelRule::BvBoundsUnsat` certificates (3-way Rust + Python + Taut kernel parity, adding `a_mask`/`b_mask` and `KernelBvOp::Shl`).
    - Completed `linear record` + `inout self` ergonomics across both the AST linear checker and MIR CFG auditor (`crates/taut-mir/src/cfg_audit.rs`), preserving liveness across `inout self` / `inout` / `@mem.borrow` calls and loops while rejecting forgotten `seal()`, post-seal mutation/calls, double-seal, and loop-body consumption with `E0821`.
 
+---
+
+## 2026-12-09 · v0.4.0 Completeness Closure, Round 3 Feedback & 6-Backend GPU / Wasm Direct Expansion (PRs #167–#172, `D-20`–`D-22`)
+
+### Roadmap Waves Shipped (Zero Kova Hooks — Deferred Until Kova v1)
+1. **Wave 1 (`#167`)**: Added `taut cache warmup-std`, `--profile-compile` phase timings, and `D-19`–`D-21` completeness matrix rows + live probes (`217` open items, `0 GAP`).
+2. **Round 3 User Feedback (`#168`)**:
+   - L0 push-only loop `len(xs) >= l0` lower bound preservation (`E0430` `NonZero` without redundant guards);
+   - Multi-file package file-private `fn`/`const` scoping (`E0202`);
+   - Multi-file positional `taut check a.taut b.taut` support and Unix `SIGPIPE` / `BrokenPipe` clean exit.
+3. **Wave 2 (`#169`, `-42 PARTIALs`: `217 -> 175`)**:
+   - Closed `AST Verify` (`97.3% -> 98.6%`), `MIR Lower` (`83.0% -> 87.1%`), `MIR M5 Verify` (`77.0% -> 87.1%`, adding `Impl` methods + `Self` substitution + field type-alias refinements + Floyd-Hoare inductive `While`/`For` loops + float casts), and `LLVM TV` (`76.3% -> 90.1%`, 64 KiB handle stride, unboxed `{ i1, i64 }` `Option`, shared heap across branches/callees).
+4. **Wave 3 (`#170`)**:
+   - Added 3-way lockstep `KernelBvOp::Sext` (Rust + Python + pure-Taut reference kernel), L0Fast bitfield pack/unpack invertibility with mutation invalidation, signed-immediate `(x << s) >> s` roundtrip certification, IEEE-754 finite float interval order-key certification, 14 expanded zero-solver Alethe 2.0 replay rules, composite bitfield/`linear record` `inout self` `--deep` differential fuzz flavors, and `async_mn_scheduler × linear record inout self` zero-leak E2E.
+5. **Wave 4 (`#171`, `-65 PARTIALs`: `175 -> 110`, `D-22`)**:
+   - **GPU 6-Backend 100% FULL (`0` open GPU items)**: Added exact 2-byte packed `BFloat16` WGSL storage/atomic CAS/packed `@gpu.struct` + zero-extension IEEE-754 RNE helpers (`naga`-validated), WGSL & SPIR-V `@gpu.graph` Horizontal/Vertical SRAM Tile Fusion (`emit_tensor_graph_wgsl` & `emit_tensor_graph_spirv_glsl`), SPIR-V AST fusion & subgroup arithmetic (`GL_KHR_shader_subgroup_arithmetic`), and Apple M4 Max Metal `dense_stages.py --metal` verification.
+   - **Wasm Direct (`58.8% -> 93.0% FULL`, `106/114`)**: Decomposed `wasm_general` into `{mod,runtime,emitter,tests}.rs` with Section 6 mutable `$heap_ptr` bump allocator (auto `memory.grow`), Section 11 interned `Text`, full ADTs/Match (all 11 patterns)/`For`/`Defer`/`Mutate`/`?`/`as?`/`inout`/IEEE-754 RNE `Float16`/`BFloat16` verified live in Node V8.
+6. **Wave 5 (`#172`, `v0.4.0` Release)**:
+   - Expanded self-hosted Stage-3 MIR verifier (`examples/bootstrap/stage3/verified_core_mir.taut`) with `linear record` `inout self` mutation (`UnsealedHandle::adjust`) and known-bits disjoint bitfield pack + `KernelBvOp::Sext` signed-immediate roundtrip chokepoints, preserving bit-exact `SHA-256(Stage3) == SHA-256(Stage4)` fixed point.
+   - Updated authoritative `docs/DECISIONS.md` (`D-20`–`D-22`), synced `site/`, rebuilt local toolchain & VS Code extension, and tagged official `v0.4.0`.
+
+### Real Compiler Soundness Bugs Caught & Fixed Along the Way
+1. **MIR `__mir_assert` assumption ordering** (`mir_verify_ext.rs`, `m4_m5.rs`): proved `__mir_assert` and loop entry invariants *before* assuming them into SMT context (preventing circular self-proofs).
+2. **MIR M5 record field alias refinements** (`m4_m5.rs`): `assume_record_invariants` & `collect_record_obligations` now enforce field type-alias refinements (caught by `apps/taut-forge` `Duration.as_nanos`).
+3. **Signed `Shl`/`Shr` SMT bitvector encoding** (`taut-prove/src/smt/encode.rs`): fixed two's-complement signed 64-bit `Shl`/`Shr` encoding for negative signed immediates (`(imm << 52) >> 52`).
+4. **Stage-3 `UnsealedHandle.seal` overflow trap** (`verified_core_mir.taut`): rewrote `a + b == target_sum` to overflow-free `self.a <= self.target_sum && self.target_sum - self.a == self.b`.
+5. **Narrow integer `as?` silent truncation** (`taut-verify/src/checker/contracts.rs`, `taut-lower/src/lower_interfaces/exprs_generics.rs`): `eval_refinement_cast` and `lower_fallible_refinement_check` now enforce narrow primitive bounds (`UInt8`/`Int16`/`UInt32`/`UInt64`) before eliding runtime checks or returning `Ok(...)` (caught live by Node V8 Wasm test on `300 as? UInt8`).
+
+
 
