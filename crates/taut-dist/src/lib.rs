@@ -4,6 +4,7 @@ pub mod authority;
 pub mod channels;
 pub mod llm;
 pub mod openai_responses;
+pub mod raft_authority;
 pub mod raft_substrate;
 pub mod sandbox;
 pub mod server;
@@ -718,5 +719,117 @@ mod tests {
             rpc.requests, rpc.connects
         );
         assert!(rpc.requests >= 44);
+    }
+
+    #[tokio::test]
+    async fn wal_file_concurrent_multi_session_throughput_and_zero_contention() {
+        let tmp_db = std::env::temp_dir().join(format!(
+            "taut_dist_wal_concurrent_{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_db);
+        let _ = std::fs::remove_file(tmp_db.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(tmp_db.with_extension("sqlite-shm"));
+
+        let store = AuthorityStore::open(&tmp_db).unwrap();
+        assert!(
+            store.has_dedicated_wal_reader(),
+            "file-backed WAL store must open dedicated read-only connection"
+        );
+        let manifest = DistributedAppManifest {
+            partitioned_entities: vec!["AgentSession".into()],
+            streams: vec![],
+            views: vec![],
+            subscribers: vec![],
+        };
+        let kernel = Arc::new(UniversalSyncKernel::new(store, manifest));
+        let addr = server::serve_http_with_config(
+            kernel.clone(),
+            "127.0.0.1:0",
+            server::ServerConfig {
+                enable_builtin_worker: false,
+                auth_token: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let mut handles = Vec::new();
+        for s_idx in 0..8usize {
+            let addr_c = addr.clone();
+            handles.push(tokio::spawn(async move {
+                let sid = format!("sess_{}", s_idx);
+                let mut rpc = worker::HttpRpcClient::new(&addr_c, None);
+                let (c1, _) = rpc
+                    .call(
+                        "POST",
+                        &format!("/api/sessions/{}/send", sid),
+                        &serde_json::json!({"client_msg_id": format!("m_{}", s_idx), "text": format!("job {}", s_idx)}).to_string(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(c1, 200);
+
+                let (c2, claim_body) = rpc
+                    .call(
+                        "POST",
+                        "/rpc/claim",
+                        &serde_json::json!({"session_id": sid, "worker_id": format!("w_{}", s_idx)}).to_string(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(c2, 200);
+                let slice: authority::ExecSlice = serde_json::from_str(&claim_body).unwrap();
+
+                for seq in 1..=20u64 {
+                    let (cp, _) = rpc
+                        .call(
+                            "POST",
+                            "/rpc/proxy/token",
+                            &serde_json::json!({"slice": slice, "seq": seq, "delta": "x"}).to_string(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(cp, 200);
+                }
+
+                let (cc, _) = rpc
+                    .call(
+                        "POST",
+                        "/rpc/commit",
+                        &serde_json::json!({"slice": slice, "assistant_text": format!("ok_{}", s_idx)}).to_string(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(cc, 200);
+
+                let (cs, sync_body) = rpc
+                    .call("GET", &format!("/api/sessions/{}/sync?since_seq=0", sid), "")
+                    .await
+                    .unwrap();
+                assert_eq!(cs, 200);
+                assert!(sync_body.contains(&format!("ok_{}", s_idx)));
+                assert_eq!(rpc.connects, 1, "client {} must reuse 1 keep-alive connection", s_idx);
+                rpc.requests
+            }));
+        }
+
+        let mut total_rpcs = 0usize;
+        for h in handles {
+            total_rpcs += h.await.unwrap();
+        }
+        let elapsed_ms = started.elapsed().as_millis().max(1);
+        assert!(total_rpcs >= 8 * 24);
+        assert!(
+            elapsed_ms < 5_000,
+            "8 concurrent WAL sessions ({} RPCs) took too long: {}ms",
+            total_rpcs,
+            elapsed_ms
+        );
+
+        let _ = std::fs::remove_file(&tmp_db);
+        let _ = std::fs::remove_file(tmp_db.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(tmp_db.with_extension("sqlite-shm"));
     }
 }

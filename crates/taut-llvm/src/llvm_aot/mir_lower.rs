@@ -48,13 +48,17 @@ fn is_pure_scalar_record(
             .all(|fld| is_pure_i64_scalar_ty(&fld.ty, alias_bases))
 }
 
-fn is_local_int_list_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
+fn is_local_prim_list_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
     match resolve_alias_ty(ty, alias_bases) {
         TypeExpr::Named { name, args, .. } if name == "List" && args.len() == 1 => {
             matches!(
                 resolve_alias_ty(&args[0], alias_bases),
                 TypeExpr::Named { ref name, ref args, .. }
-                    if args.is_empty() && matches!(name.as_str(), "Int" | "Int64" | "ISize" | "Bool")
+                    if args.is_empty()
+                        && matches!(
+                            name.as_str(),
+                            "Int" | "Int64" | "ISize" | "Bool" | "Float" | "Float64"
+                        )
             )
         }
         _ => false,
@@ -66,7 +70,7 @@ fn ty_allowed_in_mir_body(
     records: &BTreeMap<String, LlvmRecordLayout>,
     alias_bases: &BTreeMap<String, TypeExpr>,
 ) -> bool {
-    if is_pure_i64_scalar_ty(ty, alias_bases) || is_local_int_list_ty(ty, alias_bases) {
+    if is_pure_i64_scalar_ty(ty, alias_bases) || is_local_prim_list_ty(ty, alias_bases) {
         return true;
     }
     match resolve_alias_ty(ty, alias_bases) {
@@ -287,10 +291,12 @@ struct MirLlvmLowerer<'a> {
     local_enum_names: BTreeMap<String, String>,
     /// Per-enum max payload slot count across reachable `AllocEnum` instructions.
     enum_max_arities: BTreeMap<String, usize>,
-    /// Owned local `List[Int]` slots allocated once at function entry / straight-line scope,
+    /// Owned local `List[Int | Bool | Float]` slots allocated once at function entry / straight-line scope,
     /// guaranteed non-escaping so every `Return` emits a balanced `@__tn_rc_dec`.
     owned_list_locals: BTreeSet<String>,
     val_is_list: BTreeSet<MirVal>,
+    val_list_elem_ty: BTreeMap<MirVal, MirType>,
+    local_list_elem_ty: BTreeMap<String, MirType>,
     inferred_val_ty: BTreeMap<MirVal, MirType>,
     local_scalar_tys: BTreeMap<String, MirType>,
 }
@@ -455,12 +461,20 @@ impl<'a> MirLlvmLowerer<'a> {
                                 }
                             }
                         }
-                        MirInst::AllocList { dst, .. } => {
+                        MirInst::AllocList { dst, elems } => {
                             if loop_blocks.contains(&bb.id.0) {
                                 // Avoid unbounded heap list allocation inside loops without loop-scoped cleanup.
                                 return false;
                             }
                             if self.val_is_list.insert(*dst) {
+                                changed = true;
+                            }
+                            let elem_ty = elems
+                                .first()
+                                .map(|el| self.eff_val_ty(*el, MirType::Int))
+                                .map(|t| if t == MirType::Float { MirType::Float } else { MirType::Int })
+                                .unwrap_or(MirType::Int);
+                            if self.val_list_elem_ty.insert(*dst, elem_ty) != Some(elem_ty) {
                                 changed = true;
                             }
                         }
@@ -530,6 +544,11 @@ impl<'a> MirLlvmLowerer<'a> {
                                 if self.owned_list_locals.insert(name.clone()) {
                                     changed = true;
                                 }
+                                if let Some(&ety) = self.val_list_elem_ty.get(val)
+                                    && self.local_list_elem_ty.insert(name.clone(), ety) != Some(ety)
+                                {
+                                    changed = true;
+                                }
                             } else if !self.val_is_aggregate(val) {
                                 let vty = self.eff_val_ty(*val, MirType::Any);
                                 if vty != MirType::Any
@@ -564,6 +583,11 @@ impl<'a> MirLlvmLowerer<'a> {
                                 if self.val_is_list.insert(*dst) {
                                     changed = true;
                                 }
+                                if let Some(&ety) = self.local_list_elem_ty.get(name)
+                                    && self.val_list_elem_ty.insert(*dst, ety) != Some(ety)
+                                {
+                                    changed = true;
+                                }
                             } else if let Some(&sty) = self.local_scalar_tys.get(name) {
                                 if self.inferred_val_ty.insert(*dst, sty) != Some(sty) {
                                     changed = true;
@@ -571,11 +595,15 @@ impl<'a> MirLlvmLowerer<'a> {
                             }
                         }
                         MirInst::LoadIndex { dst, target, .. } => {
-                            if self.val_is_list.contains(target)
-                                && self.inferred_val_ty.insert(*dst, MirType::Int)
-                                    != Some(MirType::Int)
-                            {
-                                changed = true;
+                            if self.val_is_list.contains(target) {
+                                let ety = self
+                                    .val_list_elem_ty
+                                    .get(target)
+                                    .copied()
+                                    .unwrap_or(MirType::Int);
+                                if self.inferred_val_ty.insert(*dst, ety) != Some(ety) {
+                                    changed = true;
+                                }
                             }
                         }
                         MirInst::FieldLoad {
@@ -855,11 +883,17 @@ impl<'a> MirLlvmLowerer<'a> {
                         }
                     }
                     MirInst::AllocList { dst, elems } => {
+                        let expected_ety = self
+                            .val_list_elem_ty
+                            .get(dst)
+                            .copied()
+                            .unwrap_or(MirType::Int);
                         if elems.iter().any(|el| {
-                            !matches!(
-                                self.mfn.val_types.get(el).copied(),
-                                Some(MirType::Int | MirType::Bool)
-                            )
+                            let et = self.eff_val_ty(*el, MirType::Any);
+                            match expected_ety {
+                                MirType::Float => et != MirType::Float,
+                                _ => !matches!(et, MirType::Int | MirType::Bool),
+                            }
                         }) {
                             return false;
                         }
@@ -875,12 +909,19 @@ impl<'a> MirLlvmLowerer<'a> {
                     MirInst::StoreIndex {
                         target, index, val, ..
                     } => {
+                        let expected_ety = self
+                            .local_list_elem_ty
+                            .get(target)
+                            .copied()
+                            .unwrap_or(MirType::Int);
+                        let vt = self.eff_val_ty(*val, MirType::Any);
+                        let val_ok = match expected_ety {
+                            MirType::Float => vt == MirType::Float,
+                            _ => matches!(vt, MirType::Int | MirType::Bool),
+                        };
                         if !self.owned_list_locals.contains(target)
                             || self.mfn.val_types.get(index).copied() != Some(MirType::Int)
-                            || !matches!(
-                                self.mfn.val_types.get(val).copied(),
-                                Some(MirType::Int | MirType::Bool)
-                            )
+                            || !val_ok
                         {
                             return false;
                         }
@@ -1732,6 +1773,8 @@ pub(super) fn try_emit_sync_fn_from_mir(
         enum_max_arities: BTreeMap::new(),
         owned_list_locals: BTreeSet::new(),
         val_is_list: BTreeSet::new(),
+        val_list_elem_ty: BTreeMap::new(),
+        local_list_elem_ty: BTreeMap::new(),
         inferred_val_ty: BTreeMap::new(),
         local_scalar_tys: BTreeMap::new(),
     };
@@ -1971,14 +2014,23 @@ pub fn scalar_option_result_sum(flag Bool, v Int) Int {
     a + b
 }
 
+pub fn float_list_dot_scale(scale Float) Int {
+    var xs List[Float] = [1.5, 2.5, 4.0]
+    xs[1] = xs[1] * scale
+    let total = xs[0] + xs[1] + xs[2]
+    // scale=2.0 => 1.5 + 5.0 + 4.0 = 10.5
+    if total > 10.4 && total < 10.6 { 11 } else { 0 }
+}
+
 pub fn main() Int {
     var acc = 10
     let r1 = add_twice_nested_inout(acc, 5)
     let r2 = sum_for_range(5)
     let r3 = mutate_pair_sum(4, 6)
     let r4 = scalar_option_result_sum(true, 7)
-    // acc=20, r1=20, r2=15, r3=7+12=19, r4=7+8=15 => 20+20+15+19+15 = 89
-    acc + r1 + r2 + r3 + r4
+    let r5 = float_list_dot_scale(2.0)
+    // acc=20, r1=20, r2=15, r3=7+12=19, r4=7+8=15, r5=11 => 100
+    acc + r1 + r2 + r3 + r4 + r5
 }
 "#;
         let prog = parse(src).expect("parse mir_lower expanded program");
@@ -1997,6 +2049,7 @@ pub fn main() Int {
             "sum_for_range",
             "mutate_pair_sum",
             "scalar_option_result_sum",
+            "float_list_dot_scale",
             "main",
         ] {
             let marker = format!(
@@ -2024,7 +2077,7 @@ pub fn main() Int {
                 .expect("AOT compile & run expanded MIR-lowered program");
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert!(
-                out.status.success() && stdout.contains("main() => 89"),
+                out.status.success() && stdout.contains("main() => 100"),
                 "unexpected AOT output: status={:?}\nstdout={}\nstderr={}",
                 out.status,
                 stdout,
