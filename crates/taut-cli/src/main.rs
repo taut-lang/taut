@@ -11,6 +11,19 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
+    // Restore default SIGPIPE disposition on Unix so piping `taut check ... | head -n 15`
+    // exits cleanly instead of panicking with `failed printing to stdout: Broken pipe (os error 32)`.
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn signal(sig: i32, handler: usize) -> usize;
+        }
+        const SIGPIPE: i32 = 13;
+        const SIG_DFL: usize = 0;
+        unsafe {
+            signal(SIGPIPE, SIG_DFL);
+        }
+    }
     // Windows binaries default to a 1 MiB main-thread stack (vs 8 MiB on Unix), which can
     // overflow under deep recursive AST/MIR passes in debug builds; run on a 16 MiB stack.
     #[cfg(windows)]
@@ -127,7 +140,8 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
         "check" => Some(
             "taut check — Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver\n\n\
              USAGE:\n  \
-               taut check <file.taut|pkg_dir|--workspace> [OPTIONS]\n\n\
+               taut check <file.taut|pkg_dir>... [OPTIONS]\n  \
+               taut check --workspace [dir] [OPTIONS]\n\n\
              OPTIONS:\n  \
                --workspace                 Verify all members declared in workspace `taut.toml`\n  \
                --verbose-std               List individual `std/` proof lines & functions (folded by default)\n  \
@@ -333,7 +347,7 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut> [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
+  taut check <file.taut>... [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates

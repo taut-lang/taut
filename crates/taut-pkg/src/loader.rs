@@ -812,12 +812,154 @@ impl ProjectLoader {
             }
         }
 
+        // Pre-detect cross-file private `fn` / `const` collisions inside this multi-file package!
+        // When sibling files in the same package (e.g. `target/aarch64.taut`, `target/riscv32.taut`)
+        // each declare an unexported private helper (`!is_pub && !is_pub_pkg`) with the same
+        // `(name, erased_param_sig)` or `const` name, scope each file's private helper cleanly to
+        // its defining file (`__p{pkg_id}_{stem}__{name}`) so sibling files never hit E0202 while
+        // same-file duplicates and `pub`/`pub(pkg)` collisions still fail closed with E0202.
+        let mut intra_fn_sig_files: BTreeMap<(String, String), BTreeSet<u32>> = BTreeMap::new();
+        let mut intra_fn_name_files: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        let mut intra_const_files: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        if parsed_files.len() > 1 {
+            for pf in &parsed_files {
+                for item in &pf.items {
+                    match item {
+                        Item::Fn(f) if !f.is_test && f.name != "main" => {
+                            let sig = overload_sig_key(&f.params, &f.type_params, &pkg_type_aliases);
+                            intra_fn_sig_files
+                                .entry((f.name.clone(), sig))
+                                .or_default()
+                                .insert(pf.file_id);
+                            intra_fn_name_files
+                                .entry(f.name.clone())
+                                .or_default()
+                                .insert(pf.file_id);
+                        }
+                        Item::Const(c) => {
+                            intra_const_files
+                                .entry(c.name.clone())
+                                .or_default()
+                                .insert(pf.file_id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut file_renames: BTreeMap<u32, BTreeMap<String, String>> = BTreeMap::new();
+        let mut stem_to_prod_fid: BTreeMap<String, u32> = BTreeMap::new();
+        if parsed_files.len() > 1 {
+            let mut used_slugs: BTreeMap<String, usize> = BTreeMap::new();
+            for pf in &parsed_files {
+                let raw_stem = source_file_stem(&pf.path);
+                let base_slug: String = raw_stem
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                    .collect();
+                let base_slug = if base_slug.is_empty() { "file".to_string() } else { base_slug };
+                let slug_ord = used_slugs.entry(base_slug.clone()).or_insert(0);
+                let slug = if *slug_ord == 0 {
+                    base_slug.clone()
+                } else {
+                    format!("{}_{}", base_slug, *slug_ord)
+                };
+                *slug_ord += 1;
+                if !pf.is_test {
+                    stem_to_prod_fid.insert(raw_stem, pf.file_id);
+                }
+                for item in &pf.items {
+                    match item {
+                        Item::Fn(f)
+                            if !f.is_pub
+                                && !f.is_pub_pkg
+                                && !f.is_test
+                                && f.name != "main"
+                                && !f.attrs.iter().any(|a| {
+                                    a.name == "ffi.export" || a.name.ends_with(".export")
+                                }) =>
+                        {
+                            let sig = overload_sig_key(&f.params, &f.type_params, &pkg_type_aliases);
+                            let multi_fn = intra_fn_sig_files
+                                .get(&(f.name.clone(), sig))
+                                .is_some_and(|fids| fids.len() > 1);
+                            let other_const = intra_const_files
+                                .get(&f.name)
+                                .is_some_and(|fids| fids.iter().any(|&fid| fid != pf.file_id));
+                            if multi_fn || other_const {
+                                let mangled = format!("__p{}_{}__{}", pkg_id, slug, f.name);
+                                file_renames
+                                    .entry(pf.file_id)
+                                    .or_default()
+                                    .insert(f.name.clone(), mangled);
+                            }
+                        }
+                        Item::Const(c) if !c.is_pub && !c.is_pub_pkg => {
+                            let multi_const = intra_const_files
+                                .get(&c.name)
+                                .is_some_and(|fids| fids.len() > 1);
+                            let other_fn = intra_fn_name_files
+                                .get(&c.name)
+                                .is_some_and(|fids| fids.iter().any(|&fid| fid != pf.file_id));
+                            if multi_const || other_fn {
+                                let mangled = format!("__p{}_{}__{}", pkg_id, slug, c.name);
+                                file_renames
+                                    .entry(pf.file_id)
+                                    .or_default()
+                                    .insert(c.name.clone(), mangled);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // Allow `<stem>_test.taut` to resolve its paired `<stem>.taut`'s file-private helpers
+            // unless the test file defines its own local symbol of that name.
+            for pf in &parsed_files {
+                if !pf.is_test {
+                    continue;
+                }
+                let raw_stem = source_file_stem(&pf.path);
+                if let Some(prod_stem) = raw_stem.strip_suffix("_test")
+                    && let Some(&prod_fid) = stem_to_prod_fid.get(prod_stem)
+                    && let Some(prod_map) = file_renames.get(&prod_fid).cloned()
+                {
+                    let mut test_defined = BTreeSet::new();
+                    for item in &pf.items {
+                        match item {
+                            Item::Fn(f) => {
+                                test_defined.insert(f.name.clone());
+                            }
+                            Item::Const(c) => {
+                                test_defined.insert(c.name.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                    let entry = file_renames.entry(pf.file_id).or_default();
+                    for (orig, mangled) in prod_map {
+                        if !test_defined.contains(&orig) {
+                            entry.entry(orig).or_insert(mangled);
+                        }
+                    }
+                }
+            }
+        }
+
         // Pre-detect which function names in this package collide with an ALREADY-loaded package's
         // identical `(name, sig_key)` or const name (never colliding with sibling overloads in this pkg).
         let mut colliding_fn_names: BTreeSet<String> = BTreeSet::new();
         for pf in &parsed_files {
             for item in &pf.items {
                 if let Item::Fn(f) = item {
+                    if !f.is_pub
+                        && !f.is_pub_pkg
+                        && file_renames
+                            .get(&pf.file_id)
+                            .is_some_and(|m| m.contains_key(&f.name))
+                    {
+                        continue;
+                    }
                     if !is_root && f.name == "main" {
                         colliding_fn_names.insert(f.name.clone());
                     } else if (!is_root || !f.is_pub) && f.name != "main" && !f.is_test {
@@ -844,7 +986,14 @@ impl ProjectLoader {
                 match item {
                     Item::Fn(f) => {
                         exports.all_symbols.insert(f.name.clone());
-                        let actual = if colliding_fn_names.contains(&f.name) {
+                        let actual = if !f.is_pub
+                            && !f.is_pub_pkg
+                            && let Some(mangled) = file_renames
+                                .get(&pf.file_id)
+                                .and_then(|m| m.get(&f.name))
+                        {
+                            mangled.clone()
+                        } else if colliding_fn_names.contains(&f.name) {
                             let mangled = format!("__p{}__{}", pkg_id, f.name);
                             pkg_renames.insert(f.name.clone(), mangled.clone());
                             mangled
@@ -878,7 +1027,14 @@ impl ProjectLoader {
                         exports.all_symbols.insert(c.name.clone());
                         let collides = self.global_const_names.contains(&c.name)
                             || self.global_fn_sigs.contains_key(&c.name);
-                        let actual = if !is_root && collides {
+                        let actual = if !c.is_pub
+                            && !c.is_pub_pkg
+                            && let Some(mangled) = file_renames
+                                .get(&pf.file_id)
+                                .and_then(|m| m.get(&c.name))
+                        {
+                            mangled.clone()
+                        } else if !is_root && collides {
                             let mangled = format!("__p{}__{}", pkg_id, c.name);
                             pkg_renames.insert(c.name.clone(), mangled.clone());
                             mangled
@@ -1055,6 +1211,15 @@ impl ProjectLoader {
                     .entry(orig.clone())
                     .or_insert_with(|| (mangled.clone(), Vec::new()));
             }
+            let pf_file_renames = file_renames.get(&pf.file_id);
+            if let Some(fmap) = pf_file_renames {
+                for (orig, mangled) in fmap {
+                    // File-private helpers shadow any package-level alias for `orig` inside their own file.
+                    bindings
+                        .direct_aliases
+                        .insert(orig.clone(), (mangled.clone(), Vec::new()));
+                }
+            }
             for (orig, canon) in &pkg_local_attrs {
                 bindings
                     .direct_attrs
@@ -1068,11 +1233,21 @@ impl ProjectLoader {
                     a.canonical_name = Some(canon.clone());
                     a.name = canon;
                 } else if let Item::Fn(f) = item {
-                    if let Some(mangled) = pkg_renames.get(&f.name) {
+                    if !f.is_pub
+                        && !f.is_pub_pkg
+                        && let Some(mangled) = pf_file_renames.and_then(|m| m.get(&f.name))
+                    {
+                        f.name = mangled.clone();
+                    } else if let Some(mangled) = pkg_renames.get(&f.name) {
                         f.name = mangled.clone();
                     }
                 } else if let Item::Const(c) = item {
-                    if let Some(mangled) = pkg_renames.get(&c.name) {
+                    if !c.is_pub
+                        && !c.is_pub_pkg
+                        && let Some(mangled) = pf_file_renames.and_then(|m| m.get(&c.name))
+                    {
+                        c.name = mangled.clone();
+                    } else if let Some(mangled) = pkg_renames.get(&c.name) {
                         c.name = mangled.clone();
                     }
                 } else if let Item::TypeAlias(t) = item {

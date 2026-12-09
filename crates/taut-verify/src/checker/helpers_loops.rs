@@ -1480,6 +1480,428 @@ impl CheckerCtx {
         }
     }
 
+    /// Soundly preserves monotonic lower bounds `len(xs) >= l0` (`l0 >= 1`) across a `while` or
+    /// `for` loop for any `List[T]` / `Bytes` variable whose only loop-body mutations are strictly
+    /// non-shrinking (`xs.push(...)`, `xs.extend(...)`, `xs = push(xs, ...)`, `xs[i] = ...`).
+    /// If `xs` can shrink (`pop`, `clear`, `remove`, `truncate`, arbitrary reassignment, or
+    /// passing `xs` to an `inout` parameter), `xs` is skipped fail-closed.
+    pub(super) fn synthesize_monotonic_list_len_invariants(
+        &self,
+        cond_opt: Option<&Expr>,
+        body: &Block,
+        mutated: &BTreeSet<String>,
+        pre_env: &L0Env,
+        var_types: &BTreeMap<String, TypeExpr>,
+        sp: Span,
+    ) -> Vec<Expr> {
+        let mut out = Vec::new();
+        let is_non_shrinking_method = |m: &str| -> bool {
+            matches!(
+                m,
+                "len"
+                    | "byte_len"
+                    | "is_empty"
+                    | "capacity"
+                    | "get"
+                    | "first"
+                    | "last"
+                    | "contains"
+                    | "index_of"
+                    | "push"
+                    | "push_u8"
+                    | "push_u16"
+                    | "push_u32"
+                    | "push_i32"
+                    | "push_i64"
+                    | "push_f32"
+                    | "push_f64"
+                    | "push_str"
+                    | "push_bytes"
+                    | "extend"
+                    | "append"
+                    | "reserve"
+                    | "set"
+            )
+        };
+        let is_self_push_rhs = |xs: &str, value: &Expr| -> bool {
+            if let ExprKind::Call { callee, args } = &value.kind
+                && let ExprKind::Ident(f) = &callee.kind
+                && matches!(f.as_str(), "push" | "bytes_push" | "list_push" | "bytes_push_u8")
+                && args.len() >= 2
+                && matches!(&args[0].value.kind, ExprKind::Ident(s0) if s0 == xs)
+            {
+                return true;
+            }
+            false
+        };
+
+        fn expr_can_shrink_list(
+            this: &CheckerCtx,
+            e: &Expr,
+            xs: &str,
+            is_non_shrinking_method: &impl Fn(&str) -> bool,
+            is_self_push_rhs: &impl Fn(&str, &Expr) -> bool,
+        ) -> bool {
+            match &e.kind {
+                ExprKind::Call { callee, args } => {
+                    // Method call `xs.method(args...)`: only allow known read-only / non-shrinking methods.
+                    if let ExprKind::Field { target, field } = &callee.kind
+                        && matches!(&target.kind, ExprKind::Ident(v) if v == xs)
+                    {
+                        if !is_non_shrinking_method(field) {
+                            return true;
+                        }
+                        return args.iter().any(|a| {
+                            expr_can_shrink_list(
+                                this,
+                                &a.value,
+                                xs,
+                                is_non_shrinking_method,
+                                is_self_push_rhs,
+                            )
+                        });
+                    }
+                    // Free function call `f(..., xs, ...)`: MVS pass-by-value CANNOT mutate caller's `xs`,
+                    // only `inout` parameters can! Conservatively reject if any overload of `f` marks that
+                    // parameter `inout` (or if callee is dynamic/unknown and takes bare `xs`).
+                    if let ExprKind::Ident(fname) = &callee.kind {
+                        let known_safe_builtin = matches!(
+                            fname.as_str(),
+                            "len" | "push" | "bytes_push" | "list_push" | "bytes_push_u8" | "list_get" | "bytes_get"
+                        );
+                        for (arg_idx, a) in args.iter().enumerate() {
+                            if matches!(&a.value.kind, ExprKind::Ident(v) if v == xs) {
+                                if !known_safe_builtin {
+                                    let may_be_inout = match this.fn_overloads.get(fname) {
+                                        Some(ov) => ov.iter().any(|f| {
+                                            f.params.get(arg_idx).is_some_and(|p| p.is_inout)
+                                        }),
+                                        None => true,
+                                    };
+                                    if may_be_inout {
+                                        return true;
+                                    }
+                                }
+                            } else if expr_can_shrink_list(
+                                this,
+                                &a.value,
+                                xs,
+                                is_non_shrinking_method,
+                                is_self_push_rhs,
+                            ) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                    expr_can_shrink_list(this, callee, xs, is_non_shrinking_method, is_self_push_rhs)
+                        || args.iter().any(|a| {
+                            matches!(&a.value.kind, ExprKind::Ident(v) if v == xs)
+                                || expr_can_shrink_list(
+                                    this,
+                                    &a.value,
+                                    xs,
+                                    is_non_shrinking_method,
+                                    is_self_push_rhs,
+                                )
+                        })
+                }
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                } => {
+                    expr_can_shrink_list(this, cond, xs, is_non_shrinking_method, is_self_push_rhs)
+                        || block_can_shrink_list(
+                            this,
+                            then_block,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                        || else_branch.as_deref().is_some_and(|eb| {
+                            expr_can_shrink_list(
+                                this,
+                                eb,
+                                xs,
+                                is_non_shrinking_method,
+                                is_self_push_rhs,
+                            )
+                        })
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    expr_can_shrink_list(
+                        this,
+                        scrutinee,
+                        xs,
+                        is_non_shrinking_method,
+                        is_self_push_rhs,
+                    ) || arms.iter().any(|a| {
+                        a.guard.as_ref().is_some_and(|g| {
+                            expr_can_shrink_list(
+                                this,
+                                g,
+                                xs,
+                                is_non_shrinking_method,
+                                is_self_push_rhs,
+                            )
+                        }) || expr_can_shrink_list(
+                            this,
+                            &a.body,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                    })
+                }
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+                    block_can_shrink_list(this, b, xs, is_non_shrinking_method, is_self_push_rhs)
+                }
+                ExprKind::Binary { left, right, .. }
+                | ExprKind::Range {
+                    start: left,
+                    end: right,
+                } => {
+                    expr_can_shrink_list(this, left, xs, is_non_shrinking_method, is_self_push_rhs)
+                        || expr_can_shrink_list(
+                            this,
+                            right,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
+                ExprKind::Unary { expr: inner, .. }
+                | ExprKind::Cast { expr: inner, .. }
+                | ExprKind::TryCast { expr: inner, .. }
+                | ExprKind::Try(inner)
+                | ExprKind::Await(inner)
+                | ExprKind::ArrayRepeat { value: inner, .. }
+                | ExprKind::GenericInst { expr: inner, .. }
+                | ExprKind::Field { target: inner, .. }
+                | ExprKind::TupleIndex { target: inner, .. } => expr_can_shrink_list(
+                    this,
+                    inner,
+                    xs,
+                    is_non_shrinking_method,
+                    is_self_push_rhs,
+                ),
+                ExprKind::Index { target, index } => {
+                    expr_can_shrink_list(this, target, xs, is_non_shrinking_method, is_self_push_rhs)
+                        || expr_can_shrink_list(
+                            this,
+                            index,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
+                ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| {
+                    expr_can_shrink_list(this, v, xs, is_non_shrinking_method, is_self_push_rhs)
+                }),
+                ExprKind::RecordUpdate { base, fields, .. } => {
+                    expr_can_shrink_list(this, base, xs, is_non_shrinking_method, is_self_push_rhs)
+                        || fields.iter().any(|(_, v)| {
+                            expr_can_shrink_list(
+                                this,
+                                v,
+                                xs,
+                                is_non_shrinking_method,
+                                is_self_push_rhs,
+                            )
+                        })
+                }
+                ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(|v| {
+                    expr_can_shrink_list(this, v, xs, is_non_shrinking_method, is_self_push_rhs)
+                }),
+                ExprKind::Lambda { body, .. } => {
+                    expr_can_shrink_list(this, body, xs, is_non_shrinking_method, is_self_push_rhs)
+                }
+                _ => false,
+            }
+        }
+
+        fn stmt_can_shrink_list(
+            this: &CheckerCtx,
+            s: &Stmt,
+            xs: &str,
+            is_non_shrinking_method: &impl Fn(&str) -> bool,
+            is_self_push_rhs: &impl Fn(&str, &Expr) -> bool,
+        ) -> bool {
+            match s {
+                Stmt::Let { name, value, .. } => {
+                    name == xs
+                        || expr_can_shrink_list(
+                            this,
+                            value,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
+                Stmt::LetTuple { names, value, .. } => {
+                    names.iter().any(|n| n == xs)
+                        || expr_can_shrink_list(
+                            this,
+                            value,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
+                Stmt::Assign {
+                    target, op, value, ..
+                } => {
+                    if matches!(&target.kind, ExprKind::Ident(v) if v == xs) {
+                        if *op != AssignOp::Set || !is_self_push_rhs(xs, value) {
+                            return true;
+                        }
+                        if let ExprKind::Call { args, .. } = &value.kind {
+                            return args.iter().skip(1).any(|a| {
+                                expr_can_shrink_list(
+                                    this,
+                                    &a.value,
+                                    xs,
+                                    is_non_shrinking_method,
+                                    is_self_push_rhs,
+                                )
+                            });
+                        }
+                        return true;
+                    }
+                    // In-place `xs[i] = v` preserves `len(xs)`!
+                    expr_can_shrink_list(this, target, xs, is_non_shrinking_method, is_self_push_rhs)
+                        || expr_can_shrink_list(
+                            this,
+                            value,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
+                Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => expr_can_shrink_list(
+                    this,
+                    expr,
+                    xs,
+                    is_non_shrinking_method,
+                    is_self_push_rhs,
+                ),
+                Stmt::Return { value: Some(v), .. } => {
+                    expr_can_shrink_list(this, v, xs, is_non_shrinking_method, is_self_push_rhs)
+                }
+                Stmt::While { cond, body, .. } => {
+                    expr_can_shrink_list(this, cond, xs, is_non_shrinking_method, is_self_push_rhs)
+                        || block_can_shrink_list(
+                            this,
+                            body,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
+                Stmt::For { iter, body, .. } => {
+                    expr_can_shrink_list(this, iter, xs, is_non_shrinking_method, is_self_push_rhs)
+                        || block_can_shrink_list(
+                            this,
+                            body,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
+                Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+                    target == xs
+                        || block_can_shrink_list(
+                            this,
+                            body,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
+                Stmt::Defer { body, .. } => {
+                    block_can_shrink_list(this, body, xs, is_non_shrinking_method, is_self_push_rhs)
+                }
+                _ => false,
+            }
+        }
+
+        fn block_can_shrink_list(
+            this: &CheckerCtx,
+            blk: &Block,
+            xs: &str,
+            is_non_shrinking_method: &impl Fn(&str) -> bool,
+            is_self_push_rhs: &impl Fn(&str, &Expr) -> bool,
+        ) -> bool {
+            blk.stmts.iter().any(|st| {
+                stmt_can_shrink_list(this, st, xs, is_non_shrinking_method, is_self_push_rhs)
+            }) || blk.tail.as_deref().is_some_and(|t| {
+                expr_can_shrink_list(this, t, xs, is_non_shrinking_method, is_self_push_rhs)
+            })
+        }
+
+        for xs in mutated {
+            let is_list_or_bytes = var_types.get(xs).is_some_and(|ty| {
+                matches!(
+                    self.resolve_base_type(ty),
+                    TypeExpr::Named { name, .. } if name == "List" || name == "Bytes"
+                )
+            });
+            if !is_list_or_bytes {
+                continue;
+            }
+            let lk = format!("__len__{}", xs);
+            let pre_lo = pre_env.get_int(&lk).interval.min;
+            if pre_lo < 1 {
+                continue;
+            }
+            let Ok(lo_i64) = i64::try_from(pre_lo) else {
+                continue;
+            };
+            if cond_opt.is_some_and(|c| {
+                expr_can_shrink_list(self, c, xs, &is_non_shrinking_method, &is_self_push_rhs)
+            }) {
+                continue;
+            }
+            if block_can_shrink_list(self, body, xs, &is_non_shrinking_method, &is_self_push_rhs) {
+                continue;
+            }
+            let len_e = Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("len".into()),
+                        span: sp,
+                        id: Default::default(),
+                    }),
+                    args: vec![CallArg {
+                        name: None,
+                        value: Expr {
+                            kind: ExprKind::Ident(xs.clone()),
+                            span: sp,
+                            id: Default::default(),
+                        },
+                    }],
+                },
+                span: sp,
+                id: Default::default(),
+            };
+            out.push(Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Ge,
+                    left: Box::new(len_e),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(lo_i64),
+                        span: sp,
+                        id: Default::default(),
+                    }),
+                },
+                span: sp,
+                id: Default::default(),
+            });
+        }
+        out
+    }
+
     /// Soundly synthesizes post-loop `len(xs) == l0 + end` (e.g., `len(xs) == n` for `var xs = []`)
     /// for canonical unit-step `for _ in 0..n { ...; xs.push(v) }` / `xs = push(xs, v)` loops
     /// when `n >= 0`, `body` has no early exit, and `xs` has a single unconditional push.
