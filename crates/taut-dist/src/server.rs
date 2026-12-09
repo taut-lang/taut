@@ -8,8 +8,12 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// Hard cap on incoming HTTP request bodies to prevent single-header OOM DoS.
 pub const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Default maximum concurrent HTTP/SSE connections accepted by the gateway.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 512;
 /// Per-request read timeout on idle/slow keep-alive connections.
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// Per-frame write timeout on SSE connections so wedged peers cannot leak tasks forever.
+const SSE_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -17,6 +21,8 @@ pub struct ServerConfig {
     /// Optional Bearer token required for `/rpc/*` and `/api/admin/*` endpoints.
     /// Defaults to `TAUT_DIST_AUTH_TOKEN` environment variable when non-empty.
     pub auth_token: Option<String>,
+    /// Maximum concurrent HTTP/SSE connections; excess connections receive `503 Service Unavailable`.
+    pub max_connections: usize,
 }
 
 impl ServerConfig {
@@ -24,9 +30,15 @@ impl ServerConfig {
         let auth_token = std::env::var("TAUT_DIST_AUTH_TOKEN")
             .ok()
             .filter(|s| !s.is_empty());
+        let max_connections = std::env::var("TAUT_DIST_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_MAX_CONNECTIONS);
         Self {
             enable_builtin_worker,
             auth_token,
+            max_connections,
         }
     }
 }
@@ -120,15 +132,36 @@ pub async fn serve_http_with_config(
     }
 
     let auth_token = Arc::new(config.auth_token);
+    let conn_sem = Arc::new(tokio::sync::Semaphore::new(config.max_connections.max(1)));
     tokio::spawn(async move {
         loop {
-            if let Ok((stream, _)) = listener.accept().await {
+            if let Ok((mut stream, _)) = listener.accept().await {
                 let _ = stream.set_nodelay(true);
-                let k = kernel.clone();
-                let tok = auth_token.clone();
-                tokio::spawn(async move {
-                    let _ = handle_conn(stream, k, tok).await;
-                });
+                match conn_sem.clone().try_acquire_owned() {
+                    Ok(permit) => {
+                        let k = kernel.clone();
+                        let tok = auth_token.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            let _ = handle_conn(stream, k, tok).await;
+                        });
+                    }
+                    Err(_) => {
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(2),
+                                write_http(
+                                    &mut stream,
+                                    503,
+                                    "application/json",
+                                    r#"{"ok":false,"error":"too many concurrent connections"}"#,
+                                    false,
+                                ),
+                            )
+                            .await;
+                        });
+                    }
+                }
             }
         }
     });
@@ -677,8 +710,12 @@ async fn write_http(
 async fn write_sse(sock: &mut TcpStream, frame: &MuxFrame) -> std::io::Result<()> {
     let json = serde_json::to_string(frame).unwrap_or_default();
     let msg = format!("data: {}\n\n", json);
-    sock.write_all(msg.as_bytes()).await?;
-    sock.flush().await
+    tokio::time::timeout(SSE_WRITE_TIMEOUT, async {
+        sock.write_all(msg.as_bytes()).await?;
+        sock.flush().await
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "sse write timeout"))?
 }
 
 fn render_web_ui(coalesce_ms: u64) -> String {

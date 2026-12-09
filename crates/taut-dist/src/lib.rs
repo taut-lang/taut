@@ -637,6 +637,7 @@ mod tests {
             server::ServerConfig {
                 enable_builtin_worker: false,
                 auth_token: Some("wave1-secret".into()),
+                max_connections: server::DEFAULT_MAX_CONNECTIONS,
             },
         )
         .await
@@ -749,6 +750,7 @@ mod tests {
             server::ServerConfig {
                 enable_builtin_worker: false,
                 auth_token: None,
+                max_connections: server::DEFAULT_MAX_CONNECTIONS,
             },
         )
         .await
@@ -831,5 +833,136 @@ mod tests {
         let _ = std::fs::remove_file(&tmp_db);
         let _ = std::fs::remove_file(tmp_db.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(tmp_db.with_extension("sqlite-shm"));
+    }
+
+    #[tokio::test]
+    async fn background_heartbeat_guard_keeps_long_lease_alive_and_detects_fencing() {
+        let store = AuthorityStore::open(std::path::Path::new(":memory:")).unwrap();
+        let manifest = DistributedAppManifest {
+            partitioned_entities: vec!["AgentSession".into()],
+            streams: vec![],
+            views: vec![],
+            subscribers: vec![],
+        };
+        let kernel = Arc::new(sync_kernel::UniversalSyncKernel::new(store.clone(), manifest));
+        let addr = server::serve_http_with_config(
+            kernel.clone(),
+            "127.0.0.1:0",
+            server::ServerConfig {
+                enable_builtin_worker: false,
+                auth_token: None,
+                max_connections: 32,
+            },
+        )
+        .await
+        .unwrap();
+
+        store.send_message("sess-hb", "m1", "long llm turn").unwrap();
+        let slice = store
+            .claim_slice_with_lease("sess-hb", "worker-long", false, 300, authority::now_unix_ms())
+            .unwrap()
+            .expect("claim short-TTL slice");
+
+        // Start background heartbeat renewing every 70ms (for a 300ms TTL).
+        let guard = worker::LeaseHeartbeatGuard::start_http(
+            &addr,
+            None,
+            slice.clone(),
+            300,
+            std::time::Duration::from_millis(70),
+        );
+
+        // Sleep 520ms (> 1.7x the initial 300ms TTL): lease MUST stay alive so peer cannot steal!
+        tokio::time::sleep(std::time::Duration::from_millis(520)).await;
+        assert!(!guard.is_fenced(), "active worker must not be fenced");
+        let stolen = store
+            .claim_slice_with_lease("sess-hb", "worker-peer", false, 300, authority::now_unix_ms())
+            .unwrap();
+        assert!(
+            stolen.is_none(),
+            "peer worker MUST NOT steal lease kept alive by background heartbeat"
+        );
+
+        // Interrupt session (bumps exec_epoch) -> background heartbeat MUST detect 409 fencing!
+        store
+            .interrupt("sess-hb", "int-hb", "cancel long turn")
+            .unwrap();
+        for _ in 0..20 {
+            if guard.is_fenced() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        assert!(
+            guard.is_fenced(),
+            "background heartbeat guard must observe 409 fencing after interrupt"
+        );
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn server_enforces_max_connections_limit_with_503_and_releases_permits() {
+        use tokio::io::AsyncReadExt;
+        let store = AuthorityStore::open(std::path::Path::new(":memory:")).unwrap();
+        let manifest = DistributedAppManifest {
+            partitioned_entities: vec!["AgentSession".into()],
+            streams: vec![],
+            views: vec![],
+            subscribers: vec![],
+        };
+        let kernel = Arc::new(sync_kernel::UniversalSyncKernel::new(store, manifest));
+        let addr = server::serve_http_with_config(
+            kernel,
+            "127.0.0.1:0",
+            server::ServerConfig {
+                enable_builtin_worker: false,
+                auth_token: None,
+                max_connections: 2,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Hold both permits with 2 live keep-alive HTTP connections.
+        let mut c1 = worker::HttpRpcClient::new(&addr, None);
+        let mut c2 = worker::HttpRpcClient::new(&addr, None);
+        assert_eq!(
+            c1.call("GET", "/api/sessions/s1/sync?since_seq=0", "")
+                .await
+                .unwrap()
+                .0,
+            200
+        );
+        assert_eq!(
+            c2.call("GET", "/api/sessions/s2/sync?since_seq=0", "")
+                .await
+                .unwrap()
+                .0,
+            200
+        );
+
+        // 3rd concurrent connection MUST immediately receive 503 Service Unavailable!
+        let mut c3 = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let mut resp = String::new();
+        c3.read_to_string(&mut resp).await.unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 503") && resp.contains("too many concurrent connections"),
+            "expected 503 overload response, got: {}",
+            resp
+        );
+
+        // Close c1 -> EOF exits handle_conn immediately -> permit is released -> next request succeeds!
+        drop(c1);
+        let mut ok_after_release = false;
+        for _ in 0..20 {
+            let mut rpc = worker::HttpRpcClient::new(&addr, None);
+            if let Ok((200, _)) = rpc.call("GET", "/api/sessions/s1/sync?since_seq=0", "").await {
+                ok_after_release = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(ok_after_release, "server must accept requests once a connection closes");
+        drop(c2);
     }
 }

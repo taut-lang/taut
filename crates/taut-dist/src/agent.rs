@@ -2,10 +2,13 @@ use crate::agent_tools::{AgentToolkit, ToolExecResult};
 use crate::openai_responses::{
     OpenAIResponsesConfig, ResponseUsage, ResponsesStreamDelta, stream_openai_responses,
 };
+use crate::authority::DEFAULT_LEASE_TTL_MS;
 use crate::sync_kernel::UniversalSyncKernel;
+use crate::worker::LeaseHeartbeatGuard;
 use serde_json::{Value, json};
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::time::Duration;
 use taut_verify::TraceEvent;
 
 pub struct TautAgentRuntime {
@@ -79,6 +82,14 @@ impl TautAgentRuntime {
             .authority
             .claim_slice(&self.session_id, "taut-cli-agent", false)?
             .ok_or_else(|| "failed to claim fenced execution slice".to_string())?;
+        // Keep execution lease alive automatically across long LLM reasoning & tool calls!
+        let hb_interval = Duration::from_millis(((DEFAULT_LEASE_TTL_MS / 3).max(50)) as u64);
+        let hb_guard = LeaseHeartbeatGuard::start_local(
+            self.kernel.authority.clone(),
+            slice.clone(),
+            DEFAULT_LEASE_TTL_MS,
+            hb_interval,
+        );
         self.kernel.record_trace(TraceEvent::ClaimSlice {
             session_id: slice.session_id.clone(),
             worker_id: slice.worker_id.clone(),
@@ -102,6 +113,12 @@ impl TautAgentRuntime {
         const MAX_ROUNDS: usize = 12;
 
         loop {
+            if hb_guard.is_fenced() {
+                return Err(format!(
+                    "agent execution slice fenced out at epoch {}",
+                    slice.exec_epoch
+                ));
+            }
             rounds += 1;
             if rounds > MAX_ROUNDS {
                 return Err(format!("agent exceeded max tool rounds ({})", MAX_ROUNDS));

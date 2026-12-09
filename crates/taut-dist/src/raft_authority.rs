@@ -321,7 +321,8 @@ impl RaftAuthority {
 
     pub fn elect_leader(&mut self, candidate_id: usize) -> Result<u64, RaftFenceError> {
         let term = self.cluster.elect_leader(candidate_id)?;
-        let _ = self.persist_all();
+        self.persist_all()
+            .map_err(RaftFenceError::PersistenceFailed)?;
         Ok(term)
     }
 
@@ -362,7 +363,8 @@ impl RaftAuthority {
             &Self::session_key(session_id),
             &val,
         )?;
-        let _ = self.persist_all();
+        self.persist_all()
+            .map_err(RaftFenceError::PersistenceFailed)?;
         Ok((run_id, log_idx))
     }
 
@@ -393,7 +395,8 @@ impl RaftAuthority {
             &Self::session_key(session_id),
             &val,
         )?;
-        let _ = self.persist_all();
+        self.persist_all()
+            .map_err(RaftFenceError::PersistenceFailed)?;
         Ok(Some(ExecSlice {
             session_id: session_id.to_string(),
             worker_id: worker_id.to_string(),
@@ -430,7 +433,8 @@ impl RaftAuthority {
             &Self::session_key(session_id),
             &val,
         )?;
-        let _ = self.persist_all();
+        self.persist_all()
+            .map_err(RaftFenceError::PersistenceFailed)?;
         Ok((new_branch, new_epoch))
     }
 
@@ -464,7 +468,8 @@ impl RaftAuthority {
             &Self::session_key(&slice.session_id),
             &val,
         )?;
-        let _ = self.persist_all();
+        self.persist_all()
+            .map_err(RaftFenceError::PersistenceFailed)?;
         Ok(idx)
     }
 }
@@ -646,6 +651,35 @@ mod tests {
             assert_eq!(st.committed_turns.len(), 4);
             assert_eq!(st.committed_turns[3].2, "reply four post-restart");
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn raft_authority_persistence_failure_fails_closed() {
+        let dir = std::env::temp_dir().join(format!(
+            "taut_raft_persist_fail_closed_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut auth = RaftAuthority::open_persistent(3, &dir).expect("open persistent raft");
+        auth.elect_leader(0).expect("elect leader 0");
+
+        // Sabotage node 0's SQLite path by replacing the DB file with a directory (cross-platform
+        // unwritable target on Linux, macOS, and Windows).
+        let node0_db = dir.join("raft_node_0.sqlite");
+        let _ = std::fs::remove_file(&node0_db);
+        let _ = std::fs::remove_file(dir.join("raft_node_0.sqlite-wal"));
+        let _ = std::fs::remove_file(dir.join("raft_node_0.sqlite-shm"));
+        std::fs::create_dir_all(&node0_db).expect("replace db file with dir");
+
+        let res = auth.send_message(0, "sess-fail", "m1", "must fail closed");
+        assert!(
+            matches!(res, Err(RaftFenceError::PersistenceFailed(_))),
+            "disk persistence error MUST fail closed, got: {:?}",
+            res
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
