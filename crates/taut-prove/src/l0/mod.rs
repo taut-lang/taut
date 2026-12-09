@@ -790,8 +790,8 @@ impl L0Env {
                     b.tail
                         .as_deref()
                         .and_then(|t| self.eval_bit_mask_inner(t, self_var, depth + 1))
-                } else if let Some((sub, _, tail)) = self.eval_let_block_for_bitpack(b, self_var) {
-                    sub.eval_bit_mask_inner(tail, self_var, depth + 1)
+                } else if depth < 2 {
+                    self.eval_bit_mask_let_block(b, self_var, depth + 1)
                 } else {
                     None
                 }

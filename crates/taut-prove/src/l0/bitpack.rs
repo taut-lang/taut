@@ -127,16 +127,17 @@ impl L0Env {
     /// Evaluates a pure `let`-only block (as emitted by multi-statement hygienic `quote expr { let ...; ... }`
     /// macros) into a cloned child `L0Env`, recording `local_lets` so any returned `BitPackSpec` can inline
     /// out-of-scope hygienic locals back to caller-scope expressions.
+    #[inline(never)]
     pub(super) fn eval_let_block_for_bitpack<'a>(
         &self,
         blk: &'a Block,
         self_var: Option<&str>,
-    ) -> Option<(L0Env, BTreeMap<String, Expr>, &'a Expr)> {
+    ) -> Option<(Box<L0Env>, BTreeMap<String, Expr>, &'a Expr)> {
         let tail = blk.tail.as_deref()?;
         if blk.stmts.is_empty() || blk.stmts.len() > 24 {
             return None;
         }
-        let mut sub = self.clone();
+        let mut sub = Box::new(self.clone());
         let mut local_lets: BTreeMap<String, Expr> = BTreeMap::new();
         for stmt in &blk.stmts {
             let Stmt::Let { name, value, .. } = stmt else {
@@ -242,6 +243,23 @@ impl L0Env {
         }
     }
 
+    #[inline(never)]
+    fn extract_bit_pack_let_block(
+        &self,
+        blk: &Block,
+        self_var: Option<&str>,
+        inline_var: Option<&str>,
+    ) -> Option<BitPackSpec> {
+        let (sub, local_lets, tail) = self.eval_let_block_for_bitpack(blk, self_var)?;
+        let mut spec = sub.extract_bit_pack_with_inline(tail, self_var, inline_var)?;
+        for seg in &mut spec.segments {
+            if let Some(se) = &mut seg.expr {
+                *se = Self::substitute_block_locals(se, &local_lets, 0);
+            }
+        }
+        Some(spec)
+    }
+
     fn extract_bit_pack_with_inline(
         &self,
         expr: &Expr,
@@ -252,14 +270,7 @@ impl L0Env {
         if let ExprKind::Block(blk) = &expr.kind
             && !blk.stmts.is_empty()
         {
-            let (sub, local_lets, tail) = self.eval_let_block_for_bitpack(blk, self_var)?;
-            let mut spec = sub.extract_bit_pack_with_inline(tail, self_var, inline_var)?;
-            for seg in &mut spec.segments {
-                if let Some(se) = &mut seg.expr {
-                    *se = Self::substitute_block_locals(se, &local_lets, 0);
-                }
-            }
-            return Some(spec);
+            return self.extract_bit_pack_let_block(blk, self_var, inline_var);
         }
         if let Some(v) = expr_var_name(expr, self_var)
             && let Some(spec) = self.bit_pack_bindings.get(&v)
@@ -299,6 +310,52 @@ impl L0Env {
         }
     }
 
+    #[inline(never)]
+    pub(super) fn eval_bit_mask_let_block(
+        &self,
+        blk: &Block,
+        self_var: Option<&str>,
+        depth: usize,
+    ) -> Option<(u64, u64)> {
+        let (sub, _, tail) = self.eval_let_block_for_bitpack(blk, self_var)?;
+        sub.eval_bit_mask_inner(tail, self_var, depth)
+    }
+
+    #[inline(never)]
+    fn collect_bit_pack_let_block(
+        &self,
+        blk: &Block,
+        self_var: Option<&str>,
+        inline_var: Option<&str>,
+        or_depth: usize,
+        alias_depth: usize,
+        out: &mut BitPackSpec,
+    ) -> bool {
+        let Some((sub, local_lets, tail)) = self.eval_let_block_for_bitpack(blk, self_var) else {
+            return false;
+        };
+        let mut sub_spec = BitPackSpec::default();
+        if sub.collect_bit_pack_segments(
+            tail,
+            self_var,
+            inline_var,
+            or_depth + 1,
+            alias_depth + 1,
+            &mut sub_spec,
+        ) {
+            for mut seg in sub_spec.segments {
+                if let Some(se) = &mut seg.expr {
+                    *se = Self::substitute_block_locals(se, &local_lets, 0);
+                }
+                if !out.try_push(seg) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     fn cast_preserves_nonneg_mask(&self, ty: &TypeExpr, total_mask: u64) -> bool {
         let Some(sk) = self.resolve_base_scalar(ty) else {
             return false;
@@ -329,31 +386,16 @@ impl L0Env {
         // 0. Pure `let`-only hygienic macro block `{ let a = ...; tail }`.
         if let ExprKind::Block(blk) = &expr.kind
             && !blk.stmts.is_empty()
+            && alias_depth < 2
         {
-            let Some((sub, local_lets, tail)) = self.eval_let_block_for_bitpack(blk, self_var)
-            else {
-                return false;
-            };
-            let mut sub_spec = BitPackSpec::default();
-            if sub.collect_bit_pack_segments(
-                tail,
+            return self.collect_bit_pack_let_block(
+                blk,
                 self_var,
                 inline_var,
-                or_depth + 1,
-                alias_depth + 1,
-                &mut sub_spec,
-            ) {
-                for mut seg in sub_spec.segments {
-                    if let Some(se) = &mut seg.expr {
-                        *se = Self::substitute_block_locals(se, &local_lets, 0);
-                    }
-                    if !out.try_push(seg) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            return false;
+                or_depth,
+                alias_depth,
+                out,
+            );
         }
 
         // 1. Recursive bitwise-OR flattening.

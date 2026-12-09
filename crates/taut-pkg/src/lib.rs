@@ -779,11 +779,12 @@ pub fn load_package_with_overlays(
         // If this file sits inside a `taut.toml`-governed package directory (or is a `*_test.taut`
         // file in a directory with sibling production `.taut` files), load the whole package directory
         // so sibling files share private declarations (Loom directory-as-package semantics!).
+        let is_virtual_overlay = loader.file_overlays.contains_key(&canon) && !canon.exists();
         let has_manifest_in_parent = manifest.is_some();
-        let is_test_entry = eff_mode == LoadMode::Test && is_explicit_test_file;
+        let is_test_entry = eff_mode == LoadMode::Test && is_explicit_test_file && !is_virtual_overlay;
         let is_standalone_md = taut_syntax::literate::is_markdown_path(&canon)
             && !taut_syntax::literate::is_literate_module_path(&canon);
-        if !is_standalone_md && (has_manifest_in_parent || is_test_entry) {
+        if !is_standalone_md && !is_virtual_overlay && (has_manifest_in_parent || is_test_entry) {
             let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
             loader.load_dir_package(&parent_canon, eff_mode, manifest.as_ref(), true)?;
         } else {
