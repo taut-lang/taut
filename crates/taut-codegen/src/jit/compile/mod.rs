@@ -712,7 +712,7 @@ impl JitProgram {
         for tag in all_unit_tags {
             let sym = format!("__tn_jit_unit_enum_{}", tag);
             let did = module
-                .declare_data(&sym, Linkage::Local, false, false)
+                .declare_data(&sym, Linkage::Local, true, false)
                 .map_err(|e| e.to_string())?;
             let mut dd = DataDescription::new();
             let mut bytes = [0u8; 48];
