@@ -90,7 +90,9 @@ pub record SelfAttention {
     wk      Linear
     wv      Linear
     wo      Linear
-    where wq.in_features == d_model && wq.out_features == d_model && wk.in_features == d_model && wk.out_features == d_model && wv.in_features == d_model && wv.out_features == d_model && wo.in_features == d_model && wo.out_features == d_model
+    where wq.in_features == d_model && wq.out_features == d_model && wk.in_features == d_model
+        && wk.out_features == d_model && wv.in_features == d_model && wv.out_features == d_model
+        && wo.in_features == d_model && wo.out_features == d_model
 }
 
 impl SelfAttention {
@@ -150,7 +152,8 @@ pub record TransformerEncoderLayer {
     attn            SelfAttention
     ff1             Linear
     ff2             Linear
-    where attn.d_model == d_model && ff1.in_features == d_model && ff1.out_features == dim_feedforward && ff2.in_features == dim_feedforward && ff2.out_features == d_model
+    where attn.d_model == d_model && ff1.in_features == d_model && ff1.out_features == dim_feedforward
+        && ff2.in_features == dim_feedforward && ff2.out_features == d_model
 }
 
 impl TransformerEncoderLayer {
@@ -474,9 +477,12 @@ impl GradScaler {
     /// Unscales gradients across `opt.params`, skips on any non-finite overflow (backing off scale),
     /// otherwise commits `opt.step()` and grows the scale after `growth_steps` clean steps.
     pub fn step(inout self, inout opt AdamW) Bool {
-        let cur_s tensor.PosFloat = if self.current_scale > 0.0 && is_finite(self.current_scale) { self.current_scale } else { 1024.0 }
-        let gf tensor.PosFloat = if self.growth_factor > 0.0 && is_finite(self.growth_factor) { self.growth_factor } else { 2.0 }
-        let bf tensor.PosFloat = if self.backoff_factor > 0.0 && is_finite(self.backoff_factor) { self.backoff_factor } else { 0.5 }
+        let cur_s tensor.PosFloat = if self.current_scale > 0.0
+            && is_finite(self.current_scale) { self.current_scale } else { 1024.0 }
+        let gf tensor.PosFloat = if self.growth_factor > 0.0
+            && is_finite(self.growth_factor) { self.growth_factor } else { 2.0 }
+        let bf tensor.PosFloat = if self.backoff_factor > 0.0
+            && is_finite(self.backoff_factor) { self.backoff_factor } else { 0.5 }
         if !unscale_param_list(opt.params, cur_s) {
             opt.zero_grad()
             let next_s = cur_s * bf
@@ -491,7 +497,8 @@ impl GradScaler {
         let next_steps = self.steps_since + 1
         if next_steps >= self.growth_steps {
             let next_s = cur_s * gf
-            let safe_s tensor.PosFloat = if next_s > 0.0 && next_s < 65536.0 && is_finite(next_s) { next_s } else { cur_s }
+            let safe_s tensor.PosFloat = if next_s > 0.0 && next_s < 65536.0
+                && is_finite(next_s) { next_s } else { cur_s }
             mutate self {
                 self.current_scale = safe_s
                 self.steps_since = 0
@@ -506,9 +513,12 @@ impl GradScaler {
 
     /// Overloaded AMP unscale + step for `SGD` optimizer.
     pub fn step(inout self, inout opt SGD) Bool {
-        let cur_s tensor.PosFloat = if self.current_scale > 0.0 && is_finite(self.current_scale) { self.current_scale } else { 1024.0 }
-        let gf tensor.PosFloat = if self.growth_factor > 0.0 && is_finite(self.growth_factor) { self.growth_factor } else { 2.0 }
-        let bf tensor.PosFloat = if self.backoff_factor > 0.0 && is_finite(self.backoff_factor) { self.backoff_factor } else { 0.5 }
+        let cur_s tensor.PosFloat = if self.current_scale > 0.0
+            && is_finite(self.current_scale) { self.current_scale } else { 1024.0 }
+        let gf tensor.PosFloat = if self.growth_factor > 0.0
+            && is_finite(self.growth_factor) { self.growth_factor } else { 2.0 }
+        let bf tensor.PosFloat = if self.backoff_factor > 0.0
+            && is_finite(self.backoff_factor) { self.backoff_factor } else { 0.5 }
         if !unscale_param_list(opt.params, cur_s) {
             opt.zero_grad()
             let next_s = cur_s * bf
@@ -523,7 +533,8 @@ impl GradScaler {
         let next_steps = self.steps_since + 1
         if next_steps >= self.growth_steps {
             let next_s = cur_s * gf
-            let safe_s tensor.PosFloat = if next_s > 0.0 && next_s < 65536.0 && is_finite(next_s) { next_s } else { cur_s }
+            let safe_s tensor.PosFloat = if next_s > 0.0 && next_s < 65536.0
+                && is_finite(next_s) { next_s } else { cur_s }
             mutate self {
                 self.current_scale = safe_s
                 self.steps_since = 0

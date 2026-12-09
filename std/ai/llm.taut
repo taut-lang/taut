@@ -426,7 +426,10 @@ impl LLM {
             let wgate_ty = gguf.gguf_find_tensor_type(meta, pfx ++ "ffn_gate.weight")
             let wup_ty = gguf.gguf_find_tensor_type(meta, pfx ++ "ffn_up.weight")
             let wdown_ty = gguf.gguf_find_tensor_type(meta, pfx ++ "ffn_down.weight")
-            if !(wq_ty == 2 || wq_ty == 3 || wq_ty == 8) || !(wk_ty == 2 || wk_ty == 3 || wk_ty == 8) || !(wv_ty == 2 || wv_ty == 3 || wv_ty == 8) || !(wo_ty == 2 || wo_ty == 3 || wo_ty == 8) || !(wgate_ty == 2 || wgate_ty == 3 || wgate_ty == 8) || !(wup_ty == 2 || wup_ty == 3 || wup_ty == 8) || !(wdown_ty == 2 || wdown_ty == 3 || wdown_ty == 8) {
+            if !(wq_ty == 2 || wq_ty == 3 || wq_ty == 8) || !(wk_ty == 2 || wk_ty == 3 || wk_ty == 8)
+                || !(wv_ty == 2 || wv_ty == 3 || wv_ty == 8) || !(wo_ty == 2 || wo_ty == 3 || wo_ty == 8)
+                || !(wgate_ty == 2 || wgate_ty == 3 || wgate_ty == 8) || !(wup_ty == 2 || wup_ty == 3 || wup_ty == 8)
+                || !(wdown_ty == 2 || wdown_ty == 3 || wdown_ty == 8) {
                 all_mma = false
             }
             let lo = LayerWeights {
@@ -556,7 +559,8 @@ impl LLM {
     pub fn prefill(self, tokens List[Int]) Int {
         if !self.ready || len(tokens) == 0 { return -1 }
         let n_p = len(tokens)
-        if self.all_q8_0 && n_p >= 2 && ((n_p <= 16 && self.pipes.q4_0_gemm_small_b > 0) || (self.pipes.q8_0_gemm_batch_mma > 0 && self.pipes.q4_0_gemm_batch_mma > 0)) {
+        if self.all_q8_0 && n_p >= 2
+            && ((n_p <= 16 && self.pipes.q4_0_gemm_small_b > 0) || (self.pipes.q8_0_gemm_batch_mma > 0 && self.pipes.q4_0_gemm_batch_mma > 0)) {
             var p32 List[Int32] = []
             var i = 0
             while i < n_p {

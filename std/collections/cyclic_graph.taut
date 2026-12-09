@@ -163,7 +163,8 @@ impl CyclicGraph {
         let fgh = fnd.gen_head
         let fg = fgh & 4294967295
         let tg = self.nodes[ts].gen_head & 4294967295
-        if (fg & 1) != 1 || fg != ((from_id >> 32) & 4294967295) || (tg & 1) != 1 || tg != ((to_id >> 32) & 4294967295) {
+        if (fg & 1) != 1 || fg != ((from_id >> 32) & 4294967295) || (tg & 1) != 1
+            || tg != ((to_id >> 32) & 4294967295) {
             return false
         }
         let prev_head = fgh >> 32

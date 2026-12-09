@@ -823,15 +823,18 @@ pure fn json_parse_value_cursor(src Text, n Int, inout pos Int, inout err_pos In
     if b == b'-' || (b >= b'0' && b <= b'9') {
         return json_parse_number_cursor(src, n, pos, err_pos, err_msg)
     }
-    if b == b't' && pos + 4 <= n && byte_at(src, pos + 1) == b'r' && byte_at(src, pos + 2) == b'u' && byte_at(src, pos + 3) == b'e' {
+    if b == b't' && pos + 4 <= n && byte_at(src, pos + 1) == b'r' && byte_at(src, pos + 2) == b'u'
+        && byte_at(src, pos + 3) == b'e' {
         pos += 4
         return JBool(true)
     }
-    if b == b'f' && pos + 5 <= n && byte_at(src, pos + 1) == b'a' && byte_at(src, pos + 2) == b'l' && byte_at(src, pos + 3) == b's' && byte_at(src, pos + 4) == b'e' {
+    if b == b'f' && pos + 5 <= n && byte_at(src, pos + 1) == b'a' && byte_at(src, pos + 2) == b'l'
+        && byte_at(src, pos + 3) == b's' && byte_at(src, pos + 4) == b'e' {
         pos += 5
         return JBool(false)
     }
-    if b == b'n' && pos + 4 <= n && byte_at(src, pos + 1) == b'u' && byte_at(src, pos + 2) == b'l' && byte_at(src, pos + 3) == b'l' {
+    if b == b'n' && pos + 4 <= n && byte_at(src, pos + 1) == b'u' && byte_at(src, pos + 2) == b'l'
+        && byte_at(src, pos + 3) == b'l' {
         pos += 4
         return JNull
     }

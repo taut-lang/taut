@@ -1118,7 +1118,8 @@ pub pure fn sort_by[T](inout xs List[T], cmp fn(T, T) Int) {
                 was_balanced = false
             } else {
                 if was_balanced && already {
-                    if partial_insertion_sort_by_range(xs, lo, p - 1, cmp) && partial_insertion_sort_by_range(xs, p + 1, hi, cmp) {
+                    if partial_insertion_sort_by_range(xs, lo, p - 1, cmp)
+                        && partial_insertion_sort_by_range(xs, p + 1, hi, cmp) {
                         lo = hi
                         break
                     }

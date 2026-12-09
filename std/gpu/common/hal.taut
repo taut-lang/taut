@@ -71,8 +71,12 @@ pub fn gpu_buf_alloc(byte_len Int) Int { unsafe { tn_gpu_buf_alloc(byte_len) } }
 pub fn gpu_buf_free(h Int) { unsafe { tn_gpu_buf_free(h) } }
 pub fn gpu_cmd_begin() Bool { unsafe { tn_gpu_cmd_begin() != 0 } }
 pub fn gpu_cmd_commit_wait() Bool { unsafe { tn_gpu_cmd_commit_wait() != 0 } }
-pub fn gpu_fd_open(path Text, nocache Bool) Int { unsafe { tn_gpu_fd_open(text_cstr_ptr(path), if nocache { 1 } else { 0 }) } }
-pub fn gpu_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int { unsafe { tn_gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len) } }
+pub fn gpu_fd_open(path Text, nocache Bool) Int {
+    unsafe { tn_gpu_fd_open(text_cstr_ptr(path), if nocache { 1 } else { 0 }) }
+}
+pub fn gpu_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int {
+    unsafe { tn_gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len) }
+}
 pub fn gpu_fd_close(fd Int) { unsafe { tn_gpu_fd_close(fd) } }
 pub fn gpu_lib_compile(src Text) Int { unsafe { tn_gpu_lib_compile(text_cstr_ptr(src)) } }
 pub fn gpu_pipe_get(lib Int, name Text) Int { unsafe { tn_gpu_pipe_get(lib, text_cstr_ptr(name)) } }

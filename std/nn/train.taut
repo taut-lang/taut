@@ -332,7 +332,8 @@ pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params ty
     if ckpt.schema_version != 1 {
         return Err("unsupported checkpoint schema_version: " ++ text.from_int(ckpt.schema_version))
     }
-    if len(ckpt.weights) != expected_params || len(ckpt.adam_m) != expected_params || len(ckpt.adam_v) != expected_params {
+    if len(ckpt.weights) != expected_params || len(ckpt.adam_m) != expected_params
+        || len(ckpt.adam_v) != expected_params {
         return Err("checkpoint parameter/optimizer length mismatch")
     }
     if !is_finite(ckpt.scale) || ckpt.scale <= 0.0 || !grads_all_finite(ckpt.weights) {

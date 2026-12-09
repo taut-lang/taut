@@ -394,6 +394,256 @@ fn maybe_expand_semicolon_block_depth(line: &str, depth: usize) -> Vec<String> {
     expanded
 }
 
+const MAX_LINE_WIDTH: usize = 120;
+
+fn is_leading_binop_line(trimmed: &str) -> bool {
+    trimmed.starts_with("&& ")
+        || trimmed.starts_with("|| ")
+        || trimmed.starts_with("++ ")
+        || trimmed.starts_with("?? ")
+}
+
+/// Returns `true` if `prefix` starts a control-flow or function header whose
+/// single-line `{ expr }` body can safely be expanded to 3 lines when over `MAX_LINE_WIDTH`.
+fn is_expandable_long_block_prefix(prefix: &str) -> bool {
+    let mut s = prefix.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix("pub(pkg) ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("pub ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("pure ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("async ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("comptime ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("unsafe ") {
+            s = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+    s.starts_with("fn ")
+        || s.starts_with("fn[")
+        || s.starts_with("if ")
+        || s.starts_with("} else if ")
+        || s.starts_with("else if ")
+        || s.starts_with("while ")
+        || s.starts_with("for ")
+}
+
+/// Expands a single-expression `{ expr }` block on a line exceeding `MAX_LINE_WIDTH`
+/// (e.g. a 150-char single-line helper `pub fn f(...) Int { long_call(...) }`),
+/// while keeping short single-line `if cond { a } else { b }` compact.
+fn maybe_expand_long_single_line_block(line: &str, indent_cols: usize) -> Vec<String> {
+    if indent_cols + line.len() <= MAX_LINE_WIDTH {
+        return vec![line.to_string()];
+    }
+    let (code_part, comment_part) = split_line_comment(line);
+    let code = code_part.trim();
+    if !code.ends_with('}') {
+        return vec![line.to_string()];
+    }
+    let bytes = code.as_bytes();
+    let mut in_str = false;
+    let mut paren: usize = 0;
+    let mut brack: usize = 0;
+    let mut brace: usize = 0;
+    let mut open_idx: Option<usize> = None;
+    let mut close_idx: Option<usize> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(next_i) = skip_byte_lit(bytes, i) {
+            i = next_i;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => brack += 1,
+            b']' => brack = brack.saturating_sub(1),
+            b'{' => {
+                if paren == 0 && brack == 0 && brace == 0 && open_idx.is_none() {
+                    open_idx = Some(i);
+                }
+                brace += 1;
+            }
+            b'}' => {
+                brace = brace.saturating_sub(1);
+                if paren == 0 && brack == 0 && brace == 0 && open_idx.is_some() && close_idx.is_none() {
+                    close_idx = Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let (Some(oi), Some(ci)) = (open_idx, close_idx) else {
+        return vec![line.to_string()];
+    };
+    if ci + 1 != bytes.len() {
+        return vec![line.to_string()];
+    }
+    let prefix = code[..oi].trim_end();
+    let inner = code[oi + 1..ci].trim();
+    if prefix.is_empty() || inner.is_empty() || !is_expandable_long_block_prefix(prefix) {
+        return vec![line.to_string()];
+    }
+    let mut head = format!("{} {{", prefix);
+    if let Some(c) = comment_part {
+        head.push(' ');
+        head.push_str(c);
+    }
+    vec![head, inner.to_string(), "}".to_string()]
+}
+
+/// Wraps a long line (`> MAX_LINE_WIDTH`) at top-level ` && ` / ` || ` boundaries
+/// (outside strings, byte literals, and nested `()`/`[]`/`{}`), placing the boolean
+/// operator at the start of each continuation line (supported natively by Taut's parser).
+fn maybe_wrap_long_bool_chain(line: &str, indent_cols: usize) -> Vec<String> {
+    if indent_cols + line.len() <= MAX_LINE_WIDTH {
+        return vec![line.to_string()];
+    }
+    let (code_part, comment_part) = split_line_comment(line);
+    if comment_part.is_some() {
+        return vec![line.to_string()];
+    }
+    let code = code_part.trim();
+    if code.starts_with("//") || code.starts_with("/*") || code.starts_with("\"\"\"") {
+        return vec![line.to_string()];
+    }
+    let bytes = code.as_bytes();
+    let mut in_str = false;
+    let mut paren: usize = 0;
+    let mut brack: usize = 0;
+    let mut brace: usize = 0;
+    // Collect `(split_pos, op_str)` for top-level ` && ` / ` || ` operators.
+    let mut splits: Vec<(usize, &'static str)> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(next_i) = skip_byte_lit(bytes, i) {
+            i = next_i;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => brack += 1,
+            b']' => brack = brack.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'&' if paren == 0
+                && brack == 0
+                && brace == 0
+                && i > 0
+                && i + 2 < bytes.len()
+                && bytes[i - 1] == b' '
+                && bytes[i + 1] == b'&'
+                && bytes[i + 2] == b' ' =>
+            {
+                splits.push((i, "&&"));
+                i += 2;
+                continue;
+            }
+            b'|' if paren == 0
+                && brack == 0
+                && brace == 0
+                && i > 0
+                && i + 2 < bytes.len()
+                && bytes[i - 1] == b' '
+                && bytes[i + 1] == b'|'
+                && bytes[i + 2] == b' ' =>
+            {
+                splits.push((i, "||"));
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if splits.is_empty() {
+        return vec![line.to_string()];
+    }
+    // Build segments: first segment has no leading op; subsequent segments have `(op, rhs)`.
+    let first = code[..splits[0].0].trim_end();
+    if first.is_empty() {
+        return vec![line.to_string()];
+    }
+    let mut parts: Vec<(&'static str, &str)> = Vec::with_capacity(splits.len());
+    for (idx, &(pos, op)) in splits.iter().enumerate() {
+        let start = pos + op.len();
+        let end = if idx + 1 < splits.len() {
+            splits[idx + 1].0
+        } else {
+            code.len()
+        };
+        parts.push((op, code[start..end].trim()));
+    }
+    // Greedily pack onto lines up to MAX_LINE_WIDTH so formatting is strictly idempotent.
+    let cont_indent_cols = if is_leading_binop_line(first) {
+        indent_cols
+    } else {
+        indent_cols + 4
+    };
+    let mut result: Vec<String> = Vec::new();
+    let mut cur = first.to_string();
+    let mut cur_cols = indent_cols;
+    for (op, rhs) in parts {
+        let cand_len = cur_cols + cur.len() + 1 + op.len() + 1 + rhs.len();
+        if cand_len <= MAX_LINE_WIDTH {
+            cur.push(' ');
+            cur.push_str(op);
+            cur.push(' ');
+            cur.push_str(rhs);
+        } else {
+            result.push(cur);
+            cur = format!("{} {}", op, rhs);
+            cur_cols = cont_indent_cols;
+        }
+    }
+    result.push(cur);
+    if result.len() <= 1 {
+        return vec![line.to_string()];
+    }
+    result
+}
+
 /// Formats Taut source code with consistent 4-space `{}` / `()` / `[]`
 /// indentation, indented declaration/loop header clauses (`where`, `requires`,
 /// `ensures`, `decreases`, `modifies`, `invariant`), automatic expansion of
@@ -404,6 +654,7 @@ fn maybe_expand_semicolon_block_depth(line: &str, depth: usize) -> Vec<String> {
 pub fn format_taut_source(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut indent: usize = 0;
+    let mut paren_brack_depth: usize = 0;
     let mut prev_blank = false;
     let mut in_triple_str = false;
     let mut block_comment_depth: usize = 0;
@@ -445,7 +696,22 @@ pub fn format_taut_source(src: &str) -> String {
 
         let logical_lines: Vec<String> = if block_comment_depth == 0 {
             let norm = normalize_space_before_lbrace(&normalize_header_line(trimmed));
-            maybe_expand_semicolon_block(&norm)
+            let mut expanded = Vec::new();
+            for semi_line in maybe_expand_semicolon_block(&norm) {
+                let mut lc = 0usize;
+                for ch in semi_line.chars() {
+                    if matches!(ch, '}' | ')' | ']') {
+                        lc += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let est_cols = indent.saturating_sub(lc) * 4;
+                for blk_line in maybe_expand_long_single_line_block(&semi_line, est_cols) {
+                    expanded.extend(maybe_wrap_long_bool_chain(&blk_line, est_cols));
+                }
+            }
+            expanded
         } else {
             vec![trimmed.to_string()]
         };
@@ -464,9 +730,16 @@ pub fn format_taut_source(src: &str) -> String {
             }
             let base_indent = indent.saturating_sub(leading_closes);
             let is_clause = block_comment_depth == 0 && is_header_clause_line(&normalized);
-            let extra_clause_indent = match pending_header_indent {
-                Some(hdr_indent) if is_clause && base_indent == hdr_indent => 1,
-                _ => 0,
+            let is_cont = block_comment_depth == 0
+                && paren_brack_depth == 0
+                && is_leading_binop_line(&normalized);
+            let extra_clause_indent = if is_cont {
+                1
+            } else {
+                match pending_header_indent {
+                    Some(hdr_indent) if is_clause && base_indent == hdr_indent => 1,
+                    _ => 0,
+                }
             };
             let line_indent = base_indent + extra_clause_indent;
             for _ in 0..line_indent {
@@ -552,11 +825,15 @@ pub fn format_taut_source(src: &str) -> String {
                         opens += 1;
                         if b == b'{' {
                             brace_opens += 1;
+                        } else {
+                            paren_brack_depth += 1;
                         }
                     } else if matches!(b, b'}' | b')' | b']') {
                         closes += 1;
                         if b == b'}' {
                             brace_closes += 1;
+                        } else {
+                            paren_brack_depth = paren_brack_depth.saturating_sub(1);
                         }
                     }
                 }
@@ -581,6 +858,7 @@ pub fn format_taut_source(src: &str) -> String {
                         pending_header_indent = None;
                     } else if indent <= hdr_indent
                         && !is_clause
+                        && !is_cont
                         && !normalized.starts_with("//")
                         && !normalized.starts_with(')')
                     {
@@ -749,5 +1027,69 @@ pub record Deque {
                 panic!("formatted {} failed to parse: {}", f.display(), e);
             });
         }
+    }
+
+    #[test]
+    fn leading_binary_operators_and_long_line_auto_wrap_are_idempotent_and_parse_preserving() {
+        // 1. Parser accepts leading binary continuation operators across newlines (`&&`, `||`, `+`, `*`, `++`)
+        //    while preserving `-1` as a standalone tail expression (not subtraction!).
+        let leading_src = r#"
+pub fn check_leading(a Bool, b Bool, c Bool, x Int, y Int) Int {
+    if a
+        && b
+        || c {
+        let v = x
+            + y
+            * 2
+        let s = "hello"
+            ++ " world"
+        if len(s) > 0 {
+            return v
+        }
+    }
+    let _u = x
+    -1
+}
+"#;
+        let prog = crate::parse_with_file_id(leading_src, 0)
+            .expect("leading binary operators across newlines must parse cleanly");
+        assert_eq!(prog.items.len(), 1);
+        let fmt1 = format_taut_source(leading_src);
+        let fmt2 = format_taut_source(&fmt1);
+        assert_eq!(fmt1, fmt2, "leading binop formatting must be idempotent");
+        crate::parse_with_file_id(&fmt1, 0).expect("formatted leading binop code must parse");
+
+        // 2. Long >120-char boolean chain wraps at top-level `&&`/`||` with leading operator & idempotence,
+        //    and >120-char single-line helper expands to 3 lines while short `if cond { a } else { b }` stays intact.
+        let long_src = r#"
+pub fn long_helper(alpha_value Int, beta_value Int, gamma_value Int, delta_value Int) Int { alpha_value + beta_value + gamma_value + delta_value + 12345 }
+
+pub fn check_long(first_flag Bool, second_flag Bool, third_flag Bool, fourth_flag Bool, fifth_flag Bool) Int {
+    if first_flag && second_flag && third_flag && fourth_flag && fifth_flag && (first_flag || second_flag) && third_flag {
+        return if first_flag { 1 } else { 2 }
+    }
+    0
+}
+"#;
+        let wrapped1 = format_taut_source(long_src);
+        let wrapped2 = format_taut_source(&wrapped1);
+        assert_eq!(wrapped1, wrapped2, "auto-wrapped output must be strictly idempotent");
+        assert!(
+            wrapped1.contains("        && "),
+            "expected wrapped continuation line with leading `&& `, got:\n{}",
+            wrapped1
+        );
+        assert!(
+            wrapped1.contains("return if first_flag { 1 } else { 2 }"),
+            "short single-line if/else must remain compact, got:\n{}",
+            wrapped1
+        );
+        assert!(
+            wrapped1.contains("pub fn long_helper(alpha_value Int, beta_value Int, gamma_value Int, delta_value Int) Int {\n    alpha_value"),
+            "over-120-char single-line helper must expand, got:\n{}",
+            wrapped1
+        );
+        crate::parse_with_file_id(&wrapped1, 0)
+            .expect("auto-wrapped code must parse cleanly");
     }
 }

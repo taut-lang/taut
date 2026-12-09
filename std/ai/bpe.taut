@@ -427,7 +427,8 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
             tokens_cnt = bytes_read_u64_le(hdr, off + 4) as Int
             tokens_off = off + 12
             off = gguf.gguf_skip_val(hdr, off, vt)
-        } else if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.merges") && vt == gguf.GGUF_TYPE_ARRAY && off + 12 <= blen {
+        } else if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.merges") && vt == gguf.GGUF_TYPE_ARRAY
+            && off + 12 <= blen {
             merges_cnt = bytes_read_u64_le(hdr, off + 4) as Int
             merges_off = off + 12
             off = gguf.gguf_skip_val(hdr, off, vt)

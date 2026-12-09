@@ -101,8 +101,12 @@ impl PyObj {
 
     pub fn call0(self) PyObj { PyObj { handle = unsafe { tn_py_call0(self.handle) } } }
     pub fn call1(self, a0 PyObj) PyObj { PyObj { handle = unsafe { tn_py_call1(self.handle, a0.handle) } } }
-    pub fn call2(self, a0 PyObj, a1 PyObj) PyObj { PyObj { handle = unsafe { tn_py_call2(self.handle, a0.handle, a1.handle) } } }
-    pub fn call3(self, a0 PyObj, a1 PyObj, a2 PyObj) PyObj { PyObj { handle = unsafe { tn_py_call3(self.handle, a0.handle, a1.handle, a2.handle) } } }
+    pub fn call2(self, a0 PyObj, a1 PyObj) PyObj {
+        PyObj { handle = unsafe { tn_py_call2(self.handle, a0.handle, a1.handle) } }
+    }
+    pub fn call3(self, a0 PyObj, a1 PyObj, a2 PyObj) PyObj {
+        PyObj { handle = unsafe { tn_py_call3(self.handle, a0.handle, a1.handle, a2.handle) } }
+    }
 
     pub fn method0(self, name Text) PyObj {
         let m = self.attr(name)

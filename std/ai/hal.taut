@@ -22,7 +22,9 @@ pub fn ai_buf_free(h Int) { hal.gpu_buf_free(h) }
 pub fn ai_cmd_begin() Bool { hal.gpu_cmd_begin() }
 pub fn ai_cmd_commit_wait() Bool { hal.gpu_cmd_commit_wait() }
 pub fn ai_fd_open(path Text, nocache Bool) Int { hal.gpu_fd_open(path, nocache) }
-pub fn ai_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int { hal.gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len) }
+pub fn ai_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int {
+    hal.gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len)
+}
 pub fn ai_fd_close(fd Int) { hal.gpu_fd_close(fd) }
 pub fn ai_mmap_read_bytes(h Int, byte_off Int, byte_len Int) Bytes { hal.gpu_mmap_read_bytes(h, byte_off, byte_len) }
 pub fn ai_buf_write_f32(h Int, byte_off Int, xs List[Float32]) { hal.gpu_buf_write_f32(h, byte_off, xs) }

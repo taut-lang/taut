@@ -117,7 +117,8 @@ pub comptime fn verify_ffi_metadata() {
         for ae in rec.attr_entries {
             if ae.name == a_repr {
                 let mode = if len(ae.args) == 1 { ae.args[0] } else { "" }
-                let ok_mode = mode == "C" || mode == "transparent" || mode == "packed" || mode == "UInt8" || mode == "UInt16" || mode == "UInt32" || mode == "UInt64"
+                let ok_mode = mode == "C" || mode == "transparent" || mode == "packed" || mode == "UInt8"
+                    || mode == "UInt16" || mode == "UInt32" || mode == "UInt64"
                 if len(ae.args) != 1 || !ok_mode {
                     compile_error_at(
                         ae.span,

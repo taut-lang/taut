@@ -287,7 +287,8 @@ pub pure fn linear_classifier_train_step(
     lr Float,
 ) LinearTrainStepResult
     requires len(x) == in_dim && target < out_dim
-    requires len(w_state.param) == in_dim * out_dim && len(w_state.m) == in_dim * out_dim && len(w_state.v) == in_dim * out_dim
+    requires len(w_state.param) == in_dim * out_dim && len(w_state.m) == in_dim * out_dim
+    && len(w_state.v) == in_dim * out_dim
     requires len(b_state.param) == out_dim && len(b_state.m) == out_dim && len(b_state.v) == out_dim
     requires lr > 0.0
 {

@@ -64,9 +64,23 @@ impl Parser {
         Ok(left)
     }
 
+    /// Checks whether the next token (either immediately or after one or more newlines)
+    /// satisfies `pred`. When a newline precedes a matching unambiguous infix binary operator,
+    /// consumes the newlines so leading-operator continuation lines (`if a\n && b`) parse cleanly.
+    fn eat_nl_before_binop(&mut self, pred: impl Fn(&TokenKind) -> bool) -> bool {
+        if pred(&self.peek().kind) {
+            return true;
+        }
+        if self.peek().kind == TokenKind::Newline && pred(&self.peek_ahead_non_nl(0).kind) {
+            self.skip_newlines();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn parse_coalesce(&mut self) -> Result<Expr, ParseError> {
         let left = self.parse_or()?;
-        if self.peek().kind == TokenKind::QuestionQuestion {
+        if self.eat_nl_before_binop(|k| *k == TokenKind::QuestionQuestion) {
             self.bump();
             self.skip_newlines();
             let right = self.parse_coalesce()?;
@@ -109,7 +123,7 @@ impl Parser {
 
     pub(super) fn parse_or(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_and()?;
-        while self.peek().kind == TokenKind::PipePipe {
+        while self.eat_nl_before_binop(|k| *k == TokenKind::PipePipe) {
             self.bump();
             self.skip_newlines();
             let right = self.parse_and()?;
@@ -128,7 +142,7 @@ impl Parser {
 
     pub(super) fn parse_and(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_bitor()?;
-        while self.peek().kind == TokenKind::AmpAmp {
+        while self.eat_nl_before_binop(|k| *k == TokenKind::AmpAmp) {
             self.bump();
             self.skip_newlines();
             let right = self.parse_bitor()?;
@@ -166,7 +180,7 @@ impl Parser {
 
     pub(super) fn parse_bitxor(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_bitand()?;
-        while self.peek().kind == TokenKind::Caret {
+        while self.eat_nl_before_binop(|k| *k == TokenKind::Caret) {
             self.bump();
             self.skip_newlines();
             let right = self.parse_bitand()?;
@@ -185,7 +199,7 @@ impl Parser {
 
     pub(super) fn parse_bitand(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_cmp()?;
-        while self.peek().kind == TokenKind::Amp {
+        while self.eat_nl_before_binop(|k| *k == TokenKind::Amp) {
             self.bump();
             self.skip_newlines();
             let right = self.parse_cmp()?;
@@ -204,15 +218,26 @@ impl Parser {
 
     pub(super) fn parse_cmp(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_shift()?;
-        while let Some(op) = match self.peek().kind {
-            TokenKind::EqEq => Some(BinOp::Eq),
-            TokenKind::BangEq => Some(BinOp::Ne),
-            TokenKind::Lt => Some(BinOp::Lt),
-            TokenKind::Le => Some(BinOp::Le),
-            TokenKind::Gt => Some(BinOp::Gt),
-            TokenKind::Ge => Some(BinOp::Ge),
-            _ => None,
-        } {
+        while self.eat_nl_before_binop(|k| {
+            matches!(
+                k,
+                TokenKind::EqEq
+                    | TokenKind::BangEq
+                    | TokenKind::Lt
+                    | TokenKind::Le
+                    | TokenKind::Gt
+                    | TokenKind::Ge
+            )
+        }) {
+            let op = match self.peek().kind {
+                TokenKind::EqEq => BinOp::Eq,
+                TokenKind::BangEq => BinOp::Ne,
+                TokenKind::Lt => BinOp::Lt,
+                TokenKind::Le => BinOp::Le,
+                TokenKind::Gt => BinOp::Gt,
+                TokenKind::Ge => BinOp::Ge,
+                _ => unreachable!(),
+            };
             self.bump();
             self.skip_newlines();
             let right = self.parse_shift()?;
@@ -231,11 +256,12 @@ impl Parser {
 
     pub(super) fn parse_shift(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_add()?;
-        while let Some(op) = match self.peek().kind {
-            TokenKind::Shl => Some(BinOp::Shl),
-            TokenKind::Shr => Some(BinOp::Shr),
-            _ => None,
-        } {
+        while self.eat_nl_before_binop(|k| matches!(k, TokenKind::Shl | TokenKind::Shr)) {
+            let op = match self.peek().kind {
+                TokenKind::Shl => BinOp::Shl,
+                TokenKind::Shr => BinOp::Shr,
+                _ => unreachable!(),
+            };
             self.bump();
             self.skip_newlines();
             let right = self.parse_add()?;
@@ -292,6 +318,10 @@ impl Parser {
                 TokenKind::Plus => Some(BinOp::Add),
                 TokenKind::Minus => Some(BinOp::Sub),
                 TokenKind::PlusPlus => Some(BinOp::Concat),
+                TokenKind::Newline if self.peek_ahead_non_nl(0).kind == TokenKind::Plus => {
+                    self.skip_newlines();
+                    Some(BinOp::Add)
+                }
                 TokenKind::Newline if self.peek_ahead_non_nl(0).kind == TokenKind::PlusPlus => {
                     self.skip_newlines();
                     Some(BinOp::Concat)
@@ -344,6 +374,20 @@ impl Parser {
             TokenKind::Slash => Some(BinOp::Div),
             TokenKind::Percent => Some(BinOp::Mod),
             TokenKind::At => Some(BinOp::MatMul),
+            TokenKind::Newline
+                if matches!(
+                    self.peek_ahead_non_nl(0).kind,
+                    TokenKind::Star | TokenKind::Slash | TokenKind::Percent
+                ) =>
+            {
+                self.skip_newlines();
+                match self.peek().kind {
+                    TokenKind::Star => Some(BinOp::Mul),
+                    TokenKind::Slash => Some(BinOp::Div),
+                    TokenKind::Percent => Some(BinOp::Mod),
+                    _ => unreachable!(),
+                }
+            }
             _ => None,
         } {
             self.bump();
