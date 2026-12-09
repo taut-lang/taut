@@ -762,11 +762,20 @@ impl CheckerCtx {
                     self.collect_mutated_targets_in_expr(cond, var_types, &mut cond_muts);
                     let mut mutated = cond_muts.clone();
                     self.collect_mutated_targets_in_block(body, var_types, &mut mutated);
-                    let auto_invariants = if cond_muts.is_empty() {
+                    let mut auto_invariants = if cond_muts.is_empty() {
                         self.synthesize_canonical_loop_invariants(cond, body, &mutated, env, var_types)
                     } else {
                         Vec::new()
                     };
+                    let mono_len_invs = self.synthesize_monotonic_list_len_invariants(
+                        Some(cond),
+                        body,
+                        &mutated,
+                        env,
+                        var_types,
+                        *span,
+                    );
+                    auto_invariants.extend(mono_len_invs.iter().cloned());
 
                     // 2. Soundly widen variables mutated inside cond & body BEFORE checking cond & body!
                     // Check `cond` in a cloned environment so any side effect in `cond` cannot
@@ -777,6 +786,10 @@ impl CheckerCtx {
                     let mut body_premises = smt_premises.clone();
                     let mut body_types = var_types.clone();
                     let mut body_mut = mutable_vars.clone();
+                    for inv in &mono_len_invs {
+                        body_env.assume_expr(inv, None);
+                        body_premises.push((inv.clone(), BTreeMap::new()));
+                    }
                     self.check_expr(
                         cond,
                         cur_fn,
@@ -914,7 +927,10 @@ impl CheckerCtx {
                         env.assume_float_expr(inv, None);
                         smt_premises.push((inv.clone(), BTreeMap::new()));
                     }
-                    if (!invariants.is_empty() || !auto_invariants.is_empty()) && !block_contains_break(body) {
+                    if (!invariants.is_empty() || !auto_invariants.is_empty())
+                        && cond_muts.is_empty()
+                        && !block_contains_break(body)
+                    {
                         let neg_cond = Expr {
                             kind: ExprKind::Unary {
                                 op: UnOp::Not,
@@ -1359,11 +1375,23 @@ impl CheckerCtx {
                     } else {
                         Vec::new()
                     };
+                    let for_mono_len_invs = self.synthesize_monotonic_list_len_invariants(
+                        None,
+                        body,
+                        &mutated,
+                        env,
+                        var_types,
+                        *span,
+                    );
                     // 2. Now soundly widen all targets mutated inside `body` for both loop entry and post-loop exit!
                     self.widen_mutated_targets(&mutated, env, smt_int_vars, smt_premises, var_types);
                     let mut body_env = env.clone();
                     let mut body_vars = smt_int_vars.clone();
                     let mut body_premises = smt_premises.clone();
+                    for inv in &for_mono_len_invs {
+                        body_env.assume_expr(inv, None);
+                        body_premises.push((inv.clone(), BTreeMap::new()));
+                    }
                     let mut body_types = var_types.clone();
                     let mut body_mut = mutable_vars.clone();
 
@@ -1750,7 +1778,7 @@ impl CheckerCtx {
                             smt_premises,
                         );
                     }
-                    for post in &for_push_posts {
+                    for post in for_push_posts.iter().chain(for_mono_len_invs.iter()) {
                         env.assume_expr(post, None);
                         smt_premises.push((post.clone(), BTreeMap::new()));
                     }

@@ -13,7 +13,7 @@ use taut_verify::{
 };
 
 pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
-    let mut file_opt: Option<&str> = None;
+    let mut files: Vec<&str> = Vec::new();
     let mut emit_proofs: Option<PathBuf> = None;
     let mut export_lean4: Option<PathBuf> = None;
     let mut emit_repro_test: Option<PathBuf> = None;
@@ -47,15 +47,18 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 i += 2;
             }
             "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--workspace" | "--mir-verify" | "--strict-overflow" => i += 1,
-            s if !s.starts_with('-') && file_opt.is_none() => {
-                file_opt = Some(s);
+            s if !s.starts_with('-') => {
+                files.push(s);
                 i += 1;
             }
-            _ => i += 1,
+            other => {
+                eprintln!("unknown option `{}` for `taut check` (run `taut check --help`)", other);
+                return ExitCode::from(2);
+            }
         }
     }
     if workspace_mode {
-        let start = Path::new(file_opt.unwrap_or("."));
+        let start = Path::new(files.first().copied().unwrap_or("."));
         let members = match taut_pkg::resolve_workspace_member_dirs(start) {
             Ok(ms) => ms,
             Err(e) => {
@@ -66,7 +69,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let mut all_ok = true;
         let forwarded: Vec<String> = args
             .iter()
-            .filter(|a| a.as_str() != "--workspace" && Some(a.as_str()) != file_opt)
+            .filter(|a| a.as_str() != "--workspace" && !files.contains(&a.as_str()))
             .cloned()
             .collect();
         for m in &members {
@@ -78,8 +81,37 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         }
         return if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
-    let Some(file) = file_opt else {
-        eprintln!("usage: taut check <file.taut|pkg_dir|--workspace> [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
+    if files.len() > 1 {
+        let mut flag_args: Vec<String> = Vec::new();
+        let mut j = 0usize;
+        while j < args.len() {
+            match args[j].as_str() {
+                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--format" if j + 1 < args.len() => {
+                    flag_args.push(args[j].clone());
+                    flag_args.push(args[j + 1].clone());
+                    j += 2;
+                }
+                s if s.starts_with('-') => {
+                    flag_args.push(args[j].clone());
+                    j += 1;
+                }
+                _ => {
+                    j += 1;
+                }
+            }
+        }
+        let mut all_ok = true;
+        for f in &files {
+            let mut f_args = vec![(*f).to_string()];
+            f_args.extend(flag_args.iter().cloned());
+            if cmd_check(&f_args) != ExitCode::SUCCESS {
+                all_ok = false;
+            }
+        }
+        return if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    }
+    let Some(file) = files.first().copied() else {
+        eprintln!("usage: taut check <file.taut|pkg_dir>... [--workspace] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
         return ExitCode::from(2);
     };
 
