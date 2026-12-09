@@ -32,6 +32,13 @@ split-debuginfo = "unpacked"
 [profile.dev.package."*"]
 debug = 0
 
+# Optimize MIR interpreter/verifier (`taut-mir`) in dev/test builds:
+# cuts BFS protocol model-checking tests (`barrier_and_effect_budget`, `ghost_field`)
+# by ~5-10x with negligible incremental compile cost (10k-LOC leaf crate).
+[profile.dev.package.taut-mir]
+opt-level = 2
+debug = 0
+
 # Fast optimized compiler iteration profile (`cargo build --profile dev-opt -p taut-cli`):
 # near-release compiler throughput with incremental compilation & 256 CGUs.
 [profile.dev-opt]

@@ -161,7 +161,7 @@ pub pure fn demo(r Range3to5) Int {
     a
 }
 "#;
-        let uri = "file:///tmp/taut_lsp_refine_cast.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_refine_cast.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}
@@ -221,7 +221,7 @@ pub fn demo(r Range[3, 5], inout b Boxed) Int {
     w + bad
 }
 "#;
-        let uri = "file:///tmp/taut_lsp_killer.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_killer.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
         input.extend_from_slice(&frame(&json!({
@@ -296,7 +296,7 @@ fn test_safe_add() {
     assert v == 30
 }
 "#;
-        let uri = "file:///tmp/taut_lsp_r4.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_r4.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
         input.extend_from_slice(&frame(&json!({
@@ -383,8 +383,8 @@ pub pure fn bad_pos(x Int where self >= 0) Pos {
     x
 }
 "#;
-        let gpu_uri = "file:///tmp/taut_lsp_h5_gpu.taut";
-        let bad_uri = "file:///tmp/taut_lsp_h5_bad.taut";
+        let gpu_uri = "file:///taut-virtual-lsp/taut_lsp_h5_gpu.taut";
+        let bad_uri = "file:///taut-virtual-lsp/taut_lsp_h5_bad.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
         input.extend_from_slice(&frame(&json!({
@@ -466,7 +466,7 @@ pub pure fn inspect_tensor(t Tensor[1, 1, 2, 3, 4, DType = Float16]) Int {
     len(x.data)
 }
 "#;
-        let uri = "file:///tmp/tensor_lsp_test.taut";
+        let uri = "file:///taut-virtual-lsp/tensor_lsp_test.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
         input.extend_from_slice(&frame(&json!({
@@ -654,7 +654,7 @@ pub fn check_undet(x Int) Int
             "CLI undetermined diagnostic should clearly report undetermined without fake counterexample:\n{}",
             undet_det_cli
         );
-        let undet_lsp = run_lsp_diags("file:///tmp/undet_det.taut", undet_det_src);
+        let undet_lsp = run_lsp_diags("file:///taut-virtual-lsp/undet_det.taut", undet_det_src);
         let undet_lsp_msg = undet_lsp[0]["message"].as_str().unwrap_or("");
         assert!(
             undet_lsp_msg.contains("condition: result == unknown_oracle(x)")
@@ -691,7 +691,7 @@ pub fn check_undet(x Int) Int
         )
         .expect("pure CJK snippet must truncate safely");
         assert!(sn.ends_with("...") && sn.chars().count() == 140);
-        let cjk_lsp = run_lsp_diags("file:///tmp/cjk_cond.taut", cjk_src);
+        let cjk_lsp = run_lsp_diags("file:///taut-virtual-lsp/cjk_cond.taut", cjk_src);
         assert!(!cjk_lsp.is_empty());
     }
 
@@ -1096,7 +1096,7 @@ pub fn main() Int {
     total
 }
 "#;
-        let uri = "file:///tmp/taut_lsp_p3a_features.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_p3a_features.taut";
         let reqs = vec![
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
             json!({
@@ -1208,7 +1208,7 @@ pub fn demo() Int {
     d
 }
 "#;
-        let uri = "file:///tmp/taut_lsp_semantic_inlay_test.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_semantic_inlay_test.taut";
         let mut input = Vec::new();
         input.extend(frame(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
         input.extend(frame(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} })));
@@ -1285,7 +1285,7 @@ pub fn demo() Int {
 "#;
         // Edited buffer where the user just typed `b.` mid-edit (transient syntax error)
         let edited_with_dot = src.replace("    v + d\n", "    b.\n");
-        let uri = "file:///tmp/taut_lsp_semantic_nav_test.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_semantic_nav_test.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
         input.extend_from_slice(&frame(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} })));
@@ -1452,8 +1452,8 @@ pub fn live_edit() Int {
     0
 }
 "#;
-        let uri = "file:///tmp/taut_lsp_chained_scoped.taut";
-        let uri_live = "file:///tmp/taut_lsp_live_recovery.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_chained_scoped.taut";
+        let uri_live = "file:///taut-virtual-lsp/taut_lsp_live_recovery.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
         input.extend_from_slice(&frame(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} })));
@@ -1590,7 +1590,7 @@ pub fn widen_bad(inout w BoundedWindow, delta Int) {
     }
 }
 "#;
-        let uri = "file:///tmp/taut_lsp_cex_sanitized.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_cex_sanitized.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}
@@ -1663,7 +1663,7 @@ pub fn widen_bad(inout w BoundedWindow, delta Int) {
     acc
 }
 "#;
-        let uri = "file:///tmp/taut_lsp_zero_annot_countdown.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_zero_annot_countdown.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}
@@ -1791,7 +1791,7 @@ pub fn use_box(inout b BoxVec[Int]) Int {
         // Line 23: `    pub fn index_set(inout self, key Int, val T) {`
         // Line 29: `    b[0] = 42` -> `[` is at column 5
         // Line 30: `    b[0]`      -> `[` is at column 5
-        let uri = "file:///tmp/taut_lsp_hir_index.taut";
+        let uri = "file:///taut-virtual-lsp/taut_lsp_hir_index.taut";
         let mut input = Vec::new();
         input.extend_from_slice(&frame(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}
@@ -1915,7 +1915,7 @@ pub fn use_calls() Int {
     identity[Int](a)
 }
 "#;
-        let uri = "file:///tmp/hir_method_generic_lsp.taut";
+        let uri = "file:///taut-virtual-lsp/hir_method_generic_lsp.taut";
         let mut input = Vec::new();
         for req in &[
             json!({
@@ -2020,7 +2020,7 @@ pub fn use_calls() Int {
             "    }\n",
             "}\n",
         );
-        let uri = "file:///tmp/proof_goal_panel.taut";
+        let uri = "file:///taut-virtual-lsp/proof_goal_panel.taut";
         let mut input = Vec::new();
         for req in &[
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
