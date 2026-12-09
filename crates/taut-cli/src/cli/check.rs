@@ -20,6 +20,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
+    let verbose_std = args.iter().any(|a| a == "--verbose-std");
     let workspace_mode = args.iter().any(|a| a == "--workspace");
     let mir_verify_mode = args.iter().any(|a| a == "--mir-verify")
         || std::env::var("TAUT_MIR_VERIFY").as_deref() == Ok("1");
@@ -44,7 +45,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 format = args[i + 1].clone();
                 i += 2;
             }
-            "--json" | "--profile-proofs" | "--workspace" | "--mir-verify" | "--strict-overflow" => i += 1,
+            "--json" | "--profile-proofs" | "--verbose-std" | "--workspace" | "--mir-verify" | "--strict-overflow" => i += 1,
             s if !s.starts_with('-') && file_opt.is_none() => {
                 file_opt = Some(s);
                 i += 1;
@@ -77,7 +78,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         return if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let Some(file) = file_opt else {
-        eprintln!("usage: taut check <file.taut|pkg_dir|--workspace> [--json] [--profile-proofs] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
+        eprintln!("usage: taut check <file.taut|pkg_dir|--workspace> [--json] [--profile-proofs] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
         return ExitCode::from(2);
     };
 
@@ -214,6 +215,16 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 }
             }
         }
+        let target_is_std = taut_verify::canonical_std_rel_path(file).is_some()
+            || file == "std"
+            || file.ends_with("/std")
+            || file.ends_with("\\std");
+        let show_std_proofs = verbose_std || target_is_std;
+        let is_std_fid = |fid: u32| -> bool {
+            prog.source_files
+                .get(fid as usize)
+                .is_some_and(|p| taut_verify::canonical_std_rel_path(p).is_some())
+        };
         if profile_proofs {
             println!("=== Proof Profile (Top Functions by Verification Load) ===");
             println!(
@@ -223,6 +234,9 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             let mut rows: Vec<(String, usize, usize, usize, usize, String)> = Vec::new();
             for item in &prog.items {
                 if let Item::Fn(f) = item {
+                    if !show_std_proofs && is_std_fid(f.span.file_id) {
+                        continue;
+                    }
                     let s = f.span.start;
                     let e = f.body.span.end.max(f.span.end);
                     let fid = f.span.file_id;
@@ -268,8 +282,19 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 }
             }
         } else {
+            let mut std_folded = 0usize;
             for p in &report.proofs {
+                if !show_std_proofs && is_std_fid(p.span.file_id) {
+                    std_folded += 1;
+                    continue;
+                }
                 println!("  [OK:{:?}] {} (line {})", p.tier, p.obligation, p.span.line);
+            }
+            if std_folded > 0 {
+                println!(
+                    "  (+ {} std/ proof(s) verified; pass --verbose-std to list)",
+                    std_folded
+                );
             }
         }
     } else {

@@ -10,6 +10,7 @@ impl CheckerCtx {
         body: &Block,
         mutated: &BTreeSet<String>,
         pre_env: &L0Env,
+        var_types: &BTreeMap<String, TypeExpr>,
     ) -> Vec<Expr> {
         let mut out = Vec::new();
         let mut pairs: Vec<(String, Expr, Span)> = Vec::new();
@@ -65,7 +66,7 @@ impl CheckerCtx {
                 // early loop exit and a single unconditional `xs = push(xs, _)` per iteration, soundly
                 // synthesize `len(xs) == i` (or `len(xs) == i + (l0 - i0)`), enabling full post-loop
                 // bounds-check elimination on `xs[j]` for `j < n`!
-                self.synthesize_push_length_invariants(body, &iv, pre_env, sp, &mut out);
+                self.synthesize_push_length_invariants(body, &iv, pre_env, var_types, sp, &mut out);
             }
         }
         // Masked ring-buffer / hash-probe loop invariant synthesis:
@@ -1057,6 +1058,7 @@ impl CheckerCtx {
         body: &Block,
         iv: &str,
         pre_env: &L0Env,
+        var_types: &BTreeMap<String, TypeExpr>,
         sp: Span,
         out: &mut Vec<Expr>,
     ) {
@@ -1283,28 +1285,79 @@ impl CheckerCtx {
             return;
         }
 
+        let is_list_or_bytes_var = |xs: &str| -> bool {
+            var_types.get(xs).is_some_and(|ty| {
+                matches!(
+                    self.resolve_base_type(ty),
+                    TypeExpr::Named { name, .. } if name == "List" || name == "Bytes"
+                )
+            })
+        };
         let mut push_sites: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (idx, s) in body.stmts.iter().enumerate() {
-            if let Stmt::Assign {
-                target,
-                op: AssignOp::Set,
-                value,
-                ..
-            } = s
-            {
-                if let ExprKind::Ident(xs) = &target.kind {
-                    if xs == iv {
-                        continue;
+        fn extract_push_target<'a, F: Fn(&str) -> bool>(
+            s: &'a Stmt,
+            is_list_or_bytes_var: &F,
+        ) -> Option<(String, &'a Expr)> {
+            match s {
+                Stmt::Assign {
+                    target,
+                    op: AssignOp::Set,
+                    value,
+                    ..
+                } => {
+                    let ExprKind::Ident(xs) = &target.kind else {
+                        return None;
+                    };
+                    if let ExprKind::Call { callee, args } = &value.kind
+                        && matches!(&callee.kind, ExprKind::Ident(f) if f == "push")
+                        && args.len() == 2
+                        && matches!(&args[0].value.kind, ExprKind::Ident(s0) if s0 == xs)
+                    {
+                        return Some((xs.clone(), &args[1].value));
                     }
-                    if let ExprKind::Call { callee, args } = &value.kind {
-                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "push")
-                            && args.len() == 2
-                            && matches!(&args[0].value.kind, ExprKind::Ident(s0) if s0 == xs)
-                        {
-                            push_sites.entry(xs.clone()).or_default().push(idx);
-                        }
-                    }
+                    None
                 }
+                Stmt::Expr { expr, .. } => {
+                    if let ExprKind::Call { callee, args } = &expr.kind
+                        && args.len() == 1
+                        && args[0].name.is_none()
+                        && let ExprKind::Field { target, field } = &callee.kind
+                        && field == "push"
+                        && let ExprKind::Ident(xs) = &target.kind
+                        && is_list_or_bytes_var(xs)
+                    {
+                        return Some((xs.clone(), &args[0].value));
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        let tail_push: Option<(String, &Expr)> = body.tail.as_deref().and_then(|t| {
+            if let ExprKind::Call { callee, args } = &t.kind
+                && args.len() == 1
+                && args[0].name.is_none()
+                && let ExprKind::Field { target, field } = &callee.kind
+                && field == "push"
+                && let ExprKind::Ident(xs) = &target.kind
+                && is_list_or_bytes_var(xs)
+            {
+                Some((xs.clone(), &args[0].value))
+            } else {
+                None
+            }
+        });
+        for (idx, s) in body.stmts.iter().enumerate() {
+            if let Some((xs, _)) = extract_push_target(s, &is_list_or_bytes_var) {
+                if xs != iv {
+                    push_sites.entry(xs).or_default().push(idx);
+                }
+            }
+        }
+        let tail_sentinel = body.stmts.len();
+        if let Some((ref txs, _)) = tail_push {
+            if txs != iv {
+                push_sites.entry(txs.clone()).or_default().push(tail_sentinel);
             }
         }
 
@@ -1318,12 +1371,10 @@ impl CheckerCtx {
             let mut safe = true;
             for (idx, s) in body.stmts.iter().enumerate() {
                 if idx == push_idx {
-                    if let Stmt::Assign { value, .. } = s {
-                        if let ExprKind::Call { args, .. } = &value.kind {
-                            if expr_mutates_or_calls_list(&args[1].value, &xs) {
-                                safe = false;
-                                break;
-                            }
+                    if let Some((_, pushed_val)) = extract_push_target(s, &is_list_or_bytes_var) {
+                        if expr_mutates_or_calls_list(pushed_val, &xs) {
+                            safe = false;
+                            break;
                         }
                     }
                 } else if stmt_mutates_or_calls_list(s, &xs) {
@@ -1331,11 +1382,19 @@ impl CheckerCtx {
                     break;
                 }
             }
-            if !safe
-                || body
-                    .tail
-                    .as_deref()
-                    .is_some_and(|t| expr_mutates_or_calls_list(t, &xs))
+            if !safe {
+                continue;
+            }
+            if push_idx == tail_sentinel {
+                if let Some((_, pushed_val)) = tail_push {
+                    if expr_mutates_or_calls_list(pushed_val, &xs) {
+                        continue;
+                    }
+                }
+            } else if body
+                .tail
+                .as_deref()
+                .is_some_and(|t| expr_mutates_or_calls_list(t, &xs))
             {
                 continue;
             }
@@ -1419,6 +1478,73 @@ impl CheckerCtx {
             };
             out.push(inv);
         }
+    }
+
+    /// Soundly synthesizes post-loop `len(xs) == l0 + end` (e.g., `len(xs) == n` for `var xs = []`)
+    /// for canonical unit-step `for _ in 0..n { ...; xs.push(v) }` / `xs = push(xs, v)` loops
+    /// when `n >= 0`, `body` has no early exit, and `xs` has a single unconditional push.
+    pub(super) fn synthesize_for_range_push_postconditions(
+        &self,
+        body: &Block,
+        end_expr: &Expr,
+        pre_env: &L0Env,
+        var_types: &BTreeMap<String, TypeExpr>,
+        sp: Span,
+    ) -> Vec<Expr> {
+        let mut out = Vec::new();
+        let end_abs = pre_env.eval_abs_int(end_expr, None);
+        if end_abs.interval.min < 0 {
+            return out;
+        }
+        // Synthesize `len(xs) == i` (or `l0 + i`) using a synthetic unit counter `__for_cnt`,
+        // then substitute `__for_cnt` -> `end_expr`!
+        let synth_iv = "__for_cnt";
+        let mut tmp_env = pre_env.clone();
+        tmp_env.set_int(synth_iv.to_string(), AbsInt::exact(0));
+        // Build a lightweight synthetic body that appends `__for_cnt += 1` so we reuse
+        // the exact same soundness checks (no early exits, single unconditional push, no aliasing).
+        let mut aug_stmts = body.stmts.clone();
+        aug_stmts.push(Stmt::Assign {
+            id: Default::default(),
+            target: Expr {
+                kind: ExprKind::Ident(synth_iv.to_string()),
+                span: sp,
+                id: Default::default(),
+            },
+            op: AssignOp::AddSet,
+            value: Expr {
+                kind: ExprKind::Int(1),
+                span: sp,
+                id: Default::default(),
+            },
+            span: sp,
+        });
+        let aug_body = Block {
+            stmts: aug_stmts,
+            tail: body.tail.clone(),
+            span: body.span,
+        };
+        let mut raw_invs = Vec::new();
+        self.synthesize_push_length_invariants(&aug_body, synth_iv, &tmp_env, var_types, sp, &mut raw_invs);
+        fn subst_ident(e: &Expr, name: &str, repl: &Expr) -> Expr {
+            match &e.kind {
+                ExprKind::Ident(id) if id == name => repl.clone(),
+                ExprKind::Binary { op, left, right } => Expr {
+                    kind: ExprKind::Binary {
+                        op: *op,
+                        left: Box::new(subst_ident(left, name, repl)),
+                        right: Box::new(subst_ident(right, name, repl)),
+                    },
+                    span: e.span,
+                    id: Default::default(),
+                },
+                _ => e.clone(),
+            }
+        }
+        for inv in raw_invs {
+            out.push(subst_ident(&inv, synth_iv, end_expr));
+        }
+        out
     }
 
     fn count_var_assignments_in_block(&self, blk: &Block, var: &str) -> usize {

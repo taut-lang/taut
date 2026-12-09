@@ -682,6 +682,8 @@ struct VariantInfo {
 pub(crate) struct ItemCheckDelta {
     #[serde(default)]
     pub expected_node_count: usize,
+    #[serde(default)]
+    pub source_file_id: u32,
     pub fip_verified_fns: BTreeSet<String>,
     pub arena_verified_fns: BTreeSet<String>,
     pub checkfree_verified_fns: BTreeSet<String>,
@@ -2098,6 +2100,7 @@ impl CheckerCtx {
     fn take_delta(&mut self) -> ItemCheckDelta {
         ItemCheckDelta {
             expected_node_count: 0,
+            source_file_id: 0,
             fip_verified_fns: std::mem::take(&mut self.fip_verified_fns),
             arena_verified_fns: std::mem::take(&mut self.arena_verified_fns),
             checkfree_verified_fns: std::mem::take(&mut self.checkfree_verified_fns),
