@@ -432,14 +432,30 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
                 f"[H15:arch-monolith] {rel}: {n_lines} lines exceeds cap of {max_rs_lines} lines "
                 "(decompose into focused submodules per docs/DECISIONS.md D-23)"
             )
-    cli_expr_kind = 0
-    for p in sorted((ROOT / "crates/taut-cli/src").rglob("*.rs")):
-        cli_expr_kind += p.read_text(encoding="utf-8").count("ExprKind::")
-    if cli_expr_kind > 5:
-        errors.append(
-            f"[H15:ast-sprawl] crates/taut-cli/src contains {cli_expr_kind} `ExprKind::` matches (cap <= 5; "
-            "centralize AST queries in crates/taut-syntax/src/ast_helpers.rs)"
-        )
+    # Enforce AST-sprawl ratchets across CLI and backend crates so new codegen lands in `taut-mir`
+    # lowering rather than re-expanding per-backend AST emitters (`D-23` / `D-25`).
+    ast_caps = [
+        ("crates/taut-cli/src", 5, 10, "centralize AST queries in crates/taut-syntax/src/ast_helpers.rs"),
+        ("crates/taut-polyglot/src", 5, 0, "keep polyglot binding emission strictly declarative over signatures"),
+        ("crates/taut-wasm/src", 110, 30, "route new Wasm32 codegen through single-source taut-mir lowering"),
+        ("crates/taut-codegen/src", 260, 45, "route new Cranelift JIT codegen through single-source taut-mir lowering"),
+        ("crates/taut-llvm/src", 760, 260, "route new LLVM AOT codegen through single-source taut-mir lowering"),
+    ]
+    for rel_dir, ek_cap, st_cap, hint in ast_caps:
+        ek = 0
+        st = 0
+        for p in sorted((ROOT / rel_dir).rglob("*.rs")):
+            txt = p.read_text(encoding="utf-8")
+            ek += txt.count("ExprKind::")
+            st += txt.count("Stmt::")
+        if ek > ek_cap:
+            errors.append(
+                f"[H15:ast-sprawl] {rel_dir} contains {ek} `ExprKind::` matches (cap <= {ek_cap}; {hint})"
+            )
+        if st > st_cap:
+            errors.append(
+                f"[H15:ast-sprawl] {rel_dir} contains {st} `Stmt::` matches (cap <= {st_cap}; {hint})"
+            )
     # Enforce clean leaf crate boundaries for `taut-polyglot` and `taut-wasm` (must never depend on `taut-llvm`).
     polyglot_deps = _parse_cargo_deps_section(ROOT / "crates/taut-polyglot/Cargo.toml")
     polyglot_allowed = {"taut-syntax", "serde_json"}

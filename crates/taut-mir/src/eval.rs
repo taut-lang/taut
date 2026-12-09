@@ -5,7 +5,7 @@
 //! tuples, lists, and canonical value-semantic `Map`/`Set` operations share ONE semantics across
 //! Cranelift JIT, LLVM AOT, and the executable `StateMachine` model checker.
 
-use crate::eval_builtins::{eval_binop, eval_method_call, try_eval_builtin_call};
+use crate::eval_builtins::{eval_binop_with_width, eval_method_call, try_eval_builtin_call};
 use crate::{MirFunction, MirInst, MirProgram, MirTerminator, MirVal};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -265,6 +265,14 @@ pub(crate) fn opt_none() -> MirValue {
     }
 }
 
+thread_local! {
+    static MIR_CHECKED_OVERFLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+fn mir_checked_overflow() -> bool {
+    MIR_CHECKED_OVERFLOW.with(|c| c.get())
+}
+
 pub fn eval_mir_fn(
     prog: &MirProgram,
     fn_name: &str,
@@ -272,6 +280,19 @@ pub fn eval_mir_fn(
 ) -> Result<MirValue, String> {
     let (val, _) = eval_mir_fn_with_output(prog, fn_name, args)?;
     Ok(val)
+}
+
+/// Evaluates `fn_name(args)` in `--unchecked-overflow` mode (wrapping integer arithmetic,
+/// matching `checked_overflow = false` in Cranelift JIT and LLVM AOT).
+pub fn eval_mir_fn_unchecked(
+    prog: &MirProgram,
+    fn_name: &str,
+    args: &[MirValue],
+) -> Result<MirValue, String> {
+    let prev = MIR_CHECKED_OVERFLOW.with(|c| c.replace(false));
+    let res = eval_mir_fn(prog, fn_name, args);
+    MIR_CHECKED_OVERFLOW.with(|c| c.set(prev));
+    res
 }
 
 /// Evaluates `fn_name(args)` on `MirProgram`, capturing any stdout lines emitted via
@@ -488,7 +509,43 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .cloned()
                         .ok_or_else(|| format!("undefined SSA value %{} in unary", operand.0))?;
                     let res = match (op.as_str(), ov) {
-                        ("Neg", MirValue::Int(n)) => MirValue::Int(n.wrapping_neg()),
+                        ("Neg", MirValue::Int(n)) => {
+                            if mir_checked_overflow() {
+                                let width = f.val_int_widths.get(dst).copied();
+                                match width {
+                                    Some((bits @ (8 | 16 | 32), true)) => {
+                                        let min_v = -(1i64 << (bits - 1));
+                                        if n == min_v {
+                                            return Err(format!(
+                                                "TAUT INTEGER OVERFLOW TRAP: signed {}-bit negation overflow (-{})",
+                                                bits, n
+                                            ));
+                                        }
+                                        MirValue::Int(n.wrapping_neg())
+                                    }
+                                    Some((_, false)) => {
+                                        if n != 0 {
+                                            return Err(format!(
+                                                "TAUT INTEGER OVERFLOW TRAP: unsigned negation overflow (-{})",
+                                                n
+                                            ));
+                                        }
+                                        MirValue::Int(0)
+                                    }
+                                    _ => {
+                                        if n == i64::MIN {
+                                            return Err(
+                                                "TAUT INTEGER OVERFLOW TRAP: signed 64-bit negation overflow"
+                                                    .to_string(),
+                                            );
+                                        }
+                                        MirValue::Int(n.wrapping_neg())
+                                    }
+                                }
+                            } else {
+                                MirValue::Int(n.wrapping_neg())
+                            }
+                        }
                         ("Neg", MirValue::Float(x)) => MirValue::Float(-x),
                         ("Not", MirValue::Bool(b)) => MirValue::Bool(!b),
                         ("BitNot", MirValue::Int(n)) => MirValue::Int(!n),
@@ -507,7 +564,12 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .get(rhs)
                         .cloned()
                         .ok_or_else(|| format!("undefined SSA value %{} in binop rhs", rhs.0))?;
-                    let res = eval_binop(op, lv, rv)?;
+                    let width = if mir_checked_overflow() {
+                        f.val_int_widths.get(dst).copied()
+                    } else {
+                        None
+                    };
+                    let res = eval_binop_with_width(op, lv, rv, width)?;
                     vals.insert(*dst, res);
                 }
                 MirInst::CastInt { dst, operand, bits, signed } => {

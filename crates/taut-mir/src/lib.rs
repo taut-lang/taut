@@ -23,7 +23,8 @@ pub mod verify;
 
 pub use cfg_audit::{CfgAuditDiagnostic, CfgAuditSpec, audit_mir_function_cfg, audit_program_cfg};
 pub use eval::{
-    MirValue, eval_mir_fn, eval_mir_fn_with_output, eval_mir_fn_with_output_or_err,
+    MirValue, eval_mir_fn, eval_mir_fn_unchecked, eval_mir_fn_with_output,
+    eval_mir_fn_with_output_or_err,
 };
 pub use verify::{MirVerifyError, verify_mir_fn, verify_mir_program};
 

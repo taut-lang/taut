@@ -1046,6 +1046,12 @@ pub fn narrow_u8_add(a Int, b Int) Int {
     (x + y) as Int
 }
 
+pub fn narrow_u8_wrap_add(a Int, b Int) Int {
+    let x = a as UInt8
+    let y = b as UInt8
+    (wrapping_add(x, y) as UInt8) as Int
+}
+
 pub fn record_value_semantics(x Int) Int {
     let a = Point { x = x, y = 20 }
     var b = a
@@ -1074,9 +1080,17 @@ pub fn record_branch_merge(flag Bool) Int {
         // v = 128 -> u8=128, i8=-128, i16=128 => 12800000 - 128000 + 128 = 12672128
         assert_eq!(eval_mir_fn(&mir, "cast_wrap_cases", &[MirValue::Int(128)]).unwrap(), MirValue::Int(12_672_128));
 
-        // narrow UInt8 addition wraps mod 256: (200 as UInt8) + (100 as UInt8) == 44
+        // D-08 checked UInt8 addition: in-range succeeds, overflow traps; explicit wrapping_add wraps mod 256.
         assert_eq!(
-            eval_mir_fn(&mir, "narrow_u8_add", &[MirValue::Int(200), MirValue::Int(100)]).unwrap(),
+            eval_mir_fn(&mir, "narrow_u8_add", &[MirValue::Int(100), MirValue::Int(50)]).unwrap(),
+            MirValue::Int(150)
+        );
+        assert!(
+            eval_mir_fn(&mir, "narrow_u8_add", &[MirValue::Int(200), MirValue::Int(100)]).is_err(),
+            "D-08: UInt8 addition 200 + 100 must trap on overflow"
+        );
+        assert_eq!(
+            eval_mir_fn(&mir, "narrow_u8_wrap_add", &[MirValue::Int(200), MirValue::Int(100)]).unwrap(),
             MirValue::Int(44)
         );
 

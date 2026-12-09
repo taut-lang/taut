@@ -214,7 +214,7 @@
   - `crates/taut-llvm/src/llvm_aot/mir_lower.rs` progressively converges backend emission onto `taut-mir::MirFunction` (covering pure scalars, `for` range loops, `mutate`, scalar `inout` parameters & nested `call_inout_writebacks`, stack-allocated scalar `Option`/`Result`/enums, tuples, records, and non-escaping local `List[Int]`) while remaining strictly fail-closed outside the verified subset.
   - Reusable AST traversal queries (`expr_brief`, `infer_expr_display_type`, `collect_call_sites_{expr,block}`) reside in `crates/taut-syntax/src/ast_helpers.rs` rather than being duplicated in `taut-cli` or downstream crates.
 - **Architectural Modularity Ratchets (`H15`)**:
-  - `scripts/audit_hygiene.py` enforces two permanent anti-regression ratchets: every `.rs` source and test file under `crates/` stays `<= 3,100` lines, and `crates/taut-cli/src/` stays `<= 5` `ExprKind::` matches.
+  - `scripts/audit_hygiene.py` enforces permanent anti-regression ratchets: every `.rs` source and test file under `crates/` stays `<= 2,500` lines, crate DAG boundaries stay decoupled (`H15:crate-dag`), and CLI/backend `ExprKind::` / `Stmt::` counts stay locked under tight `H15:ast-sprawl` ceilings.
 - **Cross-Platform 32-Bit C Runtime Portability**:
   - `crates/taut-rt/build.rs` probes the target C compiler for `<curl/curl.h>` on Linux cross-compilation targets (`i686`/`armv7`), falling back cleanly to `TAUT_HTTP_NO_LIBCURL` (`popen("curl ...")`) when foreign libcurl development headers are absent.
   - `crates/taut-rt-src/c/{taut_portable_core.c,taut_sync.c}` guard 64-bit-only MSVC intrinsics behind `_M_X64 || _M_ARM64` with exact 32-bit `_M_IX86` fallbacks.
@@ -236,3 +236,18 @@
   - Runtime traps (`IntOverflow`, `AssertionFailed`, `Panic`, `IndexOutOfBounds`) maintain exact trap-kind and pre-trap observable `stdout` parity across MIR Eval, Cranelift JIT, and LLVM AOT (`crates/taut-cli/tests/trap_parity_e2e.rs`).
 - **Built-in CLI Agent Skills (`taut skill`)**:
   - `taut skill [list|show <name>]` distributes authoritative embedded Markdown skills (`taut-core`, `taut-vericoding`, `taut-metaprogramming`, `taut-boundary-audit`) directly from the `taut` binary.
+
+### D-25 · Closed-World Resolution, Decoupled Backend Crate DAG, 4-Backend Single-Source MIR Convergence & Cross-Module Overload Isolation
+- **Closed-World Frontend Resolution Pass (`crates/taut-verify/src/resolve.rs`)**:
+  - A standalone, zero-I/O TCB pass (`H16`) runs before `check_program` to verify lexical scope, sibling-loop variable isolation (`E0201`), record field validity on compound assignments (`E0204`), and `Unit`-vs-`"Any"` type-check precision without mutating ASTs.
+  - Guard-mutation auditing (`scripts/audit_guard_mutation.py`) enforces 8/8 fail-closed security guards (including `G6` resolution scope/field checks and `G8` TCB integrity).
+- **Decoupled Backend Crate DAG & 2,500-LOC Modularity Ceiling (`H15`)**:
+  - `crates/taut-polyglot` (C/Rust/Python/Swift/Kotlin/Go/TypeScript binding emitters; depends solely on `taut-syntax` + `serde_json`) and `crates/taut-wasm` (standalone Wasm 1.0 MVP direct compiler; independent of `taut-llvm`, `taut-codegen`, and `taut-polyglot`) are isolated leaf crates enforced by `H15:crate-dag`.
+  - Standalone binaries (`taut-llm`, `taut-wasm-playground`) stay excluded from root `Cargo.toml` `default-members` while remaining built under `--workspace` and release workflows.
+  - Every `.rs` file under `crates/` is capped at `<= 2,500` lines (`H15:arch-monolith`), and CLI/backend `ExprKind::` / `Stmt::` match counts are locked by `H15:ast-sprawl` ceilings so new codegen lands in single-source `taut-mir` lowering.
+- **4-Backend Single-Source `taut-mir` Convergence**:
+  - `taut-mir` carries first-class `MirInst::Trap`, per-value exact integer widths (`MirFunction::val_int_widths`), `as Bool` lowering, and full 8-width (`Int8..UInt64`) checked-overflow semantics in `eval_mir_fn`.
+  - All three compiled backends — **Cranelift JIT** (`crates/taut-codegen/src/jit/mir_lower.rs`), **LLVM AOT** (`crates/taut-llvm/src/llvm_aot/mir_lower.rs` + `mir_lower_emit.rs` with native `switch i64` jump-table folding), and **Standalone Wasm32 Direct** (`crates/taut-wasm/src/wasm_general/mir_lower.rs`) — compile synchronous functions directly from `taut-mir` as their primary path (strictly fail-closed fallback outside the verified MIR subset), maintaining 4-way value, checked-trap, and `live_objects == 0` parity (`crates/taut-codegen/tests/mir_primary_parity.rs`).
+- **Cross-Module `pub fn` Overload Isolation & Unqualified Ambiguity (`taut-pkg`)**:
+  - `crates/taut-pkg/src/loader.rs` computes canonical erased parameter signatures after namespace type-binding resolution before detecting function collisions, and isolates colliding `pub` / `pub(pkg)` functions across distinct sibling modules in the same package under per-module mangled names (`__p{pkg_id}_{stem}__{name}`).
+  - Module-qualified calls (`exe_macho.link_exe(...)`, `exe_elf.link_exe(...)`) resolve cleanly with zero `E0202`, while same-file duplicates, directory-level ambiguous calls (`backend.link_exe(...)`), and unqualified calls from other modules fail closed with `E0202`.

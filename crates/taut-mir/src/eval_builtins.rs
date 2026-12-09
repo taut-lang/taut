@@ -1570,6 +1570,100 @@ pub(crate) fn eval_method_call(
     }
 }
 
+pub(crate) fn eval_binop_with_width(
+    op: &str,
+    lhs: MirValue,
+    rhs: MirValue,
+    width: Option<(u8, bool)>,
+) -> Result<MirValue, String> {
+    if let (MirValue::Int(a), MirValue::Int(b)) = (&lhs, &rhs) {
+        let (a, b) = (*a, *b);
+        match (op, width) {
+            ("Add" | "Sub" | "Mul", Some((64, false))) => {
+                let (ua, ub) = (a as u64, b as u64);
+                let out = match op {
+                    "Add" => ua.checked_add(ub),
+                    "Sub" => ua.checked_sub(ub),
+                    _ => ua.checked_mul(ub),
+                };
+                return out
+                    .map(|v| MirValue::Int(v as i64))
+                    .ok_or_else(|| {
+                        format!(
+                            "TAUT INTEGER OVERFLOW TRAP: unsigned 64-bit {} overflow ({}, {})",
+                            op, ua, ub
+                        )
+                    });
+            }
+            ("Add" | "Sub" | "Mul", Some((bits @ (8 | 16 | 32), true))) => {
+                let lo = -(1i128 << (bits - 1));
+                let hi = (1i128 << (bits - 1)) - 1;
+                let res = match op {
+                    "Add" => (a as i128) + (b as i128),
+                    "Sub" => (a as i128) - (b as i128),
+                    _ => (a as i128) * (b as i128),
+                };
+                if res < lo || res > hi {
+                    return Err(format!(
+                        "TAUT INTEGER OVERFLOW TRAP: signed {}-bit {} overflow ({}, {})",
+                        bits, op, a, b
+                    ));
+                }
+                return Ok(MirValue::Int(res as i64));
+            }
+            ("Add" | "Sub" | "Mul", Some((bits @ (8 | 16 | 32), false))) => {
+                let hi = (1u128 << bits) - 1;
+                let (ua, ub) = (a as u64 as u128, b as u64 as u128);
+                let res = match op {
+                    "Add" => Some(ua + ub),
+                    "Sub" => ua.checked_sub(ub),
+                    _ => Some(ua * ub),
+                };
+                match res {
+                    Some(v) if v <= hi => return Ok(MirValue::Int(v as i64)),
+                    _ => {
+                        return Err(format!(
+                            "TAUT INTEGER OVERFLOW TRAP: unsigned {}-bit {} overflow ({}, {})",
+                            bits, op, ua, ub
+                        ));
+                    }
+                }
+            }
+            ("Div" | "Mod", Some((bits @ (8 | 16 | 32), true))) => {
+                let min_v = -(1i64 << (bits - 1));
+                if b == 0 || (a == min_v && b == -1) {
+                    return Err(format!(
+                        "TAUT INTEGER OVERFLOW TRAP: invalid signed {}-bit {} ({}, {})",
+                        bits, op, a, b
+                    ));
+                }
+                return Ok(MirValue::Int(if op == "Mod" {
+                    a.wrapping_rem(b)
+                } else {
+                    a.wrapping_div(b)
+                }));
+            }
+            ("Shl" | "Shr" | "UShr", Some((bits, _))) if bits < 64 => {
+                let limit = bits as i64;
+                if !(0..limit).contains(&b) {
+                    return Err(format!(
+                        "TAUT INTEGER OVERFLOW TRAP: shift amount {} out of range 0..{} in MIR evaluator",
+                        b, limit
+                    ));
+                }
+                let out = match op {
+                    "Shl" => a.wrapping_shl(b as u32),
+                    "UShr" => ((a as u64).wrapping_shr(b as u32)) as i64,
+                    _ => a.wrapping_shr(b as u32),
+                };
+                return Ok(MirValue::Int(out));
+            }
+            _ => {}
+        }
+    }
+    eval_binop(op, lhs, rhs)
+}
+
 pub(crate) fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirValue, String> {
     match (op, lhs, rhs) {
         ("Add", MirValue::Int(a), MirValue::Int(b)) => a
