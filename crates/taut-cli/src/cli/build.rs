@@ -558,6 +558,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     let mut export_langs: Option<String> = None;
     let mut export_dir: Option<PathBuf> = None;
     let mut report_size = false;
+    let mut profile_compile = false;
     let mut target_spec: Option<String> = None;
 
     let mut i = 0usize;
@@ -722,6 +723,10 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 report_size = true;
                 i += 1;
             }
+            "--profile-compile" => {
+                profile_compile = true;
+                i += 1;
+            }
             "--checked-overflow" => {
                 opts.checked_overflow = true;
                 i += 1;
@@ -808,6 +813,8 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         opts.output_kind = taut_llvm::llvm_aot::OutputKind::Object;
     }
 
+    let t_total = std::time::Instant::now();
+    let t_load = std::time::Instant::now();
     let prog = match load_and_parse(&file) {
         Ok(p) => p,
         Err(e) => {
@@ -815,7 +822,10 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let (report, _cache_hit) = verify_program_cached(&prog);
+    let load_parse_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    let t_verify = std::time::Instant::now();
+    let (report, verify_cache_hit) = verify_program_cached(&prog);
+    let verify_ms = t_verify.elapsed().as_secs_f64() * 1000.0;
     if !report.ok {
         eprintln!("FAIL-CLOSED: verification failed for `{}`; refusing AOT build.", file);
         for d in &report.diagnostics {
@@ -926,7 +936,9 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         println!("Emitted Go cgo bindings -> `{}`", p.display());
     }
     opts.apply_verified_mir(&report.mir);
+    let t_mir = std::time::Instant::now();
     let ssa_mir = taut_mir::lower_program_to_ssa_mir(&prog, &report.mir.to_mir_hints());
+    let mir_lower_ms = t_mir.elapsed().as_secs_f64() * 1000.0;
     opts.apply_ssa_mir(&ssa_mir);
 
     if let Some(exp_spec) = &export_langs {
@@ -1078,6 +1090,16 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                         art.binary_bytes,
                         report.proofs.len()
                     );
+                    if profile_compile {
+                        let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+                        println!("=== Compile Profile (`{}`) ===", file);
+                        println!("  load + parse + expand : {:>8.2} ms", load_parse_ms);
+                        println!("  verify (L0 + L1)      : {:>8.2} ms  (cache={}, {} proofs)", verify_ms, if verify_cache_hit { "HIT" } else { "MISS" }, report.proofs.len());
+                        println!("  SSA MIR lower         : {:>8.2} ms", mir_lower_ms);
+                        println!("  LLVM IR emit          : {:>8.2} ms", art.ir_emit_ms);
+                        println!("  clang + link (wasm)   : {:>8.2} ms", art.clang_link_ms);
+                        println!("  total                 : {:>8.2} ms", total_ms);
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -1163,6 +1185,33 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     v_files,
                     vdir.display()
                 );
+            }
+            if profile_compile {
+                let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+                println!("=== Compile Profile (`{}`) ===", file);
+                println!("  load + parse + expand : {:>8.2} ms  ({} file(s), {} item(s))", load_parse_ms, prog.source_files.len().saturating_sub(1), prog.items.len());
+                println!(
+                    "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, {} proofs)",
+                    verify_ms,
+                    if verify_cache_hit { "HIT" } else { "MISS" },
+                    report.proofs.len()
+                );
+                println!("  SSA MIR lower         : {:>8.2} ms", mir_lower_ms);
+                println!(
+                    "  LLVM IR emit          : {:>8.2} ms  (fastbin_cache={})",
+                    art.ir_emit_ms,
+                    if art.whole_build_cache_hit { "HIT" } else { "MISS" }
+                );
+                if opts.validate_lowering || art.tv_ms > 0.0 {
+                    println!("  translation valid.    : {:>8.2} ms", art.tv_ms);
+                }
+                println!(
+                    "  clang + link          : {:>8.2} ms  (obj_cache={}/{})",
+                    art.clang_link_ms,
+                    art.cached_objects,
+                    art.cached_objects + art.compiled_objects
+                );
+                println!("  total                 : {:>8.2} ms", total_ms);
             }
             // Detached zero-latency post-build async GC (throttled by cooldown stamp).
             taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());

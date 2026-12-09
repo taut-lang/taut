@@ -266,13 +266,284 @@ pub(crate) fn cmd_cache(args: &[String]) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        "warmup-std" | "warmup" => cmd_cache_warmup_std(&args[1..], custom_dir.as_deref()),
         other => {
             eprintln!(
-                "unknown `taut cache` subcommand `{}` (expected dir|status|gc|clean)",
+                "unknown `taut cache` subcommand `{}` (expected dir|status|gc|clean|warmup-std)",
                 other
             );
             ExitCode::from(2)
         }
+    }
+}
+
+fn count_std_fn_cache_files(verify_dir: &Path) -> usize {
+    let mut count = 0usize;
+    let Ok(rd) = fs::read_dir(verify_dir) else {
+        return 0;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir()
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("fn_"))
+        {
+            if let Ok(sub) = fs::read_dir(&p) {
+                for fent in sub.flatten() {
+                    if fent
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|n| n.starts_with("std_") && n.ends_with(".json"))
+                    {
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    count
+}
+
+fn collect_std_warmup_targets(std_root: &Path) -> Vec<(String, bool)> {
+    let mut dir_targets: Vec<(String, bool)> = Vec::new();
+    let mut file_targets: Vec<(String, bool)> = Vec::new();
+    let mut stack = vec![std_root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        let mut taut_files: Vec<PathBuf> = Vec::new();
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if name.ends_with(".taut") && !name.ends_with("_test.taut") {
+                taut_files.push(p);
+            }
+        }
+        taut_files.sort();
+        if dir == std_root || taut_files.is_empty() {
+            continue;
+        }
+        let Ok(rel_dir) = dir.strip_prefix(std_root) else {
+            continue;
+        };
+        let dotted_dir = rel_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(".");
+        if dotted_dir.is_empty() {
+            continue;
+        }
+        // Skip directory-level import when multiple standalone executable files in the same
+        // directory each define `fn main(` (e.g. `std/ai/{cli,server}.taut`); warm each file individually.
+        let main_file_count = taut_files
+            .iter()
+            .filter(|f| {
+                fs::read_to_string(f)
+                    .ok()
+                    .is_some_and(|s| s.contains("fn main("))
+            })
+            .count();
+        if main_file_count <= 1 {
+            dir_targets.push((format!("std.{}", dotted_dir), true));
+        }
+        // Also warm single-file module imports (`import std.collections.bytes`, `import std.os.fs`, etc.)
+        // when a package directory exposes multiple files or a differently-named module file.
+        if taut_files.len() > 1 {
+            for f in &taut_files {
+                if let Some(stem) = f.file_stem().and_then(|s| s.to_str()) {
+                    file_targets.push((format!("std.{}.{}", dotted_dir, stem), false));
+                }
+            }
+        } else if let Some(only) = taut_files.first() {
+            if let Some(stem) = only.file_stem().and_then(|s| s.to_str()) {
+                let last_seg = dotted_dir.rsplit('.').next().unwrap_or("");
+                if stem != last_seg {
+                    file_targets.push((format!("std.{}.{}", dotted_dir, stem), false));
+                }
+            }
+        }
+    }
+    dir_targets.sort_by(|a, b| a.0.cmp(&b.0));
+    file_targets.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::with_capacity(dir_targets.len() + file_targets.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for item in dir_targets.into_iter().chain(file_targets.into_iter()) {
+        if seen.insert(item.0.clone()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn cmd_cache_warmup_std(args: &[String], custom_dir: Option<&Path>) -> ExitCode {
+    let mut filters: Vec<String> = Vec::new();
+    let mut verbose = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" if i + 1 < args.len() => i += 2,
+            "--filter" | "--only" if i + 1 < args.len() => {
+                for part in args[i + 1].split(',') {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        filters.push(trimmed.to_string());
+                    }
+                }
+                i += 2;
+            }
+            "--verbose" | "-v" => {
+                verbose = true;
+                i += 1;
+            }
+            s if !s.starts_with('-') => {
+                filters.push(s.to_string());
+                i += 1;
+            }
+            other => {
+                eprintln!("unknown option `{}` for `taut cache warmup-std`", other);
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(std_root) = taut_pkg::discover_std_root(&cwd) else {
+        eprintln!("error: could not locate Taut `std/` directory (set `TAUT_STD_DIR` or run from a Taut workspace)");
+        return ExitCode::from(1);
+    };
+
+    if let Some(d) = custom_dir {
+        // Safety: single-threaded CLI setup before spawning any verification work;
+        // ensures per-item `fn_v*` proof shards also land under `<custom_dir>/verify`.
+        unsafe {
+            env::set_var("TAUT_CACHE_DIR", d);
+        }
+    }
+    let verify_dir = match custom_dir {
+        Some(d) => d.join("verify"),
+        None => taut_syntax::cache::verify_cache_dir(),
+    };
+    let _ = fs::create_dir_all(&verify_dir);
+
+    let mut targets = collect_std_warmup_targets(&std_root);
+    if !filters.is_empty() {
+        targets.retain(|(mod_path, _)| {
+            filters.iter().any(|f| {
+                let norm = f.strip_prefix("std.").unwrap_or(f);
+                let canon = format!("std.{}", norm);
+                mod_path == &canon
+                    || mod_path.starts_with(&format!("{}.", canon))
+                    || mod_path.contains(norm)
+            })
+        });
+    }
+    if targets.is_empty() {
+        eprintln!(
+            "error: no `std/` modules matched filter(s) {:?} under `{}`",
+            filters,
+            std_root.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let before_entries = count_std_fn_cache_files(&verify_dir);
+    let t_start = std::time::Instant::now();
+    let probe_path = env::temp_dir().join(format!("taut_warmup_std_{}.taut", std::process::id()));
+    let mut warmed = 0usize;
+    let mut cache_hits = 0usize;
+    let mut skipped = 0usize;
+    let mut dir_failures: Vec<(String, String)> = Vec::new();
+
+    for (mod_path, is_dir) in &targets {
+        let src = format!(
+            "import {}\npub pure fn _taut_cache_warmup_probe() Int {{ 0 }}\n",
+            mod_path
+        );
+        let mut overlays = std::collections::BTreeMap::new();
+        overlays.insert(probe_path.clone(), src);
+        let prog = match taut_pkg::load_package_with_overlays(
+            &probe_path,
+            taut_pkg::LoadMode::Production,
+            &std::collections::BTreeMap::new(),
+            &overlays,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                if *is_dir {
+                    dir_failures.push((mod_path.clone(), format!("load error: {}", e)));
+                } else {
+                    skipped += 1;
+                    if verbose {
+                        eprintln!("  [skip] {} (sibling-scoped file: {})", mod_path, e);
+                    }
+                }
+                continue;
+            }
+        };
+        let (rep, hit) = taut_verify::check_program_cached_on_disk(&prog, &verify_dir);
+        if rep.ok {
+            warmed += 1;
+            if hit {
+                cache_hits += 1;
+            }
+            if verbose {
+                println!(
+                    "  [{}] {} ({} proofs)",
+                    if hit { "HIT " } else { "WARM" },
+                    mod_path,
+                    rep.proofs.len()
+                );
+            }
+        } else if *is_dir {
+            let first = rep
+                .diagnostics
+                .first()
+                .map(|d| format!("[{}] {}", d.code, d.message))
+                .unwrap_or_else(|| "verification failed".into());
+            dir_failures.push((mod_path.clone(), first));
+        } else {
+            skipped += 1;
+            if verbose {
+                let first = rep
+                    .diagnostics
+                    .first()
+                    .map(|d| format!("[{}] {}", d.code, d.message))
+                    .unwrap_or_else(|| "verification failed".into());
+                eprintln!("  [skip] {} ({})", mod_path, first);
+            }
+        }
+    }
+
+    let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    let after_entries = count_std_fn_cache_files(&verify_dir);
+    let added = after_entries.saturating_sub(before_entries);
+    println!(
+        "Warmed std/ proof cache: {} target(s) verified ({} cached, {} skipped) | {} std/ item entries on disk (+{} new) in {:.1}ms -> `{}`",
+        warmed,
+        cache_hits,
+        skipped,
+        after_entries,
+        added,
+        elapsed_ms,
+        verify_dir.display()
+    );
+    if !dir_failures.is_empty() {
+        for (m, reason) in &dir_failures {
+            eprintln!("  warning: `{}` did not verify cleanly: {}", m, reason);
+        }
+    }
+    if warmed == 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

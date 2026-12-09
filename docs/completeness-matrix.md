@@ -13,7 +13,7 @@
 - **Domain Attributes & Diagnostic Negative Controls**: `11` attribute namespaces + `9` live `compile_fail` diagnostic families (`E01xx`–`E09xx`)
 - **GPU Subset × 6 Backends**: `6` capability families × 6 GPU targets (`MSL`, `CUDA`, `WGSL`, `SPIR-V`, `ROCm HIP`, `StableHLO`)
 - **Layer-2 MIR 2-Way Pairwise Covering Array**: `146/146` legal 2-way pairs covered (`100.0%`) in `37` executable functions + `10` explicit mutual-exclusion negative controls
-- **Cross-Cutting Verification Properties**: `12` property families × 8 proof/audit tiers
+- **Cross-Cutting Verification Properties**: `16` property families × 8 proof/audit tiers
 - **Explicitly Tracked Open Items**: `0` `GAP`, `217` `PARTIAL` (zero silent omissions)
 
 ### Coverage by Pipeline Layer
@@ -107,6 +107,10 @@
 | GPU Tile/Graph Safety & Workgroup Shared-Memory Race Freedom | FULL | FULL | FULL | N/A | N/A | N/A | N/A | FULL |
 | Dependent Type Theory, Custom `inductive` & `Type u` (`std.proof`) | N/A | FULL | FULL | N/A | N/A | FULL | N/A | N/A |
 | Self-Hosted Stage-3 Compiler Linear Proof Gate (Bit-Exact Stage3==Stage4) | FULL | FULL | FULL | N/A | N/A | N/A | FULL | FULL |
+| Known-Bits Bitfield Disjointness & Zero-Truncation Narrowing (`D-21`) | FULL | FULL | FULL | N/A | N/A | N/A | FULL | FULL |
+| Linear Record In-Place Mutation (`inout self`) & Consumption Gate (`D-21`) | FULL | N/A | FULL | N/A | N/A | N/A | FULL | FULL |
+| Lexical-Scoped Zero-Copy FFI Slice Views (`E0808` Non-Escape, `D-19`) | FULL | N/A | N/A | N/A | N/A | N/A | FULL | N/A |
+| Compact Narrow-Scalar POD Lists (`TAG_FLAT_POD_LIST`) & C-ABI Isolation (`D-19`) | FULL | FULL | FULL | N/A | N/A | N/A | FULL | FULL |
 
 ## Exhaustive Enum × Pipeline Layer Matrix
 

@@ -20,6 +20,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
+    let profile_compile = args.iter().any(|a| a == "--profile-compile");
     let verbose_std = args.iter().any(|a| a == "--verbose-std");
     let workspace_mode = args.iter().any(|a| a == "--workspace");
     let mir_verify_mode = args.iter().any(|a| a == "--mir-verify")
@@ -45,7 +46,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 format = args[i + 1].clone();
                 i += 2;
             }
-            "--json" | "--profile-proofs" | "--verbose-std" | "--workspace" | "--mir-verify" | "--strict-overflow" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--workspace" | "--mir-verify" | "--strict-overflow" => i += 1,
             s if !s.starts_with('-') && file_opt.is_none() => {
                 file_opt = Some(s);
                 i += 1;
@@ -78,10 +79,12 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         return if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let Some(file) = file_opt else {
-        eprintln!("usage: taut check <file.taut|pkg_dir|--workspace> [--json] [--profile-proofs] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
+        eprintln!("usage: taut check <file.taut|pkg_dir|--workspace> [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
         return ExitCode::from(2);
     };
 
+    let t_total = std::time::Instant::now();
+    let t_load = std::time::Instant::now();
     let prog = match load_and_parse(file) {
         Ok(p) => p,
         Err(e) => {
@@ -89,6 +92,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let load_parse_ms = t_load.elapsed().as_secs_f64() * 1000.0;
 
     let use_disk_cache = !mir_verify_mode
         && !strict_overflow_mode
@@ -356,6 +360,25 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 sub.dead_stream_eliminated
             );
         }
+    }
+
+    if profile_compile {
+        let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+        println!("=== Compile Profile (`{}`) ===", file);
+        println!(
+            "  load + parse + expand : {:>8.2} ms  ({} file(s), {} item(s))",
+            load_parse_ms,
+            prog.source_files.len().saturating_sub(1),
+            prog.items.len()
+        );
+        println!(
+            "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, {} L0-fast, {} L1-Z3)",
+            elapsed_ms,
+            if disk_cache_hit { "HIT" } else { "MISS" },
+            l0_count,
+            l1_count
+        );
+        println!("  total                 : {:>8.2} ms", total_ms);
     }
 
     if report.ok {

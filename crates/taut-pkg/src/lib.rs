@@ -20,6 +20,13 @@ pub fn load_program_for_test(entry: &Path) -> Result<Program, String> {
     load_package(entry, LoadMode::Test)
 }
 
+/// Locate the canonical `std/` standard library root directory starting from `start`,
+/// honoring `TAUT_STD_DIR`, `TAUT_HOME/std`, enclosing workspace dirs, installed release layouts,
+/// and compile-time fallback.
+pub fn discover_std_root(start: &Path) -> Option<PathBuf> {
+    loader::find_std_root(start)
+}
+
 pub(crate) const MAX_PARSED_AST_CACHE_ENTRIES: usize = 1024;
 
 pub(crate) fn parse_with_file_id_cached(src: &str, file_id: u32) -> Result<Program, ParseError> {

@@ -75,6 +75,10 @@ pub fn compile_cached_exec_path(
                                 opt_level: fast_opt_flag.to_string(),
                                 cached_objects: total_units.max(1),
                                 compiled_objects: 0,
+                                ir_emit_ms: 0.0,
+                                tv_ms: 0.0,
+                                clang_link_ms: 0.0,
+                                whole_build_cache_hit: true,
                             },
                         ));
                     }
@@ -96,6 +100,10 @@ pub fn compile_cached_exec_path(
                                 opt_level: fast_opt_flag.to_string(),
                                 cached_objects: total_units.max(1),
                                 compiled_objects: 0,
+                                ir_emit_ms: 0.0,
+                                tv_ms: 0.0,
+                                clang_link_ms: 0.0,
+                                whole_build_cache_hit: true,
                             },
                         ));
                     }
@@ -228,6 +236,7 @@ pub fn compile_with_options(
                 }
                 // Unlink destination first so macOS ARM64 AMFI assigns a fresh Mach-O inode
                 // instead of invalidating the cached code signature via in-place O_TRUNC!
+                let t_copy = std::time::Instant::now();
                 let _ = fs::remove_file(output_path);
                 fs::copy(fbin, output_path).map_err(|e| e.to_string())?;
                 #[cfg(unix)]
@@ -243,20 +252,28 @@ pub fn compile_with_options(
                     opt_level: fast_opt_flag.to_string(),
                     cached_objects: total_units.max(1),
                     compiled_objects: 0,
+                    ir_emit_ms: 0.0,
+                    tv_ms: 0.0,
+                    clang_link_ms: t_copy.elapsed().as_secs_f64() * 1000.0,
+                    whole_build_cache_hit: true,
                 });
             }
         }
     }
 
+    let t_ir = std::time::Instant::now();
     let ir_units = emit_llvm_ir_units_with_build_options(program, opts, split_by_package)?;
+    let ir_emit_ms = t_ir.elapsed().as_secs_f64() * 1000.0;
     let total_ir_bytes: usize = ir_units.iter().map(|(_, u)| u.len()).sum();
     let ir = if ir_units.len() == 1 {
         ir_units[0].1.clone()
     } else {
         String::new()
     };
+    let mut tv_ms = 0.0_f64;
     if ir_units.len() == 1 {
         if opts.validate_lowering {
+            let t_tv = std::time::Instant::now();
             let tv = crate::translation_validation::validate_program_lowering(program, &ir)?;
             if !tv.ok {
                 let mut details = String::new();
@@ -300,9 +317,11 @@ pub fn compile_with_options(
                     ));
                 }
             }
+            tv_ms = t_tv.elapsed().as_secs_f64() * 1000.0;
         }
         fs::write(&tmp_ll, &ir).map_err(|e| e.to_string())?;
     }
+    let t_clang_link = std::time::Instant::now();
     let uses_os = ir_units.iter().any(|(_, u)| ir_uses_os_syscalls(u));
     let uses_http = ir_units.iter().any(|(_, u)| ir_uses_http_syscalls(u));
     let uses_sync = ir_units.iter().any(|(_, u)| ir_uses_sync_runtime(u));
@@ -1407,6 +1426,7 @@ pub fn compile_with_options(
     }
 
     let binary_bytes = fs::metadata(&final_out_path).map(|m| m.len()).unwrap_or(0);
+    let clang_link_ms = t_clang_link.elapsed().as_secs_f64() * 1000.0;
     Ok(BuildArtifact {
         output_path: final_out_path.display().to_string(),
         llvm_ir_bytes: total_ir_bytes,
@@ -1414,6 +1434,10 @@ pub fn compile_with_options(
         opt_level: opt_flag.to_string(),
         cached_objects,
         compiled_objects,
+        ir_emit_ms,
+        tv_ms,
+        clang_link_ms,
+        whole_build_cache_hit: false,
     })
 }
 

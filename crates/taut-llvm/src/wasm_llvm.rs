@@ -101,7 +101,9 @@ pub fn compile_program_to_wasm32_llvm(
     let mut wopts = opts.clone();
     wopts.target_triple = Some(wasm_triple.into());
     wopts.debug_info = false;
+    let t_ir = std::time::Instant::now();
     let (mut ir, prepared) = emit_llvm_ir_and_prepared(program, &wopts)?;
+    let ir_emit_ms = t_ir.elapsed().as_secs_f64() * 1000.0;
     // On wasm32, C `memcmp` takes 32-bit `size_t` (i32), while `__tn_text_eq` passes `i64 %la`.
     // Route through `taut_memcmp_i64(ptr, ptr, i64)` so wasm-ld has zero signature mismatches!
     ir = ir
@@ -212,6 +214,7 @@ pub fn compile_program_to_wasm32_llvm(
         rt_hash,
         opts.opt_level.trim_start_matches('-')
     ));
+    let t_clang = std::time::Instant::now();
     let rt_obj_arg = if !wasm_rt_cache.exists() {
         let rt_c_path = tmp_dir.join("runtime.c");
         let rt_tmp_o = tmp_dir.join("runtime.o");
@@ -291,6 +294,7 @@ pub fn compile_program_to_wasm32_llvm(
     }
 
     let binary_bytes = fs::metadata(output_wasm).map(|m| m.len()).unwrap_or(0);
+    let clang_link_ms = t_clang.elapsed().as_secs_f64() * 1000.0;
     Ok(BuildArtifact {
         output_path: output_wasm.display().to_string(),
         llvm_ir_bytes: ir.len(),
@@ -298,6 +302,10 @@ pub fn compile_program_to_wasm32_llvm(
         opt_level: opts.opt_level.clone(),
         cached_objects: 0,
         compiled_objects: 1,
+        ir_emit_ms,
+        tv_ms: 0.0,
+        clang_link_ms,
+        whole_build_cache_hit: false,
     })
 }
 
