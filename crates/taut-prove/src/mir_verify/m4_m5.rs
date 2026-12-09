@@ -1274,8 +1274,16 @@ fn assume_record_invariants(
         }
         if let Some(rdecl) = ctx.records.get(name) {
             for f in &rdecl.fields {
-                if let Some(fp) = &f.predicate {
-                    if let Some(fv) = fields.get(&f.name) {
+                if let Some(fv) = fields.get(&f.name) {
+                    if rdecl.type_params.is_empty()
+                        && let Ok((_, fpreds)) = resolve_m5_type(&f.ty, ctx, 0)
+                    {
+                        for fp in &fpreds {
+                            let pred = encode_m5_contract(fp, &BTreeMap::new(), None, Some(fv), ctx, b)?;
+                            b.assert_formula(pred.as_bool()?.to_string());
+                        }
+                    }
+                    if let Some(fp) = &f.predicate {
                         let pred = encode_m5_contract(fp, fields, None, Some(fv), ctx, b)?;
                         b.assert_formula(pred.as_bool()?.to_string());
                     }
@@ -1300,8 +1308,19 @@ fn collect_record_obligations(
     if let M5Sym::Record { name, fields } = val {
         if let Some(rdecl) = ctx.records.get(name) {
             for f in &rdecl.fields {
-                if let Some(fp) = &f.predicate {
-                    if let Some(fv) = fields.get(&f.name) {
+                if let Some(fv) = fields.get(&f.name) {
+                    if rdecl.type_params.is_empty()
+                        && let Ok((_, fpreds)) = resolve_m5_type(&f.ty, ctx, 0)
+                    {
+                        for fp in &fpreds {
+                            let pred = encode_m5_contract(fp, &BTreeMap::new(), None, Some(fv), ctx, b)?;
+                            obligations.push((
+                                format!("record `{}.{}` field type refinement", name, f.name),
+                                implies_cond(rc, pred.as_bool()?),
+                            ));
+                        }
+                    }
+                    if let Some(fp) = &f.predicate {
                         let pred = encode_m5_contract(fp, fields, None, Some(fv), ctx, b)?;
                         obligations.push((
                             format!("record `{}.{}` field invariant", name, f.name),
