@@ -2241,6 +2241,24 @@ fn eval_method_call(
                 let k = (args[0].as_i64()? as u32) & 63;
                 Ok((MirValue::Int((n as u64).rotate_right(k) as i64), None))
             }
+            "wrapping_add" if args.len() == 1 => {
+                Ok((MirValue::Int(n.wrapping_add(args[0].as_i64()?)), None))
+            }
+            "wrapping_sub" if args.len() == 1 => {
+                Ok((MirValue::Int(n.wrapping_sub(args[0].as_i64()?)), None))
+            }
+            "wrapping_mul" if args.len() == 1 => {
+                Ok((MirValue::Int(n.wrapping_mul(args[0].as_i64()?)), None))
+            }
+            "saturating_add" if args.len() == 1 => {
+                Ok((MirValue::Int(n.saturating_add(args[0].as_i64()?)), None))
+            }
+            "saturating_sub" if args.len() == 1 => {
+                Ok((MirValue::Int(n.saturating_sub(args[0].as_i64()?)), None))
+            }
+            "saturating_mul" if args.len() == 1 => {
+                Ok((MirValue::Int(n.saturating_mul(args[0].as_i64()?)), None))
+            }
             _ => Err(format!("unsupported method call `.{}` on Int", method)),
         },
         MirValue::Float(x) => match method {
