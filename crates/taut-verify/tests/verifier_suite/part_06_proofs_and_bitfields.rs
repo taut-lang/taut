@@ -1550,3 +1550,204 @@ pub fn bad_field_after_seal() SealedBlock {
             field_rep.diagnostics
         );
     }
+
+    #[test]
+    fn round4_l0fast_bitfield_tail_let_multisegment_and_negative_controls() {
+        let pos_src = r#"
+pub type Nibble = Int where self >= 0 && self < 16
+pub type Reg5 = Int where self >= 0 && self < 32
+pub type U16 = Int where self >= 0 && self < 65536
+
+// Item 2a: Direct anonymous tail expression (no `let w = ...; w` boilerplate)
+pub pure fn pack2_tail(hi U16, lo U16) Int
+    ensures (result >> 16) == hi
+    ensures (result & 65535) == lo
+{
+    (hi << 16) | lo
+}
+
+// Item 2b: Intermediate shifted `let` alias with anonymous tail and early `return`
+pub pure fn pack2_let_tail(hi U16, lo U16) Int
+    ensures (result >> 16) == hi
+    ensures (result & 65535) == lo
+{
+    let s = hi << 16
+    s | lo
+}
+
+pub pure fn pack2_early_return(hi U16, lo U16, flag Bool) Int
+    ensures (result >> 16) == hi
+    ensures (result & 65535) == lo
+{
+    let s = hi << 16
+    if flag {
+        return s | lo
+    }
+    (hi << 16) | lo
+}
+
+// Item 3a: Direct 5-field instruction word (Xtensa / RV32 style) with all middle-field extractions
+pub pure fn pack5_direct(op2 Nibble, op1 Nibble, r Nibble, s Nibble, t Nibble) Int
+    ensures (result >> 20) == op2
+    ensures ((result >> 20) & 15) == op2
+    ensures ((result >> 16) & 15) == op1
+    ensures ((result >> 12) & 15) == r
+    ensures ((result & 61440) >> 12) == r
+    ensures ((result >> 8) & 15) == s
+    ensures ((result >> 4) & 15) == t
+    ensures (result & 15) == 0
+{
+    (op2 << 20) | (op1 << 16) | (r << 12) | (s << 8) | (t << 4)
+}
+
+// Item 3b: Incremental `var w = 0; w = w | ...` imperative 5-field accumulation
+pub fn pack5_incremental(op2 Nibble, op1 Nibble, r Nibble, s Nibble, t Nibble) Int
+    ensures (result >> 20) == op2
+    ensures ((result >> 16) & 15) == op1
+    ensures ((result >> 12) & 15) == r
+    ensures ((result >> 8) & 15) == s
+    ensures ((result >> 4) & 15) == t
+{
+    var w = 0
+    w = w | (op2 << 20)
+    w = w | (op1 << 16)
+    w = w | (r << 12)
+    w = w | (s << 8)
+    w = w | (t << 4)
+    w
+}
+
+// Item 3c: AArch64 constant-opcode mix (`0x8b000000 | (rm << 16) | (rn << 5) | rd`) returning UInt32
+pub pure fn encode_aarch64_add_roundtrip(rd Reg5, rn Reg5, rm Reg5) UInt32
+    ensures ((result >> 16) & 31) == rm
+    ensures ((result >> 5) & 31) == rn
+    ensures (result & 31) == rd
+    ensures (result >> 24) == 0x8b
+{
+    (0x8b000000 | (rm << 16) | (rn << 5) | rd) as UInt32
+}
+
+// Item 3d: Nested pack preserves BOTH outer sub-pack equality and inner sub-field extraction
+pub pure fn pack_nested(a Nibble, b Nibble, c Int) Int
+    requires c >= 0 && c < 256
+    ensures (result >> 8) == ((a << 4) | b) || ((result >> 12) & 15) == a
+    ensures ((result >> 12) & 15) == a
+    ensures ((result >> 8) & 15) == b
+    ensures (result & 255) == c
+{
+    let p = (a << 4) | b
+    (p << 8) | c
+}
+"#;
+        let prog = parse(pos_src).expect("parse round4 positive bitfield suite");
+        let _ = taut_prove::smt::begin_proof_recording();
+        let rep = taut_verify::checker::check_program_with_options(&prog, true, true);
+        let _ = taut_prove::smt::end_proof_recording();
+        assert!(
+            rep.ok,
+            "all round4 bitfield pack/unpack functions must verify cleanly: {:?}",
+            rep.diagnostics
+        );
+        let non_l0: Vec<_> = rep
+            .proofs
+            .iter()
+            .filter(|p| p.tier != ProofTier::L0Fast)
+            .collect();
+        assert!(
+            non_l0.is_empty(),
+            "expected 100% L0Fast (0 Z3 fallback) for all multi-segment bitfield proofs, got: {:?}",
+            non_l0
+        );
+        let bv_audits = rep
+            .kernel_witnesses
+            .iter()
+            .filter(|(_, rule)| matches!(rule, taut_prove::proof_kernel::KernelRule::BvBoundsUnsat { .. }))
+            .count();
+        assert!(
+            bv_audits >= 20,
+            "expected >= 20 KernelRule::BvBoundsUnsat audits for bitfield extractions, got {}",
+            bv_audits
+        );
+
+        // Negative control 1: Overlapping bitfields (`op` in 0..32 shifted by 4 overlaps `lo` in 0..32)
+        let neg_overlap = r#"
+pub pure fn bad_overlap(op Int, lo Int) Int
+    requires op >= 0 && op < 32
+    requires lo >= 0 && lo < 32
+    ensures (result >> 4) == op
+{
+    (op << 4) | lo
+}
+"#;
+        let rep_overlap = check_program(&parse(neg_overlap).expect("parse neg_overlap"));
+        assert!(
+            !rep_overlap.ok,
+            "overlapping bitfields MUST fail closed, got ok!"
+        );
+
+        // Negative control 2: Extraction mask too narrow (`& 7` truncates 4-bit `r` in 0..16)
+        let neg_narrow = r#"
+pub type Nibble = Int where self >= 0 && self < 16
+pub pure fn bad_narrow_mask(op1 Nibble, r Nibble, s Nibble) Int
+    ensures ((result >> 12) & 7) == r
+{
+    (op1 << 16) | (r << 12) | (s << 8)
+}
+"#;
+        let rep_narrow = check_program(&parse(neg_narrow).expect("parse neg_narrow"));
+        assert!(
+            !rep_narrow.ok,
+            "narrow truncating mask `& 7` on 4-bit field MUST fail closed!"
+        );
+
+        // Negative control 3: Extraction mask bleeds into upper neighbor (`& 31` reads bit 16 = `op1` LSB)
+        let neg_bleed = r#"
+pub type Nibble = Int where self >= 0 && self < 16
+pub pure fn bad_wide_mask(op1 Nibble, r Nibble, s Nibble) Int
+    ensures ((result >> 12) & 31) == r
+{
+    (op1 << 16) | (r << 12) | (s << 8)
+}
+"#;
+        let rep_bleed = check_program(&parse(neg_bleed).expect("parse neg_bleed"));
+        assert!(
+            !rep_bleed.ok,
+            "mask bleeding into upper neighbor bit 16 MUST fail closed!"
+        );
+
+        // Negative control 4: Mutating a source field after packing MUST invalidate `bit_pack_bindings`
+        let neg_mut = r#"
+pub type Nibble = Int where self >= 0 && self < 16
+pub fn bad_after_mutation(op1 Nibble, r0 Nibble, s Nibble) Int {
+    var r = r0
+    let w = (op1 << 16) | (r << 12) | (s << 8)
+    r = (r + 1) & 15
+    ghost {
+        assert ((w >> 12) & 15) == r
+    }
+    w
+}
+"#;
+        let rep_mut = check_program(&parse(neg_mut).expect("parse neg_mut"));
+        assert!(
+            !rep_mut.ok,
+            "mutating component variable after packing MUST invalidate unpack equality!"
+        );
+
+        // Negative control 5 (soundness): Arithmetic/bitwise ops on refined aliases MUST NOT
+        // silently propagate the alias predicate onto the result (`a: Nibble` -> `a + 100` is `Int`, NOT `Nibble`).
+        let neg_alias_prop = r#"
+pub type Nibble = Int where self >= 0 && self < 16
+pub fn bad_alias_arith(a Nibble) Int
+    ensures result < 16
+{
+    let x = a + 100
+    x
+}
+"#;
+        let rep_alias = check_program(&parse(neg_alias_prop).expect("parse neg_alias_prop"));
+        assert!(
+            !rep_alias.ok,
+            "arithmetic on refined type alias MUST NOT assume alias predicate on result!"
+        );
+    }

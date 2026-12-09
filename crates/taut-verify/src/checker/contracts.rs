@@ -95,6 +95,11 @@ impl CheckerCtx {
             if let Some((bm, bp)) = env.eval_bit_mask(te, None) {
                 check_env.set_bit_mask(ret_sym.clone(), bm, bp);
             }
+            if let Some(pack) = env.extract_bit_pack(te, None)
+                && !pack.mentions_var(&ret_sym)
+            {
+                check_env.bit_pack_bindings.insert(ret_sym.clone(), pack);
+            }
             if let Some(unpacked) = env.simplify_bit_unpack(te, None) {
                 let unpack_eq = Expr::new(
                     ExprKind::Binary {

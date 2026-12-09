@@ -1,0 +1,659 @@
+//! Multi-segment non-overlapping bitfield pack/unpack analysis for `L0Fast`.
+//!
+//! Decomposes non-negative 64-bit bitwise-OR encodings (e.g. AArch64 / RISC-V / Xtensa
+//! 2..N-field instruction words, constant-opcode mixes, intermediate `let` bindings,
+//! nested packs, and anonymous return tail expressions) into pairwise-disjoint `BitSegment`s
+//! and returns exact `BitUnpackWitness`es certified via `KernelRule::BvBoundsUnsat`.
+
+use super::{L0Env, expr_var_name};
+use taut_syntax::*;
+
+/// A single non-overlapping bitfield segment inside a packed non-negative 64-bit integer:
+/// represents `(expr << shift)` (or constant bits when `expr` is `None`),
+/// whose possible 1-bits are strictly contained in `mask` (`mask <= i64::MAX as u64`).
+#[derive(Debug, Clone)]
+pub struct BitSegment {
+    /// Source expression before shifting left by `shift`, or `None` for constant bits (e.g. `0x8b000000`).
+    pub expr: Option<Expr>,
+    /// Left-shift bit offset (`0..=62`).
+    pub shift: u32,
+    /// Conservative upper bound of possible 1-bits AFTER shifting left by `shift` (`<= i64::MAX as u64`).
+    pub mask: u64,
+    /// Exact shifted value lower bound (`<= shifted_hi`).
+    pub shifted_lo: u64,
+    /// Exact shifted value upper bound (`<= mask`).
+    pub shifted_hi: u64,
+}
+
+/// Canonical decomposition of a non-negative 64-bit integer expression into pairwise-disjoint
+/// bitfield segments (`(seg_i.mask & seg_j.mask) == 0` for all `i != j`).
+#[derive(Debug, Clone, Default)]
+pub struct BitPackSpec {
+    pub segments: Vec<BitSegment>,
+    /// Bitwise union of all segment masks (`<= i64::MAX as u64`).
+    pub total_mask: u64,
+}
+
+impl BitPackSpec {
+    pub fn mentions_var(&self, name: &str) -> bool {
+        self.segments.iter().any(|seg| {
+            seg.expr
+                .as_ref()
+                .is_some_and(|e| L0Env::expr_mentions_var_matching(e, name))
+        })
+    }
+
+    fn try_push(&mut self, seg: BitSegment) -> bool {
+        if seg.mask == 0 {
+            return true;
+        }
+        if seg.mask > i64::MAX as u64
+            || seg.shifted_lo > seg.shifted_hi
+            || seg.shifted_hi > seg.mask
+            || (self.total_mask & seg.mask) != 0
+        {
+            return false;
+        }
+        self.total_mask |= seg.mask;
+        self.segments.push(seg);
+        true
+    }
+}
+
+/// Proof witness backing a `L0Fast` bitfield unpack / sign-extension simplification,
+/// directly auditable by `KernelRule::BvBoundsUnsat`.
+#[derive(Debug, Clone)]
+pub enum BitUnpackProof {
+    /// Signed immediate arithmetic sign-extension identity `(x << s) >> s == x`,
+    /// where `x` already fits in signed `width = 64 - s` bits.
+    SignExtIdentity {
+        width: u32,
+        x_lo: i128,
+        x_hi: i128,
+    },
+    /// Pairwise-disjoint bitfield extraction:
+    /// target segment lies strictly inside `window_mask` (`target_hi <= window_mask <= i64::MAX`),
+    /// while all other segments in the pack are bounded by `other_mask` with `(window_mask & other_mask) == 0`.
+    DisjointFieldExtract {
+        window_mask: u64,
+        target_lo: u64,
+        target_hi: u64,
+        other_mask: u64,
+    },
+}
+
+/// Simplified expression together with its kernel-auditable bit-vector proof witness.
+#[derive(Debug, Clone)]
+pub struct BitUnpackWitness {
+    pub unpacked: Expr,
+    pub proof: BitUnpackProof,
+}
+
+impl L0Env {
+    fn unwrap_transparent_block<'a>(mut expr: &'a Expr) -> &'a Expr {
+        while let ExprKind::Block(b) = &expr.kind {
+            if b.stmts.is_empty()
+                && let Some(tail) = &b.tail
+            {
+                expr = tail.as_ref();
+            } else {
+                break;
+            }
+        }
+        expr
+    }
+
+    /// Extracts a non-overlapping multi-segment `BitPackSpec` from:
+    /// - a variable already bound in `self.bit_pack_bindings`,
+    /// - an inline `BitOr` chain (2..N fields, constant opcodes, or intermediate `let` aliases),
+    /// - a single non-negative left shift `(x << k)` (`1 <= k <= 62`), or
+    /// - a lossless integer `Cast` wrapping one of the above.
+    pub fn extract_bit_pack(&self, expr: &Expr, self_var: Option<&str>) -> Option<BitPackSpec> {
+        self.extract_bit_pack_with_inline(expr, self_var, None)
+    }
+
+    /// Variant of `extract_bit_pack` that unconditionally inlines segments of `inline_var`
+    /// (used when reassigning `w = w | ...` so the new `BitPackSpec` does not self-reference `w`).
+    pub fn extract_bit_pack_expanding_var(
+        &self,
+        expr: &Expr,
+        self_var: Option<&str>,
+        inline_var: &str,
+    ) -> Option<BitPackSpec> {
+        self.extract_bit_pack_with_inline(expr, self_var, Some(inline_var))
+    }
+
+    fn extract_bit_pack_with_inline(
+        &self,
+        expr: &Expr,
+        self_var: Option<&str>,
+        inline_var: Option<&str>,
+    ) -> Option<BitPackSpec> {
+        let expr = Self::unwrap_transparent_block(expr);
+        if let Some(v) = expr_var_name(expr, self_var)
+            && let Some(spec) = self.bit_pack_bindings.get(&v)
+        {
+            return Some(spec.clone());
+        }
+        if let ExprKind::Cast { expr: inner, ty } = &expr.kind {
+            let spec = self.extract_bit_pack_with_inline(inner, self_var, inline_var)?;
+            if self.cast_preserves_nonneg_mask(ty, spec.total_mask) {
+                return Some(spec);
+            }
+            return None;
+        }
+        let has_pack_structure = match &expr.kind {
+            ExprKind::Binary {
+                op: BinOp::BitOr, ..
+            } => true,
+            ExprKind::Binary {
+                op: BinOp::Shl,
+                right,
+                ..
+            } => self
+                .eval_const_int(right, self_var)
+                .is_some_and(|k| (1..=62).contains(&k)),
+            _ => false,
+        };
+        if !has_pack_structure {
+            return None;
+        }
+        let mut spec = BitPackSpec::default();
+        if self.collect_bit_pack_segments(expr, self_var, inline_var, 0, 0, &mut spec)
+            && !spec.segments.is_empty()
+        {
+            Some(spec)
+        } else {
+            None
+        }
+    }
+
+    fn cast_preserves_nonneg_mask(&self, ty: &TypeExpr, total_mask: u64) -> bool {
+        let Some(sk) = self.resolve_base_scalar(ty) else {
+            return false;
+        };
+        if !sk.is_int() {
+            return false;
+        }
+        let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) else {
+            return false;
+        };
+        lo <= 0 && i128::from(total_mask) <= hi
+    }
+
+    fn collect_bit_pack_segments(
+        &self,
+        expr: &Expr,
+        self_var: Option<&str>,
+        inline_var: Option<&str>,
+        or_depth: usize,
+        alias_depth: usize,
+        out: &mut BitPackSpec,
+    ) -> bool {
+        if or_depth > 32 || alias_depth > 8 {
+            return false;
+        }
+        let expr = Self::unwrap_transparent_block(expr);
+
+        // 1. Recursive bitwise-OR flattening.
+        if let ExprKind::Binary {
+            op: BinOp::BitOr,
+            left,
+            right,
+        } = &expr.kind
+        {
+            return self.collect_bit_pack_segments(
+                left,
+                self_var,
+                inline_var,
+                or_depth + 1,
+                alias_depth,
+                out,
+            ) && self.collect_bit_pack_segments(
+                right,
+                self_var,
+                inline_var,
+                or_depth + 1,
+                alias_depth,
+                out,
+            );
+        }
+
+        // 2. Lossless integer cast around an inner pack or shifted segment.
+        if let ExprKind::Cast { expr: inner, ty } = &expr.kind {
+            let mut inner_spec = BitPackSpec::default();
+            if self.collect_bit_pack_segments(
+                inner,
+                self_var,
+                inline_var,
+                or_depth + 1,
+                alias_depth,
+                &mut inner_spec,
+            ) && self.cast_preserves_nonneg_mask(ty, inner_spec.total_mask)
+            {
+                for seg in inner_spec.segments {
+                    if !out.try_push(seg) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+
+        // 3. Literal integer constant (e.g. AArch64 opcode `0x8b000000` or `0`).
+        if let ExprKind::Int(n) = &expr.kind {
+            if *n < 0 {
+                return false;
+            }
+            let u = *n as u64;
+            if u == 0 {
+                return true;
+            }
+            return out.try_push(BitSegment {
+                expr: None,
+                shift: 0,
+                mask: u,
+                shifted_lo: u,
+                shifted_hi: u,
+            });
+        }
+
+        // 4. Shifted segment `val << k` (supports `k in 0..=62`).
+        if let ExprKind::Binary {
+            op: BinOp::Shl,
+            left: val_expr,
+            right: shift_expr,
+        } = &expr.kind
+        {
+            let Some(k_i) = self.eval_const_int(shift_expr, self_var) else {
+                return false;
+            };
+            if !(0..=62).contains(&k_i) {
+                return false;
+            }
+            let k = k_i as u32;
+            let val_expr_unwrapped = Self::unwrap_transparent_block(val_expr);
+            if let ExprKind::Int(c) = &val_expr_unwrapped.kind {
+                if *c < 0 {
+                    return false;
+                }
+                let cu = *c as u64;
+                if cu == 0 {
+                    return true;
+                }
+                if cu > (i64::MAX as u64) >> k {
+                    return false;
+                }
+                let shifted = cu << k;
+                return out.try_push(BitSegment {
+                    expr: None,
+                    shift: 0,
+                    mask: shifted,
+                    shifted_lo: shifted,
+                    shifted_hi: shifted,
+                });
+            }
+            let Some((val_must, val_poss)) = self.eval_bit_mask(val_expr_unwrapped, self_var)
+            else {
+                return false;
+            };
+            if val_poss > (i64::MAX as u64) >> k {
+                return false;
+            }
+            let val_iv = self.eval_abs_int(val_expr_unwrapped, self_var).interval;
+            let lo_u = if val_iv.min >= 0 && val_iv.min <= i128::from(val_poss) {
+                (val_iv.min as u64).max(val_must)
+            } else {
+                val_must
+            };
+            let hi_u = if val_iv.max >= 0 && val_iv.max < i128::from(val_poss) {
+                val_iv.max as u64
+            } else {
+                val_poss
+            };
+            if lo_u > hi_u || hi_u > val_poss {
+                return false;
+            }
+            let shifted_mask = val_poss << k;
+            let shifted_lo = lo_u << k;
+            let shifted_hi = hi_u << k;
+            if shifted_mask == 0 {
+                // Constant-zero shifted variable: keep zero-mask check sound.
+                return true;
+            }
+            return out.try_push(BitSegment {
+                expr: Some(val_expr_unwrapped.clone()),
+                shift: k,
+                mask: shifted_mask,
+                shifted_lo,
+                shifted_hi,
+            });
+        }
+
+        // 5. Variable bound in `bit_pack_bindings` (intermediate `let s = hi << 16` or nested `let p = ...`).
+        if let Some(v) = expr_var_name(expr, self_var) {
+            if let Some(bound) = self.bit_pack_bindings.get(&v) {
+                // Unconditionally inline when expanding a self-reassigned variable (`w = w | ...`)
+                // OR when `bound` is a single shifted segment (e.g. `let s = hi << 16`).
+                if inline_var == Some(v.as_str())
+                    || (bound.segments.len() == 1 && bound.segments[0].shift > 0)
+                {
+                    for seg in &bound.segments {
+                        if !out.try_push(seg.clone()) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                // Multi-segment binding (e.g. `let p = (a << 4) | b`): preserve `p` as a nested
+                // segment so BOTH `(w & 255) == p` AND `((w >> 4) & 15) == a` succeed!
+                if !bound.segments.is_empty() && bound.total_mask <= i64::MAX as u64 {
+                    let v_iv = self.eval_abs_int(expr, self_var).interval;
+                    let lo_u = if v_iv.min >= 0 && v_iv.min <= i128::from(bound.total_mask) {
+                        v_iv.min as u64
+                    } else {
+                        0
+                    };
+                    let hi_u = if v_iv.max >= 0 && v_iv.max < i128::from(bound.total_mask) {
+                        v_iv.max as u64
+                    } else {
+                        bound.total_mask
+                    };
+                    if lo_u <= hi_u {
+                        return out.try_push(BitSegment {
+                            expr: Some(expr.clone()),
+                            shift: 0,
+                            mask: bound.total_mask,
+                            shifted_lo: lo_u,
+                            shifted_hi: hi_u,
+                        });
+                    }
+                }
+            }
+            // Constant-zero variable (e.g. `var w = 0; w = w | (op << 20)`): contributes 0 bits.
+            if self.eval_const_int(expr, self_var) == Some(0) {
+                return true;
+            }
+        }
+
+        // 6. Unshifted non-negative leaf expression (e.g. `lo`, `rd`, `x & 15`).
+        let Some((val_must, val_poss)) = self.eval_bit_mask(expr, self_var) else {
+            return false;
+        };
+        if val_poss > i64::MAX as u64 {
+            return false;
+        }
+        let iv = self.eval_abs_int(expr, self_var).interval;
+        let lo_u = if iv.min >= 0 && iv.min <= i128::from(val_poss) {
+            (iv.min as u64).max(val_must)
+        } else {
+            val_must
+        };
+        let hi_u = if iv.max >= 0 && iv.max < i128::from(val_poss) {
+            iv.max as u64
+        } else {
+            val_poss
+        };
+        if lo_u > hi_u || hi_u > val_poss {
+            return false;
+        }
+        if val_poss == 0 {
+            return true;
+        }
+        out.try_push(BitSegment {
+            expr: Some(expr.clone()),
+            shift: 0,
+            mask: val_poss,
+            shifted_lo: lo_u,
+            shifted_hi: hi_u,
+        })
+    }
+
+    fn extract_field_from_spec(
+        &self,
+        spec: &BitPackSpec,
+        extract_shift: u32,
+        window_mask: u64,
+        self_var: Option<&str>,
+        depth: usize,
+    ) -> Option<BitUnpackWitness> {
+        if window_mask == 0 || window_mask > i64::MAX as u64 || depth > 6 {
+            return None;
+        }
+        // Pass 1: Direct segment hit at `extract_shift`.
+        for seg in &spec.segments {
+            let Some(seg_expr) = &seg.expr else {
+                continue;
+            };
+            if seg.shift != extract_shift {
+                continue;
+            }
+            if (seg.mask & !window_mask) != 0 {
+                continue;
+            }
+            let other_mask = spec.total_mask & !seg.mask;
+            if (other_mask & window_mask) != 0 {
+                continue;
+            }
+            if seg.shifted_hi > window_mask {
+                continue;
+            }
+            return Some(BitUnpackWitness {
+                unpacked: seg_expr.clone(),
+                proof: BitUnpackProof::DisjointFieldExtract {
+                    window_mask,
+                    target_lo: seg.shifted_lo,
+                    target_hi: seg.shifted_hi,
+                    other_mask,
+                },
+            });
+        }
+
+        // Pass 2: Recursive extraction into a uniquely overlapping nested packed segment
+        // (e.g. `let p = (a << 4) | b; let w = (p << 8) | c; ((w >> 12) & 15) == a`).
+        if depth >= 6 {
+            return None;
+        }
+        for seg in &spec.segments {
+            let Some(seg_expr) = &seg.expr else {
+                continue;
+            };
+            if seg.shift > extract_shift {
+                continue;
+            }
+            if (seg.mask & window_mask) == 0 {
+                continue;
+            }
+            let other_mask_outer = spec.total_mask & !seg.mask;
+            if (other_mask_outer & window_mask) != 0 {
+                continue;
+            }
+            let Some(sub_spec) = self.extract_bit_pack(seg_expr, self_var) else {
+                continue;
+            };
+            // Avoid trivial self-loop when a 1-segment spec wraps the exact same expression at shift 0.
+            if sub_spec.segments.len() == 1
+                && sub_spec.segments[0].shift == 0
+                && sub_spec.segments[0]
+                    .expr
+                    .as_ref()
+                    .is_some_and(|e| e.kind == seg_expr.kind)
+            {
+                continue;
+            }
+            let rel_shift = extract_shift - seg.shift;
+            let rel_window = window_mask >> seg.shift;
+            let Some(sub_witness) =
+                self.extract_field_from_spec(&sub_spec, rel_shift, rel_window, self_var, depth + 1)
+            else {
+                continue;
+            };
+            if let BitUnpackProof::DisjointFieldExtract {
+                target_lo: sub_tlo,
+                target_hi: sub_thi,
+                other_mask: sub_other,
+                ..
+            } = sub_witness.proof
+            {
+                let max_unshifted = (i64::MAX as u64) >> seg.shift;
+                if sub_thi > max_unshifted || sub_other > max_unshifted {
+                    continue;
+                }
+                let target_lo = sub_tlo << seg.shift;
+                let target_hi = sub_thi << seg.shift;
+                let combined_other = other_mask_outer | (sub_other << seg.shift);
+                if target_lo <= target_hi
+                    && target_hi <= window_mask
+                    && (combined_other & window_mask) == 0
+                {
+                    return Some(BitUnpackWitness {
+                        unpacked: sub_witness.unpacked,
+                        proof: BitUnpackProof::DisjointFieldExtract {
+                            window_mask,
+                            target_lo,
+                            target_hi,
+                            other_mask: combined_other,
+                        },
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Simplifies invertible multi-segment bitfield unpacks and in-range arithmetic sign-extensions
+    /// in `L0Fast`, returning both the simplified expression and a kernel-auditable proof witness:
+    /// - `((P >> k) & M)` / `(M & (P >> k))` -> `field`
+    /// - `((P & W) >> k)` / `((W & P) >> k)` -> `field`
+    /// - `(P >> k)` -> `hi_field`
+    /// - `(P & M)` / `(M & P)` -> `lo_field`
+    /// - `(x << s) >> s` -> `x` (when `x` fits in signed `64 - s` bits)
+    pub fn simplify_bit_unpack_witness(
+        &self,
+        expr: &Expr,
+        self_var: Option<&str>,
+    ) -> Option<BitUnpackWitness> {
+        let expr = Self::unwrap_transparent_block(expr);
+        let ExprKind::Binary { op, left, right } = &expr.kind else {
+            return None;
+        };
+        match op {
+            BinOp::Shr => {
+                let k_i = self.eval_const_int(right, self_var)?;
+                if !(1..=63).contains(&k_i) {
+                    return None;
+                }
+                let k = k_i as u32;
+                let left_unwrapped = Self::unwrap_transparent_block(left);
+                // Case 1: Sign-extension identity `(x << s) >> s == x` when `x` fits in signed `w = 64 - s` bits.
+                if let ExprKind::Binary {
+                    op: BinOp::Shl,
+                    left: inner_x,
+                    right: shl_amt,
+                } = &left_unwrapped.kind
+                    && self.eval_const_int(shl_amt, self_var) == Some(k_i)
+                {
+                    let w = 64u32 - k;
+                    let half = 1i128 << (w - 1);
+                    let x_iv = self.eval_abs_int(inner_x, self_var).interval;
+                    if x_iv.min >= -half && x_iv.max <= half - 1 {
+                        return Some(BitUnpackWitness {
+                            unpacked: inner_x.as_ref().clone(),
+                            proof: BitUnpackProof::SignExtIdentity {
+                                width: w,
+                                x_lo: x_iv.min,
+                                x_hi: x_iv.max,
+                            },
+                        });
+                    }
+                }
+                if k > 62 {
+                    return None;
+                }
+                // Case 2: Mask-then-shift `((P & W) >> k)` or `((W & P) >> k)`.
+                if let ExprKind::Binary {
+                    op: BinOp::BitAnd,
+                    left: al,
+                    right: ar,
+                } = &left_unwrapped.kind
+                {
+                    for (packed_side, mask_side) in
+                        [(al.as_ref(), ar.as_ref()), (ar.as_ref(), al.as_ref())]
+                    {
+                        if let Some(w_i) = self.eval_const_int(mask_side, self_var)
+                            && w_i > 0
+                            && w_i <= i64::MAX as i128
+                            && let Some(spec) = self.extract_bit_pack(packed_side, self_var)
+                        {
+                            let window_mask =
+                                (w_i as u64) & (!((1u64 << k) - 1)) & (i64::MAX as u64);
+                            if let Some(w) =
+                                self.extract_field_from_spec(&spec, k, window_mask, self_var, 0)
+                            {
+                                return Some(w);
+                            }
+                        }
+                    }
+                }
+                // Case 3: Unmasked high-field unpack `(P >> k)`.
+                if let Some(spec) = self.extract_bit_pack(left_unwrapped, self_var) {
+                    let window_mask = (i64::MAX as u64) & (!((1u64 << k) - 1));
+                    if let Some(w) =
+                        self.extract_field_from_spec(&spec, k, window_mask, self_var, 0)
+                    {
+                        return Some(w);
+                    }
+                }
+                None
+            }
+            BinOp::BitAnd => {
+                for (val_side, mask_side) in
+                    [(left.as_ref(), right.as_ref()), (right.as_ref(), left.as_ref())]
+                {
+                    let Some(m_i) = self.eval_const_int(mask_side, self_var) else {
+                        continue;
+                    };
+                    if m_i <= 0 || m_i > i64::MAX as i128 {
+                        continue;
+                    }
+                    let m_u = m_i as u64;
+                    let val_unwrapped = Self::unwrap_transparent_block(val_side);
+                    // Case 4: Shift-then-mask `((P >> k) & M)` (middle/high field extraction!).
+                    if let ExprKind::Binary {
+                        op: BinOp::Shr,
+                        left: packed_side,
+                        right: shift_side,
+                    } = &val_unwrapped.kind
+                        && let Some(k_i) = self.eval_const_int(shift_side, self_var)
+                        && (0..=62).contains(&k_i)
+                        && let Some(spec) = self.extract_bit_pack(packed_side, self_var)
+                    {
+                        let k = k_i as u32;
+                        let eff_m = m_u & ((i64::MAX as u64) >> k);
+                        let window_mask = eff_m << k;
+                        if let Some(w) =
+                            self.extract_field_from_spec(&spec, k, window_mask, self_var, 0)
+                        {
+                            return Some(w);
+                        }
+                    }
+                    // Case 5: Low-field unpack `(P & M)` (`k = 0`).
+                    if let Some(spec) = self.extract_bit_pack(val_unwrapped, self_var)
+                        && let Some(w) =
+                            self.extract_field_from_spec(&spec, 0, m_u, self_var, 0)
+                    {
+                        return Some(w);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Convenience wrapper returning only the simplified unpacked expression.
+    pub fn simplify_bit_unpack(&self, expr: &Expr, self_var: Option<&str>) -> Option<Expr> {
+        self.simplify_bit_unpack_witness(expr, self_var)
+            .map(|w| w.unpacked)
+    }
+}

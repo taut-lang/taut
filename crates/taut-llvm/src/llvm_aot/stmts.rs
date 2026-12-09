@@ -541,7 +541,13 @@ impl<'a> LlvmFnGen<'a> {
                         }
                     }
                     // Tier-2 Stack Promotion fallback for larger scalar-only RecordLits (> 8 fields)
-                    if self.cur_stack_promotable.contains(name) {
+                    if self.cur_stack_promotable.contains(name)
+                        && Self::stmts_allow_stack_cstruct(
+                            &blk.stmts[stmt_idx + 1..],
+                            blk.tail.as_deref(),
+                            name,
+                        )
+                    {
                         if let ExprKind::RecordLit {
                             name: rname,
                             fields,

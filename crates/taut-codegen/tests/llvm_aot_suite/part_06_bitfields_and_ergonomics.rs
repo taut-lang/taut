@@ -1407,3 +1407,89 @@ pub fn main() Int {
         out
     );
 }
+
+#[test]
+fn llvm_aot_round4_lin3_nested_loop_inout_self_zero_leak_and_zero_cow() {
+    if !has_clang() {
+        return;
+    }
+    let src = r#"
+pub linear record Lin3 {
+    a Int
+    b Int
+    c Int
+}
+
+impl Lin3 {
+    pub fn bump(inout self) {
+        self.c += 1
+    }
+
+    pub fn seal_int(self) Int {
+        self.a + self.b + self.c
+    }
+}
+
+pub fn main() Int {
+    var total = 0
+    var r = 0
+    while r < 3 {
+        var x = Lin3 { a = r, b = 2, c = 0 }
+        var i = 0
+        while i < 5 {
+            x.bump()
+            i += 1
+        }
+        total += x.seal_int()
+        r += 1
+    }
+    // r=0 -> 0+2+5=7; r=1 -> 1+2+5=8; r=2 -> 2+2+5=9; total = 24
+    total
+}
+"#;
+    let prog = parse(src).expect("parse round4 Lin3 nested loop");
+    let rep = taut_verify::check_program(&prog);
+    assert!(
+        rep.ok,
+        "Lin3 nested-loop inout self program must verify cleanly: {:?}",
+        rep.diagnostics
+    );
+
+    // 1. Cranelift JIT: exact result + zero leaks
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile Lin3 nested loop");
+        let jit_val = jit.call_0("main").expect("JIT main Lin3 nested loop");
+        let stats = taut_codegen::perceus::snapshot_stats();
+        assert_eq!(jit_val, 24, "JIT Lin3 nested loop mismatch");
+        assert_eq!(stats.live_objects, 0, "JIT Lin3 leaked objects: {:?}", stats);
+    }
+
+    // 2. LLVM AOT -O2: exact result + live_objects=0 + cow_clones=0 (no bogus stack-promotion COW!)
+    let bin = std::env::temp_dir().join(format!("taut_round4_lin3_{}", std::process::id()));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        force_run_stats_main: true,
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT Lin3 nested loop");
+    let _ = fs::remove_file(&bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success()
+            && out.contains("main() => 24")
+            && out.contains("live_objects=0")
+            && out.contains("cow_clones=0"),
+        "LLVM AOT Lin3 nested loop failed (expected main() => 24, live_objects=0, cow_clones=0):\nstatus={:?}\nstdout={}\nstderr={}",
+        run.status,
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
