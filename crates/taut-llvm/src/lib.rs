@@ -1,4 +1,5 @@
 pub mod bindings;
+pub mod kova;
 pub mod llvm_aot;
 pub mod llvm_aot_rt;
 pub mod llvm_runtime;

@@ -13,6 +13,7 @@ enum ExecBackend {
     Jit,
     Aot,
     Mir,
+    Kova,
 }
 
 impl ExecBackend {
@@ -22,8 +23,9 @@ impl ExecBackend {
             "jit" => Ok(Self::Jit),
             "aot" => Ok(Self::Aot),
             "mir" => Ok(Self::Mir),
+            "kova" => Ok(Self::Kova),
             other => Err(format!(
-                "unknown backend `{}` (expected `auto`, `jit`, `aot`, or `mir`)",
+                "unknown backend `{}` (expected `auto`, `jit`, `aot`, `mir`, or `kova`)",
                 other
             )),
         }
@@ -94,6 +96,44 @@ fn run_via_mir(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
     }
 }
 
+fn run_via_kova(prog: &Program, report: &taut_verify::CheckReport, file: &str) -> ExitCode {
+    let mir = match taut_llvm::kova::prepare_ssa_mir_for_kova(prog, report) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("Kova MIR lowering error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let stem = Path::new(file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("taut_run");
+    let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+    match taut_llvm::kova::run_mir_with_kova(&mir, stem, checked_overflow) {
+        Ok(res) => {
+            let mode = if res.used_map_jit { "MAP_JIT" } else { "AOT-link" };
+            println!(
+                "Verified ({} proofs) & Kova-ready ({}, kir={:.2}ms, exec={:.2}ms) -> executing main()...",
+                report.proofs.len(),
+                mode,
+                res.kir_emit_ms,
+                res.kova_exec_ms
+            );
+            print!("{}", res.stdout);
+            if res.exit_code == 0 {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("runtime error: process exited with code {}", res.exit_code);
+                ExitCode::from(1)
+            }
+        }
+        Err(e) => {
+            eprintln!("Kova execution error: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_via_aot(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
     if !taut_llvm::llvm_aot::has_clang() {
         eprintln!(
@@ -154,7 +194,7 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
                     }
                     i += 2;
                 } else {
-                    eprintln!("error: `--backend` requires a value (`auto`, `jit`, `aot`, or `mir`)");
+                    eprintln!("error: `--backend` requires a value (`auto`, `jit`, `aot`, `mir`, or `kova`)");
                     return ExitCode::from(2);
                 }
             }
@@ -174,13 +214,13 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
             }
             other => {
                 eprintln!("unknown option `{}` for `taut run`", other);
-                eprintln!("usage: taut run <file.taut> [--backend auto|jit|aot|mir]");
+                eprintln!("usage: taut run <file.taut> [--backend auto|jit|aot|mir|kova]");
                 return ExitCode::from(2);
             }
         }
     }
     let Some(file) = file_opt else {
-        eprintln!("usage: taut run <file.taut> [--backend auto|jit|aot|mir]");
+        eprintln!("usage: taut run <file.taut> [--backend auto|jit|aot|mir|kova]");
         return ExitCode::from(2);
     };
     let prog = match load_and_parse(file) {
@@ -206,6 +246,7 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
     match backend {
         ExecBackend::Mir => return run_via_mir(&prog, &report),
         ExecBackend::Aot => return run_via_aot(&prog, &report),
+        ExecBackend::Kova => return run_via_kova(&prog, &report, file),
         ExecBackend::Auto => {
             #[cfg(not(feature = "jit"))]
             {
@@ -288,6 +329,91 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
             }
         }
     }
+}
+
+fn run_tests_via_kova(
+    pkg: &Path,
+    prog: &Program,
+    report: &taut_verify::CheckReport,
+    selected: &[String],
+    total_passed: &mut usize,
+    total_failed: &mut usize,
+) {
+    let kova_bin = match taut_llvm::kova::find_kova_binary() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("FAIL `{}`: {}", pkg.display(), e);
+            *total_failed += selected.len();
+            return;
+        }
+    };
+    let mir = match taut_llvm::kova::prepare_ssa_mir_for_kova(prog, report) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("FAIL `{}` Kova MIR lowering error: {}", pkg.display(), e);
+            *total_failed += selected.len();
+            return;
+        }
+    };
+    let stem = pkg
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("taut_test");
+    let kir = match taut_llvm::kova::emit_kir_from_mir(
+        &mir,
+        &taut_llvm::kova::KirEmitOptions {
+            module_name: stem.to_string(),
+            checked_overflow: std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1"),
+            rename_main_for_c_entry: false,
+            root_fns: Some(selected.to_vec()),
+        },
+    ) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("FAIL `{}` Kova KIR emit error: {}", pkg.display(), e);
+            *total_failed += selected.len();
+            return;
+        }
+    };
+    let tmp_kir = std::env::temp_dir().join(format!(
+        "taut_kova_test_{}_{}.kir",
+        stem,
+        std::process::id()
+    ));
+    if let Err(e) = fs::write(&tmp_kir, &kir.kir_text) {
+        eprintln!("FAIL `{}` write temp KIR: {}", pkg.display(), e);
+        *total_failed += selected.len();
+        return;
+    }
+    println!(
+        "running {} test(s) in `{}` ({} proofs verified, backend=kova)",
+        selected.len(),
+        pkg.display(),
+        report.proofs.len()
+    );
+    for tname in selected {
+        let t0 = std::time::Instant::now();
+        let out = Command::new(&kova_bin)
+            .args(["jit", tmp_kir.to_str().unwrap(), tname])
+            .output();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        match out {
+            Ok(o) if o.status.success() => {
+                println!("  test {} ... ok ({:.2}ms)", tname, ms);
+                *total_passed += 1;
+            }
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                println!("  test {} ... FAILED ({:.2}ms): {}", tname, ms, err.trim());
+                *total_failed += 1;
+            }
+            Err(e) => {
+                println!("  test {} ... FAILED: {}", tname, e);
+                *total_failed += 1;
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp_kir);
 }
 
 fn run_tests_via_mir(
@@ -479,7 +605,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                     }
                     i += 2;
                 } else {
-                    eprintln!("error: `--backend` requires a value (`auto`, `jit`, `aot`, or `mir`)");
+                    eprintln!("error: `--backend` requires a value (`auto`, `jit`, `aot`, `mir`, or `kova`)");
                     return ExitCode::from(2);
                 }
             }
@@ -621,6 +747,10 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         match backend {
             ExecBackend::Mir => {
                 run_tests_via_mir(pkg, &prog, &report, &selected, &mut total_passed, &mut total_failed);
+                continue;
+            }
+            ExecBackend::Kova => {
+                run_tests_via_kova(pkg, &prog, &report, &selected, &mut total_passed, &mut total_failed);
                 continue;
             }
             ExecBackend::Aot => {

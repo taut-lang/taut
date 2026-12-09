@@ -162,6 +162,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                taut build <file.taut|pkg_dir> [-o <out>] [OPTIONS]\n\n\
              OPTIONS:\n  \
                -o <path>                   Output binary, library, object, or `.wasm` path\n  \
+               --backend <llvm|kova>       Codegen backend (`llvm` default; `kova` for fast modular KIR codegen)\n  \
                --opt <O0|O1|O2|O3|Os|Oz>   Optimization level (default: O3)\n  \
                --lib <static|shared|obj>   Build a C-ABI library (`--lib shared` hides internal runtime symbols)\n  \
                --no-runtime                With `--lib static`, omit bundling `taut_rt` for multi-lib co-linking\n  \
@@ -175,6 +176,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --unchecked-overflow        Disable checked-overflow traps\n  \
                --validate-lowering         Run MIR -> LLVM IR QF_BV translation validation before clang\n  \
                --emit-llvm <file.ll>       Save emitted LLVM IR\n  \
+               --emit-kir <file.kir>       Save emitted Kova KIR v0.1 IR\n  \
                --emit-header <file.h>      Emit C99 header for `@ffi.export` symbols\n  \
                --export <lang|all>         Generate polyglot bindings (python,node,swift,java,kotlin,cpp,rust,zig,go)\n  \
                --export-dir <dir>          Output directory for `--export`\n  \
@@ -184,12 +186,12 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                -h, --help                  Print this help message",
         ),
         "run" => Some(
-            "taut run — Verify and execute `main()` via JIT, cached AOT, or pure MIR\n\n\
+            "taut run — Verify and execute `main()` via JIT, cached AOT, MIR, or Kova\n\n\
              USAGE:\n  \
-               taut run [--backend auto|jit|aot|mir] <file.taut|pkg_dir> [-- <program-args...>]\n\n\
+               taut run [--backend auto|jit|aot|mir|kova] <file.taut|pkg_dir> [-- <program-args...>]\n\n\
              OPTIONS:\n  \
-               --backend <auto|jit|aot|mir>  Execution backend (default: auto)\n  \
-               -h, --help                    Print this help message",
+               --backend <auto|jit|aot|mir|kova>  Execution backend (default: auto)\n  \
+               -h, --help                         Print this help message",
         ),
         "test" => Some(
             "taut test — Verify and execute `@test fn` suites with Perceus zero-leak checks\n\n\

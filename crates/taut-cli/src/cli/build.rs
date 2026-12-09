@@ -534,6 +534,8 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     let mut out_bin = "target/taut_out".to_string();
     let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
     let mut emit_mir: Option<PathBuf> = None;
+    let mut emit_kir: Option<PathBuf> = None;
+    let mut backend_spec = "llvm".to_string();
     let mut emit_msl: Option<PathBuf> = None;
     let mut emit_wgsl: Option<PathBuf> = None;
     let mut emit_webgpu: Option<PathBuf> = None;
@@ -575,6 +577,18 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             "--emit-mir" if i + 1 < args.len() => {
                 emit_mir = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--emit-kir" if i + 1 < args.len() => {
+                emit_kir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--backend" if i + 1 < args.len() => {
+                backend_spec = args[i + 1].to_ascii_lowercase();
+                i += 2;
+            }
+            s if s.starts_with("--backend=") => {
+                backend_spec = s["--backend=".len()..].to_ascii_lowercase();
+                i += 1;
             }
             "--emit-msl" if i + 1 < args.len() => {
                 emit_msl = Some(PathBuf::from(&args[i + 1]));
@@ -792,15 +806,22 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    if let Some(tspec) = &target_spec {
-        match taut_llvm::targets::resolve_target(tspec) {
-            Ok(rt) => {
-                opts.target_triple = Some(rt.llvm_target.clone());
-                opts.resolved_target = Some(rt);
-            }
-            Err(e) => {
-                eprintln!("error: {}", e);
-                return ExitCode::from(2);
+    if backend_spec != "llvm" && backend_spec != "kova" {
+        eprintln!("unknown `--backend` `{}` (expected `llvm` or `kova`)", backend_spec);
+        return ExitCode::from(2);
+    }
+
+    if backend_spec != "kova" {
+        if let Some(tspec) = &target_spec {
+            match taut_llvm::targets::resolve_target(tspec) {
+                Ok(rt) => {
+                    opts.target_triple = Some(rt.llvm_target.clone());
+                    opts.resolved_target = Some(rt);
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    return ExitCode::from(2);
+                }
             }
         }
     }
@@ -970,6 +991,123 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         }
         let _ = fs::write(p, taut_mir::format_mir(&ssa_mir));
         println!("Emitted Taut SSA/CFG MIR -> `{}`", p.display());
+    }
+    if backend_spec == "kova" {
+        let t_kmir = std::time::Instant::now();
+        let kova_mir = match taut_llvm::kova::prepare_ssa_mir_for_kova(&prog, &report) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("Kova MIR lowering error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        let kmir_ms = t_kmir.elapsed().as_secs_f64() * 1000.0;
+        let kova_out_kind = match opts.output_kind {
+            taut_llvm::llvm_aot::OutputKind::Object => taut_llvm::kova::KovaOutputKind::Object,
+            taut_llvm::llvm_aot::OutputKind::Executable => {
+                taut_llvm::kova::KovaOutputKind::Executable
+            }
+            other => {
+                eprintln!(
+                    "`--backend kova` currently supports executable, `--lib obj`, and `--target wasm32` outputs (got {:?})",
+                    other
+                );
+                return ExitCode::from(2);
+            }
+        };
+        let kova_opts = taut_llvm::kova::KovaBuildOptions {
+            module_name: mod_stem.clone(),
+            opt_level: opts.opt_level.clone(),
+            checked_overflow: opts.checked_overflow,
+            output_kind: kova_out_kind,
+            target_spec: target_spec.clone(),
+            emit_kir_path: emit_kir.clone(),
+            print_return_value: true,
+        };
+        return match taut_llvm::kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts) {
+            Ok(art) => {
+                if let Some(kp) = &emit_kir {
+                    println!("Emitted Kova KIR v0.1 ({} bytes) -> `{}`", art.kir_bytes, kp.display());
+                }
+                println!(
+                    "Kova Built `{}` -> `{}` ({} bytes, target={}, {} fn(s), {} bytes KIR, {} proofs verified, {} .nsw / {} .ovf ops, {} tailcalls)",
+                    file,
+                    art.output_path,
+                    art.binary_bytes,
+                    art.target_name,
+                    art.emitted_fns,
+                    art.kir_bytes,
+                    report.proofs.len(),
+                    art.nsw_ops,
+                    art.ovf_ops,
+                    art.tailcalls
+                );
+                if profile_compile {
+                    let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+                    println!("=== Compile Profile (`{}` via Kova) ===", file);
+                    println!("  load + parse + expand : {:>8.2} ms", load_parse_ms);
+                    println!(
+                        "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, {} proofs)",
+                        verify_ms,
+                        if verify_cache_hit { "HIT" } else { "MISS" },
+                        report.proofs.len()
+                    );
+                    println!("  SSA MIR lower         : {:>8.2} ms", kmir_ms);
+                    println!("  KIR emit              : {:>8.2} ms", art.kir_emit_ms);
+                    println!("  kova compile          : {:>8.2} ms", art.kova_compile_ms);
+                    if art.link_ms > 0.0 {
+                        println!("  cc link (shim)        : {:>8.2} ms", art.link_ms);
+                    }
+                    println!("  total                 : {:>8.2} ms", total_ms);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Kova build failed: {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if let Some(p) = &emit_kir {
+        let kova_mir = match taut_llvm::kova::prepare_ssa_mir_for_kova(&prog, &report) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("KIR lowering error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        let kir = match taut_llvm::kova::emit_kir_from_mir(
+            &kova_mir,
+            &taut_llvm::kova::KirEmitOptions {
+                module_name: mod_stem.clone(),
+                checked_overflow: opts.checked_overflow,
+                rename_main_for_c_entry: false,
+                root_fns: None,
+            },
+        ) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("KIR emission error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if let Err(e) = fs::write(p, &kir.kir_text) {
+            eprintln!("failed to write KIR `{}`: {}", p.display(), e);
+            return ExitCode::from(1);
+        }
+        println!(
+            "Emitted Kova KIR v0.1 ({} bytes, {} fn(s), {} .nsw / {} .ovf ops) -> `{}`",
+            kir.kir_text.len(),
+            kir.emitted_fns.len(),
+            kir.nsw_ops,
+            kir.ovf_ops,
+            p.display()
+        );
     }
     let gpu_analysis = report.mir.gpu_analysis();
     if [&emit_msl, &emit_cuda, &emit_stablehlo, &emit_wgsl, &emit_webgpu, &emit_spirv_glsl].iter().any(|p| p.is_some()) {
