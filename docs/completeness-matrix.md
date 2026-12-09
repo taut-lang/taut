@@ -14,7 +14,7 @@
 - **GPU Subset × 6 Backends**: `6` capability families × 6 GPU targets (`MSL`, `CUDA`, `WGSL`, `SPIR-V`, `ROCm HIP`, `StableHLO`)
 - **Layer-2 MIR 2-Way Pairwise Covering Array**: `146/146` legal 2-way pairs covered (`100.0%`) in `37` executable functions + `10` explicit mutual-exclusion negative controls
 - **Cross-Cutting Verification Properties**: `16` property families × 8 proof/audit tiers
-- **Explicitly Tracked Open Items**: `0` `GAP`, `110` `PARTIAL` (zero silent omissions)
+- **Explicitly Tracked Open Items**: `0` `GAP`, `111` `PARTIAL` (zero silent omissions)
 
 ### Coverage by Pipeline Layer
 
@@ -25,7 +25,7 @@
 | MIR M5 Verify | 122 | 18 | 0 | 38 | 87.1% (122/140) |
 | L0 Kernel Cert | 111 | 1 | 0 | 66 | 99.1% (111/112) |
 | LLVM AOT | 146 | 1 | 0 | 31 | 99.3% (146/147) |
-| Cranelift JIT | 119 | 0 | 0 | 59 | 100.0% (119/119) |
+| Cranelift JIT | 146 | 1 | 0 | 31 | 99.3% (146/147) |
 | Wasm Direct | 133 | 9 | 0 | 36 | 93.7% (133/142) |
 | LLVM TV | 119 | 13 | 0 | 46 | 90.2% (119/132) |
 | Overflow Guard | 40 | 0 | 0 | 138 | 100.0% (40/40) |
@@ -39,8 +39,8 @@
 | `ExprKind` | 216 | 18 | 0 | 90 | 92.3% (216/234) |
 | `Item` | 71 | 7 | 0 | 57 | 91.0% (71/78) |
 | `KernelRule` | 28 | 0 | 0 | 98 | 100.0% (28/28) |
-| `MirInst` | 123 | 4 | 0 | 107 | 96.9% (123/127) |
-| `MirTerminator` | 20 | 0 | 0 | 16 | 100.0% (20/20) |
+| `MirInst` | 146 | 5 | 0 | 83 | 96.7% (146/151) |
+| `MirTerminator` | 24 | 0 | 0 | 12 | 100.0% (24/24) |
 | `Pattern` | 85 | 2 | 0 | 12 | 97.7% (85/87) |
 | `ScalarKind` | 92 | 8 | 0 | 8 | 92.0% (92/100) |
 | `SimdKind` | 24 | 11 | 0 | 28 | 68.6% (24/35) |
@@ -250,36 +250,36 @@
 | `UnOp` | `Neg (-)` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |
 | `UnOp` | `Not (!)` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `UnOp` | `BitNot (~)` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
-| `MirInst` | `ConstInt` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `ConstFloat` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `ConstBool` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `ConstText` | N/A | FULL | PARTIAL | N/A | FULL | N/A | FULL | PARTIAL | N/A |
-| `MirInst` | `ConstUnit` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `LoadLocal` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `StoreLocal` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `UnaryOp` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | FULL |
-| `MirInst` | `BinOp` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | FULL |
-| `MirInst` | `LoadIndex` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `StoreIndex` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `CastInt` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `AllocRecord` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `AllocEnum` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `EnumTagEq` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `EnumFieldLoad` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `AllocTuple` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `TupleLoad` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `AllocList` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `FieldLoad` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `FieldStore` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `Call` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirInst` | `MethodCall` | N/A | FULL | FULL | N/A | PARTIAL | N/A | PARTIAL | FULL | N/A |
+| `MirInst` | `ConstInt` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `ConstFloat` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `ConstBool` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `ConstText` | N/A | FULL | PARTIAL | N/A | FULL | FULL | FULL | PARTIAL | N/A |
+| `MirInst` | `ConstUnit` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `LoadLocal` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `StoreLocal` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `UnaryOp` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | FULL |
+| `MirInst` | `BinOp` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | FULL |
+| `MirInst` | `LoadIndex` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `StoreIndex` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `CastInt` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `AllocRecord` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `AllocEnum` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `EnumTagEq` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `EnumFieldLoad` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `AllocTuple` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `TupleLoad` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `AllocList` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `FieldLoad` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `FieldStore` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `Call` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirInst` | `MethodCall` | N/A | FULL | FULL | N/A | PARTIAL | PARTIAL | PARTIAL | FULL | N/A |
 | `MirInst` | `RcMove` | N/A | FULL | N/A | N/A | FULL | FULL | N/A | N/A | N/A |
-| `MirInst` | `Trap (runtime unreachable/match trap)` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `Trap (runtime unreachable/match trap)` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
 | `MirInst` | `Unsupported (Fail-Closed sentinel)` | N/A | FULL | FULL | N/A | N/A | N/A | N/A | N/A | N/A |
-| `MirTerminator` | `Jump` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirTerminator` | `Branch` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirTerminator` | `Return` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
-| `MirTerminator` | `Unreachable` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirTerminator` | `Jump` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirTerminator` | `Branch` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirTerminator` | `Return` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
+| `MirTerminator` | `Unreachable` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
 | `KernelRule` | `IntervalContains` | FULL | N/A | N/A | FULL | N/A | N/A | N/A | N/A | N/A |
 | `KernelRule` | `IntervalAdd` | FULL | N/A | N/A | FULL | N/A | N/A | N/A | N/A | N/A |
 | `KernelRule` | `CongruenceAdd` | FULL | N/A | N/A | FULL | N/A | N/A | N/A | N/A | N/A |
@@ -363,51 +363,52 @@ Every single non-`FULL`, non-`N/A` cell is listed verbatim below so no blind spo
 | 60 | **PARTIAL** | `MirInst` | `ConstText` | MIR M5 Verify | opaque in M5 |
 | 61 | **PARTIAL** | `MirInst` | `ConstText` | LLVM TV | scalar TV |
 | 62 | **PARTIAL** | `MirInst` | `MethodCall` | LLVM AOT | desugared to Call |
-| 63 | **PARTIAL** | `MirInst` | `MethodCall` | Wasm Direct | desugared to Call |
-| 64 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 65 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | MIR Oracle | promoted to f64 in MIR |
-| 66 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 67 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | MIR Oracle | promoted to f64 in MIR |
-| 68 | **PARTIAL** | `ScalarKind × Op` | `F16 *` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 69 | **PARTIAL** | `ScalarKind × Op` | `F16 *` | MIR Oracle | promoted to f64 in MIR |
-| 70 | **PARTIAL** | `ScalarKind × Op` | `F16 /` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 71 | **PARTIAL** | `ScalarKind × Op` | `F16 /` | MIR Oracle | promoted to f64 in MIR |
-| 72 | **PARTIAL** | `ScalarKind × Op` | `F16 ==` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 73 | **PARTIAL** | `ScalarKind × Op` | `F16 ==` | MIR Oracle | promoted to f64 in MIR |
-| 74 | **PARTIAL** | `ScalarKind × Op` | `F16 !=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 75 | **PARTIAL** | `ScalarKind × Op` | `F16 !=` | MIR Oracle | promoted to f64 in MIR |
-| 76 | **PARTIAL** | `ScalarKind × Op` | `F16 <` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 77 | **PARTIAL** | `ScalarKind × Op` | `F16 <` | MIR Oracle | promoted to f64 in MIR |
-| 78 | **PARTIAL** | `ScalarKind × Op` | `F16 <=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 79 | **PARTIAL** | `ScalarKind × Op` | `F16 <=` | MIR Oracle | promoted to f64 in MIR |
-| 80 | **PARTIAL** | `ScalarKind × Op` | `F16 >` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 81 | **PARTIAL** | `ScalarKind × Op` | `F16 >` | MIR Oracle | promoted to f64 in MIR |
-| 82 | **PARTIAL** | `ScalarKind × Op` | `F16 >=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 83 | **PARTIAL** | `ScalarKind × Op` | `F16 >=` | MIR Oracle | promoted to f64 in MIR |
-| 84 | **PARTIAL** | `ScalarKind × Op` | `F16 unary -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 85 | **PARTIAL** | `ScalarKind × Op` | `F16 unary -` | MIR Oracle | promoted to f64 in MIR |
-| 86 | **PARTIAL** | `ScalarKind × Op` | `BF16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 87 | **PARTIAL** | `ScalarKind × Op` | `BF16 +` | MIR Oracle | promoted to f64 in MIR |
-| 88 | **PARTIAL** | `ScalarKind × Op` | `BF16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 89 | **PARTIAL** | `ScalarKind × Op` | `BF16 -` | MIR Oracle | promoted to f64 in MIR |
-| 90 | **PARTIAL** | `ScalarKind × Op` | `BF16 *` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 91 | **PARTIAL** | `ScalarKind × Op` | `BF16 *` | MIR Oracle | promoted to f64 in MIR |
-| 92 | **PARTIAL** | `ScalarKind × Op` | `BF16 /` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 93 | **PARTIAL** | `ScalarKind × Op` | `BF16 /` | MIR Oracle | promoted to f64 in MIR |
-| 94 | **PARTIAL** | `ScalarKind × Op` | `BF16 ==` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 95 | **PARTIAL** | `ScalarKind × Op` | `BF16 ==` | MIR Oracle | promoted to f64 in MIR |
-| 96 | **PARTIAL** | `ScalarKind × Op` | `BF16 !=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 97 | **PARTIAL** | `ScalarKind × Op` | `BF16 !=` | MIR Oracle | promoted to f64 in MIR |
-| 98 | **PARTIAL** | `ScalarKind × Op` | `BF16 <` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 99 | **PARTIAL** | `ScalarKind × Op` | `BF16 <` | MIR Oracle | promoted to f64 in MIR |
-| 100 | **PARTIAL** | `ScalarKind × Op` | `BF16 <=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 101 | **PARTIAL** | `ScalarKind × Op` | `BF16 <=` | MIR Oracle | promoted to f64 in MIR |
-| 102 | **PARTIAL** | `ScalarKind × Op` | `BF16 >` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 103 | **PARTIAL** | `ScalarKind × Op` | `BF16 >` | MIR Oracle | promoted to f64 in MIR |
-| 104 | **PARTIAL** | `ScalarKind × Op` | `BF16 >=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 105 | **PARTIAL** | `ScalarKind × Op` | `BF16 >=` | MIR Oracle | promoted to f64 in MIR |
-| 106 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 107 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | MIR Oracle | promoted to f64 in MIR |
-| 108 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L0 Kernel Cert | constant/interval bounds certified; full IEEE-754 uses L1 QF_FP |
-| 109 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L1 Alethe | Alethe zero-solver checker covers QF_LIA/EUF/Prop; IEEE-754 QF_FP uses Z3/cvc5 L1 |
-| 110 | **PARTIAL** | `Verification Property` | `Single-Source MIR -> LLVM AOT Codegen` | LLVM TV | live by default for pure scalar, control-flow, float, stack-record, stack-tuple, stack-enum & local-list fns; RC/async/FFI fail-closed to AST emitter |
+| 63 | **PARTIAL** | `MirInst` | `MethodCall` | Cranelift JIT | desugared to Call |
+| 64 | **PARTIAL** | `MirInst` | `MethodCall` | Wasm Direct | desugared to Call |
+| 65 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 66 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | MIR Oracle | promoted to f64 in MIR |
+| 67 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 68 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | MIR Oracle | promoted to f64 in MIR |
+| 69 | **PARTIAL** | `ScalarKind × Op` | `F16 *` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 70 | **PARTIAL** | `ScalarKind × Op` | `F16 *` | MIR Oracle | promoted to f64 in MIR |
+| 71 | **PARTIAL** | `ScalarKind × Op` | `F16 /` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 72 | **PARTIAL** | `ScalarKind × Op` | `F16 /` | MIR Oracle | promoted to f64 in MIR |
+| 73 | **PARTIAL** | `ScalarKind × Op` | `F16 ==` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 74 | **PARTIAL** | `ScalarKind × Op` | `F16 ==` | MIR Oracle | promoted to f64 in MIR |
+| 75 | **PARTIAL** | `ScalarKind × Op` | `F16 !=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 76 | **PARTIAL** | `ScalarKind × Op` | `F16 !=` | MIR Oracle | promoted to f64 in MIR |
+| 77 | **PARTIAL** | `ScalarKind × Op` | `F16 <` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 78 | **PARTIAL** | `ScalarKind × Op` | `F16 <` | MIR Oracle | promoted to f64 in MIR |
+| 79 | **PARTIAL** | `ScalarKind × Op` | `F16 <=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 80 | **PARTIAL** | `ScalarKind × Op` | `F16 <=` | MIR Oracle | promoted to f64 in MIR |
+| 81 | **PARTIAL** | `ScalarKind × Op` | `F16 >` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 82 | **PARTIAL** | `ScalarKind × Op` | `F16 >` | MIR Oracle | promoted to f64 in MIR |
+| 83 | **PARTIAL** | `ScalarKind × Op` | `F16 >=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 84 | **PARTIAL** | `ScalarKind × Op` | `F16 >=` | MIR Oracle | promoted to f64 in MIR |
+| 85 | **PARTIAL** | `ScalarKind × Op` | `F16 unary -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 86 | **PARTIAL** | `ScalarKind × Op` | `F16 unary -` | MIR Oracle | promoted to f64 in MIR |
+| 87 | **PARTIAL** | `ScalarKind × Op` | `BF16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 88 | **PARTIAL** | `ScalarKind × Op` | `BF16 +` | MIR Oracle | promoted to f64 in MIR |
+| 89 | **PARTIAL** | `ScalarKind × Op` | `BF16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 90 | **PARTIAL** | `ScalarKind × Op` | `BF16 -` | MIR Oracle | promoted to f64 in MIR |
+| 91 | **PARTIAL** | `ScalarKind × Op` | `BF16 *` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 92 | **PARTIAL** | `ScalarKind × Op` | `BF16 *` | MIR Oracle | promoted to f64 in MIR |
+| 93 | **PARTIAL** | `ScalarKind × Op` | `BF16 /` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 94 | **PARTIAL** | `ScalarKind × Op` | `BF16 /` | MIR Oracle | promoted to f64 in MIR |
+| 95 | **PARTIAL** | `ScalarKind × Op` | `BF16 ==` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 96 | **PARTIAL** | `ScalarKind × Op` | `BF16 ==` | MIR Oracle | promoted to f64 in MIR |
+| 97 | **PARTIAL** | `ScalarKind × Op` | `BF16 !=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 98 | **PARTIAL** | `ScalarKind × Op` | `BF16 !=` | MIR Oracle | promoted to f64 in MIR |
+| 99 | **PARTIAL** | `ScalarKind × Op` | `BF16 <` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 100 | **PARTIAL** | `ScalarKind × Op` | `BF16 <` | MIR Oracle | promoted to f64 in MIR |
+| 101 | **PARTIAL** | `ScalarKind × Op` | `BF16 <=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 102 | **PARTIAL** | `ScalarKind × Op` | `BF16 <=` | MIR Oracle | promoted to f64 in MIR |
+| 103 | **PARTIAL** | `ScalarKind × Op` | `BF16 >` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 104 | **PARTIAL** | `ScalarKind × Op` | `BF16 >` | MIR Oracle | promoted to f64 in MIR |
+| 105 | **PARTIAL** | `ScalarKind × Op` | `BF16 >=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 106 | **PARTIAL** | `ScalarKind × Op` | `BF16 >=` | MIR Oracle | promoted to f64 in MIR |
+| 107 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 108 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | MIR Oracle | promoted to f64 in MIR |
+| 109 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L0 Kernel Cert | constant/interval bounds certified; full IEEE-754 uses L1 QF_FP |
+| 110 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L1 Alethe | Alethe zero-solver checker covers QF_LIA/EUF/Prop; IEEE-754 QF_FP uses Z3/cvc5 L1 |
+| 111 | **PARTIAL** | `Verification Property` | `Single-Source MIR -> LLVM AOT Codegen` | LLVM TV | live by default for pure scalar, control-flow, float, stack-record, stack-tuple, stack-enum & local-list fns; RC/async/FFI fail-closed to AST emitter |

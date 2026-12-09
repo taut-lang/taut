@@ -841,6 +841,26 @@ impl JitProgram {
             c_callback_ids.insert(cb_name.clone(), ccb_fid);
         }
 
+        let prepared_ssa_mir = {
+            let hints = taut_mir::MirProofHints {
+                proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
+                ..Default::default()
+            };
+            taut_mir::lower_program_to_ssa_mir(program, &hints)
+        };
+        let mir_fn_map: BTreeMap<&str, &taut_mir::MirFunction> = prepared_ssa_mir
+            .functions
+            .iter()
+            .map(|mf| (mf.name.as_str(), mf))
+            .collect();
+        let drop_types: BTreeSet<String> = prepared
+            .drop_impls
+            .iter()
+            .map(|d| d.target_type.clone())
+            .collect();
+        let mut mir_lowered_fns: Vec<String> = Vec::new();
+        let mut ast_fallback_fns: Vec<String> = Vec::new();
+
         for f in &fns {
             let id = func_ids[&f.name];
             ctx.func.signature = module
@@ -849,7 +869,35 @@ impl JitProgram {
                 .signature
                 .clone();
 
-            {
+            let lowered_via_mir = if let Some(mfn) = mir_fn_map.get(f.name.as_str()) {
+                mir_lower::try_compile_sync_fn_from_mir(
+                    f,
+                    mfn,
+                    &mut module,
+                    &mut ctx.func,
+                    &mut fb_ctx,
+                    rt,
+                    &func_ids,
+                    &fn_metas,
+                    &alias_bases,
+                    &records,
+                    &enum_tags,
+                    &extern_fns,
+                    &drop_types,
+                    &mut interned_strings,
+                    &mut overflow_rc_masks,
+                    &program.source_files,
+                    check_host_errors,
+                    checked_overflow,
+                )?
+            } else {
+                false
+            };
+
+            if lowered_via_mir {
+                mir_lowered_fns.push(f.name.clone());
+            } else {
+                ast_fallback_fns.push(f.name.clone());
                 let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
                 let entry_block = builder.create_block();
                 builder.append_block_params_for_function_params(entry_block);
@@ -1484,6 +1532,8 @@ impl JitProgram {
             func_ptrs,
             drop_registrations,
             compiled_fns,
+            mir_lowered_fns,
+            ast_fallback_fns,
             derived_parsers,
             record_runtime_fields,
         })

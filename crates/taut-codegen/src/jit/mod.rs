@@ -19,6 +19,8 @@ use taut_syntax::*;
 
 mod compile;
 mod exprs;
+mod mir_lower;
+mod mir_lower_emit;
 mod stmts;
 
 use taut_lower::layout::{EnumVariantLayout, FieldLayout, FnMeta, LayoutTable, RecordLayout};
@@ -99,6 +101,8 @@ pub struct JitProgram {
     func_ptrs: BTreeMap<String, usize>,
     drop_registrations: Vec<(i64, usize, bool)>,
     pub compiled_fns: Vec<String>,
+    pub mir_lowered_fns: Vec<String>,
+    pub ast_fallback_fns: Vec<String>,
     pub derived_parsers: Vec<String>,
     pub record_runtime_fields: BTreeMap<String, Vec<String>>,
 }

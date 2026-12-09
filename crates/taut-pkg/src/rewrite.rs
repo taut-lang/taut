@@ -279,7 +279,7 @@ pub(super) fn rewrite_item_bindings(
                 for tp in &ta.type_params {
                     locals.insert(tp.clone());
                 }
-                rewrite_expr_bindings(p, bindings, vis, &locals);
+                rewrite_expr_bindings(p, bindings, vis, &locals, attr_diags);
             }
         }
         Item::Record(r) => {
@@ -293,14 +293,14 @@ pub(super) fn rewrite_item_bindings(
                 rewrite_attrs(&mut f.attrs, bindings, vis, attr_diags);
                 rewrite_type_bindings(&mut f.ty, bindings, vis);
                 if let Some(p) = &mut f.predicate {
-                    rewrite_expr_bindings(p, bindings, vis, &field_locals);
+                    rewrite_expr_bindings(p, bindings, vis, &field_locals, attr_diags);
                 }
                 if let Some(d) = &mut f.default {
-                    rewrite_expr_bindings(d, bindings, vis, &empty_locals);
+                    rewrite_expr_bindings(d, bindings, vis, &empty_locals, attr_diags);
                 }
             }
             for w in &mut r.where_clauses {
-                rewrite_expr_bindings(w, bindings, vis, &field_locals);
+                rewrite_expr_bindings(w, bindings, vis, &field_locals, attr_diags);
             }
         }
         Item::Enum(e) => {
@@ -334,7 +334,7 @@ pub(super) fn rewrite_item_bindings(
                 for p in &mut m.params {
                     rewrite_type_bindings(&mut p.ty, bindings, vis);
                     if let Some(def) = &mut p.default {
-                        rewrite_expr_bindings(def, bindings, vis, &empty_locals);
+                        rewrite_expr_bindings(def, bindings, vis, &empty_locals, attr_diags);
                     }
                     locals.insert(p.name.clone());
                 }
@@ -342,7 +342,7 @@ pub(super) fn rewrite_item_bindings(
                     rewrite_type_bindings(rt, bindings, vis);
                 }
                 if let Some(b) = &mut m.default_body {
-                    rewrite_block_bindings(b, bindings, vis, &locals);
+                    rewrite_block_bindings(b, bindings, vis, &locals, attr_diags);
                 }
             }
         }
@@ -363,20 +363,20 @@ pub(super) fn rewrite_item_bindings(
         Item::Const(c) => {
             rewrite_attrs(&mut c.attrs, bindings, vis, attr_diags);
             rewrite_type_bindings(&mut c.ty, bindings, vis);
-            rewrite_expr_bindings(&mut c.value, bindings, vis, &empty_locals);
+            rewrite_expr_bindings(&mut c.value, bindings, vis, &empty_locals, attr_diags);
         }
-        Item::ComptimeBlock(b) => rewrite_block_bindings(b, bindings, vis, &empty_locals),
+        Item::ComptimeBlock(b) => rewrite_block_bindings(b, bindings, vis, &empty_locals, attr_diags),
         Item::Macro(m) => {
             rewrite_attrs(&mut m.attrs, bindings, vis, attr_diags);
             let locals: BTreeSet<String> = m.params.iter().cloned().collect();
-            rewrite_expr_bindings(&mut m.body, bindings, vis, &locals);
+            rewrite_expr_bindings(&mut m.body, bindings, vis, &locals, attr_diags);
         }
         Item::AttrDecl(a) => {
             rewrite_attrs(&mut a.attrs, bindings, vis, attr_diags);
         }
         Item::MacroCall { args, .. } => {
             for a in args {
-                rewrite_expr_bindings(a, bindings, vis, &empty_locals);
+                rewrite_expr_bindings(a, bindings, vis, &empty_locals, attr_diags);
             }
         }
         _ => {}
@@ -411,10 +411,10 @@ pub(super) fn rewrite_fn_bindings(
             let mut pl = locals.clone();
             pl.insert("self".into());
             pl.insert(p.name.clone());
-            rewrite_expr_bindings(pr, bindings, vis, &pl);
+            rewrite_expr_bindings(pr, bindings, vis, &pl, attr_diags);
         }
         if let Some(def) = &mut p.default {
-            rewrite_expr_bindings(def, bindings, vis, &locals);
+            rewrite_expr_bindings(def, bindings, vis, &locals, attr_diags);
         }
         locals.insert(p.name.clone());
     }
@@ -422,14 +422,14 @@ pub(super) fn rewrite_fn_bindings(
         rewrite_type_bindings(rt, bindings, vis);
     }
     for r in &mut f.requires {
-        rewrite_expr_bindings(r, bindings, vis, &locals);
+        rewrite_expr_bindings(r, bindings, vis, &locals, attr_diags);
     }
     let mut ensures_locals = locals.clone();
     ensures_locals.insert("result".into());
     for e in &mut f.ensures {
-        rewrite_expr_bindings(e, bindings, vis, &ensures_locals);
+        rewrite_expr_bindings(e, bindings, vis, &ensures_locals, attr_diags);
     }
-    rewrite_block_bindings(&mut f.body, bindings, vis, &locals);
+    rewrite_block_bindings(&mut f.body, bindings, vis, &locals, attr_diags);
 }
 
 pub(super) fn rewrite_block_bindings(
@@ -437,6 +437,7 @@ pub(super) fn rewrite_block_bindings(
     bindings: &LocalBindings,
     vis: &mut FileVisibility,
     outer_locals: &BTreeSet<String>,
+    attr_diags: &mut Vec<ComptimeDiagnostic>,
 ) {
     let mut locals = outer_locals.clone();
     for s in &mut blk.stmts {
@@ -445,46 +446,46 @@ pub(super) fn rewrite_block_bindings(
                 if let Some(t) = ty {
                     rewrite_type_bindings(t, bindings, vis);
                 }
-                rewrite_expr_bindings(value, bindings, vis, &locals);
+                rewrite_expr_bindings(value, bindings, vis, &locals, attr_diags);
                 locals.insert(name.clone());
             }
             Stmt::LetTuple { names, ty, value, .. } => {
                 if let Some(t) = ty {
                     rewrite_type_bindings(t, bindings, vis);
                 }
-                rewrite_expr_bindings(value, bindings, vis, &locals);
+                rewrite_expr_bindings(value, bindings, vis, &locals, attr_diags);
                 for n in names {
                     locals.insert(n.clone());
                 }
             }
             Stmt::Assign { target, value, .. } => {
-                rewrite_expr_bindings(target, bindings, vis, &locals);
-                rewrite_expr_bindings(value, bindings, vis, &locals);
+                rewrite_expr_bindings(target, bindings, vis, &locals, attr_diags);
+                rewrite_expr_bindings(value, bindings, vis, &locals, attr_diags);
             }
             Stmt::Return { value: Some(e), .. }
             | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => rewrite_expr_bindings(e, bindings, vis, &locals),
-            Stmt::Break { value: Some(e), .. } => rewrite_expr_bindings(e, bindings, vis, &locals),
+            | Stmt::Expr { expr: e, .. } => rewrite_expr_bindings(e, bindings, vis, &locals, attr_diags),
+            Stmt::Break { value: Some(e), .. } => rewrite_expr_bindings(e, bindings, vis, &locals, attr_diags),
             Stmt::Mutate { body, .. }
             | Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
-                rewrite_block_bindings(body, bindings, vis, &locals)
+                rewrite_block_bindings(body, bindings, vis, &locals, attr_diags)
             }
             Stmt::While { cond, invariants, decreases, body, .. } => {
-                rewrite_expr_bindings(cond, bindings, vis, &locals);
+                rewrite_expr_bindings(cond, bindings, vis, &locals, attr_diags);
                 for inv in invariants {
-                    rewrite_expr_bindings(inv, bindings, vis, &locals);
+                    rewrite_expr_bindings(inv, bindings, vis, &locals, attr_diags);
                 }
                 if let Some(dec) = decreases {
-                    rewrite_expr_bindings(dec, bindings, vis, &locals);
+                    rewrite_expr_bindings(dec, bindings, vis, &locals, attr_diags);
                 }
-                rewrite_block_bindings(body, bindings, vis, &locals);
+                rewrite_block_bindings(body, bindings, vis, &locals, attr_diags);
             }
             Stmt::For { binding, iter, step, body, .. } => {
-                rewrite_expr_bindings(iter, bindings, vis, &locals);
+                rewrite_expr_bindings(iter, bindings, vis, &locals, attr_diags);
                 if let Some(se) = step {
-                    rewrite_expr_bindings(se, bindings, vis, &locals);
+                    rewrite_expr_bindings(se, bindings, vis, &locals, attr_diags);
                 }
                 let mut inner = locals.clone();
                 match binding {
@@ -497,13 +498,13 @@ pub(super) fn rewrite_block_bindings(
                         }
                     }
                 }
-                rewrite_block_bindings(body, bindings, vis, &inner);
+                rewrite_block_bindings(body, bindings, vis, &inner, attr_diags);
             }
             _ => {}
         }
     }
     if let Some(t) = &mut blk.tail {
-        rewrite_expr_bindings(t, bindings, vis, &locals);
+        rewrite_expr_bindings(t, bindings, vis, &locals, attr_diags);
     }
 }
 
@@ -525,6 +526,7 @@ pub(super) fn rewrite_expr_bindings(
     bindings: &LocalBindings,
     vis: &mut FileVisibility,
     locals: &BTreeSet<String>,
+    attr_diags: &mut Vec<ComptimeDiagnostic>,
 ) {
     // First try full dotted-chain namespace resolution (e.g. `subpkg.add` or `pkg.subpkg.add`),
     // UNLESS the root identifier is shadowed by a local variable/parameter (e.g. `text.trim()`).
@@ -532,6 +534,30 @@ pub(super) fn rewrite_expr_bindings(
         if let Some(full) = flatten_field_chain(expr) {
             let root_ident = full.split('.').next().unwrap_or("");
             if !locals.contains(root_ident) {
+                if let Some(dot) = full.rfind('.') {
+                    let prefix = &full[..dot];
+                    let leaf = &full[dot + 1..];
+                    if let Some(exp) = bindings.namespaces.get(prefix)
+                        && let Some(mods) = exp.ambiguous_symbols.get(leaf)
+                    {
+                        attr_diags.push(ComptimeDiagnostic {
+                            code: "E0202".into(),
+                            message: format!(
+                                "ambiguous reference `{}`: exported with colliding signature by multiple modules in `{}` ({})",
+                                full,
+                                prefix,
+                                mods.join(", ")
+                            ),
+                            span: expr.span,
+                            notes: vec![format!(
+                                "import and qualify the specific module (e.g. `{}.{}`)",
+                                mods.first().map(|s| s.as_str()).unwrap_or("mod"),
+                                leaf
+                            )],
+                        });
+                        return;
+                    }
+                }
                 if let Some((resolved, pkgs)) = resolve_qualified_symbol(&full, bindings) {
                     record_qualified_span(vis, expr.span, pkgs);
                     if let Some((head, tail)) = resolved.split_once('.') {
@@ -539,7 +565,8 @@ pub(super) fn rewrite_expr_bindings(
                             target: Box::new(Expr {
                                 kind: ExprKind::Ident(head.to_string()),
                                 span: expr.span,
-                             id: Default::default() }),
+                                id: Default::default(),
+                            }),
                             field: tail.to_string(),
                         };
                     } else {
@@ -553,17 +580,32 @@ pub(super) fn rewrite_expr_bindings(
     match &mut expr.kind {
         ExprKind::Ident(s) => {
             if !locals.contains(s.as_str()) {
-                if let Some((mapped, pkgs)) = bindings.direct_aliases.get(s.as_str()) {
+                if let Some(mods) = bindings.ambiguous_locals.get(s.as_str()) {
+                    attr_diags.push(ComptimeDiagnostic {
+                        code: "E0202".into(),
+                        message: format!(
+                            "ambiguous unqualified reference `{}`: exported with colliding signature by multiple modules ({})",
+                            s,
+                            mods.join(", ")
+                        ),
+                        span: expr.span,
+                        notes: vec![format!(
+                            "qualify with the specific module name (e.g. `{}.{}`)",
+                            mods.first().map(|m| m.as_str()).unwrap_or("mod"),
+                            s
+                        )],
+                    });
+                } else if let Some((mapped, pkgs)) = bindings.direct_aliases.get(s.as_str()) {
                     *s = mapped.clone();
                     record_qualified_span(vis, expr.span, pkgs.clone());
                 }
             }
         }
         ExprKind::Field { target, .. } => {
-            rewrite_expr_bindings(target, bindings, vis, locals);
+            rewrite_expr_bindings(target, bindings, vis, locals, attr_diags);
         }
         ExprKind::GenericInst { expr: inner, type_args } => {
-            rewrite_expr_bindings(inner, bindings, vis, locals);
+            rewrite_expr_bindings(inner, bindings, vis, locals, attr_diags);
             for ta in type_args {
                 rewrite_type_bindings(ta, bindings, vis);
             }
@@ -579,9 +621,9 @@ pub(super) fn rewrite_expr_bindings(
                     }
                 }
             }
-            rewrite_expr_bindings(callee, bindings, vis, locals);
+            rewrite_expr_bindings(callee, bindings, vis, locals, attr_diags);
             for a in args {
-                rewrite_expr_bindings(&mut a.value, bindings, vis, locals);
+                rewrite_expr_bindings(&mut a.value, bindings, vis, locals, attr_diags);
             }
         }
         ExprKind::MacroCall { name, args } => {
@@ -590,12 +632,12 @@ pub(super) fn rewrite_expr_bindings(
                 record_qualified_span(vis, expr.span, pkgs);
             }
             for a in args {
-                rewrite_expr_bindings(a, bindings, vis, locals);
+                rewrite_expr_bindings(a, bindings, vis, locals, attr_diags);
             }
         }
         ExprKind::Binary { left, right, .. } => {
-            rewrite_expr_bindings(left, bindings, vis, locals);
-            rewrite_expr_bindings(right, bindings, vis, locals);
+            rewrite_expr_bindings(left, bindings, vis, locals, attr_diags);
+            rewrite_expr_bindings(right, bindings, vis, locals, attr_diags);
         }
         ExprKind::Unary { expr: inner, .. }
         | ExprKind::Await(inner)
@@ -603,15 +645,15 @@ pub(super) fn rewrite_expr_bindings(
         | ExprKind::Try(inner)
         | ExprKind::ArrayRepeat { value: inner, .. }
         | ExprKind::TupleIndex { target: inner, .. } => {
-            rewrite_expr_bindings(inner, bindings, vis, locals);
+            rewrite_expr_bindings(inner, bindings, vis, locals, attr_diags);
         }
         ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
-            rewrite_expr_bindings(inner, bindings, vis, locals);
+            rewrite_expr_bindings(inner, bindings, vis, locals, attr_diags);
             rewrite_type_bindings(ty, bindings, vis);
         }
         ExprKind::Range { start, end } => {
-            rewrite_expr_bindings(start, bindings, vis, locals);
-            rewrite_expr_bindings(end, bindings, vis, locals);
+            rewrite_expr_bindings(start, bindings, vis, locals, attr_diags);
+            rewrite_expr_bindings(end, bindings, vis, locals, attr_diags);
         }
         ExprKind::Lambda { params, ret_ty, body } => {
             let mut inner = locals.clone();
@@ -624,11 +666,11 @@ pub(super) fn rewrite_expr_bindings(
             if let Some(rt) = ret_ty {
                 rewrite_type_bindings(rt, bindings, vis);
             }
-            rewrite_expr_bindings(body, bindings, vis, &inner);
+            rewrite_expr_bindings(body, bindings, vis, &inner, attr_diags);
         }
         ExprKind::Index { target, index } => {
-            rewrite_expr_bindings(target, bindings, vis, locals);
-            rewrite_expr_bindings(index, bindings, vis, locals);
+            rewrite_expr_bindings(target, bindings, vis, locals, attr_diags);
+            rewrite_expr_bindings(index, bindings, vis, locals, attr_diags);
         }
         ExprKind::RecordLit { name, fields, .. } => {
             if let Some((resolved, pkgs)) = resolve_qualified_symbol(name, bindings) {
@@ -636,7 +678,7 @@ pub(super) fn rewrite_expr_bindings(
                 record_qualified_span(vis, expr.span, pkgs);
             }
             for (_, v) in fields {
-                rewrite_expr_bindings(v, bindings, vis, locals);
+                rewrite_expr_bindings(v, bindings, vis, locals, attr_diags);
             }
         }
         ExprKind::RecordUpdate { name, base, fields, .. } => {
@@ -644,14 +686,14 @@ pub(super) fn rewrite_expr_bindings(
                 *name = resolved;
                 record_qualified_span(vis, expr.span, pkgs);
             }
-            rewrite_expr_bindings(base, bindings, vis, locals);
+            rewrite_expr_bindings(base, bindings, vis, locals, attr_diags);
             for (_, v) in fields {
-                rewrite_expr_bindings(v, bindings, vis, locals);
+                rewrite_expr_bindings(v, bindings, vis, locals, attr_diags);
             }
         }
         ExprKind::Tuple(es) | ExprKind::List(es) => {
             for e in es {
-                rewrite_expr_bindings(e, bindings, vis, locals);
+                rewrite_expr_bindings(e, bindings, vis, locals, attr_diags);
             }
         }
         ExprKind::If {
@@ -664,20 +706,20 @@ pub(super) fn rewrite_expr_bindings(
             then_block,
             else_branch,
         } => {
-            rewrite_expr_bindings(cond, bindings, vis, locals);
-            rewrite_block_bindings(then_block, bindings, vis, locals);
+            rewrite_expr_bindings(cond, bindings, vis, locals, attr_diags);
+            rewrite_block_bindings(then_block, bindings, vis, locals, attr_diags);
             if let Some(eb) = else_branch {
-                rewrite_expr_bindings(eb, bindings, vis, locals);
+                rewrite_expr_bindings(eb, bindings, vis, locals, attr_diags);
             }
         }
         ExprKind::ComptimeFor { binding, iter, body, .. } => {
-            rewrite_expr_bindings(iter, bindings, vis, locals);
+            rewrite_expr_bindings(iter, bindings, vis, locals, attr_diags);
             let mut inner = locals.clone();
             inner.insert(binding.clone());
-            rewrite_block_bindings(body, bindings, vis, &inner);
+            rewrite_block_bindings(body, bindings, vis, &inner, attr_diags);
         }
         ExprKind::Match { scrutinee, arms } => {
-            rewrite_expr_bindings(scrutinee, bindings, vis, locals);
+            rewrite_expr_bindings(scrutinee, bindings, vis, locals, attr_diags);
             for a in arms {
                 let mut arm_locals = locals.clone();
                 for p in &mut a.patterns {
@@ -685,13 +727,13 @@ pub(super) fn rewrite_expr_bindings(
                     collect_pattern_bindings(p, &mut arm_locals);
                 }
                 if let Some(g) = &mut a.guard {
-                    rewrite_expr_bindings(g, bindings, vis, &arm_locals);
+                    rewrite_expr_bindings(g, bindings, vis, &arm_locals, attr_diags);
                 }
-                rewrite_expr_bindings(&mut a.body, bindings, vis, &arm_locals);
+                rewrite_expr_bindings(&mut a.body, bindings, vis, &arm_locals, attr_diags);
             }
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-            rewrite_block_bindings(b, bindings, vis, locals)
+            rewrite_block_bindings(b, bindings, vis, locals, attr_diags)
         }
         _ => {}
     }

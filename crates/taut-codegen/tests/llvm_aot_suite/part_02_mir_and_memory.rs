@@ -463,8 +463,8 @@ pub fn main() Int {
         let j1 = jit.call_2("mix_casts", a, b).unwrap();
         assert_eq!((m1_base, m1_opt, j1), (llvm_vals[base_off], llvm_vals[base_off], llvm_vals[base_off]), "mix_casts({})", a);
 
-        // 2. narrow_u8_wrap_arith(a, b)
-        let m2_base = taut_mir::eval_mir_fn(
+        // 2. narrow_u8_wrap_arith(a, b) (matching `--unchecked-overflow` mode above)
+        let m2_base = taut_mir::eval_mir_fn_unchecked(
             &base_mir,
             "narrow_u8_wrap_arith",
             &[taut_mir::MirValue::Int(a), taut_mir::MirValue::Int(b)],
@@ -472,7 +472,7 @@ pub fn main() Int {
         .unwrap()
         .as_i64()
         .unwrap();
-        let m2_opt = taut_mir::eval_mir_fn(
+        let m2_opt = taut_mir::eval_mir_fn_unchecked(
             &opt_mir,
             "narrow_u8_wrap_arith",
             &[taut_mir::MirValue::Int(a), taut_mir::MirValue::Int(b)],
@@ -484,7 +484,7 @@ pub fn main() Int {
         assert_eq!((m2_base, m2_opt, j2), (llvm_vals[base_off + 1], llvm_vals[base_off + 1], llvm_vals[base_off + 1]), "narrow_u8_wrap_arith({}, {})", a, b);
 
         // 3. narrow_i8_neg_wrap(a, b)
-        let m3_base = taut_mir::eval_mir_fn(
+        let m3_base = taut_mir::eval_mir_fn_unchecked(
             &base_mir,
             "narrow_i8_neg_wrap",
             &[taut_mir::MirValue::Int(a), taut_mir::MirValue::Int(b)],
@@ -492,7 +492,7 @@ pub fn main() Int {
         .unwrap()
         .as_i64()
         .unwrap();
-        let m3_opt = taut_mir::eval_mir_fn(
+        let m3_opt = taut_mir::eval_mir_fn_unchecked(
             &opt_mir,
             "narrow_i8_neg_wrap",
             &[taut_mir::MirValue::Int(a), taut_mir::MirValue::Int(b)],

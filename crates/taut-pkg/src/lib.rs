@@ -580,6 +580,11 @@ pub(crate) struct PackageExports {
     pub(crate) pub_symbols: BTreeMap<String, String>,
     /// Package-private (`pub(pkg)`) symbol name -> actual lowered/resolved symbol name.
     pub(crate) pkg_symbols: BTreeMap<String, String>,
+    /// Symbols exported with identical erased signatures by multiple sibling files in a directory
+    /// package (`sym_name -> sorted module stems`), requiring module-qualified access.
+    pub(crate) ambiguous_symbols: BTreeMap<String, Vec<String>>,
+    /// Defining source file path for single-file / sibling-file exports (used to sync per-file renames).
+    pub(crate) source_file: Option<PathBuf>,
     /// Publicly exported symbol name -> defining package ID(s) for strict visibility checking.
     pub(crate) pub_symbol_pkgs: BTreeMap<String, BTreeSet<u32>>,
     /// All top-level symbol names defined in this package (pub + pub(pkg) + private) for clearer diagnostics.
@@ -637,6 +642,12 @@ pub(crate) struct LocalBindings {
     /// Direct unqualified attributes visible in this file (from same package, `import pkg.*`,
     /// `import pkg.{attr}`, or `import pkg.{attr as local}`): local_name -> canonical_attr_id.
     pub(crate) direct_attrs: BTreeMap<String, String>,
+    /// Unqualified symbol names that are ambiguous in this file because multiple sibling modules
+    /// (or multiple wildcard `.*` imports) export colliding signatures: `sym -> sorted module names`.
+    pub(crate) ambiguous_locals: BTreeMap<String, Vec<String>>,
+    /// Tracks selective imports from sibling files `(local_name, sibling_path, orig_item)` so
+    /// post-Phase-2 per-file mangling updates `direct_aliases` cleanly.
+    pub(crate) selective_file_imports: Vec<(String, PathBuf, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

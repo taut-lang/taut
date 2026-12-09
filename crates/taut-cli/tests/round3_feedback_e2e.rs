@@ -220,7 +220,9 @@ pub fn main() Int {
         String::from_utf8_lossy(&pkg_run.stderr)
     );
 
-    // Negative control: two sibling files BOTH declaring `pub fn rule` MUST still fail with E0202!
+    // D-25 cross-module `pub fn` isolation: two sibling modules exporting `pub fn rule` with the
+    // same signature resolve cleanly under module-qualified calls (`a.rule` / `b.rule`), while an
+    // unqualified call `rule(...)` from a third sibling file MUST fail closed with E0202!
     let pub_dup_pkg = tmp.join("pub_dup_pkg");
     fs::create_dir_all(&pub_dup_pkg).unwrap();
     fs::write(
@@ -230,15 +232,37 @@ pub fn main() Int {
     .unwrap();
     fs::write(pub_dup_pkg.join("a.taut"), "pub pure fn rule(x Int) Int { x + 1 }\n").unwrap();
     fs::write(pub_dup_pkg.join("b.taut"), "pub pure fn rule(x Int) Int { x + 2 }\n").unwrap();
+    fs::write(
+        pub_dup_pkg.join("main.taut"),
+        "import a\nimport b\npub fn main() Int { a.rule(10) + b.rule(10) }\n",
+    )
+    .unwrap();
+    let pub_qual_run = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["run", pub_dup_pkg.to_str().unwrap()])
+        .output()
+        .expect("run qualified cross-module pub_dup_pkg");
+    assert!(
+        pub_qual_run.status.success()
+            && String::from_utf8_lossy(&pub_qual_run.stdout).contains("23"),
+        "module-qualified `a.rule(10) + b.rule(10)` must pass and return 23:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&pub_qual_run.stdout),
+        String::from_utf8_lossy(&pub_qual_run.stderr)
+    );
+    fs::write(
+        pub_dup_pkg.join("main.taut"),
+        "pub fn main() Int { rule(10) }\n",
+    )
+    .unwrap();
     let pub_dup = Command::new(taut_bin)
         .current_dir(repo_root)
         .args(["check", pub_dup_pkg.to_str().unwrap()])
         .output()
-        .expect("check pub_dup_pkg");
+        .expect("check unqualified ambiguous pub_dup_pkg");
     let pub_dup_err = String::from_utf8_lossy(&pub_dup.stderr);
     assert!(
         !pub_dup.status.success() && pub_dup_err.contains("E0202"),
-        "duplicate `pub fn` across sibling files MUST still fail with E0202:\nstdout={}\nstderr={}",
+        "unqualified ambiguous call to cross-module `pub fn` MUST fail closed with E0202:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&pub_dup.stdout),
         pub_dup_err
     );
