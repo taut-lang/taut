@@ -44,6 +44,7 @@ pub fn expand_local_comptime_blocks(file_items: &mut Vec<Item>, sibling_items: &
                     let fid = blk.span.file_id;
                     let mut eval = Evaluator::new(&ctx);
                     if let Ok(val) = eval.eval_block(&blk)
+                        && !eval.used_whole_program_reflection
                         && let Ok(generated) = splice_items_from_ctval(&val, fid)
                     {
                         new_items.extend(generated);
@@ -53,7 +54,7 @@ pub fn expand_local_comptime_blocks(file_items: &mut Vec<Item>, sibling_items: &
                     }
                 }
                 Item::MacroCall { name, args, span } => {
-                    if let Ok(generated) = expand_top_level_macro(&ctx, &name, &args, span) {
+                    if let Ok(Some(generated)) = expand_local_top_level_macro(&ctx, &name, &args, span) {
                         new_items.extend(generated);
                         expanded_any = true;
                     } else {
@@ -721,6 +722,29 @@ pub(super) fn unwrap_quote_fragment(mut expr: &Expr) -> &Expr {
         break;
     }
     expr
+}
+
+/// Stage-1 helper for top-level `macro!(...)` calls: returns `Ok(None)` if a `comptime fn`
+/// touches whole-program reflection (`fns_with_attr`, etc.), deferring expansion to Stage-2.
+fn expand_local_top_level_macro(
+    ctx: &ComptimeContext,
+    name: &str,
+    args: &[Expr],
+    span: Span,
+) -> Result<Option<Vec<Item>>, String> {
+    if let Some(fdecl) = ctx.fns.get(name) {
+        let mut eval = Evaluator::new(ctx);
+        let mut ct_args = Vec::new();
+        for a in args {
+            ct_args.push(eval.eval_expr(a)?);
+        }
+        let val = eval.call_fn(fdecl, ct_args)?;
+        if eval.used_whole_program_reflection {
+            return Ok(None);
+        }
+        return splice_items_from_ctval(&val, span.file_id).map(Some);
+    }
+    expand_top_level_macro(ctx, name, args, span).map(Some)
 }
 
 pub(super) fn expand_top_level_macro(

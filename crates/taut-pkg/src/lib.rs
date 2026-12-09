@@ -781,7 +781,11 @@ pub fn load_package_with_overlays(
         // so sibling files share private declarations (Loom directory-as-package semantics!).
         let is_virtual_overlay = loader.file_overlays.contains_key(&canon) && !canon.exists();
         let has_manifest_in_parent = manifest.is_some();
-        let is_test_entry = eff_mode == LoadMode::Test && is_explicit_test_file && !is_virtual_overlay;
+        // Only treat an explicit `*_test.taut` outside a `taut.toml` package as a directory-package
+        // test entry when the caller explicitly requested `LoadMode::Test` (e.g. `taut test foo_test.taut`).
+        // Standalone test-named examples (e.g. `examples/systems_test.taut`) remain single-file entries
+        // under `taut check` / `taut build` so they do not merge unrelated sibling examples.
+        let is_test_entry = mode == LoadMode::Test && is_explicit_test_file && !is_virtual_overlay;
         let is_standalone_md = taut_syntax::literate::is_markdown_path(&canon)
             && !taut_syntax::literate::is_literate_module_path(&canon);
         if !is_standalone_md && !is_virtual_overlay && (has_manifest_in_parent || is_test_entry) {
