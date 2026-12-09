@@ -1106,6 +1106,9 @@ impl LowerCtx {
                     if self.is_ghost_call_expr(expr) {
                         continue;
                     }
+                    if self.try_lower_direct_list_push_stmt(expr, *span, var_types, ret_ty, &mut stmts) {
+                        continue;
+                    }
                     stmts.push(Stmt::Expr {
                         expr: self.lower_expr(expr, var_types, ret_ty, None),
                         is_discard: *is_discard,
@@ -1116,17 +1119,37 @@ impl LowerCtx {
         }
         let scope_defers = self.defer_stack.pop().unwrap_or_default();
         let tail = if scope_defers.is_empty() {
-            blk.tail.as_ref().map(|t| {
-                let lt = self.lower_expr(t, var_types, ret_ty, ret_ty);
-                let boxed = if let Some(rt) = ret_ty {
-                    let aty = self.infer_expr_ty(&lt, var_types);
-                    self.maybe_box_dyn(lt, rt, &aty)
+            if let Some(t) = blk.tail.as_ref() {
+                if self.try_lower_direct_list_push_stmt(t, t.span, var_types, ret_ty, &mut stmts) {
+                    None
                 } else {
-                    lt
-                };
-                Box::new(boxed)
-            })
+                    let lt = self.lower_expr(t, var_types, ret_ty, ret_ty);
+                    let boxed = if let Some(rt) = ret_ty {
+                        let aty = self.infer_expr_ty(&lt, var_types);
+                        self.maybe_box_dyn(lt, rt, &aty)
+                    } else {
+                        lt
+                    };
+                    Some(Box::new(boxed))
+                }
+            } else {
+                None
+            }
         } else if let Some(t) = blk.tail.as_ref() {
+            if self.try_lower_direct_list_push_stmt(t, t.span, var_types, ret_ty, &mut stmts) {
+                for db in scope_defers.iter().rev() {
+                    stmts.push(Stmt::Expr {
+                        expr: Expr {
+                            kind: ExprKind::Block(db.clone()),
+                            span: db.span,
+                            id: Default::default(),
+                        },
+                        is_discard: false,
+                        span: db.span,
+                    });
+                }
+                None
+            } else {
             let lt = self.lower_expr(t, var_types, ret_ty, ret_ty);
             let boxed = if let Some(rt) = ret_ty {
                 let aty = self.infer_expr_ty(&lt, var_types);
@@ -1160,6 +1183,7 @@ impl LowerCtx {
                 kind: ExprKind::Ident(tname),
                 span: t.span,
              id: Default::default() }))
+            }
         } else {
             for db in scope_defers.iter().rev() {
                 stmts.push(Stmt::Expr {
@@ -2316,6 +2340,110 @@ impl LowerCtx {
                  id: Default::default() }
             }
         })
+    }
+
+    /// Rewrites statement-position OOP `xs.push(v)` (and `obj.xs.push(v)`) on `List[T]` directly
+    /// into canonical `xs = push(xs, v)` (`Stmt::Assign`) so LLVM AOT hits its zero-allocation
+    /// direct SSA fast path (including flat POD `RecordLit` pushes and loop-hoisted `len`/`cap`
+    /// register caching) instead of materializing a heap temporary for `__tn_bi_List_push__T`.
+    pub(super) fn try_lower_direct_list_push_stmt(
+        &mut self,
+        expr: &Expr,
+        span: Span,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+    ) -> bool {
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return false;
+        };
+        if args.len() != 1 || args[0].name.is_some() {
+            return false;
+        }
+        let ExprKind::Field { target, field } = &callee.kind else {
+            return false;
+        };
+        if field != "push" {
+            return false;
+        }
+        let target_ok = match &target.kind {
+            ExprKind::Ident(vname) => {
+                var_types.contains_key(vname)
+                    && !self.boxed_cells.contains_key(vname)
+                    && !self.erased_ghost_locals.contains(vname)
+            }
+            ExprKind::Field {
+                target: owner,
+                field: fld,
+            } => {
+                if let ExprKind::Ident(vname) = &owner.kind {
+                    var_types.contains_key(vname)
+                        && !self.boxed_cells.contains_key(vname)
+                        && !self.erased_ghost_locals.contains(vname)
+                        && !self.is_ghost_field_target(owner, fld, var_types)
+                        && {
+                            let oty = self.resolve_alias(&self.infer_expr_ty(owner, var_types));
+                            let oname = type_head_name(&oty);
+                            !self.bitfields.contains_key(&oname)
+                                && !self.mixed_bitfields.contains_key(&oname)
+                        }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !target_ok {
+            return false;
+        }
+        let rty = self.resolve_alias(&self.infer_expr_ty(target, var_types));
+        let TypeExpr::Named {
+            name: rname,
+            args: rargs,
+            ..
+        } = rty
+        else {
+            return false;
+        };
+        if rname != "List" {
+            return false;
+        }
+        let mut elem_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+        if elem_ty.display_name() == "Any" {
+            elem_ty = self.infer_expr_ty(&args[0].value, var_types);
+        }
+        let lowered_target = self.lower_expr(target, var_types, ret_ty, None);
+        let lowered_arg = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&elem_ty));
+        let arg_ty = self.infer_expr_ty(&lowered_arg, var_types);
+        let boxed_arg = self.maybe_box_dyn(lowered_arg, &elem_ty, &arg_ty);
+        stmts.push(Stmt::Assign {
+            id: Default::default(),
+            target: lowered_target.clone(),
+            op: AssignOp::Set,
+            value: Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident("push".into()),
+                        span: callee.span,
+                        id: Default::default(),
+                    }),
+                    args: vec![
+                        CallArg {
+                            name: None,
+                            value: lowered_target,
+                        },
+                        CallArg {
+                            name: None,
+                            value: boxed_arg,
+                        },
+                    ],
+                },
+                span: expr.span,
+                id: expr.id,
+            },
+            span,
+        });
+        true
     }
 
     #[inline(never)]

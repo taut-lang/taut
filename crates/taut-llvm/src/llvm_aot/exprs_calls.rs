@@ -978,25 +978,19 @@ impl<'a> LlvmFnGen<'a> {
                             .or_else(|| expected_ty.and_then(|t| self.flat_pod_record_list_info(t)))
                             .or_else(|| self.pod_record_elem_info(&self.infer_expr_type(&args[1].value)))
                         {
-                            let nfields = pod_lay.fields.len();
-                            let elem_bytes = nfields * 8;
+                            let fpod = self.flat_pod_layout_for(&pod_lay);
+                            let elem_bytes = fpod.elem_bytes;
                             let xs = self.lower_expr_owned(&args[0].value, expected_ty)?;
                             if self.terminated {
                                 return Ok("0".into());
                             }
-                            self.slot_id += 1;
-                            let vslot = format!("%fpodpush_{}", self.slot_id);
-                            self.entry_allocas.push_str(&format!(
-                                "  {} = alloca [{} x i64], align 8\n",
-                                vslot, nfields
-                            ));
-                            let fptr = self.fresh_tmp();
-                            self.code.push_str(&format!(
-                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n",
-                                fptr, nfields, vslot
-                            ));
                             self.temp_rc_scopes.push(vec![xs.clone()]);
-                            self.emit_eval_pod_into_fields_ptr(&args[1].value, &fptr, &pod_lay)?;
+                            let pptr = self.emit_eval_pod_into_packed_alloca(
+                                &args[1].value,
+                                &pod_lay,
+                                &fpod,
+                                "fpodpush",
+                            )?;
                             self.temp_rc_scopes.pop();
                             if self.terminated {
                                 return Ok("0".into());
@@ -1004,7 +998,7 @@ impl<'a> LlvmFnGen<'a> {
                             let res = self.fresh_tmp();
                             self.code.push_str(&format!(
                                 "  {} = call i64 @__tn_flat_pod_list_push(i64 {}, i64 {}, ptr {})\n",
-                                res, xs, elem_bytes, fptr
+                                res, xs, elem_bytes, pptr
                             ));
                             return Ok(res);
                         }
@@ -1159,26 +1153,20 @@ impl<'a> LlvmFnGen<'a> {
                             .and_then(|t| self.flat_pod_record_list_info(t))
                             .or_else(|| self.pod_record_elem_info(&self.infer_expr_type(&args[1].value)))
                         {
-                            let nfields = pod_lay.fields.len();
-                            let elem_bytes = nfields * 8;
+                            let fpod = self.flat_pod_layout_for(&pod_lay);
+                            let elem_bytes = fpod.elem_bytes;
                             let mut ctemps = Vec::new();
                             let count_v = self.lower_expr_borrowed(&args[0].value, &mut ctemps)?;
                             if self.terminated {
                                 return Ok("0".into());
                             }
-                            self.slot_id += 1;
-                            let islot = format!("%fpodfill_{}", self.slot_id);
-                            self.entry_allocas.push_str(&format!(
-                                "  {} = alloca [{} x i64], align 8\n",
-                                islot, nfields
-                            ));
-                            let fptr = self.fresh_tmp();
-                            self.code.push_str(&format!(
-                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n",
-                                fptr, nfields, islot
-                            ));
                             self.temp_rc_scopes.push(ctemps);
-                            self.emit_eval_pod_into_fields_ptr(&args[1].value, &fptr, &pod_lay)?;
+                            let pptr = self.emit_eval_pod_into_packed_alloca(
+                                &args[1].value,
+                                &pod_lay,
+                                &fpod,
+                                "fpodfill",
+                            )?;
                             let ctemps = self.temp_rc_scopes.pop().unwrap();
                             if self.terminated {
                                 return Ok("0".into());
@@ -1186,7 +1174,7 @@ impl<'a> LlvmFnGen<'a> {
                             let res = self.fresh_tmp();
                             self.code.push_str(&format!(
                                 "  {} = call i64 @taut_flat_pod_list_filled(i64 {}, i64 {}, ptr {})\n",
-                                res, count_v, elem_bytes, fptr
+                                res, count_v, elem_bytes, pptr
                             ));
                             self.flush_temps(&ctemps);
                             return Ok(res);

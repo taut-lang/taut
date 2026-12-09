@@ -785,23 +785,28 @@ impl<'a> LlvmFnGen<'a> {
                                 .or_else(|| self.pod_record_elem_info(&self.infer_expr_type(&args[1].value)))
                             {
                                 let nfields = pod_lay.fields.len();
-                                let elem_bytes = nfields * 8;
+                                let fpod = self.flat_pod_layout_for(&pod_lay);
+                                let elem_bytes = fpod.elem_bytes;
                                 let xs_val = self.load_ident_val(name)?;
                                 let is_always_uniq = self.always_unique_vars.contains(name);
                                 if let ExprKind::RecordLit { fields, .. } = &args[1].value.kind {
                                     // Direct SSA-register fast path: evaluate POD fields into SSA registers,
-                                    // store directly into the flat POD list on the hot path (ZERO stack
+                                    // store directly into compact flat POD storage on the hot path (ZERO stack
                                     // round-trip!), and spill to `%fpodpush` ONLY on the cold grow path.
                                     let mut fvals: Vec<String> = vec!["0".to_string(); nfields];
                                     for (fname, fexpr) in fields {
-                                        if let Some((fidx, _)) = pod_lay
+                                        if let Some((fidx, fl)) = pod_lay
                                             .fields
                                             .iter()
                                             .enumerate()
                                             .find(|(_, f)| f.name == *fname)
                                         {
                                             let mut temps = Vec::new();
-                                            let fv = self.lower_expr_borrowed(fexpr, &mut temps)?;
+                                            let fv = self.lower_expr_borrowed_expected(
+                                                fexpr,
+                                                Some(&fl.ty),
+                                                &mut temps,
+                                            )?;
                                             if self.terminated {
                                                 break;
                                             }
@@ -815,8 +820,8 @@ impl<'a> LlvmFnGen<'a> {
                                     self.slot_id += 1;
                                     let vslot = format!("%fpodpush_{}", self.slot_id);
                                     self.entry_allocas.push_str(&format!(
-                                        "  {} = alloca [{} x i64], align 8\n",
-                                        vslot, nfields
+                                        "  {} = alloca [{} x i8], align 8\n",
+                                        vslot, elem_bytes
                                     ));
                                     let chk_rc_l = self.fresh_lbl("fpodp_rc");
                                     let chk_tag_l = self.fresh_lbl("fpodp_tag");
@@ -833,12 +838,12 @@ impl<'a> LlvmFnGen<'a> {
                                     let len_v = self.fresh_tmp();
                                     let cp = self.fresh_tmp();
                                     let cap_v = self.fresh_tmp();
-                                    let off_b = self.fresh_tmp();
-                                    let end_b = self.fresh_tmp();
                                     let cap_b = self.fresh_tmp();
+                                    let end_b = self.fresh_tmp();
                                     let cok = self.fresh_tmp();
                                     let base = self.fresh_tmp();
                                     let elem_off = self.fresh_tmp();
+                                    let elem_ptr = self.fresh_tmp();
                                     let nlen = self.fresh_tmp();
                                     let fptr = self.fresh_tmp();
                                     let slow_res = self.fresh_tmp();
@@ -871,91 +876,92 @@ impl<'a> LlvmFnGen<'a> {
                                             chk_tag_l, tp, obj, tag, tp, tok, tag, tok, chk_cap_l, slow_l
                                         ));
                                     }
-                                    let _ = (&off_b, &cap_b);
                                     if let Some((ref len_slot, ref cap_slot)) = cached_lc {
+                                        let _ = (&cap_b, &end_b);
                                         self.code.push_str(&format!(
-                                            "{}:\n  {} = load i64, ptr {}, align 8\n  {} = load i64, ptr {}, align 8\n  {} = icmp ult i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 64\n",
+                                            "{}:\n  {} = load i64, ptr {}, align 8\n  {} = load i64, ptr {}, align 8\n  {} = icmp ult i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 64\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
                                             chk_cap_l,
                                             len_v, len_slot,
                                             cap_v, cap_slot,
                                             cok, len_v, cap_v,
                                             cok, fast_l, slow_l,
                                             fast_l,
-                                            elem_off, len_v, nfields,
-                                            base, obj
+                                            elem_off, len_v, elem_bytes,
+                                            base, obj,
+                                            elem_ptr, base, elem_off
                                         ));
                                     } else {
                                         self.code.push_str(&format!(
-                                            "{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  {} = load i64, ptr {}, align 8, !tbaa !8\n  {} = getelementptr inbounds i8, ptr {}, i64 24\n  {} = load i64, ptr {}, align 8, !tbaa !12\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = icmp ule i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 64\n",
+                                            "{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  {} = load i64, ptr {}, align 8, !tbaa !8\n  {} = getelementptr inbounds i8, ptr {}, i64 24\n  {} = load i64, ptr {}, align 8, !tbaa !12\n  {} = shl i64 {}, 3\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = icmp ule i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 64\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
                                             chk_cap_l,
                                             lp, obj, len_v, lp,
                                             cp, obj, cap_v, cp,
-                                            elem_off, len_v, nfields,
-                                            end_b, elem_off, nfields,
-                                            cok, end_b, cap_v,
+                                            cap_b, cap_v,
+                                            elem_off, len_v, elem_bytes,
+                                            end_b, elem_off, elem_bytes,
+                                            cok, end_b, cap_b,
                                             cok, fast_l, slow_l,
-                                            fast_l, base, obj
+                                            fast_l, base, obj,
+                                            elem_ptr, base, elem_off
+                                        ));
+                                    }
+                                    if fpod.has_padding {
+                                        self.code.push_str(&format!(
+                                            "  store [{} x i8] zeroinitializer, ptr {}, align 8\n",
+                                            elem_bytes, elem_ptr
                                         ));
                                     }
                                     for (fi, fv) in fvals.iter().enumerate() {
-                                        let widx = if fi == 0 {
-                                            elem_off.clone()
-                                        } else {
-                                            let t = self.fresh_tmp();
-                                            self.code.push_str(&format!(
-                                                "  {} = add i64 {}, {}\n",
-                                                t, elem_off, fi
-                                            ));
-                                            t
-                                        };
-                                        let dp = self.fresh_tmp();
-                                        self.code.push_str(&format!(
-                                            "  {} = getelementptr inbounds i64, ptr {}, i64 {}\n  store i64 {}, ptr {}, align 8, !tbaa !16\n",
-                                            dp, base, widx, fv, dp
-                                        ));
+                                        self.emit_store_packed_field(&elem_ptr, &fpod.fields[fi], fv, "!16");
                                     }
                                     if let Some((ref len_slot, ref cap_slot)) = cached_lc {
                                         self.code.push_str(&format!(
-                                            "  {} = add nsw i64 {}, 1\n  store i64 {}, ptr {}, align 8\n  br label %{}\n{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  store i64 {}, ptr {}, align 8, !tbaa !8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n",
+                                            "  {} = add nsw i64 {}, 1\n  store i64 {}, ptr {}, align 8\n  br label %{}\n{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  store i64 {}, ptr {}, align 8, !tbaa !8\n  {} = getelementptr inbounds [{} x i8], ptr {}, i64 0, i64 0\n",
                                             nlen, len_v, nlen, len_slot, done_l,
                                             slow_l, lp, obj, len_v, lp,
-                                            fptr, nfields, vslot
+                                            fptr, elem_bytes, vslot
                                         ));
-                                        for (fi, fv) in fvals.iter().enumerate() {
-                                            let sp = self.fresh_tmp();
+                                        if fpod.has_padding {
                                             self.code.push_str(&format!(
-                                                "  {} = getelementptr inbounds i64, ptr {}, i64 {}\n  store i64 {}, ptr {}, align 8, !tbaa !10\n",
-                                                sp, fptr, fi, fv, sp
+                                                "  store [{} x i8] zeroinitializer, ptr {}, align 8\n",
+                                                elem_bytes, fptr
                                             ));
+                                        }
+                                        for (fi, fv) in fvals.iter().enumerate() {
+                                            self.emit_store_packed_field(&fptr, &fpod.fields[fi], fv, "!10");
                                         }
                                         let sobj = self.fresh_tmp();
                                         let slp = self.fresh_tmp();
                                         let slen = self.fresh_tmp();
                                         let scp = self.fresh_tmp();
                                         let scap_w = self.fresh_tmp();
+                                        let scap_b = self.fresh_tmp();
                                         let scap_e = self.fresh_tmp();
                                         self.code.push_str(&format!(
-                                            "  {} = call i64 @taut_flat_pod_list_push(i64 {}, i64 {}, ptr {})\n  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  {} = load i64, ptr {}, align 8, !tbaa !8\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds i8, ptr {}, i64 24\n  {} = load i64, ptr {}, align 8, !tbaa !12\n  {} = udiv i64 {}, {}\n  store i64 {}, ptr {}, align 8\n  br label %{}\n{}:\n  {} = phi i64 [ {}, %{} ], [ {}, %{} ]\n",
+                                            "  {} = call i64 @taut_flat_pod_list_push(i64 {}, i64 {}, ptr {})\n  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  {} = load i64, ptr {}, align 8, !tbaa !8\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds i8, ptr {}, i64 24\n  {} = load i64, ptr {}, align 8, !tbaa !12\n  {} = shl i64 {}, 3\n  {} = udiv i64 {}, {}\n  store i64 {}, ptr {}, align 8\n  br label %{}\n{}:\n  {} = phi i64 [ {}, %{} ], [ {}, %{} ]\n",
                                             slow_res, xs_val, elem_bytes, fptr,
                                             sobj, slow_res,
                                             slp, sobj, slen, slp, slen, len_slot,
                                             scp, sobj, scap_w, scp,
-                                            scap_e, scap_w, nfields, scap_e, cap_slot,
+                                            scap_b, scap_w,
+                                            scap_e, scap_b, elem_bytes, scap_e, cap_slot,
                                             done_l,
                                             done_l, res, xs_val, fast_l, slow_res, slow_l
                                         ));
                                     } else {
                                         self.code.push_str(&format!(
-                                            "  {} = add nsw i64 {}, 1\n  store i64 {}, ptr {}, align 8, !tbaa !8\n  br label %{}\n{}:\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n",
+                                            "  {} = add nsw i64 {}, 1\n  store i64 {}, ptr {}, align 8, !tbaa !8\n  br label %{}\n{}:\n  {} = getelementptr inbounds [{} x i8], ptr {}, i64 0, i64 0\n",
                                             nlen, len_v, nlen, lp, done_l,
-                                            slow_l, fptr, nfields, vslot
+                                            slow_l, fptr, elem_bytes, vslot
                                         ));
-                                        for (fi, fv) in fvals.iter().enumerate() {
-                                            let sp = self.fresh_tmp();
+                                        if fpod.has_padding {
                                             self.code.push_str(&format!(
-                                                "  {} = getelementptr inbounds i64, ptr {}, i64 {}\n  store i64 {}, ptr {}, align 8, !tbaa !10\n",
-                                                sp, fptr, fi, fv, sp
+                                                "  store [{} x i8] zeroinitializer, ptr {}, align 8\n",
+                                                elem_bytes, fptr
                                             ));
+                                        }
+                                        for (fi, fv) in fvals.iter().enumerate() {
+                                            self.emit_store_packed_field(&fptr, &fpod.fields[fi], fv, "!10");
                                         }
                                         self.code.push_str(&format!(
                                             "  {} = call i64 @taut_flat_pod_list_push(i64 {}, i64 {}, ptr {})\n  br label %{}\n{}:\n  {} = phi i64 [ {}, %{} ], [ {}, %{} ]\n",
@@ -965,25 +971,19 @@ impl<'a> LlvmFnGen<'a> {
                                     }
                                     res
                                 } else {
-                                    self.slot_id += 1;
-                                    let vslot = format!("%fpodpush_{}", self.slot_id);
-                                    self.entry_allocas.push_str(&format!(
-                                        "  {} = alloca [{} x i64], align 8\n",
-                                        vslot, nfields
-                                    ));
-                                    let fptr = self.fresh_tmp();
-                                    self.code.push_str(&format!(
-                                        "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n",
-                                        fptr, nfields, vslot
-                                    ));
-                                    self.emit_eval_pod_into_fields_ptr(&args[1].value, &fptr, &pod_lay)?;
+                                    let pptr = self.emit_eval_pod_into_packed_alloca(
+                                        &args[1].value,
+                                        &pod_lay,
+                                        &fpod,
+                                        "fpodpush",
+                                    )?;
                                     if self.terminated {
                                         break;
                                     }
                                     let res = self.fresh_tmp();
                                     self.code.push_str(&format!(
                                         "  {} = call i64 @__tn_flat_pod_list_push(i64 {}, i64 {}, ptr {})\n",
-                                        res, xs_val, elem_bytes, fptr
+                                        res, xs_val, elem_bytes, pptr
                                     ));
                                     res
                                 }
@@ -1424,20 +1424,14 @@ impl<'a> LlvmFnGen<'a> {
                                         .and_then(|t| self.flat_pod_record_list_info(t))
                                         .or_else(|| self.pod_record_elem_info(&self.infer_expr_type(&args[1].value)))
                                     {
-                                        let nfields = pod_lay.fields.len();
-                                        let elem_bytes = nfields * 8;
-                                        self.slot_id += 1;
-                                        let vslot = format!("%ffpodpush_{}", self.slot_id);
-                                        self.entry_allocas.push_str(&format!(
-                                            "  {} = alloca [{} x i64], align 8\n",
-                                            vslot, nfields
-                                        ));
-                                        let fptr = self.fresh_tmp();
-                                        self.code.push_str(&format!(
-                                            "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n",
-                                            fptr, nfields, vslot
-                                        ));
-                                        self.emit_eval_pod_into_fields_ptr(&args[1].value, &fptr, &pod_lay)?;
+                                        let fpod = self.flat_pod_layout_for(&pod_lay);
+                                        let elem_bytes = fpod.elem_bytes;
+                                        let pptr = self.emit_eval_pod_into_packed_alloca(
+                                            &args[1].value,
+                                            &pod_lay,
+                                            &fpod,
+                                            "ffpodpush",
+                                        )?;
                                         if self.terminated {
                                             break;
                                         }
@@ -1450,7 +1444,7 @@ impl<'a> LlvmFnGen<'a> {
                                         let res = self.fresh_tmp();
                                         self.code.push_str(&format!(
                                             "  {} = call i64 @__tn_flat_pod_list_push(i64 {}, i64 {}, ptr {})\n  call void @__tn_slot_set_prim(i64 {}, i64 {}, i64 {})\n",
-                                            res, xs_val, elem_bytes, fptr, uniq, fidx, res
+                                            res, xs_val, elem_bytes, pptr, uniq, fidx, res
                                         ));
                                     } else {
                                         let elem_is_rc = field_ty
@@ -1958,8 +1952,9 @@ impl<'a> LlvmFnGen<'a> {
                                         u
                                     };
                                     let is_safe = self.is_index_proved_safe(target.id);
+                                    let fpod = self.flat_pod_layout_for(&pod_lay);
                                     self.emit_flat_pod_store_from_fields_ptr(
-                                        &uniq_list, &idx_v, &fptr, nfields, is_safe,
+                                        &uniq_list, &idx_v, &fptr, &fpod, is_safe,
                                     );
                                 } else {
                                     let elem_ty = self
@@ -2185,8 +2180,9 @@ impl<'a> LlvmFnGen<'a> {
                                         break;
                                     }
                                     let uniq_list = ensure_unique_owner_and_list(self)?;
+                                    let fpod = self.flat_pod_layout_for(&pod_lay);
                                     self.emit_flat_pod_store_from_fields_ptr(
-                                        &uniq_list, &idx_v, &fptr, nfields, is_safe,
+                                        &uniq_list, &idx_v, &fptr, &fpod, is_safe,
                                     );
                                 } else {
                                     let elem_ty = fl.as_ref().and_then(|f| self.list_elem_ty(&f.ty));
@@ -2573,6 +2569,7 @@ impl<'a> LlvmFnGen<'a> {
                         else {
                             continue;
                         };
+                        let fpod = self.flat_pod_layout_for(&pod_lay);
                         let nfields = pod_lay.fields.len();
                         if nfields == 0
                             || count_ident_occurrences_expr(cond, &v) != 0
@@ -2593,13 +2590,15 @@ impl<'a> LlvmFnGen<'a> {
                         let init_len = self.fresh_tmp();
                         let init_cp = self.fresh_tmp();
                         let init_cap_w = self.fresh_tmp();
+                        let init_cap_b = self.fresh_tmp();
                         let init_cap_e = self.fresh_tmp();
                         self.code.push_str(&format!(
-                            "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  {} = load i64, ptr {}, align 8, !tbaa !8\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds i8, ptr {}, i64 24\n  {} = load i64, ptr {}, align 8, !tbaa !12\n  {} = udiv i64 {}, {}\n  store i64 {}, ptr {}, align 8\n",
+                            "  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  {} = load i64, ptr {}, align 8, !tbaa !8\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds i8, ptr {}, i64 24\n  {} = load i64, ptr {}, align 8, !tbaa !12\n  {} = shl i64 {}, 3\n  {} = udiv i64 {}, {}\n  store i64 {}, ptr {}, align 8\n",
                             init_obj, init_xs,
                             init_lp, init_obj, init_len, init_lp, init_len, len_slot,
                             init_cp, init_obj, init_cap_w, init_cp,
-                            init_cap_e, init_cap_w, nfields, init_cap_e, cap_slot
+                            init_cap_b, init_cap_w,
+                            init_cap_e, init_cap_b, fpod.elem_bytes, init_cap_e, cap_slot
                         ));
                         self.flat_pod_push_cache
                             .insert(v.clone(), (len_slot.clone(), cap_slot.clone()));

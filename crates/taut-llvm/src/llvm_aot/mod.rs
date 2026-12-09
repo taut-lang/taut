@@ -90,6 +90,9 @@ pub struct BuildOptions {
     /// Enable progressive single-source `taut-mir` -> LLVM AOT lowering for eligible pure functions
     /// (strictly fail-closed fallback to AST codegen for constructs outside the verified MIR subset).
     pub use_mir_llvm_lowering: bool,
+    /// When building `--lib static`, omit bundling `taut_rt_*.o` so multiple Taut static libraries
+    /// or a Taut host binary can share a single runtime without duplicate symbol collisions.
+    pub no_runtime: bool,
 }
 
 impl Default for BuildOptions {
@@ -124,6 +127,7 @@ impl Default for BuildOptions {
             validate_lowering: false,
             ssa_mir: None,
             use_mir_llvm_lowering: true,
+            no_runtime: false,
         }
     }
 }
@@ -444,6 +448,7 @@ fn hash_c_source_tree(csrc: &Path, visited: &mut BTreeSet<PathBuf>, h: &mut Sha2
 fn ir_uses_systems_core(ir: &str) -> bool {
     ir.contains("call i64 @taut_bytes_")
         || ir.contains("call i64 @taut_list_data_ptr")
+        || ir.contains("call i64 @taut_list_elem_stride")
         || ir.contains("call i64 @taut_slice_")
         || ir.contains("call i64 @taut_cstruct_")
         || ir.contains("call i64 @taut_raw_")
@@ -503,7 +508,7 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
     h.update(taut_verify::program_full_hash(program).as_bytes());
     h.update(b"\x00");
     let opts_sig = format!(
-        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}",
+        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}",
         opt_flag,
         opts.output_kind,
         opts.debug_info,
@@ -524,6 +529,7 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
         opts.last_use_move_nodes,
         opts.force_run_stats_main,
         opts.test_harness_fns,
+        opts.no_runtime,
     );
     h.update(opts_sig.as_bytes());
     h.update(b"\x00");
@@ -628,6 +634,22 @@ struct AsyncPreemptCtx {
     extra_switch_cases: Vec<(i64, String)>,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct FlatPodFieldLayout {
+    pub(super) offset: usize,
+    pub(super) width: usize,
+    pub(super) is_signed: bool,
+    pub(super) llvm_ty: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct FlatPodLayout {
+    pub(super) fields: Vec<FlatPodFieldLayout>,
+    pub(super) elem_bytes: usize,
+    pub(super) has_padding: bool,
+    pub(super) all_wide64: bool,
+}
+
 struct LlvmFnGen<'a> {
     alias_bases: &'a BTreeMap<String, TypeExpr>,
     records: &'a BTreeMap<String, LlvmRecordLayout>,
@@ -700,6 +722,7 @@ struct LlvmFnGen<'a> {
     has_drops: bool,
     c_abi_arch: CAbiArch,
     cross_unit_linkage: bool,
+    lib_export_mode: bool,
     string_prefix: String,
     enable_trace: bool,
     trace_active: bool,

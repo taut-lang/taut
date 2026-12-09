@@ -122,6 +122,105 @@ impl CheckerCtx {
         }
     }
 
+    pub(super) fn type_contains_raw_ptr(&self, ty: &TypeExpr, depth: usize) -> bool {
+        if depth > 12 {
+            return false;
+        }
+        match self.resolve_base_type(ty) {
+            TypeExpr::Named { name, args, .. } => {
+                if name == "Ptr" || name == "MutPtr" {
+                    return true;
+                }
+                if args.iter().any(|a| self.type_contains_raw_ptr(a, depth + 1)) {
+                    return true;
+                }
+                if let Some(rec) = self.records.get(&name) {
+                    if rec
+                        .fields
+                        .iter()
+                        .any(|f| self.type_contains_raw_ptr(&f.ty, depth + 1))
+                    {
+                        return true;
+                    }
+                }
+                if let Some(en) = self.enums.get(&name) {
+                    if en.variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|pt| self.type_contains_raw_ptr(&pt.ty, depth + 1))
+                    }) {
+                        return true;
+                    }
+                }
+                false
+            }
+            TypeExpr::Tuple(es, _) => es.iter().any(|e| self.type_contains_raw_ptr(e, depth + 1)),
+            TypeExpr::Array { elem, .. } => self.type_contains_raw_ptr(&elem, depth + 1),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().any(|p| self.type_contains_raw_ptr(p, depth + 1))
+                    || ret
+                        .as_deref()
+                        .is_some_and(|r| self.type_contains_raw_ptr(r, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn check_ffi_slice_no_ptr_escape(
+        &mut self,
+        api_name: &str,
+        cb_arg: &Expr,
+        call_ret_ty: &TypeExpr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        call_span: Span,
+    ) {
+        if self.type_contains_raw_ptr(call_ret_ty, 0) {
+            self.diagnostics.push(Diagnostic {
+                code: "E0808".into(),
+                message: format!(
+                    "raw FFI slice pointer cannot escape lexical scope of `std.ffi.{}` via return type `{}`",
+                    api_name,
+                    call_ret_ty.display_name()
+                ),
+                span: call_span,
+                notes: vec![
+                    "consume the slice pointer inside the callback and return a safe MVS value (`Int`, `Bool`, `Bytes`, `Text`, `Result`, ...)".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+        if let ExprKind::Lambda {
+            params: lps,
+            body: lbody,
+            ..
+        } = &cb_arg.kind
+        {
+            let mut mut_bound: BTreeSet<String> = lps.iter().map(|p| p.name.clone()).collect();
+            let mut mutated_outer = BTreeSet::new();
+            collect_mutated_captured_idents_expr(lbody, &mut mut_bound, &mut mutated_outer);
+            for cap in mutated_outer {
+                if let Some(cty) = var_types.get(&cap)
+                    && self.type_contains_raw_ptr(cty, 0)
+                {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0808".into(),
+                        message: format!(
+                            "raw FFI slice pointer cannot escape lexical scope of `std.ffi.{}` via captured variable `{}` (`{}`)",
+                            api_name,
+                            cap,
+                            cty.display_name()
+                        ),
+                        span: cb_arg.span,
+                        notes: vec![
+                            "do not store a scoped slice pointer into an outer `Ptr`/`MutPtr` variable; complete FFI operations inside the callback".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+    }
+
     pub(super) fn is_gpu_pod_type(&self, ty: &TypeExpr, depth: usize) -> bool {
         if depth > 16 {
             return false;

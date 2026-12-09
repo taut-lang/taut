@@ -1139,7 +1139,7 @@ impl<'a> LlvmFnGen<'a> {
             self.code.push_str(&format!("  ret i64 {}{}\n", ret_val, dbg));
         }
 
-        let linkage = if f.name == "main" || f.is_test || export_external {
+        let linkage = if (f.name == "main" && !self.lib_export_mode) || f.is_test || export_external {
             ""
         } else if self.cross_unit_linkage {
             "hidden "

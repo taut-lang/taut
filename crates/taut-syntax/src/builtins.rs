@@ -435,6 +435,7 @@ pub const BUILTIN_DECLS: &[BuiltinDecl] = &[
     BuiltinDecl { id: BuiltinId(335), name: "net_dns_async_take", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: false, is_unsafe: false, param_types: &["AnyInt"], ret_type: "List[Text]", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
     BuiltinDecl { id: BuiltinId(336), name: "net_tcp_connect_nb", tier: BuiltinTier::StdIntrinsic, arity: 2, is_pure: false, allocates: false, is_unsafe: false, param_types: &["Text", "AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
     BuiltinDecl { id: BuiltinId(337), name: "net_socket_error", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: false, is_unsafe: false, param_types: &["AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
+    BuiltinDecl { id: BuiltinId(338), name: "list_elem_stride", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: true, allocates: false, is_unsafe: false, param_types: &["Any"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32) },
 ];
 
 #[cfg(test)]

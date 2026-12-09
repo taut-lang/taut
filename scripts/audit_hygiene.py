@@ -251,7 +251,7 @@ def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
         r"u8x16_load_bytes|u8x16_load_text)\s*\("
     )
     rx_firewalled = re.compile(
-        r"(?<![.\w])(?:list_filled|list_clear|list_extend|list_slice|list_data_ptr|"
+        r"(?<![.\w])(?:list_filled|list_clear|list_extend|list_slice|list_data_ptr|list_elem_stride|"
         r"bytes_new|bytes_filled|bytes_len|bytes_get|bytes_set|bytes_push(?:_u(?:16|32|64)_(?:le|be)|_text)?|"
         r"bytes_read_u(?:16|32|64)_(?:le|be)|bytes_write_u(?:16|32|64)_(?:le|be)|"
         r"bytes_to_text|bytes_slice_to_text|bytes_eq_range|bytes_eq_text_range|bytes_copy_range|"
