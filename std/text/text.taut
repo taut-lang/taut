@@ -5,7 +5,7 @@ import std.core.types
 import std.core.ops
 
 pub pure fn str_slice_checked(s Text, start types.NonNegative, end types.NonNegative) Text
-requires start <= end
+    requires start <= end
 {
     s[start..end]
 }
@@ -176,7 +176,7 @@ impl Text {
     }
 
     pub pure fn slice(self, start types.NonNegative, end types.NonNegative) Text
-    requires start <= end
+        requires start <= end
     {
         str_slice_checked(self, start, end)
     }

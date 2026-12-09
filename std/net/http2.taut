@@ -140,7 +140,7 @@ pub record H2Header {
 
 /// RFC 7541 §4.1 entry overhead = 32 octets + name + value byte lengths.
 pub pure fn hpack_entry_size(h H2Header) types.Positive
-ensures result >= 32
+    ensures result >= 32
 {
     len(h.name) + len(h.value) + 32
 }

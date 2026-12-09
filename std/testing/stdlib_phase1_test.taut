@@ -98,7 +98,10 @@ fn test_unicode_utf8() Int {
     let cps List[Int] = [65, 233, 20013, 25991, 128640]
     let encoded = match unicode.utf8_from_chars(cps) {
         Ok(t) => t
-        Err(_) => { assert false; "" }
+        Err(_) => {
+            assert false
+            ""
+        }
     }
     assert_mod.assert_true(unicode.is_valid_utf8(encoded), "valid utf8")
     assert_mod.assert_eq_int(len(encoded), 1 + 2 + 3 + 3 + 4, "utf8 byte len 13")
@@ -189,7 +192,10 @@ fn test_toml() Int {
     let cfg = "# Taut project manifest\nname = \"taut-app\"\nversion = '0.9.1'\nworkers = 1_024\nenabled = true\nratio = 0.75\n\n[build]\nopt = \"O3\" # trailing comment\ntargets = [\"arm64\", \"x86_64\"]\nports = [8080, 8443]\n\n[db.pool]\nmeta = { host = \"127.0.0.1\", max_conn = 64 }\nmultiline_esc = \"a\\nb\\t\\\"q\\\"\"\n"
     let doc = match toml.parse_toml(cfg) {
         Ok(d) => d
-        Err(_) => { assert false; toml.TomlDoc { entries = map.Map[Text, Text].new() } }
+        Err(_) => {
+            assert false
+            toml.TomlDoc { entries = map.Map[Text, Text].new() }
+        }
     }
     assert_mod.assert_ok_eq(doc.get_str("name"), "taut-app", "toml name")
     assert_mod.assert_ok_eq(doc.get_str("version"), "0.9.1", "toml literal str")

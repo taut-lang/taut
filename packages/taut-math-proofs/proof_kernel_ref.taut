@@ -18,7 +18,7 @@ pub pure fn check_farkas_1var_unsat(
     lam1 Int,
     lam2 Int
 ) Bool
-ensures result == (lam1 >= 0 && lam2 >= 0 && (lam1 > 0 || lam2 > 0) && lam1 * a1 + lam2 * a2 == 0 && lam1 * b1 + lam2 * b2 < 0)
+    ensures result == (lam1 >= 0 && lam2 >= 0 && (lam1 > 0 || lam2 > 0) && lam1 * a1 + lam2 * a2 == 0 && lam1 * b1 + lam2 * b2 < 0)
 {
     lam1 >= 0 && lam2 >= 0 && (lam1 > 0 || lam2 > 0) && lam1 * a1 + lam2 * a2 == 0 && lam1 * b1 + lam2 * b2 < 0
 }
@@ -94,7 +94,7 @@ pub pure fn check_farkas_2var_unsat(
     l2 Int,
     l3 Int
 ) Bool
-ensures result == (l1 >= 0 && l2 >= 0 && l3 >= 0 && (l1 > 0 || l2 > 0 || l3 > 0) && l1 * a1 + l2 * a2 + l3 * a3 == 0 && l1 * c1 + l2 * c2 + l3 * c3 == 0 && l1 * b1 + l2 * b2 + l3 * b3 < 0)
+    ensures result == (l1 >= 0 && l2 >= 0 && l3 >= 0 && (l1 > 0 || l2 > 0 || l3 > 0) && l1 * a1 + l2 * a2 + l3 * a3 == 0 && l1 * c1 + l2 * c2 + l3 * c3 == 0 && l1 * b1 + l2 * b2 + l3 * b3 < 0)
 {
     l1 >= 0 && l2 >= 0 && l3 >= 0 && (l1 > 0 || l2 > 0 || l3 > 0) && l1 * a1 + l2 * a2 + l3 * a3 == 0 && l1 * c1 + l2 * c2 + l3 * c3 == 0 && l1 * b1 + l2 * b2 + l3 * b3 < 0
 }
@@ -144,7 +144,7 @@ pub pure fn check_farkas_vec_unsat(
     rhss List[Int],
     lams List[Int]
 ) Bool
-requires len(coeffs) == len(rhss) && len(rhss) == len(lams) && len(lams) > 0
+    requires len(coeffs) == len(rhss) && len(rhss) == len(lams) && len(lams) > 0
 {
     var i = 0
     var coeff_sum = 0
@@ -152,8 +152,8 @@ requires len(coeffs) == len(rhss) && len(rhss) == len(lams) && len(lams) > 0
     var any_pos = false
     let n = len(lams)
     while i < n
-    invariant 0 <= i && i <= n
-    decreases n - i
+        invariant 0 <= i && i <= n
+        decreases n - i
     {
         let lam = lams[i]
         if lam < 0 {
@@ -181,7 +181,7 @@ pub pure fn check_bv_add_no_wrap_u8(
     out_lo Int,
     out_hi Int
 ) Bool
-ensures result == (0 <= a_lo && a_lo <= a_hi && a_hi <= 255 && 0 <= b_lo && b_lo <= b_hi && b_hi <= 255 && 0 <= out_lo && out_lo <= out_hi && out_hi <= 255 && a_lo + b_lo >= out_lo && a_hi + b_hi <= out_hi)
+    ensures result == (0 <= a_lo && a_lo <= a_hi && a_hi <= 255 && 0 <= b_lo && b_lo <= b_hi && b_hi <= 255 && 0 <= out_lo && out_lo <= out_hi && out_hi <= 255 && a_lo + b_lo >= out_lo && a_hi + b_hi <= out_hi)
 {
     0 <= a_lo && a_lo <= a_hi && a_hi <= 255 && 0 <= b_lo && b_lo <= b_hi && b_hi <= 255 && 0 <= out_lo && out_lo <= out_hi && out_hi <= 255 && a_lo + b_lo >= out_lo && a_hi + b_hi <= out_hi
 }
@@ -238,9 +238,9 @@ ensures r
 // Executable 2-literal clause evaluator against an integer assignment vector
 // (`assign[var] == 1` => true, `-1` => false, `0` => unassigned).
 pub pure fn eval_lit(lit Int, assign List[Int]) Int
-requires lit != 0 && lit >= -9223372036854775807
-requires (lit > 0 => lit < len(assign)) && (lit < 0 => -lit < len(assign))
-ensures result == -1 || result == 0 || result == 1
+    requires lit != 0 && lit >= -9223372036854775807
+    requires (lit > 0 => lit < len(assign)) && (lit < 0 => -lit < len(assign))
+    ensures result == -1 || result == 0 || result == 1
 {
     if lit > 0 {
         let v = assign[lit]
@@ -266,9 +266,9 @@ ensures result == -1 || result == 0 || result == 1
 // Executable unit-conflict checker on a single 2-literal clause `(l1 || l2)`:
 // returns `true` iff BOTH literals are falsified under `assign` (RUP conflict detected!).
 pub pure fn check_2clause_conflict(l1 Int, l2 Int, assign List[Int]) Bool
-requires l1 != 0 && l1 >= -9223372036854775807 && l2 != 0 && l2 >= -9223372036854775807
-requires (l1 > 0 => l1 < len(assign)) && (l1 < 0 => -l1 < len(assign))
-requires (l2 > 0 => l2 < len(assign)) && (l2 < 0 => -l2 < len(assign))
+    requires l1 != 0 && l1 >= -9223372036854775807 && l2 != 0 && l2 >= -9223372036854775807
+    requires (l1 > 0 => l1 < len(assign)) && (l1 < 0 => -l1 < len(assign))
+    requires (l2 > 0 => l2 < len(assign)) && (l2 < 0 => -l2 < len(assign))
 {
     eval_lit(l1, assign) == -1 && eval_lit(l2, assign) == -1
 }
@@ -284,16 +284,16 @@ pub pure fn check_farkas_matrix_unsat(
     rhss List[Int],
     lams List[Int]
 ) Bool
-requires n_vars >= 0 && n_rows > 0
-requires len(rhss) == n_rows && len(lams) == n_rows
-requires len(flat_coeffs) == n_rows * n_vars
+    requires n_vars >= 0 && n_rows > 0
+    requires len(rhss) == n_rows && len(lams) == n_rows
+    requires len(flat_coeffs) == n_rows * n_vars
 {
     var r = 0
     var any_pos = false
     var rhs_sum = 0
     while r < n_rows
-    invariant 0 <= r && r <= n_rows
-    decreases n_rows - r
+        invariant 0 <= r && r <= n_rows
+        decreases n_rows - r
     {
         let lam = lams[r]
         if lam < 0 {
@@ -310,14 +310,14 @@ requires len(flat_coeffs) == n_rows * n_vars
     }
     var v = 0
     while v < n_vars
-    invariant 0 <= v && v <= n_vars
-    decreases n_vars - v
+        invariant 0 <= v && v <= n_vars
+        decreases n_vars - v
     {
         var col_sum = 0
         var row = 0
         while row < n_rows
-        invariant 0 <= row && row <= n_rows
-        decreases n_rows - row
+            invariant 0 <= row && row <= n_rows
+            decreases n_rows - row
         {
             col_sum += lams[row] * flat_coeffs[row * n_vars + v]
             row += 1
@@ -365,7 +365,7 @@ pub pure fn check_bv_bounds_unsat(
     forbid_lo Int,
     forbid_hi Int
 ) Bool
-requires width_lo <= width_hi
+    requires width_lo <= width_hi
 {
     if a_lo > a_hi || b_lo > b_hi || out_lo > out_hi {
         return false
@@ -431,8 +431,8 @@ requires width_lo <= width_hi
         var d_lo = 1
         var s1 = 0
         while s1 < b_lo
-        invariant 0 <= s1 && s1 <= b_lo && d_lo >= 1
-        decreases b_lo - s1
+            invariant 0 <= s1 && s1 <= b_lo && d_lo >= 1
+            decreases b_lo - s1
         {
             d_lo = d_lo * 2
             s1 += 1
@@ -440,8 +440,8 @@ requires width_lo <= width_hi
         var d_hi = 1
         var s2 = 0
         while s2 < b_hi
-        invariant 0 <= s2 && s2 <= b_hi && d_hi >= 1
-        decreases b_hi - s2
+            invariant 0 <= s2 && s2 <= b_hi && d_hi >= 1
+            decreases b_hi - s2
         {
             d_hi = d_hi * 2
             s2 += 1
@@ -456,8 +456,8 @@ requires width_lo <= width_hi
         var m_lo = 1
         var s1 = 0
         while s1 < b_lo
-        invariant 0 <= s1 && s1 <= b_lo && m_lo >= 1
-        decreases b_lo - s1
+            invariant 0 <= s1 && s1 <= b_lo && m_lo >= 1
+            decreases b_lo - s1
         {
             m_lo = m_lo * 2
             s1 += 1
@@ -465,8 +465,8 @@ requires width_lo <= width_hi
         var m_hi = 1
         var s2 = 0
         while s2 < b_hi
-        invariant 0 <= s2 && s2 <= b_hi && m_hi >= 1
-        decreases b_hi - s2
+            invariant 0 <= s2 && s2 <= b_hi && m_hi >= 1
+            decreases b_hi - s2
         {
             m_hi = m_hi * 2
             s2 += 1
@@ -481,8 +481,8 @@ requires width_lo <= width_hi
         var half = 1
         var sw = 1
         while sw < b_lo
-        invariant 1 <= sw && sw <= b_lo && half >= 1
-        decreases b_lo - sw
+            invariant 1 <= sw && sw <= b_lo && half >= 1
+            decreases b_lo - sw
         {
             half = half * 2
             sw += 1
@@ -546,16 +546,16 @@ ensures f_x1 == f_y1
 }
 
 pub pure fn uf_find_root(parent List[Int], start Int) Int
-requires len(parent) > 0 && 0 <= start && start < len(parent)
-ensures 0 <= result && result < len(parent)
+    requires len(parent) > 0 && 0 <= start && start < len(parent)
+    ensures 0 <= result && result < len(parent)
 {
     let n = len(parent)
     var cur = start
     var steps = 0
     while steps < n
-    invariant 0 <= steps && steps <= n
-    invariant 0 <= cur && cur < n
-    decreases n - steps
+        invariant 0 <= steps && steps <= n
+        invariant 0 <= cur && cur < n
+        decreases n - steps
     {
         let p = parent[cur]
         if p < 0 || p >= n || p == cur {
@@ -581,15 +581,15 @@ pub pure fn check_euf_congruence_unsat(
     diseq_lhs Int,
     diseq_rhs Int
 ) Bool
-requires n_nodes > 0 && len(func_ids) == n_nodes && len(arg1s) == n_nodes && len(arg2s) == n_nodes
-requires len(eq_lhs) == len(eq_rhs)
-requires 0 <= diseq_lhs && diseq_lhs < n_nodes && 0 <= diseq_rhs && diseq_rhs < n_nodes
+    requires n_nodes > 0 && len(func_ids) == n_nodes && len(arg1s) == n_nodes && len(arg2s) == n_nodes
+    requires len(eq_lhs) == len(eq_rhs)
+    requires 0 <= diseq_lhs && diseq_lhs < n_nodes && 0 <= diseq_rhs && diseq_rhs < n_nodes
 {
     var parent = List.filled(n_nodes, 0)
     var init_i = 0
     while init_i < n_nodes
-    invariant 0 <= init_i && init_i <= n_nodes && len(parent) == n_nodes
-    decreases n_nodes - init_i
+        invariant 0 <= init_i && init_i <= n_nodes && len(parent) == n_nodes
+        decreases n_nodes - init_i
     {
         parent[init_i] = init_i
         init_i += 1
@@ -598,8 +598,8 @@ requires 0 <= diseq_lhs && diseq_lhs < n_nodes && 0 <= diseq_rhs && diseq_rhs < 
     let n_eq = len(eq_lhs)
     var ei = 0
     while ei < n_eq
-    invariant 0 <= ei && ei <= n_eq && len(parent) == n_nodes
-    decreases n_eq - ei
+        invariant 0 <= ei && ei <= n_eq && len(parent) == n_nodes
+        decreases n_eq - ei
     {
         let l = eq_lhs[ei]
         let r = eq_rhs[ei]
@@ -618,14 +618,14 @@ requires 0 <= diseq_lhs && diseq_lhs < n_nodes && 0 <= diseq_rhs && diseq_rhs < 
     var round = 0
     var changed = true
     while round < n_nodes && changed
-    invariant 0 <= round && round <= n_nodes && len(parent) == n_nodes
-    decreases n_nodes - round
+        invariant 0 <= round && round <= n_nodes && len(parent) == n_nodes
+        decreases n_nodes - round
     {
         changed = false
         var i = 0
         while i < n_nodes
-        invariant 0 <= i && i <= n_nodes && len(parent) == n_nodes
-        decreases n_nodes - i
+            invariant 0 <= i && i <= n_nodes && len(parent) == n_nodes
+            decreases n_nodes - i
         {
             let fi = func_ids[i]
             if fi >= 0 {
@@ -633,8 +633,8 @@ requires 0 <= diseq_lhs && diseq_lhs < n_nodes && 0 <= diseq_rhs && diseq_rhs < 
                 let a2 = arg2s[i]
                 var j = i + 1
                 while j < n_nodes
-                invariant i + 1 <= j && j <= n_nodes && len(parent) == n_nodes
-                decreases n_nodes - j
+                    invariant i + 1 <= j && j <= n_nodes && len(parent) == n_nodes
+                    decreases n_nodes - j
                 {
                     if func_ids[j] == fi {
                         let b1 = arg1s[j]
@@ -690,17 +690,17 @@ pub pure fn check_rup_refutation(
     cl_lens List[Int],
     n_base Int
 ) Bool
-requires n_vars > 0 && n_vars <= 1000000
-requires len(cl_offs) == len(cl_lens) && len(cl_offs) > 0
-requires 0 <= n_base && n_base < len(cl_offs)
+    requires n_vars > 0 && n_vars <= 1000000
+    requires len(cl_offs) == len(cl_lens) && len(cl_offs) > 0
+    requires 0 <= n_base && n_base < len(cl_offs)
 {
     let n_total = len(cl_offs)
     let data_len = len(cl_data)
     // Validate clause slices up front so all inner indexing is strictly in bounds.
     var chk = 0
     while chk < n_total
-    invariant 0 <= chk && chk <= n_total
-    decreases n_total - chk
+        invariant 0 <= chk && chk <= n_total
+        decreases n_total - chk
     {
         let off = cl_offs[chk]
         let clen = cl_lens[chk]
@@ -716,8 +716,8 @@ requires 0 <= n_base && n_base < len(cl_offs)
 
     var k = n_base
     while k < n_total
-    invariant n_base <= k && k <= n_total
-    decreases n_total - k
+        invariant n_base <= k && k <= n_total
+        decreases n_total - k
     {
         var assign = List.filled(n_vars + 1, 0)
         var conflict = false
@@ -729,8 +729,8 @@ requires 0 <= n_base && n_base < len(cl_offs)
         // Negate every literal in candidate RUP lemma `k`.
         var li = 0
         while li < llen && !conflict
-        invariant 0 <= li && li <= llen && len(assign) == n_vars + 1
-        decreases llen - li
+            invariant 0 <= li && li <= llen && len(assign) == n_vars + 1
+            decreases llen - li
         {
             let lit = cl_data[loff + li]
             if lit == 0 || lit < -n_vars || lit > n_vars {
@@ -760,14 +760,14 @@ requires 0 <= n_base && n_base < len(cl_offs)
         var iter = 0
         var prop = true
         while iter < max_iters && !conflict && prop
-        invariant 0 <= iter && iter <= max_iters && len(assign) == n_vars + 1
-        decreases max_iters - iter
+            invariant 0 <= iter && iter <= max_iters && len(assign) == n_vars + 1
+            decreases max_iters - iter
         {
             prop = false
             var ci = 0
             while ci < k && !conflict
-            invariant 0 <= ci && ci <= k && 0 <= iter && iter < max_iters && len(assign) == n_vars + 1
-            decreases k - ci
+                invariant 0 <= ci && ci <= k && 0 <= iter && iter < max_iters && len(assign) == n_vars + 1
+                decreases k - ci
             {
                 let coff = cl_offs[ci]
                 let clen = cl_lens[ci]
@@ -779,8 +779,8 @@ requires 0 <= n_base && n_base < len(cl_offs)
                 var unit_lit = 0
                 var j = 0
                 while j < clen && !sat
-                invariant 0 <= j && j <= clen && len(assign) == n_vars + 1
-                decreases clen - j
+                    invariant 0 <= j && j <= clen && len(assign) == n_vars + 1
+                    decreases clen - j
                 {
                     let lit = cl_data[coff + j]
                     if lit == 0 || lit < -n_vars || lit > n_vars {
@@ -833,29 +833,29 @@ requires 0 <= n_base && n_base < len(cl_offs)
 // =========================================================================
 
 pub pure fn check_dep_eq_refl(a Int, b Int) Bool
-ensures result == (a == b)
+    ensures result == (a == b)
 {
     a == b
 }
 
 pub pure fn check_dep_eq_sym(a Int, b Int, eq_ab Bool) Bool
-requires eq_ab => a == b
-ensures result => b == a
+    requires eq_ab => a == b
+    ensures result => b == a
 {
     eq_ab
 }
 
 pub pure fn check_dep_eq_trans(a Int, b Int, c Int, eq_ab Bool, eq_bc Bool) Bool
-requires eq_ab => a == b
-requires eq_bc => b == c
-ensures result => a == c
+    requires eq_ab => a == b
+    requires eq_bc => b == c
+    ensures result => a == c
 {
     eq_ab && eq_bc
 }
 
 pub pure fn check_dep_congr_succ(a Int, b Int, eq_ab Bool) Bool
-requires eq_ab => a == b
-ensures result => a + 1 == b + 1
+    requires eq_ab => a == b
+    ensures result => a + 1 == b + 1
 {
     eq_ab
 }
@@ -903,10 +903,10 @@ pub pure fn check_alethe_la_generic_1var(
     b2 Int,
     l2 Int
 ) Bool
-requires a1 >= -10000 && a1 <= 10000 && b1 >= -10000 && b1 <= 10000
-requires a2 >= -10000 && a2 <= 10000 && b2 >= -10000 && b2 <= 10000
-requires l1 >= 0 && l1 <= 10000 && l2 >= 0 && l2 <= 10000
-ensures result == (l1 > 0 && l2 > 0 && l1 * a1 + l2 * a2 == 0 && l1 * b1 + l2 * b2 < 0)
+    requires a1 >= -10000 && a1 <= 10000 && b1 >= -10000 && b1 <= 10000
+    requires a2 >= -10000 && a2 <= 10000 && b2 >= -10000 && b2 <= 10000
+    requires l1 >= 0 && l1 <= 10000 && l2 >= 0 && l2 <= 10000
+    ensures result == (l1 > 0 && l2 > 0 && l1 * a1 + l2 * a2 == 0 && l1 * b1 + l2 * b2 < 0)
 {
     l1 > 0 && l2 > 0 && l1 * a1 + l2 * a2 == 0 && l1 * b1 + l2 * b2 < 0
 }
@@ -941,8 +941,8 @@ ensures !(a1 * x <= b1 && a2 * x <= b2)
 // Verifies a single Alethe binary resolution step cancelling complementary pivot `lit` (`-lit`)
 // between unit/binary clauses `(c1_a, c1_b)` and `(c2_a, c2_b)` (`0` marks unused slot).
 pub pure fn check_alethe_resolution_unit(c1 Int, c2 Int) Bool
-requires c1 >= -1000000 && c1 <= 1000000 && c2 >= -1000000 && c2 <= 1000000
-ensures result == (c1 != 0 && c1 + c2 == 0)
+    requires c1 >= -1000000 && c1 <= 1000000 && c2 >= -1000000 && c2 <= 1000000
+    ensures result == (c1 != 0 && c1 + c2 == 0)
 {
     c1 != 0 && c1 + c2 == 0
 }

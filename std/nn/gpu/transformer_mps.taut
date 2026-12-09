@@ -975,7 +975,10 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
             }
 
             var j = 0
-            while j < d_model { q_all[ti * d_model + j] = qv[j]; j += 1 }
+            while j < d_model {
+                q_all[ti * d_model + j] = qv[j]
+                j += 1
+            }
             var jk = 0
             while jk < kv_dim {
                 k_all[ti * kv_dim + jk] = kv[jk]

@@ -894,7 +894,7 @@ pub record Parameter {
 
 impl Parameter {
     pub fn new(rows tns.Dim, cols tns.Dim, data List[Float]) Parameter
-    ensures result.rows == rows && result.cols == cols
+        ensures result.rows == rows && result.cols == cols
     {
         Parameter {
             rows,
@@ -929,7 +929,7 @@ impl Parameter {
     }
 
     pub fn tensor(self) GradTensor
-    ensures result.rows == self.rows && result.cols == self.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let pd = mutex_get(self.cell)
         GradTensor {
@@ -946,7 +946,7 @@ impl Parameter {
     /// Creates a differentiable view using custom forward values (e.g. FP16 quantized shadow weights)
     /// while accumulating analytical backward gradients directly into this master `Parameter`!
     pub fn tensor_with_values(self, values List[Float]) GradTensor
-    ensures result.rows == self.rows && result.cols == self.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         GradTensor {
             id = -1,
@@ -1111,7 +1111,7 @@ fn ag_ensure_pair(a GradTensor, b GradTensor) (Mutex[AutogradGraph], Int, Int) {
 }
 
 fn ag_make_node(g Mutex[AutogradGraph], id Int, rows tns.Dim, cols tns.Dim) GradTensor
-ensures result.rows == rows && result.cols == cols
+    ensures result.rows == rows && result.cols == cols
 {
     GradTensor {
         rows,
@@ -1127,8 +1127,8 @@ ensures result.rows == rows && result.cols == cols
 impl GradTensor {
     /// Compile-time shape-verified differentiable matrix multiplication (`a @ b`).
     pub fn matmul(self, rhs GradTensor) GradTensor
-    requires self.cols == rhs.rows
-    ensures result.rows == self.rows && result.cols == rhs.cols
+        requires self.cols == rhs.rows
+        ensures result.rows == self.rows && result.cols == rhs.cols
     {
         let (g, aid, bid) = ag_ensure_pair(self, rhs)
         var ag = mutex_get(g)
@@ -1139,8 +1139,8 @@ impl GradTensor {
 
     /// Compile-time shape-verified addition (`a + b`), supporting `[R, C] + [R, C]` and `[R, C] + [1, C]` bias broadcast.
     pub fn add(self, rhs GradTensor) GradTensor
-    requires self.cols == rhs.cols && (self.rows == rhs.rows || rhs.rows == 1)
-    ensures result.rows == self.rows && result.cols == self.cols
+        requires self.cols == rhs.cols && (self.rows == rhs.rows || rhs.rows == 1)
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid, bid) = ag_ensure_pair(self, rhs)
         var ag = mutex_get(g)
@@ -1155,8 +1155,8 @@ impl GradTensor {
 
     /// Compile-time shape-verified elementwise subtraction (`a - b`).
     pub fn sub(self, rhs GradTensor) GradTensor
-    requires self.rows == rhs.rows && self.cols == rhs.cols
-    ensures result.rows == self.rows && result.cols == self.cols
+        requires self.rows == rhs.rows && self.cols == rhs.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid, bid) = ag_ensure_pair(self, rhs)
         var ag = mutex_get(g)
@@ -1167,8 +1167,8 @@ impl GradTensor {
 
     /// Compile-time shape-verified elementwise multiplication (`a * b`).
     pub fn mul(self, rhs GradTensor) GradTensor
-    requires self.rows == rhs.rows && self.cols == rhs.cols
-    ensures result.rows == self.rows && result.cols == self.cols
+        requires self.rows == rhs.rows && self.cols == rhs.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid, bid) = ag_ensure_pair(self, rhs)
         var ag = mutex_get(g)
@@ -1179,8 +1179,8 @@ impl GradTensor {
 
     /// Compile-time shape-verified elementwise division (`a / b`).
     pub fn div(self, rhs GradTensor) GradTensor
-    requires self.rows == rhs.rows && self.cols == rhs.cols
-    ensures result.rows == self.rows && result.cols == self.cols
+        requires self.rows == rhs.rows && self.cols == rhs.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid, bid) = ag_ensure_pair(self, rhs)
         var ag = mutex_get(g)
@@ -1191,14 +1191,14 @@ impl GradTensor {
 
     /// Differentiable negation (`-a`).
     pub fn neg(self) GradTensor
-    ensures result.rows == self.rows && result.cols == self.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         self.scale(-1.0)
     }
 
     /// Differentiable scalar multiplication (`x.scale(factor)`).
     pub fn scale(self, factor Float) GradTensor
-    ensures result.rows == self.rows && result.cols == self.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid) = ag_ensure_unary(self)
         var ag = mutex_get(g)
@@ -1209,7 +1209,7 @@ impl GradTensor {
 
     /// Differentiable 2D transpose (`[R, C] -> [C, R]`).
     pub fn transpose(self) GradTensor
-    ensures result.rows == self.cols && result.cols == self.rows
+        ensures result.rows == self.cols && result.cols == self.rows
     {
         let (g, aid) = ag_ensure_unary(self)
         var ag = mutex_get(g)
@@ -1220,13 +1220,13 @@ impl GradTensor {
 
     /// Shorthand alias for `transpose()`.
     pub fn t(self) GradTensor
-    ensures result.rows == self.cols && result.cols == self.rows
+        ensures result.rows == self.cols && result.cols == self.rows
     {
         self.transpose()
     }
 
     pub fn relu(self) GradTensor
-    ensures result.rows == self.rows && result.cols == self.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid) = ag_ensure_unary(self)
         var ag = mutex_get(g)
@@ -1236,7 +1236,7 @@ impl GradTensor {
     }
 
     pub fn gelu(self) GradTensor
-    ensures result.rows == self.rows && result.cols == self.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid) = ag_ensure_unary(self)
         var ag = mutex_get(g)
@@ -1246,7 +1246,7 @@ impl GradTensor {
     }
 
     pub fn softmax(self) GradTensor
-    ensures result.rows == self.rows && result.cols == self.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid) = ag_ensure_unary(self)
         var ag = mutex_get(g)
@@ -1256,7 +1256,7 @@ impl GradTensor {
     }
 
     pub fn layer_norm(self, eps tns.PosFloat = 0.00001) GradTensor
-    ensures result.rows == self.rows && result.cols == self.cols
+        ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid) = ag_ensure_unary(self)
         var ag = mutex_get(g)
@@ -1267,8 +1267,8 @@ impl GradTensor {
 
     /// Statically verifies `len(targets) == self.rows` (batch/sequence length match) at compile time!
     pub fn cross_entropy(self, targets List[Int]) GradTensor
-    requires len(targets) == self.rows
-    ensures result.rows == 1 && result.cols == 1
+        requires len(targets) == self.rows
+        ensures result.rows == 1 && result.cols == 1
     {
         let (g, aid) = ag_ensure_unary(self)
         var ag = mutex_get(g)
@@ -1279,8 +1279,8 @@ impl GradTensor {
 
     /// Statically verifies `self.rows == target.rows && self.cols == target.cols` at compile time!
     pub fn mse_loss(self, target GradTensor) GradTensor
-    requires self.rows == target.rows && self.cols == target.cols
-    ensures result.rows == 1 && result.cols == 1
+        requires self.rows == target.rows && self.cols == target.cols
+        ensures result.rows == 1 && result.cols == 1
     {
         let (g, pid, tid) = ag_ensure_pair(self, target)
         var ag = mutex_get(g)
@@ -1377,8 +1377,8 @@ impl GradTensor {
 
 /// Overloaded 1D row-vector constructor `nn.tensor([1.0, 2.0, 3.0])` -> `Tensor[1, N]`.
 pub fn tensor(data List[Float]) GradTensor
-requires len(data) >= 1
-ensures result.rows == 1 && result.cols == len(data)
+    requires len(data) >= 1
+    ensures result.rows == 1 && result.cols == len(data)
 {
     GradTensor {
         rows = 1,
@@ -1393,7 +1393,7 @@ ensures result.rows == 1 && result.cols == len(data)
 
 /// Overloaded 2D tensor constructor `nn.tensor(rows, cols, data)` -> `Tensor[rows, cols]`.
 pub fn tensor(rows tns.Dim, cols tns.Dim, data List[Float]) GradTensor
-ensures result.rows == rows && result.cols == cols
+    ensures result.rows == rows && result.cols == cols
 {
     GradTensor {
         rows,
@@ -1407,45 +1407,45 @@ ensures result.rows == rows && result.cols == cols
 }
 
 pub fn parameter(rows tns.Dim, cols tns.Dim, data List[Float]) Parameter
-ensures result.rows == rows && result.cols == cols
+    ensures result.rows == rows && result.cols == cols
 {
     Parameter.new(rows, cols, data)
 }
 
 pub fn cross_entropy(logits GradTensor, targets List[Int]) GradTensor
-requires len(targets) == logits.rows
-ensures result.rows == 1 && result.cols == 1
+    requires len(targets) == logits.rows
+    ensures result.rows == 1 && result.cols == 1
 {
     logits.cross_entropy(targets)
 }
 
 pub fn mse_loss(pred GradTensor, target GradTensor) GradTensor
-requires pred.rows == target.rows && pred.cols == target.cols
-ensures result.rows == 1 && result.cols == 1
+    requires pred.rows == target.rows && pred.cols == target.cols
+    ensures result.rows == 1 && result.cols == 1
 {
     pred.mse_loss(target)
 }
 
 pub fn relu(x GradTensor) GradTensor
-ensures result.rows == x.rows && result.cols == x.cols
+    ensures result.rows == x.rows && result.cols == x.cols
 {
     x.relu()
 }
 
 pub fn gelu(x GradTensor) GradTensor
-ensures result.rows == x.rows && result.cols == x.cols
+    ensures result.rows == x.rows && result.cols == x.cols
 {
     x.gelu()
 }
 
 pub fn softmax(x GradTensor) GradTensor
-ensures result.rows == x.rows && result.cols == x.cols
+    ensures result.rows == x.rows && result.cols == x.cols
 {
     x.softmax()
 }
 
 pub fn layer_norm(x GradTensor, eps tns.PosFloat = 0.00001) GradTensor
-ensures result.rows == x.rows && result.cols == x.cols
+    ensures result.rows == x.rows && result.cols == x.cols
 {
     x.layer_norm(eps=eps)
 }

@@ -765,12 +765,12 @@ impl MoECache {
     }
 
     pub fn acquire(inout self, eid types.NonNegative) types.NonNegative
-    ensures result >= 0 && result < self.n_slots
+        ensures result >= 0 && result < self.n_slots
     {
         let next_clk = self.clock + 1
         var i = 0
         while i < self.n_slots
-        invariant i >= 0
+            invariant i >= 0
         {
             if self.slot_eids[i] == eid {
                 self.slot_stamp[i] = next_clk

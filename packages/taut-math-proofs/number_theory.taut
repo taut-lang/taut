@@ -89,16 +89,16 @@ ensures (p / 2) * (p / 2) == 2 * (q / 2) * (q / 2)
 /// Terminating executable Euclidean GCD with explicit well-founded `decreases y` termination proof
 /// and proven bounds `0 < result <= min(a, b)` for positive integers.
 pub pure fn gcd(a Int, b Int) Int
-requires a > 0 && b > 0
-ensures result > 0 && result <= a && result <= b
+    requires a > 0 && b > 0
+    ensures result > 0 && result <= a && result <= b
 {
     let hi = if a >= b { a } else { b }
     let lo = if a >= b { b } else { a }
     var x = lo
     var y = hi % lo
     while y > 0
-    invariant x > 0 && y >= 0 && y < x && x <= a && x <= b
-    decreases y
+        invariant x > 0 && y >= 0 && y < x && x <= a && x <= b
+        decreases y
     {
         let r = x % y
         x = y
@@ -109,7 +109,7 @@ ensures result > 0 && result <= a && result <= b
 
 /// Verified LCM computed via division-first to prevent intermediate overflow.
 pub pure fn lcm(a Int where self > 0 && self <= 1000000, b Int where self > 0 && self <= 1000000) Int
-ensures result > 0
+    ensures result > 0
 {
     let g = gcd(a, b)
     (a / g) * b

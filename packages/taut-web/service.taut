@@ -132,8 +132,8 @@ pub pure fn build_select_by_keys(
     keys List[Text],
     values List[Text]
 ) SafeSqlQuery
-requires len(columns) > 0 && len(keys) == len(values)
-ensures len(result.params) == len(keys)
+    requires len(columns) > 0 && len(keys) == len(values)
+    ensures len(result.params) == len(keys)
 {
     var b = builder.TextBuilder.new()
     b.push("SELECT ")

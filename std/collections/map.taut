@@ -36,7 +36,7 @@ pub record Map[K ops.Hash + ops.Eq, V] {
 
 @mem.no_heap
 pub pure fn map_next_pow2_cap(min_cap types.NonNegative) types.Positive
-ensures result >= 16
+    ensures result >= 16
 {
     var cap = 16
     while cap < min_cap {

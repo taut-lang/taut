@@ -34,7 +34,7 @@ pure fn deque_grow_push_back_buf[T](
     new_cap types.Positive,
     item T
 ) List[T]
-ensures len(result) == new_cap
+    ensures len(result) == new_cap
 {
     let old_cap = len(buf)
     var next_buf = list_filled(new_cap, item)
@@ -58,7 +58,7 @@ pure fn deque_grow_push_front_buf[T](
     new_cap types.Positive,
     item T
 ) List[T]
-ensures len(result) == new_cap
+    ensures len(result) == new_cap
 {
     let old_cap = len(buf)
     var next_buf = list_filled(new_cap, item)
