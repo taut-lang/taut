@@ -726,6 +726,9 @@ pub(crate) fn cmd_audit_completeness(args: &[String]) -> ExitCode {
     let mut as_json = false;
     let mut write_doc: Option<String> = None;
     let mut check_doc: Option<String> = None;
+    let mut run_deep = false;
+    let mut deep_seed: u64 = 0x7A07_C0DE_2026;
+    let mut deep_cases: usize = 32;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -741,9 +744,33 @@ pub(crate) fn cmd_audit_completeness(args: &[String]) -> ExitCode {
                 check_doc = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--deep" => {
+                run_deep = true;
+                i += 1;
+            }
+            "--seed" if i + 1 < args.len() => {
+                match args[i + 1].parse::<u64>() {
+                    Ok(s) => deep_seed = s,
+                    Err(_) => {
+                        eprintln!("invalid `--seed` value `{}` (expected u64)", args[i + 1]);
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            "--cases" if i + 1 < args.len() => {
+                match args[i + 1].parse::<usize>() {
+                    Ok(n) if n > 0 => deep_cases = n,
+                    _ => {
+                        eprintln!("invalid `--cases` value `{}` (expected positive integer)", args[i + 1]);
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
             "-h" | "--help" => {
                 println!(
-                    "usage: taut audit-completeness [--json] [--write-doc <docs/completeness-matrix.md>] [--check-doc <docs/completeness-matrix.md>]"
+                    "usage: taut audit-completeness [--json] [--write-doc <docs/completeness-matrix.md>] [--check-doc <docs/completeness-matrix.md>] [--deep [--seed <u64>] [--cases <N>]]"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -779,6 +806,93 @@ pub(crate) fn cmd_audit_completeness(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         }
+    }
+    if run_deep {
+        let t0 = std::time::Instant::now();
+        let deep = taut_verify::pairwise::run_deep_differential_audit(deep_seed, deep_cases);
+        #[allow(unused_mut)]
+        let mut jit_parity_ok = true;
+        #[allow(unused_mut)]
+        let mut jit_live_objects: i64 = 0;
+        #[allow(unused_mut)]
+        let mut jit_note = String::from("JIT disabled (--no-default-features)");
+        #[cfg(feature = "jit")]
+        if deep.failures.is_empty() {
+            let mut prog = match taut_syntax::parse(&deep.batched_source) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("FAIL  --deep batched parse failed: {}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            let _ = taut_syntax::expand_program(&mut prog);
+            let check = taut_verify::check_program(&prog);
+            if !check.ok {
+                eprintln!("FAIL  --deep batched check failed: {:?}", check.diagnostics);
+                return ExitCode::from(1);
+            }
+            taut_rt::perceus::reset_stats();
+            match taut_codegen::JitProgram::compile_with_hir(
+                &prog,
+                Some(&check.mir.infallible_casts),
+                check.verified_hir(),
+            )
+                .and_then(|jit| jit.call_0("main"))
+            {
+                Ok(v) => {
+                    jit_live_objects = taut_rt::perceus::snapshot_stats().live_objects as i64;
+                    if v != deep.expected_checksum || jit_live_objects != 0 {
+                        jit_parity_ok = false;
+                        jit_note = format!(
+                            "MISMATCH: jit={} vs mir={}, live_objects={}",
+                            v, deep.expected_checksum, jit_live_objects
+                        );
+                    } else {
+                        jit_note = format!(
+                            "MIR==JIT checksum={} (live_objects=0)",
+                            v
+                        );
+                    }
+                }
+                Err(e) => {
+                    jit_parity_ok = false;
+                    jit_note = format!("JIT error: {}", e);
+                }
+            }
+        }
+        let elapsed_ms = t0.elapsed().as_millis();
+        if as_json {
+            let payload = serde_json::json!({
+                "seed": deep.seed,
+                "cases_requested": deep.cases_requested,
+                "cases_passed": deep.cases_passed,
+                "metamorphic_pairs_verified": deep.metamorphic_pairs_verified,
+                "expected_checksum": deep.expected_checksum,
+                "jit_parity_ok": jit_parity_ok,
+                "jit_live_objects": jit_live_objects,
+                "jit_note": jit_note,
+                "elapsed_ms": elapsed_ms,
+                "failures": deep.failures,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+        } else {
+            println!(
+                "Deep Differential & Metamorphic Audit (seed={}, cases={}/{}, metamorphic={}, {}ms): {}",
+                deep.seed,
+                deep.cases_passed,
+                deep.cases_requested,
+                deep.metamorphic_pairs_verified,
+                elapsed_ms,
+                jit_note
+            );
+            for f in &deep.failures {
+                eprintln!("  FAIL: {}", f);
+            }
+        }
+        if !deep.failures.is_empty() || !jit_parity_ok {
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
     }
     if as_json {
         match serde_json::to_string_pretty(&report) {
