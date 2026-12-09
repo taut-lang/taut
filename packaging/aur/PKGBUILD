@@ -1,6 +1,6 @@
 # Maintainer: Taut Language Team <maintainers@taut-lang.org>
 pkgname=taut-bin
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Zero-GC systems, GPU, and AI programming language with progressive formal verification"
 arch=('x86_64' 'aarch64')
@@ -13,10 +13,10 @@ optdepends=(
 )
 provides=('taut')
 conflicts=('taut')
-source_x86_64=("https://github.com/taut-lang/taut/releases/download/v0.4.0/taut-v0.4.0-x86_64-unknown-linux-gnu.tar.gz")
-source_aarch64=("https://github.com/taut-lang/taut/releases/download/v0.4.0/taut-v0.4.0-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('5ab88380609570d163257df239c91564895d23cf04f5eae03e807551b528d584')
-sha256sums_aarch64=('6827644eec044e4875fa01a82a28a04f3c82ce49de24939726bd0a6e2d11d41e')
+source_x86_64=("https://github.com/taut-lang/taut/releases/download/v0.5.0/taut-v0.5.0-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("https://github.com/taut-lang/taut/releases/download/v0.5.0/taut-v0.5.0-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('REPLACE_WITH_SHA256_LINUX_X64')
+sha256sums_aarch64=('REPLACE_WITH_SHA256_LINUX_ARM64')
 
 package() {
   local triple
@@ -25,7 +25,7 @@ package() {
   else
     triple="x86_64-unknown-linux-gnu"
   fi
-  cd "${srcdir}/taut-v0.4.0-${triple}"
+  cd "${srcdir}/taut-v0.5.0-${triple}"
   install -Dm755 bin/taut "${pkgdir}/usr/bin/taut"
   install -Dm755 bin/taut-llm "${pkgdir}/usr/bin/taut-llm"
   install -Dm755 bin/taut-dist "${pkgdir}/usr/bin/taut-dist"
