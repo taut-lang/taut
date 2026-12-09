@@ -13090,3 +13090,92 @@ pub enum Unimported {
             r_unimp.diagnostics
         );
     }
+
+    #[test]
+    fn kova_p1_oop_push_post_loop_len_eq_n_and_negative_controls() {
+        // 1. Positive control: `var xs = []; var i = 0; while i < n { xs.push(...); i += 1 }`
+        //    proves `len(xs) == n` directly in L0Fast (zero redundant `if len(xs) == n` guard, 0 L1-Z3!)
+        let ok_src = r#"
+pub pure fn verify_arena(xs List[Int32], n Int) Int
+    requires n >= 0 && len(xs) == n
+{
+    var sum = 0
+    var j = 0
+    while j < n {
+        sum += xs[j] as Int
+        j += 1
+    }
+    sum
+}
+
+pub fn build_while_oop(n Int) Int
+    requires n >= 0
+{
+    var xs List[Int32] = []
+    var i = 0
+    while i < n {
+        xs.push(i as Int32)
+        i += 1
+    }
+    verify_arena(xs, n)
+}
+
+pub fn build_for_oop(n Int) Int
+    requires n >= 0
+{
+    var ys List[Int32] = []
+    for i in 0..n {
+        ys.push(i as Int32)
+    }
+    verify_arena(ys, n)
+}
+
+pub fn straight_line_oop_push() Int {
+    var zs List[Int] = []
+    zs.push(42)
+    zs[0]
+}
+"#;
+        let ok_rep = check_program(&parse(ok_src).expect("parse oop push len==n"));
+        assert!(ok_rep.ok, "expected L0Fast proof of post-loop len(xs) == n: {:?}", ok_rep.diagnostics);
+        let l1_count = ok_rep.proofs.iter().filter(|p| p.tier == ProofTier::L1Smt).count();
+        assert_eq!(
+            l1_count, 0,
+            "expected 100% L0Fast discharge (0 L1-Z3) for counting OOP push loops, got proofs: {:?}",
+            ok_rep.proofs
+        );
+        assert!(
+            ok_rep.proofs.iter().any(|p| p.obligation.contains("zs[...]") && p.obligation.contains("bounds-check elided")),
+            "expected straight-line `zs.push(42); zs[0]` bounds-check elision, got: {:?}",
+            ok_rep.proofs
+        );
+
+        // 2. Negative control: conditional `if ... { xs.push(...) }` MUST NOT falsely prove `len(xs) == n`!
+        let bad_cond = r#"
+pub pure fn need_exact(xs List[Int], n Int) Int
+    requires n >= 0 && len(xs) == n
+{
+    n
+}
+
+pub fn bad_conditional_push(n Int) Int
+    requires n >= 0
+{
+    var xs List[Int] = []
+    var i = 0
+    while i < n {
+        if i % 2 == 0 {
+            xs.push(i)
+        }
+        i += 1
+    }
+    need_exact(xs, n)
+}
+"#;
+        let bad_rep = check_program(&parse(bad_cond).expect("parse conditional push"));
+        assert!(
+            !bad_rep.ok && bad_rep.diagnostics.iter().any(|d| d.code == "E0440" || d.code == "E0441"),
+            "conditional push inside loop MUST fail closed with E0440/E0441, got: {:?}",
+            bad_rep.diagnostics
+        );
+    }

@@ -692,46 +692,51 @@ impl CheckerCtx {
                     }
                 }
             } else {
-                let canon = match op {
-                    BinOp::Le => c2.checked_sub(c1).map(|req| (u.clone(), v.clone(), req)),
-                    BinOp::Lt => c2.checked_sub(c1).and_then(|d| d.checked_sub(1)).map(|req| (u.clone(), v.clone(), req)),
-                    BinOp::Ge => c1.checked_sub(c2).map(|req| (v.clone(), u.clone(), req)),
-                    BinOp::Gt => c1.checked_sub(c2).and_then(|d| d.checked_sub(1)).map(|req| (v.clone(), u.clone(), req)),
-                    _ => None,
+                let build_diff_farkas = |src: String, dst: String, req: i128| -> Option<KernelRule> {
+                    let (d_sd, edges) = env.diff_path_upper_bound(&src, &dst, 4)?;
+                    if d_sd > req || edges.is_empty() {
+                        return None;
+                    }
+                    let neg_rhs = req.checked_add(1)?.checked_neg()?;
+                    let neg_rhs_i64 = i64::try_from(neg_rhs).ok()?;
+                    let mut constraints = Vec::with_capacity(edges.len() + 1);
+                    for (eu, ev, w) in edges {
+                        let wi = i64::try_from(w).ok()?;
+                        constraints.push(FarkasLinearLe {
+                            terms: vec![(eu, 1), (ev, -1)],
+                            rhs: wi,
+                        });
+                    }
+                    constraints.push(FarkasLinearLe {
+                        terms: vec![(src, -1), (dst, 1)],
+                        rhs: neg_rhs_i64,
+                    });
+                    let rule = KernelRule::FarkasUnsat {
+                        multipliers: vec![1; constraints.len()],
+                        constraints,
+                    };
+                    verify_kernel_rule(&rule, None).ok().map(|()| rule)
                 };
-                if let Some((src, dst, req)) = canon {
-                    if let Some((d_sd, edges)) = env.diff_path_upper_bound(&src, &dst, 4) {
-                        if d_sd <= req && !edges.is_empty() {
-                            if let Some(neg_rhs) = req.checked_add(1).and_then(|x| x.checked_neg()) {
-                                if let Ok(neg_rhs_i64) = i64::try_from(neg_rhs) {
-                                    let mut constraints = Vec::with_capacity(edges.len() + 1);
-                                    let mut ok = true;
-                                    for (eu, ev, w) in edges {
-                                        if let Ok(wi) = i64::try_from(w) {
-                                            constraints.push(FarkasLinearLe {
-                                                terms: vec![(eu, 1), (ev, -1)],
-                                                rhs: wi,
-                                            });
-                                        } else {
-                                            ok = false;
-                                            break;
-                                        }
-                                    }
-                                    if ok {
-                                        constraints.push(FarkasLinearLe {
-                                            terms: vec![(src, -1), (dst, 1)],
-                                            rhs: neg_rhs_i64,
-                                        });
-                                        let rule = KernelRule::FarkasUnsat {
-                                            multipliers: vec![1; constraints.len()],
-                                            constraints,
-                                        };
-                                        if verify_kernel_rule(&rule, None).is_ok() {
-                                            return Some(rule);
-                                        }
-                                    }
-                                }
-                            }
+                if op == BinOp::Eq {
+                    if let (Some(req_uv), Some(req_vu)) = (c2.checked_sub(c1), c1.checked_sub(c2)) {
+                        if let (Some(r_uv), Some(_r_vu)) = (
+                            build_diff_farkas(u.clone(), v.clone(), req_uv),
+                            build_diff_farkas(v.clone(), u.clone(), req_vu),
+                        ) {
+                            return Some(r_uv);
+                        }
+                    }
+                } else {
+                    let canon = match op {
+                        BinOp::Le => c2.checked_sub(c1).map(|req| (u.clone(), v.clone(), req)),
+                        BinOp::Lt => c2.checked_sub(c1).and_then(|d| d.checked_sub(1)).map(|req| (u.clone(), v.clone(), req)),
+                        BinOp::Ge => c1.checked_sub(c2).map(|req| (v.clone(), u.clone(), req)),
+                        BinOp::Gt => c1.checked_sub(c2).and_then(|d| d.checked_sub(1)).map(|req| (v.clone(), u.clone(), req)),
+                        _ => None,
+                    };
+                    if let Some((src, dst, req)) = canon {
+                        if let Some(rule) = build_diff_farkas(src, dst, req) {
+                            return Some(rule);
                         }
                     }
                 }

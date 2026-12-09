@@ -2220,6 +2220,15 @@ impl L0Env {
                         }
                     }
                 }
+                if op == BinOp::Eq {
+                    // a + ca == b + cb  <=>  (a - b <= cb - ca) && (b - a <= ca - cb)
+                    if let (Some(req_ab), Some(req_ba)) = (cb.checked_sub(ca), ca.checked_sub(cb))
+                        && self.diff_path_upper_bound(&a, &b, 4).is_some_and(|(d, _)| d <= req_ab)
+                        && self.diff_path_upper_bound(&b, &a, 4).is_some_and(|(d, _)| d <= req_ba)
+                    {
+                        return L0Result::Proved;
+                    }
+                }
             } else if let (Some((a, ca)), Some(c)) = (
                 self.expr_var_offset(left, self_var),
                 self.eval_const_int(right, self_var),

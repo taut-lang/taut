@@ -36,31 +36,65 @@ fn run_main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    match args[1].as_str() {
-        "check" => cli::check::cmd_check(&args[2..]),
-        "run" => cli::run_test::cmd_run(&args[2..]),
-        "test" => cli::run_test::cmd_test(&args[2..]),
-        "evolve" => cli::check::cmd_evolve(&args[2..]),
-        "modelcheck" => cli::check::cmd_modelcheck(&args[2..]),
-        sub @ ("serve" | "authority" | "worker" | "cluster-demo" | "agent") => {
-            delegate_companion_bin("taut-dist", Some(sub), &args[2..])
+    let subcmd = args[1].as_str();
+    let sub_args = &args[2..];
+
+    if subcmd == "help" {
+        if let Some(target) = sub_args.first() {
+            if let Some(h) = subcommand_help(target.as_str()) {
+                println!("{}", h);
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("unknown subcommand `{}`", target);
+            print_usage();
+            return ExitCode::from(2);
         }
-        "build" => cli::build::cmd_build_aot(&args[2..]),
-        "targets" => cli::build::cmd_targets(&args[2..]),
-        "build-wasm" => cli::build::cmd_build_wasm(&args[2..]),
-        "verify-proofs" => cli::check::cmd_verify_proofs(&args[2..]),
-        "audit-completeness" => cli::check::cmd_audit_completeness(&args[2..]),
-        "pkg" => cli::pkg::cmd_pkg(&args[2..]),
-        "cache" => cli::pkg::cmd_cache(&args[2..]),
-        "new" => cli::tools::cmd_new(&args[2..]),
-        "doc" => cli::doc::cmd_doc(&args[2..]),
-        "doctest" => doctest::cmd_doctest(&args[2..]),
-        "bench" => cli::run_test::cmd_bench(&args[2..]),
-        "llm" => delegate_companion_bin("taut-llm", None, &args[2..]),
-        "fmt" => cli::tools::cmd_fmt(&args[2..]),
-        "bindgen" => cli::bindgen::cmd_bindgen(&args[2..]),
+        print_usage();
+        return ExitCode::SUCCESS;
+    }
+
+    // Universal `-h` / `--help` on every CLI subcommand (exits 0 with focused subcommand usage).
+    // For `run`, only intercept `-h`/`--help` before the target `.taut` path so `taut run app.taut --help`
+    // still forwards `--help` to the user program's `os.args()`.
+    let wants_sub_help = if subcmd == "run" {
+        sub_args
+            .first()
+            .is_some_and(|a| a == "-h" || a == "--help")
+    } else {
+        has_help_flag(sub_args)
+    };
+    if wants_sub_help {
+        if let Some(h) = subcommand_help(subcmd) {
+            println!("{}", h);
+            return ExitCode::SUCCESS;
+        }
+    }
+
+    match subcmd {
+        "check" => cli::check::cmd_check(sub_args),
+        "run" => cli::run_test::cmd_run(sub_args),
+        "test" => cli::run_test::cmd_test(sub_args),
+        "evolve" => cli::check::cmd_evolve(sub_args),
+        "modelcheck" => cli::check::cmd_modelcheck(sub_args),
+        sub @ ("serve" | "authority" | "worker" | "cluster-demo" | "agent") => {
+            delegate_companion_bin("taut-dist", Some(sub), sub_args)
+        }
+        "build" => cli::build::cmd_build_aot(sub_args),
+        "targets" => cli::build::cmd_targets(sub_args),
+        "build-wasm" => cli::build::cmd_build_wasm(sub_args),
+        "verify-proofs" => cli::check::cmd_verify_proofs(sub_args),
+        "audit-completeness" => cli::check::cmd_audit_completeness(sub_args),
+        "pkg" => cli::pkg::cmd_pkg(sub_args),
+        "cache" => cli::pkg::cmd_cache(sub_args),
+        "new" => cli::tools::cmd_new(sub_args),
+        "doc" => cli::doc::cmd_doc(sub_args),
+        "doctest" => doctest::cmd_doctest(sub_args),
+        "bench" => cli::run_test::cmd_bench(sub_args),
+        "llm" => delegate_companion_bin("taut-llm", None, sub_args),
+        "fmt" => cli::tools::cmd_fmt(sub_args),
+        "bindgen" => cli::bindgen::cmd_bindgen(sub_args),
         "lsp" => lsp::run_lsp_stdio(),
-        "-h" | "--help" | "help" => {
+        "-h" | "--help" => {
             print_usage();
             ExitCode::SUCCESS
         }
@@ -73,6 +107,183 @@ fn run_main() -> ExitCode {
             print_usage();
             ExitCode::from(2)
         }
+    }
+}
+
+fn has_help_flag(args: &[String]) -> bool {
+    for a in args {
+        if a == "--" {
+            break;
+        }
+        if a == "-h" || a == "--help" {
+            return true;
+        }
+    }
+    false
+}
+
+fn subcommand_help(subcmd: &str) -> Option<&'static str> {
+    match subcmd {
+        "check" => Some(
+            "taut check — Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver\n\n\
+             USAGE:\n  \
+               taut check <file.taut|pkg_dir|--workspace> [OPTIONS]\n\n\
+             OPTIONS:\n  \
+               --workspace                 Verify all members declared in workspace `taut.toml`\n  \
+               --verbose-std               List individual `std/` proof lines & functions (folded by default)\n  \
+               --profile-proofs            Show per-function L0/L1 proof and optimization breakdown\n  \
+               --json                      Emit full verification report as JSON\n  \
+               --format <text|json|sarif>  Select diagnostic output format\n  \
+               --emit-proofs <dir>         Export SMT-LIB2 + minimal-TCB kernel proof bundle\n  \
+               --export-lean4 <dir>        Export Lean 4 theorem obligations\n  \
+               --emit-repro-test <file>    Emit counterexample regression test on failure\n  \
+               --mir-verify                Run hybrid MIR CFG verifier alongside AST verifier\n  \
+               --strict-overflow           Fail closed on unproved signed integer overflows\n  \
+               -h, --help                  Print this help message",
+        ),
+        "build" => Some(
+            "taut build — Verify (Fail-Closed) & AOT-compile to native/cross/embedded/Wasm/polyglot artifacts\n\n\
+             USAGE:\n  \
+               taut build <file.taut|pkg_dir> [-o <out>] [OPTIONS]\n\n\
+             OPTIONS:\n  \
+               -o <path>                   Output binary, library, object, or `.wasm` path\n  \
+               --opt <O0|O1|O2|O3|Os|Oz>   Optimization level (default: O3)\n  \
+               --lib <static|shared|obj>   Build a C-ABI library (`--lib shared` hides internal runtime symbols)\n  \
+               --no-runtime                With `--lib static`, omit bundling `taut_rt` for multi-lib co-linking\n  \
+               --target <name|triple|json> Cross-compilation target (see `taut targets`)\n  \
+               --sysroot <dir>             Cross-compilation sysroot directory\n  \
+               --linker <ld>               Override linker (`-fuse-ld=<ld>`)\n  \
+               --size / --strip            Minimize binary size (`-Oz` + section GC) / strip symbols\n  \
+               --report-size               Print output artifact size breakdown\n  \
+               --checked-overflow          Trap on unproved signed integer overflow (default)\n  \
+               --unchecked-overflow        Disable checked-overflow traps\n  \
+               --validate-lowering         Run MIR -> LLVM IR QF_BV translation validation before clang\n  \
+               --emit-llvm <file.ll>       Save emitted LLVM IR\n  \
+               --emit-header <file.h>      Emit C99 header for `@ffi.export` symbols\n  \
+               --export <lang|all>         Generate polyglot bindings (python,node,swift,java,kotlin,cpp,rust,zig,go)\n  \
+               --export-dir <dir>          Output directory for `--export`\n  \
+               -g, --debug                 Emit DWARF debug info\n  \
+               -l <lib> / -L <dir>         Link extra native library / library search directory\n  \
+               --c-src <file.c>            Compile and link companion C/ObjC source file\n  \
+               -h, --help                  Print this help message",
+        ),
+        "run" => Some(
+            "taut run — Verify and execute `main()` via JIT, cached AOT, or pure MIR\n\n\
+             USAGE:\n  \
+               taut run [--backend auto|jit|aot|mir] <file.taut|pkg_dir> [-- <program-args...>]\n\n\
+             OPTIONS:\n  \
+               --backend <auto|jit|aot|mir>  Execution backend (default: auto)\n  \
+               -h, --help                    Print this help message",
+        ),
+        "test" => Some(
+            "taut test — Verify and execute `@test fn` suites with Perceus zero-leak checks\n\n\
+             USAGE:\n  \
+               taut test [file.taut|pkg_dir] [OPTIONS]\n\n\
+             OPTIONS:\n  \
+               --backend <auto|jit|aot|mir>  Execution backend (default: auto)\n  \
+               --filter <substr>             Run only tests whose name contains `<substr>`\n  \
+               -r, --recursive               Discover and run tests recursively\n  \
+               --no-leak-check               Skip per-test Perceus `live_objects == 0` assertion\n  \
+               -h, --help                    Print this help message",
+        ),
+        "fmt" => Some(
+            "taut fmt — Format Taut source files or directories with canonical indentation\n\n\
+             USAGE:\n  \
+               taut fmt <file-or-dir>... [--check]\n\n\
+             OPTIONS:\n  \
+               --check                     Verify formatting without modifying files (exit 1 on diff)\n  \
+               -h, --help                  Print this help message",
+        ),
+        "audit-completeness" => Some(
+            "taut audit-completeness — Exhaustive AST×layer & Scalar×Op completeness scorecard\n\n\
+             USAGE:\n  \
+               taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>] [--deep [--seed <u64>] [--cases <N>]]\n\n\
+             OPTIONS:\n  \
+               --json                      Emit scorecard as JSON\n  \
+               --write-doc <md>            Write generated matrix markdown to `<md>`\n  \
+               --check-doc <md>            Fail if `<md>` is out of sync with live compiler matrix\n  \
+               --deep                      Run seeded differential fuzz/parity suite\n  \
+               -h, --help                  Print this help message",
+        ),
+        "verify-proofs" => Some(
+            "taut verify-proofs — Independently audit exported proof certificates\n\n\
+             USAGE:\n  \
+               taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]\n\n\
+             OPTIONS:\n  \
+               --solver <kind>             Audit backend (default: auto)\n  \
+               -h, --help                  Print this help message",
+        ),
+        "modelcheck" => Some(
+            "taut modelcheck — Run L2-b protocol safety/liveness checker & TLA+/Quint exporter\n\n\
+             USAGE:\n  \
+               taut modelcheck [file.taut] [--backend rust|tla|quint] [--export-tla <dir>] [--export-quint <dir>] [--replay <trace.jsonl>] [--json]",
+        ),
+        "evolve" => Some(
+            "taut evolve — Verify schema evolution compatibility & generate Expand-Contract SQL\n\n\
+             USAGE:\n  \
+               taut evolve check <v1.taut> <v2.taut> [--lock <file>] [--emit-migration <sql>] [--json]",
+        ),
+        "pkg" => Some(
+            "taut pkg — Manage `taut.toml`, `taut.lock` SHA-256 ledger, git/registry deps & publishing\n\n\
+             USAGE:\n  \
+               taut pkg <init|lock|verify|tree|add|sync|publish|search> [args...]",
+        ),
+        "cache" => Some(
+            "taut cache — Inspect or prune the global build/verify/SMT disk cache\n\n\
+             USAGE:\n  \
+               taut cache <dir|status|gc|clean> [--max-mb N] [--keep-versions K] [--max-age-days D]",
+        ),
+        "new" => Some(
+            "taut new — Scaffold a new verified Taut project\n\n\
+             USAGE:\n  \
+               taut new <name> [--template cli|lib|web|gpui|game|openui-web|tui|gpu]",
+        ),
+        "doc" => Some(
+            "taut doc — Generate Markdown & HTML API reference from verified AST\n\n\
+             USAGE:\n  \
+               taut doc <file_or_dir> [-o <dir>] [--format md|html|both]",
+        ),
+        "doctest" => Some(
+            "taut doctest — Extract, verify, and run Taut code blocks in Markdown & HTML docs\n\n\
+             USAGE:\n  \
+               taut doctest <file_or_dir>... [--check-only] [--verbose]",
+        ),
+        "bench" => Some(
+            "taut bench — Compile with LLVM -O3 and run timed benchmark iterations\n\n\
+             USAGE:\n  \
+               taut bench <file.taut> [--iters <N>]",
+        ),
+        "bindgen" => Some(
+            "taut bindgen — Generate verified Taut FFI bindings from C headers via Clang AST\n\n\
+             USAGE:\n  \
+               taut bindgen <header.h> [-o <out.taut>] [-I <dir>] [-D <MACRO>] [--lib <name>]",
+        ),
+        "targets" => Some(
+            "taut targets — List built-in cross-compilation targets (OS/arch/mobile/Wasm/embedded MCUs)\n\n\
+             USAGE:\n  \
+               taut targets",
+        ),
+        "build-wasm" => Some(
+            "taut build-wasm — Compile declarative `.taut` view/pacing module to WebAssembly store\n\n\
+             USAGE:\n  \
+               taut build-wasm <app.taut> [-o <out.wasm>]",
+        ),
+        "lsp" => Some(
+            "taut lsp — Run Language Server Protocol (JSON-RPC 2.0 over stdio)\n\n\
+             USAGE:\n  \
+               taut lsp",
+        ),
+        "llm" => Some(
+            "taut llm — Run streaming GGUF LLM CLI or OpenAI `/v1/chat/completions` SSE server\n\n\
+             USAGE:\n  \
+               taut llm <model.gguf> [--chat \"...\"] [--serve 127.0.0.1:8080] [--max-vram-gb N] [--ctx 4096]",
+        ),
+        "serve" | "authority" | "worker" | "cluster-demo" | "agent" => Some(
+            "taut serve|authority|worker|cluster-demo|agent — Distributed runtime & Fenced Authority/Worker CLI\n\n\
+             USAGE:\n  \
+               taut <serve|authority|worker|cluster-demo|agent> [args...]",
+        ),
+        _ => None,
     }
 }
 
@@ -115,7 +326,7 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut> [--json] [--profile-proofs] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
+  taut check <file.taut> [--json] [--profile-proofs] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
@@ -125,7 +336,7 @@ USAGE:
                                                   Verify and execute `main()` via JIT, cached AOT, or pure MIR
   taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--filter <substr>] [-r|--recursive] [--no-leak-check]
                                                   Verify and run `@test fn` tests with per-test Perceus zero-leak checks
-  taut build <file.taut> -o <out> [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj]
+  taut build <file.taut> -o <out> [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj] [--no-runtime]
         [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--validate-lowering] [--emit-header <h>] [--emit-llvm <ll>]
         [--export python|node|swift|java|kotlin|cpp|rust|zig|go|all] [--export-dir <dir>]
         [--emit-python <dir>] [--emit-napi <dir>] [--emit-cpp <hpp>] [--emit-jni <c>] [--emit-java <java>]

@@ -31,7 +31,7 @@ pub use checker_builtins::{
     is_firewalled_std_intrinsic, std_intrinsic_replacement_hint,
 };
 pub use db::{
-    IncrementalDb, QueryStats, check_program_cached_on_disk,
+    IncrementalDb, QueryStats, canonical_std_rel_path, check_program_cached_on_disk,
     check_program_protocols_cached_on_disk, program_full_hash, program_signature_hash,
 };
 pub use gpu_graph::{GpuFusionPlan, GpuGraphNode, GpuGraphPlan};

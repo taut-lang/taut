@@ -85,6 +85,10 @@ pub struct TautManifest {
     pub publish_registries: Vec<String>,
     /// Optional extra relative file paths to bundle during `taut pkg publish`.
     pub include: Vec<String>,
+    /// Optional minimum required `taut` compiler SemVer (`min_taut_version = "0.4.0"`).
+    pub min_taut_version: Option<String>,
+    /// Optional exact pinned `taut` compiler SemVer (`taut_version = "0.4.0"`).
+    pub taut_version: Option<String>,
     pub dependencies: BTreeMap<String, DepSpec>,
     /// Named private/public registries declared under `[registries.<name>]`.
     pub registries: BTreeMap<String, RegistryConfig>,
@@ -104,6 +108,7 @@ impl TautManifest {
         enum Section {
             Root,
             Module,
+            Toolchain,
             Workspace,
             Configuration,
             Registry(String),
@@ -144,6 +149,8 @@ impl TautManifest {
                 let header = line[1..line.len() - 1].trim();
                 if header == "module" || header == "package" {
                     sec = Section::Module;
+                } else if header == "toolchain" {
+                    sec = Section::Toolchain;
                 } else if header == "workspace" {
                     sec = Section::Workspace;
                 } else if header == "configuration" || header == "config" {
@@ -188,6 +195,29 @@ impl TautManifest {
                     }
                     "include" => {
                         manifest.include = parse_toml_str_array(v_trimmed);
+                    }
+                    "min_taut_version" => {
+                        if !val.is_empty() {
+                            manifest.min_taut_version = Some(val);
+                        }
+                    }
+                    "taut_version" => {
+                        if !val.is_empty() {
+                            manifest.taut_version = Some(val);
+                        }
+                    }
+                    _ => {}
+                },
+                Section::Toolchain => match key {
+                    "min_taut_version" | "min_version" => {
+                        if !val.is_empty() {
+                            manifest.min_taut_version = Some(val);
+                        }
+                    }
+                    "taut_version" | "version" => {
+                        if !val.is_empty() {
+                            manifest.taut_version = Some(val);
+                        }
                     }
                     _ => {}
                 },
@@ -253,7 +283,61 @@ impl TautManifest {
         let src = fs::read_to_string(&toml_path)
             .map_err(|e| format!("failed to read `{}`: {}", toml_path.display(), e))?;
         let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        Ok(Some(Self::parse(&src, canon_dir)?))
+        let manifest = Self::parse(&src, canon_dir)?;
+        manifest.check_toolchain_version(env!("CARGO_PKG_VERSION"))?;
+        Ok(Some(manifest))
+    }
+
+    /// Fail-closed SemVer verification of `min_taut_version` and `taut_version` declared in `taut.toml`.
+    pub fn check_toolchain_version(&self, current_ver: &str) -> Result<(), String> {
+        fn parse_semver3(s: &str) -> Option<(u64, u64, u64)> {
+            let core = s.trim().trim_start_matches('v').split('-').next()?;
+            let mut parts = core.split('.');
+            let maj = parts.next()?.parse::<u64>().ok()?;
+            let min = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+            let pat = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            Some((maj, min, pat))
+        }
+        let cur = parse_semver3(current_ver)
+            .ok_or_else(|| format!("invalid current taut version `{}`", current_ver))?;
+        if let Some(ref req) = self.min_taut_version {
+            let min_v = parse_semver3(req).ok_or_else(|| {
+                format!(
+                    "`{}/taut.toml`: invalid `min_taut_version = \"{}\"` (expected SemVer e.g. `0.4.0`)",
+                    self.root_dir.display(),
+                    req
+                )
+            })?;
+            if cur < min_v {
+                return Err(format!(
+                    "`{}/taut.toml` requires `taut >= {}` (`min_taut_version`), but active toolchain is `taut {}`",
+                    self.root_dir.display(),
+                    req,
+                    current_ver
+                ));
+            }
+        }
+        if let Some(ref pinned) = self.taut_version {
+            let pin_v = parse_semver3(pinned).ok_or_else(|| {
+                format!(
+                    "`{}/taut.toml`: invalid `taut_version = \"{}\"` (expected SemVer e.g. `0.4.0`)",
+                    self.root_dir.display(),
+                    pinned
+                )
+            })?;
+            if cur != pin_v {
+                return Err(format!(
+                    "`{}/taut.toml` pins exact toolchain `taut_version = \"{}\"` , but active toolchain is `taut {}`",
+                    self.root_dir.display(),
+                    pinned,
+                    current_ver
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Resolves a named registry alias (from `[registries.<alias>]`) or returns the raw URL/path.
@@ -1141,6 +1225,57 @@ git = "https://oauth2:glpat-secret999@gitlab.example.com/team/priv.git"
             .collect();
         assert!(fns.contains(&("triple", 6)), "expected triple at line 6, got {:?}", fns);
         assert!(fns.contains(&("main", 9)), "expected main at line 9, got {:?}", fns);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn kova_p1_taut_toml_toolchain_version_lock() {
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_ver_lock_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Satisfied min_taut_version & taut_version
+        let cur = env!("CARGO_PKG_VERSION");
+        let ok_toml = format!(
+            "[package]\nname = \"kova_ok\"\nversion = \"0.1.0\"\nmin_taut_version = \"0.4.0\"\ntaut_version = \"{}\"\n",
+            cur
+        );
+        std::fs::write(tmp.join("taut.toml"), &ok_toml).unwrap();
+        let m = TautManifest::load_from_dir(&tmp)
+            .expect("matching version lock must load")
+            .expect("manifest present");
+        assert_eq!(m.min_taut_version.as_deref(), Some("0.4.0"));
+        assert_eq!(m.taut_version.as_deref(), Some(cur));
+
+        // 2. Unsatisfied min_taut_version -> fail closed!
+        std::fs::write(
+            tmp.join("taut.toml"),
+            "[package]\nname = \"kova_future\"\nversion = \"0.1.0\"\nmin_taut_version = \"99.0.0\"\n",
+        )
+        .unwrap();
+        let err_min = TautManifest::load_from_dir(&tmp).unwrap_err();
+        assert!(
+            err_min.contains("min_taut_version") && err_min.contains("99.0.0"),
+            "unexpected min_taut_version error: {}",
+            err_min
+        );
+
+        // 3. Mismatched exact taut_version -> fail closed!
+        std::fs::write(
+            tmp.join("taut.toml"),
+            "[toolchain]\ntaut_version = \"0.2.0\"\n",
+        )
+        .unwrap();
+        let err_pin = TautManifest::load_from_dir(&tmp).unwrap_err();
+        assert!(
+            err_pin.contains("taut_version") && err_pin.contains("0.2.0"),
+            "unexpected taut_version error: {}",
+            err_pin
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -426,6 +426,43 @@ impl VerifiedHir {
         out
     }
 
+    /// Remaps `old_fid -> new_fid` on all spans inside this item-local HIR delta so cached `std/`
+    /// items can be safely re-anchored into programs with different `file_id` assignments.
+    pub fn remap_file_id(&mut self, old_fid: u32, new_fid: u32) {
+        if old_fid == new_fid {
+            return;
+        }
+        let fix = |sp: &mut Span| {
+            if sp.file_id == old_fid {
+                sp.file_id = new_fid;
+            }
+        };
+        for op in self.index_ops.values_mut() {
+            fix(&mut op.span);
+            if let IndexTargetKind::UserImpl { method_def_span: Some(ref mut ds), .. } = op.kind {
+                fix(ds);
+            }
+        }
+        for op in self.index_assigns.values_mut() {
+            fix(&mut op.span);
+            if let IndexAssignKind::UserImpl { set_method_def_span: Some(ref mut ds), .. } = op.kind {
+                fix(ds);
+            }
+        }
+        for mc in self.method_calls.values_mut() {
+            fix(&mut mc.span);
+            if let Some(ref mut ds) = mc.method_def_span {
+                fix(ds);
+            }
+        }
+        for gc in self.generic_calls.values_mut() {
+            fix(&mut gc.span);
+            if let Some(ref mut ds) = gc.callee_def_span {
+                fix(ds);
+            }
+        }
+    }
+
     pub fn reanchor_from_ordinals(&self, live_ids: &[NodeId]) -> Option<VerifiedHir> {
         let mut out = VerifiedHir {
             ghost_plan: self.ghost_plan.clone(),

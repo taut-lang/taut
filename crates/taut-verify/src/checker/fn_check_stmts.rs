@@ -759,7 +759,7 @@ impl CheckerCtx {
                     let mut mutated = cond_muts.clone();
                     self.collect_mutated_targets_in_block(body, var_types, &mut mutated);
                     let auto_invariants = if cond_muts.is_empty() {
-                        self.synthesize_canonical_loop_invariants(cond, body, &mutated, env)
+                        self.synthesize_canonical_loop_invariants(cond, body, &mutated, env, var_types)
                     } else {
                         Vec::new()
                     };
@@ -923,6 +923,25 @@ impl CheckerCtx {
                     }
                 }
                 Stmt::Expr { expr, is_discard, span } => {
+                    // Snapshot pre-call length for OOP `xs.push(v)` on `List[T]` / `Bytes` so
+                    // straight-line pushes advance `__len__<xs>` by `+ 1` identically to `xs = push(xs, v)`!
+                    let oop_push_target: Option<(String, AbsInt)> = if let ExprKind::Call { callee, args } = &expr.kind
+                        && args.len() == 1
+                        && args[0].name.is_none()
+                        && let ExprKind::Field { target, field } = &callee.kind
+                        && field == "push"
+                        && let ExprKind::Ident(xs) = &target.kind
+                        && var_types.get(xs).is_some_and(|ty| {
+                            matches!(
+                                self.resolve_base_type(ty),
+                                TypeExpr::Named { name, .. } if name == "List" || name == "Bytes"
+                            )
+                        })
+                    {
+                        Some((xs.clone(), env.get_int(&format!("__len__{}", xs))))
+                    } else {
+                        None
+                    };
                     self.check_expr(
                         expr,
                         cur_fn,
@@ -934,6 +953,49 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
+                    if let Some((vname, old_list_len)) = oop_push_target {
+                        let lk = format!("__len__{}", vname);
+                        env.set_int(
+                            lk.clone(),
+                            AbsInt::top().refine_interval(old_list_len.interval.add(Interval::exact(1))),
+                        );
+                        let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                        smt_int_vars.insert(lk.clone());
+                        smt_int_vars.insert(prev_l.clone());
+                        rename_ident_in_premises(smt_premises, &lk, &prev_l);
+                        smt_premises.push((
+                            Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Eq,
+                                    left: Box::new(Expr {
+                                        kind: ExprKind::Ident(lk.clone()),
+                                        span: *span,
+                                        id: Default::default(),
+                                    }),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Binary {
+                                            op: BinOp::Add,
+                                            left: Box::new(Expr {
+                                                kind: ExprKind::Ident(prev_l),
+                                                span: *span,
+                                                id: Default::default(),
+                                            }),
+                                            right: Box::new(Expr {
+                                                kind: ExprKind::Int(1),
+                                                span: *span,
+                                                id: Default::default(),
+                                            }),
+                                        },
+                                        span: *span,
+                                        id: Default::default(),
+                                    }),
+                                },
+                                span: *span,
+                                id: Default::default(),
+                            },
+                            BTreeMap::new(),
+                        ));
+                    }
                     if !*is_discard {
                         self.check_unused_must_use_expr(expr, &cur_fn.name, var_types, *span);
                     }
@@ -1282,6 +1344,17 @@ impl CheckerCtx {
                         } else {
                             None
                         };
+                    // Snapshot unit-step `for _ in 0..n` push-length postconditions BEFORE widening!
+                    let for_push_posts: Vec<Expr> = if step.is_none()
+                        && let Some((_, ref eff_end, ref start_abs, _)) = range_bounds_snap
+                        && start_abs.interval.min == 0
+                        && start_abs.interval.max == 0
+                        && !matches!(&eff_end.kind, ExprKind::Ident(s) if s.starts_with("__for_hi_"))
+                    {
+                        self.synthesize_for_range_push_postconditions(body, eff_end, env, var_types, *span)
+                    } else {
+                        Vec::new()
+                    };
                     // 2. Now soundly widen all targets mutated inside `body` for both loop entry and post-loop exit!
                     self.widen_mutated_targets(&mutated, env, smt_int_vars, smt_premises, var_types);
                     let mut body_env = env.clone();
@@ -1672,6 +1745,10 @@ impl CheckerCtx {
                             env,
                             smt_premises,
                         );
+                    }
+                    for post in &for_push_posts {
+                        env.assume_expr(post, None);
+                        smt_premises.push((post.clone(), BTreeMap::new()));
                     }
                 }
                 Stmt::Defer { body, .. } => {
