@@ -17,7 +17,7 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T) {
     var hole = 0
     // Phase 1 (Floyd bottom-up descent): branchless 4-child tournament straight to leaf
     while hole * 4 + 4 < n
-    invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n
     {
         let c0 = hole * 4 + 1
         let v0 = data[c0]
@@ -78,7 +78,7 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T) {
     }
     // Phase 2: sift `val` up from leaf (expected ~0.33 steps in a 4-ary heap!)
     while hole > 0
-    invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n
     {
         let parent = (hole - 1) / 4
         let pval = data[parent]
@@ -99,7 +99,7 @@ pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int) {
     var hole = start
     let val = data[hole]
     while hole * 4 + 4 < n
-    invariant start <= hole && hole < n
+        invariant start <= hole && hole < n
     {
         let c0 = hole * 4 + 1
         let v0 = data[c0]
@@ -171,7 +171,7 @@ pure fn heap_sift_up_min[T ops.Ord](inout data List[T], item T) {
         return
     }
     while hole > 0
-    invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n
     {
         let parent = (hole - 1) / 4
         let pval = data[parent]
@@ -191,7 +191,7 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T) {
     }
     var hole = 0
     while hole * 4 + 4 < n
-    invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n
     {
         let c0 = hole * 4 + 1
         let v0 = data[c0]
@@ -250,7 +250,7 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T) {
         hole = next_hole
     }
     while hole > 0
-    invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n
     {
         let parent = (hole - 1) / 4
         let pval = data[parent]
@@ -271,7 +271,7 @@ pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int) {
     var hole = start
     let val = data[hole]
     while hole * 4 + 4 < n
-    invariant start <= hole && hole < n
+        invariant start <= hole && hole < n
     {
         let c0 = hole * 4 + 1
         let v0 = data[c0]
@@ -343,7 +343,7 @@ pure fn heap_sift_up_max[T ops.Ord](inout data List[T], item T) {
         return
     }
     while hole > 0
-    invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n
     {
         let parent = (hole - 1) / 4
         let pval = data[parent]

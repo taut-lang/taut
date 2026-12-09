@@ -345,10 +345,22 @@ pure fn decode_huff(inout br BitReader, tbl HuffTable) Result[Int, Text] {
 pure fn fixed_lit_table() Result[HuffTable, Text] {
     var lens = list_filled(288, 0)
     var i = 0
-    while i <= 143 { lens[i] = 8; i += 1 }
-    while i <= 255 { lens[i] = 9; i += 1 }
-    while i <= 279 { lens[i] = 7; i += 1 }
-    while i <= 287 { lens[i] = 8; i += 1 }
+    while i <= 143 {
+        lens[i] = 8
+        i += 1
+    }
+    while i <= 255 {
+        lens[i] = 9
+        i += 1
+    }
+    while i <= 279 {
+        lens[i] = 7
+        i += 1
+    }
+    while i <= 287 {
+        lens[i] = 8
+        i += 1
+    }
     build_huff_table(lens)
 }
 

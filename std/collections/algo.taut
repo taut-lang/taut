@@ -33,7 +33,11 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) {
     if m == 2 {
         var a = xs[lo]
         var b = xs[lo + 1]
-        if b.cmp(a) < 0 { let t = a; a = b; b = t }
+        if b.cmp(a) < 0 {
+            let t = a
+            a = b
+            b = t
+        }
         xs[lo] = a
         xs[lo + 1] = b
         return
@@ -42,9 +46,21 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) {
         var a = xs[lo]
         var b = xs[lo + 1]
         var c = xs[lo + 2]
-        if b.cmp(a) < 0 { let t = a; a = b; b = t }
-        if c.cmp(a) < 0 { let t = a; a = c; c = t }
-        if c.cmp(b) < 0 { let t = b; b = c; c = t }
+        if b.cmp(a) < 0 {
+            let t = a
+            a = b
+            b = t
+        }
+        if c.cmp(a) < 0 {
+            let t = a
+            a = c
+            c = t
+        }
+        if c.cmp(b) < 0 {
+            let t = b
+            b = c
+            c = t
+        }
         xs[lo] = a
         xs[lo + 1] = b
         xs[lo + 2] = c
@@ -55,11 +71,31 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) {
         var b = xs[lo + 1]
         var c = xs[lo + 2]
         var d = xs[lo + 3]
-        if b.cmp(a) < 0 { let t = a; a = b; b = t }
-        if d.cmp(c) < 0 { let t = c; c = d; d = t }
-        if c.cmp(a) < 0 { let t = a; a = c; c = t }
-        if d.cmp(b) < 0 { let t = b; b = d; d = t }
-        if c.cmp(b) < 0 { let t = b; b = c; c = t }
+        if b.cmp(a) < 0 {
+            let t = a
+            a = b
+            b = t
+        }
+        if d.cmp(c) < 0 {
+            let t = c
+            c = d
+            d = t
+        }
+        if c.cmp(a) < 0 {
+            let t = a
+            a = c
+            c = t
+        }
+        if d.cmp(b) < 0 {
+            let t = b
+            b = d
+            d = t
+        }
+        if c.cmp(b) < 0 {
+            let t = b
+            b = c
+            c = t
+        }
         xs[lo] = a
         xs[lo + 1] = b
         xs[lo + 2] = c
@@ -73,15 +109,51 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) {
         var x2 = xs[lo + 2]
         var x3 = xs[lo + 3]
         var x4 = xs[lo + 4]
-        if x1.cmp(x0) < 0 { let t = x0; x0 = x1; x1 = t }
-        if x4.cmp(x3) < 0 { let t = x3; x3 = x4; x4 = t }
-        if x4.cmp(x2) < 0 { let t = x2; x2 = x4; x4 = t }
-        if x3.cmp(x2) < 0 { let t = x2; x2 = x3; x3 = t }
-        if x4.cmp(x1) < 0 { let t = x1; x1 = x4; x4 = t }
-        if x3.cmp(x0) < 0 { let t = x0; x0 = x3; x3 = t }
-        if x2.cmp(x0) < 0 { let t = x0; x0 = x2; x2 = t }
-        if x3.cmp(x1) < 0 { let t = x1; x1 = x3; x3 = t }
-        if x2.cmp(x1) < 0 { let t = x1; x1 = x2; x2 = t }
+        if x1.cmp(x0) < 0 {
+            let t = x0
+            x0 = x1
+            x1 = t
+        }
+        if x4.cmp(x3) < 0 {
+            let t = x3
+            x3 = x4
+            x4 = t
+        }
+        if x4.cmp(x2) < 0 {
+            let t = x2
+            x2 = x4
+            x4 = t
+        }
+        if x3.cmp(x2) < 0 {
+            let t = x2
+            x2 = x3
+            x3 = t
+        }
+        if x4.cmp(x1) < 0 {
+            let t = x1
+            x1 = x4
+            x4 = t
+        }
+        if x3.cmp(x0) < 0 {
+            let t = x0
+            x0 = x3
+            x3 = t
+        }
+        if x2.cmp(x0) < 0 {
+            let t = x0
+            x0 = x2
+            x2 = t
+        }
+        if x3.cmp(x1) < 0 {
+            let t = x1
+            x1 = x3
+            x3 = t
+        }
+        if x2.cmp(x1) < 0 {
+            let t = x1
+            x1 = x2
+            x2 = t
+        }
         xs[lo] = x0
         xs[lo + 1] = x1
         xs[lo + 2] = x2
@@ -97,18 +169,66 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) {
         var x3 = xs[lo + 3]
         var x4 = xs[lo + 4]
         var x5 = xs[lo + 5]
-        if x2.cmp(x1) < 0 { let t = x1; x1 = x2; x2 = t }
-        if x5.cmp(x4) < 0 { let t = x4; x4 = x5; x5 = t }
-        if x2.cmp(x0) < 0 { let t = x0; x0 = x2; x2 = t }
-        if x5.cmp(x3) < 0 { let t = x3; x3 = x5; x5 = t }
-        if x1.cmp(x0) < 0 { let t = x0; x0 = x1; x1 = t }
-        if x4.cmp(x3) < 0 { let t = x3; x3 = x4; x4 = t }
-        if x5.cmp(x2) < 0 { let t = x2; x2 = x5; x5 = t }
-        if x3.cmp(x0) < 0 { let t = x0; x0 = x3; x3 = t }
-        if x4.cmp(x1) < 0 { let t = x1; x1 = x4; x4 = t }
-        if x4.cmp(x2) < 0 { let t = x2; x2 = x4; x4 = t }
-        if x3.cmp(x1) < 0 { let t = x1; x1 = x3; x3 = t }
-        if x3.cmp(x2) < 0 { let t = x2; x2 = x3; x3 = t }
+        if x2.cmp(x1) < 0 {
+            let t = x1
+            x1 = x2
+            x2 = t
+        }
+        if x5.cmp(x4) < 0 {
+            let t = x4
+            x4 = x5
+            x5 = t
+        }
+        if x2.cmp(x0) < 0 {
+            let t = x0
+            x0 = x2
+            x2 = t
+        }
+        if x5.cmp(x3) < 0 {
+            let t = x3
+            x3 = x5
+            x5 = t
+        }
+        if x1.cmp(x0) < 0 {
+            let t = x0
+            x0 = x1
+            x1 = t
+        }
+        if x4.cmp(x3) < 0 {
+            let t = x3
+            x3 = x4
+            x4 = t
+        }
+        if x5.cmp(x2) < 0 {
+            let t = x2
+            x2 = x5
+            x5 = t
+        }
+        if x3.cmp(x0) < 0 {
+            let t = x0
+            x0 = x3
+            x3 = t
+        }
+        if x4.cmp(x1) < 0 {
+            let t = x1
+            x1 = x4
+            x4 = t
+        }
+        if x4.cmp(x2) < 0 {
+            let t = x2
+            x2 = x4
+            x4 = t
+        }
+        if x3.cmp(x1) < 0 {
+            let t = x1
+            x1 = x3
+            x3 = t
+        }
+        if x3.cmp(x2) < 0 {
+            let t = x2
+            x2 = x3
+            x3 = t
+        }
         xs[lo] = x0
         xs[lo + 1] = x1
         xs[lo + 2] = x2
@@ -126,22 +246,86 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) {
         var x4 = xs[lo + 4]
         var x5 = xs[lo + 5]
         var x6 = xs[lo + 6]
-        if x2.cmp(x1) < 0 { let t = x1; x1 = x2; x2 = t }
-        if x4.cmp(x3) < 0 { let t = x3; x3 = x4; x4 = t }
-        if x6.cmp(x5) < 0 { let t = x5; x5 = x6; x6 = t }
-        if x2.cmp(x0) < 0 { let t = x0; x0 = x2; x2 = t }
-        if x5.cmp(x3) < 0 { let t = x3; x3 = x5; x5 = t }
-        if x6.cmp(x4) < 0 { let t = x4; x4 = x6; x6 = t }
-        if x1.cmp(x0) < 0 { let t = x0; x0 = x1; x1 = t }
-        if x5.cmp(x4) < 0 { let t = x4; x4 = x5; x5 = t }
-        if x6.cmp(x2) < 0 { let t = x2; x2 = x6; x6 = t }
-        if x4.cmp(x0) < 0 { let t = x0; x0 = x4; x4 = t }
-        if x5.cmp(x1) < 0 { let t = x1; x1 = x5; x5 = t }
-        if x3.cmp(x0) < 0 { let t = x0; x0 = x3; x3 = t }
-        if x5.cmp(x2) < 0 { let t = x2; x2 = x5; x5 = t }
-        if x3.cmp(x1) < 0 { let t = x1; x1 = x3; x3 = t }
-        if x4.cmp(x2) < 0 { let t = x2; x2 = x4; x4 = t }
-        if x3.cmp(x2) < 0 { let t = x2; x2 = x3; x3 = t }
+        if x2.cmp(x1) < 0 {
+            let t = x1
+            x1 = x2
+            x2 = t
+        }
+        if x4.cmp(x3) < 0 {
+            let t = x3
+            x3 = x4
+            x4 = t
+        }
+        if x6.cmp(x5) < 0 {
+            let t = x5
+            x5 = x6
+            x6 = t
+        }
+        if x2.cmp(x0) < 0 {
+            let t = x0
+            x0 = x2
+            x2 = t
+        }
+        if x5.cmp(x3) < 0 {
+            let t = x3
+            x3 = x5
+            x5 = t
+        }
+        if x6.cmp(x4) < 0 {
+            let t = x4
+            x4 = x6
+            x6 = t
+        }
+        if x1.cmp(x0) < 0 {
+            let t = x0
+            x0 = x1
+            x1 = t
+        }
+        if x5.cmp(x4) < 0 {
+            let t = x4
+            x4 = x5
+            x5 = t
+        }
+        if x6.cmp(x2) < 0 {
+            let t = x2
+            x2 = x6
+            x6 = t
+        }
+        if x4.cmp(x0) < 0 {
+            let t = x0
+            x0 = x4
+            x4 = t
+        }
+        if x5.cmp(x1) < 0 {
+            let t = x1
+            x1 = x5
+            x5 = t
+        }
+        if x3.cmp(x0) < 0 {
+            let t = x0
+            x0 = x3
+            x3 = t
+        }
+        if x5.cmp(x2) < 0 {
+            let t = x2
+            x2 = x5
+            x5 = t
+        }
+        if x3.cmp(x1) < 0 {
+            let t = x1
+            x1 = x3
+            x3 = t
+        }
+        if x4.cmp(x2) < 0 {
+            let t = x2
+            x2 = x4
+            x4 = t
+        }
+        if x3.cmp(x2) < 0 {
+            let t = x2
+            x2 = x3
+            x3 = t
+        }
         xs[lo] = x0
         xs[lo + 1] = x1
         xs[lo + 2] = x2
@@ -160,25 +344,101 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) {
     var x5 = xs[lo + 5]
     var x6 = xs[lo + 6]
     var x7 = xs[lo + 7]
-    if x1.cmp(x0) < 0 { let t = x0; x0 = x1; x1 = t }
-    if x3.cmp(x2) < 0 { let t = x2; x2 = x3; x3 = t }
-    if x5.cmp(x4) < 0 { let t = x4; x4 = x5; x5 = t }
-    if x7.cmp(x6) < 0 { let t = x6; x6 = x7; x7 = t }
-    if x2.cmp(x0) < 0 { let t = x0; x0 = x2; x2 = t }
-    if x3.cmp(x1) < 0 { let t = x1; x1 = x3; x3 = t }
-    if x6.cmp(x4) < 0 { let t = x4; x4 = x6; x6 = t }
-    if x7.cmp(x5) < 0 { let t = x5; x5 = x7; x7 = t }
-    if x2.cmp(x1) < 0 { let t = x1; x1 = x2; x2 = t }
-    if x6.cmp(x5) < 0 { let t = x5; x5 = x6; x6 = t }
-    if x4.cmp(x0) < 0 { let t = x0; x0 = x4; x4 = t }
-    if x7.cmp(x3) < 0 { let t = x3; x3 = x7; x7 = t }
-    if x5.cmp(x1) < 0 { let t = x1; x1 = x5; x5 = t }
-    if x6.cmp(x2) < 0 { let t = x2; x2 = x6; x6 = t }
-    if x4.cmp(x1) < 0 { let t = x1; x1 = x4; x4 = t }
-    if x6.cmp(x3) < 0 { let t = x3; x3 = x6; x6 = t }
-    if x4.cmp(x2) < 0 { let t = x2; x2 = x4; x4 = t }
-    if x5.cmp(x3) < 0 { let t = x3; x3 = x5; x5 = t }
-    if x4.cmp(x3) < 0 { let t = x3; x3 = x4; x4 = t }
+    if x1.cmp(x0) < 0 {
+        let t = x0
+        x0 = x1
+        x1 = t
+    }
+    if x3.cmp(x2) < 0 {
+        let t = x2
+        x2 = x3
+        x3 = t
+    }
+    if x5.cmp(x4) < 0 {
+        let t = x4
+        x4 = x5
+        x5 = t
+    }
+    if x7.cmp(x6) < 0 {
+        let t = x6
+        x6 = x7
+        x7 = t
+    }
+    if x2.cmp(x0) < 0 {
+        let t = x0
+        x0 = x2
+        x2 = t
+    }
+    if x3.cmp(x1) < 0 {
+        let t = x1
+        x1 = x3
+        x3 = t
+    }
+    if x6.cmp(x4) < 0 {
+        let t = x4
+        x4 = x6
+        x6 = t
+    }
+    if x7.cmp(x5) < 0 {
+        let t = x5
+        x5 = x7
+        x7 = t
+    }
+    if x2.cmp(x1) < 0 {
+        let t = x1
+        x1 = x2
+        x2 = t
+    }
+    if x6.cmp(x5) < 0 {
+        let t = x5
+        x5 = x6
+        x6 = t
+    }
+    if x4.cmp(x0) < 0 {
+        let t = x0
+        x0 = x4
+        x4 = t
+    }
+    if x7.cmp(x3) < 0 {
+        let t = x3
+        x3 = x7
+        x7 = t
+    }
+    if x5.cmp(x1) < 0 {
+        let t = x1
+        x1 = x5
+        x5 = t
+    }
+    if x6.cmp(x2) < 0 {
+        let t = x2
+        x2 = x6
+        x6 = t
+    }
+    if x4.cmp(x1) < 0 {
+        let t = x1
+        x1 = x4
+        x4 = t
+    }
+    if x6.cmp(x3) < 0 {
+        let t = x3
+        x3 = x6
+        x6 = t
+    }
+    if x4.cmp(x2) < 0 {
+        let t = x2
+        x2 = x4
+        x4 = t
+    }
+    if x5.cmp(x3) < 0 {
+        let t = x3
+        x3 = x5
+        x5 = t
+    }
+    if x4.cmp(x3) < 0 {
+        let t = x3
+        x3 = x4
+        x4 = t
+    }
     xs[lo] = x0
     xs[lo + 1] = x1
     xs[lo + 2] = x2
@@ -189,12 +449,12 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) {
     xs[lo + 7] = x7
     var i = lo + 8
     while i <= hi
-    invariant lo + 8 <= i && i <= hi + 1
+        invariant lo + 8 <= i && i <= hi + 1
     {
         let key = xs[i]
         var j = i - 1
         while j >= lo
-        invariant lo - 1 <= j && j < i
+            invariant lo - 1 <= j && j < i
         {
             let cur = xs[j]
             if cur.cmp(key) <= 0 {
@@ -318,7 +578,7 @@ pure fn pdq_partition_block[T ops.Ord](
     var lt = lo
     var i = lo + 1
     while i <= hi
-    invariant lo <= lt && lt < i && i <= hi + 1
+        invariant lo <= lt && lt < i && i <= hi + 1
     {
         let v = xs[i]
         if v.cmp(pivot) >= 0 {
@@ -330,7 +590,7 @@ pure fn pdq_partition_block[T ops.Ord](
     }
     var j = i
     while j <= hi
-    invariant i <= j && j <= hi + 1
+        invariant i <= j && j <= hi + 1
     {
         if xs[j].cmp(pivot) < 0 {
             break
@@ -346,7 +606,7 @@ pure fn pdq_partition_block[T ops.Ord](
     lt += 1
     i = j + 1
     while i <= hi
-    invariant lo <= lt && lt < i && i <= hi + 1
+        invariant lo <= lt && lt < i && i <= hi + 1
     {
         let v = xs[i]
         let next_val = xs[lt + 1]
@@ -681,7 +941,7 @@ pure fn pdq_partition_by_block[T](
             start_l = 0
             var k = 0
             while k < 64
-            invariant 0 <= k && k <= 64 && 0 <= num_l && num_l <= k
+                invariant 0 <= k && k <= 64 && 0 <= num_l && num_l <= k
             {
                 off_l[num_l] = k as Int32
                 let add_l = if cmp(xs[l + k], pivot) >= 0 { 1 } else { 0 }
@@ -693,7 +953,7 @@ pure fn pdq_partition_by_block[T](
             start_r = 0
             var k = 0
             while k < 64
-            invariant 0 <= k && k <= 64 && 0 <= num_r && num_r <= k
+                invariant 0 <= k && k <= 64 && 0 <= num_r && num_r <= k
             {
                 off_r[num_r] = k as Int32
                 let add_r = if cmp(xs[r - k], pivot) < 0 { 1 } else { 0 }
@@ -750,9 +1010,21 @@ pure fn pdq_partition_by_block[T](
 
 @inline
 pure fn algo_sort3_by[T](inout xs List[T], a Int, b Int, c Int, cmp fn(T, T) Int) {
-    if cmp(xs[b], xs[a]) < 0 { let t = xs[a]; xs[a] = xs[b]; xs[b] = t }
-    if cmp(xs[c], xs[a]) < 0 { let t = xs[a]; xs[a] = xs[c]; xs[c] = t }
-    if cmp(xs[c], xs[b]) < 0 { let t = xs[b]; xs[b] = xs[c]; xs[c] = t }
+    if cmp(xs[b], xs[a]) < 0 {
+        let t = xs[a]
+        xs[a] = xs[b]
+        xs[b] = t
+    }
+    if cmp(xs[c], xs[a]) < 0 {
+        let t = xs[a]
+        xs[a] = xs[c]
+        xs[c] = t
+    }
+    if cmp(xs[c], xs[b]) < 0 {
+        let t = xs[b]
+        xs[b] = xs[c]
+        xs[c] = t
+    }
 }
 
 @inline
@@ -922,7 +1194,7 @@ pub pure fn lower_bound[T ops.Ord](xs List[T], target T) types.NonNegative {
     var base = 0
     var size = n
     while size > 1
-    invariant 0 <= base && size >= 0 && base + size <= n
+        invariant 0 <= base && size >= 0 && base + size <= n
     {
         let half = size / 2
         let mid = base + half
@@ -946,7 +1218,7 @@ pub pure fn upper_bound[T ops.Ord](xs List[T], target T) types.NonNegative {
     var base = 0
     var size = n
     while size > 1
-    invariant 0 <= base && size >= 0 && base + size <= n
+        invariant 0 <= base && size >= 0 && base + size <= n
     {
         let half = size / 2
         let mid = base + half
@@ -1061,14 +1333,14 @@ pub pure fn max_item[T ops.Ord](xs List[T]) Option[T] {
 
 /// Maps every element through `f`, statically proving length preservation (`len(result) == len(xs)`).
 pub pure fn list_map[T, U](xs List[T], f fn(T) U) List[U]
-ensures len(result) == len(xs)
+    ensures len(result) == len(xs)
 {
     let n = len(xs)
     var out List[U] = []
     var i = 0
     while i < n
-    invariant 0 <= i && i <= n
-    invariant len(out) == i
+        invariant 0 <= i && i <= n
+        invariant len(out) == i
     {
         out = push(out, f(xs[i]))
         i += 1
@@ -1078,16 +1350,16 @@ ensures len(result) == len(xs)
 
 /// Filters `xs` by `pred`, statically proving `len(result) <= len(xs)`.
 pub pure fn list_filter[T](xs List[T], pred fn(T) Bool) List[T]
-ensures len(result) <= len(xs)
+    ensures len(result) <= len(xs)
 {
     let n = len(xs)
     var out List[T] = []
     var kept = 0
     var i = 0
     while i < n
-    invariant 0 <= i && i <= n
-    invariant 0 <= kept && kept <= i
-    invariant len(out) == kept
+        invariant 0 <= i && i <= n
+        invariant 0 <= kept && kept <= i
+        invariant len(out) == kept
     {
         let keep = pred(xs[i])
         if keep {
@@ -1101,14 +1373,14 @@ ensures len(result) <= len(xs)
 
 /// Extracts sub-slice `xs[lo..hi]` with exact proven length `hi - lo`.
 pub pure fn list_slice[T](xs List[T], lo Int, hi Int) List[T]
-requires 0 <= lo && lo <= hi && hi <= len(xs)
-ensures len(result) == hi - lo
+    requires 0 <= lo && lo <= hi && hi <= len(xs)
+    ensures len(result) == hi - lo
 {
     var out List[T] = []
     var i = lo
     while i < hi
-    invariant lo <= i && i <= hi
-    invariant len(out) == i - lo
+        invariant lo <= i && i <= hi
+        invariant len(out) == i - lo
     {
         out = push(out, xs[i])
         i += 1
@@ -1119,13 +1391,13 @@ ensures len(result) == hi - lo
 /// Quantified bounds check: returning `true` mathematically proves
 /// `forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi` for downstream callers.
 pub pure fn list_all_in_range(xs List[Int], lo Int, hi Int) Bool
-ensures result => (forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi)
+    ensures result => (forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi)
 {
     let n = len(xs)
     var i = 0
     while i < n
-    invariant 0 <= i && i <= n
-    invariant forall k in 0..i: lo <= xs[k] && xs[k] <= hi
+        invariant 0 <= i && i <= n
+        invariant forall k in 0..i: lo <= xs[k] && xs[k] <= hi
     {
         if xs[i] < lo || xs[i] > hi {
             return false
@@ -1138,17 +1410,17 @@ ensures result => (forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi)
 /// Clamps every element of `xs` into `[lo, hi]`, statically proving both exact length
 /// and the universal element-wise bound `forall i in 0..len(result): lo <= result[i] && result[i] <= hi`.
 pub pure fn list_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
-requires lo <= hi
-ensures len(result) == len(xs)
-ensures forall i in 0..len(result): lo <= result[i] && result[i] <= hi
+    requires lo <= hi
+    ensures len(result) == len(xs)
+    ensures forall i in 0..len(result): lo <= result[i] && result[i] <= hi
 {
     let n = len(xs)
     var out = List.filled(n, lo)
     var i = 0
     while i < n
-    invariant 0 <= i && i <= n
-    invariant len(out) == n
-    invariant forall k in 0..n: lo <= out[k] && out[k] <= hi
+        invariant 0 <= i && i <= n
+        invariant len(out) == n
+        invariant forall k in 0..n: lo <= out[k] && out[k] <= hi
     {
         let v = xs[i]
         let clamped = if v < lo { lo } else if v > hi { hi } else { v }
@@ -1160,7 +1432,7 @@ ensures forall i in 0..len(result): lo <= result[i] && result[i] <= hi
 
 /// Quantified monotonicity check: returning `true` proves every adjacent pair is non-decreasing.
 pub pure fn list_is_nondecreasing(xs List[Int]) Bool
-ensures result => (forall i in 0..len(xs) - 1: xs[i] <= xs[i + 1])
+    ensures result => (forall i in 0..len(xs) - 1: xs[i] <= xs[i + 1])
 {
     let n = len(xs)
     if n <= 1 {
@@ -1168,8 +1440,8 @@ ensures result => (forall i in 0..len(xs) - 1: xs[i] <= xs[i + 1])
     }
     var i = 0
     while i < n - 1
-    invariant 0 <= i && i <= n - 1
-    invariant forall k in 0..i: xs[k] <= xs[k + 1]
+        invariant 0 <= i && i <= n - 1
+        invariant forall k in 0..i: xs[k] <= xs[k + 1]
     {
         if xs[i] > xs[i + 1] {
             return false

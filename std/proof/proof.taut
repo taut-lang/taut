@@ -6,7 +6,7 @@
 pub attr inductive(...args Any)
 
 pub fn trivial_true()
-ensures true
+    ensures true
 {
     by {
         trivial

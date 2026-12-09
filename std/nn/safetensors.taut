@@ -420,11 +420,20 @@ pure fn st_skip_json_val(buf Bytes, n Int, p Int) Int {
             let c = bytes_get(buf, i) as Int
             if in_str {
                 if c == 92 { i += 2 }
-                else if c == 34 { in_str = false; i += 1 }
+                else if c == 34 {
+                    in_str = false
+                    i += 1
+                }
                 else { i += 1 }
             } else {
-                if c == 34 { in_str = true; i += 1 }
-                else if c == open_ch { depth += 1; i += 1 }
+                if c == 34 {
+                    in_str = true
+                    i += 1
+                }
+                else if c == open_ch {
+                    depth += 1
+                    i += 1
+                }
                 else if c == close_ch {
                     depth -= 1
                     i += 1
@@ -468,7 +477,10 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
         if p >= data_base { break }
         let ch = bytes_get(hdr_buf, p) as Int
         if ch == 125 { break }
-        if ch == 44 { p += 1; continue }
+        if ch == 44 {
+            p += 1
+            continue
+        }
 
         let (tname, p1) = st_parse_json_str(hdr_buf, data_base, p)
         p = st_skip_ws(hdr_buf, data_base, p1)
@@ -497,8 +509,14 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
             p = st_skip_ws(hdr_buf, data_base, p)
             if p >= data_base { break }
             let c2 = bytes_get(hdr_buf, p) as Int
-            if c2 == 125 { p += 1; break }
-            if c2 == 44 { p += 1; continue }
+            if c2 == 125 {
+                p += 1
+                break
+            }
+            if c2 == 44 {
+                p += 1
+                continue
+            }
 
             let (fk, p2) = st_parse_json_str(hdr_buf, data_base, p)
             p = st_skip_ws(hdr_buf, data_base, p2)
@@ -512,8 +530,14 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
                     p = st_skip_ws(hdr_buf, data_base, p)
                     if p >= data_base { break }
                     let bc = bytes_get(hdr_buf, p) as Int
-                    if bc == 93 { p += 1; break }
-                    if bc == 44 { p += 1; continue }
+                    if bc == 93 {
+                        p += 1
+                        break
+                    }
+                    if bc == 44 {
+                        p += 1
+                        continue
+                    }
                     let (dv, np) = st_parse_json_int(hdr_buf, data_base, p)
                     if di == 0 { d0 = dv }
                     else if di == 1 { d1 = dv }

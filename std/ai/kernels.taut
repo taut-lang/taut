@@ -2609,14 +2609,59 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
 
         let add_o = (p.p3 as Int) != 0
         let v0 = gpu_simd_sum(a0)
-        if lane == 0 && row < n_dim { let i0 = b0 * n_dim + row; out[i0] = if add_o { out[i0] + v0 } else { v0 } }
-        if cur_b > 1 { let v1 = gpu_simd_sum(a1); if lane == 0 && row < n_dim { let i1 = (b0 + 1) * n_dim + row; out[i1] = if add_o { out[i1] + v1 } else { v1 } } }
-        if cur_b > 2 { let v2 = gpu_simd_sum(a2); if lane == 0 && row < n_dim { let i2 = (b0 + 2) * n_dim + row; out[i2] = if add_o { out[i2] + v2 } else { v2 } } }
-        if cur_b > 3 { let v3 = gpu_simd_sum(a3); if lane == 0 && row < n_dim { let i3 = (b0 + 3) * n_dim + row; out[i3] = if add_o { out[i3] + v3 } else { v3 } } }
-        if cur_b > 4 { let v4 = gpu_simd_sum(a4); if lane == 0 && row < n_dim { let i4 = (b0 + 4) * n_dim + row; out[i4] = if add_o { out[i4] + v4 } else { v4 } } }
-        if cur_b > 5 { let v5 = gpu_simd_sum(a5); if lane == 0 && row < n_dim { let i5 = (b0 + 5) * n_dim + row; out[i5] = if add_o { out[i5] + v5 } else { v5 } } }
-        if cur_b > 6 { let v6 = gpu_simd_sum(a6); if lane == 0 && row < n_dim { let i6 = (b0 + 6) * n_dim + row; out[i6] = if add_o { out[i6] + v6 } else { v6 } } }
-        if cur_b > 7 { let v7 = gpu_simd_sum(a7); if lane == 0 && row < n_dim { let i7 = (b0 + 7) * n_dim + row; out[i7] = if add_o { out[i7] + v7 } else { v7 } } }
+        if lane == 0 && row < n_dim {
+            let i0 = b0 * n_dim + row
+            out[i0] = if add_o { out[i0] + v0 } else { v0 }
+        }
+        if cur_b > 1 {
+            let v1 = gpu_simd_sum(a1)
+            if lane == 0 && row < n_dim {
+                let i1 = (b0 + 1) * n_dim + row
+                out[i1] = if add_o { out[i1] + v1 } else { v1 }
+            }
+        }
+        if cur_b > 2 {
+            let v2 = gpu_simd_sum(a2)
+            if lane == 0 && row < n_dim {
+                let i2 = (b0 + 2) * n_dim + row
+                out[i2] = if add_o { out[i2] + v2 } else { v2 }
+            }
+        }
+        if cur_b > 3 {
+            let v3 = gpu_simd_sum(a3)
+            if lane == 0 && row < n_dim {
+                let i3 = (b0 + 3) * n_dim + row
+                out[i3] = if add_o { out[i3] + v3 } else { v3 }
+            }
+        }
+        if cur_b > 4 {
+            let v4 = gpu_simd_sum(a4)
+            if lane == 0 && row < n_dim {
+                let i4 = (b0 + 4) * n_dim + row
+                out[i4] = if add_o { out[i4] + v4 } else { v4 }
+            }
+        }
+        if cur_b > 5 {
+            let v5 = gpu_simd_sum(a5)
+            if lane == 0 && row < n_dim {
+                let i5 = (b0 + 5) * n_dim + row
+                out[i5] = if add_o { out[i5] + v5 } else { v5 }
+            }
+        }
+        if cur_b > 6 {
+            let v6 = gpu_simd_sum(a6)
+            if lane == 0 && row < n_dim {
+                let i6 = (b0 + 6) * n_dim + row
+                out[i6] = if add_o { out[i6] + v6 } else { v6 }
+            }
+        }
+        if cur_b > 7 {
+            let v7 = gpu_simd_sum(a7)
+            if lane == 0 && row < n_dim {
+                let i7 = (b0 + 7) * n_dim + row
+                out[i7] = if add_o { out[i7] + v7 } else { v7 }
+            }
+        }
     }
 }
 
@@ -2745,14 +2790,59 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
 
         let add_o = (p.p3 as Int) != 0
         let v0 = gpu_simd_sum(a0)
-        if lane == 0 && row < n_dim { let i0 = b0 * n_dim + row; out[i0] = if add_o { out[i0] + v0 } else { v0 } }
-        if cur_b > 1 { let v1 = gpu_simd_sum(a1); if lane == 0 && row < n_dim { let i1 = (b0 + 1) * n_dim + row; out[i1] = if add_o { out[i1] + v1 } else { v1 } } }
-        if cur_b > 2 { let v2 = gpu_simd_sum(a2); if lane == 0 && row < n_dim { let i2 = (b0 + 2) * n_dim + row; out[i2] = if add_o { out[i2] + v2 } else { v2 } } }
-        if cur_b > 3 { let v3 = gpu_simd_sum(a3); if lane == 0 && row < n_dim { let i3 = (b0 + 3) * n_dim + row; out[i3] = if add_o { out[i3] + v3 } else { v3 } } }
-        if cur_b > 4 { let v4 = gpu_simd_sum(a4); if lane == 0 && row < n_dim { let i4 = (b0 + 4) * n_dim + row; out[i4] = if add_o { out[i4] + v4 } else { v4 } } }
-        if cur_b > 5 { let v5 = gpu_simd_sum(a5); if lane == 0 && row < n_dim { let i5 = (b0 + 5) * n_dim + row; out[i5] = if add_o { out[i5] + v5 } else { v5 } } }
-        if cur_b > 6 { let v6 = gpu_simd_sum(a6); if lane == 0 && row < n_dim { let i6 = (b0 + 6) * n_dim + row; out[i6] = if add_o { out[i6] + v6 } else { v6 } } }
-        if cur_b > 7 { let v7 = gpu_simd_sum(a7); if lane == 0 && row < n_dim { let i7 = (b0 + 7) * n_dim + row; out[i7] = if add_o { out[i7] + v7 } else { v7 } } }
+        if lane == 0 && row < n_dim {
+            let i0 = b0 * n_dim + row
+            out[i0] = if add_o { out[i0] + v0 } else { v0 }
+        }
+        if cur_b > 1 {
+            let v1 = gpu_simd_sum(a1)
+            if lane == 0 && row < n_dim {
+                let i1 = (b0 + 1) * n_dim + row
+                out[i1] = if add_o { out[i1] + v1 } else { v1 }
+            }
+        }
+        if cur_b > 2 {
+            let v2 = gpu_simd_sum(a2)
+            if lane == 0 && row < n_dim {
+                let i2 = (b0 + 2) * n_dim + row
+                out[i2] = if add_o { out[i2] + v2 } else { v2 }
+            }
+        }
+        if cur_b > 3 {
+            let v3 = gpu_simd_sum(a3)
+            if lane == 0 && row < n_dim {
+                let i3 = (b0 + 3) * n_dim + row
+                out[i3] = if add_o { out[i3] + v3 } else { v3 }
+            }
+        }
+        if cur_b > 4 {
+            let v4 = gpu_simd_sum(a4)
+            if lane == 0 && row < n_dim {
+                let i4 = (b0 + 4) * n_dim + row
+                out[i4] = if add_o { out[i4] + v4 } else { v4 }
+            }
+        }
+        if cur_b > 5 {
+            let v5 = gpu_simd_sum(a5)
+            if lane == 0 && row < n_dim {
+                let i5 = (b0 + 5) * n_dim + row
+                out[i5] = if add_o { out[i5] + v5 } else { v5 }
+            }
+        }
+        if cur_b > 6 {
+            let v6 = gpu_simd_sum(a6)
+            if lane == 0 && row < n_dim {
+                let i6 = (b0 + 6) * n_dim + row
+                out[i6] = if add_o { out[i6] + v6 } else { v6 }
+            }
+        }
+        if cur_b > 7 {
+            let v7 = gpu_simd_sum(a7)
+            if lane == 0 && row < n_dim {
+                let i7 = (b0 + 7) * n_dim + row
+                out[i7] = if add_o { out[i7] + v7 } else { v7 }
+            }
+        }
     }
 }
 
@@ -2876,14 +2966,59 @@ pub fn k_q8_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
 
         let add_o = (p.p3 as Int) != 0
         let v0 = gpu_simd_sum(a0)
-        if lane == 0 && row < n_dim { let i0 = b0 * n_dim + row; out[i0] = if add_o { out[i0] + v0 } else { v0 } }
-        if cur_b > 1 { let v1 = gpu_simd_sum(a1); if lane == 0 && row < n_dim { let i1 = (b0 + 1) * n_dim + row; out[i1] = if add_o { out[i1] + v1 } else { v1 } } }
-        if cur_b > 2 { let v2 = gpu_simd_sum(a2); if lane == 0 && row < n_dim { let i2 = (b0 + 2) * n_dim + row; out[i2] = if add_o { out[i2] + v2 } else { v2 } } }
-        if cur_b > 3 { let v3 = gpu_simd_sum(a3); if lane == 0 && row < n_dim { let i3 = (b0 + 3) * n_dim + row; out[i3] = if add_o { out[i3] + v3 } else { v3 } } }
-        if cur_b > 4 { let v4 = gpu_simd_sum(a4); if lane == 0 && row < n_dim { let i4 = (b0 + 4) * n_dim + row; out[i4] = if add_o { out[i4] + v4 } else { v4 } } }
-        if cur_b > 5 { let v5 = gpu_simd_sum(a5); if lane == 0 && row < n_dim { let i5 = (b0 + 5) * n_dim + row; out[i5] = if add_o { out[i5] + v5 } else { v5 } } }
-        if cur_b > 6 { let v6 = gpu_simd_sum(a6); if lane == 0 && row < n_dim { let i6 = (b0 + 6) * n_dim + row; out[i6] = if add_o { out[i6] + v6 } else { v6 } } }
-        if cur_b > 7 { let v7 = gpu_simd_sum(a7); if lane == 0 && row < n_dim { let i7 = (b0 + 7) * n_dim + row; out[i7] = if add_o { out[i7] + v7 } else { v7 } } }
+        if lane == 0 && row < n_dim {
+            let i0 = b0 * n_dim + row
+            out[i0] = if add_o { out[i0] + v0 } else { v0 }
+        }
+        if cur_b > 1 {
+            let v1 = gpu_simd_sum(a1)
+            if lane == 0 && row < n_dim {
+                let i1 = (b0 + 1) * n_dim + row
+                out[i1] = if add_o { out[i1] + v1 } else { v1 }
+            }
+        }
+        if cur_b > 2 {
+            let v2 = gpu_simd_sum(a2)
+            if lane == 0 && row < n_dim {
+                let i2 = (b0 + 2) * n_dim + row
+                out[i2] = if add_o { out[i2] + v2 } else { v2 }
+            }
+        }
+        if cur_b > 3 {
+            let v3 = gpu_simd_sum(a3)
+            if lane == 0 && row < n_dim {
+                let i3 = (b0 + 3) * n_dim + row
+                out[i3] = if add_o { out[i3] + v3 } else { v3 }
+            }
+        }
+        if cur_b > 4 {
+            let v4 = gpu_simd_sum(a4)
+            if lane == 0 && row < n_dim {
+                let i4 = (b0 + 4) * n_dim + row
+                out[i4] = if add_o { out[i4] + v4 } else { v4 }
+            }
+        }
+        if cur_b > 5 {
+            let v5 = gpu_simd_sum(a5)
+            if lane == 0 && row < n_dim {
+                let i5 = (b0 + 5) * n_dim + row
+                out[i5] = if add_o { out[i5] + v5 } else { v5 }
+            }
+        }
+        if cur_b > 6 {
+            let v6 = gpu_simd_sum(a6)
+            if lane == 0 && row < n_dim {
+                let i6 = (b0 + 6) * n_dim + row
+                out[i6] = if add_o { out[i6] + v6 } else { v6 }
+            }
+        }
+        if cur_b > 7 {
+            let v7 = gpu_simd_sum(a7)
+            if lane == 0 && row < n_dim {
+                let i7 = (b0 + 7) * n_dim + row
+                out[i7] = if add_o { out[i7] + v7 } else { v7 }
+            }
+        }
     }
 }
 

@@ -358,9 +358,9 @@ impl PartialOrd for {ty} {{
 
         pub interface Writer {
             fn write_str(inout self, s Text) Int
-            ensures result >= 0
+                ensures result >= 0
             fn write_byte(inout self, b types.ByteVal) Int
-            ensures result >= 0
+                ensures result >= 0
             fn write_line(inout self, s Text) Int {
                 let a = self.write_str(s)
                 let b = self.write_byte(10)

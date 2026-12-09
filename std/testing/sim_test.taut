@@ -11,7 +11,7 @@ record IdempotentInventory {
 
 impl IdempotentInventory {
     pub fn apply_reserve(inout self, req_id Int, qty Int)
-    requires qty > 0
+        requires qty > 0
     {
         if req_id <= self.last_seen_id {
             return

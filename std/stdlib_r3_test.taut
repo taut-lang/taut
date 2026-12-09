@@ -98,7 +98,10 @@ fn std_regex_thompson_nfa_and_redos_immunity() {
     // Email-like pattern with classes, `+`, `?`, escaping, anchors
     let re_id = match regex.regex_compile("^[a-z][a-z0-9_]+@[a-z]+\\.[a-z]+$") {
         Ok(r) => r
-        Err(_) => { assert false; regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false } }
+        Err(_) => {
+            assert false
+            regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false }
+        }
     }
     assert regex.regex_is_match(re_id, "alice_42@taut.dev")
     assert !regex.regex_is_match(re_id, "42alice@taut.dev")
@@ -106,7 +109,10 @@ fn std_regex_thompson_nfa_and_redos_immunity() {
     // Alternation + grouping + find span
     let re_ord = match regex.regex_compile("(BUY|SELL)-\\d+") {
         Ok(r) => r
-        Err(_) => { assert false; regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false } }
+        Err(_) => {
+            assert false
+            regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false }
+        }
     }
     match regex.regex_find(re_ord, "order #SELL-9081 filled") {
         Some((s, e)) => {
@@ -118,7 +124,10 @@ fn std_regex_thompson_nfa_and_redos_immunity() {
     // ReDoS catastrophic backtracking test: `(a+)+b` against 32 'a's takes O(N*M) microseconds in Thompson NFA!
     let re_evil = match regex.regex_compile("^(a+)+b$") {
         Ok(r) => r
-        Err(_) => { assert false; regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false } }
+        Err(_) => {
+            assert false
+            regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false }
+        }
     }
     assert !regex.regex_is_match(re_evil, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     assert regex.regex_is_match(re_evil, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab")

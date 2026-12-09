@@ -71,7 +71,7 @@ pub pure fn render_verified_pbr_frame(
     physics ArchetypePhysicsTable,
     dt Float,
 ) Result[PbrFrameOutput, Text]
-requires dt > 0.0 &&
+    requires dt > 0.0 &&
 len(physics.px) == len(physics.py) && len(physics.px) == len(physics.pz) &&
 len(physics.px) == len(physics.vx) && len(physics.px) == len(physics.vy) &&
 len(physics.px) == len(physics.vz) && len(physics.px) == len(physics.inv_mass) &&

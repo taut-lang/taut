@@ -29,20 +29,20 @@ impl Rat {
     }
 
     pub pure fn from_int(n Int) Rat
-    ensures result.num == n && result.den == 1
+        ensures result.num == n && result.den == 1
     {
         Rat { num = n, den = 1 }
     }
 
     pub pure fn neg(self) Rat
-    ensures result.num == -self.num && result.den == self.den
+        ensures result.num == -self.num && result.den == self.den
     {
         Rat { num = -self.num, den = self.den }
     }
 
     pub pure fn add(self, other Rat) Rat
-    ensures result.num == self.num * other.den + other.num * self.den
-    ensures result.den == self.den * other.den
+        ensures result.num == self.num * other.den + other.num * self.den
+        ensures result.den == self.den * other.den
     {
         Rat {
             num = self.num * other.den + other.num * self.den,
@@ -51,8 +51,8 @@ impl Rat {
     }
 
     pub pure fn mul(self, other Rat) Rat
-    ensures result.num == self.num * other.num
-    ensures result.den == self.den * other.den
+        ensures result.num == self.num * other.num
+        ensures result.den == self.den * other.den
     {
         Rat {
             num = self.num * other.num,
@@ -62,14 +62,14 @@ impl Rat {
 
     /// Exact cross-multiplication equivalence (`a/b == c/d <=> a*d == c*b`, since `b, d > 0`).
     pub pure fn equiv(self, other Rat) Bool
-    ensures result == (self.num * other.den == other.num * self.den)
+        ensures result == (self.num * other.den == other.num * self.den)
     {
         self.num * other.den == other.num * self.den
     }
 
     /// Exact order comparison (`a/b < c/d <=> a*d < c*b`, valid strictly because `b > 0 && d > 0`).
     pub pure fn lt(self, other Rat) Bool
-    ensures result == (self.num * other.den < other.num * self.den)
+        ensures result == (self.num * other.den < other.num * self.den)
     {
         self.num * other.den < other.num * self.den
     }

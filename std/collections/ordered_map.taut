@@ -23,7 +23,7 @@ pure fn btree_node_lb[K ops.Ord](keys List[K], base Int, nkeys Int, target K) In
     var pos = 0
     var rem = nkeys
     while rem > 1
-    invariant 0 <= pos && rem >= 0 && pos + rem <= nkeys
+        invariant 0 <= pos && rem >= 0 && pos + rem <= nkeys
     {
         let half = rem / 2
         let mid = pos + half
@@ -146,7 +146,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if cbase + 32 <= klen && rbase + 32 <= klen && cbase + 32 <= vlen && rbase + 32 <= vlen {
                 var j = 0
                 while j < 15
-                invariant 0 <= j && j <= 15
+                    invariant 0 <= j && j <= 15
                 {
                     self.keys[rbase + j] = self.keys[cbase + 16 + j]
                     self.vals[rbase + j] = self.vals[cbase + 16 + j]
@@ -156,7 +156,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if !child_is_leaf && cbase + 32 <= clen && rbase + 32 <= clen {
                 var j = 0
                 while j < 16
-                invariant 0 <= j && j <= 16
+                    invariant 0 <= j && j <= 16
                 {
                     self.children[rbase + j] = self.children[cbase + 16 + j]
                     j += 1
@@ -170,7 +170,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if pn < 31 && idx <= pn && pbase + 32 <= klen && pbase + 32 <= vlen && pbase + 32 <= clen {
                 var j = pn
                 while j > idx
-                invariant idx <= j && j <= pn
+                    invariant idx <= j && j <= pn
                 {
                     self.keys[pbase + j] = self.keys[pbase + j - 1]
                     self.vals[pbase + j] = self.vals[pbase + j - 1]
@@ -178,7 +178,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 }
                 var jc = pn + 1
                 while jc > idx + 1
-                invariant idx + 1 <= jc && jc <= pn + 1
+                    invariant idx + 1 <= jc && jc <= pn + 1
                 {
                     self.children[pbase + jc] = self.children[pbase + jc - 1]
                     jc -= 1
@@ -220,7 +220,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 self.vals[lbase + ln] = self.vals[pbase + idx]
                 var j = 0
                 while j < rn
-                invariant 0 <= j && j <= rn
+                    invariant 0 <= j && j <= rn
                 {
                     self.keys[lbase + ln + 1 + j] = self.keys[rbase + j]
                     self.vals[lbase + ln + 1 + j] = self.vals[rbase + j]
@@ -228,7 +228,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 }
                 var jp = idx
                 while jp + 1 < pn
-                invariant idx <= jp && jp < pn
+                    invariant idx <= jp && jp < pn
                 {
                     self.keys[pbase + jp] = self.keys[pbase + jp + 1]
                     self.vals[pbase + jp] = self.vals[pbase + jp + 1]
@@ -238,7 +238,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if !lc_is_leaf && lbase + 32 <= clen && rbase + 32 <= clen {
                 var j = 0
                 while j <= rn
-                invariant 0 <= j && j <= rn + 1
+                    invariant 0 <= j && j <= rn + 1
                 {
                     self.children[lbase + ln + 1 + j] = self.children[rbase + j]
                     j += 1
@@ -247,7 +247,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if pbase + 32 <= clen {
                 var jc = idx + 1
                 while jc < pn
-                invariant idx + 1 <= jc && jc <= pn
+                    invariant idx + 1 <= jc && jc <= pn
                 {
                     self.children[pbase + jc] = self.children[pbase + jc + 1]
                     jc += 1
@@ -307,7 +307,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                         if cbase + 32 <= klen && lbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen && lbase + 32 <= vlen && pbase + 32 <= vlen {
                             var j = cn
                             while j > 0
-                            invariant 0 <= j && j <= cn
+                                invariant 0 <= j && j <= cn
                             {
                                 self.keys[cbase + j] = self.keys[cbase + j - 1]
                                 self.vals[cbase + j] = self.vals[cbase + j - 1]
@@ -321,7 +321,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                         if !c_is_leaf && cbase + 32 <= clen && lbase + 32 <= clen {
                             var jc = cn + 1
                             while jc > 0
-                            invariant 0 <= jc && jc <= cn + 1
+                                invariant 0 <= jc && jc <= cn + 1
                             {
                                 self.children[cbase + jc] = self.children[cbase + jc - 1]
                                 jc -= 1
@@ -355,7 +355,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                             self.vals[pbase + idx] = self.vals[rbase]
                             var j = 0
                             while j + 1 < rn
-                            invariant 0 <= j && j < rn
+                                invariant 0 <= j && j < rn
                             {
                                 self.keys[rbase + j] = self.keys[rbase + j + 1]
                                 self.vals[rbase + j] = self.vals[rbase + j + 1]
@@ -366,7 +366,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                             self.children[cbase + cn + 1] = self.children[rbase]
                             var jc = 0
                             while jc < rn
-                            invariant 0 <= jc && jc <= rn
+                                invariant 0 <= jc && jc <= rn
                             {
                                 self.children[rbase + jc] = self.children[rbase + jc + 1]
                                 jc += 1
@@ -433,7 +433,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                             self.vals[dst_slot] = self.vals[ubase]
                             var j = 0
                             while j + 1 < un
-                            invariant 0 <= j && j < un
+                                invariant 0 <= j && j < un
                             {
                                 self.keys[ubase + j] = self.keys[ubase + j + 1]
                                 self.vals[ubase + j] = self.vals[ubase + j + 1]
@@ -582,7 +582,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                         if base + 32 <= klen && base + 32 <= vlen {
                             var j = nkeys
                             while j > pos
-                            invariant pos <= j && j <= nkeys
+                                invariant pos <= j && j <= nkeys
                             {
                                 self.keys[base + j] = self.keys[base + j - 1]
                                 self.vals[base + j] = self.vals[base + j - 1]
@@ -642,7 +642,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                     if base + 32 <= klen && base + 32 <= vlen && pos >= 0 && pos < nkeys {
                         var j = pos
                         while j + 1 < nkeys
-                        invariant pos <= j && j < nkeys
+                            invariant pos <= j && j < nkeys
                         {
                             self.keys[base + j] = self.keys[base + j + 1]
                             self.vals[base + j] = self.vals[base + j + 1]
