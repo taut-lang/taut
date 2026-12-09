@@ -1,0 +1,1118 @@
+use super::*;
+
+impl L0Env {
+    /// Evaluate abstract integer semantics of an expression.
+    pub fn eval_abs_int(&self, expr: &Expr, self_var: Option<&str>) -> AbsInt {
+        match &expr.kind {
+            ExprKind::Int(n) => AbsInt::exact(*n as i128),
+            ExprKind::UnitValue { value, unit } => {
+                AbsInt::exact(taut_syntax::unit_value_scaled(*value, unit) as i128)
+            }
+            ExprKind::Cast { expr: inner, ty } => {
+                let a = self.eval_abs_int(inner, self_var);
+                if let TypeExpr::Named { name, .. } = ty {
+                    if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
+                        if sk.is_int() {
+                            if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
+                                if a.interval.min >= lo && a.interval.max <= hi {
+                                    return a;
+                                }
+                                if sk == taut_syntax::ScalarKind::U64 {
+                                    if let ExprKind::Int(n) = &inner.kind {
+                                        return AbsInt::exact((*n as u64) as i128);
+                                    }
+                                }
+                                return AbsInt {
+                                    interval: Interval { min: lo, max: hi },
+                                    cong: Congruence::TOP,
+                                    non_zero: false,
+                                };
+                            }
+                        }
+                    }
+                }
+                a
+            }
+            ExprKind::Ident(s) => {
+                let key = resolve_self(s, self_var);
+                self.get_int(&key)
+            }
+            ExprKind::Old(_) => {
+                if let Some(k) = expr_var_name(expr, self_var) {
+                    self.get_int(&k)
+                } else {
+                    AbsInt::top()
+                }
+            }
+            ExprKind::Call { callee, args }
+                if (matches!(&callee.kind, ExprKind::Ident(s) if s == "len") && args.len() == 1)
+                    || (matches!(&callee.kind, ExprKind::Field { field, .. } if matches!(field.as_str(), "len" | "byte_len"))
+                        && args.is_empty()) =>
+            {
+                let target_expr = match &callee.kind {
+                    ExprKind::Field { target, .. } => target.as_ref(),
+                    _ => &args[0].value,
+                };
+                if let ExprKind::List(elems) = &target_expr.kind {
+                    return AbsInt::exact(elems.len() as i128);
+                }
+                if let ExprKind::Str(s) = &target_expr.kind {
+                    return AbsInt::exact(s.len() as i128);
+                }
+                if let Some(k) = expr_var_name(expr, self_var) {
+                    self.get_int(&k)
+                } else {
+                    AbsInt {
+                        interval: Interval {
+                            min: 0,
+                            max: i64::MAX as i128,
+                        },
+                        cong: Congruence::TOP,
+                        non_zero: false,
+                    }
+                }
+            }
+            ExprKind::Index { target, .. } => {
+                if let Some(base) = expr_var_name(target, self_var) {
+                    if let Some(elem_abs) = self.elem_ints.get(&base) {
+                        return *elem_abs;
+                    }
+                }
+                AbsInt::top()
+            }
+            ExprKind::Field { target, field } => {
+                if let Some(base) = expr_var_name(target, self_var) {
+                    let key = format!("{}.{}", base, field);
+                    self.get_int(&key)
+                } else {
+                    AbsInt::top()
+                }
+            }
+            ExprKind::TupleIndex { target, index } => {
+                if let Some(base) = expr_var_name(target, self_var) {
+                    let key = format!("{}.{}", base, index);
+                    self.get_int(&key)
+                } else {
+                    AbsInt::top()
+                }
+            }
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+            } => {
+                let a = self.eval_abs_int(inner, self_var);
+                AbsInt {
+                    interval: Interval {
+                        min: a.interval.max.saturating_neg(),
+                        max: a.interval.min.saturating_neg(),
+                    },
+                    cong: Congruence::exact(-1).mul(a.cong),
+                    non_zero: a.non_zero,
+                }
+            }
+            ExprKind::Unary {
+                op: UnOp::BitNot,
+                expr: inner,
+            } => {
+                let a = self.eval_abs_int(inner, self_var);
+                let lo = a.interval.max.saturating_neg().saturating_sub(1);
+                let hi = a.interval.min.saturating_neg().saturating_sub(1);
+                AbsInt {
+                    interval: Interval { min: lo, max: hi },
+                    cong: Congruence::exact(-1).sub(a.cong),
+                    non_zero: hi < 0 || lo > 0,
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let l = self.eval_abs_int(left, self_var);
+                let r = self.eval_abs_int(right, self_var);
+                match op {
+                    BinOp::Add => {
+                        let iv = l.interval.add(r.interval);
+                        let cg = l.cong.add(r.cong);
+                        let nz = iv.min > 0 || iv.max < 0 || (cg.modulus > 1 && cg.rem != 0);
+                        AbsInt {
+                            interval: iv,
+                            cong: cg,
+                            non_zero: nz,
+                        }
+                    }
+                    BinOp::Sub => {
+                        let mut iv = l.interval.sub(r.interval);
+                        if let (Some((a, ca)), Some((b, cb))) = (
+                            self.expr_var_offset(left, self_var),
+                            self.expr_var_offset(right, self_var),
+                        ) {
+                            if let Some(c) = ca.checked_sub(cb) {
+                                if a == b {
+                                    iv = Interval::exact(c);
+                                } else {
+                                    if let Some((d, _)) = self.diff_path_upper_bound(&b, &a, 3) {
+                                        if let Some(lb) = d.checked_neg().and_then(|nd| nd.checked_add(c)) {
+                                            if lb <= iv.max {
+                                                iv.min = iv.min.max(lb);
+                                            }
+                                        }
+                                    }
+                                    if let Some((d, _)) = self.diff_path_upper_bound(&a, &b, 3) {
+                                        if let Some(ub) = d.checked_add(c) {
+                                            if ub >= iv.min {
+                                                iv.max = iv.max.min(ub);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let cg = l.cong.sub(r.cong);
+                        let nz = iv.min > 0 || iv.max < 0 || (cg.modulus > 1 && cg.rem != 0);
+                        AbsInt {
+                            interval: iv,
+                            cong: cg,
+                            non_zero: nz,
+                        }
+                    }
+                    BinOp::Mul => {
+                        let iv = l.interval.mul(r.interval);
+                        let cg = l.cong.mul(r.cong);
+                        let nz = (l.non_zero && r.non_zero)
+                            || iv.min > 0
+                            || iv.max < 0
+                            || (cg.modulus > 1 && cg.rem != 0);
+                        AbsInt {
+                            interval: iv,
+                            cong: cg,
+                            non_zero: nz,
+                        }
+                    }
+                    BinOp::Div => {
+                        if r.interval.min == r.interval.max && r.interval.min > 0 {
+                            let d = r.interval.min;
+                            return AbsInt {
+                                interval: Interval {
+                                    min: l.interval.min / d,
+                                    max: l.interval.max / d,
+                                },
+                                cong: if l.interval.min == l.interval.max {
+                                    Congruence::exact(l.interval.min / d)
+                                } else {
+                                    Congruence::TOP
+                                },
+                                non_zero: (l.interval.min / d) > 0 || (l.interval.max / d) < 0,
+                            };
+                        }
+                        AbsInt::top()
+                    }
+                    BinOp::Mod => {
+                        if r.interval.min == r.interval.max && r.interval.min > 0 {
+                            let m = r.interval.min;
+                            if l.cong.modulus == 0 {
+                                return AbsInt::exact(l.cong.rem % m);
+                            }
+                            if l.cong.modulus % m == 0 {
+                                let rem = l.cong.rem.rem_euclid(m);
+                                if l.interval.min >= 0 {
+                                    return AbsInt::exact(rem);
+                                }
+                                return AbsInt {
+                                    interval: Interval {
+                                        min: -(m - 1),
+                                        max: m - 1,
+                                    },
+                                    cong: Congruence::new(m, rem),
+                                    non_zero: rem != 0,
+                                };
+                            }
+                            return AbsInt {
+                                interval: Interval {
+                                    min: if l.interval.min >= 0 { 0 } else { -(m - 1) },
+                                    max: m - 1,
+                                },
+                                cong: Congruence::TOP,
+                                non_zero: false,
+                            };
+                        }
+                        AbsInt::top()
+                    }
+                    BinOp::BitAnd => {
+                        // Invertible low-field bitfield unpack `((a << k) | b) & ((1 << k) - 1) == b`:
+                        if let Some(lo_expr) = self.simplify_bit_unpack(expr, self_var) {
+                            return self.eval_abs_int(&lo_expr, self_var);
+                        }
+                        if let (Some((lm, lp)), Some((rm, rp))) = (
+                            self.eval_bit_mask(left, self_var),
+                            self.eval_bit_mask(right, self_var),
+                        ) {
+                            let lo = (lm & rm) as i128;
+                            let mut hi = (lp & rp) as i128;
+                            if l.interval.min >= 0 && l.interval.max < hi {
+                                hi = l.interval.max;
+                            }
+                            if r.interval.min >= 0 && r.interval.max < hi {
+                                hi = r.interval.max;
+                            }
+                            if lo <= hi {
+                                return AbsInt {
+                                    interval: Interval { min: lo, max: hi },
+                                    cong: Congruence::TOP,
+                                    non_zero: lo > 0,
+                                };
+                            }
+                        }
+                        if r.interval.min >= 0 && r.interval.max <= i64::MAX as i128 {
+                            return AbsInt {
+                                interval: Interval {
+                                    min: 0,
+                                    max: r.interval.max,
+                                },
+                                cong: Congruence::TOP,
+                                non_zero: false,
+                            };
+                        }
+                        if l.interval.min >= 0 && l.interval.max <= i64::MAX as i128 {
+                            return AbsInt {
+                                interval: Interval {
+                                    min: 0,
+                                    max: l.interval.max,
+                                },
+                                cong: Congruence::TOP,
+                                non_zero: false,
+                            };
+                        }
+                        AbsInt::top()
+                    }
+                    BinOp::BitOr => {
+                        if let (Some((lm, lp)), Some((rm, rp))) = (
+                            self.eval_bit_mask(left, self_var),
+                            self.eval_bit_mask(right, self_var),
+                        ) {
+                            let poss = lp | rp;
+                            if poss <= i64::MAX as u64 {
+                                let lo = ((lm | rm) as i128)
+                                    .max(l.interval.min.max(r.interval.min));
+                                let hi = poss as i128;
+                                if lo <= hi {
+                                    return AbsInt {
+                                        interval: Interval { min: lo, max: hi },
+                                        cong: Congruence::TOP,
+                                        non_zero: lo > 0,
+                                    };
+                                }
+                            }
+                        }
+                        AbsInt::top()
+                    }
+                    BinOp::BitXor => {
+                        if let (Some((lm, lp)), Some((rm, rp))) = (
+                            self.eval_bit_mask(left, self_var),
+                            self.eval_bit_mask(right, self_var),
+                        ) {
+                            let must = (lm & !rp) | (rm & !lp);
+                            let poss = (lp & !rm) | (rp & !lm);
+                            if poss <= i64::MAX as u64 && must <= poss {
+                                return AbsInt {
+                                    interval: Interval {
+                                        min: must as i128,
+                                        max: poss as i128,
+                                    },
+                                    cong: Congruence::TOP,
+                                    non_zero: must > 0,
+                                };
+                            }
+                        }
+                        AbsInt::top()
+                    }
+                    BinOp::Shr => {
+                        if r.interval.min == r.interval.max {
+                            let k = r.interval.min;
+                            // Signed immediate arithmetic sign-extension `(x << s) >> s` for `s in 1..=63`:
+                            // exact output width is `w = 64 - s`, bounded in `[-2^(w-1), 2^(w-1) - 1]`
+                            // (e.g., `imm12` `s=52` -> `[-2048, 2047]`, `imm19` `s=45` -> `[-262144, 262143]`).
+                            if (1..=63).contains(&k)
+                                && let ExprKind::Binary {
+                                    op: BinOp::Shl,
+                                    left: inner_x,
+                                    right: shl_amt,
+                                } = &left.kind
+                                && self.eval_const_int(shl_amt, self_var) == Some(k)
+                            {
+                                let w = (64 - k) as u32;
+                                let half = 1i128 << (w - 1);
+                                let sext_lo = -half;
+                                let sext_hi = half - 1;
+                                let x_abs = self.eval_abs_int(inner_x, self_var);
+                                if x_abs.interval.min >= sext_lo && x_abs.interval.max <= sext_hi {
+                                    return x_abs;
+                                }
+                                return AbsInt {
+                                    interval: Interval {
+                                        min: sext_lo,
+                                        max: sext_hi,
+                                    },
+                                    cong: Congruence::TOP,
+                                    non_zero: false,
+                                };
+                            }
+                            // Invertible bitfield unpack `(P >> k)` or `((P & W) >> k)`:
+                            if (1..=62).contains(&k)
+                                && let Some(unpacked) = self.simplify_bit_unpack(expr, self_var)
+                            {
+                                return self.eval_abs_int(&unpacked, self_var);
+                            }
+                            if (0..=62).contains(&k)
+                                && l.interval.min >= i64::MIN as i128
+                                && l.interval.max <= i64::MAX as i128
+                            {
+                                let shift = k as u32;
+                                let lo = (l.interval.min as i64) >> shift;
+                                let hi = (l.interval.max as i64) >> shift;
+                                return AbsInt {
+                                    interval: Interval {
+                                        min: lo as i128,
+                                        max: hi as i128,
+                                    },
+                                    cong: Congruence::TOP,
+                                    non_zero: lo > 0 || hi < 0,
+                                };
+                            }
+                        }
+                        AbsInt::top()
+                    }
+                    BinOp::Shl => {
+                        if r.interval.min == r.interval.max {
+                            let k = r.interval.min;
+                            if (0..=62).contains(&k) && l.interval.min >= 0 {
+                                let factor = 1i128 << (k as u32);
+                                if let (Some(lo), Some(hi)) = (
+                                    l.interval.min.checked_mul(factor),
+                                    l.interval.max.checked_mul(factor),
+                                ) {
+                                    if hi <= i64::MAX as i128 {
+                                        return AbsInt {
+                                            interval: Interval { min: lo, max: hi },
+                                            cong: Congruence::TOP,
+                                            non_zero: lo > 0,
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                        AbsInt::top()
+                    }
+                    _ => AbsInt::top(),
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind {
+                    if matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast") && args.len() == 1 {
+                        return self.eval_abs_int(&args[0].value, self_var);
+                    }
+                }
+                if let ExprKind::Field { field, .. } = &callee.kind {
+                    if matches!(field.as_str(), "len" | "byte_len" | "size") && args.is_empty() {
+                        return AbsInt::top().refine_interval(Interval {
+                            min: 0,
+                            max: i64::MAX as i128,
+                        });
+                    }
+                    if field == "byte_at" && args.len() == 1 {
+                        return AbsInt::top().refine_interval(Interval { min: -1, max: 255 });
+                    }
+                }
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    // Built-in core domain facts: `len(x) >= 0`, `byte_at(s, i) in [-1, 255]`
+                    if fname == "len" && args.len() == 1 {
+                        return AbsInt::top().refine_interval(Interval {
+                            min: 0,
+                            max: i64::MAX as i128,
+                        });
+                    }
+                    if fname == "byte_at" && args.len() == 2 {
+                        return AbsInt::top().refine_interval(Interval { min: -1, max: 255 });
+                    }
+                    // 1. Try exact bounded CTFE if all args evaluate to exact constants!
+                    let mut const_args = Vec::new();
+                    let mut all_const = true;
+                    for a in args {
+                        if let Some(v) = self.eval_const_int(&a.value, self_var) {
+                            const_args.push(CtfeVal::Int(v));
+                        } else if let Some(b) = self.eval_const_bool(&a.value, self_var) {
+                            const_args.push(CtfeVal::Bool(b));
+                        } else {
+                            all_const = false;
+                            break;
+                        }
+                    }
+                    if all_const {
+                        if let Some(CtfeVal::Int(v)) = self.ctfe_call(fname, &const_args, 256) {
+                            return AbsInt::exact(v);
+                        }
+                    }
+                    // 2. Otherwise use callee return-type refinement & `ensures` summary bounds on `result`
+                    // (strictly gated outside the caller's recursive SCC to prevent circular soundness bugs!).
+                    if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
+                        if !self.rec_cycle_fns.contains(&fdecl.name) {
+                            let mut summary_env = L0Env {
+                                pure_fns: self.pure_fns.clone(),
+                                pure_fn_overloads: self.pure_fn_overloads.clone(),
+                                type_aliases: self.type_aliases.clone(),
+                                ..Default::default()
+                            };
+                            if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) = &fdecl.ret_ty {
+                                if let Some(alias) = self.type_aliases.get(rty) {
+                                    if let Some(pred) = instantiate_alias_predicate(alias, rargs) {
+                                        summary_env.assume_expr(&pred, Some("result"));
+                                    }
+                                }
+                            }
+                            for ens in &fdecl.ensures {
+                                summary_env.assume_expr(ens, Some("result"));
+                            }
+                            let mut out = summary_env.get_int("result");
+                            if fdecl.body.stmts.is_empty()
+                                && let Some(body_expr) = &fdecl.body.tail
+                                && Self::is_bitwise_mask_expr(body_expr)
+                                && let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default())
+                            {
+                                let mut next_cycle = self.rec_cycle_fns.clone();
+                                next_cycle.insert(fdecl.name.clone());
+                                let mut call_env = L0Env {
+                                    pure_fns: self.pure_fns.clone(),
+                                    pure_fn_overloads: self.pure_fn_overloads.clone(),
+                                    type_aliases: self.type_aliases.clone(),
+                                    revealed_fns: self.revealed_fns.clone(),
+                                    rec_cycle_fns: next_cycle,
+                                    ..Default::default()
+                                };
+                                for (p, s) in fdecl.params.iter().zip(slots.iter()) {
+                                    call_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
+                                    if let Some((am, ap)) = self.eval_bit_mask(&s.arg.value, self_var) {
+                                        call_env.set_bit_mask(p.name.clone(), am, ap);
+                                    }
+                                }
+                                if let Some((rm, rp)) = call_env.eval_bit_mask_inner(body_expr, None, 1) {
+                                    if rp <= i64::MAX as u64 {
+                                        out = out.refine_interval(Interval {
+                                            min: rm as i128,
+                                            max: rp as i128,
+                                        });
+                                    }
+                                }
+                            }
+                            return out;
+                        }
+                    }
+                    // 3. Higher-order function value call `f(args)` -> apply declared return refinement!
+                    if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) =
+                        self.fn_var_ret_tys.get(fname)
+                    {
+                        if let Some(alias) = self.type_aliases.get(rty) {
+                            if let Some(pred) = instantiate_alias_predicate(alias, rargs) {
+                                let mut summary_env = L0Env {
+                                    pure_fns: self.pure_fns.clone(),
+                                    pure_fn_overloads: self.pure_fn_overloads.clone(),
+                                    type_aliases: self.type_aliases.clone(),
+                                    ..Default::default()
+                                };
+                                summary_env.assume_expr(&pred, Some("result"));
+                                return summary_env.get_int("result");
+                            }
+                        }
+                    }
+                }
+                AbsInt::top()
+            }
+            ExprKind::Block(blk) => {
+                let Some(benv) = self.eval_block_env(blk, self_var) else {
+                    return AbsInt::top();
+                };
+                if let Some(tail) = &blk.tail {
+                    benv.eval_abs_int(tail, self_var)
+                } else {
+                    AbsInt::top()
+                }
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                let mut then_env = self.clone();
+                then_env.assume_expr(cond, self_var);
+                let then_val = then_env
+                    .eval_block_env(then_block, self_var)
+                    .and_then(|tb_env| then_block.tail.as_deref().map(|e| tb_env.eval_abs_int(e, self_var)))
+                    .unwrap_or_else(AbsInt::top);
+                if let Some(eb) = else_branch {
+                    let mut else_env = self.clone();
+                    let neg_cond = Expr {
+                        kind: ExprKind::Unary {
+                            op: UnOp::Not,
+                            expr: cond.clone(),
+                        },
+                        span: cond.span,
+                     id: Default::default() };
+                    else_env.assume_expr(&neg_cond, self_var);
+                    let else_val = else_env.eval_abs_int(eb, self_var);
+                    then_val.join(else_val)
+                } else {
+                    AbsInt::top()
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                let mut joined: Option<AbsInt> = None;
+                for arm in arms {
+                    // Skip diverging arm blocks (`{ return ... }`, `{ continue }`, `{ break }`)
+                    if let ExprKind::Block(b) = &arm.body.kind {
+                        if b.tail.is_none()
+                            && matches!(
+                                b.stmts.last(),
+                                Some(Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. })
+                            )
+                        {
+                            continue;
+                        }
+                    }
+                    let mut bound = BTreeSet::new();
+                    for pat in &arm.patterns {
+                        collect_pattern_bindings(pat, &mut bound);
+                    }
+                    let av = if bound.is_empty() {
+                        self.eval_abs_int(&arm.body, self_var)
+                    } else {
+                        let mut arm_env = self.clone();
+                        for b in &bound {
+                            arm_env.remove_var_and_fields(b);
+                        }
+                        arm_env.eval_abs_int(&arm.body, self_var)
+                    };
+                    joined = Some(match joined {
+                        Some(acc) => acc.join(av),
+                        None => av,
+                    });
+                }
+                joined.unwrap_or_else(AbsInt::top)
+            }
+            _ => AbsInt::top(),
+        }
+    }
+
+    pub fn eval_const_int(&self, expr: &Expr, self_var: Option<&str>) -> Option<i128> {
+        let abs = self.eval_abs_int(expr, self_var);
+        if abs.interval.min == abs.interval.max {
+            Some(abs.interval.min)
+        } else {
+            None
+        }
+    }
+
+    pub fn eval_const_bool(&self, expr: &Expr, self_var: Option<&str>) -> Option<bool> {
+        match &expr.kind {
+            ExprKind::Bool(b) => Some(*b),
+            ExprKind::Ident(s) => self.bools.get(&resolve_self(s, self_var)).copied(),
+            _ => match self.check_predicate(expr, self_var) {
+                L0Result::Proved => Some(true),
+                L0Result::Disproved(_) => Some(false),
+                L0Result::Unknown => None,
+            },
+        }
+    }
+
+    /// Check whether `pred` is statically proved or disproved by L0 (<1ms, zero Z3!).
+    pub fn check_predicate(&self, pred: &Expr, self_var: Option<&str>) -> L0Result {
+        match &pred.kind {
+            ExprKind::Bool(true) => L0Result::Proved,
+            ExprKind::Bool(false) => L0Result::Disproved("constant `false`".into()),
+            ExprKind::Ident(name) => {
+                let key = resolve_self(name, self_var);
+                match self.bools.get(&key) {
+                    Some(true) => L0Result::Proved,
+                    Some(false) => L0Result::Disproved(format!("`{}` is known false", key)),
+                    None => L0Result::Unknown,
+                }
+            }
+            ExprKind::Unary {
+                op: UnOp::Not,
+                expr: inner,
+            } => match self.check_predicate(inner, self_var) {
+                L0Result::Proved => L0Result::Disproved("negated predicate is true".into()),
+                L0Result::Disproved(_) => L0Result::Proved,
+                L0Result::Unknown => L0Result::Unknown,
+            },
+            ExprKind::Binary { op, left, right } => match op {
+                BinOp::And => match self.check_predicate(left, self_var) {
+                    L0Result::Disproved(r) => L0Result::Disproved(r),
+                    L0Result::Proved => self.check_predicate(right, self_var),
+                    L0Result::Unknown => match self.check_predicate(right, self_var) {
+                        L0Result::Disproved(r) => L0Result::Disproved(r),
+                        _ => L0Result::Unknown,
+                    },
+                },
+                BinOp::Or => match self.check_predicate(left, self_var) {
+                    L0Result::Proved => L0Result::Proved,
+                    L0Result::Disproved(r1) => match self.check_predicate(right, self_var) {
+                        L0Result::Proved => L0Result::Proved,
+                        L0Result::Disproved(r2) => {
+                            L0Result::Disproved(format!("both branches false: {}; {}", r1, r2))
+                        }
+                        L0Result::Unknown => L0Result::Unknown,
+                    },
+                    L0Result::Unknown => match self.check_predicate(right, self_var) {
+                        L0Result::Proved => L0Result::Proved,
+                        _ => L0Result::Unknown,
+                    },
+                },
+                BinOp::Implies => {
+                    let mut branch = self.clone();
+                    branch.assume_expr(left, self_var);
+                    branch.check_predicate(right, self_var)
+                }
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    self.check_cmp(*op, left, right, self_var)
+                }
+                _ => L0Result::Unknown,
+            },
+            ExprKind::Call { callee, args } => {
+                if matches!(&callee.kind, ExprKind::Ident(f) if f == "is_finite") && args.len() == 1 {
+                    if self.eval_is_finite(&args[0].value, self_var) {
+                        return L0Result::Proved;
+                    }
+                    if let ExprKind::Float(x) = args[0].value.kind {
+                        if !x.is_finite() {
+                            return L0Result::Disproved("floating-point literal is NaN or Inf".into());
+                        }
+                    }
+                }
+                if let Some(ck) = canonical_pred_call(callee, args, self_var) {
+                    if self.proved_calls.contains(&ck) {
+                        return L0Result::Proved;
+                    }
+                }
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    let mut const_args = Vec::new();
+                    for a in args {
+                        if let Some(v) = self.eval_const_int(&a.value, self_var) {
+                            const_args.push(CtfeVal::Int(v));
+                        } else if let Some(b) = self.eval_const_bool(&a.value, self_var) {
+                            const_args.push(CtfeVal::Bool(b));
+                        } else {
+                            return L0Result::Unknown;
+                        }
+                    }
+                    if let Some(CtfeVal::Bool(b)) = self.ctfe_call(fname, &const_args, 256) {
+                        return if b {
+                            L0Result::Proved
+                        } else {
+                            L0Result::Disproved(format!("evaluated `{}(...) == false`", fname))
+                        };
+                    }
+                }
+                L0Result::Unknown
+            }
+            _ => L0Result::Unknown,
+        }
+    }
+
+    fn check_cmp(&self, op: BinOp, left: &Expr, right: &Expr, self_var: Option<&str>) -> L0Result {
+        // 1. Congruence check for `expr % m == r` or `expr % m != r`
+        if let ExprKind::Binary {
+            op: BinOp::Mod,
+            left: mod_lhs,
+            right: mod_rhs,
+        } = &left.kind
+        {
+            if let (Some(m), Some(r)) = (
+                self.eval_const_int(mod_rhs, self_var),
+                self.eval_const_int(right, self_var),
+            ) {
+                let lhs_abs = self.eval_abs_int(mod_lhs, self_var);
+                if let Some(is_eq) = lhs_abs.cong.implies_mod_eq(m, r) {
+                    return match op {
+                        BinOp::Eq => {
+                            if is_eq {
+                                L0Result::Proved
+                            } else {
+                                L0Result::Disproved(format!(
+                                    "congruence mismatch: expected ≡ {} (mod {}), got ≡ {} (mod {})",
+                                    r, m, lhs_abs.cong.rem, lhs_abs.cong.modulus
+                                ))
+                            }
+                        }
+                        BinOp::Ne => {
+                            if !is_eq {
+                                L0Result::Proved
+                            } else {
+                                L0Result::Disproved(format!(
+                                    "congruence violation: value is ≡ {} (mod {})",
+                                    r, m
+                                ))
+                            }
+                        }
+                        _ => L0Result::Unknown,
+                    };
+                }
+            }
+        }
+
+        // 2. Multi-hop offset-aware difference bound check (`a + ca <op> b + cb`)
+        let is_float_cmp =
+            self.expr_is_float(left, self_var) || self.expr_is_float(right, self_var);
+        if !is_float_cmp {
+            if let (Some((a, ca)), Some((b, cb))) = (
+                self.expr_var_offset(left, self_var),
+                self.expr_var_offset(right, self_var),
+            ) {
+                if a == b {
+                    let ok = match op {
+                        BinOp::Eq => ca == cb,
+                        BinOp::Ne => ca != cb,
+                        BinOp::Le => ca <= cb,
+                        BinOp::Lt => ca < cb,
+                        BinOp::Ge => ca >= cb,
+                        BinOp::Gt => ca > cb,
+                        _ => false,
+                    };
+                    return if ok {
+                        L0Result::Proved
+                    } else {
+                        L0Result::Disproved(format!("`{} + {} {} {} + {}` is always false", a, ca, op.symbol(), b, cb))
+                    };
+                }
+                if matches!(op, BinOp::Le | BinOp::Lt) {
+                    if let Some((bound, _)) = self.diff_path_upper_bound(&a, &b, 4) {
+                        // a + ca <= b + cb  <=>  a - b <= cb - ca
+                        if let Some(req) = cb.checked_sub(ca) {
+                            if (op == BinOp::Le && bound <= req)
+                                || (op == BinOp::Lt && req.checked_sub(1).is_some_and(|r1| bound <= r1))
+                            {
+                                return L0Result::Proved;
+                            }
+                        }
+                    }
+                }
+                if matches!(op, BinOp::Ge | BinOp::Gt) {
+                    if let Some((bound, _)) = self.diff_path_upper_bound(&b, &a, 4) {
+                        // a + ca >= b + cb  <=>  b - a <= ca - cb
+                        if let Some(req) = ca.checked_sub(cb) {
+                            if (op == BinOp::Ge && bound <= req)
+                                || (op == BinOp::Gt && req.checked_sub(1).is_some_and(|r1| bound <= r1))
+                            {
+                                return L0Result::Proved;
+                            }
+                        }
+                    }
+                }
+                if op == BinOp::Eq {
+                    // a + ca == b + cb  <=>  (a - b <= cb - ca) && (b - a <= ca - cb)
+                    if let (Some(req_ab), Some(req_ba)) = (cb.checked_sub(ca), ca.checked_sub(cb))
+                        && self.diff_path_upper_bound(&a, &b, 4).is_some_and(|(d, _)| d <= req_ab)
+                        && self.diff_path_upper_bound(&b, &a, 4).is_some_and(|(d, _)| d <= req_ba)
+                    {
+                        return L0Result::Proved;
+                    }
+                }
+            } else if let (Some((a, ca)), Some(c)) = (
+                self.expr_var_offset(left, self_var),
+                self.eval_const_int(right, self_var),
+            ) {
+                // Relational lower bound: `b >= lo` and `b - a <= d` ==> `a + ca >= lo - d + ca`
+                if matches!(op, BinOp::Ge | BinOp::Gt) {
+                    let target = if op == BinOp::Gt { c.saturating_add(1) } else { c };
+                    for (b, b_abs) in &self.ints {
+                        if b == &a || b_abs.interval.min <= (i64::MIN as i128) / 2 {
+                            continue;
+                        }
+                        if let Some((d, _)) = self.diff_path_upper_bound(b, &a, 3) {
+                            if let Some(lb) = b_abs.interval.min.checked_sub(d).and_then(|v| v.checked_add(ca)) {
+                                if lb >= target {
+                                    return L0Result::Proved;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let (Some(a), Some(b)) = (
+            expr_var_name(left, self_var),
+            expr_var_name(right, self_var),
+        ) {
+            if a == b {
+                let may_be_nan = !self.eval_is_finite(left, self_var);
+                if may_be_nan {
+                    return match op {
+                        BinOp::Lt | BinOp::Gt => {
+                            L0Result::Disproved(format!("`{} {} {}` is always false", a, op.symbol(), b))
+                        }
+                        _ => L0Result::Unknown,
+                    };
+                }
+                return match op {
+                    BinOp::Eq | BinOp::Le | BinOp::Ge => L0Result::Proved,
+                    BinOp::Ne | BinOp::Lt | BinOp::Gt => {
+                        L0Result::Disproved(format!("`{} {} {}` is always false", a, op.symbol(), b))
+                    }
+                    _ => L0Result::Unknown,
+                };
+            }
+            if let Some(&bound) = self.diffs.get(&(a.clone(), b.clone())) {
+                match op {
+                    BinOp::Le if bound <= 0 => return L0Result::Proved,
+                    BinOp::Lt if bound <= -1 => return L0Result::Proved,
+                    _ => {}
+                }
+            }
+            if let Some(&bound) = self.diffs.get(&(b.clone(), a.clone())) {
+                match op {
+                    BinOp::Ge if bound <= 0 => return L0Result::Proved,
+                    BinOp::Gt if bound <= -1 => return L0Result::Proved,
+                    _ => {}
+                }
+            }
+        }
+
+        // 2b. 2D Row-Major Index In-Bounds Theorem:
+        // If `0 <= row < h` and `0 <= col < w`, then `row * w + col < w * h` (and `< bound` whenever `bound >= w * h`)!
+        if !is_float_cmp {
+            // 2a. Exact RREF Affine Linear Equality Prover (`avail + reserved == total`, `old(...)` conservation)
+            if !self.linear_eqs.is_empty() {
+                if let (Some(lf), Some(rf)) = (
+                    Self::extract_linear_form(left, self_var),
+                    Self::extract_linear_form(right, self_var),
+                ) {
+                    if let Some(diff) = Self::sub_linear_forms(&lf, &rf) {
+                        if let Some(red) = self.reduce_linear_form(&diff) {
+                            let vars: Vec<(&String, &i128)> =
+                                red.iter().filter(|(k, v)| !k.is_empty() && **v != 0).collect();
+                            let c0 = red.get("").copied().unwrap_or(0);
+                            if vars.is_empty() {
+                                return match op {
+                                    BinOp::Eq => {
+                                        if c0 == 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear equality refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Ne => {
+                                        if c0 != 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear inequality refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Le => {
+                                        if c0 <= 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear bound refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Lt => {
+                                        if c0 < 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear bound refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Ge => {
+                                        if c0 >= 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear bound refuted in L0".into())
+                                        }
+                                    }
+                                    BinOp::Gt => {
+                                        if c0 > 0 {
+                                            L0Result::Proved
+                                        } else {
+                                            L0Result::Disproved("linear bound refuted in L0".into())
+                                        }
+                                    }
+                                    _ => L0Result::Unknown,
+                                };
+                            } else if vars.len() == 2 {
+                                // Check if `red` has the form `k * (u - v) + c0` with `k > 0` (so `u - v` bound decides!)
+                                let (k1, &c1) = vars[0];
+                                let (k2, &c2) = vars[1];
+                                if c1.checked_add(c2) == Some(0) && c1 != 0 {
+                                    let (u, v, scale) = if c1 > 0 {
+                                        (k1.as_str(), k2.as_str(), c1)
+                                    } else {
+                                        (k2.as_str(), k1.as_str(), c2)
+                                    };
+                                    // `red = scale * (u - v) + c0`, with `scale > 0`.
+                                    if matches!(op, BinOp::Ge | BinOp::Gt) {
+                                        // Need `scale * (u - v) + c0 >= 0` (or `> 0`), i.e., `scale * (v - u) <= c0` (or `< c0`).
+                                        if let Some((d, _)) = self.diff_path_upper_bound(v, u, 3) {
+                                            if let Some(lhs_ub) = scale.checked_mul(d) {
+                                                if (op == BinOp::Ge && lhs_ub <= c0)
+                                                    || (op == BinOp::Gt && lhs_ub < c0)
+                                                {
+                                                    return L0Result::Proved;
+                                                }
+                                            }
+                                        }
+                                    } else if matches!(op, BinOp::Le | BinOp::Lt) {
+                                        // Need `scale * (u - v) + c0 <= 0` (or `< 0`).
+                                        if let Some((d, _)) = self.diff_path_upper_bound(u, v, 3) {
+                                            if let Some(lhs_ub) =
+                                                scale.checked_mul(d).and_then(|x| x.checked_add(c0))
+                                            {
+                                                if (op == BinOp::Le && lhs_ub <= 0)
+                                                    || (op == BinOp::Lt && lhs_ub < 0)
+                                                {
+                                                    return L0Result::Proved;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if op == BinOp::Lt && self.try_prove_2d_index_lt(left, right, self_var) {
+                return L0Result::Proved;
+            }
+            if op == BinOp::Gt && self.try_prove_2d_index_lt(right, left, self_var) {
+                return L0Result::Proved;
+            }
+        }
+
+        // 2c. Float interval comparison check (`NonNegFloat` / `FiniteFloat` bounds in <0.01ms!)
+        if is_float_cmp {
+            let cmp_prec = Self::combine_float_prec(
+                self.expr_float_prec(left, self_var),
+                self.expr_float_prec(right, self_var),
+            );
+            if cmp_prec == Some(FloatPrec::SubF32) {
+                return L0Result::Unknown;
+            }
+            let cmp_sk = match cmp_prec {
+                Some(FloatPrec::F32) => Some(ScalarKind::F32),
+                _ => Some(ScalarKind::F64),
+            };
+            if let (Some((l0, l1)), Some((r0, r1))) = (
+                self.eval_abs_float_with_prec(left, self_var, cmp_sk),
+                self.eval_abs_float_with_prec(right, self_var, cmp_sk),
+            ) {
+                let left_nz = expr_var_name(left, self_var)
+                    .is_some_and(|v| self.nonzero_floats.contains(&v));
+                let right_nz = expr_var_name(right, self_var)
+                    .is_some_and(|v| self.nonzero_floats.contains(&v));
+                match op {
+                    BinOp::Ge if l0 >= r1 => return L0Result::Proved,
+                    BinOp::Gt
+                        if l0 > r1 || (l0 >= 0.0 && r1 <= 0.0 && (left_nz || right_nz)) =>
+                    {
+                        return L0Result::Proved;
+                    }
+                    BinOp::Le if l1 <= r0 => return L0Result::Proved,
+                    BinOp::Lt
+                        if l1 < r0 || (l1 <= 0.0 && r0 >= 0.0 && (left_nz || right_nz)) =>
+                    {
+                        return L0Result::Proved;
+                    }
+                    _ => {}
+                }
+            }
+            // Never fall through to integer `eval_abs_int` for floating-point comparisons!
+            return L0Result::Unknown;
+        }
+
+        // 3. Interval check
+        let l = self.eval_abs_int(left, self_var);
+        let r = self.eval_abs_int(right, self_var);
+        let li = l.interval;
+        let ri = r.interval;
+
+        match op {
+            BinOp::Lt => {
+                if li.max < ri.min {
+                    L0Result::Proved
+                } else if li.min >= ri.max {
+                    L0Result::Disproved(format!("`{} < {}` is false", li.min, ri.max))
+                } else {
+                    L0Result::Unknown
+                }
+            }
+            BinOp::Le => {
+                if li.max <= ri.min {
+                    L0Result::Proved
+                } else if li.min > ri.max {
+                    L0Result::Disproved(format!("`{} <= {}` is false", li.min, ri.max))
+                } else {
+                    L0Result::Unknown
+                }
+            }
+            BinOp::Gt => {
+                if li.min > ri.max {
+                    L0Result::Proved
+                } else if li.max <= ri.min {
+                    L0Result::Disproved(format!("`{} > {}` is false", li.max, ri.min))
+                } else {
+                    L0Result::Unknown
+                }
+            }
+            BinOp::Ge => {
+                if li.min >= ri.max {
+                    L0Result::Proved
+                } else if li.max < ri.min {
+                    L0Result::Disproved(format!("`{} >= {}` is false", li.max, ri.min))
+                } else {
+                    L0Result::Unknown
+                }
+            }
+            BinOp::Eq => {
+                // Bitfield pack/unpack invertibility & in-range sign-extension identity in `L0Fast`:
+                // e.g. `((a << k) | b) >> k == a`, `((a << k) | b) & ((1 << k) - 1) == b`, `((x << s) >> s) == x`.
+                let l_eff = self.simplify_bit_unpack(left, self_var);
+                let r_eff = self.simplify_bit_unpack(right, self_var);
+                if l_eff.is_some() || r_eff.is_some() {
+                    let le = l_eff.as_ref().unwrap_or(left);
+                    let re = r_eff.as_ref().unwrap_or(right);
+                    if le.kind == re.kind
+                        || (expr_var_name(le, self_var).is_some()
+                            && expr_var_name(le, self_var) == expr_var_name(re, self_var))
+                    {
+                        return L0Result::Proved;
+                    }
+                    if let (Some(lf), Some(rf)) = (
+                        Self::extract_linear_form(le, self_var),
+                        Self::extract_linear_form(re, self_var),
+                    ) && let Some(diff) = Self::sub_linear_forms(&lf, &rf)
+                        && self.linear_implies_zero(&diff)
+                    {
+                        return L0Result::Proved;
+                    }
+                }
+                if li.min == li.max && ri.min == ri.max && li.min == ri.min {
+                    L0Result::Proved
+                } else if li.max < ri.min || ri.max < li.min {
+                    L0Result::Disproved(format!(
+                        "disjoint intervals `[{}..={}] == [{}..={}]`",
+                        li.min, li.max, ri.min, ri.max
+                    ))
+                } else {
+                    L0Result::Unknown
+                }
+            }
+            BinOp::Ne => {
+                if (ri.min == 0 && ri.max == 0 && l.non_zero)
+                    || (li.min == 0 && li.max == 0 && r.non_zero)
+                    || li.max < ri.min
+                    || ri.max < li.min
+                {
+                    L0Result::Proved
+                } else if li.min == li.max && ri.min == ri.max && li.min == ri.min {
+                    L0Result::Disproved(format!("`{} != {}` is false", li.min, ri.min))
+                } else {
+                    L0Result::Unknown
+                }
+            }
+            _ => L0Result::Unknown,
+        }
+    }
+
+}

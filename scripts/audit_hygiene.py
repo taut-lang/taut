@@ -408,7 +408,7 @@ def check_decisions_governance(errors: list[str]) -> None:
 
 def check_arch_modularity_ratchets(errors: list[str]) -> None:
     """Enforce architectural modularity and AST-sprawl ratchets (`H15`, D-23)."""
-    max_rs_lines = 3500
+    max_rs_lines = 3100
     for p in sorted((ROOT / "crates").rglob("*.rs")):
         rel = str(p.relative_to(ROOT))
         n_lines = len(p.read_text(encoding="utf-8").splitlines())
