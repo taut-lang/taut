@@ -113,7 +113,8 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
         } else if (key == "llama.rope.freq_base" || key == arch ++ ".rope.freq_base") && vtype == 6 {
             rope_theta = f32_from_bits(bytes_read_u32_le(hdr_buf, vpos) as Int) as Float
             cur = vpos + 4
-        } else if (key == "llama.attention.layer_norm_rms_epsilon" || key == arch ++ ".attention.layer_norm_rms_epsilon") && vtype == 6 {
+        } else if (key == "llama.attention.layer_norm_rms_epsilon" || key == arch ++ ".attention.layer_norm_rms_epsilon")
+            && vtype == 6 {
             rms_eps = f32_from_bits(bytes_read_u32_le(hdr_buf, vpos) as Int) as Float
             cur = vpos + 4
         } else if key == "tokenizer.ggml.bos_token_id" && vtype == 4 {

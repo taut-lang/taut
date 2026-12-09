@@ -1301,6 +1301,14 @@ impl<'a> LlvmFnGen<'a> {
         let temp_idx = self.temp_rc_scopes.len();
         self.temp_rc_scopes.push(mtemps);
 
+        // Fast O(1) LLVM `switch` jump-table lowering for unguarded integer/bool/const
+        // or unit-enum tag matches with >= 3 arms (zero chained icmp/br overhead!).
+        if let Some(switch_out) =
+            self.try_lower_match_switch(&sv, arms, want_owned, expected_ty)?
+        {
+            return Ok(switch_out);
+        }
+
         self.slot_id += 1;
         let res_slot = format!("%mres_{}", self.slot_id);
         self.entry_allocas.push_str(&format!(
@@ -1482,6 +1490,161 @@ impl<'a> LlvmFnGen<'a> {
         self.code
             .push_str(&format!("  {} = load i64, ptr {}\n", out, res_slot));
         Ok(out)
+    }
+
+    /// Emits a single LLVM `switch i64` jump table for unguarded scalar integer/bool/const
+    /// or unit-enum tag `match` expressions with >= 3 arms, eliminating chained `icmp`/`br`.
+    fn try_lower_match_switch(
+        &mut self,
+        sv: &str,
+        arms: &[MatchArm],
+        want_owned: bool,
+        expected_ty: Option<&TypeExpr>,
+    ) -> Result<Option<String>, String> {
+        if arms.len() < 3 || arms.iter().any(|a| a.guard.is_some()) {
+            return Ok(None);
+        }
+        let mut has_int_bool = false;
+        let mut has_unit_variant = false;
+        let mut default_arm_idx: Option<usize> = None;
+        let mut seen_keys: BTreeSet<i64> = BTreeSet::new();
+        let mut arm_cases: Vec<Vec<i64>> = vec![Vec::new(); arms.len()];
+
+        for (ai, arm) in arms.iter().enumerate() {
+            let is_wild = arm.patterns.len() == 1 && matches!(arm.patterns[0], Pattern::Wildcard(_));
+            if is_wild {
+                if ai + 1 != arms.len() {
+                    return Ok(None);
+                }
+                default_arm_idx = Some(ai);
+                continue;
+            }
+            for pat in &arm.patterns {
+                match pat {
+                    Pattern::Int(n, _) => {
+                        has_int_bool = true;
+                        if seen_keys.insert(*n) {
+                            arm_cases[ai].push(*n);
+                        }
+                    }
+                    Pattern::Bool(b, _) => {
+                        has_int_bool = true;
+                        let key = if *b { 1 } else { 0 };
+                        if seen_keys.insert(key) {
+                            arm_cases[ai].push(key);
+                        }
+                    }
+                    Pattern::Variant {
+                        name,
+                        binding: None,
+                        ..
+                    } => {
+                        let Some(&tag) = self.enum_tags.get(name) else {
+                            return Ok(None);
+                        };
+                        has_unit_variant = true;
+                        if seen_keys.insert(tag) {
+                            arm_cases[ai].push(tag);
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+            }
+        }
+        if (has_int_bool && has_unit_variant) || (!has_int_bool && !has_unit_variant) {
+            return Ok(None);
+        }
+        if seen_keys.len() < 2 {
+            return Ok(None);
+        }
+
+        let switch_val = if has_unit_variant {
+            let tg = self.fresh_tmp();
+            self.code
+                .push_str(&format!("  {} = call i64 @__tn_rc_tag(i64 {})\n", tg, sv));
+            tg
+        } else {
+            sv.to_string()
+        };
+
+        self.slot_id += 1;
+        let res_slot = format!("%mres_{}", self.slot_id);
+        self.entry_allocas.push_str(&format!(
+            "  {} = alloca i64\n  store i64 0, ptr {}\n",
+            res_slot, res_slot
+        ));
+        let end_l = self.fresh_lbl("mend");
+        let arm_lbls: Vec<String> = (0..arms.len()).map(|_| self.fresh_lbl("msw")).collect();
+        let def_l = match default_arm_idx {
+            Some(di) => arm_lbls[di].clone(),
+            None => self.fresh_lbl("msw_def"),
+        };
+
+        self.code.push_str(&format!(
+            "  switch i64 {}, label %{} [\n",
+            switch_val, def_l
+        ));
+        for (ai, keys) in arm_cases.iter().enumerate() {
+            for &k in keys {
+                self.code
+                    .push_str(&format!("    i64 {}, label %{}\n", k, arm_lbls[ai]));
+            }
+        }
+        self.code.push_str("  ]\n");
+
+        let mut any_reachable = false;
+        for (ai, arm) in arms.iter().enumerate() {
+            if arm_cases[ai].is_empty() && default_arm_idx != Some(ai) {
+                continue;
+            }
+            self.terminated = false;
+            self.code.push_str(&format!("{}:\n", arm_lbls[ai]));
+            let saved_arm = self.save_lexical();
+            let arm_scope_idx = self.rc_scopes.len();
+            self.rc_scopes.push(Vec::new());
+            self.stack_rc_scopes.push(Vec::new());
+            let av = if want_owned {
+                self.lower_expr_owned(&arm.body, expected_ty)?
+            } else {
+                let mut atemps = Vec::new();
+                let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
+                if !self.terminated {
+                    self.flush_temps(&atemps);
+                }
+                v
+            };
+            if !self.terminated {
+                self.emit_cleanup_scopes_from(arm_scope_idx, None);
+            }
+            self.rc_scopes.pop();
+            self.stack_rc_scopes.pop();
+            self.restore_lexical(saved_arm);
+            if !self.terminated {
+                self.code.push_str(&format!(
+                    "  store i64 {}, ptr {}\n  br label %{}\n",
+                    av, res_slot, end_l
+                ));
+                any_reachable = true;
+            }
+        }
+        if default_arm_idx.is_none() {
+            self.code
+                .push_str(&format!("{}:\n  br label %{}\n", def_l, end_l));
+            any_reachable = true;
+        }
+        self.terminated = false;
+        self.code.push_str(&format!("{}:\n", end_l));
+        let mt = self.temp_rc_scopes.pop().unwrap();
+        if !any_reachable {
+            self.code.push_str("  unreachable\n");
+            self.terminated = true;
+            return Ok(Some("0".into()));
+        }
+        self.flush_temps(&mt);
+        let out = self.fresh_tmp();
+        self.code
+            .push_str(&format!("  {} = load i64, ptr {}\n", out, res_slot));
+        Ok(Some(out))
     }
 
     pub(super) fn lower_enum_ctor(

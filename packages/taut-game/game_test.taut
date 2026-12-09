@@ -62,7 +62,8 @@ fn test_game_math_no_heap_alloc_ecs_and_collisions() {
     let smat = mat4_scale(2.0, 2.0, 2.0)
     let trs = mat4_mul(tmat, smat)
     let pt = mat4_transform_vec4(trs, Vec4f { x = 1.0f32, y = 2.0f32, z = 3.0f32, w = 1.0f32 })
-    assert math.abs((pt.x as Float) - 12.0) < 0.001 && math.abs((pt.y as Float) - 24.0) < 0.001 && math.abs((pt.z as Float) - 36.0) < 0.001
+    assert math.abs((pt.x as Float) - 12.0) < 0.001 && math.abs((pt.y as Float) - 24.0) < 0.001
+        && math.abs((pt.z as Float) - 36.0) < 0.001
 
     let proj = mat4_perspective_focal(1.732, 16.0 / 9.0, 0.1, 1000.0)
     assert (proj.m23 as Float) < -0.99
@@ -77,7 +78,8 @@ fn test_game_math_no_heap_alloc_ecs_and_collisions() {
 
     // 5. Compile-time registered `@game.ecs_system` schedule (zero runtime reflection!)
     let syss = registered_ecs_systems()
-    assert len(syss) == 2 && syss[0] == "fixed_update:sys_integrate_physics" && syss[1] == "collision:sys_broadphase_aabb"
+    assert len(syss) == 2 && syss[0] == "fixed_update:sys_integrate_physics"
+        && syss[1] == "collision:sys_broadphase_aabb"
 
     // 6. Contiguous SoA Archetype ECS batch physics integration
     let tbl0 = ArchetypePhysicsTable.new()

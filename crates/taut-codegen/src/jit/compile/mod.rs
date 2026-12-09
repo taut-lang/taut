@@ -686,6 +686,48 @@ impl JitProgram {
             vtable_data_ids.insert(vt.sym_name.clone(), did);
         }
 
+        // Build static immortal read-only Cranelift data objects (`rc = -1`, zero heap alloc!)
+        // for `None` and every unit enum variant tag that does not have a custom `Drop` impl.
+        let mut drop_enum_tags: BTreeSet<i64> = BTreeSet::new();
+        for ds in &prepared.drop_impls {
+            for (vname, vl) in &enum_variants {
+                if !vname.contains('.') && vl.enum_name == ds.target_type {
+                    if let Some(&vtag) = enum_tags.get(vname) {
+                        drop_enum_tags.insert(vtag);
+                    }
+                }
+            }
+        }
+        let mut unit_enum_data_ids: BTreeMap<i64, DataId> = BTreeMap::new();
+        let mut all_unit_tags: BTreeSet<i64> = BTreeSet::new();
+        all_unit_tags.insert(TAG_NONE);
+        for (vname, &tag) in &enum_tags {
+            let has_payload = enum_variants
+                .get(vname)
+                .is_some_and(|vl| !vl.payload_tys.is_empty());
+            if !has_payload && !drop_enum_tags.contains(&tag) {
+                all_unit_tags.insert(tag);
+            }
+        }
+        for tag in all_unit_tags {
+            let sym = format!("__tn_jit_unit_enum_{}", tag);
+            let did = module
+                .declare_data(&sym, Linkage::Local, true, false)
+                .map_err(|e| e.to_string())?;
+            let mut dd = DataDescription::new();
+            let mut bytes = [0u8; 48];
+            bytes[0..8].copy_from_slice(&(-1i64).to_le_bytes()); // immortal rc = -1
+            bytes[8..16].copy_from_slice(&tag.to_le_bytes());
+            bytes[16..24].copy_from_slice(&0i64.to_le_bytes()); // len = 0
+            bytes[24..32].copy_from_slice(&1i64.to_le_bytes()); // cap = 1
+            bytes[32..40].copy_from_slice(&0i64.to_le_bytes()); // rc_mask = 0
+            bytes[40..48].copy_from_slice(&0i64.to_le_bytes()); // pad = 0
+            dd.set_align(8);
+            dd.define(bytes.to_vec().into_boxed_slice());
+            module.define_data(did, &dd).map_err(|e| e.to_string())?;
+            unit_enum_data_ids.insert(tag, did);
+        }
+
         let mut interned_strings: Vec<Box<[u8]>> = Vec::new();
         let mut ctx = module.make_context();
         let mut fb_ctx = FunctionBuilderContext::new();
@@ -850,6 +892,7 @@ impl JitProgram {
                     enum_variants: &enum_variants,
                     dyn_interfaces,
                     vtable_data_ids: &vtable_data_ids,
+                    unit_enum_data_ids: &unit_enum_data_ids,
                     vtable_ifaces: &vtable_ifaces,
                     layout_engine: &layout_engine,
                     extern_fns: &extern_fns,
@@ -946,6 +989,7 @@ impl JitProgram {
                     enum_variants: &enum_variants,
                     dyn_interfaces,
                     vtable_data_ids: &vtable_data_ids,
+                    unit_enum_data_ids: &unit_enum_data_ids,
                     vtable_ifaces: &vtable_ifaces,
                     layout_engine: &layout_engine,
                     extern_fns: &extern_fns,
@@ -1166,6 +1210,7 @@ impl JitProgram {
                     enum_variants: &enum_variants,
                     dyn_interfaces,
                     vtable_data_ids: &vtable_data_ids,
+                    unit_enum_data_ids: &unit_enum_data_ids,
                     vtable_ifaces: &vtable_ifaces,
                     layout_engine: &layout_engine,
                     extern_fns: &extern_fns,

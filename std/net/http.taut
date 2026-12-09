@@ -193,7 +193,8 @@ pure fn find_header_end(s Text) Int {
     let n = len(s)
     var i = 0
     while i + 3 < n {
-        if byte_at(s, i) == b'\r' && byte_at(s, i + 1) == b'\n' && byte_at(s, i + 2) == b'\r' && byte_at(s, i + 3) == b'\n' {
+        if byte_at(s, i) == b'\r' && byte_at(s, i + 1) == b'\n' && byte_at(s, i + 2) == b'\r'
+            && byte_at(s, i + 3) == b'\n' {
             return i
         }
         i += 1
@@ -313,7 +314,8 @@ pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)] {
     }
     let method = if sp1 == 3 && byte_at(raw, 0) == b'G' && byte_at(raw, 1) == b'E' && byte_at(raw, 2) == b'T' {
         "GET"
-    } else if sp1 == 4 && byte_at(raw, 0) == b'P' && byte_at(raw, 1) == b'O' && byte_at(raw, 2) == b'S' && byte_at(raw, 3) == b'T' {
+    } else if sp1 == 4 && byte_at(raw, 0) == b'P' && byte_at(raw, 1) == b'O' && byte_at(raw, 2) == b'S'
+        && byte_at(raw, 3) == b'T' {
         "POST"
     } else {
         raw[..sp1]

@@ -96,7 +96,8 @@ pub pure fn check_farkas_2var_unsat(
 ) Bool
     ensures result == (l1 >= 0 && l2 >= 0 && l3 >= 0 && (l1 > 0 || l2 > 0 || l3 > 0) && l1 * a1 + l2 * a2 + l3 * a3 == 0 && l1 * c1 + l2 * c2 + l3 * c3 == 0 && l1 * b1 + l2 * b2 + l3 * b3 < 0)
 {
-    l1 >= 0 && l2 >= 0 && l3 >= 0 && (l1 > 0 || l2 > 0 || l3 > 0) && l1 * a1 + l2 * a2 + l3 * a3 == 0 && l1 * c1 + l2 * c2 + l3 * c3 == 0 && l1 * b1 + l2 * b2 + l3 * b3 < 0
+    l1 >= 0 && l2 >= 0 && l3 >= 0 && (l1 > 0 || l2 > 0 || l3 > 0) && l1 * a1 + l2 * a2 + l3 * a3 == 0
+        && l1 * c1 + l2 * c2 + l3 * c3 == 0 && l1 * b1 + l2 * b2 + l3 * b3 < 0
 }
 
 // Soundness Theorem (2-var Farkas):
@@ -183,7 +184,8 @@ pub pure fn check_bv_add_no_wrap_u8(
 ) Bool
     ensures result == (0 <= a_lo && a_lo <= a_hi && a_hi <= 255 && 0 <= b_lo && b_lo <= b_hi && b_hi <= 255 && 0 <= out_lo && out_lo <= out_hi && out_hi <= 255 && a_lo + b_lo >= out_lo && a_hi + b_hi <= out_hi)
 {
-    0 <= a_lo && a_lo <= a_hi && a_hi <= 255 && 0 <= b_lo && b_lo <= b_hi && b_hi <= 255 && 0 <= out_lo && out_lo <= out_hi && out_hi <= 255 && a_lo + b_lo >= out_lo && a_hi + b_hi <= out_hi
+    0 <= a_lo && a_lo <= a_hi && a_hi <= 255 && 0 <= b_lo && b_lo <= b_hi && b_hi <= 255 && 0 <= out_lo
+        && out_lo <= out_hi && out_hi <= 255 && a_lo + b_lo >= out_lo && a_hi + b_hi <= out_hi
 }
 
 pub ghost pure fn lemma_bv_add_no_wrap_u8_sound(

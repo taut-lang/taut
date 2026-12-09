@@ -26,7 +26,8 @@ pub record GraphExecution {
 }
 
 fn graph_trace(status Int) ExecTrace {
-    let backend = if status == 1 || status == 3 { MetalBackend } else if status == 2 || status == 4 { CudaBackend } else { CpuBackend }
+    let backend = if status == 1 || status == 3 { MetalBackend } else if status == 2
+        || status == 4 { CudaBackend } else { CpuBackend }
     let passes = if status == 3 || status == 4 { 2 } else if status > 0 { 1 } else { 0 }
     let reason = if status > 0 {
         ""

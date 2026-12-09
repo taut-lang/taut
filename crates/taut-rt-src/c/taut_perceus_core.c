@@ -105,7 +105,11 @@ static inline int taut_fs_memcmp(const void* a, const void* b, size_t n) {
 #  define TAUT_LIKELY(x)                (x)
 #  define TAUT_UNLIKELY(x)              (x)
 #  define TAUT_NOINLINE                 __declspec(noinline)
-#  define TAUT_ATOMIC_LOAD64(p)         ((int64_t)_InterlockedCompareExchange64((volatile long long*)(p), 0, 0))
+#  if defined(_M_X64) || defined(_M_ARM64)
+#    define TAUT_ATOMIC_LOAD64(p)       ((int64_t)__iso_volatile_load64((const volatile __int64*)(p)))
+#  else
+#    define TAUT_ATOMIC_LOAD64(p)       ((int64_t)_InterlockedCompareExchange64((volatile long long*)(p), 0, 0))
+#  endif
 #  if defined(_M_IX86)
 static __inline long long taut_msvc_x86_xchg64(volatile long long* p, long long v) {
     long long old = _InterlockedCompareExchange64(p, 0, 0);

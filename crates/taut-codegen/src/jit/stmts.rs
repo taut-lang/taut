@@ -983,6 +983,14 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.builder.ins().return_(&[pend_ret]);
     }
 
+    fn emit_unit_enum_const(&mut self, tag: i64) -> (Value, bool) {
+        if let Some(&did) = self.unit_enum_data_ids.get(&tag) {
+            let gv = self.module.declare_data_in_func(did, self.builder.func);
+            return (self.builder.ins().symbol_value(types::I64, gv), false);
+        }
+        (self.call_rt_2(self.rt.rc_alloc, tag, 0), true)
+    }
+
     pub(super) fn lower_expr_owned(
         &mut self,
         expr: &Expr,
@@ -997,11 +1005,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                 }
                 if s == "None" {
-                    return Ok(self.call_rt_2(self.rt.rc_alloc, TAG_NONE, 0));
+                    return Ok(self.emit_unit_enum_const(TAG_NONE).0);
                 }
                 if let Some(&etag) = self.enum_tags.get(s) {
                     if !self.vars.contains_key(s) {
-                        return Ok(self.call_rt_2(self.rt.rc_alloc, etag, 0));
+                        return Ok(self.emit_unit_enum_const(etag).0);
                     }
                 }
                 let val = self.load_ident_val(s)?;
@@ -1020,7 +1028,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 if let ExprKind::Ident(ename) = &target.kind {
                     let key = format!("{}.{}", ename, field);
                     if let Some(&tag) = self.enum_tags.get(&key) {
-                        return Ok(self.call_rt_2(self.rt.rc_alloc, tag, 0));
+                        return Ok(self.emit_unit_enum_const(tag).0);
                     }
                 }
                 let c_field_info = match resolve_alias_ty(&self.infer_expr_type(target), self.alias_bases) {
@@ -1274,14 +1282,18 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                 }
                 if s == "None" {
-                    let v = self.call_rt_2(self.rt.rc_alloc, TAG_NONE, 0);
-                    temps.push(v);
+                    let (v, needs_drop) = self.emit_unit_enum_const(TAG_NONE);
+                    if needs_drop {
+                        temps.push(v);
+                    }
                     return Ok(v);
                 }
                 if let Some(&etag) = self.enum_tags.get(s) {
                     if !self.vars.contains_key(s) {
-                        let v = self.call_rt_2(self.rt.rc_alloc, etag, 0);
-                        temps.push(v);
+                        let (v, needs_drop) = self.emit_unit_enum_const(etag);
+                        if needs_drop {
+                            temps.push(v);
+                        }
                         return Ok(v);
                     }
                 }
@@ -1291,8 +1303,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 if let ExprKind::Ident(ename) = &target.kind {
                     let key = format!("{}.{}", ename, field);
                     if let Some(&tag) = self.enum_tags.get(&key) {
-                        let v = self.call_rt_2(self.rt.rc_alloc, tag, 0);
-                        temps.push(v);
+                        let (v, needs_drop) = self.emit_unit_enum_const(tag);
+                        if needs_drop {
+                            temps.push(v);
+                        }
                         return Ok(v);
                     }
                 }

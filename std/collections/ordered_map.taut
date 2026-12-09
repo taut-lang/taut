@@ -215,7 +215,8 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             let klen = len(self.keys)
             let vlen = len(self.vals)
             let clen = len(self.children)
-            if pbase + 32 <= klen && lbase + 32 <= klen && rbase + 32 <= klen && pbase + 32 <= vlen && lbase + 32 <= vlen && rbase + 32 <= vlen {
+            if pbase + 32 <= klen && lbase + 32 <= klen && rbase + 32 <= klen && pbase + 32 <= vlen
+                && lbase + 32 <= vlen && rbase + 32 <= vlen {
                 self.keys[lbase + ln] = self.keys[pbase + idx]
                 self.vals[lbase + ln] = self.vals[pbase + idx]
                 var j = 0
@@ -304,7 +305,8 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                         let klen = len(self.keys)
                         let vlen = len(self.vals)
                         let clen = len(self.children)
-                        if cbase + 32 <= klen && lbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen && lbase + 32 <= vlen && pbase + 32 <= vlen {
+                        if cbase + 32 <= klen && lbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen
+                            && lbase + 32 <= vlen && pbase + 32 <= vlen {
                             var j = cn
                             while j > 0
                                 invariant 0 <= j && j <= cn
@@ -348,7 +350,8 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                         let klen = len(self.keys)
                         let vlen = len(self.vals)
                         let clen = len(self.children)
-                        if cbase + 32 <= klen && rbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen && rbase + 32 <= vlen && pbase + 32 <= vlen {
+                        if cbase + 32 <= klen && rbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen
+                            && rbase + 32 <= vlen && pbase + 32 <= vlen {
                             self.keys[cbase + cn] = self.keys[pbase + idx]
                             self.vals[cbase + cn] = self.vals[pbase + idx]
                             self.keys[pbase + idx] = self.keys[rbase]
@@ -428,7 +431,8 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                     mutate self {
                         let klen = len(self.keys)
                         let vlen = len(self.vals)
-                        if dst_slot >= 0 && dst_slot < klen && dst_slot < vlen && ubase + 32 <= klen && ubase + 32 <= vlen {
+                        if dst_slot >= 0 && dst_slot < klen && dst_slot < vlen && ubase + 32 <= klen
+                            && ubase + 32 <= vlen {
                             self.keys[dst_slot] = self.keys[ubase]
                             self.vals[dst_slot] = self.vals[ubase]
                             var j = 0

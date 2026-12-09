@@ -216,6 +216,7 @@ struct FnLower<'a, 'b> {
     enum_variants: &'a BTreeMap<String, EnumVariantLayout>,
     dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
     vtable_data_ids: &'a BTreeMap<String, DataId>,
+    unit_enum_data_ids: &'a BTreeMap<i64, DataId>,
     vtable_ifaces: &'a BTreeMap<String, String>,
     layout_engine: &'a LayoutEngine,
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
@@ -1825,6 +1826,107 @@ pub fn main() Int { inc(9223372036854775807) }
             "LLVM AOT default checked_overflow MUST trap on `inc(i64::MAX)` instead of violating `ensures result > x`! status={:?}, stderr={}",
             out_ov.status,
             stderr_ov
+        );
+    }
+
+    #[test]
+    fn unit_enum_immortal_singletons_zero_alloc_and_llvm_switch_jump_table() {
+        let src = r#"
+pub const OP_ADD Int = 10
+pub const OP_SUB Int = 11
+pub const OP_MUL Int = 12
+pub const OP_DIV Int = 13
+
+pub enum Kind {
+    Add
+    Sub
+    Mul
+    Div
+}
+
+pub fn eval_op(op Int) Int {
+    match op {
+        OP_ADD | OP_SUB => 1
+        OP_MUL => 2
+        OP_DIV => 3
+        _ => 0
+    }
+}
+
+pub fn eval_kind(k Kind) Int {
+    match k {
+        Kind.Add | Kind.Sub => 10
+        Kind.Mul => 20
+        Kind.Div => 30
+    }
+}
+
+pub fn make_kind(i Int) Kind {
+    match i % 4 {
+        0 => Kind.Add
+        1 => Kind.Sub
+        2 => Kind.Mul
+        _ => Kind.Div
+    }
+}
+
+pub fn main() Int {
+    var acc = 0
+    var i = 0
+    while i < 5000 {
+        let k = make_kind(i)
+        acc = acc + eval_kind(k) + eval_op(10 + (i % 5))
+        let none_opt Option[Int] = None
+        match none_opt {
+            Some(v) => { acc = acc + v }
+            None => {}
+        }
+        i += 1
+    }
+    acc
+}
+"#;
+        let prog = parse(src).expect("parse unit enum + switch test");
+        let rep = taut_verify::checker::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        // 1. JIT must allocate ZERO heap objects across 5,000 unit-enum + None iterations!
+        let _lock = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = JitProgram::compile(&prog).expect("JIT compile unit enum");
+        perceus::reset_stats();
+        let jit_res = jit.call_0("main").expect("JIT run main");
+        let st = perceus::snapshot_stats();
+        // Expected per 4-cycle of eval_kind: 10 + 10 + 20 + 30 = 70 -> 1250 * 70 = 87500
+        // Expected per 5-cycle of eval_op(10..14): 1 + 1 + 2 + 3 + 0 = 7 -> 1000 * 7 = 7000
+        assert_eq!(jit_res, 94500, "unexpected JIT result");
+        assert_eq!(
+            st.total_allocs, 0,
+            "JIT unit enum & None construction MUST be zero-allocation (immortal singletons), got allocs={}",
+            st.total_allocs
+        );
+        assert_eq!(st.live_objects, 0, "JIT live objects must be 0");
+
+        // 2. LLVM AOT must emit `switch i64` jump tables for BOTH `eval_op` (const match)
+        //    and `eval_kind` (unit enum tag match), and produce identical result with 0 leaks!
+        let ir = taut_llvm::llvm_aot::emit_llvm_ir(&prog).expect("emit LLVM IR");
+        let switch_count = ir.matches("switch i64 ").count();
+        assert!(
+            switch_count >= 2,
+            "expected LLVM `switch i64` jump tables for const match & unit-enum match (got {} switches)",
+            switch_count
+        );
+        let pid = std::process::id();
+        let bin = std::env::temp_dir().join(format!("taut_switch_unit_enum_{}", pid));
+        let opts = taut_llvm::llvm_aot::BuildOptions {
+            opt_level: "O0".into(),
+            ..Default::default()
+        };
+        let (_a, out) = taut_llvm::llvm_aot::compile_and_run_for_test(&prog, &bin, &opts).unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("main() => 94500"),
+            "LLVM AOT switch/unit-enum mismatch: {}",
+            stdout
         );
     }
 }

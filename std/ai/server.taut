@@ -274,7 +274,8 @@ pub fn serve_main() Int {
                 } else if req.method == "GET" && req.path == "/metrics" {
                     let body = f"taut_llm_requests_total {req_count}\ntaut_llm_tokens_total {total_toks}\ntaut_llm_last_tok_per_sec {last_tps}\n"
                     send_http(cfd, 200, "OK", "text/plain; charset=utf-8", body)
-                } else if req.method == "POST" && (req.path == "/v1/chat/completions" || req.path == "/v1/completions") {
+                } else if req.method == "POST"
+                    && (req.path == "/v1/chat/completions" || req.path == "/v1/completions") {
                     let (prompt, raw_max, stream) = extract_prompt_and_opts(req.body)
                     let max_toks = if raw_max >= 1 { raw_max } else { 64 }
                     let cid = f"chatcmpl-{req_count}"
