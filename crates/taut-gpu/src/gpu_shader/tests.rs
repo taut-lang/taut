@@ -230,23 +230,37 @@ if i < (n as Int) {
         "expected native Metal half & bfloat buffers:\n{}",
         fp16_msl
     );
-    assert!(emit_wgsl(&fp16_prog, &fp16_rep.mir.gpu_analysis()).unwrap_err().contains("BFloat16"));
-    assert!(emit_webgpu_host_mjs(&fp16_prog, &fp16_rep.mir.gpu_analysis()).is_err());
+    let fp16_wgsl = emit_wgsl(&fp16_prog, &fp16_rep.mir.gpu_analysis()).expect("mixed f16+bf16 wgsl");
+    validate_wgsl(&fp16_wgsl);
+    assert!(
+        fp16_wgsl.contains("enable f16;")
+            && fp16_wgsl.contains("taut_bf16_to_f32(")
+            && fp16_wgsl.contains("var<storage, read> fp16_mixed_dot__b: array<u32>;"),
+        "expected exact 2-byte packed BF16 + f16 in WGSL:\n{}",
+        fp16_wgsl
+    );
+    let fp16_mjs = emit_webgpu_host_mjs(&fp16_prog, &fp16_rep.mir.gpu_analysis()).expect("mixed f16+bf16 mjs");
+    assert!(fp16_mjs.contains("taut_bf16_to_f32") && fp16_mjs.contains("shader-f16"));
 
     for source in [
-        "type Weight = BFloat16\n@gpu.kernel\npub fn copy(inout out List[Weight]) { let i = gpu_global_id_x(); out[i] = i as BFloat16 }",
-        "@gpu.struct\npub record Pair { a BFloat16, b BFloat16 }\n@gpu.kernel\npub fn read(xs List[Pair]) {}",
-        "@gpu.kernel\npub fn narrow(inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = (i as BFloat16) as Float32 }",
+        "import std.nn.gpu\ntype Weight = BFloat16\n@gpu.kernel\npub fn copy(inout out List[Weight]) { let i = gpu_global_id_x(); out[i] = i as BFloat16 }",
+        "import std.nn.gpu\n@gpu.struct\npub record Pair { a BFloat16, b BFloat16 }\n@gpu.kernel\npub fn read(xs List[Pair], inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = (xs[i].a as Float32) + (xs[i].b as Float32) }",
+        "import std.nn.gpu\n@gpu.kernel\npub fn narrow(inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = (i as BFloat16) as Float32 }",
     ] {
         let prog = taut_syntax::parse(source).unwrap();
-        let mir = taut_verify::check_program(&prog).mir.gpu_analysis();
-        assert!(emit_wgsl(&prog, &mir).unwrap_err().contains("2-byte BFloat16"));
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+        let mir = rep.mir.gpu_analysis();
+        let wgsl = emit_wgsl(&prog, &mir).expect("2-byte packed BFloat16 WGSL");
+        validate_wgsl(&wgsl);
+        assert!(wgsl.contains("taut_bf16_to_f32("), "missing bf16 helper:\n{wgsl}");
         let mut embedded = taut_syntax::parse(&format!("{source}\npub fn get_shader() Text {{ gpu_embedded_wgsl() }}")).unwrap();
         let emb_ga = taut_verify::check_program(&embedded).mir.gpu_analysis();
-        assert!(inline_embedded_gpu_shaders_with_analysis(&mut embedded, &emb_ga).unwrap_err().contains("BFloat16"));
+        inline_embedded_gpu_shaders_with_analysis(&mut embedded, &emb_ga).expect("embed bf16 wgsl");
     }
     let half_only = taut_syntax::parse(&fp16_src.replace("BFloat16", "Float16")).unwrap();
     let source = emit_wgsl(&half_only, &taut_verify::check_program(&half_only).mir.gpu_analysis()).unwrap();
+    validate_wgsl(&source);
     assert!(source.contains("enable f16;") && source.contains("array<f16>"));
 
     // J3: `gpu_shared_f16` (`threadgroup half` / `var<workgroup> array<f16>`) + GPU math (`gpu_rsqrt`, `gpu_exp`) + 3-stage `@gpu.graph` fusion!
@@ -323,6 +337,7 @@ out
         j3_msl
     );
     let j3_wgsl = emit_wgsl(&j3_prog, &j3_rep.mir.gpu_analysis()).unwrap();
+    validate_wgsl(&j3_wgsl);
     assert!(
         j3_wgsl.contains("enable f16;")
             && j3_wgsl.contains("array<f16, 16>")
@@ -330,6 +345,14 @@ out
             && j3_wgsl.contains("fn st_scale__fused__st_bias__fused__st_silu("),
         "expected J3 WGSL enable f16 + array<f16, 16> + inverseSqrt + 3-stage fusion:\n{}",
         j3_wgsl
+    );
+    let j3_glsl = emit_spirv_glsl(&j3_prog, &j3_rep.mir.gpu_analysis());
+    assert!(
+        j3_glsl.contains("void st_scale__fused__st_bias__fused__st_silu()")
+            && j3_glsl.contains("tn_fused_tmp_0")
+            && j3_glsl.contains("tn_fused_tmp_1"),
+        "expected J3 SPIR-V GLSL 3-stage fusion:\n{}",
+        j3_glsl
     );
 }
 
@@ -1195,5 +1218,140 @@ pub fn main() Int { 0 }
         cuda.contains("void k_tile_f32_bias(") && cuda.contains("void k_tile_i32_nobias("),
         "missing const-specialized CUDA kernels:\n{}",
         cuda
+    );
+}
+
+#[test]
+fn wave4_gpu_6backend_full_wgsl_spirv_tensor_graph_bf16_and_subgroups() {
+    // 1. Declarative `@gpu.graph` Horizontal/Vertical SRAM Tile Fusion on BOTH WGSL (naga-validated!) & SPIR-V GLSL 460
+    let tg_src = r#"
+import std.nn.gpu
+@gpu.graph("tensor_dataflow")
+pub fn llama3_block_wgsl_spirv(
+    x      Matrix[4, 128, BFloat16],
+    n1     Matrix[1, 128, BFloat16],
+    w_q    Matrix[128, 128, Int4],
+    w_k    Matrix[128, 64,  Int4],
+    w_v    Matrix[128, 64,  Int4],
+    w_o    Matrix[128, 128, Int4],
+    n2     Matrix[1, 128, BFloat16],
+    w_gate Matrix[128, 256, Int4],
+    w_up   Matrix[128, 256, Int4],
+    w_down Matrix[256, 128, Int4],
+) Matrix[4, 128, BFloat16] {
+    let h1   = tg_rmsnorm(x, n1)
+    let q    = tg_qmatmul(h1, w_q)
+    let k    = tg_qmatmul(h1, w_k)
+    let v    = tg_qmatmul(h1, w_v)
+    let rq   = tg_rope(q)
+    let rk   = tg_rope(k)
+    let ctx  = tg_gqa_attention(rq, rk, v)
+    let o    = tg_qmatmul(ctx, w_o)
+    let res1 = tg_add(x, o)
+    let h2   = tg_rmsnorm(res1, n2)
+    let g    = tg_qmatmul(h2, w_gate)
+    let u    = tg_qmatmul(h2, w_up)
+    let a    = tg_swiglu(g, u)
+    let d    = tg_qmatmul(a, w_down)
+    tg_add(res1, d)
+}
+"#;
+    let tg_prog = taut_syntax::parse(tg_src).unwrap();
+    let tg_rep = taut_verify::check_program(&tg_prog);
+    let ga = tg_rep.mir.gpu_analysis();
+
+    let wgsl = emit_wgsl(&tg_prog, &ga).expect("WGSL tensor graph SRAM tile fusion");
+    validate_wgsl(&wgsl);
+    assert!(
+        wgsl.contains("fn llama3_block_wgsl_spirv_stage0_fused_norm_qkv(")
+            && wgsl.contains("fn llama3_block_wgsl_spirv_stage1_gqa_flash_decode(")
+            && wgsl.contains("fn llama3_block_wgsl_spirv_stage2_matmul_epilogue(")
+            && wgsl.contains("fn llama3_block_wgsl_spirv_stage3_fused_norm_swiglu(")
+            && wgsl.contains("var<workgroup>")
+            && wgsl.contains("workgroupBarrier()")
+            && wgsl.contains("taut_bf16_to_f32(")
+            && wgsl.contains("atomicCompareExchangeWeak("),
+        "expected naga-valid WGSL SRAM tile fusion + BF16:\n{}",
+        wgsl
+    );
+
+    let glsl = emit_spirv_glsl(&tg_prog, &ga);
+    assert!(
+        glsl.contains("#version 460")
+            && glsl.contains("void llama3_block_wgsl_spirv_stage0_fused_norm_qkv()")
+            && glsl.contains("void llama3_block_wgsl_spirv_stage1_gqa_flash_decode()")
+            && glsl.contains("void llama3_block_wgsl_spirv_stage3_fused_norm_swiglu()")
+            && glsl.contains("shared float ")
+            && glsl.contains("barrier();"),
+        "expected SPIR-V GLSL 460 SRAM tile fusion:\n{}",
+        glsl
+    );
+
+    // 2. Subgroup reductions (`gpu_simd_sum` + `gpu_simd_max` + `gpu_lane_id`) on WGSL (naga-validated!) & SPIR-V GLSL
+    let sg_src = r#"
+import std.nn.gpu
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn sg_reduce_sum_max(x List[Float32], inout out List[Float32], n UInt32) {
+    let i = gpu_global_id_x()
+    let lane = gpu_lane_id()
+    let v = if i < (n as Int) { x[i] } else { 0.0f32 }
+    let s = gpu_simd_sum(v)
+    let m = gpu_simd_max(v)
+    if i < (n as Int) && lane == 0 {
+        out[i] = s + m
+    }
+}
+"#;
+    let sg_prog = taut_syntax::parse(sg_src).unwrap();
+    let sg_rep = taut_verify::check_program(&sg_prog);
+    assert!(sg_rep.ok, "subgroup kernel verify failed: {:?}", sg_rep.diagnostics);
+    let sg_wgsl = emit_wgsl(&sg_prog, &sg_rep.mir.gpu_analysis()).expect("WGSL subgroup kernel");
+    assert!(
+        sg_wgsl.contains("enable subgroups;")
+            && sg_wgsl.contains("subgroupAdd(")
+            && sg_wgsl.contains("subgroupMax(")
+            && sg_wgsl.contains("@builtin(subgroup_invocation_id)"),
+        "expected standard WebGPU WGSL subgroup reductions:\n{}",
+        sg_wgsl
+    );
+    let sg_mjs = emit_webgpu_host_mjs(&sg_prog, &sg_rep.mir.gpu_analysis()).expect("WebGPU host mjs");
+    assert!(sg_mjs.contains("\"subgroups\""), "expected WebGPU feature request for subgroups");
+    // Also verify portable `if gpu_has_subgroups()` shared-memory fallback passes zero-extension naga validation
+    let sg_portable_src = r#"
+import std.nn.gpu
+@gpu.kernel(workgroup_size = (64, 1, 1))
+pub fn sg_portable_reduce(x List[Float32], inout out List[Float32], n UInt32) {
+    var sh = gpu_shared_f32(64)
+    let i = gpu_global_id_x()
+    let lx = gpu_local_id_x()
+    let v = if i < (n as Int) { x[i] } else { 0.0f32 }
+    if gpu_target_has_subgroups() {
+        let s = gpu_simd_sum(v)
+        if i < (n as Int) && gpu_lane_id() == 0 { out[i] = s }
+    } else {
+        sh[lx] = v
+        discard gpu_barrier()
+        if lx == 0 && i < (n as Int) {
+            var acc Float32 = 0.0f32
+            for k in 0..64 { acc += sh[k] }
+            out[i] = acc
+        }
+    }
+}
+"#;
+    let sgp_prog = taut_syntax::parse(sg_portable_src).unwrap();
+    let sgp_rep = taut_verify::check_program(&sgp_prog);
+    assert!(sgp_rep.ok, "portable subgroup kernel verify failed: {:?}", sgp_rep.diagnostics);
+    let sgp_wgsl = emit_wgsl(&sgp_prog, &sgp_rep.mir.gpu_analysis()).expect("portable WGSL");
+    validate_wgsl(&sgp_wgsl);
+    assert!(sgp_wgsl.contains("workgroupBarrier()") && !sgp_wgsl.contains("enable subgroups;"));
+    let sg_glsl = emit_spirv_glsl(&sg_prog, &sg_rep.mir.gpu_analysis());
+    assert!(
+        sg_glsl.contains("#extension GL_KHR_shader_subgroup_arithmetic : enable")
+            && sg_glsl.contains("subgroupAdd(")
+            && sg_glsl.contains("subgroupMax(")
+            && sg_glsl.contains("gl_SubgroupInvocationID"),
+        "expected SPIR-V GLSL subgroup reductions:\n{}",
+        sg_glsl
     );
 }

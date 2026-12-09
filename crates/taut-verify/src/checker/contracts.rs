@@ -846,7 +846,78 @@ impl CheckerCtx {
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
     ) -> CastVerdict {
-        let dst_pred = self.resolve_alias_predicate(dst_ty);
+        let mut dst_pred = self.resolve_alias_predicate(dst_ty);
+        // Primitive narrow integer target types (e.g. `as? UInt8`, `as? Int16`, `as? UInt64`)
+        // carry implicit numeric bounds `[dlo, dhi]` that MUST be proved before eliding checks!
+        let dst_base_resolved = self.resolve_base_type(dst_ty);
+        if let TypeExpr::Named { name, args, .. } = &dst_base_resolved {
+            if args.is_empty() {
+                if let Some(dsk) = ScalarKind::from_name(name).filter(|k| k.is_int()) {
+                    let dlo = dsk.min_i128().unwrap();
+                    let dhi = dsk.max_i128().unwrap();
+                    let abs = env.eval_abs_int(inner, None);
+                    if abs.interval.max < dlo || abs.interval.min > dhi {
+                        return CastVerdict::Disjoint(format!(
+                            "value interval [{}, {}] is disjoint from `{}` range [{}, {}]",
+                            abs.interval.min, abs.interval.max, name, dlo, dhi
+                        ));
+                    }
+                    if abs.interval.min < dlo || abs.interval.max > dhi {
+                        let sp = inner.span;
+                        let mut range_pred: Option<Expr> = None;
+                        let mk_cmp = |op: BinOp, bound: i64| Expr {
+                            kind: ExprKind::Binary {
+                                op,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Ident("self".into()),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Int(bound),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        };
+                        if abs.interval.min < dlo && dlo >= i64::MIN as i128 {
+                            range_pred = Some(mk_cmp(BinOp::Ge, dlo as i64));
+                        }
+                        if abs.interval.max > dhi && dhi <= i64::MAX as i128 {
+                            let c = mk_cmp(BinOp::Le, dhi as i64);
+                            range_pred = Some(match range_pred {
+                                None => c,
+                                Some(prev) => Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::And,
+                                        left: Box::new(prev),
+                                        right: Box::new(c),
+                                    },
+                                    span: sp,
+                                    id: Default::default(),
+                                },
+                            });
+                        }
+                        if let Some(rp) = range_pred {
+                            dst_pred = Some(match dst_pred {
+                                None => rp,
+                                Some(existing) => Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::And,
+                                        left: Box::new(rp),
+                                        right: Box::new(existing),
+                                    },
+                                    span: sp,
+                                    id: Default::default(),
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+        }
         let Some(pred) = dst_pred else {
             return CastVerdict::Infallible;
         };

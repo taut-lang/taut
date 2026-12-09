@@ -22,8 +22,8 @@ pub(super) fn map_gpu_scalar(name: &str, target: ShaderTarget) -> &'static str {
         ("Float16", ShaderTarget::Msl) => "half",
         ("Float16", ShaderTarget::Wgsl) => "f16",
         ("BFloat16", ShaderTarget::Msl) => "bfloat",
-        // WGSL export rejects BF16 items before serializing any shader.
-        ("BFloat16", ShaderTarget::Wgsl) => "bf16",
+        // WGSL computes BFloat16 values in f32 registers with exact 2-byte packed u32 storage & RNE rounding.
+        ("BFloat16", ShaderTarget::Wgsl) => "f32",
         ("Float32" | "Float" | "Float64", ShaderTarget::Msl) => "float",
         ("Float32" | "Float" | "Float64", ShaderTarget::Wgsl) => "f32",
         ("Int32" | "Int" | "Int64", ShaderTarget::Msl) => "int",
@@ -46,14 +46,63 @@ pub(super) fn map_gpu_scalar(name: &str, target: ShaderTarget) -> &'static str {
     }
 }
 
-pub(super) fn map_type_name(ty: &TypeExpr, target: ShaderTarget) -> String {
-    match ty {
+pub(super) fn collect_type_aliases(program: &Program) -> BTreeMap<String, TypeExpr> {
+    let mut aliases = BTreeMap::new();
+    for item in &program.items {
+        if let Item::TypeAlias(ta) = item {
+            aliases.insert(ta.name.clone(), ta.base.clone());
+        }
+    }
+    aliases
+}
+
+pub(super) fn resolve_type_alias<'a>(
+    ty: &'a TypeExpr,
+    aliases: &'a BTreeMap<String, TypeExpr>,
+) -> &'a TypeExpr {
+    let mut cur = ty;
+    for _ in 0..16 {
+        if let TypeExpr::Named { name, args, .. } = cur {
+            if args.is_empty() {
+                if let Some(next) = aliases.get(name) {
+                    cur = next;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    cur
+}
+
+pub(super) fn is_bf16_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
+    matches!(
+        resolve_type_alias(ty, aliases),
+        TypeExpr::Named { name, args, .. } if name == "BFloat16" && args.is_empty()
+    )
+}
+
+pub(super) fn is_bf16_buf(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
+    match resolve_type_alias(ty, aliases) {
+        TypeExpr::Named { name, args, .. } if name == "List" && args.len() == 1 => {
+            is_bf16_type(&args[0], aliases)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn map_type_name_with_aliases(
+    ty: &TypeExpr,
+    target: ShaderTarget,
+    aliases: &BTreeMap<String, TypeExpr>,
+) -> String {
+    match resolve_type_alias(ty, aliases) {
         TypeExpr::Named { name, args, .. } => {
             if name == "List" && args.len() == 1 {
-                return map_type_name(&args[0], target);
+                return map_type_name_with_aliases(&args[0], target, aliases);
             }
             if name == "SimdVec" && args.len() == 2 {
-                let elem = map_type_name(&args[0], target);
+                let elem = map_type_name_with_aliases(&args[0], target, aliases);
                 let lanes = args[1].display_name();
                 return match target {
                     ShaderTarget::Msl => format!("{}{}", elem, lanes),
@@ -70,7 +119,7 @@ pub(super) fn map_type_name(ty: &TypeExpr, target: ShaderTarget) -> String {
             }
         }
         TypeExpr::Array { elem, len, .. } => {
-            let et = map_type_name(elem, target);
+            let et = map_type_name_with_aliases(elem, target, aliases);
             match target {
                 ShaderTarget::Msl => format!("{}[{}]", et, len),
                 ShaderTarget::Wgsl => format!("array<{}, {}>", et, len),
@@ -80,20 +129,28 @@ pub(super) fn map_type_name(ty: &TypeExpr, target: ShaderTarget) -> String {
     }
 }
 
+pub(super) fn map_type_name(ty: &TypeExpr, target: ShaderTarget) -> String {
+    let empty = BTreeMap::new();
+    map_type_name_with_aliases(ty, target, &empty)
+}
+
 pub(super) fn is_buffer_param(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Named { name, .. } if name == "List" || name == "Bytes")
 }
 
 /// Returns `(byte_width, is_signed)` for packed sub-32-bit storage buffers on WGSL
 /// (which packs `UInt8`/`Int8`/`UInt16`/`Int16` inside `array<u32>`).
-pub(super) fn subword_buf_info(ty: &TypeExpr) -> Option<(u8, bool)> {
-    match ty {
+pub(super) fn subword_buf_info_with_aliases(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+) -> Option<(u8, bool)> {
+    match resolve_type_alias(ty, aliases) {
         TypeExpr::Named { name, args, .. } => {
             if name == "Bytes" {
                 return Some((1, false));
             }
             if name == "List" && args.len() == 1 {
-                if let TypeExpr::Named { name: elem, .. } = &args[0] {
+                if let TypeExpr::Named { name: elem, .. } = resolve_type_alias(&args[0], aliases) {
                     return match elem.as_str() {
                         "UInt8" => Some((1, false)),
                         "Int8" => Some((1, true)),
@@ -107,6 +164,56 @@ pub(super) fn subword_buf_info(ty: &TypeExpr) -> Option<(u8, bool)> {
         }
         _ => None,
     }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PackedStructField {
+    pub byte_offset: usize,
+    pub kind: &'static str, // "bf16" | "f32" | "i32" | "u32" | "f16"
+}
+
+/// Computes packed 2-byte std430 layouts for `@gpu.struct` records containing `BFloat16` fields
+/// so WGSL preserves exact 2-byte field offsets via `_bf16_words: array<u32, N>`.
+pub(super) fn collect_wgsl_bf16_packed_structs(
+    program: &Program,
+    aliases: &BTreeMap<String, TypeExpr>,
+) -> (BTreeMap<String, usize>, BTreeMap<(String, String), PackedStructField>) {
+    let mut struct_words = BTreeMap::new();
+    let mut field_map = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Record(r) = item {
+            if !taut_syntax::has_gpu_struct(&r.attrs) {
+                continue;
+            }
+            let has_bf16 = r.fields.iter().any(|f| is_bf16_type(&f.ty, aliases));
+            if !has_bf16 {
+                continue;
+            }
+            let mut off = 0usize;
+            for f in &r.fields {
+                let resolved = resolve_type_alias(&f.ty, aliases);
+                let (sz, align, kind) = match resolved {
+                    TypeExpr::Named { name, .. } => match name.as_str() {
+                        "BFloat16" => (2, 2, "bf16"),
+                        "Float16" => (2, 2, "f16"),
+                        "Float32" | "Float" | "Float64" => (4, 4, "f32"),
+                        "UInt32" | "UInt64" | "USize" | "Bool" => (4, 4, "u32"),
+                        _ => (4, 4, "i32"),
+                    },
+                    _ => (4, 4, "i32"),
+                };
+                off = (off + align - 1) & !(align - 1);
+                field_map.insert(
+                    (r.name.clone(), f.name.clone()),
+                    PackedStructField { byte_offset: off, kind },
+                );
+                off += sz;
+            }
+            let words = ((off + 3) / 4).max(1);
+            struct_words.insert(r.name.clone(), words);
+        }
+    }
+    (struct_words, field_map)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,12 +492,16 @@ pub(super) fn collect_gpu_struct_field_types(
     program: &Program,
     target: ShaderTarget,
 ) -> BTreeMap<(String, String), String> {
+    let aliases = collect_type_aliases(program);
     let mut fields = BTreeMap::new();
     for item in &program.items {
         if let Item::Record(r) = item {
             if taut_syntax::has_gpu_struct(&r.attrs) {
                 for f in &r.fields {
-                    fields.insert((r.name.clone(), f.name.clone()), map_type_name(&f.ty, target));
+                    fields.insert(
+                        (r.name.clone(), f.name.clone()),
+                        map_type_name_with_aliases(&f.ty, target, &aliases),
+                    );
                 }
             }
         }

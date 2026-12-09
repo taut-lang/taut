@@ -93,10 +93,13 @@ def execute(directory, args):
     compiler = args.taut.resolve()
     fixture = HERE / "bfloat_layout.taut"
     subprocess.run([compiler, "build", fixture, "-o", directory/"host", "--emit-msl", directory/"bf16.metal"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
-    for opt, path in [("--emit-wgsl", "bf16.wgsl"), ("--emit-webgpu", "bf16.mjs")]:
-        rejected = subprocess.run([compiler, "build", fixture, "-o", directory/"host", opt, directory/path], cwd=ROOT, capture_output=True, text=True)
-        if rejected.returncode == 0 or "2-byte BFloat16" not in rejected.stderr or (directory/path).exists():
-            raise AssertionError(f"BF16 export unexpectedly succeeded or lacked a layout diagnostic: {opt}")
+    for opt, path, needle in [
+        ("--emit-wgsl", "bf16.wgsl", "taut_bf16_to_f32"),
+        ("--emit-webgpu", "bf16.mjs", "taut_bf16_to_f32"),
+    ]:
+        emitted = subprocess.run([compiler, "build", fixture, "-o", directory/"host", opt, directory/path], cwd=ROOT, capture_output=True, text=True)
+        if emitted.returncode != 0 or not (directory/path).exists() or needle not in (directory/path).read_text():
+            raise AssertionError(f"BF16 WGSL/WebGPU packed export failed ({opt}): {emitted.stderr}")
     graph = HERE/"binary64_graph.taut"
     for cmd in [[compiler, "run", graph], [compiler, "build", graph, "-o", directory/"wide"], [directory/"wide"]]:
         result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)

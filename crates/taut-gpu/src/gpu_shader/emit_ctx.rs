@@ -43,7 +43,10 @@ pub(super) struct ShaderEmitCtx<'a> {
     pub(super) subst_idents: &'a BTreeMap<String, String>,
     pub(super) subst_buf_reads: &'a BTreeMap<String, String>,
     pub(super) struct_fields: &'a BTreeMap<(String, String), String>,
+    pub(super) type_aliases: BTreeMap<String, TypeExpr>,
+    pub(super) bf16_packed_fields: BTreeMap<(String, String), PackedStructField>,
     pub(super) subword_bufs: BTreeMap<String, (u8, bool)>,
+    pub(super) bf16_bufs: BTreeMap<String, bool>,
     pub(super) var_types: BTreeMap<String, String>,
     pub(super) rename_env: BTreeMap<String, String>,
     pub(super) visible_names: BTreeSet<String>,
@@ -59,13 +62,42 @@ impl<'a> ShaderEmitCtx<'a> {
         struct_fields: &'a BTreeMap<(String, String), String>,
         params: &[ParamDecl],
     ) -> Self {
+        let empty_aliases = BTreeMap::new();
+        let empty_bf16 = BTreeMap::new();
+        Self::new_with_bf16(
+            target,
+            subst_idents,
+            subst_buf_reads,
+            struct_fields,
+            params,
+            &empty_aliases,
+            &empty_bf16,
+        )
+    }
+
+    pub(super) fn new_with_bf16(
+        target: ShaderTarget,
+        subst_idents: &'a BTreeMap<String, String>,
+        subst_buf_reads: &'a BTreeMap<String, String>,
+        struct_fields: &'a BTreeMap<(String, String), String>,
+        params: &[ParamDecl],
+        type_aliases: &BTreeMap<String, TypeExpr>,
+        bf16_packed_fields: &BTreeMap<(String, String), PackedStructField>,
+    ) -> Self {
         let mut var_types = BTreeMap::new();
         let mut subword_bufs = BTreeMap::new();
+        let mut bf16_bufs = BTreeMap::new();
         let mut visible_names = BTreeSet::new();
         for p in params {
-            var_types.insert(p.name.clone(), map_type_name(&p.ty, target));
-            if let Some(sw) = subword_buf_info(&p.ty) {
+            var_types.insert(
+                p.name.clone(),
+                map_type_name_with_aliases(&p.ty, target, type_aliases),
+            );
+            if let Some(sw) = subword_buf_info_with_aliases(&p.ty, type_aliases) {
                 subword_bufs.insert(p.name.clone(), sw);
+            }
+            if is_bf16_buf(&p.ty, type_aliases) {
+                bf16_bufs.insert(p.name.clone(), p.is_inout);
             }
             visible_names.insert(p.name.clone());
         }
@@ -76,7 +108,10 @@ impl<'a> ShaderEmitCtx<'a> {
             subst_idents,
             subst_buf_reads,
             struct_fields,
+            type_aliases: type_aliases.clone(),
+            bf16_packed_fields: bf16_packed_fields.clone(),
             subword_bufs,
+            bf16_bufs,
             var_types,
             rename_env: BTreeMap::new(),
             visible_names,
@@ -203,7 +238,7 @@ impl<'a> ShaderEmitCtx<'a> {
         match &expr.kind {
             ExprKind::Float(_) => map_gpu_scalar("Float32", self.target).into(),
             ExprKind::Int(_) => map_gpu_scalar("Int32", self.target).into(),
-            ExprKind::Cast { ty, .. } => map_type_name(ty, self.target),
+            ExprKind::Cast { ty, .. } => map_type_name_with_aliases(ty, self.target, &self.type_aliases),
             ExprKind::Bool(_) => "bool".into(),
             ExprKind::Ident(s) => env
                 .get(s)
@@ -415,6 +450,24 @@ impl<'a> ShaderEmitCtx<'a> {
             ExprKind::Ident(s) => self.resolve_ident(s),
             ExprKind::Field { target: t, field } => {
                 let ts = self.emit_expr(t, indent, None, out);
+                if self.target == ShaderTarget::Wgsl {
+                    let rec_ty = self.infer_expr_type(t);
+                    if let Some(pf) = self.bf16_packed_fields.get(&(rec_ty, field.clone())) {
+                        let word = pf.byte_offset / 4;
+                        let shift = (pf.byte_offset % 4) * 8;
+                        return match pf.kind {
+                            "bf16" => format!(
+                                "taut_bf16_to_f32(({ts}._bf16_words[{word}u] >> {shift}u) & 0xffffu)"
+                            ),
+                            "f16" => format!(
+                                "f16(unpack2x16float(({ts}._bf16_words[{word}u] >> {shift}u) & 0xffffu).x)"
+                            ),
+                            "f32" => format!("bitcast<f32>({ts}._bf16_words[{word}u])"),
+                            "i32" => format!("bitcast<i32>({ts}._bf16_words[{word}u])"),
+                            _ => format!("{ts}._bf16_words[{word}u]"),
+                        };
+                    }
+                }
                 format!("{}.{}", ts, field)
             }
             ExprKind::Index { target: t, index } => {
@@ -434,6 +487,16 @@ impl<'a> ShaderEmitCtx<'a> {
                 let is = self.emit_expr(index, indent, None, out);
                 if self.target == ShaderTarget::Wgsl {
                     if let ExprKind::Ident(name) = &t.kind {
+                        if let Some(&is_inout) = self.bf16_bufs.get(name) {
+                            let word_expr = if is_inout {
+                                format!("atomicLoad(&{ts}[u32({is}) >> 1u])")
+                            } else {
+                                format!("{ts}[u32({is}) >> 1u]")
+                            };
+                            return format!(
+                                "taut_bf16_to_f32(({word_expr} >> ((u32({is}) & 1u) * 16u)) & 0xffffu)"
+                            );
+                        }
                         if let Some(&(bytes, signed)) = self.subword_bufs.get(name) {
                             return match (bytes, signed) {
                                 (1, false) => format!(
@@ -456,7 +519,7 @@ impl<'a> ShaderEmitCtx<'a> {
                 format!("{}[{}]", ts, is)
             }
             ExprKind::Cast { expr: inner, ty } => {
-                let ct = map_type_name(ty, self.target);
+                let ct = map_type_name_with_aliases(ty, self.target, &self.type_aliases);
                 // Fold `(gpu_u8_to_i8_f32(x) as Float16)` -> direct `((half)(char)(x))` on MSL (single instruction).
                 if self.target == ShaderTarget::Msl && ct == "half" {
                     if let ExprKind::Call { callee, args } = &inner.kind {
@@ -469,6 +532,9 @@ impl<'a> ShaderEmitCtx<'a> {
                     }
                 }
                 let ins = self.emit_expr(inner, indent, None, out);
+                if self.target == ShaderTarget::Wgsl && is_bf16_type(ty, &self.type_aliases) {
+                    return format!("taut_bf16_round_f32(f32({}))", ins);
+                }
                 match self.target {
                     ShaderTarget::Msl => format!("(({})({}))", ct, ins),
                     ShaderTarget::Wgsl => format!("{}({})", ct, ins),
@@ -1276,7 +1342,7 @@ impl<'a> ShaderEmitCtx<'a> {
                         return;
                     }
                 }
-                let declared_cty = ty.as_ref().map(|t| map_type_name(t, self.target));
+                let declared_cty = ty.as_ref().map(|t| map_type_name_with_aliases(t, self.target, &self.type_aliases));
                 let rhs = self.emit_expr(value, indent, declared_cty.as_deref(), out);
                 let inferred_cty = declared_cty
                     .clone()
@@ -1325,6 +1391,44 @@ impl<'a> ShaderEmitCtx<'a> {
                     }
                     let elem_ty = self.infer_expr_type(lhs);
                     let val_s = self.emit_expr(value, indent, Some(&elem_ty), out);
+                    if self.target == ShaderTarget::Wgsl {
+                        if let ExprKind::Ident(bname) = &arr.kind {
+                            if self.bf16_bufs.get(bname).copied().unwrap_or(false) {
+                                let bf_i = self.fresh_tmp("bfi");
+                                let bf_w = self.fresh_tmp("bfw");
+                                let bf_sh = self.fresh_tmp("bfsh");
+                                let bf_mask = self.fresh_tmp("bfm");
+                                let bf_old = self.fresh_tmp("bfo");
+                                let bf_new = self.fresh_tmp("bfn");
+                                let bf_v = self.fresh_tmp("bfv");
+                                out.push_str(&format!("{pad}{{\n"));
+                                out.push_str(&format!("{pad}    let {bf_i} = u32({idx_s});\n"));
+                                out.push_str(&format!("{pad}    let {bf_w} = {bf_i} >> 1u;\n"));
+                                out.push_str(&format!("{pad}    let {bf_sh} = ({bf_i} & 1u) * 16u;\n"));
+                                out.push_str(&format!("{pad}    let {bf_mask} = ~(0xffffu << {bf_sh});\n"));
+                                out.push_str(&format!("{pad}    let {bf_v} = f32({val_s});\n"));
+                                out.push_str(&format!("{pad}    loop {{\n"));
+                                out.push_str(&format!("{pad}        let {bf_old} = atomicLoad(&{arr_s}[{bf_w}]);\n"));
+                                let rhs_val = match op {
+                                    AssignOp::Set => bf_v.clone(),
+                                    AssignOp::AddSet => format!("(taut_bf16_to_f32(({bf_old} >> {bf_sh}) & 0xffffu) + {bf_v})"),
+                                    AssignOp::SubSet => format!("(taut_bf16_to_f32(({bf_old} >> {bf_sh}) & 0xffffu) - {bf_v})"),
+                                    AssignOp::MulSet => format!("(taut_bf16_to_f32(({bf_old} >> {bf_sh}) & 0xffffu) * {bf_v})"),
+                                    AssignOp::DivSet => format!("(taut_bf16_to_f32(({bf_old} >> {bf_sh}) & 0xffffu) / {bf_v})"),
+                                    _ => bf_v.clone(),
+                                };
+                                out.push_str(&format!(
+                                    "{pad}        let {bf_new} = ({bf_old} & {bf_mask}) | (taut_f32_to_bf16({rhs_val}) << {bf_sh});\n"
+                                ));
+                                out.push_str(&format!(
+                                    "{pad}        if (atomicCompareExchangeWeak(&{arr_s}[{bf_w}], {bf_old}, {bf_new}).exchanged) {{ break; }}\n"
+                                ));
+                                out.push_str(&format!("{pad}    }}\n"));
+                                out.push_str(&format!("{pad}}}\n"));
+                                return;
+                            }
+                        }
+                    }
                     out.push_str(&format!("{}{}[{}] {} {};\n", pad, arr_s, idx_s, op_s, val_s));
                 } else {
                     let lhs_ty = self.infer_expr_type(lhs);

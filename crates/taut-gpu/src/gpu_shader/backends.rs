@@ -353,18 +353,21 @@ fn bounded_workgroup(f: &FnDecl) -> Option<[i64; 3]> {
 }
 
 /// Emits Vulkan 1.3 GLSL 460 compute shader source (`.comp`, directly compilable to SPIR-V via `glslc`)!
-pub fn emit_spirv_glsl(program: &Program, _verified: &GpuProgramAnalysis) -> String {
-    let prepared = prepare_gpu_program(program, false, false, false);
+pub fn emit_spirv_glsl(program: &Program, verified: &GpuProgramAnalysis) -> String {
+    let prepared = prepare_gpu_program(program, true, true, false);
     let program = &prepared;
+    let type_aliases = collect_type_aliases(program);
     let mut body = String::new();
     let mut uses_f16 = false;
+    let mut uses_subgroups = false;
     for item in &program.items {
         if let Item::Record(r) = item {
             if taut_syntax::has_gpu_struct(&r.attrs) {
                 body.push_str(&format!("struct {} {{\n", r.name));
                 for f in &r.fields {
-                    let gt = match map_type_name(&f.ty, ShaderTarget::Msl).as_str() {
+                    let gt = match map_type_name_with_aliases(&f.ty, ShaderTarget::Msl, &type_aliases).as_str() {
                         "half" => { uses_f16 = true; "float16_t" }
+                        "bfloat" => "uint",
                         "uint" => "uint",
                         "int" => "int",
                         "bool" => "bool",
@@ -378,11 +381,14 @@ pub fn emit_spirv_glsl(program: &Program, _verified: &GpuProgramAnalysis) -> Str
     }
     let empty_reads = BTreeMap::new();
     let struct_fields = collect_gpu_struct_field_types(program, ShaderTarget::Msl);
+    let empty_bf16 = BTreeMap::new();
+    let mut kernel_fns: BTreeMap<String, &FnDecl> = BTreeMap::new();
     for item in &program.items {
         if let Item::Fn(f) = item {
             if !f.attrs.iter().any(|a| a.name == "gpu.kernel") {
                 continue;
             }
+            kernel_fns.insert(f.name.clone(), f);
             body.push_str(&format!("// Vulkan Compute Entry: `{}`\n", f.name));
             let [x, y, z] = bounded_workgroup(f).unwrap_or([64, 1, 1]);
             body.push_str(&format!("layout(local_size_x = {x}, local_size_y = {y}, local_size_z = {z}) in;\n"));
@@ -391,9 +397,10 @@ pub fn emit_spirv_glsl(program: &Program, _verified: &GpuProgramAnalysis) -> Str
             for (idx, p) in f.params.iter().enumerate() {
                 let member = format!("tn_arg_{idx}");
                 bindings.insert(p.name.clone(), member.clone());
-                let mt = map_type_name(&p.ty, ShaderTarget::Msl);
+                let mt = map_type_name_with_aliases(&p.ty, ShaderTarget::Msl, &type_aliases);
                 let gt = match mt.as_str() {
                     "half" => { uses_f16 = true; "float16_t" }
+                    "bfloat" => "uint",
                     "uint" => "uint",
                     "int" => "int",
                     "bool" => "bool",
@@ -422,13 +429,23 @@ pub fn emit_spirv_glsl(program: &Program, _verified: &GpuProgramAnalysis) -> Str
             body.push_str("    uvec3 gid = gl_GlobalInvocationID;\n");
             body.push_str("    uvec3 lid = gl_LocalInvocationID;\n");
             body.push_str("    uvec3 tgid = gl_WorkGroupID;\n");
+            if block_uses_builtin(&f.body, &["gpu_lane_id"]) {
+                uses_subgroups = true;
+                body.push_str("    uint lane_id = gl_SubgroupInvocationID;\n");
+            }
+            if block_uses_builtin(&f.body, &["gpu_simdgroup_id"]) {
+                uses_subgroups = true;
+                body.push_str("    uint sg_id = gl_SubgroupID;\n");
+            }
             let mut kbody = String::new();
-            let mut ctx = ShaderEmitCtx::new(
+            let mut ctx = ShaderEmitCtx::new_with_bf16(
                 ShaderTarget::Msl,
                 &bindings,
                 &empty_reads,
                 &struct_fields,
                 &f.params,
+                &type_aliases,
+                &empty_bf16,
             );
             ctx.emit_block_inline(&f.body, 4, &mut kbody);
             let glsl_body = kbody
@@ -438,6 +455,9 @@ pub fn emit_spirv_glsl(program: &Program, _verified: &GpuProgramAnalysis) -> Str
                 .join("\n");
             let glsl_body = glsl_body
                 .replace("threadgroup_barrier(mem_flags::mem_threadgroup);", "barrier();")
+                .replace("simdgroup_barrier(mem_flags::mem_threadgroup);", "subgroupBarrier();")
+                .replace("simd_sum(", "subgroupAdd(")
+                .replace("simd_max(", "subgroupMax(")
                 .replace("rsqrt(", "inversesqrt(")
                 .replace("(void)(", "(")
                 .replace("((half)(", "(float16_t(")
@@ -446,15 +466,132 @@ pub fn emit_spirv_glsl(program: &Program, _verified: &GpuProgramAnalysis) -> Str
                 .replace("((uint)(", "(uint(")
                 .replace("(int)(", "int(");
             if glsl_body.contains("float16_t") { uses_f16 = true; }
+            if glsl_body.contains("subgroupAdd(") || glsl_body.contains("subgroupMax(") || glsl_body.contains("subgroupBarrier(") {
+                uses_subgroups = true;
+            }
             body.push_str(&glsl_body);
             body.push_str("\n}\n\n");
         }
+    }
+    // Emit AST-fused `@gpu.graph` kernels (2-stage & N-stage chains) for Vulkan SPIR-V GLSL 460.
+    let mut dummy_globals = BTreeSet::new();
+    for plan in &verified.gpu_graphs {
+        for fusion in &plan.fusions {
+            let mut msl_fused = String::new();
+            if fusion.chain_kernels.len() > 2 {
+                let stages: Vec<&FnDecl> = fusion
+                    .chain_kernels
+                    .iter()
+                    .filter_map(|kn| kernel_fns.get(kn).copied())
+                    .collect();
+                if stages.len() == fusion.chain_kernels.len() {
+                    emit_ast_fused_chain(
+                        &plan.fn_name,
+                        &fusion.fused_name,
+                        &fusion.eliminated_buffers,
+                        &stages,
+                        ShaderTarget::Msl,
+                        0,
+                        &mut dummy_globals,
+                        &mut msl_fused,
+                    );
+                }
+            } else if let (Some(&k1), Some(&k2)) = (
+                kernel_fns.get(&fusion.first_kernel),
+                kernel_fns.get(&fusion.second_kernel),
+            ) {
+                emit_ast_fused_kernel(
+                    &plan.fn_name,
+                    &fusion.fused_name,
+                    &fusion.eliminated_buffer,
+                    k1,
+                    k2,
+                    ShaderTarget::Msl,
+                    0,
+                    &mut dummy_globals,
+                    &mut msl_fused,
+                );
+            }
+            if !msl_fused.is_empty() {
+                body.push_str(&format!(
+                    "// Vulkan SPIR-V Auto-Fused Compute Stage: `{}` (from @gpu.graph `{}`)\n",
+                    fusion.fused_name, plan.fn_name
+                ));
+                body.push_str("layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n");
+                // Extract inner body of MSL fused kernel and translate cleanly into GLSL 460
+                if let Some(brace_pos) = msl_fused.find(") {\n") {
+                    let header = &msl_fused[..brace_pos];
+                    let mut bidx = 0usize;
+                    for line in header.lines() {
+                        let t = line.trim().trim_end_matches(',');
+                        if t.starts_with("device ") {
+                            let is_ro = t.starts_with("device const ");
+                            let rest = t.trim_start_matches("device const ").trim_start_matches("device ");
+                            let parts: Vec<&str> = rest.split_whitespace().collect();
+                            if parts.len() >= 2 {
+                                let bt = match parts[0].trim_end_matches('*') {
+                                    "half" => { uses_f16 = true; "float16_t" }
+                                    "uint" => "uint",
+                                    "int" => "int",
+                                    _ => "float",
+                                };
+                                let nm = parts[1];
+                                let qual = if is_ro { "readonly " } else { "" };
+                                body.push_str(&format!(
+                                    "layout(std430, set = 0, binding = {bidx}) {qual}buffer Buf_{}_{nm} {{ {bt} {nm}[]; }};\n",
+                                    fusion.fused_name
+                                ));
+                                bidx += 1;
+                            }
+                        } else if t.starts_with("constant ") {
+                            let rest = t.trim_start_matches("constant ");
+                            let parts: Vec<&str> = rest.split_whitespace().collect();
+                            if parts.len() >= 2 {
+                                let bt = match parts[0].trim_end_matches('&') {
+                                    "uint" => "uint",
+                                    "int" => "int",
+                                    _ => "float",
+                                };
+                                let nm = parts[1];
+                                body.push_str(&format!(
+                                    "layout(std140, set = 0, binding = {bidx}) uniform Ubo_{}_{nm} {{ {bt} {nm}; }};\n",
+                                    fusion.fused_name
+                                ));
+                                bidx += 1;
+                            }
+                        }
+                    }
+                    let inner = &msl_fused[brace_pos + 4..];
+                    let inner_glsl = inner
+                        .replace("const int idx = (int)(gid.x);", "int idx = int(gl_GlobalInvocationID.x);")
+                        .replace("(int)(", "int(")
+                        .replace("((float)(", "(float(")
+                        .replace("((half)(", "(float16_t(")
+                        .replace("rsqrt(", "inversesqrt(")
+                        .replace("0.0f", "0.0")
+                        .replace("1.0f", "1.0")
+                        .replace("2.0f", "2.0");
+                    body.push_str(&format!("void {}() {{\n{}", fusion.fused_name, inner_glsl));
+                }
+            }
+        }
+    }
+    // Emit declarative dependent-typed `@gpu.graph` Horizontal/Vertical SRAM Tile-Fused Vulkan stages
+    for tg in crate::tensor_graph::compile_tensor_graphs(program) {
+        let tg_glsl = crate::tensor_graph::emit_tensor_graph_spirv_glsl(&tg);
+        if tg_glsl.contains("float16_t") {
+            uses_f16 = true;
+        }
+        body.push_str(&tg_glsl);
     }
     let mut out = String::new();
     out.push_str("// Auto-generated by Taut Single-Source GPU Compiler (Vulkan 1.3 GLSL 460 -> SPIR-V)\n");
     out.push_str("#version 460\n");
     if uses_f16 {
         out.push_str("#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable\n");
+    }
+    if uses_subgroups {
+        out.push_str("#extension GL_KHR_shader_subgroup_arithmetic : enable\n");
     }
     out.push('\n');
     out.push_str(&body);
@@ -470,34 +607,53 @@ pub fn validate_graph_export_precision(analysis: &GpuProgramAnalysis) -> Result<
 }
 
 /// Emits portable WebGPU Shading Language (`.wgsl`) for all `@gpu.struct` records,
-/// `@gpu.kernel` compute functions (including `var<workgroup>` shared memory & `workgroupBarrier()`),
-/// and AST-fused `@gpu.graph` kernels in `program`.
+/// `@gpu.kernel` compute functions (including `var<workgroup>` shared memory, `workgroupBarrier()`,
+/// exact 2-byte packed `BFloat16` IEEE-754 RNE storage/conversion, and `enable subgroups;` reductions),
+/// AST-fused `@gpu.graph` kernels, and Horizontal/Vertical SRAM Tile-Fused tensor dataflow graphs.
 pub fn emit_wgsl(program: &Program, verified: &GpuProgramAnalysis) -> Result<String, String> {
     validate_graph_export_precision(verified)?;
-    if let Some(name) = verified.bf16_shader_items.iter().flatten().next() {
-        return Err(format!("WGSL cannot preserve the 2-byte BFloat16 representation in `{name}`; use Float32 buffers with an explicit conversion or export native Metal"));
-    }
     let prepared = prepare_gpu_program(program, false, false, true);
-    let wgsl = emit_shaders(&prepared, verified, ShaderTarget::Wgsl);
+    let mut wgsl = emit_shaders(&prepared, verified, ShaderTarget::Wgsl);
+    for tg in crate::tensor_graph::compile_tensor_graphs(&prepared) {
+        wgsl.push_str(&crate::tensor_graph::emit_tensor_graph_wgsl(&tg));
+    }
     let mut enables = String::new();
     if wgsl.contains("<f16>") || wgsl.contains("<f16,") || wgsl.contains(": f16") || wgsl.contains("f16(") {
         enables.push_str("enable f16;\n");
     }
     if wgsl.contains("subgroupAdd(")
         || wgsl.contains("subgroupMax(")
+        || wgsl.contains("subgroupMin(")
         || wgsl.contains("@builtin(subgroup_invocation_id)")
         || wgsl.contains("@builtin(subgroup_id)")
     {
         enables.push_str("enable subgroups;\n");
     }
-    if !enables.is_empty() {
+    let bf16_helpers = if wgsl.contains("taut_bf16_") || wgsl.contains("taut_f32_to_bf16(") {
+        "\n// Exact 2-byte IEEE-754 BFloat16 RNE conversion helpers (zero WGSL extensions required)\n\
+         fn taut_bf16_to_f32(bits: u32) -> f32 {\n\
+             return bitcast<f32>((bits & 0xffffu) << 16u);\n\
+         }\n\
+         fn taut_f32_to_bf16(v: f32) -> u32 {\n\
+             let u = bitcast<u32>(v);\n\
+             let lsb = (u >> 16u) & 1u;\n\
+             let is_nan = ((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u);\n\
+             return select((u + (0x7fffu + lsb)) >> 16u, (u >> 16u) | 0x0040u, is_nan) & 0xffffu;\n\
+         }\n\
+         fn taut_bf16_round_f32(v: f32) -> f32 {\n\
+             return taut_bf16_to_f32(taut_f32_to_bf16(v));\n\
+         }\n\n"
+    } else {
+        ""
+    };
+    if !enables.is_empty() || !bf16_helpers.is_empty() {
         if let Some(rest) = wgsl.strip_prefix("// Auto-generated by Taut Single-Source GPU Compiler (WebGPU WGSL)\n") {
             return Ok(format!(
-                "// Auto-generated by Taut Single-Source GPU Compiler (WebGPU WGSL)\n{}{}",
-                enables, rest
+                "// Auto-generated by Taut Single-Source GPU Compiler (WebGPU WGSL)\n{}{}{}",
+                enables, bf16_helpers, rest
             ));
         }
-        return Ok(format!("{}{}", enables, wgsl));
+        return Ok(format!("{}{}{}", enables, bf16_helpers, wgsl));
     }
     Ok(wgsl)
 }
@@ -523,6 +679,12 @@ fn emit_shaders(program: &Program, verified: &GpuProgramAnalysis, target: Shader
         }
     }
 
+    let type_aliases = collect_type_aliases(program);
+    let (bf16_struct_words, bf16_packed_fields) = if target == ShaderTarget::Wgsl {
+        collect_wgsl_bf16_packed_structs(program, &type_aliases)
+    } else {
+        (BTreeMap::new(), BTreeMap::new())
+    };
     let mut wgsl_globals: BTreeSet<String> = kernel_fns.keys().cloned().collect();
     for plan in &verified.gpu_graphs {
         wgsl_globals.extend(plan.fusions.iter().map(|fusion| fusion.fused_name.clone()));
@@ -533,8 +695,14 @@ fn emit_shaders(program: &Program, verified: &GpuProgramAnalysis, target: Shader
             if taut_syntax::has_gpu_struct(&r.attrs) {
                 wgsl_globals.insert(r.name.clone());
                 out.push_str(&format!("struct {} {{\n", r.name));
+                if target == ShaderTarget::Wgsl {
+                    if let Some(&words) = bf16_struct_words.get(&r.name) {
+                        out.push_str(&format!("    _bf16_words: array<u32, {words}>,\n}}\n\n"));
+                        continue;
+                    }
+                }
                 for f in &r.fields {
-                    let ft = map_type_name(&f.ty, target);
+                    let ft = map_type_name_with_aliases(&f.ty, target, &type_aliases);
                     match target {
                         ShaderTarget::Msl => out.push_str(&format!("    {} {};\n", ft, f.name)),
                         ShaderTarget::Wgsl => out.push_str(&format!("    {}: {},\n", f.name, ft)),
@@ -581,7 +749,7 @@ fn emit_shaders(program: &Program, verified: &GpuProgramAnalysis, target: Shader
                     out.push_str(&format!("kernel void {}(\n", f.name));
                     let mut pstrs = Vec::new();
                     for (idx, p) in f.params.iter().enumerate() {
-                        let base_t = map_type_name(&p.ty, target);
+                        let base_t = map_type_name_with_aliases(&p.ty, target, &type_aliases);
                         if is_buffer_param(&p.ty) {
                             let qual = if p.is_inout { "device" } else { "device const" };
                             pstrs.push(format!("    {} {}* {} [[buffer({})]]", qual, base_t, p.name, idx));
@@ -610,12 +778,14 @@ fn emit_shaders(program: &Program, verified: &GpuProgramAnalysis, target: Shader
                         out.push_str("    simdgroup_half8x8 _tn_mma_b[4];\n");
                     }
                     let empty_id = BTreeMap::new();
-                    let mut ctx = ShaderEmitCtx::new(
+                    let mut ctx = ShaderEmitCtx::new_with_bf16(
                         target,
                         &empty_id,
                         &empty_reads,
                         &struct_fields,
                         &f.params,
+                        &type_aliases,
+                        &bf16_packed_fields,
                     );
                     ctx.emit_block_inline(&f.body, 4, &mut out);
                     out.push_str("}\n\n");
@@ -633,10 +803,13 @@ fn emit_shaders(program: &Program, verified: &GpuProgramAnalysis, target: Shader
                     for (idx, p) in f.params.iter().enumerate() {
                         let global = wgsl_global_name(&mut wgsl_globals, &f.name, &p.name);
                         subst.insert(p.name.clone(), global.clone());
-                        let base_t = if subword_buf_info(&p.ty).is_some() {
+                        let is_bf16_storage = is_bf16_buf(&p.ty, &type_aliases);
+                        let base_t = if is_bf16_storage {
+                            if p.is_inout { "atomic<u32>".to_string() } else { "u32".to_string() }
+                        } else if subword_buf_info_with_aliases(&p.ty, &type_aliases).is_some() {
                             "u32".to_string()
                         } else {
-                            map_type_name(&p.ty, target)
+                            map_type_name_with_aliases(&p.ty, target, &type_aliases)
                         };
                         if is_buffer_param(&p.ty) {
                             let acc = if p.is_inout { "read_write" } else { "read" };
@@ -672,12 +845,14 @@ fn emit_shaders(program: &Program, verified: &GpuProgramAnalysis, target: Shader
                         f.name,
                         bparams.join(", ")
                     ));
-                    let mut ctx = ShaderEmitCtx::new(
+                    let mut ctx = ShaderEmitCtx::new_with_bf16(
                         target,
                         &subst,
                         &empty_reads,
                         &struct_fields,
                         &f.params,
+                        &type_aliases,
+                        &bf16_packed_fields,
                     );
                     ctx.emit_block_inline(&f.body, 4, &mut out);
                     out.push_str("}\n\n");
@@ -821,6 +996,10 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &GpuProgramAnalysis) ->
     out.push_str(
         r#"export async function createTautWebGpu(existingDevice = null) {
   const needsF16 = TAUT_WGSL.split("\n").includes("enable f16;");
+  const needsSubgroups = TAUT_WGSL.split("\n").includes("enable subgroups;");
+  const reqFeatures = [];
+  if (needsF16) reqFeatures.push("shader-f16");
+  if (needsSubgroups) reqFeatures.push("subgroups");
   let device = existingDevice;
   if (!device) {
     if (typeof navigator === "undefined" || !navigator.gpu) {
@@ -829,6 +1008,7 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &GpuProgramAnalysis) ->
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) throw new Error("No WebGPU GPUAdapter found");
     if (needsF16 && !adapter.features.has("shader-f16")) throw new Error("Taut shader requires WebGPU feature shader-f16");
+    if (needsSubgroups && !adapter.features.has("subgroups")) throw new Error("Taut shader requires WebGPU feature subgroups");
     const reqLimits = {};
     if (adapter.limits) {
       if (adapter.limits.maxStorageBufferBindingSize) {
@@ -839,11 +1019,12 @@ pub fn emit_webgpu_host_mjs(program: &Program, verified: &GpuProgramAnalysis) ->
       }
     }
     device = await adapter.requestDevice({
-      requiredFeatures: needsF16 ? ["shader-f16"] : [],
+      requiredFeatures: reqFeatures,
       requiredLimits: reqLimits,
     });
   }
   if (needsF16 && !device.features.has("shader-f16")) throw new Error("Taut shader requires WebGPU device feature shader-f16");
+  if (needsSubgroups && !device.features.has("subgroups")) throw new Error("Taut shader requires WebGPU device feature subgroups");
   const module = device.createShaderModule({ code: TAUT_WGSL });
   const pipelines = new Map();
   function getPipeline(entryPoint) {
