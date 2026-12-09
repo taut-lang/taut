@@ -100,6 +100,7 @@ impl<'a> LlvmFnGen<'a> {
             opt_unboxed_ret: false,
             self_var: None,
             cur_fn_preemptible: false,
+            async_preempt_ctx: None,
             cur_fn_name: String::new(),
             source_files: &[],
             drop_tags: &EMPTY_DROP_TAGS,

@@ -101,6 +101,10 @@ impl JitProgram {
         jit_builder.symbol("taut_async_block_on", taut_async_block_on as *const u8);
         jit_builder.symbol("taut_async_take_result", taut_async_take_result as *const u8);
         jit_builder.symbol("taut_async_wait_hint", taut_async_wait_hint as *const u8);
+        jit_builder.symbol(
+            "taut_async_should_preempt",
+            taut_rt::systems::taut_async_should_preempt as *const u8,
+        );
 
         jit_builder.symbol("taut_byte_at", syscalls::taut_byte_at as *const u8);
         jit_builder.symbol("taut_str_slice", syscalls::taut_str_slice as *const u8);
@@ -869,6 +873,7 @@ impl JitProgram {
                     checked_overflow,
                     proved_no_overflow,
                     cur_fn_name: Some(f.name.clone()),
+                    async_preempt_ctx: None,
                     terminated: false,
                 };
                 if lower.trace_active {
@@ -964,6 +969,7 @@ impl JitProgram {
                     checked_overflow,
                     proved_no_overflow,
                     cur_fn_name: None,
+                    async_preempt_ctx: None,
                     terminated: false,
                 };
 
@@ -1183,6 +1189,7 @@ impl JitProgram {
                     checked_overflow,
                     proved_no_overflow,
                     cur_fn_name: Some(f.name.clone()),
+                    async_preempt_ctx: None,
                     terminated: false,
                 };
 
@@ -1210,24 +1217,20 @@ impl JitProgram {
                     }
                 }
                 let done_block = lower.builder.create_block();
-
-                let st0 = lower.builder.ins().iconst(types::I64, 0);
-                let cmp0 = lower.builder.ins().icmp(IntCC::Equal, cur_state, st0);
-                let mut next_chk = lower.builder.create_block();
-                lower.builder.ins().brif(cmp0, bb_blocks[0], &[], next_chk, &[]);
-                lower.builder.switch_to_block(next_chk);
-                for &(pstate, pblk) in poll_blocks.values() {
-                    let sv = lower.builder.ins().iconst(types::I64, pstate);
-                    let cmp = lower.builder.ins().icmp(IntCC::Equal, cur_state, sv);
-                    next_chk = lower.builder.create_block();
-                    lower.builder.ins().brif(cmp, pblk, &[], next_chk, &[]);
-                    lower.builder.switch_to_block(next_chk);
-                }
-                lower.builder.ins().jump(done_block, &[]);
+                let dispatch_block = lower.builder.create_block();
+                lower.builder.ins().jump(dispatch_block, &[]);
 
                 lower.builder.switch_to_block(done_block);
                 let done_ret = lower.builder.ins().iconst(types::I64, 1);
                 lower.builder.ins().return_(&[done_ret]);
+
+                lower.async_preempt_ctx = Some(JitAsyncPreemptCtx {
+                    frame_val: frame,
+                    frame_slots: cfg.frame_slots.clone(),
+                    frame_vars: vars.clone(),
+                    next_state_id: next_poll_state,
+                    extra_resume_states: Vec::new(),
+                });
 
                 for (bi, blk) in cfg.blocks.iter().enumerate() {
                     lower.builder.switch_to_block(bb_blocks[bi]);
@@ -1244,6 +1247,9 @@ impl JitProgram {
                     match &blk.term {
                         async_cfg::AsyncCfgTerm::Goto(target) => {
                             lower.builder.ins().jump(bb_blocks[*target], &[]);
+                        }
+                        async_cfg::AsyncCfgTerm::PreemptBackEdge(target) => {
+                            lower.emit_async_preempt_backedge(bb_blocks[*target]);
                         }
                         async_cfg::AsyncCfgTerm::Branch {
                             cond,
@@ -1350,6 +1356,32 @@ impl JitProgram {
                         }
                     }
                 }
+
+                let actx = lower
+                    .async_preempt_ctx
+                    .take()
+                    .expect("async_preempt_ctx active");
+                lower.builder.switch_to_block(dispatch_block);
+                let st0 = lower.builder.ins().iconst(types::I64, 0);
+                let cmp0 = lower.builder.ins().icmp(IntCC::Equal, cur_state, st0);
+                let mut next_chk = lower.builder.create_block();
+                lower.builder.ins().brif(cmp0, bb_blocks[0], &[], next_chk, &[]);
+                lower.builder.switch_to_block(next_chk);
+                for &(pstate, pblk) in poll_blocks.values() {
+                    let sv = lower.builder.ins().iconst(types::I64, pstate);
+                    let cmp = lower.builder.ins().icmp(IntCC::Equal, cur_state, sv);
+                    next_chk = lower.builder.create_block();
+                    lower.builder.ins().brif(cmp, pblk, &[], next_chk, &[]);
+                    lower.builder.switch_to_block(next_chk);
+                }
+                for &(rstate, rblk) in &actx.extra_resume_states {
+                    let sv = lower.builder.ins().iconst(types::I64, rstate);
+                    let cmp = lower.builder.ins().icmp(IntCC::Equal, cur_state, sv);
+                    next_chk = lower.builder.create_block();
+                    lower.builder.ins().brif(cmp, rblk, &[], next_chk, &[]);
+                    lower.builder.switch_to_block(next_chk);
+                }
+                lower.builder.ins().jump(done_block, &[]);
 
                 lower.builder.seal_all_blocks();
                 builder.finalize();
@@ -1520,6 +1552,7 @@ pub(super) fn declare_runtime_funcs(module: &mut JITModule) -> Result<RtFuncs, S
         async_block_on: declare_sig(module, "taut_async_block_on", 1, true)?,
         async_take_result: declare_sig(module, "taut_async_take_result", 1, true)?,
         async_wait_hint: declare_sig(module, "taut_async_wait_hint", 1, true)?,
+        async_should_preempt: declare_sig(module, "taut_async_should_preempt", 0, true)?,
         cstruct_alloc: declare_sig(module, "taut_cstruct_alloc", 1, true)?,
         cstruct_data_ptr: declare_sig(module, "taut_cstruct_data_ptr", 1, true)?,
         raw_memcpy: declare_sig(module, "taut_raw_memcpy", 3, true)?,

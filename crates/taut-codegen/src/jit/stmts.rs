@@ -821,17 +821,31 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     self.builder.seal_block(cont_blk);
                 }
                 Stmt::While { label, cond, body, .. } => {
+                    let can_async_preempt = if let Some(ref actx) = self.async_preempt_ctx {
+                        self.rc_scopes.iter().all(|s| s.is_empty())
+                            && self.temp_rc_scopes.iter().all(|s| s.is_empty())
+                            && self.vars.keys().all(|k| actx.frame_slots.contains_key(k))
+                    } else {
+                        false
+                    };
                     let hdr = self.builder.create_block();
                     let loop_blk = self.builder.create_block();
                     let exit_blk = self.builder.create_block();
+                    let async_latch = if can_async_preempt {
+                        Some(self.builder.create_block())
+                    } else {
+                        None
+                    };
                     self.builder.ins().jump(hdr, &[]);
                     self.builder.switch_to_block(hdr);
                     let mut cond_temps = Vec::new();
                     let c = self.lower_expr_borrowed(cond, &mut cond_temps)?;
                     if self.terminated {
-                        self.builder.seal_block(hdr);
-                        self.builder.seal_block(loop_blk);
-                        self.builder.seal_block(exit_blk);
+                        if !can_async_preempt {
+                            self.builder.seal_block(hdr);
+                            self.builder.seal_block(loop_blk);
+                            self.builder.seal_block(exit_blk);
+                        }
                         break;
                     }
                     self.flush_temps(&cond_temps);
@@ -845,7 +859,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
 
                     self.loop_stack.push(LoopCtx {
                         label: label.clone(),
-                        hdr_blk: hdr,
+                        hdr_blk: async_latch.unwrap_or(hdr),
                         exit_blk,
                         rc_scope_depth: self.rc_scopes.len(),
                         temp_scope_depth: self.temp_rc_scopes.len(),
@@ -856,13 +870,23 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     let _ = self.lower_block(body, false, None)?;
                     self.loop_stack.pop();
 
-                    if !self.terminated {
-                        self.builder.ins().jump(hdr, &[]);
+                    if let Some(latch) = async_latch {
+                        if !self.terminated {
+                            self.builder.ins().jump(latch, &[]);
+                        }
+                        self.builder.switch_to_block(latch);
+                        self.emit_async_preempt_backedge(hdr);
+                    } else {
+                        if !self.terminated {
+                            self.builder.ins().jump(hdr, &[]);
+                        }
+                        self.builder.seal_block(hdr);
                     }
                     self.terminated = false;
-                    self.builder.seal_block(hdr);
                     self.builder.switch_to_block(exit_blk);
-                    self.builder.seal_block(exit_blk);
+                    if !can_async_preempt {
+                        self.builder.seal_block(exit_blk);
+                    }
                 }
                 Stmt::Expr { expr, .. } => {
                     last = self.lower_expr_discarded(expr)?;
@@ -915,6 +939,48 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.rc_scopes.pop();
         self.restore_lexical(saved);
         Ok(last)
+    }
+
+    pub(super) fn emit_async_preempt_backedge(&mut self, target_blk: ClifBlock) {
+        let Some(actx) = self.async_preempt_ctx.as_mut() else {
+            self.builder.ins().jump(target_blk, &[]);
+            return;
+        };
+        let resume_st = actx.next_state_id;
+        actx.next_state_id += 1;
+        actx.extra_resume_states.push((resume_st, target_blk));
+        let frame_val = actx.frame_val;
+        let frame_slots = actx.frame_slots.clone();
+        let frame_vars = actx.frame_vars.clone();
+
+        let flag_addr = (&raw const taut_rt::systems::taut_preempt_flag) as usize as i64;
+        let flag_ptr = self.builder.ins().iconst(types::I64, flag_addr);
+        let pf = self.builder.ins().load(types::I32, MemFlags::new(), flag_ptr, 0);
+        let z32 = self.builder.ins().iconst(types::I32, 0);
+        let need = self.builder.ins().icmp(IntCC::NotEqual, pf, z32);
+        let chk_blk = self.builder.create_block();
+        let yield_blk = self.builder.create_block();
+        self.builder.ins().brif(need, chk_blk, &[], target_blk, &[]);
+
+        self.builder.switch_to_block(chk_blk);
+        let sp = self.call_rt_0(self.rt.async_should_preempt);
+        let z64 = self.builder.ins().iconst(types::I64, 0);
+        let do_y = self.builder.ins().icmp(IntCC::NotEqual, sp, z64);
+        self.builder.ins().brif(do_y, yield_blk, &[], target_blk, &[]);
+
+        self.builder.switch_to_block(yield_blk);
+        for (vname, slot) in &frame_slots {
+            if let Some(&var) = frame_vars.get(vname) {
+                let cur_v = self.builder.use_var(var);
+                self.call_rt_3_void(self.rt.rc_set_field_raw, frame_val, *slot, cur_v);
+            }
+        }
+        let zclear = self.builder.ins().iconst(types::I64, 0);
+        self.call_rt_3_void(self.rt.rc_set_field_raw, frame_val, 3, zclear);
+        let st_v = self.builder.ins().iconst(types::I64, resume_st);
+        self.call_rt_3_void(self.rt.rc_set_field_raw, frame_val, 0, st_v);
+        let pend_ret = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().return_(&[pend_ret]);
     }
 
     pub(super) fn lower_expr_owned(

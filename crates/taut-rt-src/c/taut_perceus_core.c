@@ -2439,12 +2439,20 @@ int64_t taut_async_yield_create(int64_t val) {
     return f;
 }
 
+#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+extern int64_t taut_sched_should_preempt(void);
+extern void taut_sched_consume_poll_budget(void);
+#endif
+
 int64_t taut_async_poll_frame(int64_t frame) {
     if (frame == 0) return 1;
 #ifdef TAUT_THREAD_SAFE
     TAUT_ATOMIC_ADD64(&g_polls, 1);
 #else
     g_polls++;
+#endif
+#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+    taut_sched_consume_poll_budget();
 #endif
     int64_t pp = taut_rc_get_field(frame, 1);
     if (pp == 0) return 1;
@@ -2522,6 +2530,11 @@ int64_t taut_async_wait_hint(int64_t frame) {
 }
 #endif /* TAUT_SKIP_ASYNC */
 
+/* Global preemption hint flag (written by M:N sysmon / Coop Poll Budget;
+ * remains 0 in single-threaded, freestanding, and Wasm32 builds so loop
+ * back-edges cost a single relaxed load + not-taken branch with zero sync bloat). */
+volatile uint32_t taut_preempt_flag = 0;
+
 #if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
 void taut_sched_enter_blocking(void);
 void taut_sched_exit_blocking(void);
@@ -2530,6 +2543,7 @@ void taut_sched_exit_blocking(void);
 #    define TAUT_EXIT_BLOCKING()  taut_sched_exit_blocking()
 #  endif
 #else
+int64_t taut_async_should_preempt(void) { return 0; }
 #  ifndef TAUT_ENTER_BLOCKING
 #    define TAUT_ENTER_BLOCKING() ((void)0)
 #    define TAUT_EXIT_BLOCKING()  ((void)0)

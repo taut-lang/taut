@@ -993,7 +993,12 @@ fn emit_llvm_ir_units_inner(
         };
         if acc.fn_defs.contains("@taut_preempt_flag") {
             ir.push_str("@taut_preempt_flag = external global i32\n");
+        }
+        if acc.fn_defs.contains("@taut_sched_preempt_point(") {
             ir.push_str("declare void @taut_sched_preempt_point() cold\n");
+        }
+        if acc.fn_defs.contains("@taut_async_should_preempt(") {
+            ir.push_str("declare i64 @taut_async_should_preempt() cold\n");
         }
         if acc.fn_defs.contains("@taut_sched_spawn_owned") {
             ir.push_str("declare i64 @taut_sched_spawn_owned(i64)\n");

@@ -30,6 +30,10 @@ pub struct AsyncCfgBlock {
 #[derive(Debug, Clone)]
 pub enum AsyncCfgTerm {
     Goto(usize),
+    /// Stackless loop back-edge in an `async fn`: fast-path checks global preemption hint,
+    /// slow-path checks Per-P preemption / Coop Poll Budget and yields `0` (Pending) with
+    /// zero OS stack nesting (`WAIT_KIND_YIELD`) before resuming directly at the loop header.
+    PreemptBackEdge(usize),
     Branch {
         cond: Expr,
         then_bb: usize,
@@ -146,7 +150,7 @@ struct AsyncCfgBuilder<'a> {
     blocks: Vec<AsyncCfgBlock>,
     cur_bb: usize,
     cur_terminated: bool,
-    loop_stack: Vec<(usize, usize)>, // (continue_bb, break_bb)
+    loop_stack: Vec<(Option<String>, usize, usize)>, // (label, continue_bb, break_bb)
 }
 
 impl<'a> AsyncCfgBuilder<'a> {
@@ -365,14 +369,32 @@ impl<'a> AsyncCfgBuilder<'a> {
                     .map(|e| self.lower_expr_to_sync(e, rename));
                 self.set_term(AsyncCfgTerm::Return(rv));
             }
-            Stmt::Break { .. } => {
-                if let Some(&(_, exit_bb)) = self.loop_stack.last() {
+            Stmt::Break { label, .. } => {
+                let target = if let Some(lbl) = label {
+                    self.loop_stack
+                        .iter()
+                        .rev()
+                        .find(|(l, _, _)| l.as_deref() == Some(lbl.as_str()))
+                        .map(|(_, _, ex)| *ex)
+                } else {
+                    self.loop_stack.last().map(|(_, _, ex)| *ex)
+                };
+                if let Some(exit_bb) = target {
                     self.set_term(AsyncCfgTerm::Goto(exit_bb));
                 }
             }
-            Stmt::Continue { .. } => {
-                if let Some(&(hdr_bb, _)) = self.loop_stack.last() {
-                    self.set_term(AsyncCfgTerm::Goto(hdr_bb));
+            Stmt::Continue { label, .. } => {
+                let target = if let Some(lbl) = label {
+                    self.loop_stack
+                        .iter()
+                        .rev()
+                        .find(|(l, _, _)| l.as_deref() == Some(lbl.as_str()))
+                        .map(|(_, hdr, _)| *hdr)
+                } else {
+                    self.loop_stack.last().map(|(_, hdr, _)| *hdr)
+                };
+                if let Some(hdr_bb) = target {
+                    self.set_term(AsyncCfgTerm::PreemptBackEdge(hdr_bb));
                 }
             }
             Stmt::Assert { cond, proof, span } => {
@@ -424,7 +446,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     else_bb: exit_bb,
                 });
 
-                self.loop_stack.push((hdr_bb, exit_bb));
+                self.loop_stack.push((label.clone(), hdr_bb, exit_bb));
                 self.switch_to(body_bb);
                 let tail_v = self.lower_block(body, rename);
                 if let Some(tv) = tail_v {
@@ -435,7 +457,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     });
                 }
                 if !self.cur_terminated {
-                    self.set_term(AsyncCfgTerm::Goto(hdr_bb));
+                    self.set_term(AsyncCfgTerm::PreemptBackEdge(hdr_bb));
                 }
                 self.loop_stack.pop();
                 self.switch_to(exit_bb);

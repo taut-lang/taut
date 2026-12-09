@@ -76,5 +76,37 @@
 ### Wave A–C Implementation Notes & Bugs Caught Live
 - **Wave A (`#158`)**: Landed `docs/DECISIONS.md` (`D-01`–`D-17`), `AGENTS.md` §0, `H14:decisions-governance`, dead `ExprKind::Loop` removal, `assert_post_expansion_closed()`, and `DesugarOrigin` provenance.
 - **Wave B (`#159`)**: Closed 32 `PARTIAL` cells (`234 -> 202`, `0 GAP`). Live `ScalarKind::U64` probing caught missing fixed-width integer range premises (`lo`/`hi`) in `taut-verify`'s L1 SMT encoder (`fn_check_induction.rs` / `contracts.rs`) and `UInt64` match exhaustiveness (`exprs_patterns.rs`); Post-`O2` TV on narrow ints caught missing Alive2-style path-conditioned `no_trap_assumes` when LLVM `-O2` elides redundant `sext(trunc)` after `@taut_rt_overflow_trap`.
-- **Wave C**: Implemented Layered Completeness Auditor v2 (`taut-completeness-matrix-v2`, 13 enums / 177 variants, 326 `BUILTIN_DECLS`, 289 `CORE_SYSCALLS`, 11 attr namespaces, 9 live `E01xx`–`E09xx` negative-control probes, 6 GPU backends, `db.rs` upstream invalidation matrix, `taut fmt` round-trip idempotence, `std/` module ledger, 100%-coverage 146/146 2-way MIR pairwise covering array in 37 functions + 10 mutual-exclusion controls, single-batch 4-way parity with Perceus `live_objects == 0` on both Cranelift JIT and LLVM AOT `-O2`, Post-`O2` TV, and `--deep` seeded metamorphic fuzzing — total CI wall-clock `< 2s`). Live 6-backend GPU auditing immediately caught and fixed an unbalanced-parenthesis cast bug (`((int)(x))` -> `int(x))`) in `taut-gpu`'s Vulkan SPIR-V GLSL emitter (`emit_spirv_glsl`), and live `CORE_SYSCALLS` auditing codified the exact C ABI contract for the 3 hidden-`is_rc` constructors (`mutex_new`, `chan_new`, `chan_bounded`) and 3 compiler-internal closure cell hooks (`__cell_new`, `__cell_get`, `__cell_set`).
+- **Wave C (`#160`)**: Implemented Layered Completeness Auditor v2 (`taut-completeness-matrix-v2`, 13 enums / 177 variants, 326 `BUILTIN_DECLS`, 289 `CORE_SYSCALLS`, 11 attr namespaces, 9 live `E01xx`–`E09xx` negative-control probes, 6 GPU backends, `db.rs` upstream invalidation matrix, `taut fmt` round-trip idempotence, `std/` module ledger, 100%-coverage 146/146 2-way MIR pairwise covering array in 37 functions + 10 mutual-exclusion controls, single-batch 4-way parity with Perceus `live_objects == 0` on both Cranelift JIT and LLVM AOT `-O2`, Post-`O2` TV, and `--deep` seeded metamorphic fuzzing — total CI wall-clock `< 2s`). Live 6-backend GPU auditing immediately caught and fixed an unbalanced-parenthesis cast bug (`((int)(x))` -> `int(x))`) in `taut-gpu`'s Vulkan SPIR-V GLSL emitter (`emit_spirv_glsl`), and live `CORE_SYSCALLS` auditing codified the exact C ABI contract for the 3 hidden-`is_rc` constructors (`mutex_new`, `chan_new`, `chan_bounded`) and 3 compiler-internal closure cell hooks (`__cell_new`, `__cell_get`, `__cell_set`).
+
+---
+
+## 2026-12-09 · Runtime Architecture Review, Unified M:N Async + P/M Detach PoC & L2 Formal Protocol Proof (`D-18`)
+
+### Context & Questions Raised
+1. **Runtime dependencies**: Does Taut require `setjmp`/`longjmp`, `libc`, or a Rust runtime in generated executables?
+   - Verified: Taut does **not** use `setjmp`/`longjmp` and generated native binaries have **zero Rust runtime dependency** (pure C11 runtime + LLVM/Cranelift codegen). Hosted targets retain `libc` for OS/DNS/TLS/FFI interoperability while Wasm32 and Freestanding remain zero-`libc`.
+2. **Concurrency & scheduler starvation risk**: Previously, stackless `async`/`await` (`AsyncFrame`) executed on a separate single-threaded polling loop while the M:N work-stealing scheduler (`taut_sync.c`) bound `1 OS thread == 1 fixed worker queue` without `detach M`. Blocking `libc` calls (e.g. `getaddrinfo` DNS, blocking `Channel` ops, unmarked `extern "C"`) could stall all M:N worker threads, and synchronous preemption nested tasks on the OS stack.
+3. **Validation methodology**: Before touching production compiler/runtime code, build an isolated worktree PoC to quantify real latency/throughput/memory gains AND formally verify the scheduler concurrency protocol with Taut's own L2 model checker (`taut modelcheck`).
+
+### PoC Quantitative Benchmarks (Apple Silicon 11 P-Cores, `-O2`, TSAN & ASAN 0 Races, `live_objects == 0`)
+
+| Scenario | Baseline (Fixed-Thread M:N + ST Async) | Unified M:N + `P`/`M` Detach + Stackless Preempt | Improvement |
+|---|---|---|---|
+| **A**: 22×200ms active blocking `libc` + 128 short | `P50=199.66ms` / `P99=402.35ms` | `P50=1.33ms` / `P99=3.92ms` (`detaches=22`) | **150× / 103× faster** |
+| **B**: 22×200ms unmarked `extern "C"` + 128 short | `P50=199.81ms` / `P99=402.28ms` | `P50=9.25ms` / `P99=19.46ms` (`detaches=44`) | **21.6× / 20.7× faster** |
+| **C**: 22×60ms CPU hogs + 64 short | `P50=17.74ms` / `P99=32.58ms` (`stack_nest=5`) | `P50=0.65ms` / `P99=1.89ms` (`stack_nest=0`, `preempts=527`) | **27× / 17× faster**, 0 stack nesting |
+| **D**: 200 async + blocking DNS/`libc` + timer | `1261ms` | `48ms` (`RSS=11.0MB`) | **26.3× faster** |
+| **F**: 22 blocking `chan_recv` + 22 producers (same pool) | **Permanent deadlock** | **`2ms` PASS** (zero deadlock) | **Deadlock eliminated** |
+| **E**: `c50k` hot-path 3-run median (no blocking) | `8.22ms` (`min 8.13ms`, `6.08M tasks/s`) | `8.41ms` (`min 8.06ms`, `5.94M tasks/s`) | **Zero hot-path regression** |
+
+### Real Protocol Bugs Exposed & Formally Proved via `taut modelcheck`
+- The initial PoC v1 exposed two classic scheduler bugs under stress testing (Scenario C P99 `58.3ms` starvation when preempted hogs re-entered the local `P->ring`, and blocking-channel self-deadlock without `detach M`), and raised the P/M ring-ownership safety obligation across `SYSCALL`/`HANDOFF` CAS transitions.
+- Modeled all three protocols directly in Taut L2 (`examples/protocols/mn_scheduler_protocol.taut`, **7/7 `taut modelcheck` PASS**):
+  1. `PmHandoffState`: exhaustively proves exclusive `P->ring` ownership (`pm_handoff_safe`) + paired negative controls catching sysmon handoff overlap (`pm_handoff_fault_overlap_sysmon`) and dual-M ring races (`pm_handoff_fault_dual_m_ring_race`).
+  2. `PreemptFairnessState`: proves Go `globrunqput` fairness (`preempt_globrunqput_fair_liveness`) + automatic Lasso counterexample catching local-ring starvation (`preempt_local_requeue_starvation_lasso`: `[WorkerPick, SysmonPreempt, HogPreemptYield]`).
+  3. `ChannelDetachState`: proves blocking-channel progress under `detach M` (`channel_detach_m_deadlock_free`) + stutter counterexample catching same-pool channel deadlock (`channel_without_detach_m_deadlocks`).
+
+### Phased Rollout Notes
+- **Phase 1 (`#161`)**: Landed `examples/protocols/mn_scheduler_protocol.taut` (7/7), full cross-OS C11 `TautP`/`TautM` decoupling + `sysmon` + Netpoller/Timer/50ms fd watchdog + bounded `AsyncBlockingPool` + blocking guards (`taut_chan_*`, `taut_net_*`, `taut_http.c`), 12 new `StdIntrinsic` builtins, `std.sync.sched` & `std.net.async_net` APIs, TSAN/ASAN runtime tests, and JIT + LLVM AOT `-O2` E2E integration tests (8/8 CI green across Ubuntu, macOS, Windows MSVC).
+- **Phase 2 (`D-18`)**: Added compiler-emitted two-level stackless `async fn` loop back-edge preemption (`AsyncCfgTerm::PreemptBackEdge` + unlifted loop latches) in both LLVM AOT and Cranelift JIT, 64-poll Coop Poll Budget on `TautM` (`in_async_task`), zero-bloat single-threaded `async fn` AOT isolation, pure-`.taut` CPU-hog & Coop Poll Budget E2E tests (`live_objects == 0`), and locked `D-18` in `docs/DECISIONS.md`.
 

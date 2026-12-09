@@ -363,6 +363,8 @@ unsafe extern "C" {
     pub safe fn taut_sched_spawn_async(frame_ptr: i64) -> i64;
     pub safe fn taut_sched_detaches() -> i64;
     pub safe fn taut_sched_should_preempt() -> i64;
+    pub safe fn taut_async_should_preempt() -> i64;
+    pub static taut_preempt_flag: std::sync::atomic::AtomicU32;
     pub safe fn taut_sched_enter_blocking_ret() -> i64;
     pub safe fn taut_sched_exit_blocking_ret() -> i64;
     pub safe fn taut_blocking_spawn_closure(closure_ptr: i64) -> i64;

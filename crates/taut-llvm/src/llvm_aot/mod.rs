@@ -179,7 +179,6 @@ fn ir_uses_sync_runtime(ir: &str) -> bool {
         || ir.contains("call void @taut_sched_")
         || ir.contains("call i64 @taut_blocking_")
         || ir.contains("call i64 @taut_net_dns_async_")
-        || ir.contains("@taut_preempt_flag")
 }
 
 fn ir_uses_net_runtime(ir: &str) -> bool {
@@ -623,6 +622,12 @@ struct LlvmSavedLexical {
     stack_cstruct_allocas: BTreeMap<String, (String, usize)>,
 }
 
+struct AsyncPreemptCtx {
+    frame_slots: BTreeMap<String, i64>,
+    next_state_id: i64,
+    extra_switch_cases: Vec<(i64, String)>,
+}
+
 struct LlvmFnGen<'a> {
     alias_bases: &'a BTreeMap<String, TypeExpr>,
     records: &'a BTreeMap<String, LlvmRecordLayout>,
@@ -688,6 +693,7 @@ struct LlvmFnGen<'a> {
     opt_unboxed_ret: bool,
     self_var: Option<String>,
     cur_fn_preemptible: bool,
+    async_preempt_ctx: Option<AsyncPreemptCtx>,
     cur_fn_name: String,
     source_files: &'a [String],
     drop_tags: &'a BTreeSet<i64>,
