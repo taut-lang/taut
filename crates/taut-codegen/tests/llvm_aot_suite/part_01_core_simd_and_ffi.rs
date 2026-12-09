@@ -1,0 +1,2350 @@
+use super::common::*;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use taut_llvm::llvm_aot::*;
+use taut_syntax::parse;
+
+
+#[test]
+fn llvm_aot_core_records_async_syscalls_and_interfaces_zero_leaks() {
+    let src = r#"
+pub type Year  = Int where 1 <= self && self <= 9999
+pub type Month = Int where 1 <= self && self <= 12
+
+pub pure fn is_leap_year(y Int) Bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+pub pure fn days_in_month(y Year, m Month) Int {
+    match m {
+        2 => if is_leap_year(y) { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+}
+
+pub record Date {
+    year  Year
+    month Month
+    day   Int where 1 <= self && self <= days_in_month(year, month)
+}
+
+pub fn shift_prev(inout d Date) {
+    mutate d {
+        d.year -= 1
+        if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {
+            d.day = 28
+        }
+    }
+}
+
+pub async fn async_add(v Int) Int {
+    let a = await yield_val(v + 5)
+    let b = await yield_val(a + 7)
+    b
+}
+
+pub record Msg { tag Text, body Text }
+
+pub enum BoxVal {
+    BEmpty
+    BMsg(Msg)
+    BList(List[Msg])
+}
+
+pub fn build_msg(t Text, b Text) Msg {
+    Msg { tag = "[" ++ t ++ "]", body = b }
+}
+
+pub interface Greeter {
+    pure fn greet(self, who Text) Text
+}
+
+pub interface Accumulator {
+    fn add(inout self, delta Int) Int
+    pure fn current(self) Int
+}
+
+pub record EnGreeter { prefix Text }
+pub record ZhGreeter { prefix Text }
+impl Greeter for EnGreeter { pure fn greet(self, who Text) Text { self.prefix ++ " " ++ who } }
+impl Greeter for ZhGreeter { pure fn greet(self, who Text) Text { self.prefix ++ ", " ++ who } }
+
+pub record Counter { val Int }
+impl Accumulator for Counter {
+    fn add(inout self, delta Int) Int { self.val += delta; self.val }
+    pure fn current(self) Int { self.val }
+}
+
+pub pure fn run_static[T Greeter](g T, name Text) Text { g.greet(name) }
+pub pure fn run_dyn(g dyn Greeter, name Text) Text { g.greet(name) }
+
+pub fn main() Int {
+    // 1. Records, mutate, Date.parse, stackless async
+    var d Date = Date { year = 2024, month = 2, day = 29 }
+    shift_prev(d)
+    assert d.year == 2023 && d.day == 28
+    let ok_day = match Date.parse(2024, 2, 29) { Ok(dt) => dt.day Err(c) => -c }
+    let bad_m = match Date.parse(2024, 13, 1) { Ok(dt) => dt.day Err(c) => -c }
+    assert ok_day == 29 && bad_m == -2
+    let ar = block_on(async_add(10))
+    assert ar == 22
+
+    // 2. Lists, enums, text slicing, core syscalls
+    var xs List[Msg] = []
+    xs = push(xs, build_msg("OK", "hello taut"))
+    let bv = BList(xs)
+    let out = match bv {
+        BList(items) => { let m = items[0]; m.tag ++ " " ++ str_slice(m.body, 0, 5) }
+        BMsg(m) => m.tag
+        BEmpty => ""
+    }
+    assert out == "[OK] hello"
+
+    // 3. Static monomorph & dyn vtable interfaces + COW
+    let en = EnGreeter { prefix = "Hello" }
+    let zh = ZhGreeter { prefix = "NiHao" }
+    assert run_static(en, "Taut") == "Hello Taut"
+    assert run_static(zh, "Taut") == "NiHao, Taut"
+    var list List[dyn Greeter] = []
+    list = push(list, en)
+    list = push(list, zh)
+    let b = buf_new()
+    discard buf_push_str(b, run_dyn(list[0], "World"))
+    discard buf_push_byte(b, 124)
+    discard buf_push_str(b, list[1].greet("World"))
+    let joined = buf_finish(b)
+    assert joined == "Hello World|NiHao, World"
+    var c dyn Accumulator = Counter { val = 10 }
+    let c2 dyn Accumulator = c
+    assert c.add(5) == 15 && c.current() == 15 && c2.current() == 10
+
+    discard sys_write_stdout(out ++ "|" ++ joined ++ "\n")
+    0
+}
+"#;
+    let prog = parse(src).unwrap();
+    let bin = std::env::temp_dir().join(format!("taut_llvm_core_test_{}", std::process::id()));
+    let opts = BuildOptions {
+        opt_level: "O3".into(),
+        ..Default::default()
+    };
+    let (art, run) = compile_and_run_for_test(&prog, &bin, &opts).unwrap();
+    assert!(art.binary_bytes > 4096);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "native LLVM core suite binary failed: stdout={} stderr={}",
+        stdout,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(stdout.trim(), "[OK] hello|Hello World|NiHao, World");
+}
+
+
+#[test]
+fn llvm_aot_p0_expressiveness_zero_leaks() {
+    let src = r#"
+pub type NonNegative = Int where self >= 0
+
+pub interface Display {
+pure fn display(self) Text
+}
+pub interface Eq {
+pure fn eq(self, other Self) Bool
+}
+pub interface Hash {
+pure fn hash(self) NonNegative
+}
+
+impl Display for Text {
+pub pure fn display(self) Text { self }
+}
+impl Display for Float {
+pub pure fn display(self) Text { float_to_text(self) }
+}
+impl Eq for Int {
+pub pure fn eq(self, other Int) Bool { self == other }
+}
+impl Hash for Int {
+pub pure fn hash(self) NonNegative { self & 9223372036854775807 }
+}
+impl Eq for Text {
+pub pure fn eq(self, other Text) Bool { self == other }
+}
+impl Hash for Text {
+pub pure fn hash(self) NonNegative { len(self) }
+}
+
+@derive(Eq, Hash)
+pub record TagPt {
+x   Int
+tag Text
+}
+
+pub enum Tree[T] {
+Empty
+Leaf(T)
+Node(Tree[T], T, Tree[T])
+}
+
+pub pure fn sum_tree(t Tree[Int]) Int {
+match t {
+    Empty => 0
+    Leaf(v) => v
+    Node(Leaf(a), v, Leaf(b)) => a + v + b
+    Node(l, v, r) => sum_tree(l) + v + sum_tree(r)
+}
+}
+
+pub pure fn join_tree(t Tree[Text]) Text {
+match t {
+    Empty => ""
+    Leaf(s) => s
+    Node(l, s, r) => join_tree(l) ++ s ++ join_tree(r)
+}
+}
+
+pub pure fn make_greeter(prefix Text, bump Int) fn(Text) Text {
+|who| prefix ++ who ++ if bump > 0 { "!" } else { "." }
+}
+
+pub pure fn try_chain_res(ok_flag Bool) Result[Int, Text] {
+let alive = "keep_me_rc"
+let first Result[Int, Text] = if ok_flag { Ok(10) } else { Err("fail:" ++ alive) }
+let a = first?
+let second Result[Int, Text] = Ok(a + len(alive))
+let b = second?
+Ok(b)
+}
+
+pub pure fn try_chain_opt(present Bool) Option[Int] {
+let alive = "opt_rc"
+let o Option[Int] = if present { Some(20) } else { None }
+let v = o?
+Some(v + len(alive))
+}
+
+pub fn main() Int {
+var f = 2.0
+f += 1.5
+f *= 2.0
+f /= 3.5
+assert f == 2.0
+assert float_to_int(3.9) == 3
+assert int_to_float(5) == 5.0
+assert parse_float("1.25") == 1.25
+assert !float_is_nan(f)
+
+let g = make_greeter("hi ", 1)
+assert g("taut") == "hi taut!"
+
+var acc = 0
+for i in 0..8 {
+    if i == 2 { continue }
+    if i == 6 { break }
+    acc += i
+}
+assert acc == 13
+
+let r = 1..5
+var rsum = 0
+for k in r { rsum += k }
+assert rsum == 10
+
+var lsum = 0
+let ws = ["a", "bb", "ccc"]
+for w in ws { lsum += len(w) }
+assert lsum == 6
+
+var bits = 4
+bits <<= 2
+bits >>= 1
+bits |= 3
+bits &= 10
+bits ^= 6
+bits *= 3
+bits /= 4
+assert bits == 9
+
+assert match try_chain_res(true) { Ok(v) => v Err(_) => -1 } == 20
+assert match try_chain_res(false) { Ok(_) => "" Err(e) => e } == "fail:keep_me_rc"
+assert match try_chain_opt(true) { Some(v) => v None => -1 } == 26
+assert match try_chain_opt(false) { Some(_) => 1 None => 0 } == 0
+
+let tup = (7, "abc", 1.5)
+let (tn, ts, tf) = tup
+assert tn == 7 && ts == "abc" && tf == 1.5 && tup.0 == 7
+let nested Option[Result[(Int, Text), Text]] = Some(Ok((4, "xy")))
+let nv = match nested {
+    Some(Ok((n, s))) => n + len(s)
+    Some(Err(_)) => -1
+    None => -2
+}
+assert nv == 6
+
+let it Tree[Int] = Node(Node(Leaf(1), 2, Leaf(3)), 4, Leaf(5))
+assert sum_tree(it) == 15
+let tt Tree[Text] = Node(Leaf("ta"), "u", Leaf("t"))
+assert join_tree(tt) == "taut"
+
+let fs = f"{ts}={tf}"
+assert fs == "abc=1.5"
+
+let p1 = TagPt { x = 1, tag = "k" }
+let p2 = TagPt { x = 1, tag = "k" }
+let p3 = TagPt { x = 2, tag = "k" }
+assert p1 == p2 && p1 != p3
+42
+}
+"#;
+    let prog = parse(src).unwrap();
+    let bin = std::env::temp_dir().join(format!("taut_llvm_p0_test_{}", std::process::id()));
+    let opts = BuildOptions {
+        opt_level: "O1".into(),
+        ..Default::default()
+    };
+    let (art, run) = compile_and_run_for_test(&prog, &bin, &opts).unwrap();
+    assert!(art.binary_bytes > 4096);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "native LLVM P0 expressiveness binary failed: stdout={} stderr={}",
+        stdout,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(stdout.contains("main() => 42"), "unexpected stdout: {}", stdout);
+    assert!(stdout.contains("live_objects=0"), "leaked objects in LLVM AOT: {}", stdout);
+}
+
+
+#[test]
+fn llvm_aot_systems_suite_simd_threads_tcp_zero_leaks() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let entry = repo_root.join("examples/systems_test.taut");
+    let prog = taut_pkg::load_program_with_imports(&entry).unwrap();
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_llvm_systems_suite_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_llvm_systems_suite_{}.ll", pid));
+    let opts = BuildOptions {
+        opt_level: "O1".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    let (art, run) = compile_and_run_for_test(&prog, &bin, &opts).unwrap();
+    assert!(art.binary_bytes > 4096);
+
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    let _ = fs::remove_file(&ir_path);
+    assert!(
+        ir.contains("<4 x float>")
+            && ir.contains("@llvm.fma.v4f32")
+            && ir.contains("@llvm.vector.reduce.fadd.v4f32"),
+        "LLVM AOT must emit native SIMD vector IR for Float32x4"
+    );
+    assert!(ir.contains("<4 x double>"), "LLVM AOT must emit native SIMD vector IR for Float64x4");
+    assert!(ir.contains("<16 x i8>"), "LLVM AOT must emit native SIMD vector IR for UInt8x16");
+
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "native LLVM systems suite binary failed: stdout={} stderr={}",
+        stdout,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(stdout.contains("main() => 1110"), "unexpected stdout: {}", stdout);
+    assert!(stdout.contains("live_objects=0"), "leaked objects in LLVM AOT: {}", stdout);
+}
+
+
+#[test]
+fn llvm_aot_and_jit_simd_f32x8_masks_operators_parity_zero_leaks() {
+    let src = r#"
+fn main() Int {
+    let a = simd_f32x4_new(1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32)
+    let b = simd_f32x4_new(5.0 as Float32, 6.0 as Float32, 7.0 as Float32, 8.0 as Float32)
+    let c = (a + b) * simd_f32x4_splat(2.0 as Float32) - a
+    let s4 = simd_f32x4_reduce_sum(c) as Int
+
+    let xs = [
+        1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32,
+        5.0 as Float32, 6.0 as Float32, 7.0 as Float32, 8.0 as Float32
+    ]
+    let v8 = simd_f32x8_load(xs, 0)
+    let w8 = simd_f32x8_from_halves(simd_f32x4_splat(1.0 as Float32), simd_f32x4_splat(2.0 as Float32))
+    let f8 = simd_f32x8_fma(v8, w8, simd_f32x8_splat(1.0 as Float32))
+    let sel8 = simd_f32x8_select(85, v8 + w8, f8)
+    let d8 = simd_f32x8_dot(v8, w8) as Int
+    let r8 = simd_f32x8_reduce_sum(sel8) as Int
+
+    let txt = "012345\"789\\bcdef"
+    let mq = simd_bytes_cmpeq_mask16(txt, 0, 34)
+    let mb = simd_bytes_cmpeq_mask16(txt, 0, 92)
+    let u = simd_u8x16_load_bytes(txt, 0)
+    let mu = simd_u8x16_cmpeq_mask(u, 34)
+    let ux = u ^ simd_u8x16_splat(0 as UInt8)
+    let mv = simd_u8x16_cmpeq_vec_mask(u, ux)
+
+    let tbl = simd_u8x16_load_bytes("ABCDEFGHIJKLMNOP", 0)
+    var ib = bytes_filled(16, 255)
+    ib = bytes_set(ib, 0, 15)
+    ib = bytes_set(ib, 1, 0)
+    let shuf = simd_u8x16_shuffle(tbl, simd_u8x16_load_bytes(ib, 0))
+    let sh0 = simd_u8x16_lane(shuf, 0) as Int
+
+    s4 + d8 + r8 + ctz(mq) + ctz(mb) + (if mu == mq { 1 } else { 0 }) + (if mv == 65535 { 1 } else { 0 }) + sh0
+}
+"#;
+    let prog = parse(src).expect("parse failed");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let jit_val = {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let before = taut_rt::perceus::snapshot_stats().live_objects;
+        let engine = taut_codegen::jit::JitProgram::compile(&prog).expect("JIT compile failed");
+        let v = engine.call_0("main").expect("JIT call_0 failed");
+        let after = taut_rt::perceus::snapshot_stats().live_objects;
+        assert_eq!(after - before, 0, "JIT leaked objects: {}", after - before);
+        v
+    };
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_llvm_simd_f32x8_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_llvm_simd_f32x8_{}.ll", pid));
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).unwrap();
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    let _ = fs::remove_file(&ir_path);
+    assert!(ir.contains("<8 x float>"), "LLVM AOT must emit <8 x float> IR");
+    assert!(ir.contains("@llvm.fma.v8f32"), "LLVM AOT must emit @llvm.fma.v8f32");
+    assert!(ir.contains("bitcast <16 x i1>"), "LLVM AOT must emit zero-alloc <16 x i1> -> i16 bitmask");
+    assert!(ir.contains("select <8 x i1>"), "LLVM AOT must emit native vector select <8 x i1>");
+
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "AOT failed: {}", String::from_utf8_lossy(&run.stderr));
+    let expected = format!("main() => {}", jit_val);
+    assert!(stdout.contains(&expected), "AOT/JIT mismatch: expected {}, got {}", expected, stdout);
+    assert!(stdout.contains("live_objects=0"), "AOT leaked objects: {}", stdout);
+}
+
+
+#[test]
+fn llvm_aot_bidirectional_c_ffi_and_header_gen() {
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir();
+
+    // Direction 1: Taut calls real C code (`--c-src`) passing `@ffi.packed` and `@ffi.repr(C)` struct pointers!
+    let c_helper = tmp.join(format!("taut_ffi_helper_{}.c", pid));
+    fs::write(
+        &c_helper,
+        r#"
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct __attribute__((packed)) PackedHdr {
+uint8_t ver;
+uint16_t port;
+uint32_t seq;
+} PackedHdr;
+
+typedef struct CPoint {
+uint8_t tag;
+int32_t x;
+float y;
+} CPoint;
+
+int64_t c_mutate_and_verify(const PackedHdr* h, CPoint* p) {
+if (sizeof(PackedHdr) != 7 || offsetof(PackedHdr, seq) != 3) return -1;
+if (sizeof(CPoint) != 12 || offsetof(CPoint, x) != 4 || offsetof(CPoint, y) != 8) return -2;
+p->x += (int32_t)h->seq;
+return (int64_t)h->ver * 10000 + (int64_t)h->port + (int64_t)p->tag;
+}
+"#,
+    )
+    .unwrap();
+
+    let taut_caller = parse(
+        r#"
+import std.ffi
+@ffi.packed
+pub record PackedHdr {
+ver  UInt8
+port UInt16
+seq  UInt32
+}
+
+@ffi.repr(C)
+pub record CPoint {
+tag UInt8
+x   Int32
+y   Float32
+}
+
+extern "C" {
+fn c_mutate_and_verify(h Ptr[PackedHdr], p MutPtr[CPoint]) Int64
+}
+
+pub fn main() Int {
+let hdr = PackedHdr { ver = 4, port = 8080, seq = 100 }
+var pt = CPoint { tag = 7, x = 23, y = 1.5 }
+let res = unsafe {
+    c_mutate_and_verify(ptr_of(hdr), mut_ptr_of(pt))
+}
+assert res == 48087
+assert pt.x == 123
+(res as Int) + (pt.x as Int)
+}
+"#,
+    )
+    .unwrap();
+
+    let bin1 = tmp.join(format!("taut_ffi_caller_{}", pid));
+    let opts1 = BuildOptions {
+        opt_level: "O1".into(),
+        extra_c_sources: vec![c_helper.clone()],
+        ..Default::default()
+    };
+    let (_art1, run1) = compile_and_run_for_test(&taut_caller, &bin1, &opts1).unwrap();
+    let _ = fs::remove_file(&c_helper);
+    let out1 = String::from_utf8_lossy(&run1.stdout);
+    assert!(
+        run1.status.success(),
+        "Taut -> C FFI binary failed: stdout={} stderr={}",
+        out1,
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    assert!(out1.contains("main() => 48210"), "unexpected Taut->C output: {}", out1);
+    assert!(out1.contains("live_objects=0"), "Taut->C leaked objects: {}", out1);
+
+    // Direction 2: C calls Taut static library (`--lib static` + `--emit-header`) via `@ffi.export`!
+    let taut_lib = parse(
+        r#"
+import std.ffi
+@ffi.repr(C)
+pub record CPoint {
+tag UInt8
+x   Int32
+y   Float32
+}
+
+@ffi.export("tn_compute_point")
+pub fn compute_point(p Ptr[CPoint], scale Int32) Int32 {
+unsafe {
+    let pt = ptr_read(p)
+    pt.x * scale + (pt.tag as Int32)
+}
+}
+"#,
+    )
+    .unwrap();
+
+    let lib_path = tmp.join(format!("libtaut_export_{}.a", pid));
+    let hdr_path = tmp.join(format!("taut_export_{}.h", pid));
+    let opts2 = BuildOptions {
+        opt_level: "O2".into(),
+        output_kind: OutputKind::StaticLib,
+        emit_header_path: Some(hdr_path.clone()),
+        ..Default::default()
+    };
+    compile_with_options(&taut_lib, &lib_path, &opts2).unwrap();
+
+    let hdr_text = fs::read_to_string(&hdr_path).unwrap();
+    assert!(
+        hdr_text.contains("typedef struct CPoint")
+            && hdr_text.contains("extern int32_t tn_compute_point(const CPoint* p, int32_t scale);"),
+        "unexpected generated C header:\n{}",
+        hdr_text
+    );
+
+    let c_main = tmp.join(format!("taut_c_driver_{}.c", pid));
+    let c_bin = tmp.join(format!("taut_c_driver_{}", pid));
+    fs::write(
+        &c_main,
+        format!(
+            r#"
+#include <stdio.h>
+#include "{}"
+
+int main(void) {{
+CPoint pt = {{ 5, 14, 2.5f }};
+int32_t r = tn_compute_point(&pt, 3);
+printf("c_to_taut=%d\n", r);
+return r == 47 ? 0 : 1;
+}}
+"#,
+            hdr_path.display()
+        ),
+    )
+    .unwrap();
+
+    let cc = Command::new("clang")
+        .args([
+            "-O2",
+            c_main.to_str().unwrap(),
+            lib_path.to_str().unwrap(),
+            "-lm",
+            "-o",
+            c_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cc.status.success(),
+        "clang linking libtaut_export.a failed: {}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let run2 = run_c_driver_against_taut_lib_for_test(&taut_lib, &c_main, &c_bin, &opts2).unwrap();
+    let _ = fs::remove_file(&c_main);
+    let _ = fs::remove_file(&c_bin);
+    let _ = fs::remove_file(&lib_path);
+    let _ = fs::remove_file(&hdr_path);
+    let out2 = String::from_utf8_lossy(&run2.stdout);
+    assert!(
+        run2.status.success() && out2.contains("c_to_taut=47"),
+        "C -> Taut static library execution failed: status={:?} stdout={} stderr={}",
+        run2.status,
+        out2,
+        String::from_utf8_lossy(&run2.stderr)
+    );
+}
+
+
+#[test]
+fn llvm_aot_dwarf_debug_info_emits_valid_metadata() {
+    let mut prog = parse(
+        r#"
+pub fn add_pair(a Int, b Int) Int {
+let s = a + b
+s * 2
+}
+
+pub fn main() Int {
+add_pair(10, 11)
+}
+"#,
+    )
+    .unwrap();
+    prog.source_files.push("debug_demo.taut".into());
+
+    let pid = std::process::id();
+    let obj = std::env::temp_dir().join(format!("taut_llvm_dbg_{}.o", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_llvm_dbg_{}.ll", pid));
+    let opts = BuildOptions {
+        opt_level: "O0".into(),
+        debug_info: true,
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    compile_with_options(&prog, &obj, &opts).unwrap();
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    let _ = fs::remove_file(&ir_path);
+    assert!(ir.contains("!DICompileUnit"), "missing !DICompileUnit in DWARF IR");
+    assert!(ir.contains("!DIFile"), "missing !DIFile in DWARF IR");
+    assert!(ir.contains("!DISubprogram"), "missing !DISubprogram in DWARF IR");
+    assert!(ir.contains("!DILocation"), "missing !DILocation in DWARF IR");
+    assert!(fs::metadata(&obj).unwrap().len() > 256, "expected valid DWARF .o object");
+    let _ = fs::remove_file(&obj);
+}
+
+
+#[test]
+fn llvm_aot_web_app_and_modules_demo_zero_leaks() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pid = std::process::id();
+
+    let o1 = BuildOptions {
+        opt_level: "O1".into(),
+        ..Default::default()
+    };
+
+    // 1. Multi-package modules_demo/app (Go/glob/selective imports + comptime + typed macros)
+    let mod_prog = taut_pkg::load_package(
+        &repo_root.join("examples/modules_demo/app"),
+        taut_pkg::LoadMode::Production,
+    )
+    .expect("modules_demo/app must load");
+    let mod_bin = std::env::temp_dir().join(format!("taut_llvm_mod_{}", pid));
+    let (_a1, run1) = compile_and_run_for_test(&mod_prog, &mod_bin, &o1).expect("modules_demo LLVM AOT build");
+    let out1 = String::from_utf8_lossy(&run1.stdout);
+    assert!(
+        run1.status.success() && out1.contains("main() => 107"),
+        "modules_demo AOT failed: stdout={} stderr={}",
+        out1,
+        String::from_utf8_lossy(&run1.stderr)
+    );
+
+    // 2. Metaprogramming Web Framework (examples/web_app: kqueue + HTTP/1.1 Keep-Alive + @get/@post + OpenAPI + JSON refinement)
+    let web_prog = taut_pkg::load_package(
+        &repo_root.join("examples/web_app"),
+        taut_pkg::LoadMode::Production,
+    )
+    .expect("examples/web_app must load");
+    let web_bin = std::env::temp_dir().join(format!("taut_llvm_web_{}", pid));
+    let (_a2, run2) = compile_and_run_for_test(&web_prog, &web_bin, &o1).expect("examples/web_app LLVM AOT build");
+    let out2 = String::from_utf8_lossy(&run2.stdout);
+    assert!(
+        run2.status.success()
+            && out2.contains("main() => 200")
+            && out2.contains("live_objects=0"),
+        "web_app AOT failed: stdout={} stderr={}",
+        out2,
+        String::from_utf8_lossy(&run2.stderr)
+    );
+}
+
+
+#[test]
+fn llvm_aot_advanced_verification_unchecked_indexing_ghost_erasure_and_zero_leaks() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let adv_path = repo_root.join("examples/refinements/advanced_verification.taut");
+    let prog = taut_pkg::load_program_with_imports(&adv_path)
+        .expect("advanced_verification.taut must load");
+    let rep = taut_verify::check_program(&prog);
+    assert!(
+        rep.ok,
+        "advanced_verification.taut must pass verification: {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.proved_safe_indices.len() >= 2,
+        "expected >= 2 proved in-bounds indices, got {:?}",
+        rep.proved_safe_indices
+    );
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_llvm_adv_ver_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_llvm_adv_ver_{}.ll", pid));
+    let opts = BuildOptions {
+        opt_level: "O1".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        proved_safe_indices: rep.proved_safe_indices.clone(),
+        ..Default::default()
+    };
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("advanced_verification LLVM AOT build");
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    let _ = fs::remove_file(&ir_path);
+    assert!(
+        ir.contains("call i64 @__tn_list_get_unchecked("),
+        "expected @__tn_list_get_unchecked call in LLVM IR"
+    );
+    assert!(
+        ir.contains("call void @__tn_list_set_prim_unchecked("),
+        "expected @__tn_list_set_prim_unchecked call in LLVM IR"
+    );
+    assert!(
+        !ir.contains("nonneg_product"),
+        "ghost lemma `nonneg_product` must be completely erased from LLVM IR"
+    );
+
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success()
+            && out.contains("main() => 102")
+            && out.contains("live_objects=0"),
+        "advanced_verification AOT failed: stdout={} stderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+
+#[test]
+fn llvm_aot_checked_overflow_flat_lists_mir_moves_and_xcompile_zero_leaks() {
+    let prog = parse(r#"
+pub type Small = Int where self >= 0 && self <= 1000
+
+pub pure fn safe_add(a Small, b Small) Int {
+    a + b
+}
+
+pub pure fn unchecked_add(a Int, b Int) Int {
+    a + b
+}
+
+pub record Boxed {
+    tag Int
+    label Text
+}
+
+pub fn wrap_last_use(n Int) Boxed {
+    let b = Boxed { tag = n, label = "taut-mir-move" }
+    b
+}
+
+pub fn flat_int32_sum(n Int where self >= 1 && self <= 16) Int {
+    var xs List[Int32] = list_filled(n, -3 as Int32)
+    let copy = xs
+    xs[0] = 10 as Int32
+    xs = push(xs, 5 as Int32)
+    var s = 0
+    var i = 0
+    while i < len(xs) {
+        s = s + (xs[i] as Int)
+        i += 1
+    }
+    s + (copy[0] as Int)
+}
+
+pub fn flat_float32_dot() Int {
+    var a List[Float32] = [1.5 as Float32, 2.5 as Float32, 3.0 as Float32]
+    a[1] = 4.0 as Float32
+    a = push(a, 2.0 as Float32)
+    let sum = (a[0] as Float) + (a[1] as Float) + (a[2] as Float) + (a[3] as Float)
+    float_to_int(sum * 2.0)
+}
+
+pub fn main() Int {
+    let s = safe_add(10, 20)
+    let u = unchecked_add(10, 2)
+    let b = wrap_last_use(100)
+    let s32 = flat_int32_sum(4)
+    let f32s = flat_float32_dot()
+    // 42 + 100 + 3 + 21 = 166
+    s + u + b.tag + s32 + f32s
+}
+"#)
+    .unwrap();
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let ssa_mir = taut_mir::lower_program_to_ssa_mir(&prog, &rep.mir.to_mir_hints());
+    let mir_txt = taut_mir::format_mir(&ssa_mir);
+    assert!(mir_txt.contains("move.local $b"), "expected move.local $b in MIR:\n{}", mir_txt);
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_llvm_ov_mir_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_llvm_ov_mir_{}.ll", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O3".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        checked_overflow: true,
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    opts.apply_ssa_mir(&ssa_mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("checked overflow + MIR AOT build");
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    let _ = fs::remove_file(&ir_path);
+    assert!(ir.contains("add nsw i64"), "expected `add nsw i64` for proved overflow-free `safe_add`");
+    assert!(
+        ir.contains("@llvm.sadd.with.overflow.i64"),
+        "expected `@llvm.sadd.with.overflow.i64` for unproved `unchecked_add`"
+    );
+    assert!(
+        ir.contains("@taut_flat_list_filled(i64") && ir.contains(", i64 4, ptr"),
+        "expected 4-byte flat list allocation in IR"
+    );
+    assert!(
+        ir.contains("load i32, ptr") && ir.contains("store i32"),
+        "expected native 32-bit packed element load/store in IR"
+    );
+    let wrap_start = ir.find("@taut_fn_wrap_last_use(").expect("wrap_last_use IR");
+    let wrap_end = ir[wrap_start..].find("\n}\n").unwrap() + wrap_start;
+    let wrap_ir = &ir[wrap_start..wrap_end];
+    assert!(
+        !wrap_ir.contains("@__tn_rc_inc"),
+        "expected Last-Use Move to eliminate @__tn_rc_inc in wrap_last_use:\n{}",
+        wrap_ir
+    );
+
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 166") && out.contains("live_objects=0"),
+        "checked overflow + MIR run failed: stdout={} stderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Cross-compile object emission test (`x86_64-unknown-linux-gnu`)
+    let obj_path = std::env::temp_dir().join(format!("taut_xcompile_{}.o", pid));
+    let mut xopts = BuildOptions {
+        opt_level: "O2".into(),
+        target_triple: Some("x86_64-unknown-linux-gnu".into()),
+        ..Default::default()
+    };
+    xopts.apply_verified_mir(&rep.mir);
+    compile_with_options(&prog, &obj_path, &xopts).expect("cross-compile x86_64-linux .o");
+    assert!(fs::metadata(&obj_path).unwrap().len() > 100);
+    let _ = fs::remove_file(&obj_path);
+}
+
+
+#[test]
+fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pid = std::process::id();
+
+    let (has_openssl, link_dirs, cert_path, key_path, gen_ok) =
+        if let Ok(pc) = Command::new("pkg-config").args(["--libs-only-L", "openssl"]).output() {
+            if pc.status.success() {
+                let lflags = String::from_utf8_lossy(&pc.stdout);
+                let dirs: Vec<String> = lflags
+                    .split_whitespace()
+                    .filter_map(|t| t.strip_prefix("-L").map(|s| s.to_string()))
+                    .collect();
+                let cp = std::env::temp_dir().join(format!("taut_tls_cert_{}.pem", pid));
+                let kp = std::env::temp_dir().join(format!("taut_tls_key_{}.pem", pid));
+                let ok = Command::new("openssl")
+                    .args([
+                        "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-keyout", &kp.to_string_lossy(),
+                        "-out", &cp.to_string_lossy(),
+                        "-days", "1", "-subj", "/CN=localhost",
+                    ])
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                (true, dirs, cp, kp, ok)
+            } else {
+                (false, vec![], PathBuf::new(), PathBuf::new(), false)
+            }
+        } else {
+            (false, vec![], PathBuf::new(), PathBuf::new(), false)
+        };
+
+    // Combine real SQLite3 CHECK constraint verification + OpenSSL TLS 1.3 handshake into ONE native binary!
+    let tls_imports = if has_openssl {
+        "import std.net.tls\nimport std.net.http\nimport std.os.net\nimport std.sync.sync\n"
+    } else {
+        ""
+    };
+    let tls_check = if has_openssl && gen_ok {
+        format!(
+            r#"
+    let ver = tls.tls_openssl_version()
+    let sctx = match tls.tls_server_context() {{ Ok(c) => c Err(_) => {{ return -11 }} }}
+    match sctx.load_cert_key("{}", "{}") {{
+        Ok(_) => {{}}
+        Err(_) => {{ sctx.close(); return -12 }}
+    }}
+    let cctx = match tls.tls_client_context() {{ Ok(c) => c Err(_) => {{ sctx.close(); return -13 }} }}
+    let lfd = net.raw_tcp_listen("127.0.0.1:0")
+    if lfd < 0 {{ cctx.close(); sctx.close(); return -14 }}
+    let port = net.raw_tcp_local_port(lfd)
+    let srv = unsafe {{
+        sync.thread_start(|| {{
+            let cfd = net.raw_tcp_accept(lfd)
+            if cfd < 0 {{ return -1 }}
+            let served = match sctx.accept_fd(cfd) {{
+                Ok(st) => {{
+                    let n = tls.https_serve_stream(st, |req| http.http_ok("tls:" ++ req.path))
+                    st.close()
+                    n
+                }}
+                Err(_) => -1
+            }}
+            net.raw_close(cfd)
+            served
+        }})
+    }}
+    let tls_ok = match tls.https_get_with_context(cctx, f"127.0.0.1:{{port}}", "localhost", "/secure") {{
+        Ok(res) => if res.status == 200 && res.body == "tls:/secure" && ver > 0 {{ 1 }} else {{ -15 }}
+        Err(_) => -16
+    }}
+    let srv_n = srv.join()
+    net.raw_close(lfd)
+    cctx.close()
+    sctx.close()
+    if tls_ok != 1 || srv_n != 1 {{ return tls_ok }}
+"#,
+            cert_path.to_string_lossy().replace('\\', "\\\\"),
+            key_path.to_string_lossy().replace('\\', "\\\\")
+        )
+    } else {
+        String::new()
+    };
+
+    let combined_src = format!(
+        r#"
+import std.db.sqlite
+{tls_imports}
+
+pub fn main() Int {{
+    let db = match sqlite.sqlite_open(":memory:") {{
+        Ok(d) => d
+        Err(_) => {{ return -1 }}
+    }}
+    let ddl = sqlite.sql_create_table_ddl(
+        "orders",
+        ["id INTEGER PRIMARY KEY", "sym TEXT NOT NULL", "qty INTEGER NOT NULL", "px INTEGER NOT NULL"],
+        ["qty > 0", "px >= 1"]
+    )
+    match db.exec(ddl) {{
+        Ok(_) => {{}}
+        Err(_) => {{ db.close(); return -2 }}
+    }}
+    discard db.exec("INSERT INTO orders(id, sym, qty, px) VALUES (1, 'BTC', 10, 50000);")
+    discard db.exec("INSERT INTO orders(id, sym, qty, px) VALUES (2, 'ETH', 25, 3000);")
+    let rejected = match db.exec("INSERT INTO orders(id, sym, qty, px) VALUES (3, 'BAD', -5, 100);") {{
+        Ok(_) => 0
+        Err(_) => 1
+    }}
+    let sum_qty = match db.query_int("SELECT SUM(qty) FROM orders;") {{
+        Ok(v) => v
+        Err(_) => -3
+    }}
+    let first_sym = match db.query_text("SELECT sym FROM orders WHERE id = 1;") {{
+        Ok(s) => s
+        Err(_) => ""
+    }}
+    db.close()
+    if rejected != 1 || first_sym != "BTC" {{ return -99 }}
+{tls_check}
+    sum_qty
+}}
+"#,
+        tls_imports = tls_imports,
+        tls_check = tls_check
+    );
+
+    let tmp_tn = repo_root.join(format!("target/taut_sqlite_tls_test_{}.taut", pid));
+    let _ = fs::create_dir_all(tmp_tn.parent().unwrap());
+    fs::write(&tmp_tn, combined_src).unwrap();
+    let prog = taut_pkg::load_program_with_imports(&tmp_tn).unwrap();
+    let _ = fs::remove_file(&tmp_tn);
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "sqlite+tls test verify failed: {:?}", rep.diagnostics);
+
+    let bin = std::env::temp_dir().join(format!("taut_llvm_sqlite_tls_{}", pid));
+    let opts = BuildOptions {
+        opt_level: "O1".into(),
+        link_dirs,
+        ..Default::default()
+    };
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("SQLite3+OpenSSL LLVM AOT link failed");
+    if has_openssl && gen_ok {
+        let _ = fs::remove_file(&cert_path);
+        let _ = fs::remove_file(&key_path);
+    }
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 35") && out.contains("live_objects=0"),
+        "SQLite3+OpenSSL AOT run failed: stdout={} stderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+
+#[test]
+fn llvm_aot_dogfood_matching_engine_and_taut_docgen_zero_leaks() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pid = std::process::id();
+
+    // 1. Dogfood #1: Verified Limit-Order-Book Matching Engine + Const Range[LO,HI] + forall Array + @mem.fip + SQLite3
+    let me_prog = taut_pkg::load_program_with_imports(
+        &repo_root.join("examples/dogfood/matching_engine.taut"),
+    )
+    .expect("matching_engine.taut must load");
+    let me_rep = taut_verify::check_program(&me_prog);
+    assert!(me_rep.ok, "matching_engine verify failed: {:?}", me_rep.diagnostics);
+    assert!(me_rep.mir.fip_verified_fns.contains("adjust_order_qty"));
+    assert!(me_rep.mir.proved_safe_indices.len() >= 2);
+    let me_bin = std::env::temp_dir().join(format!("taut_dogfood_me_{}", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O1".into(),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&me_rep.mir);
+    let (_a1, run1) = compile_and_run_for_test(&me_prog, &me_bin, &opts).expect("matching_engine LLVM AOT build");
+    let out1 = String::from_utf8_lossy(&run1.stdout);
+    assert!(
+        run1.status.success() && out1.contains("main() => 5730") && out1.contains("live_objects=0"),
+        "matching_engine AOT run failed: stdout={} stderr={}",
+        out1,
+        String::from_utf8_lossy(&run1.stderr)
+    );
+
+    // 2. Dogfood #2: Self-hosting Taut API Documentation Generator (`taut_docgen.taut`)
+    let doc_prog = taut_pkg::load_program_with_imports(
+        &repo_root.join("examples/dogfood/taut_docgen.taut"),
+    )
+    .expect("taut_docgen.taut must load");
+    let doc_rep = taut_verify::check_program(&doc_prog);
+    assert!(doc_rep.ok, "taut_docgen verify failed: {:?}", doc_rep.diagnostics);
+    let doc_bin = std::env::temp_dir().join(format!("taut_dogfood_doc_{}", pid));
+    let mut doc_opts = BuildOptions {
+        opt_level: "O1".into(),
+        ..Default::default()
+    };
+    doc_opts.apply_verified_mir(&doc_rep.mir);
+    let (_a2, run2) = compile_and_run_for_test(&doc_prog, &doc_bin, &doc_opts).expect("taut_docgen LLVM AOT build");
+    let out2 = String::from_utf8_lossy(&run2.stdout);
+    assert!(
+        run2.status.success() && out2.contains("main() => 4") && out2.contains("live_objects=0"),
+        "taut_docgen AOT run failed: stdout={} stderr={}",
+        out2,
+        String::from_utf8_lossy(&run2.stderr)
+    );
+}
+
+
+#[test]
+fn cross_gpu_link_bundle_uses_strictly_relative_paths_and_copies_local_headers() {
+    let handle = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .unwrap();
+            let srv_src = repo_root.join("examples/showcase/taut_llm_server.taut");
+            let prog = taut_pkg::load_program_with_imports(&srv_src).expect("load pure-taut cross-platform llm server");
+            let tmp_dir = std::env::temp_dir().join(format!("taut_bundle_test_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+
+            for (target_name, ext) in [("windows-x86_64-cuda", "bat"), ("linux-x86_64-cuda", "sh")] {
+                let out_path = tmp_dir.join(format!("srv_{}", target_name));
+                let target = taut_llvm::targets::resolve_target(target_name).expect("resolve target");
+                let is_native_host = target.is_host();
+                let opts = BuildOptions {
+                    opt_level: "O2".into(),
+                    resolved_target: Some(target),
+                    ..Default::default()
+                };
+                compile_with_options(&prog, &out_path, &opts).expect("compile target");
+                if is_native_host {
+                    // On a native host matching this target (e.g., x86_64 Linux runner building linux-x86_64-cuda),
+                    // LLVM AOT directly links the native executable rather than emitting a cross-compile bundle.
+                    let meta = std::fs::metadata(&out_path).expect("native executable exists");
+                    assert!(meta.len() > 0, "native executable for {} should be non-empty", target_name);
+                    continue;
+                }
+                let script = std::fs::read_to_string(tmp_dir.join(format!("srv_{}_link.{}", target_name, ext)))
+                    .expect("link script exists");
+                assert!(
+                    !script.contains(repo_root.to_str().unwrap()),
+                    "link script {} must NOT contain host absolute path:\n{}",
+                    target_name,
+                    script
+                );
+                assert!(
+                    !script.contains("/Users/") && !script.contains("/home/"),
+                    "link script {} leaked host path:\n{}",
+                    target_name,
+                    script
+                );
+                let src_dir = tmp_dir.join(format!("srv_{}_src", target_name));
+                assert!(
+                    src_dir.join("cuda/cuda_hal.c").exists(),
+                    "bundled thin CUDA HAL missing in {:?}",
+                    src_dir
+                );
+                assert!(
+                    src_dir.join("common/taut_io_hal.h").exists(),
+                    "bundled local header taut_io_hal.h missing in {:?}",
+                    src_dir
+                );
+                // Verify the generated runtime C file (`*_rt.c`), bundled thin CUDA HAL, and target `.obj`/`.o`
+                // full-link into a real Windows PE32+ `.exe` / Linux ELF binary when `zig` is installed.
+                if let Ok(zig_ver) = Command::new("zig").arg("version").output() {
+                    if zig_ver.status.success() {
+                        let is_win = target_name.starts_with("windows");
+                        let zig_target = if is_win {
+                            "x86_64-windows-gnu"
+                        } else {
+                            "x86_64-linux-gnu"
+                        };
+                        let obj_path = tmp_dir.join(format!(
+                            "srv_{}.{}",
+                            target_name,
+                            if is_win { "obj" } else { "o" }
+                        ));
+                        let rt_c_path = tmp_dir.join(format!("srv_{}_rt.c", target_name));
+                        let shim_c_path = src_dir.join("cuda/cuda_hal.c");
+                        let linked_out = tmp_dir.join(format!(
+                            "srv_{}_linked{}",
+                            target_name,
+                            if is_win { ".exe" } else { "" }
+                        ));
+                        let mut cmd = Command::new("zig");
+                        cmd.args([
+                            "cc",
+                            "-target",
+                            zig_target,
+                            "-O2",
+                            obj_path.to_str().unwrap(),
+                            rt_c_path.to_str().unwrap(),
+                            shim_c_path.to_str().unwrap(),
+                        ]);
+                        if is_win {
+                            cmd.arg("-lws2_32");
+                        } else {
+                            cmd.args(["-lm", "-ldl", "-lpthread", "-lrt"]);
+                        }
+                        cmd.args(["-o", linked_out.to_str().unwrap()]);
+                        let chk = cmd.output().expect("run zig cc link");
+                        assert!(
+                            chk.status.success() && linked_out.exists(),
+                            "zig cc -target {} full link failed:\n{}",
+                            zig_target,
+                            String::from_utf8_lossy(&chk.stderr)
+                        );
+                    }
+                }
+            }
+
+            // Also verify a threaded (`TAUT_THREAD_SAFE` + `TAUT_USE_SYNC` + M:N scheduler) Windows program
+            // (`mn_preempt_sched_demo.taut`) compiles and full-links cleanly under `zig cc -target x86_64-windows-gnu`!
+            let sched_src = repo_root.join("examples/dogfood/mn_preempt_sched_demo.taut");
+            let sched_prog = taut_pkg::load_program_with_imports(&sched_src).expect("load sched demo");
+            let sched_target = taut_llvm::targets::resolve_target("windows-x86_64-cuda").expect("resolve win target");
+            if !sched_target.is_host() {
+                let sched_out = tmp_dir.join("sched_win");
+                let sched_opts = BuildOptions {
+                    opt_level: "O2".into(),
+                    resolved_target: Some(sched_target),
+                    ..Default::default()
+                };
+                compile_with_options(&sched_prog, &sched_out, &sched_opts).expect("cross-compile sched_win");
+                if let Ok(zig_ver) = Command::new("zig").arg("version").output() {
+                    if zig_ver.status.success() {
+                        let linked_sched = tmp_dir.join("sched_win.exe");
+                        let helper_c = tmp_dir.join("sched_win_src/bench_ffi_helper.c");
+                        assert!(helper_c.exists(), "bundled bench_ffi_helper.c missing");
+                        let chk = Command::new("zig")
+                            .args([
+                                "cc",
+                                "-target",
+                                "x86_64-windows-gnu",
+                                "-O2",
+                                tmp_dir.join("sched_win.obj").to_str().unwrap(),
+                                tmp_dir.join("sched_win_rt.c").to_str().unwrap(),
+                                helper_c.to_str().unwrap(),
+                                "-lws2_32",
+                                "-o",
+                                linked_sched.to_str().unwrap(),
+                            ])
+                            .output()
+                            .expect("run zig cc on threaded windows runtime");
+                        assert!(
+                            chk.status.success() && linked_sched.exists(),
+                            "zig cc -target x86_64-windows-gnu failed on threaded sched_win_rt.c:\n{}",
+                            String::from_utf8_lossy(&chk.stderr)
+                        );
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        })
+        .expect("spawn test thread");
+    handle.join().expect("cross_gpu_link_bundle test panicked");
+}
+
+
+#[test]
+fn mir_cranelift_llvm_control_flow_consistency_if_short_circuit_and_early_return() {
+    let handle = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            mir_cranelift_llvm_control_flow_consistency_impl();
+        })
+        .expect("spawn control-flow differential test thread");
+    handle.join().expect("control-flow differential test panicked");
+}
+
+
+#[test]
+fn llvm_aot_shadowed_rc_record_match_does_not_prematurely_move() {
+    let src = r#"
+pub record Box {
+    v Int
+}
+
+pub enum Tag {
+    A
+    B
+}
+
+pub fn shadowed_rc_match(flag Int) Int {
+    let b = Box { v = 10 }
+    {
+        let b = Box { v = 20 }
+        let y = b
+        match flag {
+            0 => b.v + y.v
+            _ => y.v
+        }
+    }
+}
+
+pub fn shadowed_rc_enum_match(t Tag) Int {
+    let b = Box { v = 10 }
+    {
+        let b = Box { v = 20 }
+        let y = b
+        match t {
+            A => b.v + y.v
+            B => y.v
+        }
+    }
+}
+
+pub fn shadowed_rc_while_match(n Int) Int {
+    var i = 0
+    var acc = 0
+    while i < n {
+        let b = Box { v = i }
+        let y = b
+        acc += match i {
+            0 => b.v + y.v + 1
+            _ => y.v
+        }
+        i += 1
+    }
+    acc
+}
+
+pub fn main() Int {
+    let a = shadowed_rc_match(0) + shadowed_rc_match(1)
+    let b = shadowed_rc_enum_match(Tag.A) + shadowed_rc_enum_match(Tag.B)
+    let c = shadowed_rc_while_match(5)
+    a + b + c
+}
+"#;
+    let prog = parse(src).expect("parse shadowed RC match test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let ssa_mir = taut_mir::lower_program_to_ssa_mir(&prog, &rep.mir.to_mir_hints());
+
+    // Lowered scalar match: backward liveness MUST keep `b$0` live at `let y = b` (bb0)!
+    let f_sc = ssa_mir.functions.iter().find(|f| f.name == "shadowed_rc_match").unwrap();
+    assert!(!taut_mir::has_unsupported_inst(f_sc));
+    let bb0_moves_b0 = f_sc.blocks[0].insts.iter().any(|inst| {
+        matches!(
+            inst,
+            taut_mir::MirInst::LoadLocal {
+                name,
+                is_last_use_move: true,
+                ..
+            } if name == "b$0"
+        )
+    });
+    assert!(!bb0_moves_b0, "let y = b must NOT move b$0 when arm 0 reads b.v");
+
+    // Exhaustive enum match: lowered cleanly without Unsupported, and backward liveness MUST keep
+    // `b$0` live at `let y = b` (bb0) when arm A reads `b.v`!
+    let f_en = ssa_mir.functions.iter().find(|f| f.name == "shadowed_rc_enum_match").unwrap();
+    assert!(!taut_mir::has_unsupported_inst(f_en));
+    let en_bb0_moves_b0 = f_en.blocks[0].insts.iter().any(|inst| {
+        matches!(
+            inst,
+            taut_mir::MirInst::LoadLocal {
+                name,
+                is_last_use_move: true,
+                ..
+            } if name == "b$0"
+        )
+    });
+    assert!(
+        !en_bb0_moves_b0,
+        "let y = b must NOT move b$0 when enum arm A reads b.v"
+    );
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_shadow_rc_match_{}", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    opts.apply_ssa_mir(&ssa_mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run");
+    let out = String::from_utf8_lossy(&run.stdout);
+    // 60 (scalar) + 60 (enum) + (1 + 1 + 2 + 3 + 4 = 11) = 131
+    assert!(
+        run.status.success() && out.contains("main() => 131") && out.contains("live_objects=0"),
+        "shadowed RC record match/while failed (possible premature move / UAF / leak):\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+
+#[test]
+fn llvm_aot_value_layout_flat_pod_list_sret_and_unboxed_option_zero_leaks() {
+    let src = r#"
+pub record Order {
+    id    Int
+    price Int
+    qty   Int
+    side  Int
+}
+
+pub record FillRes {
+    filled Int
+    rem    Int
+}
+
+pub record BookWrap {
+    orders List[Order]
+}
+
+pub pure fn fill_order(o Order, take Int) FillRes {
+    FillRes { filled = take, rem = o.qty - take }
+}
+
+pub pure fn bump_qty(o Order, dq Int) Order {
+    Order { id = o.id, price = o.price, qty = o.qty + dq, side = o.side }
+}
+
+// Escapes its parameter `o` -> MUST NOT be in `non_escaping_pod_params`!
+pub pure fn escape_order(o Order) Order {
+    o
+}
+
+// Returns `Order` from flat `List[Order]` -> MUST materialize a valid heap `Order`!
+pub pure fn fetch_order(xs List[Order], idx Int) Order {
+    xs[idx]
+}
+
+pub pure fn maybe_val(x Int) Option[Int] {
+    if x > 0 {
+        return Some(x * 10)
+    }
+    None
+}
+
+pub fn main() Int {
+    // 1. Flat POD list literal + COW aliasing on index write
+    var a List[Order] = [
+        Order { id = 1, price = 100, qty = 10, side = 0 },
+        Order { id = 2, price = 200, qty = 20, side = 1 }
+    ]
+    let b = a
+    a[0] = Order { id = 99, price = 999, qty = 99, side = 1 }
+    let cow_idx_ok = if b[0].id == 1 && b[1].id == 2 && b[1].price == 200 && b[1].qty == 20 && a[0].id == 99 && a[1].id == 2 && a[1].qty == 20 { 1 } else { 0 }
+
+    // 2. COW aliasing on push to shared flat POD list (including growth across capacity!)
+    let c = a
+    a = push(a, bump_qty(a[1], 5))
+    a = push(a, Order { id = 4, price = 400, qty = 40, side = 0 })
+    a = push(a, Order { id = 5, price = 500, qty = 50, side = 1 })
+    let cow_push_ok = if len(c) == 2 && c[1].qty == 20 && len(a) == 5 && a[2].qty == 25 && a[4].price == 500 { 1 } else { 0 }
+
+    // 3. list_filled + non-escaping stack `cur` + `__sret` `fill_order` & `bump_qty`
+    var d List[Order] = list_filled(4, Order { id = 7, price = 70, qty = 12, side = 1 })
+    let cur = d[2]
+    let fr = fill_order(cur, 4)
+    d[2] = bump_qty(cur, fr.filled)
+    let sret_ok = if fr.filled == 4 && fr.rem == 8 && d[2].qty == 16 && d[1].qty == 12 { 1 } else { 0 }
+
+    // 4. Escaping `cur` passed to `escape_order` + returned via `fetch_order` (MUST NOT dangle!)
+    let escaped1 = {
+        let tmp = d[2]
+        escape_order(tmp)
+    }
+    let escaped2 = fetch_order(d, 0)
+    let esc_ok = if escaped1.qty == 16 && escaped2.price == 70 { 1 } else { 0 }
+
+    // 5. Record field holding `List[Order]` + COW mutation via `obj.field[i] = ...`
+    var w = BookWrap { orders = d }
+    let w2 = w
+    w.orders[0] = Order { id = 55, price = 550, qty = 5, side = 0 }
+    let wrap_ok = if w.orders[0].id == 55 && w2.orders[0].id == 7 { 1 } else { 0 }
+
+    // 6. Unboxed `Option[Int]`: discarded call, direct `match` with guard fallthrough, AND escaping boxed Option
+    discard maybe_val(5)
+    discard maybe_val(-1)
+    let m1 = match maybe_val(3) {
+        Some(v) if v > 50 => 1
+        Some(v) => v
+        None => -1
+    }
+    let m2 = match maybe_val(0) {
+        Some(v) => v
+        None => 7
+    }
+    let boxed_opts List[Option[Int]] = [maybe_val(2), maybe_val(-3)]
+    let m3 = match boxed_opts[0] {
+        Some(v) => v
+        None => 0
+    }
+    let opt_ok = if m1 == 30 && m2 == 7 && m3 == 20 { 1 } else { 0 }
+
+    cow_idx_ok * 100000 + cow_push_ok * 10000 + sret_ok * 1000 + esc_ok * 100 + wrap_ok * 10 + opt_ok
+}
+"#;
+    let prog = parse(src).expect("parse value-layout test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // Confirm IR emits flat POD list helpers, `__sret`, and `__opt_unboxed`
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_val_layout_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_val_layout_{}.ll", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run");
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    let _ = fs::remove_file(&ir_path);
+    assert!(
+        ir.contains("@taut_flat_pod_list_filled") && ir.contains("@taut_flat_pod_list_push"),
+        "expected flat POD list calls in LLVM IR"
+    );
+    assert!(
+        ir.contains("@taut_fn.fill_order.sret") && ir.contains("@taut_fn.bump_qty.sret"),
+        "expected collision-free sret POD companions in LLVM IR"
+    );
+    assert!(
+        ir.contains("@taut_fn.maybe_val.opt_unboxed"),
+        "expected collision-free opt_unboxed Option[Int] companion in LLVM IR"
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 111111") && out.contains("live_objects=0"),
+        "value-layout test failed:\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // P1-1: Execute the EXACT SAME LLVM IR linked against the freestanding bare-metal C runtime
+    // (`TAUT_AOT_FREESTANDING_RT_C`) on host AND also run direct C assertions for flat POD push
+    // growth, 2-field COW preservation `(3, 4)`, empty-list promotion, and shared `pop_shrink`!
+    let fs_ll = std::env::temp_dir().join(format!("taut_fs_val_layout_{}.ll", pid));
+    let fs_c = std::env::temp_dir().join(format!("taut_fs_val_layout_{}.c", pid));
+    let fs_bin = std::env::temp_dir().join(format!("taut_fs_val_layout_{}", pid));
+    // Strip the native `define i32 @main()` wrapper from the emitted IR so our freestanding host
+    // harness supplies `int main()` and calls `@taut_fn_main()` directly.
+    let ir_no_main = match ir.find("define i32 @main(") {
+        Some(pos) => &ir[..pos],
+        None => &ir,
+    };
+    fs::write(&fs_ll, ir_no_main).expect("write freestanding test IR");
+    let fs_driver = format!(
+        "{}\n\
+         #include <stdio.h>\n\
+         extern int64_t taut_fn_main(void);\n\
+         int main(void) {{\n\
+             int64_t init2[2] = {{ 1, 2 }};\n\
+             int64_t rec2[2] = {{ 3, 4 }};\n\
+             int64_t rec3[2] = {{ 5, 6 }};\n\
+             int64_t lp = taut_flat_pod_list_filled(1, 16, init2);\n\
+             lp = taut_flat_pod_list_push(lp, 16, rec2);\n\
+             if (taut_rc_get_len(lp) != 2) {{ fprintf(stderr, \"push len=%lld\\n\", (long long)taut_rc_get_len(lp)); return 2; }}\n\
+             taut_rc_inc(lp);\n\
+             int64_t clone = taut_rc_ensure_unique(lp);\n\
+             TautObj* co = (TautObj*)(uintptr_t)clone;\n\
+             if (co->fields[3] != 1 || co->fields[4] != 2 || co->fields[5] != 3 || co->fields[6] != 4) {{\n\
+                 fprintf(stderr, \"cow fields=(%lld,%lld,%lld,%lld)\\n\", (long long)co->fields[3], (long long)co->fields[4], (long long)co->fields[5], (long long)co->fields[6]);\n\
+                 return 3;\n\
+             }}\n\
+             co->fields[5] = 77; co->fields[6] = 88;\n\
+             TautObj* orig = (TautObj*)(uintptr_t)lp;\n\
+             if (orig->fields[5] != 3 || orig->fields[6] != 4) {{ fprintf(stderr, \"cow mutated orig\\n\"); return 4; }}\n\
+             clone = taut_flat_pod_list_push(clone, 16, rec3);\n\
+             if (taut_rc_get_len(clone) != 3) {{ fprintf(stderr, \"grow push len\\n\"); return 5; }}\n\
+             int64_t popped = taut_list_pop_shrink(clone);\n\
+             if (taut_rc_get_len(popped) != 2) {{ fprintf(stderr, \"pop len\\n\"); return 6; }}\n\
+             taut_rc_dec(popped);\n\
+             taut_rc_dec(lp);\n\
+             int64_t r = taut_fn_main();\n\
+             printf(\"fs_main() => %lld, live=%lld\\n\", (long long)r, (long long)g_tn_live);\n\
+             return (r == 111111 && g_tn_live == 0) ? 0 : 1;\n\
+         }}\n",
+        taut_llvm::targets::taut_aot_freestanding_rt_c()
+    );
+    fs::write(&fs_c, fs_driver).expect("write freestanding test C driver");
+    let link = Command::new("clang")
+        .args([
+            "-O2",
+            "-DTAUT_EMBEDDED_HEAP_BYTES=524288",
+            "-Wno-override-module",
+            fs_ll.to_str().unwrap(),
+            fs_c.to_str().unwrap(),
+            "-o",
+            fs_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang compile freestanding test");
+    assert!(
+        link.status.success(),
+        "freestanding compile/link failed:\nstderr={}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let fs_run = Command::new(&fs_bin).output().expect("run freestanding test");
+    let _ = fs::remove_file(&fs_ll);
+    let _ = fs::remove_file(&fs_c);
+    let _ = fs::remove_file(&fs_bin);
+    let fs_out = String::from_utf8_lossy(&fs_run.stdout);
+    assert!(
+        fs_run.status.success() && fs_out.contains("fs_main() => 111111, live=0"),
+        "freestanding value-layout test failed:\nstdout={}\nstderr={}",
+        fs_out,
+        String::from_utf8_lossy(&fs_run.stderr)
+    );
+}
+
+
+#[test]
+fn llvm_aot_specialized_entries_preserve_preemptible_and_avoid_symbol_collisions() {
+    let src = r#"
+import std.sync
+
+pub record Pair {
+    a Int
+    b Int
+}
+
+@sync.preemptible
+pub fn spin_pair(n Int) Pair {
+    var i = 0
+    var acc = 0
+    while i < n {
+        acc += i
+        i += 1
+    }
+    Pair { a = acc, b = i }
+}
+
+@sync.preemptible
+pub fn spin_opt(n Int) Option[Int] {
+    var i = 0
+    var acc = 0
+    while i < n {
+        acc += 2
+        i += 1
+    }
+    if acc > 0 {
+        return Some(acc)
+    }
+    None
+}
+
+// P2-1 collision check: valid user functions named `make__sret` and `pick__opt_unboxed`
+// alongside `make() Pair` and `pick() Option[Int]`!
+pub fn make() Pair {
+    Pair { a = 1, b = 2 }
+}
+
+pub fn make__sret() Int {
+    4
+}
+
+pub fn pick() Option[Int] {
+    Some(5)
+}
+
+pub fn pick__opt_unboxed() Int {
+    9
+}
+
+pub fn main() Int {
+    let p = spin_pair(5)
+    let ov = match spin_opt(4) {
+        Some(v) => v
+        None => 0
+    }
+    let m = make()
+    let pk = match pick() {
+        Some(v) => v
+        None => 0
+    }
+    p.a + p.b + ov + m.a + m.b + make__sret() + pk + pick__opt_unboxed()
+}
+"#;
+    let prog = parse(src).expect("parse preemptible/collision test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // Expected: spin_pair(5)=(10,5) -> 15, spin_opt(4)=8, make()=(1,2) -> 3,
+    // make__sret()=4, pick()=5, pick__opt_unboxed()=9 => 15 + 8 + 3 + 4 + 5 + 9 = 44.
+    let jit = taut_codegen::JitProgram::compile(&prog).expect("Cranelift JIT compile");
+    assert_eq!(jit.call_0("main").expect("JIT main"), 44);
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_preempt_col_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_preempt_col_{}.ll", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run");
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    let _ = fs::remove_file(&ir_path);
+
+    let extract_fn_body = |header: &str| -> String {
+        let start = ir
+            .find(header)
+            .unwrap_or_else(|| panic!("missing `{}` in LLVM IR", header));
+        let rest = &ir[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        rest[..end].to_string()
+    };
+    let sret_body = extract_fn_body("define internal void @taut_fn.spin_pair.sret(");
+    assert!(
+        sret_body.contains("call void @taut_sched_preempt_point()"),
+        "P1-3 regression: `@preemptible` sret specialization lost `taut_sched_preempt_point()`:\n{}",
+        sret_body
+    );
+    let opt_body = extract_fn_body("define internal { i1, i64 } @taut_fn.spin_opt.opt_unboxed(");
+    assert!(
+        opt_body.contains("call void @taut_sched_preempt_point()"),
+        "P1-3 regression: `@preemptible` opt_unboxed specialization lost `taut_sched_preempt_point()`:\n{}",
+        opt_body
+    );
+    let main_body = extract_fn_body("define i64 @taut_fn_main(");
+    assert!(
+        main_body.contains("call void @taut_fn.spin_pair.sret(")
+            && main_body.contains("call { i1, i64 } @taut_fn.spin_opt.opt_unboxed("),
+        "expected main to invoke specialized sret and opt_unboxed entries:\n{}",
+        main_body
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    // `TAUT_AOT_MAIN_TEST_C` prints stats only when `tot_allocs > 0 || tot_live != 0` and exits 2
+    // if `tot_live != 0`. Passing with no stats line confirms `allocs == 0 && live_objects == 0`!
+    assert!(
+        run.status.success()
+            && out.contains("main() => 44")
+            && (!out.contains("Perceus/Async stats:") || out.contains("live_objects=0")),
+        "preemptible/collision test failed:\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+
+#[test]
+fn llvm_aot_freestanding_narrow_flat_list_int16_cow_within_default_32kib_heap() {
+    let src = r#"
+pub fn narrow_int16_cow() Int {
+    var a List[Int16] = list_filled(1024, 1 as Int16)
+    let b = a
+    a[0] = 2 as Int16
+    (a[0] as Int) + (b[0] as Int)
+}
+
+pub fn main() Int {
+    let r1 = narrow_int16_cow()
+
+    var c List[Int32] = list_filled(256, 10 as Int32)
+    let d = c
+    c[0] = 20 as Int32
+    let r2 = (c[0] as Int) + (d[0] as Int)
+
+    var e List[Int16] = []
+    e = push(e, 7 as Int16)
+    e = push(e, 8 as Int16)
+    let f = e
+    e[1] = 9 as Int16
+    let r3 = (e[0] as Int) + (e[1] as Int) + (f[1] as Int)
+
+    r1 * 10000 + r2 * 100 + r3
+}
+"#;
+    let prog = parse(src).expect("parse narrow flat list cow test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_narrow_cow_host_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_narrow_cow_host_{}.ll", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("host LLVM AOT compile/run");
+    let ir = fs::read_to_string(&ir_path).expect("read emitted LLVM IR");
+    let _ = fs::remove_file(&ir_path);
+    let out = String::from_utf8_lossy(&run.stdout);
+    // Expected: r1=3, r2=30, r3=7+9+8=24 => 33024
+    assert!(
+        run.status.success()
+            && out.contains("main() => 33024")
+            && out.contains("live_objects=0"),
+        "host narrow flat list COW failed:\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        ir.contains("@taut_flat_list_filled(i64 1024, i64 2, ptr"),
+        "expected 2-byte flat list allocation in LLVM IR"
+    );
+
+    // Link the EXACT same LLVM IR against the freestanding C runtime with its DEFAULT 32 KiB heap
+    // (no TAUT_EMBEDDED_HEAP_BYTES override!). Previously hardcoded tag=18 caused COW to copy
+    // 1024 * 32 = 32 KiB and loop forever in OOM.
+    let fs_ll = std::env::temp_dir().join(format!("taut_narrow_cow_fs_{}.ll", pid));
+    let fs_c = std::env::temp_dir().join(format!("taut_narrow_cow_fs_{}.c", pid));
+    let fs_bin = std::env::temp_dir().join(format!("taut_narrow_cow_fs_{}", pid));
+    fs::write(&fs_ll, &ir).expect("write freestanding narrow-cow LLVM IR");
+    let fs_driver = format!(
+        "#include <stdio.h>\n{}\n\
+         extern int64_t taut_fn_main(void);\n\
+         int main(void) {{\n\
+             int16_t v16 = 1;\n\
+             int32_t v32 = 10;\n\
+             uint8_t v128[16] = {{ 0 }};\n\
+             uint8_t v256[32] = {{ 0 }};\n\
+             int64_t p2 = taut_flat_list_filled(8, 2, &v16);\n\
+             int64_t p4 = taut_flat_list_filled(8, 4, &v32);\n\
+             int64_t p16 = taut_flat_list_filled(2, 16, v128);\n\
+             int64_t p32 = taut_flat_list_filled(2, 32, v256);\n\
+             if (taut_rc_get_tag(p2) != 20 || taut_rc_get_tag(p4) != 19 ||\n\
+                 taut_rc_get_tag(p16) != 17 || taut_rc_get_tag(p32) != 18) {{\n\
+                 fprintf(stderr, \"bad tags: %lld %lld %lld %lld\\n\",\n\
+                     (long long)taut_rc_get_tag(p2), (long long)taut_rc_get_tag(p4),\n\
+                     (long long)taut_rc_get_tag(p16), (long long)taut_rc_get_tag(p32));\n\
+                 return 2;\n\
+             }}\n\
+             taut_rc_dec(p2); taut_rc_dec(p4); taut_rc_dec(p16); taut_rc_dec(p32);\n\
+             int64_t e4 = taut_rc_alloc(4, 0);\n\
+             ((TautObj*)(uintptr_t)e4)->len = 0;\n\
+             int64_t promoted = taut_flat_list_push(e4, 2, &v16);\n\
+             if (taut_rc_get_tag(promoted) != 20 || taut_rc_get_len(promoted) != 1) {{\n\
+                 fprintf(stderr, \"bad empty promote tag=%lld len=%lld\\n\",\n\
+                     (long long)taut_rc_get_tag(promoted), (long long)taut_rc_get_len(promoted));\n\
+                 return 3;\n\
+             }}\n\
+             taut_rc_dec(promoted);\n\
+             int64_t r_main = taut_fn_main();\n\
+             printf(\"fs_main() => %lld, live=%lld, heap_used=%zu\\n\",\n\
+                 (long long)r_main, (long long)g_tn_live, g_tn_heap_off);\n\
+             return (r_main == 33024 && g_tn_live == 0 && g_tn_heap_off <= 32768) ? 0 : 1;\n\
+         }}\n",
+        taut_llvm::targets::taut_aot_freestanding_rt_c()
+    );
+    fs::write(&fs_c, fs_driver).expect("write freestanding narrow-cow C driver");
+    let link = Command::new("clang")
+        .args([
+            "-O2",
+            "-Wno-override-module",
+            fs_ll.to_str().unwrap(),
+            fs_c.to_str().unwrap(),
+            "-o",
+            fs_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang compile freestanding narrow-cow test");
+    assert!(
+        link.status.success(),
+        "freestanding narrow-cow compile/link failed:\nstderr={}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let fs_run = Command::new(&fs_bin).output().expect("run freestanding narrow-cow test");
+    let _ = fs::remove_file(&fs_ll);
+    let _ = fs::remove_file(&fs_c);
+    let _ = fs::remove_file(&fs_bin);
+    let fs_out = String::from_utf8_lossy(&fs_run.stdout);
+    assert!(
+        fs_run.status.success()
+            && fs_out.contains("fs_main() => 33024, live=0"),
+        "freestanding narrow flat list COW failed (default 32 KiB heap):\nstdout={}\nstderr={}",
+        fs_out,
+        String::from_utf8_lossy(&fs_run.stderr)
+    );
+}
+
+
+#[test]
+fn llvm_aot_consuming_field_push_pop_zero_cow_and_unboxed_option_method_fusion() {
+    let src = r#"
+pub record Buf {
+    xs List[Int]
+}
+
+impl[T] Option[T] {
+    pub pure fn is_some(self) Bool {
+        match self {
+            Some(_) => true
+            None => false
+        }
+    }
+
+    pub pure fn is_none(self) Bool {
+        match self {
+            Some(_) => false
+            None => true
+        }
+    }
+
+    pub pure fn unwrap_or(self, fallback T) T {
+        match self {
+            Some(v) => v
+            None => fallback
+        }
+    }
+}
+
+pub pure fn maybe_double(x Int) Option[Int] {
+    if (x & 1) == 0 {
+        return Some(x * 2)
+    }
+    None
+}
+
+impl Buf {
+    pub pure fn push_val(inout self, v Int) {
+        self.xs = push(self.xs, v)
+    }
+
+    pub pure fn pop_val(inout self) Option[Int] {
+        let n = len(self.xs)
+        if n == 0 {
+            return None
+        }
+        let v = self.xs[n - 1]
+        self.xs = list_pop_shrink(self.xs)
+        Some(v)
+    }
+}
+
+pub fn check_unique_and_option_fusion() Int {
+    var b = Buf { xs = [] }
+    var i = 0
+    while i < 100 {
+        b.push_val(i)
+        i += 1
+    }
+    var sum = 0
+    var k = 0
+    while k < 100 {
+        sum += b.pop_val().unwrap_or(0)
+        if maybe_double(k).is_some() {
+            sum += maybe_double(k).unwrap_or(0)
+        }
+        if maybe_double(k).is_none() {
+            sum += 1
+        }
+        k += 1
+    }
+    sum
+}
+
+pub fn check_cow_isolation() Int {
+    var a = Buf { xs = [10, 20] }
+    let snap = a
+    a.push_val(30)
+    let popped = a.pop_val().unwrap_or(0)
+    discard a.pop_val()
+    // snap MUST still have [10, 20], a has [10], popped == 30
+    len(snap.xs) * 1000 + snap.xs[1] * 10 + len(a.xs) + popped
+}
+
+pub fn main() Int {
+    // sum(0..100)=4950, sum_{even k<100}(2k)=4900, odd_count=50 => 9900
+    // cow_isolation: 2*1000 + 20*10 + 1 + 30 = 2231
+    check_unique_and_option_fusion() * 10000 + check_cow_isolation()
+}
+"#;
+    let prog = parse(src).expect("parse field push/pop & option fusion test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // 1. Cranelift JIT parity (also exercises Cranelift consuming field push/pop!)
+    let jit = taut_codegen::JitProgram::compile(&prog).expect("Cranelift JIT compile");
+    assert_eq!(jit.call_0("main").expect("JIT main"), 99002231);
+
+    // 2. LLVM AOT: verify `.opt_unboxed` calls + zero leaks + minimal COW (ONLY from `snap`!)
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_field_opt_fusion_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_field_opt_fusion_{}.ll", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run");
+    let ir = fs::read_to_string(&ir_path).expect("read LLVM IR");
+    let _ = fs::remove_file(&ir_path);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        ir.contains("call { i1, i64 } @taut_fn.maybe_double.opt_unboxed(")
+            && ir.contains("call { i1, i64 } @taut_fn.__m__Buf__pop_val.opt_unboxed("),
+        "expected `.unwrap_or`/`.is_some`/`.is_none` to fuse with `.opt_unboxed` in LLVM IR"
+    );
+    assert!(
+        run.status.success()
+            && out.contains("main() => 99002231")
+            && out.contains("live_objects=0"),
+        "consuming field push/pop & option fusion failed:\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // Extract cow_clones: only the intentional `snap` COW (<= 3 clones, NEVER 200 clones!)
+    let cow_val: usize = out
+        .split("cow_clones=")
+        .nth(1)
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(9999);
+    assert!(
+        cow_val <= 3,
+        "expected <= 3 COW clones (only intentional `snap` alias), got cow_clones={}:\n{}",
+        cow_val,
+        out
+    );
+}
+
+
+#[test]
+fn jit_and_aot_consuming_push_preserves_arg_eval_order_with_inout_mutation() {
+    let src = r#"
+pub record Buf {
+    xs List[Int]
+    raw Bytes
+}
+
+pub fn replace_buf(inout b Buf) Int {
+    b.xs = [10, 20]
+    7
+}
+
+pub fn replace_list(inout xs List[Int]) Int {
+    xs = [10, 20]
+    7
+}
+
+pub fn replace_bytes(inout b Buf) Int {
+    var alt = bytes_new(2)
+    alt = bytes_push(alt, 88)
+    alt = bytes_push(alt, 89)
+    b.raw = alt
+    67
+}
+
+pub fn main() Int {
+    // 1. Field consuming push with inout mutation in second arg:
+    //    MUST preserve left-to-right arg eval -> [1, 2, 7] (NOT [10, 20, 7]!).
+    var b1 = Buf { xs = [1, 2], raw = bytes_new(0) }
+    b1.xs = push(b1.xs, replace_buf(b1))
+    assert len(b1.xs) == 3 && b1.xs[0] == 1 && b1.xs[1] == 2 && b1.xs[2] == 7
+
+    // 2. Field consuming push with direct block mutation in second arg:
+    var b2 = Buf { xs = [1, 2], raw = bytes_new(0) }
+    b2.xs = push(b2.xs, {
+        b2.xs = [10, 20]
+        7
+    })
+    assert len(b2.xs) == 3 && b2.xs[0] == 1 && b2.xs[1] == 2 && b2.xs[2] == 7
+
+    // 3. Local ident consuming push with inout mutation in second arg:
+    var xs = [1, 2]
+    xs = push(xs, replace_list(xs))
+    assert len(xs) == 3 && xs[0] == 1 && xs[1] == 2 && xs[2] == 7
+
+    // 4. Field consuming COW builtin (`bytes_push`) with inout mutation in second arg:
+    var b3 = Buf { xs = [], raw = bytes_new(0) }
+    b3.raw = bytes_push(b3.raw, 65)
+    b3.raw = bytes_push(b3.raw, 66)
+    b3.raw = bytes_push(b3.raw, replace_bytes(b3))
+    assert bytes_len(b3.raw) == 3 && (bytes_get(b3.raw, 0) as Int) == 65 && (bytes_get(b3.raw, 1) as Int) == 66 && (bytes_get(b3.raw, 2) as Int) == 67
+
+    // 5. Pure read-only self-reference still works identically on both backends:
+    var b4 = Buf { xs = [1, 2], raw = bytes_new(0) }
+    b4.xs = push(b4.xs, b4.xs[0] + 100)
+    assert len(b4.xs) == 3 && b4.xs[0] == 1 && b4.xs[1] == 2 && b4.xs[2] == 101
+
+    b1.xs[0] * 1000 + b2.xs[1] * 100 + xs[2] * 10 + ((bytes_get(b3.raw, 0) as Int) - 60)
+}
+"#;
+    let prog = parse(src).expect("parse consuming push eval-order test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // 1. Cranelift JIT: 1*1000 + 2*100 + 7*10 + 5 = 1275
+    let jit = taut_codegen::JitProgram::compile(&prog).expect("Cranelift JIT compile");
+    assert_eq!(jit.call_0("main").expect("JIT main"), 1275);
+
+    // 2. LLVM AOT: exact parity + zero memory leaks
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_consuming_eval_order_{}", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run");
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success()
+            && out.contains("main() => 1275")
+            && out.contains("live_objects=0"),
+        "consuming push eval-order regression failed:\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+
+#[test]
+fn jit_and_aot_option_fusion_respects_user_overridden_option_methods() {
+    let src = r#"
+impl[T] Option[T] {
+    pub pure fn is_some(self) Bool {
+        false
+    }
+
+    pub pure fn is_none(self) Bool {
+        true
+    }
+
+    pub pure fn unwrap_or(self, fallback T) T {
+        fallback
+    }
+}
+
+pub pure fn make_some(x Int) Option[Int] {
+    if x >= 0 { Some(x) } else { None }
+}
+
+pub fn main() Int {
+    let a = if make_some(42).is_some() { 1000 } else { 1 }
+    let b = if make_some(42).is_none() { 20 } else { 2000 }
+    let c = make_some(42).unwrap_or(99)
+    a + b + c
+}
+"#;
+    let prog = parse(src).expect("parse custom Option impl test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // Expected: a=1 (custom is_some -> false), b=20 (custom is_none -> true), c=99 (custom unwrap_or -> fallback) => 120.
+    let jit = taut_codegen::JitProgram::compile(&prog).expect("Cranelift JIT compile");
+    assert_eq!(jit.call_0("main").expect("JIT main"), 120);
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_custom_opt_methods_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_custom_opt_methods_{}.ll", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run");
+    let ir = fs::read_to_string(&ir_path).expect("read LLVM IR");
+    let _ = fs::remove_file(&ir_path);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        !ir.contains("call { i1, i64 } @taut_fn.make_some.opt_unboxed("),
+        "AOT Option fusion MUST NOT bypass user-overridden Option[T] methods:\n{}",
+        ir
+    );
+    assert!(
+        run.status.success()
+            && out.contains("main() => 120")
+            && out.contains("live_objects=0"),
+        "user-overridden Option[T] methods failed in LLVM AOT:\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+
+#[test]
+fn jit_and_aot_early_return_in_assign_rhs_and_call_args_zero_leaks() {
+    let src = r#"
+pub record Buf {
+    xs List[Int]
+    raw Bytes
+}
+
+pub fn ret_in_field_push() Int {
+    var b = Buf { xs = [1, 2], raw = bytes_new(0) }
+    b.xs = push(b.xs, { return 7; 9 })
+    99
+}
+
+pub fn ret_in_field_assign() Int {
+    var b = Buf { xs = [1, 2], raw = bytes_new(0) }
+    b.xs = { return 11; [9] }
+    99
+}
+
+pub fn ret_in_ident_push() Int {
+    var xs = [1, 2]
+    xs = push(xs, { return 13; 9 })
+    99
+}
+
+pub fn ret_in_field_cow() Int {
+    var b = Buf { xs = [], raw = bytes_new(0) }
+    b.raw = bytes_push(b.raw, 65)
+    b.raw = bytes_push(b.raw, { return 17; 66 })
+    99
+}
+
+pub fn ret_in_index_assign() Int {
+    var xs = [1, 2, 3]
+    xs[0] = { return 19; 99 }
+    99
+}
+
+pub fn ret_in_index_expr() Int {
+    var xs = [1, 2, 3]
+    xs[{ return 23; 0 }] = 99
+    99
+}
+
+pub fn ret_in_conditional_push(early Bool) Int {
+    var b = Buf { xs = [1, 2], raw = bytes_new(0) }
+    b.xs = push(b.xs, {
+        if early {
+            return 29
+        }
+        9
+    })
+    len(b.xs) * 10 + b.xs[2]
+}
+
+pub fn ret_in_list_and_record_ctor() Int {
+    let _xs = [[1, 2], { return 31; [3] }]
+    99
+}
+
+pub fn ret_in_nested_return() Int {
+    return { return 37; 1 }
+}
+
+pub fn break_in_field_push_loop() Int {
+    var b = Buf { xs = [1, 2], raw = bytes_new(0) }
+    var i = 0
+    while i < 3 {
+        b.xs = push(b.xs, {
+            if i == 1 {
+                break
+            }
+            40
+        })
+        i += 1
+    }
+    // Iteration 0 pushes 40 -> b.xs = [1, 2, 40]; Iteration 1 breaks before push!
+    assert len(b.xs) == 3 && b.xs[2] == 40
+    b.xs[2]
+}
+
+pub interface Op {
+    fn apply(self, x Int) Int
+    fn bump(inout self, delta Int) Int
+}
+
+pub record AddOp {
+    base Int
+    tags List[Int]
+}
+
+impl Op for AddOp {
+    pub fn apply(self, x Int) Int {
+        self.base + x
+    }
+    pub fn bump(inout self, delta Int) Int {
+        self.base += delta
+        self.base
+    }
+}
+
+pub fn make_op() dyn Op {
+    AddOp { base = 10, tags = [1, 2, 3] }
+}
+
+pub fn ret_in_dyn_call_arg() Int {
+    let op dyn Op = AddOp { base = 10, tags = [1, 2] }
+    discard op.apply({ return 41; 9 })
+    99
+}
+
+pub fn ret_in_temp_dyn_call_arg() Int {
+    // Temporary `dyn Op` receiver with RC payload MUST be cleaned up on early return!
+    discard make_op().apply({ return 43; 9 })
+    99
+}
+
+pub fn ret_in_inout_dyn_call_arg() Int {
+    var op dyn Op = AddOp { base = 10, tags = [1, 2] }
+    discard op.bump({ return 47; 5 })
+    99
+}
+
+pub fn ret_in_closure_call_arg() Int {
+    let captured = [10, 20, 30]
+    let add = |x Int| captured[0] + x
+    discard add({ return 53; 9 })
+    99
+}
+
+pub fn make_adder() fn(Int) Int {
+    let captured = [10, 20, 30]
+    |x Int| captured[0] + x
+}
+
+pub fn ret_in_temp_closure_call_arg() Int {
+    // Temporary closure capturing an RC `List[Int]` MUST be cleaned up on early return!
+    discard make_adder()({ return 59; 9 })
+    99
+}
+
+pub fn ret_in_closure_multi_arg_temp() Int {
+    let combine = |xs List[Int], y Int| len(xs) + y
+    discard combine([1, 2, 3], { return 61; 9 })
+    99
+}
+
+pub fn main() Int {
+    // 7 + 11 + 13 + 17 + 19 + 23 + 29 + 39 + 31 + 37 + 40 + 41 + 43 + 47 + 53 + 59 + 61 = 570
+    var acc = 0
+    acc += ret_in_field_push()
+    acc += ret_in_field_assign()
+    acc += ret_in_ident_push()
+    acc += ret_in_field_cow()
+    acc += ret_in_index_assign()
+    acc += ret_in_index_expr()
+    acc += ret_in_conditional_push(true)
+    acc += ret_in_conditional_push(false)
+    acc += ret_in_list_and_record_ctor()
+    acc += ret_in_nested_return()
+    acc += break_in_field_push_loop()
+    acc += ret_in_dyn_call_arg()
+    acc += ret_in_temp_dyn_call_arg()
+    acc += ret_in_inout_dyn_call_arg()
+    acc += ret_in_closure_call_arg()
+    acc += ret_in_temp_closure_call_arg()
+    acc += ret_in_closure_multi_arg_temp()
+    acc
+}
+"#;
+    let prog = parse(src).expect("parse early-return codegen test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // 1. Cranelift JIT: must compile cleanly and return 570
+    let jit = taut_codegen::JitProgram::compile(&prog).expect("Cranelift JIT compile");
+    assert_eq!(jit.call_0("main").expect("JIT main"), 570);
+
+    // 2. LLVM AOT: must emit valid IR, compile at -O2, return 570, and leak 0 RC objects!
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_early_ret_rhs_{}", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run");
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success()
+            && out.contains("main() => 570")
+            && out.contains("live_objects=0"),
+        "early-return in assign/call RHS failed in LLVM AOT:\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

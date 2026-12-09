@@ -1,0 +1,9 @@
+use taut_verify::*;
+use std::collections::BTreeMap;
+use taut_syntax::parse;
+mod part_01_refinements_and_l0;
+mod part_02_contracts_and_loops;
+mod part_03_types_and_containers;
+mod part_04_effects_and_linearity;
+mod part_05_generics_and_traits;
+mod part_06_proofs_and_bitfields;
