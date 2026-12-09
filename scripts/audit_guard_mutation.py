@@ -101,10 +101,10 @@ MUTATIONS: tuple[GuardMutation, ...] = (
         ),
     ),
     GuardMutation(
-        id="G6_undefined_ident_resolution_guard",
-        rel_path="crates/taut-verify/src/checker/exprs.rs",
-        needle='    pub(super) fn is_value_ident_defined(\n        &self,\n        name: &str,\n        var_types: &BTreeMap<String, TypeExpr>,\n    ) -> bool {',
-        replacement='    pub(super) fn is_value_ident_defined(\n        &self,\n        name: &str,\n        var_types: &BTreeMap<String, TypeExpr>,\n    ) -> bool {\n        if true { return true; }',
+        id="G6_standalone_resolve_ident_scope_guard",
+        rel_path="crates/taut-verify/src/resolve.rs",
+        needle='    fn is_value_ident_resolved(\n        &self,\n        name: &str,\n        locals: &BTreeSet<String>,\n        type_params: &BTreeSet<String>,\n    ) -> bool {',
+        replacement='    fn is_value_ident_resolved(\n        &self,\n        name: &str,\n        locals: &BTreeSet<String>,\n        type_params: &BTreeSet<String>,\n    ) -> bool {\n        if true { return true; }',
         test_cmd=(
             "cargo",
             "test",
@@ -128,6 +128,21 @@ MUTATIONS: tuple[GuardMutation, ...] = (
             "--test",
             "verifier_suite",
             "part_06_proofs_and_bitfields::scope_leak_undefined_ident_and_field_compound_assign_soundness_matrix",
+        ),
+    ),
+    GuardMutation(
+        id="G8_standalone_resolve_type_guard",
+        rel_path="crates/taut-verify/src/resolve.rs",
+        needle='    fn is_known_type(&self, name: &str, type_params: &BTreeSet<String>) -> bool {',
+        replacement='    fn is_known_type(&self, name: &str, type_params: &BTreeSet<String>) -> bool {\n        if true { return true; }',
+        test_cmd=(
+            "cargo",
+            "test",
+            "-p",
+            "taut-verify",
+            "--test",
+            "verifier_suite",
+            "part_06_proofs_and_bitfields::standalone_resolve_pass_rejects_unknown_types_record_lits_and_unit_as_int",
         ),
     ),
 )

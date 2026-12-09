@@ -25,6 +25,8 @@
    ```taut
    import std.evolve
 
+   pub record Date { year Int, month Int, day Int }
+
    @evolve.schema("billing.Order", version = 2, storage = "orders")
    pub record Order {
        @evolve.field(1) id           Int64

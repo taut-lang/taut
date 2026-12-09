@@ -331,6 +331,12 @@ pub fn check_program_with_strict_overflow(
 ) -> CheckReport {
     let mut ctx = CheckerCtx::new(program);
     ctx.strict_overflow = strict_overflow;
+
+    // 0. Standalone Closed-World Name, Type, Record-Literal & Lexical-Scope Resolution Pass
+    //    (zero `"Any"` fallback; catches unknown types, unknown record literals, undefined variables,
+    //    and sibling-loop/block scope leaks BEFORE typechecking/SMT!).
+    let resolve_rep = crate::resolve::resolve_program(program);
+
     // Run Layer-3 Complete Formal Verification (Iris separation logic + De Bruijn LCF tactics)
     // FIRST so only kernel-verified `proof fn` theorems are eligible for Layer-3 -> Layer-1
     // bridging (strictly Fail-Closed against broken/unverified proofs!).
@@ -342,6 +348,20 @@ pub fn check_program_with_strict_overflow(
 
     ctx.check_all_with_options(program, force_serial, bypass_fn_cache);
     ctx.check_generic_instantiation_proofs();
+
+    // Merge standalone resolution diagnostics (deduplicating against identical `(code, file_id, line)`
+    // or more specific downstream diagnostics at the same site).
+    for rd in resolve_rep.diagnostics {
+        let already = ctx.diagnostics.iter().any(|existing| {
+            existing.span.file_id == rd.span.file_id
+                && existing.span.line == rd.span.line
+                && (existing.code == rd.code
+                    || matches!(existing.code.as_str(), "E0105" | "E0106" | "E0203" | "E0206" | "E0500"))
+        });
+        if !already {
+            ctx.diagnostics.push(rd);
+        }
+    }
 
     // Unified Typed SSA MIR CFG Safety Chokepoint (`D-06`):
     // Runs path-sensitive CFG totality (`E0433`), linear consumption (`E0821`), and unsealed

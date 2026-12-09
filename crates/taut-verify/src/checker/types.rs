@@ -7,6 +7,16 @@ impl CheckerCtx {
         match (&exp, &act) {
             (TypeExpr::Named { name: en, .. }, _) if en == "Any" => true,
             (_, TypeExpr::Named { name: an, .. }) if an == "Any" => true,
+            (TypeExpr::Named { name: en, .. }, TypeExpr::Tuple(as_, _))
+                if en == "Unit" && as_.is_empty() =>
+            {
+                true
+            }
+            (TypeExpr::Tuple(es, _), TypeExpr::Named { name: an, .. })
+                if es.is_empty() && an == "Unit" =>
+            {
+                true
+            }
             (TypeExpr::Named { name: en, .. }, _) if en == "AnyInt" => self.is_int_ty(&act),
             (TypeExpr::Dyn { interface: ei, .. }, TypeExpr::Dyn { interface: ai, .. }) => ei == ai,
             (TypeExpr::Dyn { interface: ei, .. }, _) => self.type_implements(actual, ei),
@@ -299,8 +309,10 @@ impl CheckerCtx {
             ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
                 if let Some(t) = &b.tail {
                     self.infer_expr_type_expected(t, expected, var_types)
-                } else {
+                } else if block_always_diverges(b) {
                     named_ty("Any")
+                } else {
+                    named_ty("Unit")
                 }
             }
             ExprKind::ComptimeIf { then_block, else_branch, .. } => {
@@ -577,7 +589,7 @@ impl CheckerCtx {
                                         .unwrap_or_else(|| cands[0].clone())
                                 }) {
                                     let inst = self.instantiate_assoc_method_from_args(&m, args, var_types);
-                                    return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
+                                    return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                                 }
                             }
                         }
@@ -595,7 +607,7 @@ impl CheckerCtx {
                             }
                             if let Some(m) = self.resolve_assoc_method_overload_best(ename, field, &[], args, var_types) {
                                 let inst = self.instantiate_assoc_method_from_args(&m, args, var_types);
-                                return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
+                                return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                             }
                         }
                     }
@@ -609,7 +621,7 @@ impl CheckerCtx {
                     }
                     if let Some(m) = self.resolve_method_overload_best(&recv_ty, field, &[], args, var_types) {
                         let inst = self.instantiate_method_from_args(&m, true, args, var_types);
-                        return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
+                        return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                     }
                     if field == "into" && args.is_empty() {
                         if let Some(exp) = expected {
@@ -630,11 +642,11 @@ impl CheckerCtx {
                     let raw_fty = self.infer_expr_type(callee, var_types);
                     let fty = self.resolve_base_type(&raw_fty);
                     if let TypeExpr::Fn { ret, .. } = fty {
-                        return ret.map(|r| *r).unwrap_or_else(|| named_ty("Any"));
+                        return ret.map(|r| *r).unwrap_or_else(|| named_ty("Unit"));
                     }
                     if let Some(cm) = self.resolve_method_overload_best(&raw_fty, "call", &[], args, var_types) {
                         let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
-                        return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
+                        return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                     }
                     named_ty("Any")
                 }
@@ -708,7 +720,7 @@ impl CheckerCtx {
                                     }
                                     pre.type_params.retain(|tp| !subst.contains_key(tp));
                                     let inst = self.instantiate_assoc_method_from_args(&pre, args, var_types);
-                                    return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
+                                    return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                                 }
                             }
                         }
@@ -727,7 +739,7 @@ impl CheckerCtx {
                             }
                             pre.type_params.retain(|tp| !subst.contains_key(tp));
                             let inst = self.instantiate_method_from_args(&pre, true, args, var_types);
-                            return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
+                            return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                         }
                     }
                     named_ty("Any")
@@ -735,11 +747,11 @@ impl CheckerCtx {
                 ExprKind::Ident(fname) => {
                     if let Some(vty) = var_types.get(fname) {
                         if let TypeExpr::Fn { ret, .. } = self.resolve_base_type(vty) {
-                            return ret.map(|r| *r).unwrap_or_else(|| named_ty("Any"));
+                            return ret.map(|r| *r).unwrap_or_else(|| named_ty("Unit"));
                         }
                         if let Some(cm) = self.resolve_method_overload_best(vty, "call", &[], args, var_types) {
                             let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
-                            return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
+                            return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                         }
                     }
                     if (fname == "ptr_of" || fname == "mut_ptr_of") && args.len() == 1 {
@@ -829,7 +841,7 @@ impl CheckerCtx {
                         return generic_ty("Option", vec![named_ty("Any")]);
                     }
                     if let Some(ef) = self.extern_fns.get(fname) {
-                        return ef.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
+                        return ef.ret_ty.clone().unwrap_or_else(|| named_ty("Unit"));
                     }
                     if fname == "reveal" {
                         return named_ty("Unit");
@@ -901,7 +913,7 @@ impl CheckerCtx {
                     }
                     if let Some(fdecl) = self.resolve_fn_overload_best(fname, &[], args, var_types, callee.span) {
                         let inst = self.instantiate_method_from_args(&fdecl, false, args, var_types);
-                        return inst.ret_ty.unwrap_or_else(|| named_ty("Any"));
+                        return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                     }
                     if let Some(vi) = self.enum_variants.get(fname) {
                         return self.infer_variant_ctor_type(vi, args, var_types);
@@ -933,10 +945,10 @@ impl CheckerCtx {
                     let raw_cty = self.infer_expr_type(callee, var_types);
                     let cty = self.resolve_base_type(&raw_cty);
                     if let TypeExpr::Fn { ret, .. } = cty {
-                        ret.map(|r| *r).unwrap_or_else(|| named_ty("Any"))
+                        ret.map(|r| *r).unwrap_or_else(|| named_ty("Unit"))
                     } else if let Some(cm) = self.resolve_method_sig(&raw_cty, "call") {
                         let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
-                        inst.ret_ty.unwrap_or_else(|| named_ty("Any"))
+                        inst.ret_ty.unwrap_or_else(|| named_ty("Unit"))
                     } else {
                         named_ty("Any")
                     }
@@ -964,7 +976,7 @@ impl CheckerCtx {
                 if let Some(eb) = else_branch {
                     return self.infer_expr_type_expected(eb, expected, var_types);
                 }
-                named_ty("Any")
+                named_ty("Unit")
             }
             ExprKind::Match { scrutinee, arms } => {
                 let st = self.infer_expr_type(scrutinee, var_types);
@@ -981,8 +993,10 @@ impl CheckerCtx {
             ExprKind::Block(b) => {
                 if let Some(t) = &b.tail {
                     self.infer_expr_type_expected(t, expected, var_types)
-                } else {
+                } else if block_always_diverges(b) {
                     named_ty("Any")
+                } else {
+                    named_ty("Unit")
                 }
             }
             ExprKind::Await(inner) => self.infer_expr_type(inner, var_types),

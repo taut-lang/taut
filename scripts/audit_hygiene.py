@@ -440,6 +440,7 @@ def check_tcb_boundary(errors: list[str]) -> None:
         "crates/taut-mir/src/cfg_audit.rs",
         "crates/taut-mir/src/eval.rs",
         "crates/taut-verify/src/receipt.rs",
+        "crates/taut-verify/src/resolve.rs",
         "scripts/audit_proof_kernel_independent.py",
     ]
     for rel in tcb_files:
@@ -450,6 +451,7 @@ def check_tcb_boundary(errors: list[str]) -> None:
         "crates/taut-prove/src/proof_kernel.rs",
         "crates/taut-prove/src/alethe.rs",
         "crates/taut-prove/src/dep_kernel.rs",
+        "crates/taut-verify/src/resolve.rs",
     ]:
         p = ROOT / rel
         if p.is_file():
