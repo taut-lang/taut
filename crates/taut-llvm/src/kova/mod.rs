@@ -164,16 +164,75 @@ pub fn main() Int {
     }
 
     #[test]
-    fn kova_kir_fails_closed_on_unsupported_heap_list() {
+    fn kova_kir_supports_heap_list_bytes_text_impl_methods_and_switch() {
         let src = r#"
-pub fn mk_list() Int {
-    let xs = [1, 2, 3]
-    xs[0]
+record BoxVal {
+    v Int
+}
+
+impl BoxVal {
+    fn doubled(self) Int {
+        self.v * 2
+    }
+}
+
+fn make_box(x Int) BoxVal {
+    BoxVal { v = x + 1 }
+}
+
+fn dispatch_op(tag Int, x Int) Int {
+    match tag {
+        0 => x + 10
+        1 => x * 3
+        2 => x - 5
+        3 => x * x
+        _ => 99
+    }
+}
+
+pub fn main() Int {
+    var xs = [10, 20, 30]
+    xs.push(40)
+    xs[1] = 25
+    let sum = xs[0] + xs[1] + xs[2] + xs[3]
+    var bs = Bytes.new()
+    bs.push_u32_le(0x12345678)
+    let ok_b = if bs.read_u32_le(0) == 0x12345678 { 1 } else { 0 }
+    let s = "hi" ++ "!"
+    print(s)
+    let ok_s = if s == "hi!" && len(s) == 3 { 1 } else { 0 }
+    let b = make_box(5)
+    let d = b.doubled()
+    let sw = dispatch_op(0, 5) + dispatch_op(1, 5) + dispatch_op(2, 10) + dispatch_op(3, 4) + dispatch_op(9, 0)
+    // sum=105, ok_b=1, ok_s=1, d=12, sw=15+15+5+16+99=150 => total=269
+    sum + ok_b + ok_s + d + sw
 }
 "#;
         let (_prog, _report, mir) = lower_and_verify(src);
-        let err = emit_kir_from_mir(&mir, &KirEmitOptions::default())
-            .expect_err("heap List must fail closed on zero-GC Kova KIR");
-        assert!(err.contains("Kova"), "unexpected err: {}", err);
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "wave5_heap".into(),
+                checked_overflow: true,
+                rename_main_for_c_entry: true,
+                root_fns: Some(vec!["main".into()]),
+            },
+        )
+        .expect("emit Wave 5 heap + switch KIR");
+        assert!(kir.uses_taut_rt, "expected uses_taut_rt=true");
+        assert!(kir.kir_text.contains("@kova_taut_list_new"), "{}", kir.kir_text);
+        assert!(kir.kir_text.contains("@kova_taut_text_concat"), "{}", kir.kir_text);
+        assert!(
+            kir.switches >= 1 && kir.kir_text.contains("switch "),
+            "expected native OP_SWITCH jump table in KIR:\n{}",
+            kir.kir_text
+        );
+
+        if find_kova_binary().is_ok() {
+            let res = run_mir_with_kova(&mir, "wave5_heap", true).expect("kova run wave5_heap");
+            assert_eq!(res.exit_code, 0);
+            assert!(res.stdout.contains("hi!\n"), "stdout: {}", res.stdout);
+            assert!(res.stdout.contains("main() => 269"), "stdout: {}", res.stdout);
+        }
     }
 }

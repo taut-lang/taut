@@ -572,3 +572,73 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_backend_kova_wave5_heap_list_bytes_text_and_switch_parity() {
+    if taut_llvm::kova::find_kova_binary().is_err() {
+        return;
+    }
+    let dir = temp_dir("wave5_heap");
+    let src_path = dir.join("heap_switch.taut");
+    let src = r#"
+record Counter {
+    base Int
+}
+
+impl Counter {
+    fn add_to(self, x Int) Int {
+        self.base + x
+    }
+}
+
+fn build_counter(b Int) Counter {
+    Counter { base = b }
+}
+
+fn classify(k Int) Int {
+    match k {
+        0 => 10
+        1 => 20
+        2 => 30
+        3 => 40
+        _ => 5
+    }
+}
+
+pub fn main() Int {
+    var xs = List.filled(3, 7)
+    xs.push(9)
+    xs[0] = 11
+    let c = build_counter(xs[0] + xs[1] + xs[2] + xs[3])
+    let greeting = "kova-" ++ "v0.7"
+    print(greeting)
+    let sw = classify(0) + classify(1) + classify(2) + classify(3) + classify(99)
+    // xs = [11, 7, 7, 9] -> sum=34; sw = 10+20+30+40+5 = 105; add_to(105) = 139; len("kova-v0.7")=9 -> 148
+    c.add_to(sw) + len(greeting)
+}
+"#;
+    fs::write(&src_path, src).expect("write heap_switch.taut");
+
+    for backend in ["mir", "kova"] {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, src_path.to_str().unwrap()])
+            .output()
+            .unwrap_or_else(|e| panic!("run --backend {} failed: {}", backend, e));
+        assert!(
+            out.status.success(),
+            "run --backend {} failed:\n{}\n{}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("kova-v0.7\n") && stdout.contains("main() => 148"),
+            "backend={} unexpected stdout:\n{}",
+            backend,
+            stdout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

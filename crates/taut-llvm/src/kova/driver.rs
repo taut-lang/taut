@@ -288,16 +288,20 @@ pub fn compile_mir_with_kova(
         }
     };
 
-    // Zero-cc / Zero-ld direct executable emission via `kova exe` (with built-in ad-hoc SHA-256 signing on macOS)!
+    let needs_rt_link = wants_exec && kir.uses_taut_rt;
+    let direct_exe = wants_exec && !needs_rt_link;
+
+    // Tier A (`!uses_taut_rt`): Zero-cc / Zero-ld direct executable emission via `kova exe`!
+    // Tier B (`uses_taut_rt`):  Emit native `.o` via `kova compile` + link cached Perceus `taut_rt` bridge!
     let t_kova = Instant::now();
     let mut kova_cmd = Command::new(&kova_bin);
-    let tmp_obj = if wants_static || wants_shared {
+    let tmp_obj = if wants_static || wants_shared || needs_rt_link {
         Some(unique_temp_path(&opts.module_name, target.obj_ext))
     } else {
         None
     };
     let compile_dest = tmp_obj.as_deref().unwrap_or(out_path);
-    if wants_exec {
+    if direct_exe {
         kova_cmd
             .arg("exe")
             .arg(&kir_path)
@@ -336,7 +340,7 @@ pub fn compile_mir_with_kova(
         }
         return Err(format!(
             "`kova {}` failed (exit {:?}):\n{}\n{}",
-            if wants_exec { "exe" } else { "compile" },
+            if direct_exe { "exe" } else { "compile" },
             kova_out.status.code(),
             String::from_utf8_lossy(&kova_out.stdout),
             String::from_utf8_lossy(&kova_out.stderr)
@@ -346,32 +350,64 @@ pub fn compile_mir_with_kova(
     let mut link_ms = 0.0;
     if let Some(obj_p) = tmp_obj {
         let t_link = Instant::now();
-        let status = if wants_static {
-            let _ = fs::remove_file(out_path);
-            Command::new("ar")
-                .args(["rcs", out_path.to_str().unwrap(), obj_p.to_str().unwrap()])
-                .output()
-                .map_err(|e| format!("failed to execute `ar`: {e}"))?
-        } else {
-            let mut cc = Command::new("cc");
-            if cfg!(target_os = "macos") {
-                cc.arg("-dynamiclib");
-            } else {
-                cc.arg("-shared");
-            }
-            cc.arg(&obj_p)
+        if needs_rt_link {
+            let rt_obj = ensure_kova_taut_rt_bridge_obj()?;
+            let entry_c = unique_temp_path(&opts.module_name, "entry.c");
+            let ret_stub = build_c_entry_stub(
+                kir.entry_returns_unit,
+                kir.entry_returns_bool,
+                kir.entry_returns_float,
+                opts.print_return_value,
+            );
+            fs::write(&entry_c, ret_stub)
+                .map_err(|e| format!("failed to write Kova entry stub: {e}"))?;
+            let status = Command::new("cc")
+                .arg("-O2")
+                .arg(&obj_p)
+                .arg(&rt_obj)
+                .arg(&entry_c)
+                .arg("-lm")
                 .arg("-o")
                 .arg(out_path)
                 .output()
-                .map_err(|e| format!("failed to execute `cc` for shared lib: {e}"))?
-        };
-        link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
-        let _ = fs::remove_file(&obj_p);
-        if !status.status.success() {
-            return Err(format!(
-                "library packaging failed:\n{}",
-                String::from_utf8_lossy(&status.stderr)
-            ));
+                .map_err(|e| format!("failed to invoke `cc` for Kova Perceus runtime link: {e}"))?;
+            link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+            let _ = fs::remove_file(&obj_p);
+            let _ = fs::remove_file(&entry_c);
+            if !status.status.success() {
+                return Err(format!(
+                    "Kova Perceus runtime link failed:\n{}",
+                    String::from_utf8_lossy(&status.stderr)
+                ));
+            }
+        } else {
+            let status = if wants_static {
+                let _ = fs::remove_file(out_path);
+                Command::new("ar")
+                    .args(["rcs", out_path.to_str().unwrap(), obj_p.to_str().unwrap()])
+                    .output()
+                    .map_err(|e| format!("failed to execute `ar`: {e}"))?
+            } else {
+                let mut cc = Command::new("cc");
+                if cfg!(target_os = "macos") {
+                    cc.arg("-dynamiclib");
+                } else {
+                    cc.arg("-shared");
+                }
+                cc.arg(&obj_p)
+                    .arg("-o")
+                    .arg(out_path)
+                    .output()
+                    .map_err(|e| format!("failed to execute `cc` for shared lib: {e}"))?
+            };
+            link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+            let _ = fs::remove_file(&obj_p);
+            if !status.status.success() {
+                return Err(format!(
+                    "library packaging failed:\n{}",
+                    String::from_utf8_lossy(&status.stderr)
+                ));
+            }
         }
     }
 
@@ -416,6 +452,7 @@ pub fn run_mir_with_kova(
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
 
     if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && !kir_pure.uses_taut_rt
         && kir_pure.extern_fns.is_empty()
         && !kir_pure.has_rodata
         && !kir_pure.entry_returns_float
@@ -483,4 +520,252 @@ pub fn run_mir_with_kova(
         kir_emit_ms: art.kir_emit_ms,
         kova_exec_ms: art.kova_compile_ms + art.link_ms + run_ms,
     })
+}
+
+const KOVA_TAUT_RT_BRIDGE_EXT_C: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void* kova_taut_alloc_words(int64_t nwords) {
+    if (nwords < 1) nwords = 1;
+    return calloc((size_t)nwords, sizeof(int64_t));
+}
+
+void* kova_taut_list_new(int64_t cap) {
+    (void)cap;
+    return (void*)(uintptr_t)taut_rc_alloc(4, 0);
+}
+
+void* kova_taut_list_filled_i64(int64_t len, int64_t val) {
+    return (void*)(uintptr_t)taut_list_filled(len, val, 0);
+}
+
+void* kova_taut_list_filled_ptr(int64_t len, void* val) {
+    return (void*)(uintptr_t)taut_list_filled(len, (int64_t)(uintptr_t)val, 0);
+}
+
+void* kova_taut_push_i64(void* obj_ptr, int64_t val) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (o && o->tag == 10) {
+        return (void*)(uintptr_t)taut_bytes_push((int64_t)(uintptr_t)obj_ptr, val);
+    }
+    return (void*)(uintptr_t)taut_list_push((int64_t)(uintptr_t)obj_ptr, val);
+}
+
+void* kova_taut_push_ptr(void* obj_ptr, void* val) {
+    return (void*)(uintptr_t)taut_list_push((int64_t)(uintptr_t)obj_ptr, (int64_t)(uintptr_t)val);
+}
+
+void* kova_taut_push_f64(void* obj_ptr, double val) {
+    int64_t bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    return (void*)(uintptr_t)taut_list_push((int64_t)(uintptr_t)obj_ptr, bits);
+}
+
+int64_t kova_taut_len(void* obj_ptr) {
+    TautObj* o = (TautObj*)obj_ptr;
+    return o ? o->len : 0;
+}
+
+int64_t kova_taut_index_get_i64(void* obj_ptr, int64_t idx) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return 0;
+    if (o->tag == 10) return taut_bytes_get((int64_t)(uintptr_t)obj_ptr, idx);
+    if (o->tag == 5) return taut_byte_at((int64_t)(uintptr_t)obj_ptr, idx);
+    if (idx < 0 || idx >= o->len) {
+        fprintf(stderr, "KOVA INDEX OUT OF BOUNDS: %lld (len=%lld)\n", (long long)idx, (long long)o->len);
+        exit(1);
+    }
+    return o->fields[idx];
+}
+
+void* kova_taut_index_get_ptr(void* obj_ptr, int64_t idx) {
+    return (void*)(uintptr_t)kova_taut_index_get_i64(obj_ptr, idx);
+}
+
+double kova_taut_index_get_f64(void* obj_ptr, int64_t idx) {
+    int64_t bits = kova_taut_index_get_i64(obj_ptr, idx);
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+}
+
+void* kova_taut_index_set_i64(void* obj_ptr, int64_t idx, int64_t val) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return obj_ptr;
+    if (o->tag == 10) return (void*)(uintptr_t)taut_bytes_set((int64_t)(uintptr_t)obj_ptr, idx, val);
+    int64_t uniq = taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+    TautObj* u = (TautObj*)(uintptr_t)uniq;
+    if (idx < 0 || idx >= u->len) {
+        fprintf(stderr, "KOVA STORE INDEX OUT OF BOUNDS: %lld (len=%lld)\n", (long long)idx, (long long)u->len);
+        exit(1);
+    }
+    u->fields[idx] = val;
+    return (void*)u;
+}
+
+void* kova_taut_index_set_ptr(void* obj_ptr, int64_t idx, void* val) {
+    return kova_taut_index_set_i64(obj_ptr, idx, (int64_t)(uintptr_t)val);
+}
+
+void* kova_taut_index_set_f64(void* obj_ptr, int64_t idx, double val) {
+    int64_t bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    return kova_taut_index_set_i64(obj_ptr, idx, bits);
+}
+
+void* kova_taut_bytes_new(void) {
+    return (void*)(uintptr_t)taut_bytes_new(0);
+}
+
+void* kova_taut_bytes_filled(int64_t n, int64_t b) {
+    return (void*)(uintptr_t)taut_bytes_filled(n, b);
+}
+
+void* kova_taut_bytes_append(void* a, void* b) {
+    return (void*)(uintptr_t)taut_bytes_append((int64_t)(uintptr_t)a, (int64_t)(uintptr_t)b);
+}
+
+void* kova_taut_bytes_push_u32_le(void* b, int64_t v) {
+    int64_t h = (int64_t)(uintptr_t)b;
+    h = taut_bytes_push(h, v & 0xFF);
+    h = taut_bytes_push(h, (v >> 8) & 0xFF);
+    h = taut_bytes_push(h, (v >> 16) & 0xFF);
+    h = taut_bytes_push(h, (v >> 24) & 0xFF);
+    return (void*)(uintptr_t)h;
+}
+
+int64_t kova_taut_bytes_read_u32_le(void* b, int64_t off) {
+    TautObj* o = (TautObj*)b;
+    if (!o || off < 0 || off + 4 > o->len) return 0;
+    const uint8_t* p = (const uint8_t*)o->fields + off;
+    uint32_t u = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return (int64_t)u;
+}
+
+void* kova_taut_text_new(const void* data, int64_t len) {
+    return (void*)(uintptr_t)taut_text_new((int64_t)(uintptr_t)data, len);
+}
+
+void* kova_taut_text_concat(void* a, void* b) {
+    return (void*)(uintptr_t)taut_str_concat((int64_t)(uintptr_t)a, (int64_t)(uintptr_t)b);
+}
+
+int64_t kova_taut_ptr_eq(void* a, void* b) {
+    if (a == b) return 1;
+    TautObj* oa = (TautObj*)a;
+    TautObj* ob = (TautObj*)b;
+    if (oa && ob && oa->tag == 5 && ob->tag == 5) {
+        return taut_text_eq((int64_t)(uintptr_t)a, (int64_t)(uintptr_t)b);
+    }
+    return 0;
+}
+
+void* kova_taut_text_to_bytes(void* s) {
+    TautObj* o = (TautObj*)s;
+    if (!o) return (void*)(uintptr_t)taut_bytes_new(0);
+    int64_t h = taut_bytes_new(o->len);
+    const uint8_t* p = (const uint8_t*)o->fields;
+    for (int64_t i = 0; i < o->len; i++) {
+        h = taut_bytes_push(h, p[i]);
+    }
+    return (void*)(uintptr_t)h;
+}
+
+void* kova_taut_bytes_to_text(void* b) {
+    TautObj* o = (TautObj*)b;
+    if (!o) return (void*)(uintptr_t)taut_text_new(0, 0);
+    return (void*)(uintptr_t)taut_text_new((int64_t)(uintptr_t)o->fields, o->len);
+}
+
+void* kova_taut_int_to_text(int64_t v) {
+    return (void*)(uintptr_t)taut_int_to_text(v);
+}
+
+void kova_taut_println_text(void* s) {
+    TautObj* o = (TautObj*)s;
+    if (o) printf("%.*s\n", (int)o->len, (const char*)o->fields);
+    else printf("\n");
+}
+
+void kova_taut_print_text(void* s) {
+    TautObj* o = (TautObj*)s;
+    if (o) printf("%.*s", (int)o->len, (const char*)o->fields);
+}
+
+void kova_taut_println_i64(int64_t v) { printf("%lld\n", (long long)v); }
+void kova_taut_print_i64(int64_t v) { printf("%lld", (long long)v); }
+void kova_taut_println_f64(double v) { printf("%.6f\n", v); }
+void kova_taut_println_bool(int8_t v) { printf("%s\n", v ? "true" : "false"); }
+void kova_taut_print_bool(int8_t v) { printf("%s", v ? "true" : "false"); }
+"#;
+
+fn build_c_entry_stub(
+    returns_unit: bool,
+    returns_bool: bool,
+    returns_float: bool,
+    print_ret: bool,
+) -> String {
+    if returns_unit {
+        format!(
+            "#include <stdio.h>\nextern void taut_main(void);\nint main(void) {{ taut_main(); {} return 0; }}\n",
+            if print_ret { "printf(\"main() => 0\\n\");" } else { "" }
+        )
+    } else if returns_float {
+        format!(
+            "#include <stdio.h>\nextern double taut_main(void);\nint main(void) {{ double r = taut_main(); {} return 0; }}\n",
+            if print_ret { "printf(\"main() => %.6f\\n\", r);" } else { "(void)r;" }
+        )
+    } else if returns_bool {
+        format!(
+            "#include <stdio.h>\n#include <stdint.h>\nextern int8_t taut_main(void);\nint main(void) {{ int8_t r = taut_main(); {} return 0; }}\n",
+            if print_ret { "printf(\"main() => %s\\n\", r ? \"true\" : \"false\");" } else { "(void)r;" }
+        )
+    } else {
+        format!(
+            "#include <stdio.h>\n#include <stdint.h>\nextern int64_t taut_main(void);\nint main(void) {{ int64_t r = taut_main(); {} return 0; }}\n",
+            if print_ret { "printf(\"main() => %lld\\n\", (long long)r);" } else { "(void)r;" }
+        )
+    }
+}
+
+fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
+    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v2.o");
+    if cache_obj.is_file() {
+        return Ok(cache_obj);
+    }
+    let tmp_c = unique_temp_path("kova_rt_bridge", "c");
+    let tmp_o = unique_temp_path("kova_rt_bridge", "o");
+    let base_rt = crate::llvm_aot_rt::taut_aot_runtime_c();
+    let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
+    let mut full_c = String::with_capacity(base_rt.len() + portable.len() + KOVA_TAUT_RT_BRIDGE_EXT_C.len() + 128);
+    full_c.push_str(base_rt);
+    full_c.push_str("\n#undef TAUT_PORTABLE_CORE_INCLUDED\n#define TAUT_PORTABLE_SYSTEMS 1\n");
+    full_c.push_str(portable);
+    full_c.push_str("\n#undef TAUT_PORTABLE_SYSTEMS\n");
+    full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
+    fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
+    let out = Command::new("cc")
+        .args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"])
+        .arg(&tmp_c)
+        .arg("-o")
+        .arg(&tmp_o)
+        .output()
+        .map_err(|e| format!("failed to compile Kova Perceus RT bridge: {e}"))?;
+    let _ = fs::remove_file(&tmp_c);
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp_o);
+        return Err(format!(
+            "compiling Kova Perceus RT bridge failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let _ = fs::rename(&tmp_o, &cache_obj);
+    if cache_obj.is_file() {
+        Ok(cache_obj)
+    } else {
+        Ok(tmp_o)
+    }
 }

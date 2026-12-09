@@ -42,11 +42,13 @@ pub struct KirModuleOutput {
     pub entry_returns_bool: bool,
     pub entry_returns_float: bool,
     pub has_rodata: bool,
+    pub uses_taut_rt: bool,
     pub emitted_fns: Vec<String>,
     pub extern_fns: Vec<String>,
     pub nsw_ops: usize,
     pub ovf_ops: usize,
     pub tailcalls: usize,
+    pub switches: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +238,12 @@ fn select_reachable_functions<'a>(
                         if fn_map.contains_key(method.as_str()) && visited.insert(method.as_str()) {
                             queue.push_back(method.as_str());
                         }
+                        let suffix = format!("__{}", method);
+                        for &fname in fn_map.keys() {
+                            if fname.ends_with(&suffix) && visited.insert(fname) {
+                                queue.push_back(fname);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -292,8 +300,46 @@ fn infer_func_types(
                     | MirInst::AllocRecord { dst, .. }
                     | MirInst::AllocTuple { dst, .. }
                     | MirInst::AllocEnum { dst, .. }
+                    | MirInst::AllocList { dst, .. }
                     | MirInst::FieldStore { dst, .. } => {
                         val_tys.insert(*dst, KirScalar::Ptr);
+                    }
+                    MirInst::LoadIndex { dst, target, .. } => {
+                        val_tys.entry(*target).or_insert(KirScalar::Ptr);
+                        val_tys.entry(*dst).or_insert(KirScalar::I64);
+                    }
+                    MirInst::StoreIndex { index, .. } => {
+                        val_tys.entry(*index).or_insert(KirScalar::I64);
+                    }
+                    MirInst::MethodCall {
+                        dst,
+                        receiver,
+                        method,
+                        ty,
+                        ..
+                    } => {
+                        val_tys.entry(*receiver).or_insert(KirScalar::Ptr);
+                        let kt = match method.as_str() {
+                            "len" | "byte_at" | "read_u16_le" | "read_u32_le" | "read_u64_le"
+                            | "get" | "pop" => KirScalar::I64,
+                            "is_empty" => KirScalar::I1,
+                            "to_bytes" | "to_text" | "display" => KirScalar::Ptr,
+                            _ => {
+                                let suffix = format!("__{}", method);
+                                if let Some(sig) = sigs
+                                    .get(method)
+                                    .or_else(|| sigs.iter().find(|(k, _)| k.ends_with(&suffix)).map(|(_, s)| s))
+                                {
+                                    match sig.ret {
+                                        KirRet::Void => KirScalar::I64,
+                                        KirRet::Scalar(s) => s,
+                                    }
+                                } else {
+                                    mir_ty_to_kir_scalar(*ty)
+                                }
+                            }
+                        };
+                        val_tys.insert(*dst, kt);
                     }
                     MirInst::CastInt { dst, .. } => {
                         val_tys.insert(*dst, KirScalar::I64);
@@ -319,31 +365,37 @@ fn infer_func_types(
                         val_tys.insert(*dst, kt);
                     }
                     MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
-                        let is_fp = *ty == MirType::Float
-                            || val_tys.get(lhs) == Some(&KirScalar::F64)
-                            || val_tys.get(rhs) == Some(&KirScalar::F64);
-                        let is_logic = matches!(op.as_str(), "And" | "Or" | "Implies");
-                        let kt = match op.as_str() {
-                            "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt"
-                            | "UGe" | "And" | "Or" | "Implies" => KirScalar::I1,
-                            _ if is_fp => KirScalar::F64,
-                            _ => KirScalar::I64,
-                        };
-                        val_tys.insert(*dst, kt);
-                        // Backward operand inference when `EnumFieldLoad`/`FieldLoad`/`TupleLoad` had `MirType::Any`
-                        if is_logic {
-                            val_tys.entry(*lhs).or_insert(KirScalar::I1);
-                            val_tys.entry(*rhs).or_insert(KirScalar::I1);
-                        } else if is_fp {
-                            val_tys.entry(*lhs).or_insert(KirScalar::F64);
-                            val_tys.entry(*rhs).or_insert(KirScalar::F64);
-                        } else if !matches!(op.as_str(), "Eq" | "Ne") {
-                            val_tys.entry(*lhs).or_insert(KirScalar::I64);
-                            val_tys.entry(*rhs).or_insert(KirScalar::I64);
-                        } else if let Some(&lt) = val_tys.get(lhs) {
-                            val_tys.entry(*rhs).or_insert(lt);
-                        } else if let Some(&rt) = val_tys.get(rhs) {
-                            val_tys.entry(*lhs).or_insert(rt);
+                        if op == "Concat" {
+                            val_tys.insert(*dst, KirScalar::Ptr);
+                            val_tys.entry(*lhs).or_insert(KirScalar::Ptr);
+                            val_tys.entry(*rhs).or_insert(KirScalar::Ptr);
+                        } else {
+                            let is_fp = *ty == MirType::Float
+                                || val_tys.get(lhs) == Some(&KirScalar::F64)
+                                || val_tys.get(rhs) == Some(&KirScalar::F64);
+                            let is_logic = matches!(op.as_str(), "And" | "Or" | "Implies");
+                            let kt = match op.as_str() {
+                                "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt"
+                                | "UGe" | "And" | "Or" | "Implies" => KirScalar::I1,
+                                _ if is_fp => KirScalar::F64,
+                                _ => KirScalar::I64,
+                            };
+                            val_tys.insert(*dst, kt);
+                            // Backward operand inference when `EnumFieldLoad`/`FieldLoad`/`TupleLoad` had `MirType::Any`
+                            if is_logic {
+                                val_tys.entry(*lhs).or_insert(KirScalar::I1);
+                                val_tys.entry(*rhs).or_insert(KirScalar::I1);
+                            } else if is_fp {
+                                val_tys.entry(*lhs).or_insert(KirScalar::F64);
+                                val_tys.entry(*rhs).or_insert(KirScalar::F64);
+                            } else if !matches!(op.as_str(), "Eq" | "Ne") {
+                                val_tys.entry(*lhs).or_insert(KirScalar::I64);
+                                val_tys.entry(*rhs).or_insert(KirScalar::I64);
+                            } else if let Some(&lt) = val_tys.get(lhs) {
+                                val_tys.entry(*rhs).or_insert(lt);
+                            } else if let Some(&rt) = val_tys.get(rhs) {
+                                val_tys.entry(*lhs).or_insert(rt);
+                            }
                         }
                     }
                     MirInst::StoreLocal { name, val } => {
@@ -375,6 +427,17 @@ fn infer_func_types(
                             val_tys.insert(*dst, KirScalar::F64);
                         } else if matches!(
                             callee.as_str(),
+                            "push"
+                                | "list_filled"
+                                | "List.filled"
+                                | "Bytes.new"
+                                | "Bytes.filled"
+                                | "Text.from_int"
+                                | "int_to_text"
+                        ) {
+                            val_tys.insert(*dst, KirScalar::Ptr);
+                        } else if matches!(
+                            callee.as_str(),
                             "__mir_assert"
                                 | "__print_int"
                                 | "__print_bool"
@@ -393,6 +456,20 @@ fn infer_func_types(
                                 | "len"
                         ) {
                             val_tys.insert(*dst, KirScalar::I64);
+                        } else if let Some(spec) = taut_lower::common::CORE_SYSCALLS
+                            .iter()
+                            .find(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty())
+                        {
+                            let kt = if spec.returns_rc || spec.returns_text {
+                                KirScalar::Ptr
+                            } else if spec.returns_float {
+                                KirScalar::F64
+                            } else if spec.ret_ty == "Bool" {
+                                KirScalar::I1
+                            } else {
+                                KirScalar::I64
+                            };
+                            val_tys.insert(*dst, kt);
                         } else {
                             val_tys.insert(*dst, mir_ty_to_kir_scalar(*ty));
                         }
@@ -547,6 +624,192 @@ fn blk_label(id: BlockId) -> String {
     format!("bb{}", id.0)
 }
 
+fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
+    for f in funcs {
+        let returns_ptr = mir_ty_to_kir_ret(f.ret_mir_ty) == KirRet::Scalar(KirScalar::Ptr);
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::AllocList { .. }
+                    | MirInst::LoadIndex { .. }
+                    | MirInst::StoreIndex { .. }
+                    | MirInst::MethodCall { .. } => return true,
+                    MirInst::BinOp { op, .. } if op == "Concat" => return true,
+                    MirInst::Call { callee, .. }
+                        if matches!(
+                            callee.as_str(),
+                            "push"
+                                | "list_filled"
+                                | "List.filled"
+                                | "Bytes.new"
+                                | "Bytes.filled"
+                                | "Text.from_int"
+                                | "int_to_text"
+                        ) || (!matches!(callee.as_str(), "int_to_float" | "float_to_int")
+                            && taut_lower::common::CORE_SYSCALLS
+                                .iter()
+                                .any(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty())) =>
+                    {
+                        return true;
+                    }
+                    MirInst::AllocRecord { .. }
+                    | MirInst::AllocTuple { .. }
+                    | MirInst::AllocEnum { .. }
+                        if returns_ptr =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Detect `>= 3`-way integer equality `Branch` chains (`if x == C0 -> t0 else if x == C1 -> t1 ...`)
+/// so Kova lowers them to O(1) PC-relative jump tables (`OP_SWITCH`)!
+struct SwitchPlan {
+    scrut: MirVal,
+    default_bb: BlockId,
+    cases: Vec<(i64, BlockId)>,
+    absorbed_blocks: BTreeSet<BlockId>,
+}
+
+fn detect_switch_plans(
+    f: &MirFunction,
+    reachable: &BTreeSet<BlockId>,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+) -> BTreeMap<BlockId, SwitchPlan> {
+    let blk_by_id: BTreeMap<BlockId, &BasicBlock> = f.blocks.iter().map(|b| (b.id, b)).collect();
+    // Count incoming edges per block so we ONLY absorb intermediate chain blocks with pred_count == 1
+    let mut pred_count: BTreeMap<BlockId, usize> = BTreeMap::new();
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) {
+            continue;
+        }
+        match &bb.term {
+            MirTerminator::Jump { target, .. } => {
+                *pred_count.entry(*target).or_insert(0) += 1;
+            }
+            MirTerminator::Branch { then_bb, else_bb, .. } => {
+                *pred_count.entry(*then_bb).or_insert(0) += 1;
+                *pred_count.entry(*else_bb).or_insert(0) += 1;
+            }
+            _ => {}
+        }
+    }
+
+    // Helper: check if `bb` ends with `Branch { cond, then_bb, then_args: [], else_bb, else_args: [] }`
+    // where `cond` is `BinOp { op: "Eq", lhs, rhs }` comparing an `i64` scrutinee against an `i64` constant!
+    let extract_eq_branch = |bb: &BasicBlock, allow_other_insts: bool| -> Option<(MirVal, i64, BlockId, BlockId)> {
+        let MirTerminator::Branch {
+            cond,
+            then_bb,
+            then_args,
+            else_bb,
+            else_args,
+        } = &bb.term
+        else {
+            return None;
+        };
+        if !then_args.is_empty() || !else_args.is_empty() {
+            return None;
+        }
+        let mut const_ints: BTreeMap<MirVal, i64> = BTreeMap::new();
+        let mut eq_pair: Option<(MirVal, MirVal)> = None;
+        for inst in &bb.insts {
+            match inst {
+                MirInst::ConstInt { dst, val } => {
+                    const_ints.insert(*dst, *val);
+                }
+                MirInst::BinOp { dst, op, lhs, rhs, .. } if dst == cond && op == "Eq" => {
+                    eq_pair = Some((*lhs, *rhs));
+                }
+                MirInst::RcMove { .. } => {}
+                _ if !allow_other_insts => return None,
+                _ => {}
+            }
+        }
+        let (lhs, rhs) = eq_pair?;
+        let (scrut, cval) = if let Some(&c) = const_ints.get(&rhs) {
+            (lhs, c)
+        } else if let Some(&c) = const_ints.get(&lhs) {
+            (rhs, c)
+        } else {
+            return None;
+        };
+        if val_tys.get(&scrut).copied().unwrap_or(KirScalar::I64) != KirScalar::I64 {
+            return None;
+        }
+        if cval < i32::MIN as i64 || cval > i32::MAX as i64 {
+            return None;
+        }
+        Some((scrut, cval, *then_bb, *else_bb))
+    };
+
+    let mut plans: BTreeMap<BlockId, SwitchPlan> = BTreeMap::new();
+    let mut globally_absorbed: BTreeSet<BlockId> = BTreeSet::new();
+
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) || globally_absorbed.contains(&bb.id) {
+            continue;
+        }
+        let Some((scrut, c0, t0, mut next_else)) = extract_eq_branch(bb, true) else {
+            continue;
+        };
+        let mut cases = vec![(c0, t0)];
+        let mut seen_vals = BTreeSet::new();
+        seen_vals.insert(c0);
+        let mut absorbed = BTreeSet::new();
+
+        while cases.len() < 256 {
+            if globally_absorbed.contains(&next_else) || absorbed.contains(&next_else) {
+                break;
+            }
+            if pred_count.get(&next_else).copied().unwrap_or(0) != 1 {
+                break;
+            }
+            let Some(ebb) = blk_by_id.get(&next_else) else {
+                break;
+            };
+            if !ebb.params.is_empty() {
+                break;
+            }
+            let Some((escrut, ck, tk, nelse)) = extract_eq_branch(ebb, false) else {
+                break;
+            };
+            if escrut != scrut || !seen_vals.insert(ck) {
+                break;
+            }
+            absorbed.insert(next_else);
+            cases.push((ck, tk));
+            next_else = nelse;
+        }
+
+        // Only emit OP_SWITCH when >= 3 cases and default target has 0 block params!
+        let default_ok = blk_by_id
+            .get(&next_else)
+            .is_some_and(|db| db.params.is_empty());
+        if cases.len() >= 3 && default_ok {
+            for &ab in &absorbed {
+                globally_absorbed.insert(ab);
+            }
+            plans.insert(
+                bb.id,
+                SwitchPlan {
+                    scrut,
+                    default_bb: next_else,
+                    cases,
+                    absorbed_blocks: absorbed,
+                },
+            );
+        }
+    }
+
+    plans
+}
+
 pub fn emit_kir_from_mir(
     mir: &MirProgram,
     opts: &KirEmitOptions,
@@ -556,6 +819,7 @@ pub fn emit_kir_from_mir(
         return Err("Kova backend: no reachable MIR functions to emit".to_string());
     }
 
+    let uses_taut_rt = detect_uses_taut_rt(&funcs);
     let mut layouts = LayoutTables::collect(&funcs);
 
     // Build signature table for all selected functions first
@@ -606,11 +870,19 @@ pub fn emit_kir_from_mir(
     let mut nsw_ops = 0usize;
     let mut ovf_ops = 0usize;
     let mut tailcalls = 0usize;
+    let mut switches = 0usize;
 
     for f in &funcs {
         let sig = sigs[&f.name].clone();
         let (val_tys, local_tys) = infer_func_types(f, &sigs);
         let reachable = reachable_block_ids(f);
+        let switch_plans = detect_switch_plans(f, &reachable, &val_tys);
+        let mut all_absorbed: BTreeSet<BlockId> = BTreeSet::new();
+        for sp in switch_plans.values() {
+            for &ab in &sp.absorbed_blocks {
+                all_absorbed.insert(ab);
+            }
+        }
         let Some(first_bb) = f.blocks.first() else {
             return Err(format!("MIR function `{}` has no basic blocks", f.name));
         };
@@ -668,36 +940,38 @@ pub fn emit_kir_from_mir(
             }
         }
 
-        // Pre-allocate entry-block stack slots for POD aggregate allocations (prevents loop stack growth!)
+        // Pre-allocate entry-block stack slots for POD aggregate allocations when NOT using heap runtime!
         let mut agg_slots: BTreeMap<MirVal, String> = BTreeMap::new();
-        for bb in &f.blocks {
-            if !reachable.contains(&bb.id) {
-                continue;
-            }
-            for inst in &bb.insts {
-                let slot_bytes = match inst {
-                    MirInst::AllocTuple { dst, elems } => Some((*dst, elems.len().max(1) * 8)),
-                    MirInst::AllocRecord { dst, fields, .. } => {
-                        let max_slot = fields
-                            .iter()
-                            .map(|(fname, _)| layouts.field_slot(fname) + 1)
-                            .max()
-                            .unwrap_or(1);
-                        Some((*dst, max_slot * 8))
+        if !uses_taut_rt {
+            for bb in &f.blocks {
+                if !reachable.contains(&bb.id) || all_absorbed.contains(&bb.id) {
+                    continue;
+                }
+                for inst in &bb.insts {
+                    let slot_bytes = match inst {
+                        MirInst::AllocTuple { dst, elems } => Some((*dst, elems.len().max(1) * 8)),
+                        MirInst::AllocRecord { dst, fields, .. } => {
+                            let max_slot = fields
+                                .iter()
+                                .map(|(fname, _)| layouts.field_slot(fname) + 1)
+                                .max()
+                                .unwrap_or(1);
+                            Some((*dst, max_slot * 8))
+                        }
+                        MirInst::AllocEnum { dst, fields, .. } => {
+                            Some((*dst, (fields.len() + 1) * 8))
+                        }
+                        _ => None,
+                    };
+                    if let Some((dst, nbytes)) = slot_bytes {
+                        let sname = format!("%agg_{}", dst.0);
+                        let _ = writeln!(
+                            body_out,
+                            "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
+                            sname, nbytes
+                        );
+                        agg_slots.insert(dst, sname);
                     }
-                    MirInst::AllocEnum { dst, fields, .. } => {
-                        Some((*dst, (fields.len() + 1) * 8))
-                    }
-                    _ => None,
-                };
-                if let Some((dst, nbytes)) = slot_bytes {
-                    let sname = format!("%agg_{}", dst.0);
-                    let _ = writeln!(
-                        body_out,
-                        "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
-                        sname, nbytes
-                    );
-                    agg_slots.insert(dst, sname);
                 }
             }
         }
@@ -715,7 +989,7 @@ pub fn emit_kir_from_mir(
             f.blocks.iter().map(|b| (b.id, b)).collect();
 
         for bb in &f.blocks {
-            if !reachable.contains(&bb.id) {
+            if !reachable.contains(&bb.id) || all_absorbed.contains(&bb.id) {
                 continue;
             }
             let bparams: Vec<String> = bb
@@ -783,24 +1057,52 @@ pub fn emit_kir_from_mir(
                         );
                     }
                     MirInst::ConstText { dst, val } => {
-                        let sym = if let Some(existing) = str_blob_cache.get(val) {
-                            existing.clone()
+                        let raw = val.as_bytes();
+                        if uses_taut_rt {
+                            let sym = if let Some(existing) = str_blob_cache.get(val) {
+                                existing.clone()
+                            } else {
+                                let name = format!("str_{}", data_blobs.len());
+                                let mut payload = raw.to_vec();
+                                payload.push(0); // NUL terminator for safe C interop
+                                data_blobs.push((name.clone(), payload));
+                                str_blob_cache.insert(val.clone(), name.clone());
+                                name
+                            };
+                            extern_decls.insert(
+                                "kova_taut_text_new".to_string(),
+                                "extern fn @kova_taut_text_new(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let raw_p = next_tmp("tptr");
+                            let len_r = next_tmp("tlen");
+                            let _ = writeln!(body_out, "    {} = sym_addr.ptr<as0> @{}", raw_p, sym);
+                            let _ = writeln!(body_out, "    {} = const.i64 {}", len_r, raw.len());
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.ptr<as0> @kova_taut_text_new({}, {})",
+                                reg_name(*dst),
+                                raw_p,
+                                len_r
+                            );
                         } else {
-                            let name = format!("str_{}", data_blobs.len());
-                            let raw = val.as_bytes();
-                            let mut payload = Vec::with_capacity(8 + raw.len());
-                            payload.extend_from_slice(&(raw.len() as u64).to_le_bytes());
-                            payload.extend_from_slice(raw);
-                            data_blobs.push((name.clone(), payload));
-                            str_blob_cache.insert(val.clone(), name.clone());
-                            name
-                        };
-                        let _ = writeln!(
-                            body_out,
-                            "    {} = sym_addr.ptr<as0> @{}",
-                            reg_name(*dst),
-                            sym
-                        );
+                            let sym = if let Some(existing) = str_blob_cache.get(val) {
+                                existing.clone()
+                            } else {
+                                let name = format!("str_{}", data_blobs.len());
+                                let mut payload = Vec::with_capacity(8 + raw.len());
+                                payload.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+                                payload.extend_from_slice(raw);
+                                data_blobs.push((name.clone(), payload));
+                                str_blob_cache.insert(val.clone(), name.clone());
+                                name
+                            };
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = sym_addr.ptr<as0> @{}",
+                                reg_name(*dst),
+                                sym
+                            );
+                        }
                     }
                     MirInst::ConstUnit { dst } => {
                         let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
@@ -837,7 +1139,19 @@ pub fn emit_kir_from_mir(
                         );
                     }
                     MirInst::AllocTuple { dst, elems } => {
-                        let sname = agg_slots[dst].clone();
+                        let sname = if uses_taut_rt {
+                            extern_decls.insert(
+                                "kova_taut_alloc_words".to_string(),
+                                "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let nw = next_tmp("nw");
+                            let base = next_tmp("hagg");
+                            let _ = writeln!(body_out, "    {} = const.i64 {}", nw, elems.len().max(1));
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", base, nw);
+                            base
+                        } else {
+                            agg_slots[dst].clone()
+                        };
                         for (ei, ev) in elems.iter().enumerate() {
                             let off = next_tmp("toff");
                             let ptr = next_tmp("tptr");
@@ -880,7 +1194,24 @@ pub fn emit_kir_from_mir(
                         );
                     }
                     MirInst::AllocRecord { dst, fields, .. } => {
-                        let sname = agg_slots[dst].clone();
+                        let sname = if uses_taut_rt {
+                            extern_decls.insert(
+                                "kova_taut_alloc_words".to_string(),
+                                "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let max_slot = fields
+                                .iter()
+                                .map(|(fname, _)| layouts.field_slot(fname) + 1)
+                                .max()
+                                .unwrap_or(1);
+                            let nw = next_tmp("nw");
+                            let base = next_tmp("hagg");
+                            let _ = writeln!(body_out, "    {} = const.i64 {}", nw, max_slot);
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", base, nw);
+                            base
+                        } else {
+                            agg_slots[dst].clone()
+                        };
                         for (fname, fv) in fields {
                             let slot = layouts.field_slot(fname);
                             let off = next_tmp("foff");
@@ -952,7 +1283,19 @@ pub fn emit_kir_from_mir(
                         );
                     }
                     MirInst::AllocEnum { dst, variant, fields, .. } => {
-                        let sname = agg_slots[dst].clone();
+                        let sname = if uses_taut_rt {
+                            extern_decls.insert(
+                                "kova_taut_alloc_words".to_string(),
+                                "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let nw = next_tmp("nw");
+                            let base = next_tmp("hagg");
+                            let _ = writeln!(body_out, "    {} = const.i64 {}", nw, fields.len() + 1);
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", base, nw);
+                            base
+                        } else {
+                            agg_slots[dst].clone()
+                        };
                         let tag = layouts.tag_for(variant);
                         let tag_reg = next_tmp("etag");
                         let _ = writeln!(body_out, "    {} = const.i64 {}", tag_reg, tag);
@@ -976,6 +1319,195 @@ pub fn emit_kir_from_mir(
                             );
                         }
                         let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), sname);
+                    }
+                    MirInst::AllocList { dst, elems } => {
+                        extern_decls.insert(
+                            "kova_taut_list_new".to_string(),
+                            "extern fn @kova_taut_list_new(i64) -> (ptr<as0>) cc(c)".to_string(),
+                        );
+                        let cap_r = next_tmp("lcap");
+                        let mut cur = next_tmp("lst");
+                        let _ = writeln!(body_out, "    {} = const.i64 {}", cap_r, elems.len().max(4));
+                        let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_list_new({})", cur, cap_r);
+                        for ev in elems {
+                            let ety = val_tys.get(ev).copied().unwrap_or(KirScalar::I64);
+                            let nxt = next_tmp("lst");
+                            match ety {
+                                KirScalar::Ptr => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_ptr".to_string(),
+                                        "extern fn @kova_taut_push_ptr(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_ptr({}, {})",
+                                        nxt,
+                                        cur,
+                                        reg_name(*ev)
+                                    );
+                                }
+                                KirScalar::F64 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_f64".to_string(),
+                                        "extern fn @kova_taut_push_f64(ptr<as0>, f64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_f64({}, {})",
+                                        nxt,
+                                        cur,
+                                        reg_name(*ev)
+                                    );
+                                }
+                                KirScalar::I1 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_i64".to_string(),
+                                        "extern fn @kova_taut_push_i64(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let z = next_tmp("bz");
+                                    let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(*ev));
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_i64({}, {})",
+                                        nxt, cur, z
+                                    );
+                                }
+                                KirScalar::I64 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_i64".to_string(),
+                                        "extern fn @kova_taut_push_i64(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_i64({}, {})",
+                                        nxt,
+                                        cur,
+                                        reg_name(*ev)
+                                    );
+                                }
+                            }
+                            cur = nxt;
+                        }
+                        let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), cur);
+                    }
+                    MirInst::LoadIndex { dst, target, index, .. } => {
+                        let dty = val_tys.get(dst).copied().unwrap_or(KirScalar::I64);
+                        match dty {
+                            KirScalar::Ptr => {
+                                extern_decls.insert(
+                                    "kova_taut_index_get_ptr".to_string(),
+                                    "extern fn @kova_taut_index_get_ptr(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.ptr<as0> @kova_taut_index_get_ptr({}, {})",
+                                    reg_name(*dst),
+                                    reg_name(*target),
+                                    reg_name(*index)
+                                );
+                            }
+                            KirScalar::F64 => {
+                                extern_decls.insert(
+                                    "kova_taut_index_get_f64".to_string(),
+                                    "extern fn @kova_taut_index_get_f64(ptr<as0>, i64) -> (f64) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.f64 @kova_taut_index_get_f64({}, {})",
+                                    reg_name(*dst),
+                                    reg_name(*target),
+                                    reg_name(*index)
+                                );
+                            }
+                            KirScalar::I1 => {
+                                extern_decls.insert(
+                                    "kova_taut_index_get_i64".to_string(),
+                                    "extern fn @kova_taut_index_get_i64(ptr<as0>, i64) -> (i64) cc(c)".to_string(),
+                                );
+                                let raw_v = next_tmp("igv");
+                                let zero = next_tmp("iz");
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.i64 @kova_taut_index_get_i64({}, {})",
+                                    raw_v,
+                                    reg_name(*target),
+                                    reg_name(*index)
+                                );
+                                let _ = writeln!(body_out, "    {} = const.i64 0", zero);
+                                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", reg_name(*dst), raw_v, zero);
+                            }
+                            KirScalar::I64 => {
+                                extern_decls.insert(
+                                    "kova_taut_index_get_i64".to_string(),
+                                    "extern fn @kova_taut_index_get_i64(ptr<as0>, i64) -> (i64) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.i64 @kova_taut_index_get_i64({}, {})",
+                                    reg_name(*dst),
+                                    reg_name(*target),
+                                    reg_name(*index)
+                                );
+                            }
+                        }
+                    }
+                    MirInst::StoreIndex { target, index, val, .. } => {
+                        let Some((sreg, _)) = slot_regs.get(target) else {
+                            return Err(format!("Kova backend: StoreIndex on unknown local `{}` in `{}`", target, f.name));
+                        };
+                        let cur_p = next_tmp("curp");
+                        let upd_p = next_tmp("updp");
+                        let vty = val_tys.get(val).copied().unwrap_or(KirScalar::I64);
+                        let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur_p, sreg);
+                        match vty {
+                            KirScalar::Ptr => {
+                                extern_decls.insert(
+                                    "kova_taut_index_set_ptr".to_string(),
+                                    "extern fn @kova_taut_index_set_ptr(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.ptr<as0> @kova_taut_index_set_ptr({}, {}, {})",
+                                    upd_p, cur_p, reg_name(*index), reg_name(*val)
+                                );
+                            }
+                            KirScalar::F64 => {
+                                extern_decls.insert(
+                                    "kova_taut_index_set_f64".to_string(),
+                                    "extern fn @kova_taut_index_set_f64(ptr<as0>, i64, f64) -> (ptr<as0>) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.ptr<as0> @kova_taut_index_set_f64({}, {}, {})",
+                                    upd_p, cur_p, reg_name(*index), reg_name(*val)
+                                );
+                            }
+                            KirScalar::I1 => {
+                                extern_decls.insert(
+                                    "kova_taut_index_set_i64".to_string(),
+                                    "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                );
+                                let z = next_tmp("bz");
+                                let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(*val));
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.ptr<as0> @kova_taut_index_set_i64({}, {}, {})",
+                                    upd_p, cur_p, reg_name(*index), z
+                                );
+                            }
+                            KirScalar::I64 => {
+                                extern_decls.insert(
+                                    "kova_taut_index_set_i64".to_string(),
+                                    "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.ptr<as0> @kova_taut_index_set_i64({}, {}, {})",
+                                    upd_p, cur_p, reg_name(*index), reg_name(*val)
+                                );
+                            }
+                        }
+                        let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
                     }
                     MirInst::EnumTagEq { dst, target, variant } => {
                         let tag = layouts.tag_for(variant);
@@ -1184,6 +1716,29 @@ pub fn emit_kir_from_mir(
                                 let _ = writeln!(body_out, "    {} = xor.i1 {}, {}", nl, lreg, one);
                                 let _ = writeln!(body_out, "    {} = or.i1 {}, {}", dreg, nl, rreg);
                             }
+                            "Concat" => {
+                                extern_decls.insert(
+                                    "kova_taut_text_concat".to_string(),
+                                    "extern fn @kova_taut_text_concat(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.ptr<as0> @kova_taut_text_concat({}, {})",
+                                    dreg, lreg, rreg
+                                );
+                            }
+                            "Eq" | "Ne" if uses_taut_rt && val_tys.get(lhs) == Some(&KirScalar::Ptr) => {
+                                extern_decls.insert(
+                                    "kova_taut_ptr_eq".to_string(),
+                                    "extern fn @kova_taut_ptr_eq(ptr<as0>, ptr<as0>) -> (i64) cc(c)".to_string(),
+                                );
+                                let eq_v = next_tmp("peq");
+                                let zero = next_tmp("pz");
+                                let _ = writeln!(body_out, "    {} = call.i64 @kova_taut_ptr_eq({}, {})", eq_v, lreg, rreg);
+                                let _ = writeln!(body_out, "    {} = const.i64 0", zero);
+                                let pred = if op == "Eq" { "ne" } else { "eq" };
+                                let _ = writeln!(body_out, "    {} = icmp.{}.i1 {}, {}", dreg, pred, eq_v, zero);
+                            }
                             "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt"
                             | "UGe" => {
                                 let pred = match op.as_str() {
@@ -1264,31 +1819,47 @@ pub fn emit_kir_from_mir(
                             "__print_text" | "__print_text_part"
                         ) && args.len() == 1
                         {
-                            let ext_name = if callee == "__print_text_part" {
-                                "kova_rt_print_str"
+                            if uses_taut_rt {
+                                let ext_name = if callee == "__print_text_part" {
+                                    "kova_taut_print_text"
+                                } else {
+                                    "kova_taut_println_text"
+                                };
+                                extern_decls.insert(
+                                    ext_name.to_string(),
+                                    format!("extern fn @{}(ptr<as0>) -> () cc(c)", ext_name),
+                                );
+                                let _ = writeln!(body_out, "    call.void @{}({})", ext_name, reg_name(args[0]));
+                                let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                             } else {
-                                "kova_rt_println_str"
-                            };
+                                let ext_name = if callee == "__print_text_part" {
+                                    "kova_rt_print_str"
+                                } else {
+                                    "kova_rt_println_str"
+                                };
+                                extern_decls.insert(
+                                    ext_name.to_string(),
+                                    format!("extern fn @{}(ptr<as0>, i64) -> () cc(c)", ext_name),
+                                );
+                                let slen = next_tmp("slen");
+                                let off8 = next_tmp("off8");
+                                let sptr = next_tmp("sptr");
+                                let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", slen, reg_name(args[0]));
+                                let _ = writeln!(body_out, "    {} = const.i64 8", off8);
+                                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", sptr, reg_name(args[0]), off8);
+                                let _ = writeln!(body_out, "    call.void @{}({}, {})", ext_name, sptr, slen);
+                                let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                            }
+                        } else if callee == "__print_float" && args.len() == 1 {
+                            let ext_name = if uses_taut_rt { "kova_taut_println_f64" } else { "kova_rt_println_f64" };
                             extern_decls.insert(
                                 ext_name.to_string(),
-                                format!("extern fn @{}(ptr<as0>, i64) -> () cc(c)", ext_name),
-                            );
-                            let slen = next_tmp("slen");
-                            let off8 = next_tmp("off8");
-                            let sptr = next_tmp("sptr");
-                            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", slen, reg_name(args[0]));
-                            let _ = writeln!(body_out, "    {} = const.i64 8", off8);
-                            let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", sptr, reg_name(args[0]), off8);
-                            let _ = writeln!(body_out, "    call.void @{}({}, {})", ext_name, sptr, slen);
-                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
-                        } else if callee == "__print_float" && args.len() == 1 {
-                            extern_decls.insert(
-                                "kova_rt_println_f64".to_string(),
-                                "extern fn @kova_rt_println_f64(f64) -> () cc(c)".to_string(),
+                                format!("extern fn @{}(f64) -> () cc(c)", ext_name),
                             );
                             let _ = writeln!(
                                 body_out,
-                                "    call.void @kova_rt_println_f64({})",
+                                "    call.void @{}({})",
+                                ext_name,
                                 reg_name(args[0])
                             );
                             let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
@@ -1299,37 +1870,63 @@ pub fn emit_kir_from_mir(
                         {
                             let arg_ty = val_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
                             if arg_ty == KirScalar::Ptr {
-                                extern_decls.insert(
-                                    "kova_rt_println_str".to_string(),
-                                    "extern fn @kova_rt_println_str(ptr<as0>, i64) -> () cc(c)".to_string(),
-                                );
-                                let slen = next_tmp("slen");
-                                let off8 = next_tmp("off8");
-                                let sptr = next_tmp("sptr");
-                                let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", slen, reg_name(args[0]));
-                                let _ = writeln!(body_out, "    {} = const.i64 8", off8);
-                                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", sptr, reg_name(args[0]), off8);
-                                let _ = writeln!(body_out, "    call.void @kova_rt_println_str({}, {})", sptr, slen);
+                                if uses_taut_rt {
+                                    extern_decls.insert(
+                                        "kova_taut_println_text".to_string(),
+                                        "extern fn @kova_taut_println_text(ptr<as0>) -> () cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(body_out, "    call.void @kova_taut_println_text({})", reg_name(args[0]));
+                                } else {
+                                    extern_decls.insert(
+                                        "kova_rt_println_str".to_string(),
+                                        "extern fn @kova_rt_println_str(ptr<as0>, i64) -> () cc(c)".to_string(),
+                                    );
+                                    let slen = next_tmp("slen");
+                                    let off8 = next_tmp("off8");
+                                    let sptr = next_tmp("sptr");
+                                    let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", slen, reg_name(args[0]));
+                                    let _ = writeln!(body_out, "    {} = const.i64 8", off8);
+                                    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", sptr, reg_name(args[0]), off8);
+                                    let _ = writeln!(body_out, "    call.void @kova_rt_println_str({}, {})", sptr, slen);
+                                }
                             } else if arg_ty == KirScalar::F64 {
+                                let ext_name = if uses_taut_rt { "kova_taut_println_f64" } else { "kova_rt_println_f64" };
                                 extern_decls.insert(
-                                    "kova_rt_println_f64".to_string(),
-                                    "extern fn @kova_rt_println_f64(f64) -> () cc(c)".to_string(),
+                                    ext_name.to_string(),
+                                    format!("extern fn @{}(f64) -> () cc(c)", ext_name),
                                 );
-                                let _ = writeln!(body_out, "    call.void @kova_rt_println_f64({})", reg_name(args[0]));
+                                let _ = writeln!(body_out, "    call.void @{}({})", ext_name, reg_name(args[0]));
                             } else {
-                                let (ext_name, ext_sig) = match (callee.as_str(), arg_ty) {
-                                    ("__print_int_part", _) => (
-                                        "kova_rt_print_i64",
-                                        "extern fn @kova_rt_print_i64(i64) -> () cc(c)",
-                                    ),
-                                    (_, KirScalar::I1) => (
-                                        "kova_rt_println_bool",
-                                        "extern fn @kova_rt_println_bool(i1) -> () cc(c)",
-                                    ),
-                                    _ => (
-                                        "kova_rt_println_i64",
-                                        "extern fn @kova_rt_println_i64(i64) -> () cc(c)",
-                                    ),
+                                let (ext_name, ext_sig) = if uses_taut_rt {
+                                    match (callee.as_str(), arg_ty) {
+                                        ("__print_int_part", _) => (
+                                            "kova_taut_print_i64",
+                                            "extern fn @kova_taut_print_i64(i64) -> () cc(c)",
+                                        ),
+                                        (_, KirScalar::I1) => (
+                                            "kova_taut_println_bool",
+                                            "extern fn @kova_taut_println_bool(i1) -> () cc(c)",
+                                        ),
+                                        _ => (
+                                            "kova_taut_println_i64",
+                                            "extern fn @kova_taut_println_i64(i64) -> () cc(c)",
+                                        ),
+                                    }
+                                } else {
+                                    match (callee.as_str(), arg_ty) {
+                                        ("__print_int_part", _) => (
+                                            "kova_rt_print_i64",
+                                            "extern fn @kova_rt_print_i64(i64) -> () cc(c)",
+                                        ),
+                                        (_, KirScalar::I1) => (
+                                            "kova_rt_println_bool",
+                                            "extern fn @kova_rt_println_bool(i1) -> () cc(c)",
+                                        ),
+                                        _ => (
+                                            "kova_rt_println_i64",
+                                            "extern fn @kova_rt_println_i64(i64) -> () cc(c)",
+                                        ),
+                                    }
                                 };
                                 extern_decls.insert(ext_name.to_string(), ext_sig.to_string());
                                 let _ = writeln!(body_out, "    call.void @{}({})", ext_name, reg_name(args[0]));
@@ -1338,7 +1935,13 @@ pub fn emit_kir_from_mir(
                         } else if matches!(callee.as_str(), "__print_bool" | "__print_bool_part")
                             && args.len() == 1
                         {
-                            let (ext_name, ext_sig) = if callee == "__print_bool_part" {
+                            let (ext_name, ext_sig) = if uses_taut_rt {
+                                if callee == "__print_bool_part" {
+                                    ("kova_taut_print_bool", "extern fn @kova_taut_print_bool(i1) -> () cc(c)")
+                                } else {
+                                    ("kova_taut_println_bool", "extern fn @kova_taut_println_bool(i1) -> () cc(c)")
+                                }
+                            } else if callee == "__print_bool_part" {
                                 ("kova_rt_print_bool", "extern fn @kova_rt_print_bool(i1) -> () cc(c)")
                             } else {
                                 ("kova_rt_println_bool", "extern fn @kova_rt_println_bool(i1) -> () cc(c)")
@@ -1389,7 +1992,152 @@ pub fn emit_kir_from_mir(
                                 }
                             }
                         } else if callee == "len" && args.len() == 1 {
-                            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", reg_name(*dst), reg_name(args[0]));
+                            if uses_taut_rt {
+                                extern_decls.insert(
+                                    "kova_taut_len".to_string(),
+                                    "extern fn @kova_taut_len(ptr<as0>) -> (i64) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.i64 @kova_taut_len({})",
+                                    reg_name(*dst),
+                                    reg_name(args[0])
+                                );
+                            } else {
+                                let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", reg_name(*dst), reg_name(args[0]));
+                            }
+                        } else if callee == "push" && args.len() == 2 {
+                            let vty = val_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
+                            match vty {
+                                KirScalar::Ptr => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_ptr".to_string(),
+                                        "extern fn @kova_taut_push_ptr(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_ptr({}, {})",
+                                        reg_name(*dst),
+                                        reg_name(args[0]),
+                                        reg_name(args[1])
+                                    );
+                                }
+                                KirScalar::F64 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_f64".to_string(),
+                                        "extern fn @kova_taut_push_f64(ptr<as0>, f64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_f64({}, {})",
+                                        reg_name(*dst),
+                                        reg_name(args[0]),
+                                        reg_name(args[1])
+                                    );
+                                }
+                                KirScalar::I1 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_i64".to_string(),
+                                        "extern fn @kova_taut_push_i64(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let z = next_tmp("bz");
+                                    let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(args[1]));
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_i64({}, {})",
+                                        reg_name(*dst),
+                                        reg_name(args[0]),
+                                        z
+                                    );
+                                }
+                                KirScalar::I64 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_i64".to_string(),
+                                        "extern fn @kova_taut_push_i64(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_i64({}, {})",
+                                        reg_name(*dst),
+                                        reg_name(args[0]),
+                                        reg_name(args[1])
+                                    );
+                                }
+                            }
+                        } else if matches!(callee.as_str(), "List.filled" | "list_filled") && args.len() == 2 {
+                            let vty = val_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
+                            match vty {
+                                KirScalar::Ptr => {
+                                    extern_decls.insert(
+                                        "kova_taut_list_filled_ptr".to_string(),
+                                        "extern fn @kova_taut_list_filled_ptr(i64, ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_list_filled_ptr({}, {})",
+                                        reg_name(*dst),
+                                        reg_name(args[0]),
+                                        reg_name(args[1])
+                                    );
+                                }
+                                KirScalar::I1 => {
+                                    extern_decls.insert(
+                                        "kova_taut_list_filled_i64".to_string(),
+                                        "extern fn @kova_taut_list_filled_i64(i64, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let z = next_tmp("bz");
+                                    let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(args[1]));
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_list_filled_i64({}, {})",
+                                        reg_name(*dst),
+                                        reg_name(args[0]),
+                                        z
+                                    );
+                                }
+                                _ => {
+                                    extern_decls.insert(
+                                        "kova_taut_list_filled_i64".to_string(),
+                                        "extern fn @kova_taut_list_filled_i64(i64, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_list_filled_i64({}, {})",
+                                        reg_name(*dst),
+                                        reg_name(args[0]),
+                                        reg_name(args[1])
+                                    );
+                                }
+                            }
+                        } else if callee == "Bytes.new" && args.is_empty() {
+                            extern_decls.insert(
+                                "kova_taut_bytes_new".to_string(),
+                                "extern fn @kova_taut_bytes_new() -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_bytes_new()", reg_name(*dst));
+                        } else if callee == "Bytes.filled" && args.len() == 2 {
+                            extern_decls.insert(
+                                "kova_taut_bytes_filled".to_string(),
+                                "extern fn @kova_taut_bytes_filled(i64, i64) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.ptr<as0> @kova_taut_bytes_filled({}, {})",
+                                reg_name(*dst),
+                                reg_name(args[0]),
+                                reg_name(args[1])
+                            );
+                        } else if matches!(callee.as_str(), "Text.from_int" | "int_to_text") && args.len() == 1 {
+                            extern_decls.insert(
+                                "kova_taut_int_to_text".to_string(),
+                                "extern fn @kova_taut_int_to_text(i64) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.ptr<as0> @kova_taut_int_to_text({})",
+                                reg_name(*dst),
+                                reg_name(args[0])
+                            );
                         } else if let Some(csig) = sigs.get(callee) {
                             let wb_map: BTreeMap<usize, String> = f
                                 .call_inout_writebacks
@@ -1434,6 +2182,66 @@ pub fn emit_kir_from_mir(
                                     );
                                 }
                             }
+                        } else if let Some(spec) = taut_lower::common::CORE_SYSCALLS
+                            .iter()
+                            .find(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty() && s.arity == args.len())
+                        {
+                            // Direct C-ABI call to `taut_aot_runtime_c()` core syscall!
+                            let mut param_tys_s = Vec::with_capacity(args.len());
+                            let mut call_args_s = Vec::with_capacity(args.len());
+                            for a in args {
+                                let aty = val_tys.get(a).copied().unwrap_or(KirScalar::I64);
+                                if aty == KirScalar::I1 {
+                                    let z = next_tmp("bz");
+                                    let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(*a));
+                                    param_tys_s.push("i64");
+                                    call_args_s.push(z);
+                                } else {
+                                    param_tys_s.push(aty.kir_name());
+                                    call_args_s.push(reg_name(*a));
+                                }
+                            }
+                            let c_ret_kir = if spec.returns_rc || spec.returns_text {
+                                "ptr<as0>"
+                            } else {
+                                "i64"
+                            };
+                            extern_decls.entry(spec.c_symbol.to_string()).or_insert_with(|| {
+                                format!(
+                                    "extern fn @{}({}) -> ({}) cc(c)",
+                                    spec.c_symbol,
+                                    param_tys_s.join(", "),
+                                    c_ret_kir
+                                )
+                            });
+                            if spec.ret_ty == "Bool" {
+                                let raw_r = next_tmp("csb");
+                                let zero = next_tmp("csz");
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.i64 @{}({})",
+                                    raw_r,
+                                    spec.c_symbol,
+                                    call_args_s.join(", ")
+                                );
+                                let _ = writeln!(body_out, "    {} = const.i64 0", zero);
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = icmp.ne.i1 {}, {}",
+                                    reg_name(*dst),
+                                    raw_r,
+                                    zero
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.{} @{}({})",
+                                    reg_name(*dst),
+                                    c_ret_kir,
+                                    spec.c_symbol,
+                                    call_args_s.join(", ")
+                                );
+                            }
                         } else {
                             return Err(format!(
                                 "Kova backend: unsupported callee `{}` in `{}`",
@@ -1441,63 +2249,288 @@ pub fn emit_kir_from_mir(
                             ));
                         }
                     }
+                    MirInst::MethodCall {
+                        dst,
+                        receiver,
+                        method,
+                        args,
+                        inout_slot,
+                        inout_field,
+                        ..
+                    } => {
+                        let rreg = reg_name(*receiver);
+                        let mut updated_recv: Option<String> = None;
+
+                        if method == "push" && args.len() == 1 {
+                            let vty = val_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+                            let upd = next_tmp("pushr");
+                            match vty {
+                                KirScalar::Ptr => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_ptr".to_string(),
+                                        "extern fn @kova_taut_push_ptr(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_ptr({}, {})",
+                                        upd, rreg, reg_name(args[0])
+                                    );
+                                }
+                                KirScalar::F64 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_f64".to_string(),
+                                        "extern fn @kova_taut_push_f64(ptr<as0>, f64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_f64({}, {})",
+                                        upd, rreg, reg_name(args[0])
+                                    );
+                                }
+                                KirScalar::I1 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_i64".to_string(),
+                                        "extern fn @kova_taut_push_i64(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let z = next_tmp("bz");
+                                    let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(args[0]));
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_i64({}, {})",
+                                        upd, rreg, z
+                                    );
+                                }
+                                KirScalar::I64 => {
+                                    extern_decls.insert(
+                                        "kova_taut_push_i64".to_string(),
+                                        "extern fn @kova_taut_push_i64(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_push_i64({}, {})",
+                                        upd, rreg, reg_name(args[0])
+                                    );
+                                }
+                            }
+                            updated_recv = Some(upd);
+                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                        } else if method == "len" && args.is_empty() {
+                            extern_decls.insert(
+                                "kova_taut_len".to_string(),
+                                "extern fn @kova_taut_len(ptr<as0>) -> (i64) cc(c)".to_string(),
+                            );
+                            let _ = writeln!(body_out, "    {} = call.i64 @kova_taut_len({})", reg_name(*dst), rreg);
+                        } else if method == "is_empty" && args.is_empty() {
+                            extern_decls.insert(
+                                "kova_taut_len".to_string(),
+                                "extern fn @kova_taut_len(ptr<as0>) -> (i64) cc(c)".to_string(),
+                            );
+                            let lv = next_tmp("lenv");
+                            let z = next_tmp("lz");
+                            let _ = writeln!(body_out, "    {} = call.i64 @kova_taut_len({})", lv, rreg);
+                            let _ = writeln!(body_out, "    {} = const.i64 0", z);
+                            let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", reg_name(*dst), lv, z);
+                        } else if method == "append" && args.len() == 1 {
+                            extern_decls.insert(
+                                "kova_taut_bytes_append".to_string(),
+                                "extern fn @kova_taut_bytes_append(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let upd = next_tmp("app");
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.ptr<as0> @kova_taut_bytes_append({}, {})",
+                                upd, rreg, reg_name(args[0])
+                            );
+                            updated_recv = Some(upd);
+                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                        } else if method == "to_bytes" && args.is_empty() {
+                            extern_decls.insert(
+                                "kova_taut_text_to_bytes".to_string(),
+                                "extern fn @kova_taut_text_to_bytes(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_text_to_bytes({})", reg_name(*dst), rreg);
+                        } else if method == "to_text" && args.is_empty() {
+                            extern_decls.insert(
+                                "kova_taut_bytes_to_text".to_string(),
+                                "extern fn @kova_taut_bytes_to_text(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_bytes_to_text({})", reg_name(*dst), rreg);
+                        } else if method == "push_u32_le" && args.len() == 1 {
+                            extern_decls.insert(
+                                "kova_taut_bytes_push_u32_le".to_string(),
+                                "extern fn @kova_taut_bytes_push_u32_le(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+                            );
+                            let upd = next_tmp("pu32");
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.ptr<as0> @kova_taut_bytes_push_u32_le({}, {})",
+                                upd, rreg, reg_name(args[0])
+                            );
+                            updated_recv = Some(upd);
+                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                        } else if method == "read_u32_le" && args.len() == 1 {
+                            extern_decls.insert(
+                                "kova_taut_bytes_read_u32_le".to_string(),
+                                "extern fn @kova_taut_bytes_read_u32_le(ptr<as0>, i64) -> (i64) cc(c)".to_string(),
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.i64 @kova_taut_bytes_read_u32_le({}, {})",
+                                reg_name(*dst),
+                                rreg,
+                                reg_name(args[0])
+                            );
+                        } else if method == "byte_at" && args.len() == 1 {
+                            extern_decls.insert(
+                                "kova_taut_index_get_i64".to_string(),
+                                "extern fn @kova_taut_index_get_i64(ptr<as0>, i64) -> (i64) cc(c)".to_string(),
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.i64 @kova_taut_index_get_i64({}, {})",
+                                reg_name(*dst),
+                                rreg,
+                                reg_name(args[0])
+                            );
+                        } else {
+                            // User-defined `impl` method lookup (`method` or `<Type>__<method>`)
+                            let suffix = format!("__{}", method);
+                            let resolved_sig = sigs
+                                .get(method)
+                                .or_else(|| sigs.iter().find(|(k, _)| k.ends_with(&suffix)).map(|(_, s)| s));
+                            let Some(msig) = resolved_sig else {
+                                return Err(format!(
+                                    "Kova backend: unsupported method `.{}` in `{}`",
+                                    method, f.name
+                                ));
+                            };
+                            let mut call_args = Vec::with_capacity(1 + args.len());
+                            if msig.inout_indices.contains(&0) {
+                                if let Some(slot_name) = inout_slot {
+                                    let (sreg, _) = slot_regs.get(slot_name).ok_or_else(|| {
+                                        format!("Kova backend: unknown inout_slot `{}`", slot_name)
+                                    })?;
+                                    call_args.push(sreg.clone());
+                                } else {
+                                    call_args.push(rreg.clone());
+                                }
+                            } else {
+                                call_args.push(rreg.clone());
+                            }
+                            for a in args {
+                                call_args.push(reg_name(*a));
+                            }
+                            match msig.ret {
+                                KirRet::Void => {
+                                    let _ = writeln!(body_out, "    call.void @{}({})", msig.kir_name, call_args.join(", "));
+                                    let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                                }
+                                KirRet::Scalar(s) => {
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.{} @{}({})",
+                                        reg_name(*dst),
+                                        s.kir_name(),
+                                        msig.kir_name,
+                                        call_args.join(", ")
+                                    );
+                                }
+                            }
+                        }
+
+                        if let Some(new_r) = updated_recv {
+                            if let Some(slot_name) = inout_slot {
+                                if let Some((sreg, _)) = slot_regs.get(slot_name) {
+                                    let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, new_r);
+                                }
+                            } else if let Some((slot_name, fname)) = inout_field {
+                                if let Some((sreg, _)) = slot_regs.get(slot_name) {
+                                    let rec_p = next_tmp("recp");
+                                    let foff = next_tmp("foff");
+                                    let fptr = next_tmp("fptr");
+                                    let fslot = layouts.field_slot(fname);
+                                    let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", rec_p, sreg);
+                                    let _ = writeln!(body_out, "    {} = const.i64 {}", foff, fslot * 8);
+                                    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", fptr, rec_p, foff);
+                                    let _ = writeln!(body_out, "    store {}, {}, align 8", fptr, new_r);
+                                }
+                            }
+                        }
+                    }
                     MirInst::RcMove { .. } => {}
+                    MirInst::Unsupported { reason, .. }
+                        if reason == "non-exhaustive match fallthrough" =>
+                    {
+                        // `taut-verify` already statically proved Maranget exhaustiveness;
+                        // emit a fail-closed hardware trap terminating this unreachable path!
+                        let _ = writeln!(body_out, "    trap 3");
+                        emitted_tail = true;
+                        break;
+                    }
                     MirInst::Unsupported { reason, .. } => {
                         return Err(format!(
                             "Kova backend: MIR contains unsupported construct in `{}`: {}",
                             f.name, reason
                         ));
                     }
-                    other => {
-                        return Err(format!(
-                            "Kova KIR backend does not yet support heap/dynamic MIR instruction `{:?}` in `{}`",
-                            std::mem::discriminant(other),
-                            f.name
-                        ));
-                    }
                 }
             }
 
             if !emitted_tail {
-                match &bb.term {
-                    MirTerminator::Jump { target, args } => {
-                        let a: Vec<String> = args.iter().map(|v| reg_name(*v)).collect();
-                        let _ = writeln!(body_out, "    jmp {}({})", blk_label(*target), a.join(", "));
-                    }
-                    MirTerminator::Branch {
-                        cond,
-                        then_bb,
-                        then_args,
-                        else_bb,
-                        else_args,
-                    } => {
-                        let ta: Vec<String> = then_args.iter().map(|v| reg_name(*v)).collect();
-                        let ea: Vec<String> = else_args.iter().map(|v| reg_name(*v)).collect();
-                        let _ = writeln!(
-                            body_out,
-                            "    br {}, {}({}), {}({})",
-                            reg_name(*cond),
-                            blk_label(*then_bb),
-                            ta.join(", "),
-                            blk_label(*else_bb),
-                            ea.join(", ")
-                        );
-                    }
-                    MirTerminator::Return(opt_val) => match sig.ret {
-                        KirRet::Void => {
-                            let _ = writeln!(body_out, "    ret");
+                if let Some(sp) = switch_plans.get(&bb.id) {
+                    let case_parts: Vec<String> = sp
+                        .cases
+                        .iter()
+                        .map(|(cv, tb)| format!("{} => {}()", cv, blk_label(*tb)))
+                        .collect();
+                    let _ = writeln!(
+                        body_out,
+                        "    switch {}, {}(), [{}]",
+                        reg_name(sp.scrut),
+                        blk_label(sp.default_bb),
+                        case_parts.join(", ")
+                    );
+                    switches += 1;
+                } else {
+                    match &bb.term {
+                        MirTerminator::Jump { target, args } => {
+                            let a: Vec<String> = args.iter().map(|v| reg_name(*v)).collect();
+                            let _ = writeln!(body_out, "    jmp {}({})", blk_label(*target), a.join(", "));
                         }
-                        KirRet::Scalar(_) => {
-                            if let Some(rv) = opt_val {
-                                let _ = writeln!(body_out, "    ret {}", reg_name(*rv));
-                            } else {
-                                // Unreachable fallthrough after exhaustive `match` in non-void fn
-                                let _ = writeln!(body_out, "    trap 2");
+                        MirTerminator::Branch {
+                            cond,
+                            then_bb,
+                            then_args,
+                            else_bb,
+                            else_args,
+                        } => {
+                            let ta: Vec<String> = then_args.iter().map(|v| reg_name(*v)).collect();
+                            let ea: Vec<String> = else_args.iter().map(|v| reg_name(*v)).collect();
+                            let _ = writeln!(
+                                body_out,
+                                "    br {}, {}({}), {}({})",
+                                reg_name(*cond),
+                                blk_label(*then_bb),
+                                ta.join(", "),
+                                blk_label(*else_bb),
+                                ea.join(", ")
+                            );
+                        }
+                        MirTerminator::Return(opt_val) => match sig.ret {
+                            KirRet::Void => {
+                                let _ = writeln!(body_out, "    ret");
                             }
+                            KirRet::Scalar(_) => {
+                                if let Some(rv) = opt_val {
+                                    let _ = writeln!(body_out, "    ret {}", reg_name(*rv));
+                                } else {
+                                    let _ = writeln!(body_out, "    trap 2");
+                                }
+                            }
+                        },
+                        MirTerminator::Unreachable => {
+                            let _ = writeln!(body_out, "    unreachable");
                         }
-                    },
-                    MirTerminator::Unreachable => {
-                        let _ = writeln!(body_out, "    unreachable");
                     }
                 }
             }
@@ -1532,10 +2565,12 @@ pub fn emit_kir_from_mir(
         entry_returns_bool,
         entry_returns_float,
         has_rodata,
+        uses_taut_rt,
         emitted_fns,
         extern_fns,
         nsw_ops,
         ovf_ops,
         tailcalls,
+        switches,
     })
 }
