@@ -336,3 +336,145 @@ WebAssembly.instantiate(buf).then(({{ instance }}) => {{
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn single_source_mir_to_wasm32_primary_path_and_v8_parity() {
+    let prog = taut_syntax::parse(r#"
+pub record Vec2 {
+    x Int
+    y Int
+}
+
+pub enum Shape {
+    Circle(Int)
+    Rect(Int, Int)
+    Empty
+}
+
+pub fn add_inout(inout acc Int, delta Int) Int {
+    acc = acc + delta
+    acc
+}
+
+pub fn shape_area(kind Int, a Int, b Int) Int {
+    let s = if kind == 0 {
+        Shape.Circle(a)
+    } else if kind == 1 {
+        Shape.Rect(a, b)
+    } else {
+        Shape.Empty
+    }
+    match s {
+        Shape.Circle(r) => r * r * 3
+        Shape.Rect(w, h) => w * h
+        Shape.Empty => 0
+    }
+}
+
+pub fn fib_iter(n Int) Int {
+    var a = 0
+    var b = 1
+    var i = 0
+    while i < n {
+        let nxt = a + b
+        a = b
+        b = nxt
+        i = i + 1
+    }
+    a
+}
+
+pub fn list_record_text_defer(n Int) Int {
+    var acc = 0
+    defer {
+        acc = acc + 1000
+    }
+    var p = Vec2 { x = 3, y = 4 }
+    p.x = p.x + n
+    var xs List[Int] = [10, 20]
+    for i in 0..n {
+        xs.push(i * 2)
+    }
+    let msg = "hi" ++ "-" ++ "wasm"
+    let t_bonus = if msg == "hi-wasm" && len(msg) == 7 { 50 } else { 0 }
+    discard add_inout(acc, p.x + p.y + xs[0] + xs[2] + len(xs) + t_bonus)
+    acc
+}
+
+pub fn checked_overflow_trap(x Int) Int {
+    x + 1
+}
+"#)
+    .unwrap();
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    let (bytes, stats) =
+        compile_program_to_wasm_with_mir_stats(&prog).expect("MIR -> wasm32 compile");
+    for fn_name in [
+        "add_inout",
+        "shape_area",
+        "fib_iter",
+        "list_record_text_defer",
+        "checked_overflow_trap",
+    ] {
+        assert!(
+            stats.lowered_from_mir.iter().any(|s| s == fn_name),
+            "expected `{}` to compile via single-source taut-mir -> Wasm32, stats={:?}",
+            fn_name,
+            stats
+        );
+    }
+
+    // Differential check against `taut_mir::eval_mir_fn` on the exact same MIR!
+    let mir = taut_mir::lower_program_to_ssa_mir(&prog, &rep.mir.to_mir_hints());
+    let mir_area_0 = taut_mir::eval_mir_fn(&mir, "shape_area", &[taut_mir::MirValue::Int(0), taut_mir::MirValue::Int(4), taut_mir::MirValue::Int(0)]).unwrap().as_i64().unwrap();
+    let mir_area_1 = taut_mir::eval_mir_fn(&mir, "shape_area", &[taut_mir::MirValue::Int(1), taut_mir::MirValue::Int(6), taut_mir::MirValue::Int(7)]).unwrap().as_i64().unwrap();
+    let mir_fib = taut_mir::eval_mir_fn(&mir, "fib_iter", &[taut_mir::MirValue::Int(12)]).unwrap().as_i64().unwrap();
+    assert_eq!(mir_area_0, 48);
+    assert_eq!(mir_area_1, 42);
+    assert_eq!(mir_fib, 144);
+    assert!(
+        taut_mir::eval_mir_fn(&mir, "checked_overflow_trap", &[taut_mir::MirValue::Int(i64::MAX)]).is_err(),
+        "MIR eval must trap on i64::MAX + 1"
+    );
+
+    let tmp = std::env::temp_dir().join(format!("taut_mir_wasm_{}.wasm", std::process::id()));
+    std::fs::write(&tmp, &bytes).unwrap();
+    let js = format!(
+        r#"
+const fs = require('fs');
+const buf = fs.readFileSync({:?});
+WebAssembly.instantiate(buf).then(({{ instance }}) => {{
+  const e = instance.exports;
+  const r = {{
+    a0: Number(e.shape_area(0n, 4n, 0n)),
+    a1: Number(e.shape_area(1n, 6n, 7n)),
+    a2: Number(e.shape_area(2n, 0n, 0n)),
+    fib: Number(e.fib_iter(12n)),
+    combo: Number(e.list_record_text_defer(3n)),
+  }};
+  let trapped = false;
+  try {{ e.checked_overflow_trap(9223372036854775807n); }} catch (_) {{ trapped = true; }}
+  console.log(JSON.stringify({{ ...r, trapped }}));
+  if (r.a0 !== 48) process.exit(11);
+  if (r.a1 !== 42) process.exit(12);
+  if (r.a2 !== 0) process.exit(13);
+  if (r.fib !== 144) process.exit(14);
+  // p.x=6, p.y=4, xs=[10,20,0,2,4], len=5, t_bonus=50 => acc before defer = 75 (returned before defer!)
+  if (r.combo !== 75) process.exit(15);
+  if (!trapped) process.exit(16);
+}});
+"#,
+        tmp.to_str().unwrap()
+    );
+    let out = Command::new("node").args(["-e", &js]).output().unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        out.status.success(),
+        "MIR -> Wasm32 V8 execution failed (code={:?}): stdout={} stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -14,16 +14,43 @@ pub fn emit_llvm_ir_with_build_options(
     program: &Program,
     opts: &BuildOptions,
 ) -> Result<String, String> {
-    let (ir, _prepared) = emit_llvm_ir_and_prepared(program, opts)?;
+    let (ir, _prepared, _stats) = emit_llvm_ir_and_prepared_with_stats(program, opts)?;
     Ok(ir)
+}
+
+pub fn emit_llvm_ir_with_mir_stats(
+    program: &Program,
+    opts: &BuildOptions,
+) -> Result<(String, MirLlvmLoweringStats), String> {
+    let (ir, _prepared, stats) = emit_llvm_ir_and_prepared_with_stats(program, opts)?;
+    Ok((ir, stats))
 }
 
 pub(crate) fn emit_llvm_ir_and_prepared(
     program: &Program,
     opts: &BuildOptions,
 ) -> Result<(String, crate::lower_interfaces::PreparedProgram), String> {
-    let (mut units, prepared) = emit_llvm_ir_units_inner(program, opts, false)?;
-    Ok((units.pop().map(|(_, ir)| ir).unwrap_or_default(), prepared))
+    let (ir, prepared, _stats) = emit_llvm_ir_and_prepared_with_stats(program, opts)?;
+    Ok((ir, prepared))
+}
+
+fn emit_llvm_ir_and_prepared_with_stats(
+    program: &Program,
+    opts: &BuildOptions,
+) -> Result<
+    (
+        String,
+        crate::lower_interfaces::PreparedProgram,
+        MirLlvmLoweringStats,
+    ),
+    String,
+> {
+    let (mut units, prepared, stats) = emit_llvm_ir_units_inner(program, opts, false)?;
+    Ok((
+        units.pop().map(|(_, ir)| ir).unwrap_or_default(),
+        prepared,
+        stats,
+    ))
 }
 
 pub fn emit_llvm_ir_units_with_build_options(
@@ -31,7 +58,7 @@ pub fn emit_llvm_ir_units_with_build_options(
     opts: &BuildOptions,
     split_by_package: bool,
 ) -> Result<Vec<(u32, String)>, String> {
-    let (units, _prepared) = emit_llvm_ir_units_inner(program, opts, split_by_package)?;
+    let (units, _prepared, _stats) = emit_llvm_ir_units_inner(program, opts, split_by_package)?;
     Ok(units)
 }
 
@@ -39,7 +66,14 @@ fn emit_llvm_ir_units_inner(
     program: &Program,
     opts: &BuildOptions,
     split_by_package: bool,
-) -> Result<(Vec<(u32, String)>, crate::lower_interfaces::PreparedProgram), String> {
+) -> Result<
+    (
+        Vec<(u32, String)>,
+        crate::lower_interfaces::PreparedProgram,
+        MirLlvmLoweringStats,
+    ),
+    String,
+> {
     let debug_info = opts.debug_info;
     let proved_safe_indices = &opts.proved_safe_indices;
     let proved_no_overflow = &opts.proved_no_overflow;
@@ -356,7 +390,7 @@ fn emit_llvm_ir_units_inner(
     // CPU registers via LLVM SROA while still Perceus-freeing all RC fields on scope exit!
     loop {
         let mut added = false;
-        for f in &sync_fns {
+    for f in &sync_fns {
             if f.name == "main"
                 || !f.type_params.is_empty()
                 || sret_pod_fns.contains_key(&f.name)
@@ -415,7 +449,7 @@ fn emit_llvm_ir_units_inner(
     };
     let mut distinct_pkgs: BTreeSet<u32> = BTreeSet::new();
     if split_by_package {
-        for f in &sync_fns {
+    for f in &sync_fns {
             distinct_pkgs.insert(pkg_of_fn(f));
         }
         for f in &async_fns {
@@ -482,6 +516,7 @@ fn emit_llvm_ir_units_inner(
         .map(|mp| mp.functions.iter().map(|mf| (mf.name.as_str(), mf)).collect())
         .unwrap_or_default();
 
+    let mut mir_stats = MirLlvmLoweringStats::default();
     for f in &sync_fns {
         let uid = if multi_unit { pkg_of_fn(f) } else { 0 };
         let spfx = if multi_unit {
@@ -568,8 +603,14 @@ fn emit_llvm_ir_units_inner(
             None
         };
         let fn_ir = match mir_emitted {
-            Some(ir_txt) => ir_txt,
-            None => cg.emit_sync_fn(f, is_user_pub_method)?,
+            Some(ir_txt) => {
+                mir_stats.lowered_from_mir.push(f.name.clone());
+                ir_txt
+            }
+            None => {
+                mir_stats.fallback_to_ast.push(f.name.clone());
+                cg.emit_sync_fn(f, is_user_pub_method)?
+            }
         };
         acc.fn_defs.push_str(&fn_ir);
         acc.fn_defs.push('\n');
@@ -1166,7 +1207,7 @@ fn emit_llvm_ir_units_inner(
         out_units.push((uid, ir));
     }
 
-    Ok((out_units, prepared))
+    Ok((out_units, prepared, mir_stats))
 }
 
 pub(super) fn escape_llvm_bytes(bytes: &[u8]) -> String {

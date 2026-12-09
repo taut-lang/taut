@@ -183,11 +183,10 @@ impl<'a> FnLowerer<'a> {
                 let ls = self.val_int_specs.get(&l).copied();
                 let rs = self.val_int_specs.get(&r).copied();
                 let eff = match (ls, rs) {
-                    (None, Some(k)) if k.0 < 64 && self.val_is_int_lit.contains(&l) => Some(k),
-                    (Some((64, true)), Some(k)) if k.0 < 64 && self.val_is_int_lit.contains(&l) => Some(k),
-                    (None, Some((64, false))) if self.val_is_int_lit.contains(&l) => Some((64, false)),
-                    (Some((64, true)), Some((64, false))) if self.val_is_int_lit.contains(&l) => Some((64, false)),
+                    (None, Some(k)) if self.val_is_int_lit.contains(&l) => Some(k),
+                    (Some((64, true)), Some(k)) if self.val_is_int_lit.contains(&l) => Some(k),
                     (Some(k), _) => Some(k),
+                    (None, _) if self.val_ty(l) == MirType::Int => Some((64, true)),
                     (None, k) => k,
                 };
                 let is_u64 = eff == Some((64, false))
@@ -210,10 +209,10 @@ impl<'a> FnLowerer<'a> {
                 });
                 if !is_cmp && ty == MirType::Int {
                     if let Some(spec) = eff {
+                        self.val_int_specs.insert(d, spec);
                         if spec.0 < 64 {
                             return Some(self.maybe_normalize_int(d, spec));
                         }
-                        self.val_int_specs.insert(d, spec);
                     }
                 }
                 Some(d)
@@ -241,10 +240,10 @@ impl<'a> FnLowerer<'a> {
                 });
                 if matches!(op, UnOp::Neg | UnOp::BitNot) && ty == MirType::Int {
                     if let Some(&spec) = self.val_int_specs.get(&ov) {
+                        self.val_int_specs.insert(d, spec);
                         if spec.0 < 64 {
                             return Some(self.maybe_normalize_int(d, spec));
                         }
-                        self.val_int_specs.insert(d, spec);
                     }
                 }
                 Some(d)
@@ -1011,9 +1010,26 @@ impl<'a> FnLowerer<'a> {
                             }
                         }
                         if let Some(&spec) = self.val_int_specs.get(first) {
-                            if arm_vals.iter().all(|v| self.val_int_specs.get(v) == Some(&spec)) {
+                            let merged = if spec == (64, true) && self.val_is_int_lit.contains(first) {
+                                arm_vals
+                                    .iter()
+                                    .skip(1)
+                                    .find_map(|v| self.val_int_specs.get(v).copied())
+                                    .unwrap_or(spec)
+                            } else {
+                                spec
+                            };
+                            self.val_int_specs.insert(merge_param, merged);
+                        } else if self.val_is_int_lit.contains(first) {
+                            if let Some(spec) = arm_vals
+                                .iter()
+                                .skip(1)
+                                .find_map(|v| self.val_int_specs.get(v).copied())
+                            {
                                 self.val_int_specs.insert(merge_param, spec);
                             }
+                        } else if self.val_ty(*first) == MirType::Int {
+                            self.val_int_specs.insert(merge_param, (64, true));
                         }
                     }
                     self.switch_to(merge_bb);
@@ -1228,12 +1244,10 @@ impl<'a> FnLowerer<'a> {
                 }
 
                 if !exhaustive {
-                    let u = self.fresh_val(MirType::Any);
-                    self.emit(MirInst::Unsupported {
-                        dst: u,
+                    self.emit(MirInst::Trap {
                         reason: "non-exhaustive match fallthrough".into(),
                     });
-                    reaching_arms.push((self.cur_bb, Some(u)));
+                    self.set_term(MirTerminator::Unreachable);
                 }
 
                 if reaching_arms.is_empty() {
@@ -1280,9 +1294,26 @@ impl<'a> FnLowerer<'a> {
                             }
                         }
                         if let Some(&spec) = self.val_int_specs.get(first) {
-                            if arm_vals.iter().all(|v| self.val_int_specs.get(v) == Some(&spec)) {
+                            let merged = if spec == (64, true) && self.val_is_int_lit.contains(first) {
+                                arm_vals
+                                    .iter()
+                                    .skip(1)
+                                    .find_map(|v| self.val_int_specs.get(v).copied())
+                                    .unwrap_or(spec)
+                            } else {
+                                spec
+                            };
+                            self.val_int_specs.insert(merge_param, merged);
+                        } else if self.val_is_int_lit.contains(first) {
+                            if let Some(spec) = arm_vals
+                                .iter()
+                                .skip(1)
+                                .find_map(|v| self.val_int_specs.get(v).copied())
+                            {
                                 self.val_int_specs.insert(merge_param, spec);
                             }
+                        } else if self.val_ty(*first) == MirType::Int {
+                            self.val_int_specs.insert(merge_param, (64, true));
                         }
                     }
                     self.switch_to(merge_bb);
@@ -1633,6 +1664,20 @@ impl<'a> FnLowerer<'a> {
                 });
                 return Some(d);
             }
+            if dst_name == "Bool" {
+                let zero = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: zero, val: 0 });
+                let d = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: d,
+                    op: "Ne".into(),
+                    lhs: v,
+                    rhs: zero,
+                    ty: MirType::Bool,
+                    proved_no_overflow: true,
+                });
+                return Some(d);
+            }
             if matches!(dst_name.as_str(), "Float" | "Float64" | "Float32") {
                 let d = self.fresh_val(MirType::Float);
                 self.emit(MirInst::Call {
@@ -1807,6 +1852,20 @@ impl<'a> FnLowerer<'a> {
                     operand: tmp,
                     bits,
                     signed,
+                });
+                return Some(d);
+            }
+            if dst_name == "Bool" {
+                let zero = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: zero, val: 0 });
+                let d = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: d,
+                    op: "Ne".into(),
+                    lhs: v,
+                    rhs: zero,
+                    ty: MirType::Bool,
+                    proved_no_overflow: true,
                 });
                 return Some(d);
             }

@@ -7,7 +7,7 @@
 
 ## Executive Scorecard
 
-- **Exhaustive Enum Variants Audited**: `177` across 13 core compiler/SIMD/proof enums (`1593` layer cells)
+- **Exhaustive Enum Variants Audited**: `178` across 13 core compiler/SIMD/proof enums (`1602` layer cells)
 - **Combinatorial `ScalarKind × Op` Matrix**: `188` `(type, op)` combinations (8 integer widths × 18 ops + 4 float widths × 11 ops)
 - **Builtin Registry (`BUILTIN_DECLS`)**: `339` builtins (`10` Core, `48` GpuKernel, `281` StdIntrinsic; `339` JIT, `339` LLVM AOT, `215` Wasm32, `107` MIR Eval, `48` GPU; `0` zero-target anomalies)
 - **Domain Attributes & Diagnostic Negative Controls**: `11` attribute namespaces + `9` live `compile_fail` diagnostic families (`E01xx`–`E09xx`)
@@ -20,15 +20,15 @@
 
 | Layer | Full | Partial | Gap | N/A | Full / Applicable |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| AST Verify | 146 | 2 | 0 | 29 | 98.6% (146/148) |
-| MIR Lower | 128 | 19 | 0 | 30 | 87.1% (128/147) |
-| MIR M5 Verify | 121 | 18 | 0 | 38 | 87.1% (121/139) |
-| L0 Kernel Cert | 111 | 1 | 0 | 65 | 99.1% (111/112) |
-| LLVM AOT | 144 | 2 | 0 | 31 | 98.6% (144/146) |
-| Cranelift JIT | 119 | 0 | 0 | 58 | 100.0% (119/119) |
-| Wasm Direct | 106 | 8 | 0 | 63 | 93.0% (106/114) |
-| LLVM TV | 118 | 13 | 0 | 46 | 90.1% (118/131) |
-| Overflow Guard | 40 | 0 | 0 | 137 | 100.0% (40/40) |
+| AST Verify | 146 | 2 | 0 | 30 | 98.6% (146/148) |
+| MIR Lower | 129 | 19 | 0 | 30 | 87.2% (129/148) |
+| MIR M5 Verify | 122 | 18 | 0 | 38 | 87.1% (122/140) |
+| L0 Kernel Cert | 111 | 1 | 0 | 66 | 99.1% (111/112) |
+| LLVM AOT | 146 | 1 | 0 | 31 | 99.3% (146/147) |
+| Cranelift JIT | 119 | 0 | 0 | 59 | 100.0% (119/119) |
+| Wasm Direct | 133 | 9 | 0 | 36 | 93.7% (133/142) |
+| LLVM TV | 119 | 13 | 0 | 46 | 90.2% (119/132) |
+| Overflow Guard | 40 | 0 | 0 | 138 | 100.0% (40/40) |
 
 ### Coverage by Language / IR / SIMD / Proof Enum Family
 
@@ -39,8 +39,8 @@
 | `ExprKind` | 216 | 18 | 0 | 90 | 92.3% (216/234) |
 | `Item` | 71 | 7 | 0 | 57 | 91.0% (71/78) |
 | `KernelRule` | 28 | 0 | 0 | 98 | 100.0% (28/28) |
-| `MirInst` | 95 | 4 | 0 | 126 | 96.0% (95/99) |
-| `MirTerminator` | 16 | 0 | 0 | 20 | 100.0% (16/16) |
+| `MirInst` | 123 | 4 | 0 | 107 | 96.9% (123/127) |
+| `MirTerminator` | 20 | 0 | 0 | 16 | 100.0% (20/20) |
 | `Pattern` | 85 | 2 | 0 | 12 | 97.7% (85/87) |
 | `ScalarKind` | 92 | 8 | 0 | 8 | 92.0% (92/100) |
 | `SimdKind` | 24 | 11 | 0 | 28 | 68.6% (24/35) |
@@ -250,35 +250,36 @@
 | `UnOp` | `Neg (-)` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |
 | `UnOp` | `Not (!)` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `UnOp` | `BitNot (~)` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
-| `MirInst` | `ConstInt` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `ConstFloat` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `ConstBool` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `ConstText` | N/A | FULL | PARTIAL | N/A | PARTIAL | N/A | N/A | PARTIAL | N/A |
-| `MirInst` | `ConstUnit` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `LoadLocal` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `StoreLocal` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `UnaryOp` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | FULL |
-| `MirInst` | `BinOp` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | FULL |
-| `MirInst` | `LoadIndex` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `StoreIndex` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `CastInt` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `AllocRecord` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `AllocEnum` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `EnumTagEq` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `EnumFieldLoad` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `AllocTuple` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `TupleLoad` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `AllocList` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `FieldLoad` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `FieldStore` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `Call` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirInst` | `MethodCall` | N/A | FULL | FULL | N/A | PARTIAL | N/A | N/A | FULL | N/A |
+| `MirInst` | `ConstInt` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `ConstFloat` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `ConstBool` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `ConstText` | N/A | FULL | PARTIAL | N/A | FULL | N/A | FULL | PARTIAL | N/A |
+| `MirInst` | `ConstUnit` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `LoadLocal` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `StoreLocal` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `UnaryOp` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | FULL |
+| `MirInst` | `BinOp` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | FULL |
+| `MirInst` | `LoadIndex` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `StoreIndex` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `CastInt` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `AllocRecord` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `AllocEnum` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `EnumTagEq` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `EnumFieldLoad` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `AllocTuple` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `TupleLoad` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `AllocList` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `FieldLoad` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `FieldStore` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `Call` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirInst` | `MethodCall` | N/A | FULL | FULL | N/A | PARTIAL | N/A | PARTIAL | FULL | N/A |
 | `MirInst` | `RcMove` | N/A | FULL | N/A | N/A | FULL | FULL | N/A | N/A | N/A |
+| `MirInst` | `Trap (runtime unreachable/match trap)` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
 | `MirInst` | `Unsupported (Fail-Closed sentinel)` | N/A | FULL | FULL | N/A | N/A | N/A | N/A | N/A | N/A |
-| `MirTerminator` | `Jump` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirTerminator` | `Branch` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirTerminator` | `Return` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
-| `MirTerminator` | `Unreachable` | N/A | FULL | FULL | N/A | FULL | N/A | N/A | FULL | N/A |
+| `MirTerminator` | `Jump` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirTerminator` | `Branch` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirTerminator` | `Return` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
+| `MirTerminator` | `Unreachable` | N/A | FULL | FULL | N/A | FULL | N/A | FULL | FULL | N/A |
 | `KernelRule` | `IntervalContains` | FULL | N/A | N/A | FULL | N/A | N/A | N/A | N/A | N/A |
 | `KernelRule` | `IntervalAdd` | FULL | N/A | N/A | FULL | N/A | N/A | N/A | N/A | N/A |
 | `KernelRule` | `CongruenceAdd` | FULL | N/A | N/A | FULL | N/A | N/A | N/A | N/A | N/A |
@@ -360,9 +361,9 @@ Every single non-`FULL`, non-`N/A` cell is listed verbatim below so no blind spo
 | 58 | **PARTIAL** | `BinOp` | `Concat (++)` | MIR M5 Verify | MIR lowers Concat; M5 models strings/lists opaquely |
 | 59 | **PARTIAL** | `BinOp` | `Concat (++)` | LLVM TV | heap concat outside scalar TV |
 | 60 | **PARTIAL** | `MirInst` | `ConstText` | MIR M5 Verify | opaque in M5 |
-| 61 | **PARTIAL** | `MirInst` | `ConstText` | LLVM AOT | AST->LLVM fallback |
-| 62 | **PARTIAL** | `MirInst` | `ConstText` | LLVM TV | scalar TV |
-| 63 | **PARTIAL** | `MirInst` | `MethodCall` | LLVM AOT | AST->LLVM fallback |
+| 61 | **PARTIAL** | `MirInst` | `ConstText` | LLVM TV | scalar TV |
+| 62 | **PARTIAL** | `MirInst` | `MethodCall` | LLVM AOT | desugared to Call |
+| 63 | **PARTIAL** | `MirInst` | `MethodCall` | Wasm Direct | desugared to Call |
 | 64 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
 | 65 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | MIR Oracle | promoted to f64 in MIR |
 | 66 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |

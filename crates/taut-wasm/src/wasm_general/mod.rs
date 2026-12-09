@@ -9,14 +9,17 @@
 
 mod emitter;
 mod emitter_exprs;
+mod mir_lower;
 mod runtime;
 
 #[cfg(test)]
 mod tests;
 
-use taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir;
+pub use mir_lower::WasmMirLoweringStats;
 use emitter::compile_wasm_fn;
+use mir_lower::try_compile_wasm_fn_from_mir;
 use runtime::{build_runtime_helpers, WasmRtIds};
+use taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir;
 use std::collections::BTreeMap;
 use taut_syntax::*;
 
@@ -77,6 +80,15 @@ pub(super) struct WasmModuleMeta {
 
 /// Compiles all concrete non-async functions in `program` into a standalone `.wasm` 1.0 MVP binary.
 pub fn compile_program_to_wasm(program: &Program) -> Result<Vec<u8>, String> {
+    let (wasm, _stats) = compile_program_to_wasm_with_mir_stats(program)?;
+    Ok(wasm)
+}
+
+/// Compiles `program` into a standalone `.wasm` 1.0 MVP binary, returning per-function
+/// single-source `taut-mir` vs AST-fallback lowering statistics.
+pub fn compile_program_to_wasm_with_mir_stats(
+    program: &Program,
+) -> Result<(Vec<u8>, WasmMirLoweringStats), String> {
     let rep = taut_verify::check_program(program);
     let gpu_analysis = rep.mir.gpu_analysis();
     let prepared = prepare_program_for_codegen_with_hir(
@@ -307,17 +319,41 @@ pub fn compile_program_to_wasm(program: &Program) -> Result<Vec<u8>, String> {
     }
     emit_section(&mut wasm, 7, &exp_sec);
 
+    // Lower prepared program once to single-source `taut-mir` SSA/CFG with verified proof hints!
+    let mir_hints = rep.mir.to_mir_hints();
+    let ssa_mir = taut_mir::lower_program_to_ssa_mir(&prepared.program, &mir_hints);
+    let mir_fn_map: BTreeMap<&str, &taut_mir::MirFunction> = ssa_mir
+        .functions
+        .iter()
+        .map(|mf| (mf.name.as_str(), mf))
+        .collect();
+    let mut mir_stats = WasmMirLoweringStats::default();
+
     // Section 10: Code Section
     let mut code_sec = Vec::new();
     push_uleb(&mut code_sec, total_funcs as u32);
     for f in &fns {
-        let body = compile_wasm_fn(
-            f,
-            &sigs,
-            &meta,
-            &rt_ids,
-            Some(&rep.mir.proved_no_overflow),
-        )?;
+        let mir_body = if let Some(mfn) = mir_fn_map.get(f.name.as_str()) {
+            try_compile_wasm_fn_from_mir(f, mfn, &sigs, &meta, &rt_ids)?
+        } else {
+            None
+        };
+        let body = match mir_body {
+            Some(bytes) => {
+                mir_stats.lowered_from_mir.push(f.name.clone());
+                bytes
+            }
+            None => {
+                mir_stats.fallback_to_ast.push(f.name.clone());
+                compile_wasm_fn(
+                    f,
+                    &sigs,
+                    &meta,
+                    &rt_ids,
+                    Some(&rep.mir.proved_no_overflow),
+                )?
+            }
+        };
         push_uleb(&mut code_sec, body.len() as u32);
         code_sec.extend_from_slice(&body);
     }
@@ -340,7 +376,7 @@ pub fn compile_program_to_wasm(program: &Program) -> Result<Vec<u8>, String> {
         emit_section(&mut wasm, 11, &data_sec);
     }
 
-    Ok(wasm)
+    Ok((wasm, mir_stats))
 }
 
 fn intern_string(

@@ -125,6 +125,7 @@ pub(super) fn eval_loop_entry_cond_smt(
                     sub_val_shapes.insert(*dst, MirValShape::Scalar(ScalarSpec::Bool));
                 }
                 MirInst::ConstUnit { .. } | MirInst::RcMove { .. } => {}
+                MirInst::Trap { reason } => return Err(reason.clone()),
                 MirInst::Unsupported { reason, .. } => return Err(reason.clone()),
                 MirInst::LoadLocal { dst, name, ty, .. } => {
                     let Some(cur) = cur_locals.get(name).cloned() else {
@@ -1007,6 +1008,9 @@ pub(super) fn verify_single_fn_via_mir(
                     val_shapes.insert(*dst, MirValShape::Scalar(ScalarSpec::Bool));
                 }
                 MirInst::ConstUnit { .. } | MirInst::RcMove { .. } => {}
+                MirInst::Trap { reason } => {
+                    return MirVerifyOutcome::Unsupported(reason.clone());
+                }
                 MirInst::Unsupported { reason, .. } => {
                     return MirVerifyOutcome::Unsupported(reason.clone());
                 }

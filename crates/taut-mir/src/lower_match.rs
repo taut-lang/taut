@@ -1025,12 +1025,10 @@ impl<'a> FnLowerer<'a> {
         }
 
         if !exhaustive {
-            let u = self.fresh_val(MirType::Any);
-            self.emit(MirInst::Unsupported {
-                dst: u,
+            self.emit(MirInst::Trap {
                 reason: "non-exhaustive match fallthrough".into(),
             });
-            reaching_arms.push((self.cur_bb, Some(u)));
+            self.set_term(MirTerminator::Unreachable);
         }
 
         if reaching_arms.is_empty() {

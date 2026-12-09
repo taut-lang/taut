@@ -598,6 +598,7 @@ mod fn_gen_infer;
 mod fn_gen_simd;
 mod ir_module;
 mod mir_lower;
+mod mir_lower_emit;
 mod stmts;
 mod stmts_assign;
 
@@ -607,7 +608,10 @@ pub use driver::{
     compile_and_run_for_test, compile_cached_exec_path, compile_with_options, has_clang,
     has_llvm_lli, run_c_driver_against_taut_lib_for_test,
 };
-pub use ir_module::{emit_llvm_ir, emit_llvm_ir_units_with_build_options, emit_llvm_ir_with_build_options, emit_llvm_ir_with_options};
+pub use ir_module::{
+    emit_llvm_ir, emit_llvm_ir_units_with_build_options, emit_llvm_ir_with_build_options,
+    emit_llvm_ir_with_mir_stats, emit_llvm_ir_with_options,
+};
 pub(crate) use ir_module::emit_llvm_ir_and_prepared;
 use analysis::*;
 use c_abi::*;

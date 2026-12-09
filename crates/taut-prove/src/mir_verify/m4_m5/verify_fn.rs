@@ -1484,6 +1484,16 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                     }
                 }
                 MirInst::RcMove { .. } => {}
+                MirInst::Trap { reason }
+                    if reason == "non-exhaustive match fallthrough" =>
+                {
+                    obligations.push((
+                        "exhaustive match check (fallthrough unreachable)".into(),
+                        implies_cond(&rc, "false"),
+                    ));
+                    block_dead = true;
+                    break;
+                }
                 MirInst::Unsupported { reason, .. }
                     if reason == "non-exhaustive match fallthrough" =>
                 {

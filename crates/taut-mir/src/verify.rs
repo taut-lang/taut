@@ -274,16 +274,19 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
             }
             MirTerminator::Return(None) => {}
             MirTerminator::Unreachable => {
-                // Reachable block with explicit `Unreachable` is only valid if all paths terminated
-                // before reaching it — if reachable from entry, flag it so malformed CFGs cannot slip by!
-                errs.push(MirVerifyError {
-                    fn_name: f.name.clone(),
-                    block: bb.id,
-                    message: format!(
-                        "reachable block bb{} ({}) ends with `unreachable` terminator",
-                        bb.id.0, bb.label
-                    ),
-                });
+                // Reachable block with `Unreachable` is valid ONLY if terminated by an explicit
+                // `MirInst::Trap` — otherwise flag malformed/unterminated CFGs fail-closed!
+                let ended_with_trap = matches!(bb.insts.last(), Some(MirInst::Trap { .. }));
+                if !ended_with_trap {
+                    errs.push(MirVerifyError {
+                        fn_name: f.name.clone(),
+                        block: bb.id,
+                        message: format!(
+                            "reachable block bb{} ({}) ends with `unreachable` terminator",
+                            bb.id.0, bb.label
+                        ),
+                    });
+                }
             }
         }
     }
@@ -406,7 +409,10 @@ pub fn inst_def(inst: &MirInst) -> Option<(MirVal, MirType)> {
         MirInst::FieldStore { dst, .. } => Some((*dst, MirType::Any)),
         MirInst::Call { dst, ty, .. } | MirInst::MethodCall { dst, ty, .. } => Some((*dst, *ty)),
         MirInst::Unsupported { dst, .. } => Some((*dst, MirType::Any)),
-        MirInst::StoreLocal { .. } | MirInst::StoreIndex { .. } | MirInst::RcMove { .. } => None,
+        MirInst::StoreLocal { .. }
+        | MirInst::StoreIndex { .. }
+        | MirInst::RcMove { .. }
+        | MirInst::Trap { .. } => None,
     }
 }
 
@@ -440,6 +446,7 @@ pub fn inst_uses(inst: &MirInst) -> Vec<MirVal> {
         | MirInst::ConstUnit { .. }
         | MirInst::LoadLocal { .. }
         | MirInst::RcMove { .. }
+        | MirInst::Trap { .. }
         | MirInst::Unsupported { .. } => Vec::new(),
     }
 }

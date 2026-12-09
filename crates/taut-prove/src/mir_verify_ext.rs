@@ -1558,6 +1558,9 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                     }
                 }
                 MirInst::RcMove { .. } => {}
+                MirInst::Trap { reason } => {
+                    return MirVerifyOutcome::Unsupported(reason.clone());
+                }
                 MirInst::Unsupported { reason, .. } => {
                     return MirVerifyOutcome::Unsupported(reason.clone());
                 }
