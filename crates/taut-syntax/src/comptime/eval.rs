@@ -11,6 +11,9 @@ pub(super) struct Evaluator<'a> {
     pub(super) diagnostics: Vec<ComptimeDiagnostic>,
     pub(super) artifacts: BTreeMap<String, String>,
     pub(super) bufs: Vec<Vec<u8>>,
+    /// Set to `true` whenever a whole-program reflection / diagnostic / artifact builtin runs,
+    /// signaling Stage-1 package-local expansion to defer the block to full Stage-2 expansion.
+    pub(super) used_whole_program_reflection: bool,
 }
 
 impl<'a> Evaluator<'a> {
@@ -22,6 +25,7 @@ impl<'a> Evaluator<'a> {
             diagnostics: Vec::new(),
             artifacts: BTreeMap::new(),
             bufs: Vec::new(),
+            used_whole_program_reflection: false,
         }
     }
 
@@ -1573,41 +1577,52 @@ impl<'a> Evaluator<'a> {
                 return Ok(Some(CtVal::Int(f.to_bits() as i64)));
             }
             "fns_with_attr" | "annotated_fns" if vals.len() == 1 => {
+                self.used_whole_program_reflection = true;
                 let aname = expect_text(&vals[0])?;
                 return Ok(Some(CtVal::List(self.ctx.fns_with_attr_of_program(&aname))));
             }
             "all_fns" if vals.is_empty() => {
+                self.used_whole_program_reflection = true;
                 return Ok(Some(CtVal::List(self.ctx.all_fns_of_program())));
             }
             "records_with_attr" if vals.len() == 1 => {
+                self.used_whole_program_reflection = true;
                 let aname = expect_text(&vals[0])?;
                 return Ok(Some(CtVal::List(self.ctx.records_with_attr_of_program(&aname))));
             }
             "enums_with_attr" if vals.len() == 1 => {
+                self.used_whole_program_reflection = true;
                 let aname = expect_text(&vals[0])?;
                 return Ok(Some(CtVal::List(self.ctx.enums_with_attr_of_program(&aname))));
             }
             "types_with_attr" if vals.len() == 1 => {
+                self.used_whole_program_reflection = true;
                 let aname = expect_text(&vals[0])?;
                 return Ok(Some(CtVal::List(self.ctx.types_with_attr_of_program(&aname))));
             }
             "impls_with_attr" if vals.len() == 1 => {
+                self.used_whole_program_reflection = true;
                 let aname = expect_text(&vals[0])?;
                 return Ok(Some(CtVal::List(self.ctx.impls_with_attr_of_program(&aname))));
             }
             "all_impls" if vals.is_empty() => {
+                self.used_whole_program_reflection = true;
                 return Ok(Some(CtVal::List(self.ctx.all_impls_of_program())));
             }
             "callees_of" if vals.len() == 1 => {
+                self.used_whole_program_reflection = true;
                 return Ok(Some(CtVal::List(self.ctx.callees_of_val(&vals[0]))));
             }
             "all_records" if vals.is_empty() => {
+                self.used_whole_program_reflection = true;
                 return Ok(Some(CtVal::List(self.ctx.all_records_of_program())));
             }
             "all_enums" if vals.is_empty() => {
+                self.used_whole_program_reflection = true;
                 return Ok(Some(CtVal::List(self.ctx.all_enums_of_program())));
             }
             "type_info_of" if vals.len() == 1 => {
+                self.used_whole_program_reflection = true;
                 let tname = expect_text(&vals[0])?;
                 return Ok(Some(self.ctx.type_info_val(&TypeExpr::Named {
                     name: tname,
@@ -1777,6 +1792,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Flow::Err(format!("compile_error: {}", msg)));
             }
             "compile_error_at" if vals.len() == 3 || vals.len() == 4 => {
+                self.used_whole_program_reflection = true;
                 let span = ctval_to_span(&vals[0]);
                 let code = expect_text(&vals[1])?;
                 let message = expect_text(&vals[2])?;
@@ -1797,6 +1813,7 @@ impl<'a> Evaluator<'a> {
                 return Ok(Some(CtVal::Unit));
             }
             "comptime_emit_artifact" if vals.len() == 2 => {
+                self.used_whole_program_reflection = true;
                 let key = expect_text(&vals[0])?;
                 let payload = expect_text(&vals[1])?;
                 merge_comptime_artifact(&mut self.artifacts, key, payload);

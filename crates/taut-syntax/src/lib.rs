@@ -26,7 +26,9 @@ pub use builtins::{
     builtin_tier, core_builtin_names, is_mir_supported_builtin, is_unsafe_builtin,
     lookup_builtin_decl,
 };
-pub use comptime::{ComptimeContext, eval_comptime_in_fn, expand_comptime_and_macros};
+pub use comptime::{
+    ComptimeContext, eval_comptime_in_fn, expand_comptime_and_macros, expand_local_comptime_blocks,
+};
 pub use derive::expand_derives;
 pub use desugar::{
     assert_post_expansion_closed, compound_assign_binop, desugar_compound_assign,

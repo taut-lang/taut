@@ -7,6 +7,26 @@ impl ProjectLoader {
         id
     }
 
+    fn format_package_cycle(&self, repeated: &PackageKey) -> String {
+        let label = |k: &PackageKey| -> String {
+            let p = match k {
+                PackageKey::Dir(d) | PackageKey::File(d) => d,
+            };
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| p.display().to_string())
+        };
+        let start = self
+            .loading_stack
+            .iter()
+            .position(|k| k == repeated)
+            .unwrap_or(0);
+        let mut chain: Vec<String> = self.loading_stack[start..].iter().map(label).collect();
+        chain.push(label(repeated));
+        format!("circular package dependency: {}", chain.join(" -> "))
+    }
+
     pub(super) fn load_dir_package(
         &mut self,
         dir: &Path,
@@ -19,8 +39,15 @@ impl ProjectLoader {
             return Ok(exp.clone());
         }
         if !self.loading.insert(key.clone()) {
-            return Ok(PackageExports::default());
+            // Direct self-import of the currently loading directory (e.g. `std/proof` importing
+            // `std.proof` from a sibling/test file) is a harmless no-op; multi-package cycles
+            // (`A -> B -> A`) fail closed with the exact dependency chain.
+            if self.loading_stack.last() == Some(&key) {
+                return Ok(PackageExports::default());
+            }
+            return Err(self.format_package_cycle(&key));
         }
+        self.loading_stack.push(key.clone());
 
         // Check if this directory has its own manifest (e.g. a dependency module root)
         let own_manifest = find_enclosing_manifest(dir)?;
@@ -49,6 +76,7 @@ impl ProjectLoader {
 
         if files.is_empty() {
             self.loading.remove(&key);
+            self.loading_stack.pop();
             return Err(format!("no `.taut` files found in package `{}`", dir.display()));
         }
 
@@ -58,8 +86,10 @@ impl ProjectLoader {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
-        let exp = self.load_package_files(dir, &files, pkg_id, &stem, mode, active_manifest, is_root)?;
+        let res = self.load_package_files(dir, &files, pkg_id, &stem, mode, active_manifest, is_root);
         self.loading.remove(&key);
+        self.loading_stack.pop();
+        let exp = res?;
         self.visited.insert(key, exp.clone());
         Ok(exp)
     }
@@ -76,14 +106,21 @@ impl ProjectLoader {
             return Ok(exp.clone());
         }
         if !self.loading.insert(key.clone()) {
-            return Ok(PackageExports::default());
+            // Direct self-import of the currently loading directory (e.g. `std/proof` importing
+            // `std.proof` from a sibling/test file) is a harmless no-op; multi-package cycles
+            // (`A -> B -> A`) fail closed with the exact dependency chain.
+            if self.loading_stack.last() == Some(&key) {
+                return Ok(PackageExports::default());
+            }
+            return Err(self.format_package_cycle(&key));
         }
+        self.loading_stack.push(key.clone());
         let own_manifest = find_enclosing_manifest(file)?;
         let active_manifest = own_manifest.as_ref().or(manifest);
         let parent = file.parent().unwrap_or_else(|| Path::new("."));
         let pkg_id = self.alloc_package_id();
         let stem = source_file_stem(file);
-        let exp = self.load_package_files(
+        let res = self.load_package_files(
             parent,
             &[file.to_path_buf()],
             pkg_id,
@@ -91,8 +128,10 @@ impl ProjectLoader {
             mode,
             active_manifest,
             is_root,
-        )?;
+        );
         self.loading.remove(&key);
+        self.loading_stack.pop();
+        let exp = res?;
         self.visited.insert(key, exp.clone());
         Ok(exp)
     }
@@ -212,6 +251,27 @@ impl ProjectLoader {
             });
         }
 
+        // Phase 1a: expand self-contained package-local `comptime { ... }` item generators BEFORE
+        // indexing `PackageExports` so cross-module callers see comptime-generated `pub` items!
+        if parsed_files.iter().any(|pf| {
+            pf.items
+                .iter()
+                .any(|it| matches!(it, Item::ComptimeBlock(_) | Item::MacroCall { .. }))
+        }) {
+            let pkg_ctx_items: Vec<Item> = parsed_files
+                .iter()
+                .flat_map(|pf| {
+                    pf.items
+                        .iter()
+                        .filter(|it| !matches!(it, Item::ComptimeBlock(_) | Item::MacroCall { .. }))
+                        .cloned()
+                })
+                .collect();
+            for pf in &mut parsed_files {
+                taut_syntax::expand_local_comptime_blocks(&mut pf.items, &pkg_ctx_items);
+            }
+        }
+
         // Phase 1b: pre-index sibling files within this directory package so `import sibling`
         // resolves directly to the sibling's exports without re-entering `load_single_file`.
         let mut sibling_file_exports: BTreeMap<PathBuf, PackageExports> = BTreeMap::new();
@@ -257,6 +317,21 @@ impl ProjectLoader {
                         } else if is_pub_pkg {
                             sexp.pkg_symbols.insert(nm.to_string(), nm.to_string());
                             sexp.pub_symbol_pkgs.entry(nm.to_string()).or_default().insert(pkg_id);
+                        }
+                    }
+                    if let Item::Enum(e) = item {
+                        if (e.is_pub || e.is_pub_pkg) && !pf.is_test {
+                            for v in &e.variants {
+                                let qual = format!("{}.{}", e.name, v.name);
+                                sexp.all_symbols.insert(v.name.clone());
+                                if e.is_pub {
+                                    sexp.pub_symbols.entry(v.name.clone()).or_insert(qual);
+                                    sexp.pub_symbol_pkgs.entry(v.name.clone()).or_default().insert(pkg_id);
+                                } else {
+                                    sexp.pkg_symbols.entry(v.name.clone()).or_insert(qual);
+                                    sexp.pub_symbol_pkgs.entry(v.name.clone()).or_default().insert(pkg_id);
+                                }
+                            }
                         }
                     }
                 }
@@ -1075,9 +1150,21 @@ impl ProjectLoader {
                         if e.is_pub && !pf.is_test {
                             exports.pub_symbols.insert(e.name.clone(), e.name.clone());
                             exports.pub_symbol_pkgs.entry(e.name.clone()).or_default().insert(pkg_id);
+                            for v in &e.variants {
+                                let qual = format!("{}.{}", e.name, v.name);
+                                exports.all_symbols.insert(v.name.clone());
+                                exports.pub_symbols.entry(v.name.clone()).or_insert(qual);
+                                exports.pub_symbol_pkgs.entry(v.name.clone()).or_default().insert(pkg_id);
+                            }
                         } else if e.is_pub_pkg && !pf.is_test {
                             exports.pkg_symbols.insert(e.name.clone(), e.name.clone());
                             exports.pub_symbol_pkgs.entry(e.name.clone()).or_default().insert(pkg_id);
+                            for v in &e.variants {
+                                let qual = format!("{}.{}", e.name, v.name);
+                                exports.all_symbols.insert(v.name.clone());
+                                exports.pkg_symbols.entry(v.name.clone()).or_insert(qual);
+                                exports.pub_symbol_pkgs.entry(v.name.clone()).or_default().insert(pkg_id);
+                            }
                         }
                     }
                     Item::Bitfield(b) => {

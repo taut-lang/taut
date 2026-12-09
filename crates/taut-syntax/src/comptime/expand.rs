@@ -1,5 +1,76 @@
 use super::*;
 
+/// Stage-1 package-local expansion of self-contained top-level `comptime { ... }` blocks and
+/// top-level `macro!(...)` calls BEFORE `taut-pkg` collects `PackageExports`. Any block/macro
+/// depending on cross-package imports that are not yet merged is left untouched for full
+/// `expand_comptime_and_macros` after all packages are linked.
+pub fn expand_local_comptime_blocks(file_items: &mut Vec<Item>, sibling_items: &[Item]) {
+    let has_top_ct = file_items
+        .iter()
+        .any(|i| matches!(i, Item::ComptimeBlock(_) | Item::MacroCall { .. }));
+    if !has_top_ct {
+        return;
+    }
+    for _round in 0..4 {
+        if !file_items
+            .iter()
+            .any(|i| matches!(i, Item::ComptimeBlock(_) | Item::MacroCall { .. }))
+        {
+            break;
+        }
+        let mut combined = Vec::with_capacity(sibling_items.len() + file_items.len());
+        combined.extend(sibling_items.iter().cloned());
+        combined.extend(file_items.iter().cloned());
+        let tmp_prog = Program {
+            items: combined,
+            source_files: Vec::new(),
+            file_packages: Vec::new(),
+            file_pkg_roots: Vec::new(),
+            test_file_ids: Vec::new(),
+            file_visibility: Vec::new(),
+            build_config: BTreeMap::new(),
+            comptime_items: Vec::new(),
+            comptime_diagnostics: Vec::new(),
+            comptime_artifacts: BTreeMap::new(),
+            node_provenance: Default::default(),
+        };
+        let ctx = ComptimeContext::from_program(&tmp_prog);
+        let old_items = std::mem::take(file_items);
+        let mut new_items = Vec::with_capacity(old_items.len());
+        let mut expanded_any = false;
+        for item in old_items {
+            match item {
+                Item::ComptimeBlock(blk) => {
+                    let fid = blk.span.file_id;
+                    let mut eval = Evaluator::new(&ctx);
+                    if let Ok(val) = eval.eval_block(&blk)
+                        && !eval.used_whole_program_reflection
+                        && let Ok(generated) = splice_items_from_ctval(&val, fid)
+                    {
+                        new_items.extend(generated);
+                        expanded_any = true;
+                    } else {
+                        new_items.push(Item::ComptimeBlock(blk));
+                    }
+                }
+                Item::MacroCall { name, args, span } => {
+                    if let Ok(Some(generated)) = expand_local_top_level_macro(&ctx, &name, &args, span) {
+                        new_items.extend(generated);
+                        expanded_any = true;
+                    } else {
+                        new_items.push(Item::MacroCall { name, args, span });
+                    }
+                }
+                other => new_items.push(other),
+            }
+        }
+        *file_items = new_items;
+        if !expanded_any {
+            break;
+        }
+    }
+}
+
 /// Expand all top-level `comptime { ... }`, top-level `macro!(...)`, expression-level `comptime { ... }`,
 /// `comptime if`, `comptime for`, and `name!(...)` macro calls across `program`.
 /// Generic `comptime if` / `comptime for` depending on unresolved type parameters are safely
@@ -651,6 +722,29 @@ pub(super) fn unwrap_quote_fragment(mut expr: &Expr) -> &Expr {
         break;
     }
     expr
+}
+
+/// Stage-1 helper for top-level `macro!(...)` calls: returns `Ok(None)` if a `comptime fn`
+/// touches whole-program reflection (`fns_with_attr`, etc.), deferring expansion to Stage-2.
+fn expand_local_top_level_macro(
+    ctx: &ComptimeContext,
+    name: &str,
+    args: &[Expr],
+    span: Span,
+) -> Result<Option<Vec<Item>>, String> {
+    if let Some(fdecl) = ctx.fns.get(name) {
+        let mut eval = Evaluator::new(ctx);
+        let mut ct_args = Vec::new();
+        for a in args {
+            ct_args.push(eval.eval_expr(a)?);
+        }
+        let val = eval.call_fn(fdecl, ct_args)?;
+        if eval.used_whole_program_reflection {
+            return Ok(None);
+        }
+        return splice_items_from_ctval(&val, span.file_id).map(Some);
+    }
+    expand_top_level_macro(ctx, name, args, span).map(Some)
 }
 
 pub(super) fn expand_top_level_macro(

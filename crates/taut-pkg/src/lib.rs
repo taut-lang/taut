@@ -652,6 +652,7 @@ pub(crate) struct ProjectLoader {
     /// imported from `std/gpu/tensor.taut` while `std/nn/` is loading) still resolve cleanly!
     pub(crate) file_exports: BTreeMap<PathBuf, PackageExports>,
     pub(crate) loading: BTreeSet<PackageKey>,
+    pub(crate) loading_stack: Vec<PackageKey>,
     pub(crate) loaded_files: BTreeSet<PathBuf>,
     pub(crate) source_files: Vec<String>,
     pub(crate) file_packages: Vec<u32>,
@@ -740,6 +741,7 @@ pub fn load_package_with_overlays(
         visited: BTreeMap::new(),
         file_exports: BTreeMap::new(),
         loading: BTreeSet::new(),
+        loading_stack: Vec::new(),
         loaded_files: BTreeSet::new(),
         source_files: vec!["<inline>".to_string()],
         file_packages: vec![0],
@@ -766,18 +768,38 @@ pub fn load_package_with_overlays(
     } else {
         let canon = fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
         let parent = canon.parent().unwrap_or_else(|| Path::new("."));
+        // If the user explicitly passed a `*_test.taut` file (e.g. `taut check main_test.taut`),
+        // automatically include test files so the explicitly requested file is NEVER silently skipped!
+        let is_explicit_test_file = is_test_source_file(&canon);
+        let eff_mode = if is_explicit_test_file {
+            LoadMode::Test
+        } else {
+            mode
+        };
         // If this file sits inside a `taut.toml`-governed package directory (or is a `*_test.taut`
         // file in a directory with sibling production `.taut` files), load the whole package directory
         // so sibling files share private declarations (Loom directory-as-package semantics!).
+        let is_virtual_overlay = loader.file_overlays.contains_key(&canon) && !canon.exists();
         let has_manifest_in_parent = manifest.is_some();
-        let is_test_entry = mode == LoadMode::Test && is_test_source_file(&canon);
+        // Only treat an explicit `*_test.taut` outside a `taut.toml` package as a directory-package
+        // test entry when the caller explicitly requested `LoadMode::Test` (e.g. `taut test foo_test.taut`).
+        // Standalone test-named examples (e.g. `examples/systems_test.taut`) remain single-file entries
+        // under `taut check` / `taut build` so they do not merge unrelated sibling examples.
+        let is_test_entry = mode == LoadMode::Test && is_explicit_test_file && !is_virtual_overlay;
         let is_standalone_md = taut_syntax::literate::is_markdown_path(&canon)
             && !taut_syntax::literate::is_literate_module_path(&canon);
-        if !is_standalone_md && (has_manifest_in_parent || is_test_entry) {
+        if !is_standalone_md && !is_virtual_overlay && (has_manifest_in_parent || is_test_entry) {
             let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-            loader.load_dir_package(&parent_canon, mode, manifest.as_ref(), true)?;
+            loader.load_dir_package(&parent_canon, eff_mode, manifest.as_ref(), true)?;
         } else {
-            loader.load_single_file(&canon, mode, manifest.as_ref(), true)?;
+            loader.load_single_file(&canon, eff_mode, manifest.as_ref(), true)?;
+        }
+        // Fail-closed guard: an explicitly requested source file must never be silently omitted.
+        if !is_standalone_md && !loader.loaded_files.contains(&canon) {
+            return Err(format!(
+                "explicitly requested file `{}` was not loaded by package loader",
+                canon.display()
+            ));
         }
     }
 
@@ -1282,6 +1304,79 @@ git = "https://oauth2:glpat-secret999@gitlab.example.com/team/priv.git"
             err_pin.contains("taut_version") && err_pin.contains("0.2.0"),
             "unexpected taut_version error: {}",
             err_pin
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn round5_a1_explicit_test_file_a2_cross_module_comptime_and_b2_cycle_error() {
+        let pid = std::process::id();
+        let tmp = std::env::temp_dir().join(format!("taut_round5_pkg_{}", pid));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A1: explicit `*_test.taut` inside a `taut.toml`-governed package MUST be loaded (never skipped!).
+        let a1 = tmp.join("a1_pkg");
+        std::fs::create_dir_all(&a1).unwrap();
+        std::fs::write(a1.join("taut.toml"), "[package]\nname = \"a1_pkg\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(a1.join("main.taut"), "pub fn ok() Int { 1 }\n").unwrap();
+        std::fs::write(
+            a1.join("main_test.taut"),
+            "@test fn broken_test() { assert missing_fn_xyz() == 1 }\n",
+        )
+        .unwrap();
+        let prog_a1 = load_program_with_imports(&a1.join("main_test.taut"))
+            .expect("explicit main_test.taut must load");
+        assert!(
+            prog_a1.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "broken_test")),
+            "explicitly passed main_test.taut MUST NOT be silently skipped under taut.toml!"
+        );
+
+        // A2: cross-module `comptime { ... }` generated `pub` functions MUST be visible to importers!
+        let a2 = tmp.join("a2_pkg");
+        std::fs::create_dir_all(a2.join("gen")).unwrap();
+        std::fs::write(a2.join("taut.toml"), "[package]\nname = \"a2_pkg\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(
+            a2.join("gen/enc.taut"),
+            r#"
+comptime fn emit_enc() Any {
+    quote items {
+        pub pure fn enc_add(a Int, b Int) Int {
+            a + b
+        }
+    }
+}
+comptime { emit_enc() }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            a2.join("main.taut"),
+            "import gen\npub fn main() Int { gen.enc_add(20, 22) }\n",
+        )
+        .unwrap();
+        let prog_a2 = load_program_with_imports(&a2.join("main.taut"))
+            .expect("cross-module comptime-generated pub fn must load cleanly");
+        assert!(
+            prog_a2.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "enc_add")),
+            "comptime-generated `enc_add` must be present and exported across modules"
+        );
+
+        // B2: circular package dependency MUST report explicit cycle chain instead of silent empty exports!
+        let b2 = tmp.join("b2_pkg");
+        std::fs::create_dir_all(b2.join("alpha")).unwrap();
+        std::fs::create_dir_all(b2.join("beta")).unwrap();
+        std::fs::write(b2.join("taut.toml"), "[package]\nname = \"b2_pkg\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(b2.join("alpha/a.taut"), "import beta\npub fn fa() Int { beta.fb() }\n").unwrap();
+        std::fs::write(b2.join("beta/b.taut"), "import alpha\npub fn fb() Int { alpha.fa() }\n").unwrap();
+        let err_cycle = load_program_with_imports(&b2.join("alpha/a.taut"))
+            .expect_err("circular package dependency must fail closed");
+        assert!(
+            err_cycle.contains("circular package dependency:")
+                && err_cycle.contains("alpha")
+                && err_cycle.contains("beta"),
+            "expected explicit circular package dependency chain, got: {}",
+            err_cycle
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

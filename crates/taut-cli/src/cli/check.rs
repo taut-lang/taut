@@ -23,6 +23,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let profile_compile = args.iter().any(|a| a == "--profile-compile");
     let verbose_std = args.iter().any(|a| a == "--verbose-std");
     let workspace_mode = args.iter().any(|a| a == "--workspace");
+    let include_tests = args.iter().any(|a| a == "--tests");
     let mir_verify_mode = args.iter().any(|a| a == "--mir-verify")
         || std::env::var("TAUT_MIR_VERIFY").as_deref() == Ok("1");
     let strict_overflow_mode = args.iter().any(|a| a == "--strict-overflow")
@@ -46,7 +47,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 format = args[i + 1].clone();
                 i += 2;
             }
-            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--workspace" | "--mir-verify" | "--strict-overflow" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
                 i += 1;
@@ -111,13 +112,17 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         return if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let Some(file) = files.first().copied() else {
-        eprintln!("usage: taut check <file.taut|pkg_dir>... [--workspace] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
+        eprintln!("usage: taut check <file.taut|pkg_dir>... [--tests] [--workspace] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
         return ExitCode::from(2);
     };
 
     let t_total = std::time::Instant::now();
     let t_load = std::time::Instant::now();
-    let prog = match load_and_parse(file) {
+    let prog = match if include_tests {
+        taut_pkg::load_program_for_test(Path::new(file))
+    } else {
+        load_and_parse(file)
+    } {
         Ok(p) => p,
         Err(e) => {
             eprintln!("error: {}", e);

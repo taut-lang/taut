@@ -911,6 +911,18 @@ impl<'a> LlvmFnGen<'a> {
         Ok(out)
     }
 
+    fn resolve_enum_tag(&self, name: &str) -> Option<i64> {
+        if let Some(&t) = self.enum_tags.get(name) {
+            return Some(t);
+        }
+        if let Some(leaf) = name.rsplit('.').next() {
+            if let Some(&t) = self.enum_tags.get(leaf) {
+                return Some(t);
+            }
+        }
+        None
+    }
+
     pub(super) fn emit_pattern_check(
         &mut self,
         val: &str,
@@ -1067,9 +1079,8 @@ impl<'a> LlvmFnGen<'a> {
                 Ok(())
             }
             Pattern::Variant { name, binding, .. } => {
-                let t = *self
-                    .enum_tags
-                    .get(name)
+                let t = self
+                    .resolve_enum_tag(name)
                     .ok_or_else(|| format!("unknown variant `{}` in LLVM match", name))?;
                 let tg = self.fresh_tmp();
                 let eq = self.fresh_tmp();
@@ -1092,9 +1103,8 @@ impl<'a> LlvmFnGen<'a> {
                 Ok(())
             }
             Pattern::VariantMulti { name, patterns, .. } => {
-                let t = *self
-                    .enum_tags
-                    .get(name)
+                let t = self
+                    .resolve_enum_tag(name)
                     .ok_or_else(|| format!("unknown variant `{}` in LLVM match", name))?;
                 let tg = self.fresh_tmp();
                 let eq = self.fresh_tmp();
@@ -1539,7 +1549,7 @@ impl<'a> LlvmFnGen<'a> {
                         binding: None,
                         ..
                     } => {
-                        let Some(&tag) = self.enum_tags.get(name) else {
+                        let Some(tag) = self.resolve_enum_tag(name) else {
                             return Ok(None);
                         };
                         has_unit_variant = true;
