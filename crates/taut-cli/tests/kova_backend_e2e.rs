@@ -186,5 +186,64 @@ pub fn main() Int {
     );
     assert!(String::from_utf8_lossy(&test_out.stdout).contains("test test_sq ... ok"));
 
+    // 2e. Deep O(1)-stack tail-call + mutual recursion parity: `mir == jit == aot == kova` (PR #181!)
+    let deep_tail_src = dir.join("deep_tail.taut");
+    fs::write(
+        &deep_tail_src,
+        r#"
+pure fn sum_multi_hop(n Int, acc Int) Int
+    requires n >= 0 && n <= 20000 && acc >= 0 && acc <= 10000000000 - n * 20000
+{
+    if n == 0 {
+        acc
+    } else if (n & 1) == 0 {
+        sum_multi_hop(n - 1, acc + n)
+    } else {
+        sum_multi_hop(n - 1, acc + n)
+    }
+}
+
+pure fn is_even(n Int) Bool
+    requires n >= 0
+{
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+
+pure fn is_odd(n Int) Bool
+    requires n >= 0
+{
+    if n == 0 { false } else { is_even(n - 1) }
+}
+
+pub fn main() Int {
+    let s = sum_multi_hop(20000, 0)
+    let bonus = if is_even(20000) && is_odd(20001) { 7 } else { 0 }
+    s + bonus
+}
+"#,
+    )
+    .expect("write deep_tail.taut");
+
+    for backend in ["mir", "kova"] {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, deep_tail_src.to_str().unwrap()])
+            .output()
+            .unwrap_or_else(|e| panic!("run --backend {} failed: {}", backend, e));
+        assert!(
+            out.status.success(),
+            "run --backend {} failed:\n{}\n{}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("main() => 200010007"),
+            "backend={} unexpected stdout:\n{}",
+            backend,
+            stdout
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }

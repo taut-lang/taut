@@ -305,6 +305,60 @@ fn reachable_block_ids(f: &MirFunction) -> BTreeSet<BlockId> {
     visited
 }
 
+fn is_kir_tailcall_chain(
+    bb: &BasicBlock,
+    call_idx: usize,
+    dst: MirVal,
+    caller_ret: KirRet,
+    blk_by_id: &BTreeMap<BlockId, &BasicBlock>,
+) -> bool {
+    // Allow trailing no-op `RcMove` instructions after the tail call
+    if bb.insts[call_idx + 1..]
+        .iter()
+        .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+    {
+        return false;
+    }
+    let mut tracked = Some(dst);
+    let mut cur_term = &bb.term;
+    for _ in 0..8 {
+        match cur_term {
+            MirTerminator::Return(Some(rv)) => {
+                return match caller_ret {
+                    KirRet::Void => true,
+                    KirRet::Scalar(_) => tracked == Some(*rv),
+                };
+            }
+            MirTerminator::Return(None) => return caller_ret == KirRet::Void,
+            MirTerminator::Jump { target, args } => {
+                let Some(next_bb) = blk_by_id.get(target) else {
+                    return false;
+                };
+                if next_bb
+                    .insts
+                    .iter()
+                    .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+                {
+                    return false;
+                }
+                if args.len() != next_bb.params.len() {
+                    return false;
+                }
+                if let Some(tv) = tracked {
+                    if let Some(pos) = args.iter().position(|a| *a == tv) {
+                        tracked = Some(next_bb.params[pos].val);
+                    } else {
+                        tracked = None;
+                    }
+                }
+                cur_term = &next_bb.term;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn reg_name(v: MirVal) -> String {
     format!("%m{}", v.0)
 }
@@ -451,53 +505,26 @@ pub fn emit_kir_from_mir(
                 .collect();
             let _ = writeln!(body_out, "{}({}):", blk_label(bb.id), bparams.join(", "));
 
-            // Detect tail-call opportunity on the final instruction of this block
-            // (both direct `call; ret` and `if/else` merge-trampoline `call; jmp merge(%dst)` where `merge(%x): ret %x`!)
-            let tailcall_last = if let Some(MirInst::Call { dst, callee, .. }) = bb.insts.last() {
-                if let Some(csig) = sigs.get(callee) {
-                    if csig.ret == sig.ret {
-                        match (&bb.term, sig.ret) {
-                            (MirTerminator::Return(Some(rv)), KirRet::Scalar(_)) => rv == dst,
-                            (MirTerminator::Return(None), KirRet::Void) => true,
-                            (MirTerminator::Return(Some(_)), KirRet::Void) => true,
-                            (MirTerminator::Jump { target, args }, KirRet::Scalar(_))
-                                if args.len() == 1 && args[0] == *dst =>
-                            {
-                                blk_by_id.get(target).is_some_and(|tb| {
-                                    tb.insts.is_empty()
-                                        && tb.params.len() == 1
-                                        && matches!(
-                                            tb.term,
-                                            MirTerminator::Return(Some(rv)) if rv == tb.params[0].val
-                                        )
-                                })
-                            }
-                            (MirTerminator::Jump { target, args }, KirRet::Void)
-                                if args.is_empty() =>
-                            {
-                                blk_by_id.get(target).is_some_and(|tb| {
-                                    tb.insts.is_empty()
-                                        && tb.params.is_empty()
-                                        && matches!(tb.term, MirTerminator::Return(_))
-                                })
-                            }
-                            _ => false,
-                        }
+            // Detect tail-call opportunity (direct `call; ret` or multi-hop `if/else/match` forwarding chain!)
+            let tailcall_idx: Option<usize> = bb
+                .insts
+                .iter()
+                .rposition(|inst| !matches!(inst, MirInst::RcMove { .. }))
+                .filter(|&idx| {
+                    if let MirInst::Call { dst, callee, .. } = &bb.insts[idx] {
+                        sigs.get(callee).is_some_and(|csig| {
+                            csig.ret == sig.ret
+                                && is_kir_tailcall_chain(bb, idx, *dst, sig.ret, &blk_by_id)
+                        })
                     } else {
                         false
                     }
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
+                });
 
-            let inst_count = bb.insts.len();
             let mut emitted_tail = false;
 
             for (ii, inst) in bb.insts.iter().enumerate() {
-                if tailcall_last && ii + 1 == inst_count {
+                if tailcall_idx == Some(ii) {
                     if let MirInst::Call { callee, args, .. } = inst {
                         let csig = &sigs[callee];
                         let arg_s: Vec<String> = args.iter().map(|a| reg_name(*a)).collect();
