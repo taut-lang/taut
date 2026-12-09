@@ -816,7 +816,15 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     self.builder.seal_block(fail_blk);
                     let line_val = self.builder.ins().iconst(types::I64, span.line as i64);
                     self.call_rt_1_void(self.rt.assert_fail, line_val);
-                    self.builder.ins().jump(cont_blk, &[]);
+                    // Cleanly unwind all live RC scopes & trace frame immediately so post-assert
+                    // statements never execute and `live_objects == 0` holds on failure.
+                    self.emit_cleanup_temp_scopes_from(0);
+                    self.emit_cleanup_scopes_from(0, None);
+                    if self.trace_active {
+                        self.call_rt_0_void(self.rt.trace_pop);
+                    }
+                    let ret_zero = self.builder.ins().iconst(types::I64, 0);
+                    self.builder.ins().return_(&[ret_zero]);
                     self.builder.switch_to_block(cont_blk);
                     self.builder.seal_block(cont_blk);
                 }

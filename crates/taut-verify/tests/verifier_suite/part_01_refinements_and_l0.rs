@@ -417,7 +417,44 @@ impl StateMachine for TargetedFaults {
         assert_eq!(rt_rep.cases[1].fault_traversed, Some(true));
         assert!(check_program(&rt_prog).ok);
 
-        // 5. MIR-aligned wrapping integer arithmetic (NOT saturating!): i64::MAX + 1 wraps to negative!
+        // 5a. D-08 checked integer arithmetic: `i64::MAX + 1` deterministically traps in MIR eval
+        //     and model checking fails closed (`Unknown`) instead of silently wrapping.
+        let checked_overflow_src = r#"
+import std.verify
+pub enum WrapEv { Wrap }
+pub enum WrapRej { Done }
+pub record CheckedArith { x Int }
+pub pure fn init_checked() CheckedArith { CheckedArith { x = 9223372036854775807 } }
+pub pure fn checked_evs(s CheckedArith) List[WrapEv] { [Wrap] }
+pub pure fn non_neg_checked(s CheckedArith) Bool { s.x >= 0 }
+@verify.model_check(name = "checked_overflow", init = init_checked, events = checked_evs, invariants = [non_neg_checked], max_states = 16)
+impl StateMachine for CheckedArith {
+    type Event = WrapEv
+    type Rejection = WrapRej
+    pub pure fn step(self, ev WrapEv) Result[CheckedArith, WrapRej] {
+        match ev { Wrap => if self.x > 0 { Ok(CheckedArith { x = self.x + 1 }) } else { Err(Done) } }
+    }
+}
+"#;
+        let checked_prog = parse(checked_overflow_src).unwrap();
+        let checked_rep = check_program_protocols(&checked_prog);
+        assert!(
+            !checked_rep.ok,
+            "D-08 checked overflow trap in StateMachine::step must fail closed"
+        );
+        assert_eq!(checked_rep.cases[0].verdict, ModelCheckVerdict::Unknown);
+        assert!(
+            checked_rep.cases[0]
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("TAUT INTEGER OVERFLOW TRAP"),
+            "expected D-08 overflow trap diagnostic, got: {:?}",
+            checked_rep.cases[0].reason
+        );
+
+        // 5b. Explicit D-08 wrapping arithmetic (`wrapping_add`): `i64::MAX.wrapping_add(1)` wraps
+        //     to `i64::MIN` (NOT saturating) and yields a concrete counterexample violating `non_neg`.
         let wrap_src = r#"
 import std.verify
 pub enum WrapEv { Wrap }
@@ -431,13 +468,13 @@ impl StateMachine for WrappingArith {
     type Event = WrapEv
     type Rejection = WrapRej
     pub pure fn step(self, ev WrapEv) Result[WrappingArith, WrapRej] {
-        match ev { Wrap => if self.x > 0 { Ok(WrappingArith { x = self.x + 1 }) } else { Err(Done) } }
+        match ev { Wrap => if self.x > 0 { Ok(WrappingArith { x = self.x.wrapping_add(1) }) } else { Err(Done) } }
     }
 }
 "#;
         let wrap_prog = parse(wrap_src).unwrap();
         let wrap_rep = check_program_protocols(&wrap_prog);
-        assert!(!wrap_rep.ok, "wrapping overflow to i64::MIN must violate NonNeg");
+        assert!(!wrap_rep.ok, "explicit wrapping_add overflow to i64::MIN must violate NonNeg");
         assert_eq!(wrap_rep.cases[0].verdict, ModelCheckVerdict::CounterexampleFound);
     }
 

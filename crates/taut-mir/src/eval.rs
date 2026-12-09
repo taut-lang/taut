@@ -276,16 +276,27 @@ pub fn eval_mir_fn(
 /// Evaluates `fn_name(args)` on `MirProgram`, capturing any stdout lines emitted via
 /// `print`, `sys_write_stdout`, or `sys_write_stderr` (used by the browser WASM playground
 /// and MIR execution tests).
+/// Evaluates `fn_name` in MIR and returns BOTH the result AND all `print(...)` lines
+/// produced prior to normal return or runtime trap (preserving pre-trap observable stdout parity).
+pub fn eval_mir_fn_with_output_or_err(
+    prog: &MirProgram,
+    fn_name: &str,
+    args: &[MirValue],
+) -> (Result<MirValue, String>, Vec<String>) {
+    let mut steps_left = 1_000_000usize;
+    let mut output = Vec::new();
+    let mut bufs: Vec<Vec<u8>> = Vec::new();
+    let res = eval_mir_fn_bounded(prog, fn_name, args, &mut steps_left, &mut output, &mut bufs);
+    (res, output)
+}
+
 pub fn eval_mir_fn_with_output(
     prog: &MirProgram,
     fn_name: &str,
     args: &[MirValue],
 ) -> Result<(MirValue, Vec<String>), String> {
-    let mut steps_left = 1_000_000usize;
-    let mut output = Vec::new();
-    let mut bufs: Vec<Vec<u8>> = Vec::new();
-    let val = eval_mir_fn_bounded(prog, fn_name, args, &mut steps_left, &mut output, &mut bufs)?;
-    Ok((val, output))
+    let (res, output) = eval_mir_fn_with_output_or_err(prog, fn_name, args);
+    Ok((res?, output))
 }
 
 fn eval_mir_fn_bounded(
@@ -2230,6 +2241,24 @@ fn eval_method_call(
                 let k = (args[0].as_i64()? as u32) & 63;
                 Ok((MirValue::Int((n as u64).rotate_right(k) as i64), None))
             }
+            "wrapping_add" if args.len() == 1 => {
+                Ok((MirValue::Int(n.wrapping_add(args[0].as_i64()?)), None))
+            }
+            "wrapping_sub" if args.len() == 1 => {
+                Ok((MirValue::Int(n.wrapping_sub(args[0].as_i64()?)), None))
+            }
+            "wrapping_mul" if args.len() == 1 => {
+                Ok((MirValue::Int(n.wrapping_mul(args[0].as_i64()?)), None))
+            }
+            "saturating_add" if args.len() == 1 => {
+                Ok((MirValue::Int(n.saturating_add(args[0].as_i64()?)), None))
+            }
+            "saturating_sub" if args.len() == 1 => {
+                Ok((MirValue::Int(n.saturating_sub(args[0].as_i64()?)), None))
+            }
+            "saturating_mul" if args.len() == 1 => {
+                Ok((MirValue::Int(n.saturating_mul(args[0].as_i64()?)), None))
+            }
             _ => Err(format!("unsupported method call `.{}` on Int", method)),
         },
         MirValue::Float(x) => match method {
@@ -2491,33 +2520,42 @@ fn eval_method_call(
 
 fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirValue, String> {
     match (op, lhs, rhs) {
-        ("Add", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a.wrapping_add(b))),
-        ("Sub", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a.wrapping_sub(b))),
-        ("Mul", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a.wrapping_mul(b))),
+        ("Add", MirValue::Int(a), MirValue::Int(b)) => a
+            .checked_add(b)
+            .map(MirValue::Int)
+            .ok_or_else(|| format!("TAUT INTEGER OVERFLOW TRAP: signed 64-bit addition overflow ({} + {})", a, b)),
+        ("Sub", MirValue::Int(a), MirValue::Int(b)) => a
+            .checked_sub(b)
+            .map(MirValue::Int)
+            .ok_or_else(|| format!("TAUT INTEGER OVERFLOW TRAP: signed 64-bit subtraction overflow ({} - {})", a, b)),
+        ("Mul", MirValue::Int(a), MirValue::Int(b)) => a
+            .checked_mul(b)
+            .map(MirValue::Int)
+            .ok_or_else(|| format!("TAUT INTEGER OVERFLOW TRAP: signed 64-bit multiplication overflow ({} * {})", a, b)),
         ("Div", MirValue::Int(a), MirValue::Int(b)) => {
             if b == 0 || (a == i64::MIN && b == -1) {
-                Err(format!("invalid integer division {} / {} in MIR evaluator", a, b))
+                Err(format!("TAUT INTEGER OVERFLOW TRAP: invalid integer division {} / {} in MIR evaluator", a, b))
             } else {
                 Ok(MirValue::Int(a.wrapping_div(b)))
             }
         }
         ("UDiv", MirValue::Int(a), MirValue::Int(b)) => {
             if b == 0 {
-                Err(format!("invalid unsigned 64-bit division {} / 0 in MIR evaluator", a as u64))
+                Err(format!("TAUT INTEGER OVERFLOW TRAP: invalid unsigned 64-bit division {} / 0 in MIR evaluator", a as u64))
             } else {
                 Ok(MirValue::Int(((a as u64) / (b as u64)) as i64))
             }
         }
         ("Mod", MirValue::Int(a), MirValue::Int(b)) => {
             if b == 0 || (a == i64::MIN && b == -1) {
-                Err(format!("invalid integer modulo {} % {} in MIR evaluator", a, b))
+                Err(format!("TAUT INTEGER OVERFLOW TRAP: invalid integer modulo {} % {} in MIR evaluator", a, b))
             } else {
                 Ok(MirValue::Int(a.wrapping_rem(b)))
             }
         }
         ("UMod", MirValue::Int(a), MirValue::Int(b)) => {
             if b == 0 {
-                Err(format!("invalid unsigned 64-bit modulo {} % 0 in MIR evaluator", a as u64))
+                Err(format!("TAUT INTEGER OVERFLOW TRAP: invalid unsigned 64-bit modulo {} % 0 in MIR evaluator", a as u64))
             } else {
                 Ok(MirValue::Int(((a as u64) % (b as u64)) as i64))
             }
@@ -2525,10 +2563,26 @@ fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirValue, String
         ("BitAnd", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a & b)),
         ("BitOr", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a | b)),
         ("BitXor", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a ^ b)),
-        ("Shl", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a.wrapping_shl(b as u32))),
-        ("Shr", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Int(a.wrapping_shr(b as u32))),
+        ("Shl", MirValue::Int(a), MirValue::Int(b)) => {
+            if !(0..64).contains(&b) {
+                Err(format!("TAUT INTEGER OVERFLOW TRAP: shift amount {} out of range 0..64 in MIR evaluator", b))
+            } else {
+                Ok(MirValue::Int(a.wrapping_shl(b as u32)))
+            }
+        }
+        ("Shr", MirValue::Int(a), MirValue::Int(b)) => {
+            if !(0..64).contains(&b) {
+                Err(format!("TAUT INTEGER OVERFLOW TRAP: shift amount {} out of range 0..64 in MIR evaluator", b))
+            } else {
+                Ok(MirValue::Int(a.wrapping_shr(b as u32)))
+            }
+        }
         ("UShr", MirValue::Int(a), MirValue::Int(b)) => {
-            Ok(MirValue::Int(((a as u64).wrapping_shr(b as u32)) as i64))
+            if !(0..64).contains(&b) {
+                Err(format!("TAUT INTEGER OVERFLOW TRAP: unsigned shift amount {} out of range 0..64 in MIR evaluator", b))
+            } else {
+                Ok(MirValue::Int(((a as u64).wrapping_shr(b as u32)) as i64))
+            }
         }
         ("Lt", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool(a < b)),
         ("Le", MirValue::Int(a), MirValue::Int(b)) => Ok(MirValue::Bool(a <= b)),

@@ -81,11 +81,12 @@ fn run_via_mir(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
         report.proofs.len(),
         mir.functions.len()
     );
-    match taut_mir::eval_mir_fn_with_output(&mir, "main", &[]) {
-        Ok((val, lines)) => {
-            for line in lines {
-                println!("{}", line);
-            }
+    let (res, lines) = taut_mir::eval_mir_fn_with_output_or_err(&mir, "main", &[]);
+    for line in lines {
+        println!("{}", line);
+    }
+    match res {
+        Ok(val) => {
             println!("main() => {}", format_mir_return_value(&val));
             ExitCode::SUCCESS
         }

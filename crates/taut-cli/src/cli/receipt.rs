@@ -1,0 +1,185 @@
+use std::fs;
+use std::path::Path;
+use std::process::ExitCode;
+use taut_verify::{ReceiptVerdict, VerificationReceipt, diff_receipts, verify_receipt_integrity};
+
+fn load_and_verify_receipt(path: &str) -> Result<VerificationReceipt, String> {
+    let raw = fs::read_to_string(Path::new(path))
+        .map_err(|e| format!("failed to read receipt `{}`: {}", path, e))?;
+    let receipt: VerificationReceipt = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid receipt JSON `{}`: {}", path, e))?;
+    verify_receipt_integrity(&receipt)
+        .map_err(|e| format!("receipt `{}` failed integrity check: {}", path, e))?;
+    Ok(receipt)
+}
+
+pub(crate) fn cmd_receipt(args: &[String]) -> ExitCode {
+    let Some(sub) = args.first().map(|s| s.as_str()) else {
+        eprintln!(
+            "usage:\n  taut receipt inspect <receipt.json> [--verify] [--json]\n  taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]"
+        );
+        return ExitCode::from(2);
+    };
+    match sub {
+        "inspect" => cmd_receipt_inspect(&args[1..]),
+        "diff" => cmd_receipt_diff(&args[1..]),
+        other => {
+            eprintln!("unknown `taut receipt` subcommand `{}` (expected `inspect` or `diff`)", other);
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn cmd_receipt_inspect(args: &[String]) -> ExitCode {
+    let as_json = args.iter().any(|a| a == "--json");
+    let mut path: Option<&str> = None;
+    for a in args {
+        match a.as_str() {
+            "--json" | "--verify" => {}
+            s if !s.starts_with('-') && path.is_none() => path = Some(s),
+            other => {
+                eprintln!("unknown option `{}` for `taut receipt inspect`", other);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(p) = path else {
+        eprintln!("usage: taut receipt inspect <receipt.json> [--verify] [--json]");
+        return ExitCode::from(2);
+    };
+    let receipt = match load_and_verify_receipt(p) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("FAIL  {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+    } else {
+        println!(
+            "RECEIPT OK  target={}  verdict={:?}  schema={}  sha256={}",
+            receipt.target,
+            receipt.verdict,
+            receipt.format,
+            &receipt.receipt_sha256[..16.min(receipt.receipt_sha256.len())]
+        );
+        println!(
+            "  proofs: {} L0-fast, {} L1-Z3 (total {}, diagnostics={}, cache_hit={})",
+            receipt.proof_summary.l0_fast,
+            receipt.proof_summary.l1_smt,
+            receipt.proof_summary.total_proofs,
+            receipt.proof_summary.diagnostics_count,
+            receipt.proof_summary.disk_cache_hit,
+        );
+        println!(
+            "  spec_surface: {} item(s) (sha256={})",
+            receipt.spec_surface.len(),
+            &receipt.spec_surface_sha256[..16.min(receipt.spec_surface_sha256.len())]
+        );
+        println!(
+            "  assumptions:  {} entry(s) (sha256={})",
+            receipt.assumptions.len(),
+            &receipt.assumptions_sha256[..16.min(receipt.assumptions_sha256.len())]
+        );
+        for a in &receipt.assumptions {
+            let scope = if a.transitive { "transitive" } else { "direct" };
+            println!("    - [{} / {}] {} -> {}: {}", a.kind, scope, a.symbol, a.target_symbol, a.detail);
+        }
+        if !receipt.taint_reasons.is_empty() {
+            println!("  taint_reasons: {}", receipt.taint_reasons.join(", "));
+        }
+    }
+    if receipt.verdict == ReceiptVerdict::Failed || receipt.verdict == ReceiptVerdict::Tainted {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn cmd_receipt_diff(args: &[String]) -> ExitCode {
+    let as_json = args.iter().any(|a| a == "--json");
+    let fail_on_change = args
+        .iter()
+        .any(|a| a == "--fail-on-spec-or-assumption-change");
+    let mut paths: Vec<&str> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--json" | "--fail-on-spec-or-assumption-change" => {}
+            s if !s.starts_with('-') => paths.push(s),
+            other => {
+                eprintln!("unknown option `{}` for `taut receipt diff`", other);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if paths.len() != 2 {
+        eprintln!("usage: taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]");
+        return ExitCode::from(2);
+    }
+    let old = match load_and_verify_receipt(paths[0]) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("FAIL  {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let new = match load_and_verify_receipt(paths[1]) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("FAIL  {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let diff = diff_receipts(&old, &new);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&diff).unwrap());
+    } else if !diff.review_required {
+        println!(
+            "[BOUNDED-REVIEW-CLEAN] verdict={:?} -> {:?}, {} spec item(s) unchanged, 0 indirect spec-cone changes, 0 assumption changes",
+            diff.old_verdict, diff.new_verdict, diff.unchanged_specs_count
+        );
+    } else {
+        println!(
+            "[REVIEW REQUIRED] verdict={:?} -> {:?} ({} unchanged spec item(s))",
+            diff.old_verdict, diff.new_verdict, diff.unchanged_specs_count
+        );
+        for s in &diff.added_specs {
+            println!("  + added spec: {}", s);
+        }
+        for s in &diff.removed_specs {
+            println!("  - removed spec: {}", s);
+        }
+        for s in &diff.direct_spec_changes {
+            println!("  ~ DIRECT SPEC CHANGE: {}", s);
+        }
+        for ic in &diff.indirect_spec_changes {
+            println!(
+                "  ! INDIRECT SPEC CHANGE: {} ({}) — signature/contracts unchanged, transitive spec cone changed (deps: {})",
+                ic.symbol,
+                ic.kind,
+                ic.new_deps.join(", ")
+            );
+        }
+        for a in &diff.added_assumptions {
+            println!(
+                "  + NEW ASSUMPTION [{}]: {} -> {} ({})",
+                a.kind, a.symbol, a.target_symbol, a.detail
+            );
+        }
+        for a in &diff.removed_assumptions {
+            println!(
+                "  - removed assumption [{}]: {} -> {}",
+                a.kind, a.symbol, a.target_symbol
+            );
+        }
+        for t in &diff.added_taints {
+            println!("  ! NEW TAINT: {}", t);
+        }
+    }
+    if fail_on_change && diff.review_required {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}

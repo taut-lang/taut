@@ -96,6 +96,8 @@ fn run_main() -> ExitCode {
         "targets" => cli::build::cmd_targets(sub_args),
         "build-wasm" => cli::build::cmd_build_wasm(sub_args),
         "verify-proofs" => cli::check::cmd_verify_proofs(sub_args),
+        "receipt" => cli::receipt::cmd_receipt(sub_args),
+        "skill" => cli::skill::cmd_skill(sub_args),
         "audit-completeness" => cli::check::cmd_audit_completeness(sub_args),
         "pkg" => cli::pkg::cmd_pkg(sub_args),
         "cache" => cli::pkg::cmd_cache(sub_args),
@@ -152,6 +154,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --emit-proofs <dir>         Export SMT-LIB2 + minimal-TCB kernel proof bundle\n  \
                --export-lean4 <dir>        Export Lean 4 theorem obligations\n  \
                --emit-repro-test <file>    Emit counterexample regression test on failure\n  \
+               --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (spec cone hash & assumptions)\n  \
                --mir-verify                Run hybrid MIR CFG verifier alongside AST verifier\n  \
                --strict-overflow           Fail closed on unproved signed integer overflows\n  \
                -h, --help                  Print this help message",
@@ -230,6 +233,25 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
              OPTIONS:\n  \
                --solver <kind>             Audit backend (default: auto)\n  \
                -h, --help                  Print this help message",
+        ),
+        "receipt" => Some(
+            "taut receipt — Inspect & diff SHA-256-sealed Verification Receipts (Bounded Two-Surface Review)\n\n\
+             USAGE:\n  \
+               taut receipt inspect <receipt.json> [--verify] [--json]\n  \
+               taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]\n\n\
+             OPTIONS:\n  \
+               --verify                            Verify SHA-256 seal & internal consistency fail-closed\n  \
+               --fail-on-spec-or-assumption-change Exit 1 if any spec cone or assumption changed\n  \
+               --json                              Emit structured JSON output\n  \
+               -h, --help                          Print this help message",
+        ),
+        "skill" => Some(
+            "taut skill — Print built-in authoritative Taut Agent Skills (`SKILL.md`)\n\n\
+             USAGE:\n  \
+               taut skill [list]\n  \
+               taut skill show <name>\n\n\
+             SKILLS:\n  \
+               taut-core, taut-vericoding, taut-metaprogramming, taut-boundary-audit",
         ),
         "modelcheck" => Some(
             "taut modelcheck — Run L2-b protocol safety/liveness checker & TLA+/Quint exporter\n\n\
@@ -349,10 +371,13 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut>... [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
+  taut check <file.taut>... [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
+  taut receipt <inspect|diff> ... [--fail-on-spec-or-assumption-change] [--json]
+                                                  Verify SHA-256 receipt integrity & run two-surface bounded-review diffs
+  taut skill [list|show <name>]                   Print built-in authoritative Taut Agent Skills (`SKILL.md`)
   taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>] [--deep [--seed <u64>] [--cases <N>]]
                                                   Print exhaustive enum×layer & Scalar×Op capability completeness scorecard
   taut run <file.taut> [--backend auto|jit|aot|mir]
