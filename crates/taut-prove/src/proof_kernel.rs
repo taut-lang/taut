@@ -47,6 +47,9 @@ pub enum KernelBvOp {
     BitOr,
     Shl,
     Shr,
+    /// Arithmetic sign-extension of a `w`-bit immediate (`(a << (bits - w)) >> (bits - w)`),
+    /// where `b_lo == b_hi == w` and `1 <= w < bits`, `signed == true`.
+    Sext,
 }
 
 mod serde_i128_str {
@@ -1110,6 +1113,23 @@ fn verify_bv_bounds_unsat(
                 ));
             }
             (a_lo >> (b_hi as u32), a_hi >> (b_lo as u32))
+        }
+        KernelBvOp::Sext => {
+            if !signed || b_lo != b_hi || b_lo < 1 || b_lo >= i128::from(bits) {
+                return Err(format!(
+                    "BvBoundsUnsat Sext requires signed domain and exact width w in [1, {})",
+                    bits
+                ));
+            }
+            let w = b_lo as u32;
+            let half = 1i128 << (w - 1);
+            let sext_lo = -half;
+            let sext_hi = half - 1;
+            if a_lo >= sext_lo && a_hi <= sext_hi {
+                (a_lo, a_hi)
+            } else {
+                (sext_lo, sext_hi)
+            }
         }
     };
 

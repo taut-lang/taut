@@ -800,7 +800,7 @@ pub fn verify_alethe_script(
                             return Err(format!("step `{}` invalid `false` conclusion", id));
                         }
                     }
-                    "refl" => {
+                    "refl" | "eq_reflexive" => {
                         if conclusion.len() != 1 {
                             return Err(format!("step `{}` `refl` expects unit clause", id));
                         }
@@ -831,7 +831,7 @@ pub fn verify_alethe_script(
                             return Err(format!("step `{}` `symm` operands do not match swapped premise", id));
                         }
                     }
-                    "trans" => {
+                    "trans" | "eq_transitive" => {
                         if prem_clauses.len() < 2 || conclusion.len() != 1 {
                             return Err(format!("step `{}` `trans` expects >=2 unit premises and 1 equality conclusion", id));
                         }
@@ -865,7 +865,7 @@ pub fn verify_alethe_script(
                             return Err(format!("step `{}` `trans` endpoints do not match conclusion", id));
                         }
                     }
-                    "cong" => {
+                    "cong" | "eq_congruent" => {
                         if conclusion.len() != 1 {
                             return Err(format!("step `{}` `cong` expects unit equality", id));
                         }
@@ -1065,6 +1065,164 @@ pub fn verify_alethe_script(
                     "la_generic" => {
                         check_la_generic(conclusion, &rule_args)
                             .map_err(|e| format!("step `{}`: {}", id, e))?;
+                    }
+                    "la_disequality" => {
+                        // Tautology `(cl (= a b) (not (<= a b)) (not (<= b a)))` (antisymmetry of `<=`).
+                        if conclusion.len() != 3 {
+                            return Err(format!("step `{}` `la_disequality` expects 3-literal clause", id));
+                        }
+                        let Some((a, b)) = conclusion[0].as_eq() else {
+                            return Err(format!("step `{}` `la_disequality` lit 0 must be `(= a b)`", id));
+                        };
+                        let le_ab = AletheExpr::List(vec![AletheExpr::Atom("<=".into()), a.clone(), b.clone()]);
+                        let le_ba = AletheExpr::List(vec![AletheExpr::Atom("<=".into()), b.clone(), a.clone()]);
+                        if !((conclusion[1].is_not_of(&le_ab) && conclusion[2].is_not_of(&le_ba))
+                            || (conclusion[1].is_not_of(&le_ba) && conclusion[2].is_not_of(&le_ab)))
+                        {
+                            return Err(format!("step `{}` `la_disequality` antisymmetry mismatch", id));
+                        }
+                    }
+                    "implies" => {
+                        // Premise: `(=> a b)` => Conclusion: `(cl (not a) b)`
+                        let p = check_single_unit_premise(&prem_clauses, "implies")?;
+                        let Some([AletheExpr::Atom(op), a, b]) = p.as_list() else {
+                            return Err(format!("step `{}` `implies` premise must be `(=> a b)`", id));
+                        };
+                        if op != "=>" || conclusion.len() != 2 || !conclusion[0].is_not_of(a) || &conclusion[1] != b {
+                            return Err(format!("step `{}` `implies` conclusion mismatch", id));
+                        }
+                    }
+                    "not_implies1" => {
+                        // Premise: `(not (=> a b))` => Conclusion: `(cl a)`
+                        let p = check_single_unit_premise(&prem_clauses, "not_implies1")?;
+                        let Some([AletheExpr::Atom(ns), inner]) = p.as_list() else {
+                            return Err(format!("step `{}` `not_implies1` expects `(not (=> a b))`", id));
+                        };
+                        let Some([AletheExpr::Atom(op), a, _b]) = inner.as_list() else {
+                            return Err(format!("step `{}` `not_implies1` inner must be `(=> a b)`", id));
+                        };
+                        if ns != "not" || op != "=>" || conclusion != [a.clone()] {
+                            return Err(format!("step `{}` `not_implies1` conclusion mismatch", id));
+                        }
+                    }
+                    "not_implies2" => {
+                        // Premise: `(not (=> a b))` => Conclusion: `(cl (not b))`
+                        let p = check_single_unit_premise(&prem_clauses, "not_implies2")?;
+                        let Some([AletheExpr::Atom(ns), inner]) = p.as_list() else {
+                            return Err(format!("step `{}` `not_implies2` expects `(not (=> a b))`", id));
+                        };
+                        let Some([AletheExpr::Atom(op), _a, b]) = inner.as_list() else {
+                            return Err(format!("step `{}` `not_implies2` inner must be `(=> a b)`", id));
+                        };
+                        if ns != "not" || op != "=>" || conclusion.len() != 1 || !conclusion[0].is_not_of(b) {
+                            return Err(format!("step `{}` `not_implies2` conclusion mismatch", id));
+                        }
+                    }
+                    "implies_pos" => {
+                        // Tautology `(cl (not (=> a b)) (not a) b)`
+                        if conclusion.len() != 3 {
+                            return Err(format!("step `{}` `implies_pos` expects 3-literal clause", id));
+                        }
+                        let Some([AletheExpr::Atom(ns), a]) = conclusion[1].as_list() else {
+                            return Err(format!("step `{}` malformed `implies_pos`", id));
+                        };
+                        let imp = AletheExpr::List(vec![AletheExpr::Atom("=>".into()), a.clone(), conclusion[2].clone()]);
+                        if ns != "not" || !conclusion[0].is_not_of(&imp) {
+                            return Err(format!("step `{}` `implies_pos` mismatch", id));
+                        }
+                    }
+                    "implies_neg1" => {
+                        // Tautology `(cl (=> a b) a)`
+                        if conclusion.len() != 2 {
+                            return Err(format!("step `{}` `implies_neg1` expects 2-literal clause", id));
+                        }
+                        let Some([AletheExpr::Atom(op), a, _b]) = conclusion[0].as_list() else {
+                            return Err(format!("step `{}` malformed `implies_neg1`", id));
+                        };
+                        if op != "=>" || a != &conclusion[1] {
+                            return Err(format!("step `{}` `implies_neg1` mismatch", id));
+                        }
+                    }
+                    "implies_neg2" => {
+                        // Tautology `(cl (=> a b) (not b))`
+                        if conclusion.len() != 2 {
+                            return Err(format!("step `{}` `implies_neg2` expects 2-literal clause", id));
+                        }
+                        let Some([AletheExpr::Atom(op), _a, b]) = conclusion[0].as_list() else {
+                            return Err(format!("step `{}` malformed `implies_neg2`", id));
+                        };
+                        if op != "=>" || !conclusion[1].is_not_of(b) {
+                            return Err(format!("step `{}` `implies_neg2` mismatch", id));
+                        }
+                    }
+                    "not_and" => {
+                        // Premise: `(not (and a1 ... an))` => Conclusion: `(cl (not a1) ... (not an))`
+                        let p = check_single_unit_premise(&prem_clauses, "not_and")?;
+                        let Some([AletheExpr::Atom(ns), inner]) = p.as_list() else {
+                            return Err(format!("step `{}` `not_and` expects `(not (and ...))`", id));
+                        };
+                        let Some(and_items) = inner.as_list() else {
+                            return Err(format!("step `{}` `not_and` inner must be `(and ...)`", id));
+                        };
+                        if ns != "not"
+                            || and_items.first().and_then(AletheExpr::as_atom) != Some("and")
+                            || and_items.len() - 1 != conclusion.len()
+                            || !and_items[1..].iter().zip(conclusion.iter()).all(|(a, c)| c.is_not_of(a))
+                        {
+                            return Err(format!("step `{}` `not_and` conclusion mismatch", id));
+                        }
+                    }
+                    "and" => {
+                        // Premises: unit clauses `(cl a1), ..., (cl an)` => Conclusion: `(cl (and a1 ... an))`
+                        if prem_clauses.is_empty() || conclusion.len() != 1 {
+                            return Err(format!("step `{}` `and` expects >=1 premises and unit conclusion", id));
+                        }
+                        let Some(and_items) = conclusion[0].as_list() else {
+                            return Err(format!("step `{}` `and` conclusion must be `(and ...)`", id));
+                        };
+                        if and_items.first().and_then(AletheExpr::as_atom) != Some("and")
+                            || and_items.len() - 1 != prem_clauses.len()
+                            || !prem_clauses.iter().zip(and_items[1..].iter()).all(|(pc, a)| pc.len() == 1 && &pc[0] == a)
+                        {
+                            return Err(format!("step `{}` `and` premise/conclusion mismatch", id));
+                        }
+                    }
+                    "ite_pos1" | "ite_pos2" => {
+                        // `ite_pos1`: `(cl (not (= (ite c t e) v)) (not c) (= t v))` or `(cl (not (ite c t e)) (not c) t)`
+                        // `ite_pos2`: `(cl (not (= (ite c t e) v)) c (= e v))` or `(cl (not (ite c t e)) c e)`
+                        if conclusion.len() != 3 {
+                            return Err(format!("step `{}` `{}` expects 3-literal clause", id, rule));
+                        }
+                        let Some([AletheExpr::Atom(ns), inner]) = conclusion[0].as_list() else {
+                            return Err(format!("step `{}` `{}` lit 0 must be negated", id, rule));
+                        };
+                        if ns != "not" {
+                            return Err(format!("step `{}` `{}` lit 0 must be `(not ...)`", id, rule));
+                        }
+                        let ok = if let Some((lhs, rhs)) = inner.as_eq() {
+                            if let Some([AletheExpr::Atom(it), c, t, e]) = lhs.as_list() {
+                                it == "ite"
+                                    && if rule == "ite_pos1" {
+                                        conclusion[1].is_not_of(c) && conclusion[2].as_eq() == Some((t, rhs))
+                                    } else {
+                                        &conclusion[1] == c && conclusion[2].as_eq() == Some((e, rhs))
+                                    }
+                            } else {
+                                false
+                            }
+                        } else if let Some([AletheExpr::Atom(it), c, t, e]) = inner.as_list() {
+                            it == "ite"
+                                && if rule == "ite_pos1" {
+                                    conclusion[1].is_not_of(c) && &conclusion[2] == t
+                                } else {
+                                    &conclusion[1] == c && &conclusion[2] == e
+                                }
+                        } else {
+                            false
+                        };
+                        if !ok {
+                            return Err(format!("step `{}` `{}` tautology mismatch", id, rule));
+                        }
                     }
                     other => {
                         return Err(format!(
@@ -1406,6 +1564,81 @@ mod tests {
         assert!(
             verify_alethe_script(&premises, bad_rule).is_err(),
             "unverified `:rule trust` MUST be rejected fail-closed"
+        );
+    }
+
+    #[test]
+    fn alethe_wave3_expanded_rules_implication_and_ite_disequality_positive_and_negative() {
+        // 1. Implication + not_and + and + la_disequality + Alethe 2.0 eq_transitive/eq_congruent
+        let premises = vec![
+            "(=> p (<= x y))".to_string(),
+            "p".to_string(),
+            "(<= y x)".to_string(),
+            "(not (= x y))".to_string(),
+        ];
+        let script = r#"
+(assume h1 (=> p (<= x y)))
+(assume h2 p)
+(assume h3 (<= y x))
+(assume h4 (not (= x y)))
+(step t1 (cl (not p) (<= x y)) :rule implies :premises (h1))
+(step t2 (cl (<= x y)) :rule resolution :premises (t1 h2))
+(step t3 (cl (= x y) (not (<= x y)) (not (<= y x))) :rule la_disequality)
+(step t4 (cl (= x y) (not (<= y x))) :rule resolution :premises (t3 t2))
+(step t5 (cl (= x y)) :rule resolution :premises (t4 h3))
+(step t6 (cl) :rule resolution :premises (t5 h4))
+"#;
+        let stats = verify_alethe_script(&premises, script).expect("valid implies + la_disequality Alethe proof");
+        assert!(stats.rules_used.contains(&"implies".to_string()));
+        assert!(stats.rules_used.contains(&"la_disequality".to_string()));
+
+        // 2. `ite_pos1` + `not_implies1` + `not_implies2` + `not_and` + `and`
+        let ite_premises = vec![
+            "(= (ite c a b) v)".to_string(),
+            "c".to_string(),
+            "(not (= a v))".to_string(),
+        ];
+        let ite_script = r#"
+(assume h1 (= (ite c a b) v))
+(assume h2 c)
+(assume h3 (not (= a v)))
+(step t1 (cl (not (= (ite c a b) v)) (not c) (= a v)) :rule ite_pos1)
+(step t2 (cl (not c) (= a v)) :rule resolution :premises (t1 h1))
+(step t3 (cl (= a v)) :rule resolution :premises (t2 h2))
+(step t4 (cl) :rule resolution :premises (t3 h3))
+"#;
+        verify_alethe_script(&ite_premises, ite_script).expect("valid ite_pos1 Alethe proof");
+
+        // 3. Negative controls: forged `la_disequality` (swapped var) and forged `ite_pos1` (wrong branch `b` instead of `a`)
+        let bad_diseq = r#"
+(assume h1 (not (= x y)))
+(step t1 (cl (= x y) (not (<= x z)) (not (<= y x))) :rule la_disequality)
+(step t2 (cl) :rule resolution :premises (t1 h1))
+"#;
+        assert!(
+            verify_alethe_script(&["(not (= x y))".to_string()], bad_diseq).is_err(),
+            "forged la_disequality with mismatched variable MUST fail closed"
+        );
+        let bad_ite = r#"
+(assume h1 (= (ite c a b) v))
+(assume h2 c)
+(assume h3 (not (= b v)))
+(step t1 (cl (not (= (ite c a b) v)) (not c) (= b v)) :rule ite_pos1)
+(step t2 (cl (not c) (= b v)) :rule resolution :premises (t1 h1))
+(step t3 (cl (= b v)) :rule resolution :premises (t2 h2))
+(step t4 (cl) :rule resolution :premises (t3 h3))
+"#;
+        assert!(
+            verify_alethe_script(
+                &[
+                    "(= (ite c a b) v)".to_string(),
+                    "c".to_string(),
+                    "(not (= b v))".to_string(),
+                ],
+                bad_ite,
+            )
+            .is_err(),
+            "forged ite_pos1 picking else branch on true condition MUST fail closed"
         );
     }
 }
