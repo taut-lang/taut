@@ -1,0 +1,765 @@
+use super::*;
+
+pub(crate) fn raw_smt_field_path(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Ident(base) => Some(base.clone()),
+        ExprKind::Field { target, field } => {
+            Some(format!("{}.{}", raw_smt_field_path(target)?, field))
+        }
+        ExprKind::TupleIndex { target, index } => {
+            Some(format!("{}.{}", raw_smt_field_path(target)?, index))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn resolve_smt_field_path(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> Option<(String, bool)> {
+    if let Some(raw) = raw_smt_field_path(expr) {
+        if let Some(rep) = subst.get(&raw) {
+            return Some((rep.clone(), true));
+        }
+    }
+    match &expr.kind {
+        ExprKind::Ident(base) => {
+            if let Some(rep) = subst.get(base) {
+                Some((rep.clone(), true))
+            } else {
+                Some((base.clone(), false))
+            }
+        }
+        ExprKind::Field { target, field } => {
+            let (prefix, _) = resolve_smt_field_path(target, subst)?;
+            let full = format!("{}.{}", prefix, field);
+            if let Some(rep) = subst.get(&full) {
+                Some((rep.clone(), true))
+            } else {
+                Some((full, false))
+            }
+        }
+        ExprKind::TupleIndex { target, index } => {
+            let (prefix, _) = resolve_smt_field_path(target, subst)?;
+            let full = format!("{}.{}", prefix, index);
+            if let Some(rep) = subst.get(&full) {
+                Some((rep.clone(), true))
+            } else {
+                Some((full, false))
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn smt_ident(name: &str) -> String {
+    if name == "_" {
+        return "__tn_discard".into();
+    }
+    let flat = name.replace('.', "__");
+    if matches!(
+        flat.as_str(),
+        "is" | "as"
+            | "let"
+            | "match"
+            | "forall"
+            | "exists"
+            | "select"
+            | "store"
+            | "ite"
+            | "par"
+            | "assert"
+            | "div"
+            | "mod"
+            | "abs"
+            | "not"
+            | "and"
+            | "or"
+            | "xor"
+    ) {
+        return format!("__tn_kw_{}", flat);
+    }
+    flat
+}
+
+pub(in crate::smt) fn order_pure_fns(fns: &BTreeMap<String, FnDecl>) -> Vec<FnDecl> {
+    let mut visited = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    pub(in crate::smt) fn visit(
+        name: &str,
+        fns: &BTreeMap<String, FnDecl>,
+        visited: &mut std::collections::BTreeSet<String>,
+        out: &mut Vec<FnDecl>,
+    ) {
+        if visited.contains(name) {
+            return;
+        }
+        visited.insert(name.to_string());
+        if let Some(f) = fns.get(name) {
+            let mut deps = Vec::new();
+            collect_calls_in_block(&f.body, &mut deps);
+            for d in deps {
+                if fns.contains_key(&d) {
+                    visit(&d, fns, visited, out);
+                }
+            }
+            out.push(f.clone());
+        }
+    }
+    for name in fns.keys() {
+        visit(name, fns, &mut visited, &mut out);
+    }
+    out
+}
+
+pub(in crate::smt) fn collect_calls_in_block(blk: &Block, out: &mut Vec<String>) {
+    for s in &blk.stmts {
+        match s {
+            Stmt::Let { value, .. } => collect_calls_in_expr(value, out),
+            Stmt::Return { value: Some(e), .. } => collect_calls_in_expr(e, out),
+            Stmt::Expr { expr, .. } => collect_calls_in_expr(expr, out),
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        collect_calls_in_expr(t, out);
+    }
+}
+
+pub(in crate::smt) fn collect_calls_in_expr(e: &Expr, out: &mut Vec<String>) {
+    match &e.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(s) = &callee.kind {
+                out.push(s.clone());
+            }
+            for a in args {
+                collect_calls_in_expr(&a.value, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_calls_in_expr(left, out);
+            collect_calls_in_expr(right, out);
+        }
+        ExprKind::Unary { expr, .. } => collect_calls_in_expr(expr, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_calls_in_expr(cond, out);
+            collect_calls_in_block(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_calls_in_expr(eb, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_calls_in_expr(scrutinee, out);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    collect_calls_in_expr(g, out);
+                }
+                collect_calls_in_expr(&a.body, out);
+            }
+        }
+        ExprKind::Block(b) => collect_calls_in_block(b, out),
+        _ => {}
+    }
+}
+
+/// Resolves `ty` through any chain of `type_aliases` to its base named type identifier.
+pub fn resolve_alias_base_name<'a>(
+    ty: &'a TypeExpr,
+    type_aliases: &'a BTreeMap<String, TypeAliasDecl>,
+) -> Option<&'a str> {
+    let mut cur = ty;
+    for _ in 0..16 {
+        match cur {
+            TypeExpr::Named { name, args, .. } => {
+                if let Some(alias) = type_aliases.get(name) {
+                    cur = &alias.base;
+                    continue;
+                }
+                if args.is_empty() {
+                    return Some(name.as_str());
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+pub fn type_to_smt_sort_enum_with_aliases(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<SmtSort, String> {
+    let Some(base_name) = resolve_alias_base_name(ty, type_aliases) else {
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    };
+    match base_name {
+        "Bool" => Ok(SmtSort::Bool),
+        "Float" | "Float64" => Ok(SmtSort::Float64),
+        "Float32" => Ok(SmtSort::Float32),
+        "GhostSeq" => Ok(SmtSort::IntSeq),
+        "GhostMap" => Ok(SmtSort::IntArray),
+        "GhostSet" => Ok(SmtSort::IntSet),
+        "GhostMultiset" => Ok(SmtSort::IntMultiset),
+        "Float16" | "BFloat16" | "Text" | "String" | "Any" => {
+            Err(format!("unsupported SMT sort `{}`", base_name))
+        }
+        _ => Ok(SmtSort::Int),
+    }
+}
+
+pub fn fn_param_sorts_for_decl_with_aliases(
+    f: &FnDecl,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<Vec<SmtSort>> {
+    let mut ps = Vec::with_capacity(f.params.len());
+    for p in &f.params {
+        ps.push(type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases).ok()?);
+    }
+    Some(ps)
+}
+
+pub fn fn_param_sorts_from_map_with_aliases(
+    pure_fns: &BTreeMap<String, FnDecl>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> BTreeMap<String, Vec<SmtSort>> {
+    pure_fns
+        .iter()
+        .filter_map(|(name, f)| {
+            Some((
+                name.clone(),
+                fn_param_sorts_for_decl_with_aliases(f, type_aliases)?,
+            ))
+        })
+        .collect()
+}
+
+pub fn fn_param_sorts_for_decl(f: &FnDecl) -> Option<Vec<SmtSort>> {
+    fn_param_sorts_for_decl_with_aliases(f, &BTreeMap::new())
+}
+
+pub fn fn_param_sorts_from_map(
+    pure_fns: &BTreeMap<String, FnDecl>,
+) -> BTreeMap<String, Vec<SmtSort>> {
+    fn_param_sorts_from_map_with_aliases(pure_fns, &BTreeMap::new())
+}
+
+pub fn can_encode_pure_fn(f: &FnDecl) -> bool {
+    can_encode_pure_fn_with_env(f, &BTreeMap::new(), &BTreeMap::new())
+}
+
+pub fn can_encode_pure_fn_with_real_fns(f: &FnDecl, real_fns: &BTreeSet<String>) -> bool {
+    let fns: BTreeMap<String, SmtSort> = real_fns
+        .iter()
+        .map(|n| (n.clone(), SmtSort::Float64))
+        .collect();
+    encode_pure_fn_with_aliases(f, &fns, &BTreeMap::new(), &BTreeMap::new()).is_ok()
+}
+
+pub fn can_encode_pure_fn_with_float_fns(
+    f: &FnDecl,
+    float_fns: &BTreeMap<String, SmtSort>,
+) -> bool {
+    encode_pure_fn_with_aliases(f, float_fns, &BTreeMap::new(), &BTreeMap::new()).is_ok()
+}
+
+pub fn can_encode_pure_fn_with_env(
+    f: &FnDecl,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+) -> bool {
+    encode_pure_fn_with_aliases(f, float_fns, fn_param_sorts, &BTreeMap::new()).is_ok()
+}
+
+pub fn can_encode_pure_fn_with_aliases(
+    f: &FnDecl,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> bool {
+    encode_pure_fn_with_aliases(f, float_fns, fn_param_sorts, type_aliases).is_ok()
+}
+
+pub fn pure_fn_callees(f: &FnDecl) -> Vec<String> {
+    let mut deps = Vec::new();
+    collect_calls_in_block(&f.body, &mut deps);
+    deps
+}
+
+pub(in crate::smt) fn collect_prefixed_symbols(s: &str, prefix: &str, out: &mut BTreeSet<String>) {
+    let bytes = s.as_bytes();
+    let needle = prefix.as_bytes();
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let mut end = i + needle.len();
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+            {
+                end += 1;
+            }
+            if end > i + needle.len() {
+                if let Ok(tok) = std::str::from_utf8(&bytes[i..end]) {
+                    out.insert(tok.to_string());
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+}
+
+pub(in crate::smt) fn is_fn_opaque(f: &FnDecl) -> bool {
+    f.attrs.iter().any(|a| {
+        let n = a.name.as_str();
+        n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+    })
+}
+
+pub(in crate::smt) fn encode_opaque_pure_fn_decl(
+    f: &FnDecl,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<String, String> {
+    if !f.is_pure {
+        return Err("non-pure function".into());
+    }
+    let ret_sort_enum = match &f.ret_ty {
+        Some(t) => type_to_smt_sort_enum_with_aliases(t, type_aliases)?,
+        None => return Err("unit function".into()),
+    };
+    let mut param_sorts = Vec::with_capacity(f.params.len());
+    for p in &f.params {
+        let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
+        param_sorts.push(s_enum.as_str());
+    }
+    Ok(format!(
+        "(declare-fun {} ({}) {})",
+        smt_ident(&f.name),
+        param_sorts.join(" "),
+        ret_sort_enum.as_str()
+    ))
+}
+
+pub(in crate::smt) fn is_ghost_view_ctor_target(target: &Expr, field: &str, arg_len: usize) -> bool {
+    if field != "empty" || arg_len != 0 {
+        return false;
+    }
+    ghost_view_kind_of_type_expr(target).is_some()
+}
+
+pub(in crate::smt) fn ghost_view_kind_of_type_expr(target: &Expr) -> Option<SmtSort> {
+    let name = match &target.kind {
+        ExprKind::Ident(n) => n.as_str(),
+        ExprKind::GenericInst { expr, .. } => match &expr.kind {
+            ExprKind::Ident(n) => n.as_str(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match name {
+        "GhostSeq" => Some(SmtSort::IntSeq),
+        "GhostMap" => Some(SmtSort::IntArray),
+        "GhostSet" => Some(SmtSort::IntSet),
+        "GhostMultiset" => Some(SmtSort::IntMultiset),
+        _ => None,
+    }
+}
+
+pub(in crate::smt) fn is_ghost_view_method_name(field: &str, arg_len: usize) -> bool {
+    matches!(
+        (field, arg_len),
+        ("push", 1)
+            | ("get", 1)
+            | ("set", 2)
+            | ("concat", 1)
+            | ("slice", 2)
+            | ("insert", 1 | 2)
+            | ("remove", 1)
+            | ("contains", 1)
+            | ("union", 1)
+            | ("intersect", 1)
+            | ("subset", 1)
+            | ("count", 1)
+    )
+}
+
+pub(in crate::smt) fn infer_ghost_view_sort(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+    var_sorts: &BTreeMap<String, SmtSort>,
+) -> Option<SmtSort> {
+    match &expr.kind {
+        ExprKind::Ident(s) => {
+            if let Some(rep) = subst.get(s) {
+                if let Some(&sr) = var_sorts.get(rep).or_else(|| var_sorts.get(&smt_ident(rep))) {
+                    if sr.is_ghost_view() {
+                        return Some(sr);
+                    }
+                }
+            }
+            var_sorts
+                .get(s)
+                .or_else(|| var_sorts.get(&smt_ident(s)))
+                .copied()
+                .filter(|sr| sr.is_ghost_view())
+        }
+        ExprKind::Field { target, field } => {
+            if let Some((full, _)) = resolve_smt_field_path(expr, subst) {
+                if let Some(&sr) = var_sorts.get(&full).or_else(|| var_sorts.get(&smt_ident(&full))) {
+                    if sr.is_ghost_view() {
+                        return Some(sr);
+                    }
+                }
+            }
+            if let ExprKind::Ident(b) = &target.kind {
+                let raw = format!("{}.{}", b, field);
+                if let Some(&sr) = var_sorts.get(&raw).or_else(|| var_sorts.get(&smt_ident(&raw))) {
+                    if sr.is_ghost_view() {
+                        return Some(sr);
+                    }
+                }
+            }
+            None
+        }
+        ExprKind::Old(inner) => match &inner.kind {
+            ExprKind::Ident(s) => {
+                let old_k = format!("old__{}", s);
+                var_sorts
+                    .get(&old_k)
+                    .copied()
+                    .filter(|sr| sr.is_ghost_view())
+                    .or_else(|| infer_ghost_view_sort(inner, subst, var_sorts))
+            }
+            ExprKind::Field { target, field } => {
+                if let ExprKind::Ident(b) = &target.kind {
+                    let old_k = format!("old__{}__{}", b, field);
+                    if let Some(&sr) = var_sorts.get(&old_k) {
+                        if sr.is_ghost_view() {
+                            return Some(sr);
+                        }
+                    }
+                }
+                infer_ghost_view_sort(inner, subst, var_sorts)
+            }
+            _ => infer_ghost_view_sort(inner, subst, var_sorts),
+        },
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "empty" && args.is_empty() {
+                    return ghost_view_kind_of_type_expr(target);
+                }
+                match (field.as_str(), args.len()) {
+                    ("push" | "set" | "concat" | "slice", _) => {
+                        infer_ghost_view_sort(target, subst, var_sorts)
+                            .filter(|s| *s == SmtSort::IntSeq)
+                    }
+                    ("insert", 2) => infer_ghost_view_sort(target, subst, var_sorts)
+                        .filter(|s| *s == SmtSort::IntArray),
+                    ("insert" | "remove" | "union" | "intersect", 1) => {
+                        infer_ghost_view_sort(target, subst, var_sorts)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(in crate::smt) fn encode_pure_fn_with_aliases(
+    f: &FnDecl,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<String, String> {
+    if !f.is_pure {
+        return Err("non-pure function".into());
+    }
+    let ret_sort_enum = match &f.ret_ty {
+        Some(t) => type_to_smt_sort_enum_with_aliases(t, type_aliases)?,
+        None => return Err("unit function".into()),
+    };
+    let ret_sort = ret_sort_enum.as_str();
+    let mut params_str = String::new();
+    let mut float_vars = BTreeMap::new();
+    for p in &f.params {
+        let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
+        if s_enum.is_float_like() || s_enum.is_ghost_view() {
+            float_vars.insert(p.name.clone(), s_enum);
+        }
+        params_str.push_str(&format!("({} {}) ", smt_ident(&p.name), s_enum.as_str()));
+    }
+    let default_fp = if ret_sort_enum.is_fp() {
+        Some(ret_sort_enum)
+    } else {
+        float_vars
+            .values()
+            .copied()
+            .find(|s| s.is_fp())
+            .or(Some(SmtSort::Float64))
+    };
+    let subst = BTreeMap::new();
+    let body = encode_block_with_float_env_and_aliases(
+        &f.body,
+        &subst,
+        &float_vars,
+        float_fns,
+        fn_param_sorts,
+        type_aliases,
+        default_fp,
+    )?;
+    Ok(format!(
+        "(define-fun {} ({}) {} {})",
+        smt_ident(&f.name),
+        params_str.trim(),
+        ret_sort,
+        body
+    ))
+}
+
+pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
+    f: &FnDecl,
+    fuel: usize,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<String, String> {
+    if !f.is_pure {
+        return Err("non-pure function".into());
+    }
+    let ret_sort_enum = match &f.ret_ty {
+        Some(t) => type_to_smt_sort_enum_with_aliases(t, type_aliases)?,
+        None => return Err("unit function".into()),
+    };
+    let ret_sort = ret_sort_enum.as_str();
+    let mut param_sorts = Vec::new();
+    let mut param_decls = Vec::new();
+    let mut param_names = Vec::new();
+    let mut float_vars = BTreeMap::new();
+    for p in &f.params {
+        let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
+        if s_enum.is_float_like() || s_enum.is_ghost_view() {
+            float_vars.insert(p.name.clone(), s_enum);
+        }
+        param_sorts.push(s_enum.as_str().to_string());
+        param_decls.push(format!("({} {})", smt_ident(&p.name), s_enum.as_str()));
+        param_names.push(smt_ident(&p.name));
+    }
+    let default_fp = if ret_sort_enum.is_fp() {
+        Some(ret_sort_enum)
+    } else {
+        float_vars
+            .values()
+            .copied()
+            .find(|s| s.is_fp())
+            .or(Some(SmtSort::Float64))
+    };
+    let fname = smt_ident(&f.name);
+    let mut out = String::new();
+    out.push_str(&format!(
+        "(declare-fun {}__0 ({}) {})\n",
+        fname,
+        param_sorts.join(" "),
+        ret_sort
+    ));
+    for k in 1..=fuel {
+        let mut subst = BTreeMap::new();
+        subst.insert(format!("__fn__{}", f.name), format!("{}__{}", fname, k - 1));
+        let body = encode_block_with_float_env_and_aliases(
+            &f.body,
+            &subst,
+            &float_vars,
+            float_fns,
+            fn_param_sorts,
+            type_aliases,
+            default_fp,
+        )?;
+        out.push_str(&format!(
+            "(define-fun {}__{} ({}) {} {})\n",
+            fname,
+            k,
+            param_decls.join(" "),
+            ret_sort,
+            body
+        ));
+    }
+    let call_top = if param_names.is_empty() {
+        format!("{}__{}", fname, fuel)
+    } else {
+        format!("({}__{} {})", fname, fuel, param_names.join(" "))
+    };
+    out.push_str(&format!(
+        "(define-fun {} ({}) {} {})",
+        fname,
+        param_decls.join(" "),
+        ret_sort,
+        call_top
+    ));
+    Ok(out)
+}
+
+pub fn encode_block(blk: &Block, subst: &BTreeMap<String, String>) -> Result<String, String> {
+    encode_block_with_float_env(blk, subst, &BTreeMap::new(), &BTreeMap::new(), None)
+}
+
+pub fn encode_block_with_reals(
+    blk: &Block,
+    subst: &BTreeMap<String, String>,
+    real_vars: &BTreeSet<String>,
+) -> Result<String, String> {
+    let fvars: BTreeMap<String, SmtSort> = real_vars
+        .iter()
+        .map(|v| (v.clone(), SmtSort::Real))
+        .collect();
+    encode_block_with_float_env(blk, subst, &fvars, &BTreeMap::new(), None)
+}
+
+pub fn encode_block_with_real_env(
+    blk: &Block,
+    subst: &BTreeMap<String, String>,
+    real_vars: &BTreeSet<String>,
+    real_fns: &BTreeSet<String>,
+) -> Result<String, String> {
+    let fvars: BTreeMap<String, SmtSort> = real_vars
+        .iter()
+        .map(|v| (v.clone(), SmtSort::Real))
+        .collect();
+    let ffns: BTreeMap<String, SmtSort> = real_fns
+        .iter()
+        .map(|v| (v.clone(), SmtSort::Real))
+        .collect();
+    encode_block_with_float_env(blk, subst, &fvars, &ffns, None)
+}
+
+pub fn encode_block_with_float_env(
+    blk: &Block,
+    subst: &BTreeMap<String, String>,
+    float_vars: &BTreeMap<String, SmtSort>,
+    float_fns: &BTreeMap<String, SmtSort>,
+    default_fp: Option<SmtSort>,
+) -> Result<String, String> {
+    let empty_params = BTreeMap::new();
+    encode_block_with_float_env_and_params(
+        blk,
+        subst,
+        float_vars,
+        float_fns,
+        &empty_params,
+        default_fp,
+    )
+}
+
+pub fn encode_block_with_float_env_and_params(
+    blk: &Block,
+    subst: &BTreeMap<String, String>,
+    float_vars: &BTreeMap<String, SmtSort>,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    default_fp: Option<SmtSort>,
+) -> Result<String, String> {
+    encode_block_with_float_env_and_aliases(
+        blk,
+        subst,
+        float_vars,
+        float_fns,
+        fn_param_sorts,
+        &BTreeMap::new(),
+        default_fp,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::smt) enum BlockMode {
+    /// Inside a normal value subexpression (`let` RHS, arithmetic operand, `if` cond, etc.):
+    /// `Stmt::Return` and statement-position `if` are forbidden so early returns cannot be
+    /// conflated with ordinary subexpression values.
+    ValueExpr,
+    /// Top-level / tail return position of a pure function body:
+    /// both explicit `Stmt::Return` and tail expressions produce the function return value,
+    /// while statement-position `if` branches MUST explicitly `return` (`MustReturn`).
+    FnReturn,
+    /// Inside a statement-position branch (`if cond { ... }` followed by more statements):
+    /// EVERY path MUST terminate in an explicit `Stmt::Return`; a plain tail value is
+    /// discarded at runtime and MUST NOT be encoded as the function return value!
+    MustReturn,
+}
+
+pub fn encode_block_with_float_env_and_aliases(
+    blk: &Block,
+    subst: &BTreeMap<String, String>,
+    float_vars: &BTreeMap<String, SmtSort>,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+    default_fp: Option<SmtSort>,
+) -> Result<String, String> {
+    encode_stmts(
+        &blk.stmts,
+        blk.tail.as_deref(),
+        subst,
+        float_vars,
+        float_fns,
+        fn_param_sorts,
+        type_aliases,
+        default_fp,
+        BlockMode::FnReturn,
+    )
+}
+
+pub(in crate::smt) fn smt_key_matches_var(key: &str, name: &str) -> bool {
+    key == name
+        || key
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Runtime-exact bounds-guarded list read: returns `(select arr idx)` when `0 <= idx < len`, else `0`.
+/// Avoids wrapping atomic indices (e.g. quantifier variable `k`) in `(let ((__tn_idx k)) ...)` so Z3
+/// E-matching triggers on `(select arr k)` fire immediately inside `forall` invariants!
+pub(in crate::smt) fn encode_list_get_guarded(arr_s: &str, len_s: &str, idx_s: &str) -> String {
+    if !idx_s.starts_with('(') {
+        format!(
+            "(ite (and (>= {i} 0) (< {i} {l})) (select {a} {i}) 0)",
+            i = idx_s,
+            l = len_s,
+            a = arr_s
+        )
+    } else {
+        format!(
+            "(let ((__tn_idx {i})) (ite (and (>= __tn_idx 0) (< __tn_idx {l})) (select {a} __tn_idx) 0))",
+            i = idx_s,
+            l = len_s,
+            a = arr_s
+        )
+    }
+}
+
+/// Encodes signed integer division truncating toward zero (matching Cranelift/LLVM `sdiv` & CTFE `/`).
+pub fn encode_smt_tdiv(l: &str, r: &str) -> String {
+    format!(
+        "(let ((__tn_da {}) (__tn_db {})) (ite (>= __tn_da 0) (ite (>= __tn_db 0) (div __tn_da __tn_db) (- (div __tn_da (- __tn_db)))) (ite (>= __tn_db 0) (- (div (- __tn_da) __tn_db)) (div (- __tn_da) (- __tn_db)))))",
+        l, r
+    )
+}
+
+/// Encodes signed integer remainder truncating toward zero (matching Cranelift/LLVM `srem` & CTFE `%`).
+pub fn encode_smt_tmod(l: &str, r: &str) -> String {
+    format!(
+        "(let ((__tn_ma {}) (__tn_mb {})) (let ((__tn_ab (ite (>= __tn_mb 0) __tn_mb (- __tn_mb)))) (ite (>= __tn_ma 0) (mod __tn_ma __tn_ab) (- (mod (- __tn_ma) __tn_ab)))))",
+        l, r
+    )
+}
+
+
+mod exprs;
+mod sorts_and_blocks;
+
+pub use exprs::*;
+pub use sorts_and_blocks::*;

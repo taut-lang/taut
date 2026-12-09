@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod ast_helpers;
 pub mod builtins;
 pub mod cache;
 pub mod comptime;
@@ -17,6 +18,9 @@ pub mod span;
 pub mod virtual_std;
 
 pub use ast::*;
+pub use ast_helpers::{
+    collect_call_sites_block, collect_call_sites_expr, expr_brief, infer_expr_display_type,
+};
 pub use builtins::{
     BUILTIN_DECLS, BuiltinDecl, BuiltinId, BuiltinTier, TargetSupport, builtin_decl_by_id,
     builtin_tier, core_builtin_names, is_mir_supported_builtin, is_unsafe_builtin,

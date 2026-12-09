@@ -77,6 +77,21 @@ fn ty_allowed_in_mir_body(
             true
         }
         TypeExpr::Named { name, args, .. }
+            if name == "Option"
+                && args.len() == 1
+                && is_pure_i64_scalar_ty(&args[0], alias_bases) =>
+        {
+            true
+        }
+        TypeExpr::Named { name, args, .. }
+            if name == "Result"
+                && args.len() == 2
+                && is_pure_i64_scalar_ty(&args[0], alias_bases)
+                && is_pure_i64_scalar_ty(&args[1], alias_bases) =>
+        {
+            true
+        }
+        TypeExpr::Named { name, args, .. }
             if args.is_empty() && is_pure_scalar_record(&name, records, alias_bases) =>
         {
             true
@@ -203,6 +218,25 @@ fn block_uses_only_mir_llvm_types(
                 expr_uses_only_mir_llvm_types(cond, records, alias_bases)
                     && block_uses_only_mir_llvm_types(body, records, alias_bases)
             }
+            Stmt::For {
+                iter,
+                step,
+                body,
+                ..
+            } => {
+                let iter_ok = match &iter.kind {
+                    ExprKind::Range { start, end, .. } => {
+                        expr_uses_only_mir_llvm_types(start, records, alias_bases)
+                            && expr_uses_only_mir_llvm_types(end, records, alias_bases)
+                    }
+                    _ => false,
+                };
+                let step_ok = step
+                    .as_ref()
+                    .is_none_or(|s| expr_uses_only_mir_llvm_types(s, records, alias_bases));
+                iter_ok && step_ok && block_uses_only_mir_llvm_types(body, records, alias_bases)
+            }
+            Stmt::Mutate { body, .. } => block_uses_only_mir_llvm_types(body, records, alias_bases),
             Stmt::Break { value, .. } => value
                 .as_ref()
                 .is_none_or(|v| expr_uses_only_mir_llvm_types(v, records, alias_bases)),
@@ -368,9 +402,15 @@ impl<'a> MirLlvmLowerer<'a> {
 
     /// Strict fail-closed pre-validation of all reachable blocks & instructions.
     fn check_eligibility(&mut self, reachable: &[usize]) -> bool {
-        if reachable.is_empty()
-            || !self.mfn.inout_params.is_empty()
-            || !self.mfn.call_inout_writebacks.is_empty()
+        if reachable.is_empty() {
+            return false;
+        }
+        // Inout parameters must refer to valid pure-scalar parameters (never aggregates).
+        if self
+            .mfn
+            .inout_params
+            .iter()
+            .any(|&idx| idx >= self.f.params.len() || !self.f.params[idx].is_inout)
         {
             return false;
         }
@@ -846,7 +886,10 @@ impl<'a> MirLlvmLowerer<'a> {
                         }
                     }
                     MirInst::Call {
-                        callee, args, ty, ..
+                        dst,
+                        callee,
+                        args,
+                        ty,
                     } => {
                         if callee == "__mir_assert" && args.len() == 1 {
                             continue;
@@ -863,7 +906,6 @@ impl<'a> MirLlvmLowerer<'a> {
                         };
                         if meta.returns_rc
                             || meta.param_tys.len() != args.len()
-                            || meta.params_inout.iter().any(|&io| io)
                             || meta
                                 .param_tys
                                 .iter()
@@ -874,6 +916,28 @@ impl<'a> MirLlvmLowerer<'a> {
                                 .is_some_and(|rt| !is_pure_i64_scalar_ty(rt, self.alias_bases))
                         {
                             return false;
+                        }
+                        if meta.params_inout.iter().any(|&io| io) {
+                            let Some(wbs) = self.mfn.call_inout_writebacks.get(dst) else {
+                                return false;
+                            };
+                            for (pidx, &is_io) in meta.params_inout.iter().enumerate() {
+                                if !is_io {
+                                    continue;
+                                }
+                                let Some((_, slot_name)) =
+                                    wbs.iter().find(|(i, _)| *i == pidx)
+                                else {
+                                    return false;
+                                };
+                                if self.local_record_names.contains_key(slot_name)
+                                    || self.local_tuple_elem_tys.contains_key(slot_name)
+                                    || self.local_enum_names.contains_key(slot_name)
+                                    || self.owned_list_locals.contains(slot_name)
+                                {
+                                    return false;
+                                }
+                            }
                         }
                         if !matches!(
                             ty,
@@ -1459,16 +1523,55 @@ impl<'a> MirLlvmLowerer<'a> {
                         ));
                         cur_lbl = ok_lbl;
                     } else {
-                        let cargs: Vec<String> = args
-                            .iter()
-                            .map(|a| format!("i64 {}", self.val_reg(*a)))
-                            .collect();
+                        let params_inout = self
+                            .fn_metas
+                            .get(callee)
+                            .map(|m| m.params_inout.as_slice())
+                            .unwrap_or(&[]);
+                        let wbs = self.mfn.call_inout_writebacks.get(dst);
+                        let mut cargs: Vec<String> = Vec::with_capacity(args.len());
+                        let mut writebacks: Vec<(String, String)> = Vec::new();
+                        for (idx, a) in args.iter().enumerate() {
+                            let is_io = params_inout.get(idx).copied().unwrap_or(false);
+                            if is_io {
+                                let (_, slot_name) = wbs
+                                    .and_then(|list| list.iter().find(|(i, _)| *i == idx))
+                                    .ok_or_else(|| {
+                                        format!("missing inout writeback for call `{}` arg {}", callee, idx)
+                                    })?;
+                                let tmp_slot = format!("%mio_{}_{}", dst.0, idx);
+                                self.entry_allocas
+                                    .push_str(&format!("  {} = alloca i64, align 8\n", tmp_slot));
+                                let addr_i = self.fresh_tmp();
+                                code.push_str(&format!(
+                                    "  store i64 {}, ptr {}, align 8\n  {} = ptrtoint ptr {} to i64\n",
+                                    self.val_reg(*a),
+                                    tmp_slot,
+                                    addr_i,
+                                    tmp_slot
+                                ));
+                                cargs.push(format!("i64 {}", addr_i));
+                                writebacks.push((slot_name.clone(), tmp_slot));
+                            } else {
+                                cargs.push(format!("i64 {}", self.val_reg(*a)));
+                            }
+                        }
                         code.push_str(&format!(
                             "  %mv_{} = call i64 @taut_fn_{}({})\n",
                             dst.0,
                             sanitize(callee),
                             cargs.join(", ")
                         ));
+                        for (slot_name, tmp_slot) in writebacks {
+                            let dst_ptr = self.local_slots.get(&slot_name).cloned().ok_or_else(|| {
+                                format!("missing local slot `{}` for inout writeback", slot_name)
+                            })?;
+                            let updated = self.fresh_tmp();
+                            code.push_str(&format!(
+                                "  {} = load i64, ptr {}, align 8\n  store i64 {}, ptr {}\n",
+                                updated, tmp_slot, updated, dst_ptr
+                            ));
+                        }
                     }
                 }
                 other => return Err(format!("unsupported MIR inst in LLVM lowering: {:?}", other)),
@@ -1578,10 +1681,11 @@ pub(super) fn try_emit_sync_fn_from_mir(
         return Ok(None);
     }
 
-    // Require pure 64-bit scalar signature so ABI matches `@taut_fn_*` identically.
+    // Require pure 64-bit scalar signature (including scalar `inout` params passed as ptrtoint i64)
+    // so ABI matches `@taut_fn_*` identically.
     if f.params
         .iter()
-        .any(|p| p.is_inout || !is_pure_i64_scalar_ty(&p.ty, cg.alias_bases))
+        .any(|p| !is_pure_i64_scalar_ty(&p.ty, cg.alias_bases))
     {
         return Ok(None);
     }
@@ -1680,7 +1784,27 @@ pub(super) fn try_emit_sync_fn_from_mir(
             }
         }
     }
+    for (_, wbs) in &mfn.call_inout_writebacks {
+        for (_, slot_name) in wbs {
+            all_locals.insert(slot_name.clone());
+        }
+    }
+    let inout_param_indices: BTreeMap<String, usize> = f
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.is_inout)
+        .map(|(i, p)| (p.name.clone(), i))
+        .collect();
     for (slot_idx, lname) in all_locals.iter().enumerate() {
+        if let Some(&pidx) = inout_param_indices.get(lname) {
+            // `inout` scalar params arrive as `ptrtoint` `i64 %arg_<i>`; bind their local slot
+            // directly to `%io_ptr_<i>` so reads/writes observe caller storage live (matching `fn_gen.rs`).
+            lowerer
+                .local_slots
+                .insert(lname.clone(), format!("%io_ptr_{}", pidx));
+            continue;
+        }
         let slot_reg = format!("%v_{}_{}", sanitize(lname), slot_idx);
         lowerer
             .entry_allocas
@@ -1688,7 +1812,7 @@ pub(super) fn try_emit_sync_fn_from_mir(
         lowerer.local_slots.insert(lname.clone(), slot_reg);
     }
 
-    // Emit parameter stores and optional trace push into entry prologue.
+    // Emit parameter stores (or `inttoptr` for `inout` params) and optional trace push into entry prologue.
     let mut entry_prologue = String::new();
     let mut param_list = Vec::with_capacity(f.params.len());
     let mut param_names: BTreeSet<String> = BTreeSet::new();
@@ -1696,7 +1820,12 @@ pub(super) fn try_emit_sync_fn_from_mir(
         let pname = format!("%arg_{}", i);
         param_list.push(format!("i64 {}", pname));
         param_names.insert(p.name.clone());
-        if let Some(slot) = lowerer.local_slots.get(&p.name) {
+        if p.is_inout {
+            entry_prologue.push_str(&format!(
+                "  %io_ptr_{} = inttoptr i64 {} to ptr\n",
+                i, pname
+            ));
+        } else if let Some(slot) = lowerer.local_slots.get(&p.name) {
             entry_prologue.push_str(&format!("  store i64 {}, ptr {}\n", pname, slot));
         }
     }
@@ -1786,4 +1915,121 @@ pub(super) fn try_emit_sync_fn_from_mir(
     }
     out.push_str("}\n");
     Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taut_syntax::parse;
+
+    #[test]
+    fn mir_llvm_single_source_lowers_for_mutate_inout_and_scalar_enums() {
+        let src = r#"
+pub record Pair {
+    a Int
+    b Int
+}
+
+pub fn add_inout(inout acc Int, delta Int) Int {
+    acc = acc + delta
+    acc
+}
+
+pub fn add_twice_nested_inout(inout acc Int, delta Int) Int {
+    discard add_inout(acc, delta)
+    add_inout(acc, delta)
+}
+
+pub fn sum_for_range(n Int) Int {
+    var total = 0
+    for i in 1..=n {
+        total = total + i
+    }
+    total
+}
+
+pub fn mutate_pair_sum(x Int, y Int) Int {
+    var p = Pair { a = x, b = y }
+    mutate p {
+        p.a = p.a + 3
+        p.b = p.b * 2
+    }
+    p.a + p.b
+}
+
+pub fn scalar_option_result_sum(flag Bool, v Int) Int {
+    let opt Option[Int] = if flag { Some(v) } else { None }
+    let res Result[Int, Int] = if v > 0 { Ok(v + 1) } else { Err(-1) }
+    let a = match opt {
+        Some(x) => x
+        None => 0
+    }
+    let b = match res {
+        Ok(y) => y
+        Err(e) => e
+    }
+    a + b
+}
+
+pub fn main() Int {
+    var acc = 10
+    let r1 = add_twice_nested_inout(acc, 5)
+    let r2 = sum_for_range(5)
+    let r3 = mutate_pair_sum(4, 6)
+    let r4 = scalar_option_result_sum(true, 7)
+    // acc=20, r1=20, r2=15, r3=7+12=19, r4=7+8=15 => 20+20+15+19+15 = 89
+    acc + r1 + r2 + r3 + r4
+}
+"#;
+        let prog = parse(src).expect("parse mir_lower expanded program");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        let ir = emit_llvm_ir_with_build_options(&prog, &opts).expect("emit llvm ir");
+        for fn_name in [
+            "add_inout",
+            "add_twice_nested_inout",
+            "sum_for_range",
+            "mutate_pair_sum",
+            "scalar_option_result_sum",
+            "main",
+        ] {
+            let marker = format!(
+                "; lowered from single-source taut-mir\ndefine"
+            );
+            let fn_sig = format!("@taut_fn_{}(", fn_name);
+            let pos = ir.find(&fn_sig).unwrap_or_else(|| {
+                panic!("missing LLVM fn `{}` in IR", fn_name);
+            });
+            let prefix = &ir[pos.saturating_sub(96)..pos];
+            assert!(
+                prefix.contains(&marker),
+                "expected `{}` to lower via single-source taut-mir, got prefix:\n{}",
+                fn_name,
+                prefix
+            );
+        }
+
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!(
+                "taut_mir_lower_expanded_{}",
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                .expect("AOT compile & run expanded MIR-lowered program");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("main() => 89"),
+                "unexpected AOT output: status={:?}\nstdout={}\nstderr={}",
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
 }
