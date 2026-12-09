@@ -1,5 +1,5 @@
 use taut_syntax::{
-    Attr, AttrDecl, BitfieldDecl, ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, InterfaceDecl,
+    Attr, AttrDecl, BitfieldDecl, ConstDecl, EnumDecl, FnDecl, InterfaceDecl,
     InterfaceMethodDecl, Item, LayoutEngine, MacroDecl, Program, RecordDecl, Span, TypeAliasDecl,
     UnionDecl,
 };
@@ -951,47 +951,7 @@ pub(super) fn format_item_hover(
     None
 }
 
-fn expr_brief(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Int(n) => n.to_string(),
-        ExprKind::Float(f) => f.to_string(),
-        ExprKind::Bool(b) => b.to_string(),
-        ExprKind::Str(s) => format!("{:?}", s),
-        ExprKind::Ident(s) => s.clone(),
-        ExprKind::Binary { op, left, right } => {
-            let op_s = match op {
-                taut_syntax::BinOp::Add => "+",
-                taut_syntax::BinOp::Sub => "-",
-                taut_syntax::BinOp::Mul => "*",
-                taut_syntax::BinOp::Div => "/",
-                taut_syntax::BinOp::Mod => "%",
-                taut_syntax::BinOp::MatMul => "@",
-                taut_syntax::BinOp::Eq => "==",
-                taut_syntax::BinOp::Ne => "!=",
-                taut_syntax::BinOp::Lt => "<",
-                taut_syntax::BinOp::Le => "<=",
-                taut_syntax::BinOp::Gt => ">",
-                taut_syntax::BinOp::Ge => ">=",
-                taut_syntax::BinOp::And => "&&",
-                taut_syntax::BinOp::Or => "||",
-                taut_syntax::BinOp::BitAnd => "&",
-                taut_syntax::BinOp::BitOr => "|",
-                taut_syntax::BinOp::BitXor => "^",
-                taut_syntax::BinOp::Shl => "<<",
-                taut_syntax::BinOp::Shr => ">>",
-                taut_syntax::BinOp::Implies => "==>",
-                taut_syntax::BinOp::Concat => "++",
-            };
-            format!("{} {} {}", expr_brief(left), op_s, expr_brief(right))
-        }
-        ExprKind::Field { target, field } => format!("{}.{}", expr_brief(target), field),
-        ExprKind::Call { callee, args } => {
-            let a: Vec<String> = args.iter().map(|x| expr_brief(&x.value)).collect();
-            format!("{}({})", expr_brief(callee), a.join(", "))
-        }
-        _ => "...".into(),
-    }
-}
+use taut_syntax::expr_brief;
 
 pub(super) fn builtin_hover(word: &str) -> Option<String> {
     let desc = match word {

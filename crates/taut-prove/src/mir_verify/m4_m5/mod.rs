@@ -1,0 +1,756 @@
+//! MIR Verifier Milestone 4–5 Extension (`verify_program_via_mir_m5`).
+//!
+//! Extends the MIR CFG verifier (`taut_mir::lower_program_to_mir` + `verify_mir_fn`) with
+//! strictly Fail-Closed Z3 SMT verification over:
+//! 1. Arbitrarily nested records and record `where` invariants (assumed on params, proved on construction)
+//! 2. Algebraic `enum` ADTs (`AllocEnum`, `EnumTagEq`, `EnumFieldLoad`) and tag-discriminated `match`
+//! 3. `List[T]` length tracking (`len(xs) >= 0`) and mandatory bounds-safe indexing (`0 <= idx < len(xs)`)
+//! 4. Exact IEEE-754 `Float`/`Float64` (`(_ FloatingPoint 11 53)`) and `Float32` (`(_ FloatingPoint 8 24)`)
+//!    arithmetic with Fail-Closed `is_finite`/`NaN`/`Inf` enforcement
+//! 5. Self-recursive `pure fn` with well-founded `@verify.decreases(measure)` termination + inductive `ensures`
+//! 6. `inout` parameters with `old(...)` pre-state snapshots in `ensures`
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use taut_mir::{
+    BlockId, MirFunction, MirInst, MirLoopInfo, MirProgram, MirTerminator, MirVal,
+    lower_program_to_mir, verify::terminator_edges, verify_mir_fn,
+};
+use taut_syntax::*;
+
+use crate::mir_verify::{
+    I64_MAX_SMT, I64_MIN_SMT, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,
+    conjoin_cond, encode_cast_int_smt, encode_wrap64_add, encode_wrap64_neg,
+    encode_wrap64_sub,
+};
+
+
+use crate::smt::{SmtOutcome, SmtSort, encode_smt_tdiv, encode_smt_tmod, smt_ident, solve_raw_smtlib};
+
+mod contracts;
+mod smt_builder;
+mod verify_fn;
+
+use contracts::*;
+pub(super) use smt_builder::M5Ctx;
+use smt_builder::*;
+pub(super) use verify_fn::verify_single_fn_m5;
+
+/// Runs Milestone 4–5 MIR verification across every top-level function in `program`.
+pub fn verify_program_via_mir_m5(program: &Program) -> MirVerifyReport {
+    let mir_prog: MirProgram = lower_program_to_mir(program);
+    let mut decl_map = BTreeMap::new();
+    let mut type_aliases = BTreeMap::new();
+    let mut records = BTreeMap::new();
+    let mut enums = BTreeMap::new();
+    let mut consts = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                decl_map.insert(f.name.clone(), f);
+            }
+            Item::Impl(imp) if imp.type_params.is_empty() => {
+                let tname = imp.target_ty.display_name();
+                if !tname.contains('[') {
+                    for m in &imp.methods {
+                        if m.type_params.is_empty() && !m.is_ghost {
+                            decl_map.insert(format!("{}.{}", tname, m.name), m);
+                        }
+                    }
+                }
+            }
+            Item::TypeAlias(ta) => {
+                type_aliases.insert(ta.name.clone(), ta);
+            }
+            Item::Record(r) => {
+                records.insert(r.name.clone(), r);
+            }
+            Item::Enum(e) => {
+                enums.insert(e.name.clone(), e);
+            }
+            Item::Const(c) => {
+                consts.insert(c.name.clone(), c);
+            }
+            _ => {}
+        }
+    }
+    let ctx = M5Ctx {
+        decl_map: &decl_map,
+        type_aliases: &type_aliases,
+        records: &records,
+        enums: &enums,
+        consts: &consts,
+    };
+    let mut results = Vec::new();
+    for mf in &mir_prog.functions {
+        let Some(decl) = decl_map.get(&mf.name).copied() else {
+            continue;
+        };
+        let outcome = verify_single_fn_m5(decl, mf, &ctx, false);
+        results.push(MirFnVerifyResult {
+            fn_name: mf.name.clone(),
+            outcome,
+        });
+    }
+    MirVerifyReport { results }
+}
+
+pub(super) fn verify_single_fn_via_mir_m5_hybrid(
+    decl: &FnDecl,
+    mf: &MirFunction,
+    ctx: &M5Ctx<'_>,
+) -> MirVerifyOutcome {
+    verify_single_fn_m5(decl, mf, ctx, true)
+}
+
+fn extract_list_elem_preds(ty: &TypeExpr, ctx: &M5Ctx<'_>) -> Vec<Expr> {
+    if let TypeExpr::Named { name, args, .. } = ty {
+        if name == "List" && args.len() == 1 {
+            if let Ok((_, preds)) = resolve_m5_type(&args[0], ctx, 0) {
+                return preds;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn extract_enum_variant_preds(ty: &TypeExpr, ctx: &M5Ctx<'_>) -> Vec<(usize, Vec<Expr>)> {
+    if let TypeExpr::Named { name, args, .. } = ty {
+        if name == "Option" && args.len() == 1 {
+            if let Ok((_, preds)) = resolve_m5_type(&args[0], ctx, 0) {
+                if !preds.is_empty() {
+                    return vec![(0, preds)];
+                }
+            }
+        } else if name == "Result" && args.len() == 2 {
+            let mut out = Vec::new();
+            if let Ok((_, opreds)) = resolve_m5_type(&args[0], ctx, 0) {
+                if !opreds.is_empty() {
+                    out.push((0, opreds));
+                }
+            }
+            if let Ok((_, epreds)) = resolve_m5_type(&args[1], ctx, 0) {
+                if !epreds.is_empty() {
+                    out.push((1, epreds));
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+fn collect_local_list_elem_preds(
+    blk: &Block,
+    ctx: &M5Ctx<'_>,
+    out: &mut BTreeMap<String, Vec<Expr>>,
+) {
+    for stmt in &blk.stmts {
+        match stmt {
+            Stmt::Let { name, ty: Some(t), .. } => {
+                let preds = extract_list_elem_preds(t, ctx);
+                if !preds.is_empty() {
+                    out.insert(name.clone(), preds);
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                if let ExprKind::If { then_block, else_branch, .. } = &expr.kind {
+                    collect_local_list_elem_preds(then_block, ctx, out);
+                    if let Some(eb) = else_branch {
+                        if let ExprKind::Block(eblk) = &eb.kind {
+                            collect_local_list_elem_preds(eblk, ctx, out);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn shape_has_record_invariant(shape: &M5Shape, ctx: &M5Ctx<'_>) -> bool {
+    match shape {
+        M5Shape::Record { name, fields } => {
+            if let Some(rd) = ctx.records.get(name) {
+                if !rd.where_clauses.is_empty()
+                    || rd.fields.iter().any(|f| f.predicate.is_some())
+                {
+                    return true;
+                }
+            }
+            fields.values().any(|fs| shape_has_record_invariant(fs, ctx))
+        }
+        M5Shape::Enum { variants, .. } => variants
+            .iter()
+            .any(|(_, ps)| ps.iter().any(|p| shape_has_record_invariant(p, ctx))),
+        M5Shape::Tuple(es) => es.iter().any(|e| shape_has_record_invariant(e, ctx)),
+        M5Shape::List { elem } => shape_has_record_invariant(elem, ctx),
+        _ => false,
+    }
+}
+
+fn m5_detect_unit_for_idx_slot(mf: &MirFunction, lp: &MirLoopInfo) -> Option<String> {
+    let hdr_bb = mf.blocks.get(lp.hdr_bb.0 as usize)?;
+    if !hdr_bb.label.starts_with("for_hdr") {
+        return None;
+    }
+    let idx_slot = hdr_bb.insts.iter().find_map(|inst| match inst {
+        MirInst::LoadLocal { name, .. } if name.starts_with("__for_idx") => Some(name.clone()),
+        _ => None,
+    })?;
+    // Verify the only write to `idx_slot` inside `lp.loop_blocks` is a unit `+ 1` step in `for_step`.
+    let mut step_writes = 0usize;
+    for &bid in &lp.loop_blocks {
+        let bb = mf.blocks.get(bid.0 as usize)?;
+        for (i, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::StoreLocal { name, val } = inst
+                && name == &idx_slot
+            {
+                if !bb.label.starts_with("for_step") {
+                    return None;
+                }
+                let is_plus_one = i >= 2
+                    && matches!(
+                        (&bb.insts[i - 2], &bb.insts[i - 1]),
+                        (
+                            MirInst::ConstInt { dst: one_v, val: 1 },
+                            MirInst::BinOp {
+                                dst: add_v,
+                                op,
+                                rhs,
+                                ..
+                            }
+                        ) if add_v == val && op == "Add" && rhs == one_v
+                    );
+                if !is_plus_one {
+                    return None;
+                }
+                step_writes += 1;
+            }
+        }
+    }
+    (step_writes == 1).then_some(idx_slot)
+}
+
+fn m5_topological_order(mf: &MirFunction) -> Result<(Vec<usize>, BTreeMap<usize, usize>), String> {
+    let mut loop_by_hdr: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut all_loop_blocks: BTreeSet<BlockId> = BTreeSet::new();
+    for (li, lp) in mf.loops.iter().enumerate() {
+        if lp.has_nested_loop {
+            return Err("nested loop not supported in M5 MIR verifier".into());
+        }
+        if lp.has_break || lp.has_continue {
+            return Err("loop with break/continue not supported in M5 MIR verifier".into());
+        }
+        if lp.cond_has_side_effect_or_exit {
+            return Err("loop condition with side effects not supported in M5 MIR verifier".into());
+        }
+        if lp.invariants.is_empty() {
+            return Err("loop without explicit `invariant` clause not supported in M5 MIR verifier".into());
+        }
+        if lp.decreases.is_none() && m5_detect_unit_for_idx_slot(mf, lp).is_none() {
+            return Err("loop without explicit `decreases` (or unit-step `for`) not supported in M5 MIR verifier".into());
+        }
+        let hdr_idx = lp.hdr_bb.0 as usize;
+        if loop_by_hdr.insert(hdr_idx, li).is_some() {
+            return Err("duplicate loop header block in MIR".into());
+        }
+        for &b in &lp.loop_blocks {
+            if !all_loop_blocks.insert(b) {
+                return Err("overlapping loop blocks not supported in M5 MIR verifier".into());
+            }
+        }
+    }
+    let n = mf.blocks.len();
+    let mut indeg = vec![0usize; n];
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (bi, bb) in mf.blocks.iter().enumerate() {
+        for (target, _) in terminator_edges(&bb.term) {
+            let ti = target.0 as usize;
+            if ti < n {
+                if let Some(&li) = loop_by_hdr.get(&ti)
+                    && mf.loops[li].loop_blocks.contains(&BlockId(bi as u32))
+                {
+                    continue;
+                }
+                adj[bi].push(ti);
+                indeg[ti] += 1;
+            }
+        }
+    }
+    let mut q = VecDeque::new();
+    for (bi, &d) in indeg.iter().enumerate() {
+        if d == 0 {
+            q.push_back(bi);
+        }
+    }
+    let mut topo = Vec::with_capacity(n);
+    while let Some(u) = q.pop_front() {
+        topo.push(u);
+        for &v in &adj[u] {
+            indeg[v] -= 1;
+            if indeg[v] == 0 {
+                q.push_back(v);
+            }
+        }
+    }
+    if topo.len() != n {
+        return Err("CFG has cycle not covered by declared M5 loops".into());
+    }
+    Ok((topo, loop_by_hdr))
+}
+
+fn build_m5_loop_env(
+    slots: &BTreeMap<String, M5Sym>,
+    var_map: &BTreeMap<String, String>,
+) -> BTreeMap<String, M5Sym> {
+    let mut env = slots.clone();
+    for (src_name, slot_name) in var_map {
+        if let Some(sv) = slots.get(slot_name) {
+            env.insert(src_name.clone(), sv.clone());
+        }
+    }
+    env
+}
+
+
+fn parse_smt_int_literal(s: &str) -> Option<i64> {
+    let t = s.trim();
+    if let Ok(v) = t.parse::<i64>() {
+        return Some(v);
+    }
+    if let Some(inner) = t.strip_prefix("(- ").and_then(|r| r.strip_suffix(')')) {
+        if let Ok(mag) = inner.trim().parse::<u64>() {
+            if mag == (1u64 << 63) {
+                return Some(i64::MIN);
+            }
+            if mag < (1u64 << 63) {
+                return Some(-(mag as i64));
+            }
+        }
+    }
+    None
+}
+
+fn u64_norm_smt(term: &str, bits: u8, signed: bool) -> String {
+    if bits == 64 && !signed {
+        term.to_string()
+    } else {
+        format!("(mod {} 18446744073709551616)", term)
+    }
+}
+
+fn encode_m5_bv64_binop(
+    bv_op: &str,
+    l: &str,
+    r: &str,
+    unsigned_out: bool,
+    b: &mut M5SmtBuilder,
+) -> String {
+    let lbv = b.bv64_of(l);
+    let rbv = b.bv64_of(r);
+    let bv = b.bind_fresh("bv", "(_ BitVec 64)", format!("({} {} {})", bv_op, lbv, rbv));
+    let expr = if unsigned_out {
+        format!("(bv2nat {})", bv)
+    } else {
+        format!(
+            "(ite (bvslt {} #x0000000000000000) (- (bv2nat {}) 18446744073709551616) (bv2nat {}))",
+            bv, bv, bv
+        )
+    };
+    let bvi = b.bind_fresh("bvi", "Int", expr);
+    b.bv_terms.insert(bvi.clone(), bv);
+    bvi
+}
+
+fn encode_m5_mir_binop(
+    op: &str,
+    lv: M5Sym,
+    rv: M5Sym,
+    rc: &str,
+    b: &mut M5SmtBuilder,
+    obligations: &mut Vec<(String, String)>,
+    mul_obligations: &mut Vec<(String, String)>,
+) -> Result<M5Sym, String> {
+    match (lv, rv) {
+        (
+            M5Sym::Int {
+                term: l,
+                bits: lb,
+                signed: ls,
+            },
+            M5Sym::Int {
+                term: r,
+                bits: rb,
+                signed: rs,
+            },
+        ) => {
+            let is_u64 = (lb == 64 && !ls) || (rb == 64 && !rs);
+            match op {
+            "Add" | "+" => {
+                let expr = if is_u64 {
+                    format!(
+                        "(let ((__us (+ {} {}))) (ite (>= __us 18446744073709551616) (- __us 18446744073709551616) __us))",
+                        l, r
+                    )
+                } else {
+                    encode_wrap64_add(&l, &r)
+                };
+                let term = b.bind_fresh("add", "Int", expr);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "Sub" | "-" => {
+                let expr = if is_u64 {
+                    format!(
+                        "(let ((__ud (- {} {}))) (ite (< __ud 0) (+ __ud 18446744073709551616) __ud))",
+                        l, r
+                    )
+                } else {
+                    encode_wrap64_sub(&l, &r)
+                };
+                let term = b.bind_fresh("sub", "Int", expr);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "Mul" | "*" => {
+                let prod = b.bind_fresh("mul", "Int", format!("(* {} {})", l, r));
+                let bound = if is_u64 {
+                    format!("(and (<= 0 {}) (<= {} 18446744073709551615))", prod, prod)
+                } else {
+                    format!("(and (<= {} {}) (<= {} {}))", I64_MIN_SMT, prod, prod, I64_MAX_SMT)
+                };
+                mul_obligations.push((
+                    "integer multiplication overflow check".into(),
+                    implies_cond(rc, &bound),
+                ));
+                Ok(M5Sym::Int {
+                    term: prod,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "Div" | "/" => {
+                obligations.push((
+                    "integer division safety check (rhs != 0 && !(INT_MIN / -1))".into(),
+                    implies_cond(
+                        rc,
+                        &format!(
+                            "(and (not (= {} 0)) (not (and (= {} {}) (= {} (- 1)))))",
+                            r, l, I64_MIN_SMT, r
+                        ),
+                    ),
+                ));
+                Ok(M5Sym::Int {
+                    term: encode_smt_tdiv(&l, &r),
+                    bits: 64,
+                    signed: true,
+                })
+            }
+            "Mod" | "%" => {
+                obligations.push((
+                    "integer modulo safety check (rhs != 0)".into(),
+                    implies_cond(rc, &format!("(not (= {} 0))", r)),
+                ));
+                Ok(M5Sym::Int {
+                    term: encode_smt_tmod(&l, &r),
+                    bits: 64,
+                    signed: true,
+                })
+            }
+            "UDiv" => {
+                let lu = u64_norm_smt(&l, lb, ls);
+                let ru = u64_norm_smt(&r, rb, rs);
+                obligations.push((
+                    "unsigned 64-bit division safety check (rhs != 0)".into(),
+                    implies_cond(rc, &format!("(not (= {} 0))", ru)),
+                ));
+                let term = b.bind_fresh("udiv", "Int", format!("(div {} {})", lu, ru));
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: false,
+                })
+            }
+            "UMod" => {
+                let lu = u64_norm_smt(&l, lb, ls);
+                let ru = u64_norm_smt(&r, rb, rs);
+                obligations.push((
+                    "unsigned 64-bit modulo safety check (rhs != 0)".into(),
+                    implies_cond(rc, &format!("(not (= {} 0))", ru)),
+                ));
+                let term = b.bind_fresh("umod", "Int", format!("(mod {} {})", lu, ru));
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: false,
+                })
+            }
+            "BitAnd" | "&" => {
+                if l == r {
+                    return Ok(M5Sym::Int {
+                        term: l,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                if let Some(m) = parse_smt_int_literal(&r) {
+                    if m == 0 {
+                        return Ok(M5Sym::Int {
+                            term: "0".into(),
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                    if m > 0 && m <= (1i64 << 60) && (m & (m + 1)) == 0 {
+                        let term = b.bind_fresh("band", "Int", format!("(mod {} {})", l, m + 1));
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                }
+                if let Some(m) = parse_smt_int_literal(&l) {
+                    if m == 0 {
+                        return Ok(M5Sym::Int {
+                            term: "0".into(),
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                    if m > 0 && m <= (1i64 << 60) && (m & (m + 1)) == 0 {
+                        let term = b.bind_fresh("band", "Int", format!("(mod {} {})", r, m + 1));
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                }
+                b.uses_bv = true;
+                let term = encode_m5_bv64_binop("bvand", &l, &r, is_u64, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "BitOr" | "|" => {
+                if l == r || parse_smt_int_literal(&r) == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: l,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                if parse_smt_int_literal(&l) == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: r,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                b.uses_bv = true;
+                let term = encode_m5_bv64_binop("bvor", &l, &r, is_u64, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "BitXor" | "^" => {
+                if l == r {
+                    return Ok(M5Sym::Int {
+                        term: "0".into(),
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                if parse_smt_int_literal(&r) == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: l,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                if parse_smt_int_literal(&l) == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: r,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                b.uses_bv = true;
+                let term = encode_m5_bv64_binop("bvxor", &l, &r, is_u64, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            "Shl" | "<<" | "Shr" | ">>" | "UShr" => {
+                obligations.push((
+                    "shift amount in bounds (0 <= rhs < 64)".into(),
+                    implies_cond(rc, &format!("(and (<= 0 {}) (< {} 64))", r, r)),
+                ));
+                let is_unsigned_shift = op == "UShr" || (is_u64 && matches!(op, "Shl" | "<<"));
+                if let Some(k) = parse_smt_int_literal(&r)
+                    && (0..=60).contains(&k)
+                {
+                    if k == 0 {
+                        let term = if op == "UShr" {
+                            u64_norm_smt(&l, lb, ls)
+                        } else {
+                            l
+                        };
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: !is_unsigned_shift,
+                        });
+                    }
+                    let mult = 1i128 << k;
+                    if matches!(op, "Shl" | "<<") {
+                        let raw = format!("(mod (* {} {}) 18446744073709551616)", l, mult);
+                        let expr = if is_unsigned_shift {
+                            raw
+                        } else {
+                            format!(
+                                "(let ((__sh {})) (ite (>= __sh 9223372036854775808) (- __sh 18446744073709551616) __sh))",
+                                raw
+                            )
+                        };
+                        let term = b.bind_fresh("shl", "Int", expr);
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: !is_unsigned_shift,
+                        });
+                    } else if op == "UShr" {
+                        let lu = u64_norm_smt(&l, lb, ls);
+                        let term = b.bind_fresh("ushr", "Int", format!("(div {} {})", lu, mult));
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: false,
+                        });
+                    } else {
+                        // Signed arithmetic right shift is exact Euclidean floor division by 2^k!
+                        let term = b.bind_fresh("ashr", "Int", format!("(div {} {})", l, mult));
+                        return Ok(M5Sym::Int {
+                            term,
+                            bits: 64,
+                            signed: true,
+                        });
+                    }
+                }
+                b.uses_bv = true;
+                let bv_op = match op {
+                    "Shl" | "<<" => "bvshl",
+                    "UShr" => "bvlshr",
+                    _ => "bvashr",
+                };
+                let term = encode_m5_bv64_binop(bv_op, &l, &r, is_unsigned_shift, b);
+                Ok(M5Sym::Int {
+                    term,
+                    bits: 64,
+                    signed: !is_unsigned_shift,
+                })
+            }
+            "Eq" | "==" => Ok(M5Sym::Bool(format!("(= {} {})", l, r))),
+            "Ne" | "!=" => Ok(M5Sym::Bool(format!("(not (= {} {}))", l, r))),
+            "Lt" | "<" => Ok(M5Sym::Bool(format!("(< {} {})", l, r))),
+            "Le" | "<=" => Ok(M5Sym::Bool(format!("(<= {} {})", l, r))),
+            "Gt" | ">" => Ok(M5Sym::Bool(format!("(> {} {})", l, r))),
+            "Ge" | ">=" => Ok(M5Sym::Bool(format!("(>= {} {})", l, r))),
+            "ULt" | "ULe" | "UGt" | "UGe" => {
+                let lu = u64_norm_smt(&l, lb, ls);
+                let ru = u64_norm_smt(&r, rb, rs);
+                let pred = match op {
+                    "ULt" => "<",
+                    "ULe" => "<=",
+                    "UGt" => ">",
+                    _ => ">=",
+                };
+                Ok(M5Sym::Bool(format!("({} {} {})", pred, lu, ru)))
+            }
+            _ => Err(format!("unsupported int MIR binop `{}`", op)),
+            }
+        }
+        (M5Sym::Bool(l), M5Sym::Bool(r)) => match op {
+            "And" | "&&" => Ok(M5Sym::Bool(format!("(and {} {})", l, r))),
+            "Or" | "||" => Ok(M5Sym::Bool(format!("(or {} {})", l, r))),
+            "Eq" | "==" => Ok(M5Sym::Bool(format!("(= {} {})", l, r))),
+            "Ne" | "!=" => Ok(M5Sym::Bool(format!("(not (= {} {}))", l, r))),
+            _ => Err(format!("unsupported bool MIR binop `{}`", op)),
+        },
+        (
+            M5Sym::Float {
+                term: l,
+                is_f32: lf,
+            },
+            M5Sym::Float {
+                term: r,
+                is_f32: rf,
+            },
+        ) => {
+            b.uses_fp = true;
+            let (lt, rt, is_f32) = if lf == rf {
+                (l, r, lf)
+            } else if lf {
+                (l, format!("((_ to_fp 8 24) RNE {})", r), true)
+            } else {
+                (format!("((_ to_fp 8 24) RNE {})", l), r, true)
+            };
+            match op {
+                "Add" | "+" => Ok(M5Sym::Float {
+                    term: format!("(fp.add RNE {} {})", lt, rt),
+                    is_f32,
+                }),
+                "Sub" | "-" => Ok(M5Sym::Float {
+                    term: format!("(fp.sub RNE {} {})", lt, rt),
+                    is_f32,
+                }),
+                "Mul" | "*" => Ok(M5Sym::Float {
+                    term: format!("(fp.mul RNE {} {})", lt, rt),
+                    is_f32,
+                }),
+                "Div" | "/" => {
+                    let zero = format_fp_const(0.0, is_f32)?;
+                    obligations.push((
+                        "floating-point division by zero / non-finite denominator check".into(),
+                        implies_cond(
+                            rc,
+                            &format!(
+                                "(and (not (fp.isNaN {})) (not (fp.isInfinite {})) (not (fp.eq {} {})))",
+                                rt, rt, rt, zero
+                            ),
+                        ),
+                    ));
+                    Ok(M5Sym::Float {
+                        term: format!("(fp.div RNE {} {})", lt, rt),
+                        is_f32,
+                    })
+                }
+                "Eq" | "==" => Ok(M5Sym::Bool(format!("(fp.eq {} {})", lt, rt))),
+                "Ne" | "!=" => Ok(M5Sym::Bool(format!("(not (fp.eq {} {}))", lt, rt))),
+                "Lt" | "<" => Ok(M5Sym::Bool(format!("(fp.lt {} {})", lt, rt))),
+                "Le" | "<=" => Ok(M5Sym::Bool(format!("(fp.leq {} {})", lt, rt))),
+                "Gt" | ">" => Ok(M5Sym::Bool(format!("(fp.gt {} {})", lt, rt))),
+                "Ge" | ">=" => Ok(M5Sym::Bool(format!("(fp.geq {} {})", lt, rt))),
+                _ => Err(format!("unsupported float MIR binop `{}`", op)),
+            }
+        }
+        (a, c) => Err(format!(
+            "mismatched MIR binop operands {:?} vs {:?}",
+            a.shape(),
+            c.shape()
+        )),
+    }
+}
