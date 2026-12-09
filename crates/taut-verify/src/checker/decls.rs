@@ -745,34 +745,7 @@ impl CheckerCtx {
             || self.unions.contains_key(name)
             || self.type_aliases.contains_key(name)
             || self.cur_type_params.contains(name)
-            || ScalarKind::from_name(name).is_some()
-            || SimdKind::from_name(name).is_some()
-            || matches!(
-                name,
-                "Bool"
-                    | "Text"
-                    | "Bytes"
-                    | "BytesSlice"
-                    | "Option"
-                    | "Result"
-                    | "List"
-                    | "Range"
-                    | "Array"
-                    | "Ptr"
-                    | "MutPtr"
-                    | "CStr"
-                    | "CVoid"
-                    | "AtomicInt"
-                    | "Mutex"
-                    | "Channel"
-                    | "Weak"
-                    | "Future"
-                    | "Simd"
-                    | "GhostSeq"
-                    | "GhostMap"
-                    | "GhostSet"
-                    | "GhostMultiset"
-            )
+            || crate::resolve::is_builtin_type_name(name)
     }
 
     pub(super) fn check_impl(&mut self, imp: &ImplDecl) {

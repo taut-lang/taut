@@ -2427,3 +2427,80 @@ pub fn f(inout stats Stats, d Int) { stats.folded_consts /= d }
             rep_div.diagnostics
         );
     }
+
+    #[test]
+    fn standalone_resolve_pass_rejects_unknown_types_record_lits_and_unit_as_int() {
+        // 1. Unknown type names across EVERY AST position MUST fail closed with E0201!
+        let unknown_types: &[(&str, &str)] = &[
+            ("unknown_param_ty", "pub fn f(x NoSuchType) Int { 0 }\n"),
+            ("unknown_ret_ty", "pub fn f() NoSuchType { 0 }\n"),
+            ("unknown_record_field_ty", "pub record R { x NoSuchType }\n"),
+            ("unknown_enum_payload_ty", "pub enum E { A(NoSuchType) }\n"),
+            ("unknown_type_alias_base", "pub type Alias = NoSuchType\n"),
+            ("unknown_let_ty", "pub fn f() Int { let x NoSuchType = 1; 0 }\n"),
+            ("unknown_cast_ty", "pub fn f(x Int) Int { x as NoSuchType; 0 }\n"),
+            ("unknown_record_lit", "pub fn f() Int { let _r = NoSuchRec { a = 1 }; 0 }\n"),
+        ];
+        for (label, src) in unknown_types {
+            let prog = parse(src).unwrap_or_else(|e| panic!("parse {}: {:?}", label, e));
+            let rrep = taut_verify::resolve::resolve_program(&prog);
+            assert!(
+                rrep.diagnostics.iter().any(|d| d.code == "E0201"),
+                "standalone resolve_program `{}` MUST emit E0201, got: {:?}",
+                label,
+                rrep.diagnostics
+            );
+            let rep = check_program(&prog);
+            assert!(
+                !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0201"),
+                "check_program `{}` MUST fail with E0201, got: {:?}",
+                label,
+                rep.diagnostics
+            );
+        }
+
+        // 2. Unit-returning fn / tail-less block MUST NOT silently unify with `Int` via `"Any"`!
+        let unit_as_int = r#"
+pub fn noop() {}
+pub fn bad_unit_bind() Int {
+    let x Int = noop()
+    x
+}
+"#;
+        let rep_u = check_program(&parse(unit_as_int).unwrap());
+        assert!(
+            !rep_u.ok && rep_u.diagnostics.iter().any(|d| d.code == "E0205"),
+            "assigning Unit-returning fn to `Int` MUST fail with E0205 (no silent Any), got: {:?}",
+            rep_u.diagnostics
+        );
+
+        let block_unit_as_int = r#"
+pub fn bad_block_unit() Int {
+    let x Int = { let _a = 1 }
+    x
+}
+"#;
+        let rep_bu = check_program(&parse(block_unit_as_int).unwrap());
+        assert!(
+            !rep_bu.ok && rep_bu.diagnostics.iter().any(|d| d.code == "E0205"),
+            "assigning tail-less Unit block to `Int` MUST fail with E0205, got: {:?}",
+            rep_bu.diagnostics
+        );
+
+        // 3. Positive control: diverging `if` branch + valid `Unit` / `()` return + generic params pass cleanly!
+        let pos_src = r#"
+pub fn noop() {}
+pub fn diverging_if(flag Bool) Int {
+    let x Int = if flag { return 1 } else { 2 }
+    noop()
+    x
+}
+pub fn generic_id[T](v T) T { v }
+"#;
+        let rep_pos = check_program(&parse(pos_src).unwrap());
+        assert!(
+            rep_pos.ok,
+            "valid Unit/diverging-if/generic code must pass cleanly: {:?}",
+            rep_pos.diagnostics
+        );
+    }

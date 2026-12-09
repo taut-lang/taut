@@ -811,9 +811,7 @@ impl CheckerCtx {
                         });
                     }
                     // 1. Base Case: BEFORE widening loop-mutated variables, prove every `invariant` holds on loop entry!
-                    let empty_bound = BTreeSet::new();
                     for inv in invariants {
-                        self.check_spec_expr_idents_defined(inv, var_types, &empty_bound, false, &cur_fn.name);
                         self.check_predicate_obligation(
                             inv,
                             None,
@@ -825,9 +823,6 @@ impl CheckerCtx {
                             "E0431",
                             inv.span,
                         );
-                    }
-                    if let Some(dec) = decreases.as_deref() {
-                        self.check_spec_expr_idents_defined(dec, var_types, &empty_bound, false, &cur_fn.name);
                     }
 
                     // 1b. Sound Canonical Counting Loop Auto-Invariant Synthesis (`0 <= i && i <= bound`):
@@ -1925,13 +1920,6 @@ impl CheckerCtx {
                         self.push_semantic_scope(body.span, for_scope_vars);
                     }
                     let dec_entry_name = if !invariants.is_empty() || decreases.is_some() {
-                        let empty_bound = BTreeSet::new();
-                        for inv in invariants {
-                            self.check_spec_expr_idents_defined(inv, &body_types, &empty_bound, false, &cur_fn.name);
-                        }
-                        if let Some(dec) = decreases.as_deref() {
-                            self.check_spec_expr_idents_defined(dec, &body_types, &empty_bound, false, &cur_fn.name);
-                        }
                         self.setup_for_body_contracts(
                             invariants,
                             decreases.as_deref(),

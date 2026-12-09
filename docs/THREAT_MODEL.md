@@ -59,6 +59,7 @@ Taut minimizes the code that must be trusted without independently checked proof
 | **Dependent Type Proof Kernel** | `crates/taut-prove/src/dep_kernel.rs` | Re-checks all Layer-3 LCF tactic output terms (De Bruijn, strict positivity, guarded `Fix`). |
 | **Independent Reference Auditors** | `scripts/audit_proof_kernel_independent.py`, `packages/taut-math-proofs/proof_kernel_ref.taut` | Independent Python and self-hosted pure-Taut kernel implementations cross-checked 3-way. |
 | **Typed SSA MIR Semantics Core** | `crates/taut-mir/src/{lib.rs,cfg_audit.rs,eval.rs}` | Canonical post-desugar semantics, linear CFG audit, and reference evaluator. |
+| **Standalone Closed-World Resolver** | `crates/taut-verify/src/resolve.rs` | Pre-verification name, type, record-literal, specification, and lexical-scope closure with zero `"Any"` fallback (`G6`/`G8`). |
 | **Receipt & Spec Cone Engine** | `crates/taut-verify/src/receipt.rs` | Canonical span-free `spec_cone_sha256`, transitive assumption tracking, and integrity sealing. |
 | **External SMT / Lowering Anchors** | Z3 / cvc5 (for non-kernel L1 obligations) & `taut build --validate-lowering` | Disclosed in receipt (`z3_uncertified_l1`); MIR ↔ LLVM post-`O2` equivalence validated via `QF_BV`. |
 
