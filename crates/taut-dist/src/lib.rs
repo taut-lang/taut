@@ -484,7 +484,7 @@ mod tests {
 
         // 5. shell
         let shell_cmd = if cfg!(windows) {
-            r#"{"command":"findstr /R /N \"^\" hello.txt"}"#
+            r#"{"command":"type hello.txt"}"#
         } else {
             r#"{"command":"wc -l < hello.txt"}"#
         };
