@@ -224,6 +224,8 @@ def verify_bv_bounds_unsat(step: Dict[str, Any]) -> None:
     require_no_wrap = bool(step["require_no_wrap"])
     forbid_lo = parse_opt_int_exact(step.get("forbid_lo"), "forbid_lo")
     forbid_hi = parse_opt_int_exact(step.get("forbid_hi"), "forbid_hi")
+    a_mask = parse_opt_int_exact(step.get("a_mask"), "a_mask")
+    b_mask = parse_opt_int_exact(step.get("b_mask"), "b_mask")
 
     if bits not in (8, 16, 32, 64):
         raise ValueError(f"bv_bounds_unsat unsupported bit-width {bits}")
@@ -239,6 +241,16 @@ def verify_bv_bounds_unsat(step: Dict[str, Any]) -> None:
         raise ValueError("bv_bounds_unsat operand interval exceeds domain")
     if out_lo < dom_lo or out_hi > dom_hi:
         raise ValueError("bv_bounds_unsat output interval exceeds domain")
+    if a_mask is not None:
+        if a_mask < 0 or a_lo < 0 or a_mask > dom_hi or a_hi > a_mask:
+            raise ValueError("bv_bounds_unsat invalid a_mask for operand interval/domain")
+        if a_lo == a_hi and (a_lo & (~a_mask)) != 0:
+            raise ValueError("bv_bounds_unsat a_mask inconsistent with constant a")
+    if b_mask is not None:
+        if b_mask < 0 or b_lo < 0 or b_mask > dom_hi or b_hi > b_mask:
+            raise ValueError("bv_bounds_unsat invalid b_mask for operand interval/domain")
+        if b_lo == b_hi and (b_lo & (~b_mask)) != 0:
+            raise ValueError("bv_bounds_unsat b_mask inconsistent with constant b")
 
     if op == "add":
         exact_lo, exact_hi = a_lo + b_lo, a_hi + b_hi
@@ -254,7 +266,10 @@ def verify_bv_bounds_unsat(step: Dict[str, Any]) -> None:
             v = a_lo & b_lo
             exact_lo, exact_hi = v, v
         else:
-            exact_lo, exact_hi = 0, min(a_hi, b_hi)
+            hi = min(a_hi, b_hi)
+            if a_mask is not None and b_mask is not None:
+                hi = min(hi, a_mask & b_mask)
+            exact_lo, exact_hi = 0, hi
     elif op == "bit_or":
         if a_lo < 0 or b_lo < 0:
             raise ValueError("bv_bounds_unsat bit_or requires non-negative operands")
@@ -264,7 +279,14 @@ def verify_bv_bounds_unsat(step: Dict[str, Any]) -> None:
         else:
             hi_bits = a_hi | b_hi
             upper_mask = 0 if hi_bits == 0 else (1 << hi_bits.bit_length()) - 1
-            exact_lo, exact_hi = max(a_lo, b_lo), min(upper_mask, dom_hi)
+            hi = min(upper_mask, dom_hi)
+            if a_mask is not None and b_mask is not None:
+                hi = min(hi, a_mask | b_mask, dom_hi)
+            exact_lo, exact_hi = max(a_lo, b_lo), hi
+    elif op == "shl":
+        if a_lo < 0 or b_lo < 0 or b_hi >= bits:
+            raise ValueError("bv_bounds_unsat shl requires non-negative LHS and valid shift")
+        exact_lo, exact_hi = a_lo << b_lo, a_hi << b_hi
     elif op == "shr":
         if a_lo < 0 or b_lo < 0 or b_hi >= bits:
             raise ValueError("bv_bounds_unsat shr requires non-negative LHS and valid shift")

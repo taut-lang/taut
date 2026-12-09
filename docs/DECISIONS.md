@@ -154,3 +154,36 @@
   - Blocking `libc` operations (including DNS `getaddrinfo` via `std.net.async_net.async_dns_lookup` and arbitrary blocking closures via `std.sync.sched.spawn_blocking`) offload to a lazy bounded `AsyncBlockingPool` (max 64 OS threads) driving `WAIT_KIND_BLOCKING` async continuations.
 - **Formal & Runtime Verification Gate**:
   - `examples/protocols/mn_scheduler_protocol.taut` (7/7 `taut modelcheck` checks: P/M ownership safety + dual-M/handoff negative controls, `globrunqput` fairness + local-ring starvation Lasso negative control, and channel `detach M` deadlock freedom + stutter negative control), C11 TSAN/ASAN suites, and JIT + LLVM AOT `-O2` `live_objects == 0` E2E tests (`crates/taut-cli/tests/async_mn_scheduler_e2e.rs`) are mandatory CI gates.
+
+---
+
+## 7. Systems-Compiler Ergonomics, Library Isolation & Bitfield Verification
+
+### D-19 · Compact POD Lists, Library Symbol Isolation & Lexical Scoped FFI Views
+- **Compact Narrow-Scalar `List[Pod]` & Zero-Alloc OOP Push**:
+  - Value-only POD records whose fields are fixed-width scalars (`Int8`/`UInt8`/`Int16`/`UInt16`/`Int32`/`UInt32`/`Float32`/`Int64`/`UInt64`/`Float64`/`Int`/`Bool`) store contiguously in `TAG_FLAT_POD_LIST = 21` using natural C alignment and compact byte stride (e.g. `4 × Int32` occupies `16 B/elem`).
+  - Direct OOP `xs.push(PodRec { ... })` constructs the POD literal directly in stack/inline storage with zero temporary heap RC allocation.
+- **Library Export Symbol Visibility**:
+  - `taut build --lib shared` exports only `@ffi.export` symbols and hides internal `taut_*` runtime and non-exported `taut_fn_*` symbols (via `-fvisibility=hidden` + platform export lists / version scripts).
+  - `taut build --lib static --no-runtime` omits `taut_rt_*.o` so multiple Taut static libraries link cleanly against a single host runtime archive without duplicate symbol collisions.
+- **Lexical-Scoped Zero-Copy `std.ffi` Views**:
+  - `std/ffi/ffi.taut` exposes lexical-scoped zero-copy slice bridges (`with_bytes_slice`, `with_text_cstr`, and typed `with_list_*_slice`) yielding `(Ptr[T], Int)` strictly inside the callback body.
+  - Returning or capturing the raw pointer outside the lexical scope is statically rejected at compile time with `E0808` (preserving `H10` firewall and MVS invariants), with identical element strides across Cranelift JIT and LLVM AOT.
+
+### D-20 · Cross-Program `std/` Proof Cache, Quiet CLI Check, Universal `--help` & Toolchain Locking
+- **Cross-Program `std/` Verification Cache & Quiet `taut check`**:
+  - `crates/taut-verify/src/db.rs` caches `std/` items under program-independent `std_` keys derived from canonical per-package `std/...` file sets and `file_id`-agnostic AST/signature digests, re-anchoring `span.file_id` on cache hit across distinct user projects.
+  - `taut check` folds `std/` proof lines into a single summary line (`(+ N std/ proof(s) verified; pass --verbose-std to list)`) and filters `std/` entries from `--profile-proofs` unless `--verbose-std` is passed or the target itself resides under `std/`.
+- **Universal CLI Help & L0 OOP Push Counting-Loop Length Inference**:
+  - Every `taut` subcommand accepts `-h` / `--help` and `taut help <subcommand>` (while preserving `taut run <file> --help` forwarding to user `os.args()`).
+  - `taut-verify` and `taut-prove` discharge post-loop `len(xs) == n` in `L0Fast` (with dual-verified `KernelRule::FarkasUnsat` auditing) for canonical counting loops (`while i < n { xs.push(...); i += 1 }` and `for i in 0..n { xs.push(...) }`) as well as straight-line OOP `xs.push(...)` on `List[T]` and `Bytes`.
+- **Fail-Closed `taut.toml` Toolchain Version Locking**:
+  - `crates/taut-pkg` enforces `min_taut_version` and exact `taut_version` SemVer constraints declared under `[package]`, `[module]`, or `[toolchain]` fail-closed on manifest load.
+
+### D-21 · Known-Bits `BvBoundsUnsat` Disjoint Bitfields & `linear record` `inout self` Ergonomics
+- **Known-Bits Bitfield Disjointness & Narrowing Proofs**:
+  - `L0Env` tracks a sound `(must_ones, possible_ones)` known-bits abstract domain across integer constants, bounded non-negative refinements, `<<`, `>>`, `&`, `|`, `^`, `let`/assignment bindings, and non-recursive pure bitwise helpers.
+  - Disjoint bitfield checks `(lhs & rhs) == 0`, tight bit-OR bounds (`0x8b000000 | (rm << 16) | (rn << 5) | rd`), and zero-truncation narrowing casts (`as UInt32`, etc.) discharge in `L0Fast` and certify through `KernelRule::BvBoundsUnsat` (with optional `a_mask`/`b_mask` and `KernelBvOp::Shl`, verified independently across Rust, Python, and pure Taut proof kernels).
+- **`linear record` + `inout self` In-Place Mutation Ergonomics**:
+  - Calling an `inout self` method or `@mem.borrow` / `inout` helper on a `linear record` mutates the binding in place while keeping the resource live in both the AST linear checker and MIR CFG auditor (`crates/taut-mir/src/cfg_audit.rs`), requiring an explicit consuming call (e.g. `seal(self)`) on all exit paths.
+  - Dropping an unconsumed linear resource, using/mutating it after consumption, double-consuming it, or consuming an outer linear resource inside a loop fails closed with `E0821`.

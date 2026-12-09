@@ -50,8 +50,15 @@ pub struct CfgAuditSpec {
     pub diverging_fns: BTreeSet<String>,
     /// Per-function active `mutate <target> { ... }` source byte ranges `(target_slot_prefix, start, end)`.
     pub mutate_windows: BTreeMap<String, Vec<(String, usize, usize)>>,
-    /// Method names that borrow `self` without consuming it (e.g. inspection methods on linear handles).
+    /// Method names that borrow `self` without consuming it (e.g. `@mem.borrow` methods on linear handles).
     pub non_consuming_methods: BTreeSet<String>,
+    /// Per-function/method 0-based `inout` parameter indices (so `MirInst::Call` / `MethodCall`
+    /// never falsely treats an `inout` borrow of a linear resource as consuming it).
+    pub fn_inout_params: BTreeMap<String, BTreeSet<usize>>,
+    /// Functions/methods annotated `@mem.borrow` (borrow linear parameters without consuming them).
+    pub borrow_fns: BTreeSet<String>,
+    /// Functions/methods annotated `@mem.consume` (explicit linear consumers).
+    pub consume_fns: BTreeSet<String>,
 }
 
 impl CfgAuditSpec {
@@ -61,7 +68,7 @@ impl CfgAuditSpec {
         for item in &program.items {
             match item {
                 taut_syntax::Item::Record(r) => {
-                    if r.is_linear {
+                    if r.is_linear || r.attrs.iter().any(|a| a.name == "linear") {
                         spec.linear_records.insert(r.name.clone());
                     }
                     if !r.where_clauses.is_empty()
@@ -74,6 +81,21 @@ impl CfgAuditSpec {
                     if f.is_ghost || f.attrs.iter().any(|a| a.name == "verify.total") {
                         spec.total_fns.insert(f.name.clone());
                     }
+                    if f.attrs.iter().any(|a| a.name == "mem.borrow") {
+                        spec.borrow_fns.insert(f.name.clone());
+                    }
+                    if f.attrs.iter().any(|a| a.name == "mem.consume") {
+                        spec.consume_fns.insert(f.name.clone());
+                    }
+                    let io_idx: BTreeSet<usize> = f
+                        .params
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, p)| p.is_inout.then_some(i))
+                        .collect();
+                    if !io_idx.is_empty() {
+                        spec.fn_inout_params.insert(f.name.clone(), io_idx);
+                    }
                     let mut wins = Vec::new();
                     collect_mutate_windows_block(&f.body, &mut wins);
                     if !wins.is_empty() {
@@ -82,10 +104,35 @@ impl CfgAuditSpec {
                 }
                 taut_syntax::Item::Impl(imp) => {
                     let tname = imp.target_ty.display_name();
+                    let base_tname = tname.split('[').next().unwrap_or(&tname).trim();
                     for m in &imp.methods {
                         let full = format!("{}.{}", tname, m.name);
+                        let dunder = format!("{}__{}", base_tname, m.name);
+                        let colon = format!("{}::{}", base_tname, m.name);
                         if m.is_ghost || m.attrs.iter().any(|a| a.name == "verify.total") {
                             spec.total_fns.insert(full.clone());
+                        }
+                        if m.attrs.iter().any(|a| a.name == "mem.borrow") {
+                            spec.borrow_fns.insert(full.clone());
+                            spec.borrow_fns.insert(dunder.clone());
+                            spec.borrow_fns.insert(colon.clone());
+                            spec.non_consuming_methods.insert(m.name.clone());
+                        }
+                        if m.attrs.iter().any(|a| a.name == "mem.consume") {
+                            spec.consume_fns.insert(full.clone());
+                            spec.consume_fns.insert(dunder.clone());
+                            spec.consume_fns.insert(colon.clone());
+                        }
+                        let io_idx: BTreeSet<usize> = m
+                            .params
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, p)| p.is_inout.then_some(i))
+                            .collect();
+                        if !io_idx.is_empty() {
+                            spec.fn_inout_params.insert(full.clone(), io_idx.clone());
+                            spec.fn_inout_params.insert(dunder, io_idx.clone());
+                            spec.fn_inout_params.insert(colon, io_idx);
                         }
                         let mut wins = Vec::new();
                         collect_mutate_windows_block(&m.body, &mut wins);
@@ -399,9 +446,22 @@ fn audit_linear_cfg(
     }
 
     let inout_set: BTreeSet<usize> = mf.inout_params.iter().copied().collect();
+    let is_consume_fn = spec.consume_fns.contains(&mf.name);
+    let is_borrow_fn = spec.borrow_fns.contains(&mf.name);
     let mut entry_state: BTreeMap<String, LinearSlotState> = BTreeMap::new();
     for (idx, (pname, pty)) in mf.params.iter().enumerate() {
-        if !inout_set.contains(&idx) && spec.is_linear_type_str(pty) {
+        let base_pty = pty.split('[').next().unwrap_or(pty).trim();
+        let is_own_method = pname == "self"
+            && !base_pty.is_empty()
+            && (mf.name.starts_with(&format!("{}.", base_pty))
+                || mf.name.starts_with(&format!("{}__", base_pty))
+                || mf.name.starts_with(&format!("{}::", base_pty)));
+        if !inout_set.contains(&idx)
+            && !is_consume_fn
+            && !is_borrow_fn
+            && !is_own_method
+            && spec.is_linear_type_str(pty)
+        {
             entry_state.insert(pname.clone(), LinearSlotState::Live(Span::default()));
         }
     }
@@ -541,8 +601,13 @@ fn audit_linear_cfg(
                         slots.insert(name.clone(), LinearSlotState::Live(sp));
                     }
                 }
-                MirInst::Call { args, .. } => {
-                    for av in args {
+                MirInst::Call { callee, args, .. } => {
+                    let is_borrow = spec.borrow_fns.contains(callee);
+                    let io_params = spec.fn_inout_params.get(callee);
+                    for (ai, av) in args.iter().enumerate() {
+                        if is_borrow || io_params.is_some_and(|s| s.contains(&ai)) {
+                            continue;
+                        }
                         if let Some(Some(src_slot)) = val_linear_src.get(av).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
@@ -553,14 +618,28 @@ fn audit_linear_cfg(
                     method,
                     args,
                     inout_slot,
+                    inout_field,
                     ..
                 } => {
-                    if inout_slot.is_none() && !spec.non_consuming_methods.contains(method) {
+                    if inout_slot.is_none()
+                        && inout_field.is_none()
+                        && !spec.non_consuming_methods.contains(method)
+                    {
                         if let Some(Some(src_slot)) = val_linear_src.get(receiver).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
                     }
-                    for av in args {
+                    for (ai, av) in args.iter().enumerate() {
+                        // Param index for explicit args on a method with `self` is `ai + 1`.
+                        let arg_is_inout = spec.fn_inout_params.iter().any(|(k, idxs)| {
+                            (k.ends_with(&format!(".{}", method))
+                                || k.ends_with(&format!("__{}", method))
+                                || k.ends_with(&format!("::{}", method)))
+                                && idxs.contains(&(ai + 1))
+                        });
+                        if arg_is_inout {
+                            continue;
+                        }
                         if let Some(Some(src_slot)) = val_linear_src.get(av).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }

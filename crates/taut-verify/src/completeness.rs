@@ -1531,7 +1531,7 @@ fn all_kernel_rule_samples() -> Vec<KernelRule> {
         KernelRule::EqualSubst { lhs: "a".into(), rhs: "b".into(), template: "f(a)".into(), substituted: "f(b)".into() },
         KernelRule::FarkasUnsat { constraints: vec![], multipliers: vec![] },
         KernelRule::EufUnsat { equalities: vec![], diseq: ("a".into(), "b".into()) },
-        KernelRule::BvBoundsUnsat { bits: 8, signed: false, op: KernelBvOp::Add, a_lo: 0, a_hi: 1, b_lo: 0, b_hi: 1, out_lo: 0, out_hi: 2, require_no_wrap: true, forbid_lo: None, forbid_hi: None },
+        KernelRule::BvBoundsUnsat { bits: 8, signed: false, op: KernelBvOp::Add, a_lo: 0, a_hi: 1, b_lo: 0, b_hi: 1, out_lo: 0, out_hi: 2, require_no_wrap: true, forbid_lo: None, forbid_hi: None, a_mask: None, b_mask: None },
         KernelRule::ResolutionUnsat { clauses: vec![], rup_lemmas: vec![] },
         KernelRule::AletheUnsat { premises: vec![], script: String::new() },
         KernelRule::SmtCertIntegrity { smt_file: "vc.smt2".into(), sha256: "0".repeat(64) },

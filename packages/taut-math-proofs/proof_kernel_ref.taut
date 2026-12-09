@@ -448,6 +448,31 @@ requires width_lo <= width_hi
         }
         exp_lo = a_lo / d_hi
         exp_hi = a_hi / d_lo
+    } else if op_code == 6 {
+        // Shl on non-negative operands with shift amount in [0, 62]
+        if a_lo < 0 || b_lo < 0 || b_hi >= 63 {
+            return false
+        }
+        var m_lo = 1
+        var s1 = 0
+        while s1 < b_lo
+        invariant 0 <= s1 && s1 <= b_lo && m_lo >= 1
+        decreases b_lo - s1
+        {
+            m_lo = m_lo * 2
+            s1 += 1
+        }
+        var m_hi = 1
+        var s2 = 0
+        while s2 < b_hi
+        invariant 0 <= s2 && s2 <= b_hi && m_hi >= 1
+        decreases b_hi - s2
+        {
+            m_hi = m_hi * 2
+            s2 += 1
+        }
+        exp_lo = a_lo * m_lo
+        exp_hi = a_hi * m_hi
     } else {
         return false
     }

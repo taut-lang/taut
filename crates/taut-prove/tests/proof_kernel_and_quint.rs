@@ -433,7 +433,7 @@ fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
     };
     assert!(verify_kernel_rule(&bad_euf_empty, None).is_err());
 
-    // 2. Valid BitVector Bounds UNSAT certificates (no-wrap Add, wrapping Add, BitAnd mask, Shr)
+    // 2. Valid BitVector Bounds UNSAT certificates (no-wrap Add, wrapping Add, BitAnd mask, BitOr mask, Shl, Shr)
     let bv_nowrap_add = KernelRule::BvBoundsUnsat {
         bits: 8,
         signed: false,
@@ -447,6 +447,8 @@ fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
         require_no_wrap: true,
         forbid_lo: None,
         forbid_hi: None,
+        a_mask: None,
+        b_mask: None,
     };
     assert!(verify_kernel_rule(&bv_nowrap_add, None).is_ok());
 
@@ -463,6 +465,8 @@ fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
         require_no_wrap: false,
         forbid_lo: Some(0),
         forbid_hi: Some(43),
+        a_mask: None,
+        b_mask: None,
     };
     assert!(verify_kernel_rule(&bv_wrap_add, None).is_ok());
 
@@ -479,8 +483,84 @@ fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
         require_no_wrap: true,
         forbid_lo: Some(64),
         forbid_hi: Some(1_000_000),
+        a_mask: None,
+        b_mask: None,
     };
     assert!(verify_kernel_rule(&bv_mask, None).is_ok());
+
+    // Disjoint AArch64 bitfields: `(0x8b000000 | (rm << 16)) & (rn << 5) == 0` and OR fits UInt32
+    let bv_disjoint_and = KernelRule::BvBoundsUnsat {
+        bits: 64,
+        signed: true,
+        op: KernelBvOp::BitAnd,
+        a_lo: 0x8b00_0000,
+        a_hi: 0x8b1f_0000,
+        b_lo: 0,
+        b_hi: 0x0000_03e0,
+        out_lo: 0,
+        out_hi: 0,
+        require_no_wrap: true,
+        forbid_lo: Some(1),
+        forbid_hi: Some(i64::MAX as i128),
+        a_mask: Some(0x8b1f_0000),
+        b_mask: Some(0x0000_03e0),
+    };
+    assert!(verify_kernel_rule(&bv_disjoint_and, None).is_ok());
+
+    let bv_disjoint_or_u32 = KernelRule::BvBoundsUnsat {
+        bits: 64,
+        signed: true,
+        op: KernelBvOp::BitOr,
+        a_lo: 0x8b00_0000,
+        a_hi: 0x8b1f_03e0,
+        b_lo: 0,
+        b_hi: 31,
+        out_lo: 0x8b00_0000,
+        out_hi: 0x8b1f_03ff,
+        require_no_wrap: true,
+        forbid_lo: Some(0x1_0000_0000),
+        forbid_hi: Some(i64::MAX as i128),
+        a_mask: Some(0x8b1f_03e0),
+        b_mask: Some(0x0000_001f),
+    };
+    assert!(verify_kernel_rule(&bv_disjoint_or_u32, None).is_ok());
+
+    let bv_shl = KernelRule::BvBoundsUnsat {
+        bits: 64,
+        signed: true,
+        op: KernelBvOp::Shl,
+        a_lo: 0,
+        a_hi: 31,
+        b_lo: 16,
+        b_hi: 16,
+        out_lo: 0,
+        out_hi: 31 << 16,
+        require_no_wrap: true,
+        forbid_lo: Some((31 << 16) + 1),
+        forbid_hi: Some(i64::MAX as i128),
+        a_mask: None,
+        b_mask: None,
+    };
+    assert!(verify_kernel_rule(&bv_shl, None).is_ok());
+
+    // Negative disjoint check: overlapping bitmasks `0x1f0 & 0x1f = 0x10 != 0` MUST be rejected!
+    let bv_bad_disjoint = KernelRule::BvBoundsUnsat {
+        bits: 64,
+        signed: true,
+        op: KernelBvOp::BitAnd,
+        a_lo: 0,
+        a_hi: 0x1f0,
+        b_lo: 0,
+        b_hi: 0x1f,
+        out_lo: 0,
+        out_hi: 0,
+        require_no_wrap: true,
+        forbid_lo: Some(1),
+        forbid_hi: Some(i64::MAX as i128),
+        a_mask: Some(0x1f0),
+        b_mask: Some(0x1f),
+    };
+    assert!(verify_kernel_rule(&bv_bad_disjoint, None).is_err());
 
     let bv_shr = KernelRule::BvBoundsUnsat {
         bits: 16,
@@ -495,6 +575,8 @@ fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
         require_no_wrap: true,
         forbid_lo: Some(65),
         forbid_hi: Some(65535),
+        a_mask: None,
+        b_mask: None,
     };
     assert!(verify_kernel_rule(&bv_shr, None).is_ok());
 
@@ -512,6 +594,8 @@ fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
         require_no_wrap: true,
         forbid_lo: None,
         forbid_hi: None,
+        a_mask: None,
+        b_mask: None,
     };
     assert!(verify_kernel_rule(&bv_bad_wrap, None).is_err());
 
@@ -528,6 +612,8 @@ fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
         require_no_wrap: true,
         forbid_lo: Some(60),
         forbid_hi: Some(100),
+        a_mask: None,
+        b_mask: None,
     };
     assert!(verify_kernel_rule(&bv_bad_overlap, None).is_err());
 
@@ -544,6 +630,8 @@ fn euf_congruence_closure_and_bv_bounds_kernel_audit_fail_closed() {
         require_no_wrap: true,
         forbid_lo: None,
         forbid_hi: None,
+        a_mask: None,
+        b_mask: None,
     };
     assert!(verify_kernel_rule(&bv_bad_shift, None).is_err());
 
