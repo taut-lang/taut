@@ -427,6 +427,66 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
         )
 
 
+def check_tcb_boundary(errors: list[str]) -> None:
+    """Enforce explicit TCB manifest, threat model, and zero-escape kernel boundaries (`H16`, D-24)."""
+    tm = ROOT / "docs/THREAT_MODEL.md"
+    if not tm.is_file() or len(tm.read_text(encoding="utf-8").strip()) < 200:
+        errors.append("[H16:tcb-boundary] missing or empty `docs/THREAT_MODEL.md`")
+    tcb_files = [
+        "crates/taut-prove/src/proof_kernel.rs",
+        "crates/taut-prove/src/alethe.rs",
+        "crates/taut-prove/src/dep_kernel.rs",
+        "crates/taut-mir/src/lib.rs",
+        "crates/taut-mir/src/cfg_audit.rs",
+        "crates/taut-mir/src/eval.rs",
+        "crates/taut-verify/src/receipt.rs",
+        "scripts/audit_proof_kernel_independent.py",
+    ]
+    for rel in tcb_files:
+        if not (ROOT / rel).is_file():
+            errors.append(f"[H16:tcb-boundary] missing declared TCB module `{rel}`")
+    # Pure kernel modules must never invoke host subprocesses or network APIs.
+    for rel in [
+        "crates/taut-prove/src/proof_kernel.rs",
+        "crates/taut-prove/src/alethe.rs",
+        "crates/taut-prove/src/dep_kernel.rs",
+    ]:
+        p = ROOT / rel
+        if p.is_file():
+            txt = p.read_text(encoding="utf-8")
+            for forbidden in ("std::process::Command", "std::net::"):
+                if forbidden in txt:
+                    errors.append(
+                        f"[H16:tcb-boundary] pure TCB kernel `{rel}` must not reference `{forbidden}`"
+                    )
+    # Enforce minimal dependency sets on `taut-syntax` and `taut-prove` [dependencies].
+    def parse_section_deps(cargo_path: Path) -> set[str]:
+        deps: set[str] = set()
+        in_deps = False
+        for line in cargo_path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if s.startswith("["):
+                in_deps = s == "[dependencies]"
+                continue
+            if in_deps and "=" in s and not s.startswith("#"):
+                key = s.split("=", 1)[0].strip().split(".", 1)[0].strip()
+                if key:
+                    deps.add(key)
+        return deps
+
+    syntax_deps = parse_section_deps(ROOT / "crates/taut-syntax/Cargo.toml")
+    if syntax_deps - {"serde"}:
+        errors.append(
+            f"[H16:tcb-boundary] `taut-syntax` unauthorized [dependencies]: {sorted(syntax_deps - {'serde'})}"
+        )
+    prove_allowed = {"taut-syntax", "taut-mir", "serde", "serde_json", "sha2"}
+    prove_deps = parse_section_deps(ROOT / "crates/taut-prove/Cargo.toml")
+    if prove_deps - prove_allowed:
+        errors.append(
+            f"[H16:tcb-boundary] `taut-prove` unauthorized [dependencies]: {sorted(prove_deps - prove_allowed)}"
+        )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -444,6 +504,7 @@ def main() -> int:
     check_stdlib_oop_api_norm(errors)
     check_decisions_governance(errors)
     check_arch_modularity_ratchets(errors)
+    check_tcb_boundary(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -456,7 +517,7 @@ def main() -> int:
         "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
-        "H15 modularity & AST-sprawl ratchets)"
+        "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement)"
     )
     return 0
 

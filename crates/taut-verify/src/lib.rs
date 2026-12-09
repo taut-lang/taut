@@ -6,6 +6,7 @@ pub mod gpu_graph;
 pub mod gpu_writes;
 pub mod mir;
 pub mod pairwise;
+pub mod receipt;
 
 pub use taut_prove::{
     dep_kernel, ghost, l0, lean4, mir_verify, modelcheck, proof_kernel, sep_logic, smt,
@@ -36,6 +37,12 @@ pub use db::{
 };
 pub use gpu_graph::{GpuFusionPlan, GpuGraphNode, GpuGraphPlan};
 pub use mir::{MirFnSummary, VerifiedMir};
+pub use receipt::{
+    AssumptionEntry, RECEIPT_FORMAT, RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff,
+    ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry, TCB_MODULES,
+    VerificationReceipt, build_verification_receipt, compute_receipt_sha256, diff_receipts,
+    verify_receipt_integrity,
+};
 pub use taut_prove::mir_verify::{
     HybridVerifySummary, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,
     verify_program_via_mir,

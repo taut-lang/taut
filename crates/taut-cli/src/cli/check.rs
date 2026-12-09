@@ -17,6 +17,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let mut emit_proofs: Option<PathBuf> = None;
     let mut export_lean4: Option<PathBuf> = None;
     let mut emit_repro_test: Option<PathBuf> = None;
+    let mut receipt_out: Option<PathBuf> = None;
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
@@ -41,6 +42,10 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             }
             "--emit-repro-test" if i + 1 < args.len() => {
                 emit_repro_test = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--receipt-out" if i + 1 < args.len() => {
+                receipt_out = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--format" if i + 1 < args.len() => {
@@ -87,7 +92,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let mut j = 0usize;
         while j < args.len() {
             match args[j].as_str() {
-                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--format" if j + 1 < args.len() => {
+                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--format" if j + 1 < args.len() => {
                     flag_args.push(args[j].clone());
                     flag_args.push(args[j + 1].clone());
                     j += 2;
@@ -198,6 +203,32 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             eprintln!("warning: failed to write repro test `{}`: {}", rpath.display(), e);
         } else {
             println!("Emitted counterexample regression test -> `{}`", rpath.display());
+        }
+    }
+    if let Some(ref rec_path) = receipt_out {
+        let receipt = taut_verify::build_verification_receipt(
+            &prog,
+            &report,
+            &taut_verify::ReceiptBuildOptions {
+                target: file.to_string(),
+                compiler_version: env!("CARGO_PKG_VERSION").to_string(),
+                disk_cache_hit,
+                mir_verify_enabled: mir_verify_mode,
+                strict_overflow_enabled: strict_overflow_mode,
+                include_std: verbose_std,
+                taint_reasons: Vec::new(),
+            },
+        );
+        if let Some(parent) = rec_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp_path = rec_path.with_extension("receipt.tmp");
+        let json = serde_json::to_string_pretty(&receipt).unwrap_or_default();
+        if let Err(e) = fs::write(&tmp_path, &json).and_then(|_| fs::rename(&tmp_path, rec_path)) {
+            eprintln!("error: failed to write verification receipt `{}`: {}", rec_path.display(), e);
+            return ExitCode::from(1);
         }
     }
     if format == "sarif" {

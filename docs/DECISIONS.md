@@ -218,3 +218,21 @@
 - **Cross-Platform 32-Bit C Runtime Portability**:
   - `crates/taut-rt/build.rs` probes the target C compiler for `<curl/curl.h>` on Linux cross-compilation targets (`i686`/`armv7`), falling back cleanly to `TAUT_HTTP_NO_LIBCURL` (`popen("curl ...")`) when foreign libcurl development headers are absent.
   - `crates/taut-rt-src/c/{taut_portable_core.c,taut_sync.c}` guard 64-bit-only MSVC intrinsics behind `_M_X64 || _M_ARM64` with exact 32-bit `_M_IX86` fallbacks.
+
+---
+
+## 8. Adversarial Vericoding Trust Boundary, Receipts, Red-Teaming & CLI Skills
+
+### D-24 · Bounded Two-Surface Review Receipts, TCB Boundary (`H16`), Red-Team Harness & Built-in Skills
+- **Threat Model & Two-Surface Bounded Human Review (`docs/THREAT_MODEL.md`)**:
+  - Verification outputs support SHA-256-sealed **Verification Receipts** (`taut-receipt-v1`) via `taut check --receipt-out <path>`, inspected via `taut receipt inspect <path>` and compared via `taut receipt diff <old> <new> [--fail-on-spec-or-assumption-change]`.
+  - Every verified item records a span/NodeId-invariant `spec_sha256` (direct signature and contracts) and `spec_cone_sha256` (full transitive closure of every helper `fn`, `const`, `type`, `record`, and `enum` referenced by specifications), surfacing indirect specification tampering deterministically while keeping pure implementation/proof body edits noise-free.
+  - All unverified boundaries (`unsafe` blocks, `unsafe fn`, `extern "C"`, `@ffi.c_src`, `@verify.opaque`, and Z3-only uncertified L1 obligations) propagate transitively across the call graph into top-level receipt `assumptions`; tainted or failed runs never emit `PROVED_CLEAN`.
+- **TCB Governance (`H16`), Adversarial Red-Teaming & Guard-Mutation Auditing**:
+  - `scripts/audit_hygiene.py` (`H16:tcb-boundary`) enforces TCB manifest integrity and zero unauthorized dependencies in `taut-prove` kernel modules and `taut-syntax`.
+  - `crates/taut-cli/tests/redteam_adversarial_e2e.rs` continuously tests adversarial bypass vectors fail-closed (indirect spec tampering, hidden transitive FFI/`unsafe`, fail-open test omission, `unquote_ident` AST injection, cache invalidation, ghost escape, linear leaks, and forged proof certificates).
+  - `scripts/audit_guard_mutation.py` mutates critical fail-closed security guards in temporary sandboxes and fails if negative-control tests still pass.
+- **Exact Trap-Kind Multi-Backend Parity**:
+  - Runtime traps (`IntOverflow`, `AssertionFailed`, `Panic`, `IndexOutOfBounds`) maintain exact trap-kind and pre-trap observable `stdout` parity across MIR Eval, Cranelift JIT, and LLVM AOT (`crates/taut-cli/tests/trap_parity_e2e.rs`).
+- **Built-in CLI Agent Skills (`taut skill`)**:
+  - `taut skill [list|show <name>]` distributes authoritative embedded Markdown skills (`taut-core`, `taut-vericoding`, `taut-metaprogramming`, `taut-boundary-audit`) directly from the `taut` binary.

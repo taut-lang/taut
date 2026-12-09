@@ -466,8 +466,12 @@ pub extern "C" fn taut_rt_assert_fail(line: i64) {
         format!("TAUT ASSERTION FAILED at line {}\n{}", line, bt)
     };
     LAST_BACKTRACE.with(|b| {
-        *b.borrow_mut() = Some(full);
+        *b.borrow_mut() = Some(full.clone());
     });
+    if ABORT_ON_HOST_ERROR.load(Ordering::SeqCst) {
+        eprintln!("{}", full);
+        std::process::exit(1);
+    }
 }
 
 #[unsafe(no_mangle)]
