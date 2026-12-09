@@ -89,6 +89,8 @@ pub fn main() Int {
 
     let chk = Command::new(taut_bin)
         .current_dir(repo_root)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_NO_DISK_CACHE")
         .env("TAUT_CACHE_DIR", &iso_cache)
         .args(["check", app_file.to_str().unwrap(), "--profile-compile"])
         .output()
@@ -110,6 +112,8 @@ pub fn main() Int {
     let out_bin = tmp.join("profile_app_bin");
     let bld = Command::new(taut_bin)
         .current_dir(repo_root)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_NO_DISK_CACHE")
         .env("TAUT_CACHE_DIR", &iso_cache)
         .args([
             "build",

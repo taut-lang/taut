@@ -420,10 +420,12 @@ fn cmd_cache_warmup_std(args: &[String], custom_dir: Option<&Path>) -> ExitCode 
         return ExitCode::from(1);
     };
 
-    if let Some(d) = custom_dir {
-        // Safety: single-threaded CLI setup before spawning any verification work;
-        // ensures per-item `fn_v*` proof shards also land under `<custom_dir>/verify`.
-        unsafe {
+    // Explicit `taut cache warmup-std` ALWAYS populates the persistent disk proof cache,
+    // even if a parent shell/CI harness exported `TAUT_NO_CACHE=1` or `TAUT_NO_DISK_CACHE=1`.
+    unsafe {
+        env::remove_var("TAUT_NO_CACHE");
+        env::remove_var("TAUT_NO_DISK_CACHE");
+        if let Some(d) = custom_dir {
             env::set_var("TAUT_CACHE_DIR", d);
         }
     }
