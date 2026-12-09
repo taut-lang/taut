@@ -13179,3 +13179,273 @@ pub fn bad_conditional_push(n Int) Int
             bad_rep.diagnostics
         );
     }
+
+    #[test]
+    fn kova_p2_bv_disjoint_bitor_aarch64_encoding_and_auto_u32_narrowing() {
+        // 1. Positive control: AArch64 `ADD Xd, Xn, Xm` encoding with refined `ArmReg` (`0..=31`):
+        //    proves bitfield non-overlap `(lhs & rhs) == 0` AND exact `UInt32` fit (`<= 0xFFFF_FFFF`)
+        //    100% in L0Fast (0 L1-Z3!) with genuine `BvBoundsUnsat` kernel witnesses!
+        let ok_src = r#"
+pub type ArmReg = Int where self >= 0 && self <= 31
+
+pub pure fn bitor_disjoint(a Int, b Int) Int
+    requires (a & b) == 0
+{
+    a | b
+}
+
+pub pure fn encode_add_aarch64(rd ArmReg, rn ArmReg, rm ArmReg) UInt32
+    ensures ((0x8b000000 | (rm << 16)) & (rn << 5)) == 0
+    ensures (((0x8b000000 | (rm << 16)) | (rn << 5)) & rd) == 0
+{
+    let op = 0x8b000000
+    let f_rm = rm << 16
+    let f_rn = rn << 5
+    let s1 = bitor_disjoint(op, f_rm)
+    let s2 = bitor_disjoint(s1, f_rn)
+    let inst = bitor_disjoint(s2, rd)
+    inst as UInt32
+}
+
+pub pure fn encode_add_inline(rd ArmReg, rn ArmReg, rm ArmReg) UInt32
+    ensures ((0x8b000000 | (rm << 16)) & (rn << 5)) == 0
+{
+    (0x8b000000 | (rm << 16) | (rn << 5) | rd) as UInt32
+}
+
+pub pure fn encode_add_int(rd ArmReg, rn ArmReg, rm ArmReg) Int
+    ensures result >= 0 && result <= 4294967295
+{
+    0x8b000000 | (rm << 16) | (rn << 5) | rd
+}
+"#;
+        let prog = parse(ok_src).expect("parse aarch64 bv encoder");
+        let _ = taut_prove::smt::begin_proof_recording();
+        let rep = taut_verify::checker::check_program_with_options(&prog, true, true);
+        let _ = taut_prove::smt::end_proof_recording();
+        assert!(rep.ok, "expected AArch64 bitfield encoder to verify cleanly: {:?}", rep.diagnostics);
+        let l1_count = rep.proofs.iter().filter(|p| p.tier == ProofTier::L1Smt).count();
+        assert_eq!(
+            l1_count, 0,
+            "expected 100% L0Fast discharge (0 L1-Z3) for disjoint bitfield OR + UInt32 narrowing, got proofs: {:?}",
+            rep.proofs
+        );
+        assert!(
+            !rep.infallible_casts.is_empty(),
+            "expected `(op | f_rm | f_rn | rd) as UInt32` to be recorded as infallible zero-truncation cast"
+        );
+        let has_bv_disjoint_kernel = rep.kernel_witnesses.iter().any(|(_, rule)| {
+            matches!(
+                rule,
+                taut_prove::proof_kernel::KernelRule::BvBoundsUnsat {
+                    op: taut_prove::proof_kernel::KernelBvOp::BitAnd,
+                    out_lo: 0,
+                    out_hi: 0,
+                    a_mask: Some(_),
+                    b_mask: Some(_),
+                    ..
+                }
+            )
+        });
+        assert!(
+            has_bv_disjoint_kernel,
+            "expected genuine `BvBoundsUnsat(BitAnd, a_mask, b_mask, out=[0,0])` kernel audit witness, got: {:?}",
+            rep.kernel_witnesses
+        );
+
+        // 2. Negative control: overlapping bitfields `bitor_disjoint(rm << 4, rd)` (bit 4 collides!) MUST FAIL CLOSED!
+        let bad_overlap = r#"
+pub type ArmReg = Int where self >= 0 && self <= 31
+
+pub pure fn bitor_disjoint(a Int, b Int) Int
+    requires (a & b) == 0
+{
+    a | b
+}
+
+pub pure fn encode_bad_overlap(rd ArmReg, rm ArmReg) Int {
+    bitor_disjoint(rm << 4, rd)
+}
+"#;
+        let bad_rep = check_program(&parse(bad_overlap).expect("parse overlapping bitfield"));
+        assert!(
+            !bad_rep.ok && bad_rep.diagnostics.iter().any(|d| d.code == "E0440" || d.code == "E0441"),
+            "overlapping bitfields `bitor_disjoint(rm << 4, rd)` MUST fail closed with E0440/E0441, got: {:?}",
+            bad_rep.diagnostics
+        );
+
+        // 3. Negative control: shift overflowing UInt32 (`rm << 28` can reach `31 << 28 > u32::MAX`) MUST FAIL CLOSED!
+        let bad_width = r#"
+pub type ArmReg = Int where self >= 0 && self <= 31
+
+pub pure fn encode_bad_width(rd ArmReg, rm ArmReg) Int
+    ensures result <= 4294967295
+{
+    (rm << 28) | rd
+}
+"#;
+        let bad_w_rep = check_program(&parse(bad_width).expect("parse overflowing shift"));
+        assert!(
+            !bad_w_rep.ok,
+            "out-of-UInt32-range bitfield `(rm << 28) | rd` MUST fail `<= u32::MAX` contract!"
+        );
+    }
+
+    #[test]
+    fn kova_p2_linear_record_inout_self_ergonomics_and_negative_controls() {
+        let base_decls = r#"
+pub linear record UnsealedBlock {
+    id Int
+    insts List[Int32]
+}
+
+pub record SealedBlock {
+    id Int
+    count Int
+}
+
+impl UnsealedBlock {
+    pub fn emit_inst(inout self, op Int32) {
+        self.insts.push(op)
+    }
+
+    pub fn seal(self) SealedBlock {
+        SealedBlock { id = self.id, count = self.insts.len() }
+    }
+}
+
+pub fn helper_emit(inout b UnsealedBlock, op Int32) {
+    b.emit_inst(op)
+}
+"#;
+
+        // 1. Positive control: chained `inout self` appends + `inout` helper + loop + branch + final `seal(self)`!
+        let ok_src = format!(
+            "{}\n{}",
+            base_decls,
+            r#"
+pub fn build_pipeline(n Int) SealedBlock
+    requires n >= 0 && n <= 100
+{
+    var b = UnsealedBlock { id = 1, insts = [] }
+    b.emit_inst(10 as Int32)
+    helper_emit(b, 20 as Int32)
+    for i in 0..n {
+        b.emit_inst(i as Int32)
+    }
+    if n > 5 {
+        b.emit_inst(99 as Int32)
+    }
+    b.seal()
+}
+"#
+        );
+        let ok_rep = check_program(&parse(&ok_src).expect("parse linear inout self positive"));
+        assert!(
+            ok_rep.ok,
+            "expected `linear record` + `inout self` append + `seal(self)` to verify cleanly, got: {:?}",
+            ok_rep.diagnostics
+        );
+
+        // 2. Negative control A: unconsumed `UnsealedBlock` (forgot `b.seal()`) -> E0821!
+        let leak_src = format!(
+            "{}\n{}",
+            base_decls,
+            r#"
+pub fn bad_unsealed() Int {
+    var b = UnsealedBlock { id = 1, insts = [] }
+    b.emit_inst(10 as Int32)
+    1
+}
+"#
+        );
+        let leak_rep = check_program(&parse(&leak_src).expect("parse unsealed leak"));
+        assert!(
+            !leak_rep.ok && leak_rep.diagnostics.iter().any(|d| d.code == "E0821"),
+            "forgetting `b.seal()` MUST fail with E0821, got: {:?}",
+            leak_rep.diagnostics
+        );
+
+        // 3. Negative control B: `b.emit_inst(...)` AFTER `b.seal()` (use-after-consume) -> E0821!
+        let uac_src = format!(
+            "{}\n{}",
+            base_decls,
+            r#"
+pub fn bad_emit_after_seal() SealedBlock {
+    var b = UnsealedBlock { id = 1, insts = [] }
+    let s = b.seal()
+    b.emit_inst(30 as Int32)
+    s
+}
+"#
+        );
+        let uac_rep = check_program(&parse(&uac_src).expect("parse emit after seal"));
+        assert!(
+            !uac_rep.ok && uac_rep.diagnostics.iter().any(|d| d.code == "E0821"),
+            "calling `b.emit_inst(...)` after `b.seal()` MUST fail with E0821, got: {:?}",
+            uac_rep.diagnostics
+        );
+
+        // 4. Negative control C: double `b.seal()` -> E0821!
+        let dbl_src = format!(
+            "{}\n{}",
+            base_decls,
+            r#"
+pub fn bad_double_seal() SealedBlock {
+    var b = UnsealedBlock { id = 1, insts = [] }
+    let _s1 = b.seal()
+    b.seal()
+}
+"#
+        );
+        let dbl_rep = check_program(&parse(&dbl_src).expect("parse double seal"));
+        assert!(
+            !dbl_rep.ok && dbl_rep.diagnostics.iter().any(|d| d.code == "E0821"),
+            "calling `b.seal()` twice MUST fail with E0821, got: {:?}",
+            dbl_rep.diagnostics
+        );
+
+        // 5. Negative control D: consuming `b.seal()` inside a loop -> E0821!
+        let loop_consume_src = format!(
+            "{}\n{}",
+            base_decls,
+            r#"
+pub fn bad_seal_in_loop(n Int) Int
+    requires n >= 0 && n <= 10
+{
+    var b = UnsealedBlock { id = 1, insts = [] }
+    for i in 0..n {
+        let s = b.seal()
+        if s.count < 0 { return 0 }
+    }
+    0
+}
+"#
+        );
+        let loop_rep = check_program(&parse(&loop_consume_src).expect("parse seal in loop"));
+        assert!(
+            !loop_rep.ok && loop_rep.diagnostics.iter().any(|d| d.code == "E0821"),
+            "consuming `b.seal()` inside a loop MUST fail with E0821, got: {:?}",
+            loop_rep.diagnostics
+        );
+
+        // 6. Negative control E: field write `b.id = 9` after `b.seal()` -> E0821!
+        let field_uac_src = format!(
+            "{}\n{}",
+            base_decls,
+            r#"
+pub fn bad_field_after_seal() SealedBlock {
+    var b = UnsealedBlock { id = 1, insts = [] }
+    let s = b.seal()
+    b.id = 9
+    s
+}
+"#
+        );
+        let field_rep = check_program(&parse(&field_uac_src).expect("parse field write after seal"));
+        assert!(
+            !field_rep.ok && field_rep.diagnostics.iter().any(|d| d.code == "E0821"),
+            "mutating `b.id` after `b.seal()` MUST fail with E0821, got: {:?}",
+            field_rep.diagnostics
+        );
+    }

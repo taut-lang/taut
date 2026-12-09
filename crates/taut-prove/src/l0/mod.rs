@@ -388,6 +388,10 @@ pub struct L0Env {
     pub nonzero_floats: BTreeSet<String>,
     /// Known scalar float precision (`F64` / `F32` / `F16` / `BF16`) of variables and record fields.
     pub float_precisions: BTreeMap<String, ScalarKind>,
+    /// Known-bits `(must_ones, possible_ones)` abstract domain for non-negative 64-bit integers
+    /// (`actual & !possible_ones == 0` and `actual & must_ones == must_ones`), enabling zero-annotation
+    /// L0 proofs of disjoint bitfield ORs (`(lhs & rhs) == 0`) and exact narrow-width `UInt32` fits.
+    pub bit_masks: BTreeMap<String, (u64, u64)>,
     /// Difference bounds `a - b <= c` stored as `(a, b) -> c`.
     pub diffs: BTreeMap<(String, String), i128>,
     /// Linear difference aliases `var == a - b + c` stored as `var -> (a, b, c)`
@@ -569,6 +573,234 @@ impl L0Env {
 
     pub fn set_int(&mut self, name: impl Into<String>, val: AbsInt) {
         self.ints.insert(name.into(), val);
+    }
+
+    /// Soundly derives `(must_ones, possible_ones)` from a non-negative closed interval `[lo..=hi]`.
+    pub fn interval_bit_mask(lo: u64, hi: u64) -> (u64, u64) {
+        if lo > hi {
+            return (0, u64::MAX);
+        }
+        let diff = lo ^ hi;
+        let vary = if diff == 0 {
+            0
+        } else {
+            u64::MAX >> diff.leading_zeros()
+        };
+        (lo & !vary, hi | vary)
+    }
+
+    pub fn set_bit_mask(&mut self, name: impl Into<String>, must_ones: u64, possible_ones: u64) {
+        if (must_ones & !possible_ones) != 0 {
+            return;
+        }
+        let k = name.into();
+        if let Some(&(em, ep)) = self.bit_masks.get(&k) {
+            let nm = em | must_ones;
+            let np = ep & possible_ones;
+            if (nm & !np) == 0 {
+                self.bit_masks.insert(k, (nm, np));
+                return;
+            }
+        }
+        self.bit_masks.insert(k, (must_ones, possible_ones));
+    }
+
+    /// Soundly evaluates `(must_ones, possible_ones)` for a non-negative 64-bit integer expression
+    /// (`actual & !possible_ones == 0` and `actual & must_ones == must_ones`), returning `None`
+    /// whenever the expression is not statically proved non-negative (`>= 0`) or might exceed `i64::MAX`.
+    pub fn eval_bit_mask(&self, expr: &Expr, self_var: Option<&str>) -> Option<(u64, u64)> {
+        self.eval_bit_mask_inner(expr, self_var, 0)
+    }
+
+    fn eval_bit_mask_inner(
+        &self,
+        expr: &Expr,
+        self_var: Option<&str>,
+        depth: usize,
+    ) -> Option<(u64, u64)> {
+        if depth > 6 {
+            return None;
+        }
+        if let Some(v) = expr_var_name(expr, self_var) {
+            let iv = self.get_int(&v).interval;
+            let iv_mask = if iv.min >= 0 && iv.max >= iv.min && iv.max <= i64::MAX as i128 {
+                Some(Self::interval_bit_mask(iv.min as u64, iv.max as u64))
+            } else {
+                None
+            };
+            return match (self.bit_masks.get(&v).copied(), iv_mask) {
+                (Some((m1, p1)), Some((m2, p2))) => {
+                    let m = m1 | m2;
+                    let p = p1 & p2;
+                    if (m & !p) == 0 {
+                        Some((m, p))
+                    } else {
+                        Some((m2, p2))
+                    }
+                }
+                (Some(mp), None) => Some(mp),
+                (None, Some(mp)) => Some(mp),
+                (None, None) => None,
+            };
+        }
+        match &expr.kind {
+            ExprKind::Int(n) => {
+                if *n >= 0 {
+                    let u = *n as u64;
+                    Some((u, u))
+                } else {
+                    None
+                }
+            }
+            ExprKind::Cast { expr: inner, ty } => {
+                let inner_mask = self.eval_bit_mask_inner(inner, self_var, depth + 1);
+                if let TypeExpr::Named { name, .. } = ty {
+                    if let Some(sk) = ScalarKind::from_name(name) {
+                        if sk.is_int() {
+                            if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
+                                if let Some((im, ip)) = inner_mask {
+                                    if (im as i128) >= lo && (ip as i128) <= hi && hi <= i64::MAX as i128 {
+                                        return Some((im, ip));
+                                    }
+                                    // Unsigned narrowing cast truncates to low `w` bits.
+                                    if lo == 0 && hi <= i64::MAX as i128 {
+                                        let width_mask = hi as u64;
+                                        return Some((im & width_mask, ip & width_mask));
+                                    }
+                                }
+                                if lo == 0 && hi <= i64::MAX as i128 {
+                                    return Some((0, hi as u64));
+                                }
+                                return None;
+                            }
+                        }
+                    }
+                }
+                inner_mask
+            }
+            ExprKind::Binary { op, left, right } => match op {
+                BinOp::Shl => {
+                    let k = self.eval_const_int(right, self_var)?;
+                    if !(0..=62).contains(&k) {
+                        return None;
+                    }
+                    let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
+                    let shift = k as u32;
+                    // Reject if any possible 1-bit could shift into sign bit 63 or beyond.
+                    if (lp >> (63 - shift)) != 0 {
+                        return None;
+                    }
+                    Some((lm << shift, lp << shift))
+                }
+                BinOp::Shr => {
+                    let k = self.eval_const_int(right, self_var)?;
+                    if !(0..=62).contains(&k) {
+                        return None;
+                    }
+                    let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
+                    let shift = k as u32;
+                    Some((lm >> shift, lp >> shift))
+                }
+                BinOp::BitAnd => {
+                    let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
+                    let (rm, rp) = self.eval_bit_mask_inner(right, self_var, depth + 1)?;
+                    Some((lm & rm, lp & rp))
+                }
+                BinOp::BitOr => {
+                    let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
+                    let (rm, rp) = self.eval_bit_mask_inner(right, self_var, depth + 1)?;
+                    let poss = lp | rp;
+                    if poss > i64::MAX as u64 {
+                        return None;
+                    }
+                    Some((lm | rm, poss))
+                }
+                BinOp::BitXor => {
+                    let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
+                    let (rm, rp) = self.eval_bit_mask_inner(right, self_var, depth + 1)?;
+                    let must = (lm & !rp) | (rm & !lp);
+                    let poss = (lp & !rm) | (rp & !lm);
+                    if poss > i64::MAX as u64 {
+                        return None;
+                    }
+                    Some((must, poss))
+                }
+                _ => {
+                    let iv = self.eval_abs_int(expr, self_var).interval;
+                    if iv.min >= 0 && iv.max >= iv.min && iv.max <= i64::MAX as i128 {
+                        Some(Self::interval_bit_mask(iv.min as u64, iv.max as u64))
+                    } else {
+                        None
+                    }
+                }
+            },
+            ExprKind::Call { callee, args } if depth < 4 => {
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
+                        if !self.rec_cycle_fns.contains(&fdecl.name)
+                            && fdecl.body.stmts.is_empty()
+                            && let Some(body_expr) = &fdecl.body.tail
+                            && Self::is_bitwise_mask_expr(body_expr)
+                            && let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default())
+                        {
+                            let mut next_cycle = self.rec_cycle_fns.clone();
+                            next_cycle.insert(fdecl.name.clone());
+                            let mut call_env = L0Env {
+                                pure_fns: self.pure_fns.clone(),
+                                pure_fn_overloads: self.pure_fn_overloads.clone(),
+                                type_aliases: self.type_aliases.clone(),
+                                revealed_fns: self.revealed_fns.clone(),
+                                rec_cycle_fns: next_cycle,
+                                ..Default::default()
+                            };
+                            for (p, s) in fdecl.params.iter().zip(slots.iter()) {
+                                let a_expr = &s.arg.value;
+                                call_env.set_int(p.name.clone(), self.eval_abs_int(a_expr, self_var));
+                                if let Some((am, ap)) = self.eval_bit_mask_inner(a_expr, self_var, depth + 1) {
+                                    call_env.set_bit_mask(p.name.clone(), am, ap);
+                                }
+                            }
+                            if let Some(res_mask) = call_env.eval_bit_mask_inner(body_expr, None, depth + 1) {
+                                return Some(res_mask);
+                            }
+                        }
+                    }
+                }
+                let iv = self.eval_abs_int(expr, self_var).interval;
+                if iv.min >= 0 && iv.max >= iv.min && iv.max <= i64::MAX as i128 {
+                    Some(Self::interval_bit_mask(iv.min as u64, iv.max as u64))
+                } else {
+                    None
+                }
+            }
+            _ => {
+                let iv = self.eval_abs_int(expr, self_var).interval;
+                if iv.min >= 0 && iv.max >= iv.min && iv.max <= i64::MAX as i128 {
+                    Some(Self::interval_bit_mask(iv.min as u64, iv.max as u64))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn is_bitwise_mask_expr(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Int(_) | ExprKind::Ident(_) => true,
+            ExprKind::Cast { expr: inner, .. } => Self::is_bitwise_mask_expr(inner),
+            ExprKind::Binary { op, left, right } => {
+                matches!(
+                    op,
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+                ) && Self::is_bitwise_mask_expr(left)
+                    && Self::is_bitwise_mask_expr(right)
+            }
+            ExprKind::Call { callee, args } => {
+                matches!(&callee.kind, ExprKind::Ident(_))
+                    && args.iter().all(|a| Self::is_bitwise_mask_expr(&a.value))
+            }
+            _ => false,
+        }
     }
 
     pub fn record_product_lb(&mut self, var: String, a: String, b: String) {
@@ -963,6 +1195,7 @@ impl L0Env {
         self.finite_floats.retain(|k| !key_matches_var(k, name));
         self.nonzero_floats.retain(|k| !key_matches_var(k, name));
         self.float_precisions.retain(|k, _| !key_matches_var(k, name));
+        self.bit_masks.retain(|k, _| !key_matches_var(k, name));
         self.diffs
             .retain(|(a, b), _| !key_matches_var(a, name) && !key_matches_var(b, name));
         self.diff_aliases.retain(|k, (a, b, _)| {
@@ -1072,6 +1305,23 @@ impl L0Env {
         for (ok, nk, sk) in prec_moves {
             self.float_precisions.remove(&ok);
             self.float_precisions.entry(nk).or_insert(sk);
+        }
+        let mask_moves: Vec<(String, String, (u64, u64))> = self
+            .bit_masks
+            .iter()
+            .filter_map(|(k, &mp)| rename_key_var(k, old_sym, new_sym).map(|nk| (k.clone(), nk, mp)))
+            .collect();
+        for (ok, nk, (m, p)) in mask_moves {
+            self.bit_masks.remove(&ok);
+            if let Some(&(em, ep)) = self.bit_masks.get(&nk) {
+                let nm = em | m;
+                let np = ep & p;
+                if (nm & !np) == 0 {
+                    self.bit_masks.insert(nk, (nm, np));
+                }
+            } else {
+                self.bit_masks.insert(nk, (m, p));
+            }
         }
         let diff_moves: Vec<((String, String), (String, String), i128)> = self
             .diffs
@@ -1292,6 +1542,17 @@ impl L0Env {
         // Record exact affine integer equalities `lhs - rhs == 0` in the RREF linear basis
         // (proves conservation laws like `avail + reserved == total` & `old(...)` relations in L0).
         if op == BinOp::Eq {
+            if let (Some(var), Some((m, p))) = (
+                expr_var_name(left, self_var),
+                self.eval_bit_mask(right, self_var),
+            ) {
+                self.set_bit_mask(var, m, p);
+            } else if let (Some((m, p)), Some(var)) = (
+                self.eval_bit_mask(left, self_var),
+                expr_var_name(right, self_var),
+            ) {
+                self.set_bit_mask(var, m, p);
+            }
             if let (Some(lf), Some(rf)) = (
                 Self::extract_linear_form(left, self_var),
                 Self::extract_linear_form(right, self_var),
@@ -1783,6 +2044,26 @@ impl L0Env {
                         AbsInt::top()
                     }
                     BinOp::BitAnd => {
+                        if let (Some((lm, lp)), Some((rm, rp))) = (
+                            self.eval_bit_mask(left, self_var),
+                            self.eval_bit_mask(right, self_var),
+                        ) {
+                            let lo = (lm & rm) as i128;
+                            let mut hi = (lp & rp) as i128;
+                            if l.interval.min >= 0 && l.interval.max < hi {
+                                hi = l.interval.max;
+                            }
+                            if r.interval.min >= 0 && r.interval.max < hi {
+                                hi = r.interval.max;
+                            }
+                            if lo <= hi {
+                                return AbsInt {
+                                    interval: Interval { min: lo, max: hi },
+                                    cong: Congruence::TOP,
+                                    non_zero: lo > 0,
+                                };
+                            }
+                        }
                         if r.interval.min >= 0 && r.interval.max <= i64::MAX as i128 {
                             return AbsInt {
                                 interval: Interval {
@@ -1802,6 +2083,47 @@ impl L0Env {
                                 cong: Congruence::TOP,
                                 non_zero: false,
                             };
+                        }
+                        AbsInt::top()
+                    }
+                    BinOp::BitOr => {
+                        if let (Some((lm, lp)), Some((rm, rp))) = (
+                            self.eval_bit_mask(left, self_var),
+                            self.eval_bit_mask(right, self_var),
+                        ) {
+                            let poss = lp | rp;
+                            if poss <= i64::MAX as u64 {
+                                let lo = ((lm | rm) as i128)
+                                    .max(l.interval.min.max(r.interval.min));
+                                let hi = poss as i128;
+                                if lo <= hi {
+                                    return AbsInt {
+                                        interval: Interval { min: lo, max: hi },
+                                        cong: Congruence::TOP,
+                                        non_zero: lo > 0,
+                                    };
+                                }
+                            }
+                        }
+                        AbsInt::top()
+                    }
+                    BinOp::BitXor => {
+                        if let (Some((lm, lp)), Some((rm, rp))) = (
+                            self.eval_bit_mask(left, self_var),
+                            self.eval_bit_mask(right, self_var),
+                        ) {
+                            let must = (lm & !rp) | (rm & !lp);
+                            let poss = (lp & !rm) | (rp & !lm);
+                            if poss <= i64::MAX as u64 && must <= poss {
+                                return AbsInt {
+                                    interval: Interval {
+                                        min: must as i128,
+                                        max: poss as i128,
+                                    },
+                                    cong: Congruence::TOP,
+                                    non_zero: must > 0,
+                                };
+                            }
                         }
                         AbsInt::top()
                     }
@@ -1830,7 +2152,7 @@ impl L0Env {
                     BinOp::Shl => {
                         if r.interval.min == r.interval.max {
                             let k = r.interval.min;
-                            if (0..=60).contains(&k) && l.interval.min >= 0 {
+                            if (0..=62).contains(&k) && l.interval.min >= 0 {
                                 let factor = 1i128 << (k as u32);
                                 if let (Some(lo), Some(hi)) = (
                                     l.interval.min.checked_mul(factor),
@@ -1917,7 +2239,38 @@ impl L0Env {
                             for ens in &fdecl.ensures {
                                 summary_env.assume_expr(ens, Some("result"));
                             }
-                            return summary_env.get_int("result");
+                            let mut out = summary_env.get_int("result");
+                            if fdecl.body.stmts.is_empty()
+                                && let Some(body_expr) = &fdecl.body.tail
+                                && Self::is_bitwise_mask_expr(body_expr)
+                                && let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default())
+                            {
+                                let mut next_cycle = self.rec_cycle_fns.clone();
+                                next_cycle.insert(fdecl.name.clone());
+                                let mut call_env = L0Env {
+                                    pure_fns: self.pure_fns.clone(),
+                                    pure_fn_overloads: self.pure_fn_overloads.clone(),
+                                    type_aliases: self.type_aliases.clone(),
+                                    revealed_fns: self.revealed_fns.clone(),
+                                    rec_cycle_fns: next_cycle,
+                                    ..Default::default()
+                                };
+                                for (p, s) in fdecl.params.iter().zip(slots.iter()) {
+                                    call_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
+                                    if let Some((am, ap)) = self.eval_bit_mask(&s.arg.value, self_var) {
+                                        call_env.set_bit_mask(p.name.clone(), am, ap);
+                                    }
+                                }
+                                if let Some((rm, rp)) = call_env.eval_bit_mask_inner(body_expr, None, 1) {
+                                    if rp <= i64::MAX as u64 {
+                                        out = out.refine_interval(Interval {
+                                            min: rm as i128,
+                                            max: rp as i128,
+                                        });
+                                    }
+                                }
+                            }
+                            return out;
                         }
                     }
                     // 3. Higher-order function value call `f(args)` -> apply declared return refinement!

@@ -1854,6 +1854,23 @@ fn check_linear_block(
                             counterexample: BTreeMap::new(),
                         });
                     }
+                } else {
+                    // Mutating a field/index on an already-consumed linear handle (e.g. `b.seal(); b.count = 1`)
+                    // is a use-after-consume (`E0821`), while mutating a field on a live linear handle keeps it live!
+                    consume_linear_expr(
+                        target,
+                        fn_name,
+                        linear_records,
+                        linear_enum_payloads,
+                        all_variants_linear_enums,
+                        infer_ty_name,
+                        is_param_borrowing,
+                        var_ty_names,
+                        live,
+                        consumed,
+                        false,
+                        diags,
+                    );
                 }
             }
             Stmt::Return { value, .. } => {
@@ -1994,6 +2011,10 @@ fn check_linear_block(
                     false,
                     diags,
                 );
+                let pre_loop_live: Vec<(String, String, Span)> = live
+                    .iter()
+                    .map(|(k, (ty, sp))| (k.clone(), ty.clone(), *sp))
+                    .collect();
                 let mut r_sub = false;
                 check_linear_block(
                     body,
@@ -2010,6 +2031,24 @@ fn check_linear_block(
                     true,
                     diags,
                 );
+                if !r_sub {
+                    for (k, ty, sp) in pre_loop_live {
+                        if !live.contains_key(&k) {
+                            diags.push(Diagnostic {
+                                code: "E0821".into(),
+                                message: format!(
+                                    "linear resource `{}` of type `{}` cannot be consumed inside a `while` loop in `{}`",
+                                    k, ty, fn_name
+                                ),
+                                span: sp,
+                                notes: vec![
+                                    "loop bodies may execute 0 or multiple times; borrow via `inout self` inside the loop and consume after the loop".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
+                }
             }
             Stmt::For { iter, body, .. } => {
                 consume_linear_expr(
@@ -2026,6 +2065,10 @@ fn check_linear_block(
                     false,
                     diags,
                 );
+                let pre_loop_live: Vec<(String, String, Span)> = live
+                    .iter()
+                    .map(|(k, (ty, sp))| (k.clone(), ty.clone(), *sp))
+                    .collect();
                 let mut r_sub = false;
                 check_linear_block(
                     body,
@@ -2042,6 +2085,24 @@ fn check_linear_block(
                     true,
                     diags,
                 );
+                if !r_sub {
+                    for (k, ty, sp) in pre_loop_live {
+                        if !live.contains_key(&k) {
+                            diags.push(Diagnostic {
+                                code: "E0821".into(),
+                                message: format!(
+                                    "linear resource `{}` of type `{}` cannot be consumed inside a `for` loop in `{}`",
+                                    k, ty, fn_name
+                                ),
+                                span: sp,
+                                notes: vec![
+                                    "loop bodies may execute 0 or multiple times; borrow via `inout self` inside the loop and consume after the loop".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
+                }
             }
             Stmt::Mutate { body, .. }
             | Stmt::Phase { body, .. }

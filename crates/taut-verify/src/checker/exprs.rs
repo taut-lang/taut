@@ -868,7 +868,7 @@ impl CheckerCtx {
                                     expr.span,
                                 );
                             }
-                            if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::Shr) {
+                            if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::Shl | BinOp::Shr) {
                                 if let Some(bv_rule) = self.try_audit_bv_bounds_kernel(
                                     *op,
                                     left,
@@ -1408,6 +1408,40 @@ impl CheckerCtx {
                                     &format!("cast `as {}` (use `as? {}` or `refine_cast[{}](...)` for fallible Result)", dst_name, dst_name, dst_name),
                                     expr.span,
                                 );
+                            }
+                        }
+                    } else if let Some(dst_sk) = ScalarKind::from_name(dst_name)
+                        && dst_sk.is_int()
+                        && dst_sk != ScalarKind::I64
+                        && let Some(src_sk) = self.scalar_kind_of_ty(&src_ty)
+                        && src_sk.is_int()
+                        && let (Some(lo), Some(hi)) = (dst_sk.min_i128(), dst_sk.max_i128())
+                    {
+                        // Prove zero-truncation narrowing casts (e.g., `(0x8b000000 | (rm << 16) | (rn << 5) | rd) as UInt32`)
+                        // in L0Fast and record `infallible_casts` + independent kernel witness!
+                        let abs = env.eval_abs_int(inner, None);
+                        if abs.interval.min >= lo && abs.interval.max <= hi {
+                            let ty_dep = self.type_depends_on_active_tparam(&src_ty)
+                                || self.type_depends_on_active_tparam(ty);
+                            self.record_infallible_cast(expr.id, ty_dep);
+                            if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
+                                i64::try_from(abs.interval.min),
+                                i64::try_from(abs.interval.max),
+                                i64::try_from(lo),
+                                i64::try_from(hi),
+                            ) {
+                                let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
+                                    lo: alo,
+                                    hi: ahi,
+                                    req_lo: Some(rlo),
+                                    req_hi: Some(rhi),
+                                };
+                                if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                                    self.record_farkas_audit(
+                                        format!("infallible narrowing cast `as {}`", dst_name),
+                                        rule,
+                                    );
+                                }
                             }
                         }
                     }

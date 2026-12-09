@@ -343,6 +343,8 @@ impl CheckerCtx {
                                 next_lin_env.apply_linear_assign(vname, &new_expr, None);
                             }
 
+                            // Snapshot known-bits mask BEFORE wiping stale L0 facts for `vname`.
+                            let new_bit_mask = env.eval_bit_mask(&new_expr, None);
                             // Wipe stale L0 facts for `vname` (and `vname.*`) BEFORE writing post-assignment facts!
                             // Without this, `var x = 1.0; x = y` leaves `x` in `finite_floats` and `floats`!
                             env.remove_var_and_fields(vname);
@@ -351,6 +353,9 @@ impl CheckerCtx {
                                 env.float_precisions.insert(vname.clone(), sk);
                             }
                             env.set_int(vname.clone(), new_abs);
+                            if let Some((bm, bp)) = new_bit_mask {
+                                env.set_bit_mask(vname.clone(), bm, bp);
+                            }
                             for (k, d) in shifted_diffs {
                                 env.diffs.insert(k, d);
                             }

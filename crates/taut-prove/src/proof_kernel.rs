@@ -45,6 +45,7 @@ pub enum KernelBvOp {
     Mul,
     BitAnd,
     BitOr,
+    Shl,
     Shr,
 }
 
@@ -203,6 +204,12 @@ pub enum KernelRule {
         forbid_lo: Option<i128>,
         #[serde(with = "serde_i128_str::opt")]
         forbid_hi: Option<i128>,
+        /// Optional known possible-ones bitmasks (`actual & !mask == 0`) for tight
+        /// disjoint-bitfield `(a & b) == 0` and bit-OR width-fit auditing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        a_mask: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        b_mask: Option<u64>,
     },
     /// Independent solver-free Propositional Resolution / RUP (DRAT/LRAT-style Reverse Unit
     /// Propagation) UNSAT certificate for SAT/boolean reasoning.
@@ -536,6 +543,8 @@ pub fn verify_kernel_rule(rule: &KernelRule, cert_dir: Option<&Path>) -> Result<
             require_no_wrap,
             forbid_lo,
             forbid_hi,
+            a_mask,
+            b_mask,
         } => verify_bv_bounds_unsat(
             *bits,
             *signed,
@@ -549,6 +558,8 @@ pub fn verify_kernel_rule(rule: &KernelRule, cert_dir: Option<&Path>) -> Result<
             *require_no_wrap,
             *forbid_lo,
             *forbid_hi,
+            *a_mask,
+            *b_mask,
         ),
         KernelRule::ResolutionUnsat {
             clauses,
@@ -953,6 +964,8 @@ fn verify_bv_bounds_unsat(
     require_no_wrap: bool,
     forbid_lo: Option<i128>,
     forbid_hi: Option<i128>,
+    a_mask: Option<u64>,
+    b_mask: Option<u64>,
 ) -> Result<(), String> {
     if !matches!(bits, 8 | 16 | 32 | 64) {
         return Err(format!("BvBoundsUnsat unsupported bit-width {}", bits));
@@ -980,6 +993,22 @@ fn verify_bv_bounds_unsat(
             "BvBoundsUnsat claimed output [{}, {}] exceeds {}-bit domain [{}, {}]",
             out_lo, out_hi, bits, dom_lo, dom_hi
         ));
+    }
+    if let Some(ma) = a_mask {
+        if a_lo < 0 || i128::from(ma) > dom_hi || a_hi > i128::from(ma) {
+            return Err("BvBoundsUnsat invalid a_mask for operand interval/domain".into());
+        }
+        if a_lo == a_hi && ((a_lo as u64) & !ma) != 0 {
+            return Err("BvBoundsUnsat a_mask inconsistent with constant a".into());
+        }
+    }
+    if let Some(mb) = b_mask {
+        if b_lo < 0 || i128::from(mb) > dom_hi || b_hi > i128::from(mb) {
+            return Err("BvBoundsUnsat invalid b_mask for operand interval/domain".into());
+        }
+        if b_lo == b_hi && ((b_lo as u64) & !mb) != 0 {
+            return Err("BvBoundsUnsat b_mask inconsistent with constant b".into());
+        }
     }
 
     let (exact_lo, exact_hi): (i128, i128) = match op {
@@ -1029,7 +1058,11 @@ fn verify_bv_bounds_unsat(
                 let v = a_lo & b_lo;
                 (v, v)
             } else {
-                (0, a_hi.min(b_hi))
+                let mut hi = a_hi.min(b_hi);
+                if let (Some(ma), Some(mb)) = (a_mask, b_mask) {
+                    hi = hi.min(i128::from(ma & mb));
+                }
+                (0, hi)
             }
         }
         KernelBvOp::BitOr => {
@@ -1047,8 +1080,27 @@ fn verify_bv_bounds_unsat(
                     let lead = 128 - hi_bits.leading_zeros();
                     ((1u128 << lead) - 1) as i128
                 };
-                (a_lo.max(b_lo), upper_mask.min(dom_hi))
+                let mut hi = upper_mask.min(dom_hi);
+                if let (Some(ma), Some(mb)) = (a_mask, b_mask) {
+                    hi = hi.min(i128::from(ma | mb)).min(dom_hi);
+                }
+                (a_lo.max(b_lo), hi)
             }
+        }
+        KernelBvOp::Shl => {
+            if a_lo < 0 || b_lo < 0 || b_hi >= i128::from(bits) {
+                return Err(format!(
+                    "BvBoundsUnsat Shl requires non-negative LHS and shift in [0, {})",
+                    bits
+                ));
+            }
+            let lo = a_lo
+                .checked_shl(b_lo as u32)
+                .ok_or_else(|| "i128 overflow in BvBoundsUnsat Shl lo".to_string())?;
+            let hi = a_hi
+                .checked_shl(b_hi as u32)
+                .ok_or_else(|| "i128 overflow in BvBoundsUnsat Shl hi".to_string())?;
+            (lo, hi)
         }
         KernelBvOp::Shr => {
             if a_lo < 0 || b_lo < 0 || b_hi >= i128::from(bits) {

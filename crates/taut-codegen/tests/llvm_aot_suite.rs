@@ -13046,6 +13046,107 @@ pub fn leak_cap() Int {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn llvm_aot_kova_p2_aarch64_bv_encoder_and_linear_inout_self_jit_aot_parity() {
+    let src = r#"
+pub type ArmReg = Int where self >= 0 && self <= 31
+
+pub pure fn encode_add_aarch64(rd ArmReg, rn ArmReg, rm ArmReg) UInt32 {
+    let op = 0x8b000000
+    let f_rm = rm << 16
+    let f_rn = rn << 5
+    assert (op & f_rm) == 0
+    assert ((op | f_rm) & f_rn) == 0
+    assert (((op | f_rm) | f_rn) & rd) == 0
+    (op | f_rm | f_rn | rd) as UInt32
+}
+
+pub linear record UnsealedBlock {
+    id Int
+    code List[UInt32]
+}
+
+pub record SealedBlock {
+    id Int
+    count Int
+    checksum Int
+}
+
+impl UnsealedBlock {
+    pub fn emit(inout self, inst UInt32) {
+        self.code.push(inst)
+    }
+
+    pub fn seal(self) SealedBlock {
+        var acc = 0
+        var i = 0
+        while i < self.code.len() {
+            acc += self.code[i] as Int
+            i += 1
+        }
+        SealedBlock { id = self.id, count = self.code.len(), checksum = acc }
+    }
+}
+
+pub fn build_block(n Int) SealedBlock
+    requires n >= 0 && n <= 16
+{
+    var b = UnsealedBlock { id = 7, code = [] }
+    for i in 0..n {
+        let rd = i
+        let rn = (i + 1) & 31
+        let rm = (i + 2) & 31
+        b.emit(encode_add_aarch64(rd, rn, rm))
+    }
+    b.seal()
+}
+
+pub fn main() Int {
+    let s = build_block(4)
+    // Verify exact AArch64 ADD encoding for i=0: 0x8b000000 | (2 << 16) | (1 << 5) | 0 = 0x8b020020 (2332164128)
+    let e0 = encode_add_aarch64(0, 1, 2) as Int
+    if s.id == 7 && s.count == 4 && e0 == 2332164128 && s.checksum > 0 {
+        e0 + s.count
+    } else {
+        -1
+    }
+}
+"#;
+    let prog = parse(src).expect("parse kova p2 e2e");
+    let vrep = taut_verify::check_program(&prog);
+    assert!(
+        vrep.ok,
+        "kova P2 AArch64 BV + linear inout self program must verify cleanly: {:?}",
+        vrep.diagnostics
+    );
+    let expected: i64 = 2332164128 + 4;
+
+    // 1. Cranelift JIT execution
+    let jit_val = {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile kova P2");
+        jit.call_0("main").expect("JIT call main")
+    };
+    assert_eq!(jit_val, expected, "Cranelift JIT mismatch for kova P2");
+
+    // 2. LLVM AOT -O2 execution
+    let bin = std::env::temp_dir().join(format!("taut_kova_p2_e2e_{}", std::process::id()));
+    let opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    let (_, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT kova P2");
+    let _ = fs::remove_file(&bin);
+    assert!(run.status.success(), "LLVM AOT exited non-zero: {:?}", run);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        out.lines().next().unwrap_or("").trim(),
+        format!("main() => {}", expected),
+        "LLVM AOT -O2 mismatch for kova P2: {}",
+        out
+    );
+}
+
 
 
 

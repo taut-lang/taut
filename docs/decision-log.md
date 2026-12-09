@@ -111,3 +111,22 @@
 - **Phase 2 (`#162`, `D-18`)**: Added compiler-emitted two-level stackless `async fn` loop back-edge preemption (`AsyncCfgTerm::PreemptBackEdge` + unlifted loop latches) in both LLVM AOT and Cranelift JIT, 64-poll Coop Poll Budget on `TautM` (`in_async_task`), zero-bloat single-threaded `async fn` AOT isolation, pure-`.taut` CPU-hog & Coop Poll Budget E2E tests (`live_objects == 0`), and locked `D-18` in `docs/DECISIONS.md`.
 - **Boundary Polish**: Unified `taut_async_block_on` with the M:N Netpoller/BlockingPool (8-step inline fast-path -> `taut_sched_block_on_pending_async`, 1ms paced backoff in ST non-sync native builds), upgraded `taut_sched_join` to 16-shard Dekker `SEQ_CST` condvar parking (0 extra bytes on 64B `TautTask`, 0% CPU wait, continuous 2ms active `detach M`), unified `AsyncScope.spawn_async` / `run_all_parallel` / `spawn_async_int` onto the unified M:N scheduler (zero per-task reactor fds), completed active blocking guards (`trylock` fast-path on `taut_mutex_lock`, `taut_thread_join`/`sleep`, blocking `taut_net_*` accept/recv/recvfrom, `taut_os.c` subprocess waits), and verified zero-wrapper direct native C ABI calls (`extern "C" fn llabs`) in LLVM IR. Live boundary testing also caught and fixed three pre-existing compiler/JIT bugs: `block_on(Future[T])` missing `Future[T] -> T` unwrapping across `taut-verify`/JIT/AOT, `async_cfg.rs::infer_ty` missing `__call_closure(f)` return-type inference for RC `Future` locals inside `async fn`, and `tn_sched_run_task` needing `t->jit_ctx` re-capture across JIT async suspends.
 
+---
+
+## 2026-12-09 · Kova Host-Readiness Spike Feedback Rollout (`D-19`–`D-21`, PRs #164–#166)
+
+### Context & Real-World Findings
+Real-world compiler engineering probes (Kova Phase 0.5 Host Readiness Spikes 1–4 on Apple Silicon) surfaced 7 concrete high-leverage items across codegen/FFI (P0), verification/CLI ergonomics (P1), and formal bitfield/linear-resource ergonomics (P2):
+1. **P0 (`#164`, `D-19`)**:
+   - Eliminated temporary `taut_rc_alloc`/`taut_rc_dec` on OOP `List[Pod].push(PodLit)` and introduced compact natural-alignment narrow-scalar layout (`TAG_FLAT_POD_LIST = 21`, cutting `4 × Int32` from 32B/elem `[4 x i64]` to 16B/elem).
+   - Isolated internal `taut_*` runtime and `taut_fn_*` symbols under `--lib shared` (exporting only `@ffi.export`) and added `--lib static --no-runtime` for conflict-free co-linking of multiple Taut static libraries.
+   - Added H10-compliant lexical-scoped zero-copy slice views in `std/ffi/ffi.taut` (`with_bytes_slice`, `with_text_cstr`, typed `with_list_*_slice`) with static `E0808` pointer-escape rejection and JIT/AOT stride parity.
+   - Ubuntu 2-core CI also surfaced a genuine edge case in `crates/taut-rt-src/c/taut_sync.c`: inline async execution inside `sched.join` (`m == NULL`) now binds via `tn_sched_get_or_claim_m()` so the 64-poll Coop Poll Budget enforces uniformly on main/helper threads too.
+2. **P1 (`#165`, `D-20`)**:
+   - Implemented cross-program persistent `std/` disk proof memoization (`fn_v14`, canonical per-`pkg_id` `std/...` file-set keys, `file_id`-agnostic AST/signature hashing, full `span.file_id` re-anchoring) plus quiet default `taut check` folding (`(+ N std/ proof(s) verified; pass --verbose-std to list)`).
+   - Added universal `-h`/`--help` across all 22 CLI subcommands + `taut help <subcommand>`, extended L0 post-loop `len(xs) == n` & straight-line length inference to OOP `xs.push(...)` (`while` & `for i in 0..n`) with dual-verified `FarkasUnsat` kernel auditing, and added fail-closed `taut.toml` `min_taut_version` / `taut_version` SemVer locking.
+3. **P2 (`D-21`)**:
+   - Added a sound `(must_ones, possible_ones)` known-bits abstract domain in `L0Env` (with bounded non-recursive pure bitwise helper expansion) discharging AArch64 bitfield non-overlap `(lhs & rhs) == 0`, tight bit-OR bounds, and zero-truncation `as UInt32` narrowing in `L0Fast` with genuine `KernelRule::BvBoundsUnsat` certificates (3-way Rust + Python + Taut kernel parity, adding `a_mask`/`b_mask` and `KernelBvOp::Shl`).
+   - Completed `linear record` + `inout self` ergonomics across both the AST linear checker and MIR CFG auditor (`crates/taut-mir/src/cfg_audit.rs`), preserving liveness across `inout self` / `inout` / `@mem.borrow` calls and loops while rejecting forgotten `seal()`, post-seal mutation/calls, double-seal, and loop-body consumption with `E0821`.
+
+

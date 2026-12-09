@@ -658,6 +658,60 @@ impl CheckerCtx {
             }
         }
 
+        // 1b. Disjoint bitfield AND-zero proof (`(lhs & rhs) == 0` or `0 == (lhs & rhs)`):
+        // Certifies zero bitfield overlap genuinely via `KernelRule::BvBoundsUnsat` with known bitmasks!
+        if op == BinOp::Eq {
+            let bitand_pair = match (&left.kind, &right.kind) {
+                (ExprKind::Binary { op: BinOp::BitAnd, left: a, right: b }, _)
+                    if env.eval_const_int(right, self_var) == Some(0) =>
+                {
+                    Some((a.as_ref(), b.as_ref()))
+                }
+                (_, ExprKind::Binary { op: BinOp::BitAnd, left: a, right: b })
+                    if env.eval_const_int(left, self_var) == Some(0) =>
+                {
+                    Some((a.as_ref(), b.as_ref()))
+                }
+                _ => None,
+            };
+            if let Some((a, b)) = bitand_pair {
+                if let (Some((_, ma)), Some((_, mb))) = (
+                    env.eval_bit_mask(a, self_var),
+                    env.eval_bit_mask(b, self_var),
+                ) {
+                    if (ma & mb) == 0 {
+                        let a_iv = env.eval_abs_int(a, self_var).interval;
+                        let b_iv = env.eval_abs_int(b, self_var).interval;
+                        let a_lo = a_iv.min.max(0);
+                        let a_hi = a_iv.max.min(i128::from(ma));
+                        let b_lo = b_iv.min.max(0);
+                        let b_hi = b_iv.max.min(i128::from(mb));
+                        if a_lo <= a_hi && b_lo <= b_hi {
+                            let rule = KernelRule::BvBoundsUnsat {
+                                bits: 64,
+                                signed: true,
+                                op: taut_prove::proof_kernel::KernelBvOp::BitAnd,
+                                a_lo,
+                                a_hi,
+                                b_lo,
+                                b_hi,
+                                out_lo: 0,
+                                out_hi: 0,
+                                require_no_wrap: true,
+                                forbid_lo: Some(1),
+                                forbid_hi: Some(i64::MAX as i128),
+                                a_mask: Some(ma),
+                                b_mask: Some(mb),
+                            };
+                            if verify_kernel_rule(&rule, None).is_ok() {
+                                return Some(rule);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 2. Difference-bound / Octagon chain (`u + c1 <= v + c2` etc.)
         if let (Some((u, c1)), Some((v, c2))) = (
             env.expr_var_offset(left, self_var),
@@ -999,6 +1053,7 @@ impl CheckerCtx {
             BinOp::Mul => KernelBvOp::Mul,
             BinOp::BitAnd => KernelBvOp::BitAnd,
             BinOp::BitOr => KernelBvOp::BitOr,
+            BinOp::Shl => KernelBvOp::Shl,
             BinOp::Shr => KernelBvOp::Shr,
             _ => return None,
         };
@@ -1024,6 +1079,19 @@ impl CheckerCtx {
         if a_iv.min < dom_lo || a_iv.max > dom_hi || b_iv.min < dom_lo || b_iv.max > dom_hi {
             return None;
         }
+        let (a_mask, b_mask) = if matches!(bv_op, KernelBvOp::BitAnd | KernelBvOp::BitOr) {
+            let ma = env
+                .eval_bit_mask(left, None)
+                .map(|(_, p)| p)
+                .filter(|&m| a_iv.min >= 0 && i128::from(m) <= dom_hi && a_iv.max <= i128::from(m));
+            let mb = env
+                .eval_bit_mask(right, None)
+                .map(|(_, p)| p)
+                .filter(|&m| b_iv.min >= 0 && i128::from(m) <= dom_hi && b_iv.max <= i128::from(m));
+            (ma, mb)
+        } else {
+            (None, None)
+        };
         let (out_lo, out_hi): (i128, i128) = match bv_op {
             KernelBvOp::Add => (a_iv.min.checked_add(b_iv.min)?, a_iv.max.checked_add(b_iv.max)?),
             KernelBvOp::Sub => (a_iv.min.checked_sub(b_iv.max)?, a_iv.max.checked_sub(b_iv.min)?),
@@ -1044,7 +1112,11 @@ impl CheckerCtx {
                     let v = a_iv.min & b_iv.min;
                     (v, v)
                 } else {
-                    (0, a_iv.max.min(b_iv.max))
+                    let mut hi = a_iv.max.min(b_iv.max);
+                    if let (Some(ma), Some(mb)) = (a_mask, b_mask) {
+                        hi = hi.min(i128::from(ma & mb));
+                    }
+                    (0, hi)
                 }
             }
             KernelBvOp::BitOr => {
@@ -1062,8 +1134,21 @@ impl CheckerCtx {
                         let lead = 128 - hi_bits.leading_zeros();
                         ((1u128 << lead) - 1) as i128
                     };
-                    (a_iv.min.max(b_iv.min), upper_mask.min(dom_hi))
+                    let mut hi = upper_mask.min(dom_hi);
+                    if let (Some(ma), Some(mb)) = (a_mask, b_mask) {
+                        hi = hi.min(i128::from(ma | mb)).min(dom_hi);
+                    }
+                    (a_iv.min.max(b_iv.min), hi)
                 }
+            }
+            KernelBvOp::Shl => {
+                if a_iv.min < 0 || b_iv.min < 0 || b_iv.max >= i128::from(bits) {
+                    return None;
+                }
+                (
+                    a_iv.min.checked_shl(b_iv.min as u32)?,
+                    a_iv.max.checked_shl(b_iv.max as u32)?,
+                )
             }
             KernelBvOp::Shr => {
                 if a_iv.min < 0 || b_iv.min < 0 || b_iv.max >= i128::from(bits) {
@@ -1088,6 +1173,8 @@ impl CheckerCtx {
             require_no_wrap: true,
             forbid_lo: None,
             forbid_hi: None,
+            a_mask,
+            b_mask,
         };
         if verify_kernel_rule(&rule, None).is_ok() {
             Some(rule)

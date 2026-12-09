@@ -1557,13 +1557,19 @@ fn eval_rule_with_self_hosted_taut_kernel(
             require_no_wrap,
             forbid_lo,
             forbid_hi,
+            a_mask,
+            b_mask,
         } => {
+            if a_mask.is_some() || b_mask.is_some() {
+                return None;
+            }
             let op_code: i64 = match op {
                 KernelBvOp::Add => 0,
                 KernelBvOp::Sub => 1,
                 KernelBvOp::Mul => 2,
                 KernelBvOp::BitAnd => 3,
                 KernelBvOp::Shr => 4,
+                KernelBvOp::Shl => 6,
                 _ => return None,
             };
             let (w_lo, w_hi): (i64, i64) = match (*bits, *signed) {
@@ -1905,6 +1911,8 @@ pub pure fn audit_all_four_3way(
                 require_no_wrap: true,
                 forbid_lo: None,
                 forbid_hi: None,
+                a_mask: None,
+                b_mask: None,
             },
         ),
         (

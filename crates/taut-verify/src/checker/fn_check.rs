@@ -1070,11 +1070,17 @@ impl CheckerCtx {
                 };
                 let is_param_borrowing =
                     |call_expr: &Expr, param_idx: usize, lmap: &BTreeMap<String, String>| -> bool {
-                        let ExprKind::Call { callee, .. } = &call_expr.kind else {
+                        let ExprKind::Call { callee, args } = &call_expr.kind else {
                             return false;
                         };
                         let fd_opt: Option<FnDecl> = match &callee.kind {
-                            ExprKind::Ident(fnm) => self.all_fns.get(fnm).cloned(),
+                            ExprKind::Ident(fnm) => self
+                                .fn_overloads
+                                .get(fnm)
+                                .and_then(|cands| {
+                                    self.select_overload(fnm, cands, false, &[], args, &var_types, Span::default()).ok()
+                                })
+                                .or_else(|| self.all_fns.get(fnm).cloned()),
                             ExprKind::Field { target, field } => {
                                 let rty = match &target.kind {
                                     ExprKind::Ident(s) => lmap
@@ -1092,7 +1098,8 @@ impl CheckerCtx {
                                     }
                                 };
                                 rty.and_then(|r| {
-                                    self.resolve_method_sig(&named_ty(&r), field)
+                                    self.resolve_method_overload_best(&named_ty(&r), field, &[], args, &var_types)
+                                        .or_else(|| self.resolve_method_sig(&named_ty(&r), field))
                                         .or_else(|| self.resolve_assoc_method_sig(&r, field))
                                         .or_else(|| self.all_fns.get(&format!("{}::{}", r, field)).cloned())
                                         .or_else(|| self.all_fns.get(&format!("{}.{}", r, field)).cloned())

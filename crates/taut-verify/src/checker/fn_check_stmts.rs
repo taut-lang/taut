@@ -167,6 +167,7 @@ impl CheckerCtx {
                     let target_fscalar = self.float_scalar_of_ty(&effective_ty);
                     // Evaluate RHS abstract facts BEFORE clearing shadowed outer `name` / `name.*`!
                     let pre_abs = env.eval_abs_int(value, None);
+                    let pre_bit_mask = env.eval_bit_mask(value, None);
                     let pre_float_iv = env.eval_abs_float_with_prec(value, None, target_fscalar);
                     let pre_is_finite = env.eval_is_finite_with_prec(value, None, target_fscalar);
                     let mut val_refs = BTreeSet::new();
@@ -422,6 +423,9 @@ impl CheckerCtx {
                         non_zero: existing.non_zero || pre_abs.non_zero,
                     };
                     env.set_int(name.clone(), refined);
+                    if let Some((bm, bp)) = pre_bit_mask {
+                        env.set_bit_mask(name.clone(), bm, bp);
+                    }
                     if self.is_int_ty(&effective_ty)
                         && !expr_mentions_ident(value, name)
                     {
