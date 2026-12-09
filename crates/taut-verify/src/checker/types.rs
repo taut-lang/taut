@@ -891,7 +891,13 @@ impl CheckerCtx {
                         return self.infer_expr_type(&args[1].value, var_types);
                     }
                     if fname == "block_on" && args.len() == 1 {
-                        return self.infer_expr_type(&args[0].value, var_types);
+                        let inner_ty = self.infer_expr_type(&args[0].value, var_types);
+                        if let TypeExpr::Named { name, args: fa, .. } = &inner_ty {
+                            if name == "Future" && !fa.is_empty() {
+                                return fa[0].clone();
+                            }
+                        }
+                        return inner_ty;
                     }
                     if let Some(fdecl) = self.resolve_fn_overload_best(fname, &[], args, var_types, callee.span) {
                         let inst = self.instantiate_method_from_args(&fdecl, false, args, var_types);

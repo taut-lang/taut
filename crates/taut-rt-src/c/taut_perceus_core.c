@@ -40,6 +40,9 @@
 #  include <stdio.h>
 #  include <stdlib.h>
 #  include <string.h>
+#  if !defined(_WIN32)
+#    include <time.h>
+#  endif
 #endif
 
 #if defined(TAUT_TARGET_WASM32)
@@ -191,6 +194,7 @@ static inline int pthread_detach(pthread_t th) {
 static inline int pthread_mutex_init(pthread_mutex_t* m, const void* a) { (void)a; InitializeSRWLock(m); return 0; }
 static inline int pthread_mutex_destroy(pthread_mutex_t* m) { (void)m; return 0; }
 static inline int pthread_mutex_lock(pthread_mutex_t* m) { AcquireSRWLockExclusive(m); return 0; }
+static inline int pthread_mutex_trylock(pthread_mutex_t* m) { return TryAcquireSRWLockExclusive(m) ? 0 : 1; }
 static inline int pthread_mutex_unlock(pthread_mutex_t* m) { ReleaseSRWLockExclusive(m); return 0; }
 static inline int pthread_cond_init(pthread_cond_t* c, const void* a) { (void)a; InitializeConditionVariable(c); return 0; }
 static inline int pthread_cond_destroy(pthread_cond_t* c) { (void)c; return 0; }
@@ -2490,22 +2494,6 @@ int64_t taut_cell_set(int64_t cell, int64_t val) {
     return 0;
 }
 
-int64_t taut_async_block_on(int64_t frame) {
-    for (;;) {
-        if (taut_async_poll_frame(frame) != 0) {
-            int64_t res = taut_rc_get_field(frame, 2);
-            taut_rc_dec(frame);
-            return res;
-        }
-#ifdef TAUT_JIT_RUNTIME
-        if (taut_rt_has_host_error() != 0) {
-            taut_rc_dec(frame);
-            return 0;
-        }
-#endif
-    }
-}
-
 int64_t taut_async_take_result(int64_t frame) {
     if (frame == 0) return 0;
     int64_t res = taut_rc_get_field(frame, 2);
@@ -2527,6 +2515,59 @@ int64_t taut_async_wait_hint(int64_t frame) {
         cur = child;
     }
     return 0;
+}
+
+#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+extern int64_t taut_sched_block_on_pending_async(int64_t frame);
+#endif
+
+int64_t taut_async_block_on(int64_t frame) {
+    if (frame == 0) return 0;
+#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+    /* Fast path: poll inline first (up to 8 pure-yield steps with wait_hint==0) so
+     * immediately-ready or pure-compute coroutines pay ZERO scheduler startup cost.
+     * As soon as a coroutine parks on Timer/Socket/BlockingPool (hint != 0), delegate
+     * ownership directly to the unified M:N Netpoller + BlockingPool (0% CPU wait!). */
+    for (int spin = 0; spin < 8; spin++) {
+        if (taut_async_poll_frame(frame) != 0) {
+            int64_t res = taut_async_take_result(frame);
+            taut_rc_dec(frame);
+            return res;
+        }
+#  ifdef TAUT_JIT_RUNTIME
+        if (taut_rt_has_host_error() != 0) {
+            taut_rc_dec(frame);
+            return 0;
+        }
+#  endif
+        if (taut_async_wait_hint(frame) != 0) {
+            return taut_sched_block_on_pending_async(frame);
+        }
+    }
+    return taut_sched_block_on_pending_async(frame);
+#else
+    for (;;) {
+        if (taut_async_poll_frame(frame) != 0) {
+            int64_t res = taut_async_take_result(frame);
+            taut_rc_dec(frame);
+            return res;
+        }
+#  ifdef TAUT_JIT_RUNTIME
+        if (taut_rt_has_host_error() != 0) {
+            taut_rc_dec(frame);
+            return 0;
+        }
+#  endif
+#  if !defined(TAUT_NO_LIBC) && !defined(__wasm__) && !defined(TAUT_LLI_MODE) && !defined(_WIN32)
+        if (taut_async_wait_hint(frame) != 0) {
+            struct timespec ts;
+            ts.tv_sec = 0;
+            ts.tv_nsec = 1000000L; /* 1ms paced backoff in single-threaded non-sync builds */
+            nanosleep(&ts, NULL);
+        }
+#  endif
+    }
+#endif
 }
 #endif /* TAUT_SKIP_ASYNC */
 
