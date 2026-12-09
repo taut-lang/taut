@@ -39,7 +39,7 @@ pub struct KovaTarget {
     pub display_name: &'static str,
     pub obj_ext: &'static str,
     pub is_wasm: bool,
-    pub is_host_linkable: bool,
+    pub supports_direct_exe: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -146,7 +146,7 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
             display_name: "aarch64-macos (Mach-O)",
             obj_ext: "o",
             is_wasm: false,
-            is_host_linkable: cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            supports_direct_exe: true,
         }),
         "aarch64-linux" | "linux-arm64" | "linux-aarch64" | "aarch64-unknown-linux-gnu" => {
             Ok(KovaTarget {
@@ -154,7 +154,7 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
                 display_name: "aarch64-linux (ELF64)",
                 obj_ext: "o",
                 is_wasm: false,
-                is_host_linkable: cfg!(all(target_os = "linux", target_arch = "aarch64")),
+                supports_direct_exe: true,
             })
         }
         "x86_64" | "x86_64-linux" | "linux-x86_64" | "linux-x64" | "x86_64-unknown-linux-gnu" => {
@@ -163,37 +163,37 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
                 display_name: "x86_64-linux (ELF64)",
                 obj_ext: "o",
                 is_wasm: false,
-                is_host_linkable: cfg!(all(target_os = "linux", target_arch = "x86_64")),
+                supports_direct_exe: true,
             })
         }
         "x86_64-windows" | "win64" | "windows-x86_64" | "windows-x64"
         | "x86_64-pc-windows-msvc" => Ok(KovaTarget {
             kova_name: "x86_64-windows",
-            display_name: "x86_64-windows (PE-COFF .obj)",
+            display_name: "x86_64-windows (PE-COFF)",
             obj_ext: "obj",
             is_wasm: false,
-            is_host_linkable: cfg!(all(target_os = "windows", target_arch = "x86_64")),
+            supports_direct_exe: true,
         }),
         "riscv32" | "riscv32im" | "esp32c3" => Ok(KovaTarget {
             kova_name: "riscv32",
             display_name: "riscv32im (ELF32)",
             obj_ext: "o",
             is_wasm: false,
-            is_host_linkable: false,
+            supports_direct_exe: false,
         }),
         "xtensa" | "xtensa-esp32" | "esp32s3" => Ok(KovaTarget {
             kova_name: "xtensa",
             display_name: "xtensa-esp32s3 (ELF32)",
             obj_ext: "o",
             is_wasm: false,
-            is_host_linkable: false,
+            supports_direct_exe: false,
         }),
         "wasm32" | "wasm" | "wasm32-unknown-unknown" => Ok(KovaTarget {
             kova_name: "wasm32",
             display_name: "wasm32 (Ring 2 WebAssembly v1)",
             obj_ext: "wasm",
             is_wasm: true,
-            is_host_linkable: false,
+            supports_direct_exe: false,
         }),
         other => Err(format!(
             "unsupported `--backend kova` target `{}` (supported: aarch64, aarch64-linux, x86_64-linux, x86_64-windows, riscv32, xtensa, wasm32)",
@@ -208,40 +208,6 @@ fn kova_opt_flag(opt_level: &str) -> Option<&'static str> {
         "Oz" | "-Oz" | "Os" | "-Os" => Some("-Oz"),
         _ => Some("-O2"),
     }
-}
-
-fn build_c_entry_shim(entry_returns_unit: bool, entry_returns_bool: bool, print_ret: bool) -> String {
-    let mut c = String::from(
-        "#include <stdint.h>\n\
-         #include <stdio.h>\n\
-         #include <stdbool.h>\n\n\
-         void kova_rt_println_i64(int64_t v) { printf(\"%lld\\n\", (long long)v); }\n\
-         void kova_rt_print_i64(int64_t v) { printf(\"%lld\", (long long)v); }\n\
-         void kova_rt_println_bool(bool v) { printf(\"%s\\n\", v ? \"true\" : \"false\"); }\n\
-         void kova_rt_print_bool(bool v) { printf(\"%s\", v ? \"true\" : \"false\"); }\n\n",
-    );
-    if entry_returns_unit {
-        c.push_str("extern void taut_main(void);\nint main(void) {\n    taut_main();\n");
-        if print_ret {
-            c.push_str("    printf(\"main() => 0\\n\");\n");
-        }
-        c.push_str("    return 0;\n}\n");
-    } else if entry_returns_bool {
-        c.push_str("extern bool taut_main(void);\nint main(void) {\n    bool r = taut_main();\n");
-        if print_ret {
-            c.push_str("    printf(\"main() => %d\\n\", r ? 1 : 0);\n    return 0;\n}\n");
-        } else {
-            c.push_str("    return r ? 0 : 1;\n}\n");
-        }
-    } else {
-        c.push_str("extern int64_t taut_main(void);\nint main(void) {\n    int64_t r = taut_main();\n");
-        if print_ret {
-            c.push_str("    printf(\"main() => %lld\\n\", (long long)r);\n    return 0;\n}\n");
-        } else {
-            c.push_str("    return (int)r;\n}\n");
-        }
-    }
-    c
 }
 
 fn unique_temp_path(stem: &str, ext: &str) -> PathBuf {
@@ -264,14 +230,21 @@ pub fn compile_mir_with_kova(
     let kova_bin = find_kova_binary()?;
     let target = map_target_to_kova(opts.target_spec.as_deref(), out_path)?;
     let wants_exec = opts.output_kind == KovaOutputKind::Executable && !target.is_wasm;
-    if wants_exec && !target.is_host_linkable {
+    if wants_exec && !target.supports_direct_exe {
         return Err(format!(
-            "`--backend kova` cross-target `{}` emits relocatable object/wasm artifacts; pass `--lib obj` (or `-o out.{}`)",
+            "`--backend kova` target `{}` emits relocatable objects; pass `--lib obj` (or `-o out.{}`)",
             target.display_name, target.obj_ext
         ));
     }
 
     let has_main = mir.functions.iter().any(|f| f.name == "main");
+    if wants_exec && !has_main {
+        return Err(
+            "`--backend kova` executable build requires a `main` function (use `--lib obj` for libraries)"
+                .to_string(),
+        );
+    }
+
     let emit_opts = KirEmitOptions {
         module_name: opts.module_name.clone(),
         checked_overflow: opts.checked_overflow,
@@ -300,7 +273,8 @@ pub fn compile_mir_with_kova(
                     let _ = fs::create_dir_all(parent);
                 }
             }
-            fs::write(p, &kir.kir_text).map_err(|e| format!("failed to write KIR `{}`: {e}", p.display()))?;
+            fs::write(p, &kir.kir_text)
+                .map_err(|e| format!("failed to write KIR `{}`: {e}", p.display()))?;
             (p.clone(), false)
         }
         None => {
@@ -310,22 +284,35 @@ pub fn compile_mir_with_kova(
         }
     };
 
-    let obj_path = if wants_exec {
-        unique_temp_path(&opts.module_name, target.obj_ext)
-    } else {
-        out_path.to_path_buf()
-    };
-
+    // Zero-cc / Zero-ld direct executable emission via `kova exe` (with built-in ad-hoc SHA-256 signing on macOS)!
     let t_kova = Instant::now();
     let mut kova_cmd = Command::new(&kova_bin);
-    kova_cmd
-        .arg("compile")
-        .arg(&kir_path)
-        .arg(target.kova_name)
-        .arg(&obj_path);
-    if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-        kova_cmd.arg(flag);
+    if wants_exec {
+        kova_cmd
+            .arg("exe")
+            .arg(&kir_path)
+            .arg(target.kova_name)
+            .arg(out_path);
+        if let Some(flag) = kova_opt_flag(&opts.opt_level) {
+            kova_cmd.arg(flag);
+        } else {
+            kova_cmd.arg("-O0");
+        }
+        kova_cmd.args(["--entry", "taut_main"]);
+        if opts.print_return_value {
+            kova_cmd.arg("--print-ret");
+        }
+    } else {
+        kova_cmd
+            .arg("compile")
+            .arg(&kir_path)
+            .arg(target.kova_name)
+            .arg(out_path);
+        if let Some(flag) = kova_opt_flag(&opts.opt_level) {
+            kova_cmd.arg(flag);
+        }
     }
+
     let kova_out = kova_cmd
         .output()
         .map_err(|e| format!("failed to execute `{}`: {e}", kova_bin.display()))?;
@@ -334,55 +321,13 @@ pub fn compile_mir_with_kova(
         let _ = fs::remove_file(&kir_path);
     }
     if !kova_out.status.success() {
-        let _ = fs::remove_file(&obj_path);
         return Err(format!(
-            "`kova compile` failed (exit {:?}):\n{}\n{}",
+            "`kova {}` failed (exit {:?}):\n{}\n{}",
+            if wants_exec { "exe" } else { "compile" },
             kova_out.status.code(),
             String::from_utf8_lossy(&kova_out.stdout),
             String::from_utf8_lossy(&kova_out.stderr)
         ));
-    }
-
-    let mut link_ms = 0.0;
-    if wants_exec {
-        if !has_main {
-            let _ = fs::remove_file(&obj_path);
-            return Err("`--backend kova` executable build requires a `main` function (use `--lib obj` for libraries)".to_string());
-        }
-        let shim_c = unique_temp_path(&opts.module_name, "c");
-        fs::write(
-            &shim_c,
-            build_c_entry_shim(
-                kir.entry_returns_unit,
-                kir.entry_returns_bool,
-                opts.print_return_value,
-            ),
-        )
-        .map_err(|e| format!("failed to write Kova C entry shim: {e}"))?;
-
-        let t_link = Instant::now();
-        let cc_bin = if env::var("CC").is_ok() {
-            env::var("CC").unwrap()
-        } else {
-            "cc".to_string()
-        };
-        let link_out = Command::new(&cc_bin)
-            .args(["-O2", "-Wall", "-Werror"])
-            .arg(&shim_c)
-            .arg(&obj_path)
-            .arg("-o")
-            .arg(out_path)
-            .output()
-            .map_err(|e| format!("failed to invoke linker `{cc_bin}`: {e}"))?;
-        link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
-        let _ = fs::remove_file(&shim_c);
-        let _ = fs::remove_file(&obj_path);
-        if !link_out.status.success() {
-            return Err(format!(
-                "linking Kova object with `{cc_bin}` failed:\n{}",
-                String::from_utf8_lossy(&link_out.stderr)
-            ));
-        }
     }
 
     let binary_bytes = fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
@@ -397,7 +342,7 @@ pub fn compile_mir_with_kova(
         tailcalls: kir.tailcalls,
         kir_emit_ms,
         kova_compile_ms,
-        link_ms,
+        link_ms: 0.0,
     })
 }
 
