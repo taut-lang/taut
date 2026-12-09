@@ -26,7 +26,15 @@ static char* taut_http_dup_cstr(const char* src) {
     return out;
 }
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(TAUT_HTTP_NO_LIBCURL)
+#  if defined(__has_include)
+#    if !__has_include(<curl/curl.h>)
+#      define TAUT_HTTP_NO_LIBCURL 1
+#    endif
+#  endif
+#endif
+
+#if !defined(_WIN32) && !defined(TAUT_HTTP_NO_LIBCURL)
 #include <curl/curl.h>
 #include <pthread.h>
 
@@ -295,7 +303,7 @@ int64_t taut_sys_http_sse_close(int64_t handle) {
     return 0;
 }
 #else
-/* Windows native fallback via built-in `curl.exe` line streaming (zero external libcurl.lib dependency). */
+/* Fallback via `curl` CLI line streaming (Windows native or Unix cross-targets without libcurl headers). */
 typedef struct {
     FILE* pipe;
     int eof;
@@ -317,7 +325,11 @@ int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t
         st->eof = 1;
         return (int64_t)(uintptr_t)st;
     }
+#if defined(_WIN32)
     size_t pos = (size_t)snprintf(cmd, cmd_cap, "curl.exe -sS -N -L --max-time 300 -X \"%s\"", (m && m[0]) ? m : "POST");
+#else
+    size_t pos = (size_t)snprintf(cmd, cmd_cap, "curl -sS -N -L --max-time 300 -X \"%s\"", (m && m[0]) ? m : "POST");
+#endif
     char* p = h;
     while (p && *p) {
         char* nl = strchr(p, '\n');
@@ -333,6 +345,7 @@ int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t
         TautObj* hdr = (TautObj*)(uintptr_t)body;
         size_t blen = hdr->len > 0 ? (size_t)hdr->len : 0;
         if (blen > 0) {
+#if defined(_WIN32)
             char tmp_path[MAX_PATH];
             char tmp_dir[MAX_PATH];
             if (GetTempPathA(MAX_PATH, tmp_dir) > 0 && GetTempFileNameA(tmp_dir, "tht", 0, tmp_path) > 0) {
@@ -344,14 +357,38 @@ int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t
                     pos += (size_t)snprintf(cmd + pos, cmd_cap - pos, " --data-binary \"@%s\"", tmp_path);
                 }
             }
+#else
+            char tmp_path[] = "/tmp/taut_http_XXXXXX";
+            int fd = mkstemp(tmp_path);
+            if (fd >= 0) {
+                FILE* bf = fdopen(fd, "wb");
+                if (bf) {
+                    fwrite((const void*)hdr->fields, 1, blen, bf);
+                    fclose(bf);
+                    st->body_file = taut_http_dup_cstr(tmp_path);
+                    pos += (size_t)snprintf(cmd + pos, cmd_cap - pos, " --data-binary \"@%s\"", tmp_path);
+                } else {
+                    close(fd);
+                    remove(tmp_path);
+                }
+            }
+#endif
         }
     }
     snprintf(cmd + pos, cmd_cap - pos, " \"%s\"", u ? u : "");
+#if defined(_WIN32)
     st->pipe = _popen(cmd, "rb");
     if (!st->pipe) {
         st->err = taut_http_dup_cstr("failed to invoke curl.exe");
         st->eof = 1;
     }
+#else
+    st->pipe = popen(cmd, "r");
+    if (!st->pipe) {
+        st->err = taut_http_dup_cstr("failed to invoke curl");
+        st->eof = 1;
+    }
+#endif
     free(cmd); free(m); free(u); free(h);
     return (int64_t)(uintptr_t)st;
 }
@@ -412,7 +449,11 @@ int64_t taut_sys_http_sse_error(int64_t handle) {
 int64_t taut_sys_http_sse_close(int64_t handle) {
     if (handle == 0) return 0;
     TautWinHttpStream* st = (TautWinHttpStream*)(uintptr_t)handle;
+#if defined(_WIN32)
     if (st->pipe) _pclose(st->pipe);
+#else
+    if (st->pipe) pclose(st->pipe);
+#endif
     if (st->body_file) { remove(st->body_file); free(st->body_file); }
     free(st->err);
     free(st);

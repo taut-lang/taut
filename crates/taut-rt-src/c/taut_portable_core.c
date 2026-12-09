@@ -668,9 +668,18 @@ int64_t taut_buf_push_int(int64_t h, int64_t v) {
 int64_t taut_clz(int64_t x) {
     uint64_t u = (uint64_t)x;
     if (u == 0) return 64;
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
     unsigned long idx = 0;
     _BitScanReverse64(&idx, u);
+    return (int64_t)(63u - idx);
+#elif defined(_MSC_VER)
+    unsigned long idx = 0;
+    uint32_t hi = (uint32_t)(u >> 32);
+    if (hi != 0) {
+        _BitScanReverse(&idx, hi);
+        return (int64_t)(31u - idx);
+    }
+    _BitScanReverse(&idx, (uint32_t)u);
     return (int64_t)(63u - idx);
 #else
     return (int64_t)__builtin_clzll(u);
@@ -680,18 +689,32 @@ int64_t taut_clz(int64_t x) {
 int64_t taut_ctz(int64_t x) {
     uint64_t u = (uint64_t)x;
     if (u == 0) return 64;
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
     unsigned long idx = 0;
     _BitScanForward64(&idx, u);
     return (int64_t)idx;
+#elif defined(_MSC_VER)
+    unsigned long idx = 0;
+    uint32_t lo = (uint32_t)u;
+    if (lo != 0) {
+        _BitScanForward(&idx, lo);
+        return (int64_t)idx;
+    }
+    _BitScanForward(&idx, (uint32_t)(u >> 32));
+    return (int64_t)(32u + idx);
 #else
     return (int64_t)__builtin_ctzll(u);
 #endif
 }
 
 int64_t taut_popcnt(int64_t x) {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
     return (int64_t)__popcnt64((uint64_t)x);
+#elif defined(_MSC_VER)
+    uint64_t u = (uint64_t)x;
+    u = u - ((u >> 1) & 0x5555555555555555ULL);
+    u = (u & 0x3333333333333333ULL) + ((u >> 2) & 0x3333333333333333ULL);
+    return (int64_t)((((u + (u >> 4)) & 0x0F0F0F0F0F0F0F0FULL) * 0x0101010101010101ULL) >> 56);
 #else
     return (int64_t)__builtin_popcountll((uint64_t)x);
 #endif

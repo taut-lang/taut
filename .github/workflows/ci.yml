@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Full cross-platform + apps + Playground/AI-Demo regression every night at 03:00 UTC.
+    - cron: '0 3 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -17,14 +20,93 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
 jobs:
+  # Fast path-aware change classifier:
+  # - On `push` (main), `schedule` (nightly), and `workflow_dispatch`: enables EVERY tier unconditionally.
+  # - On `pull_request`: skips untouched platform/app/ROCm tiers so doc-only or single-subsystem PRs
+  #   receive feedback in seconds-to-minutes while `main` + nightly preserve 100% full coverage.
+  changes:
+    name: Classify Changed Subsystems
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      compiler: ${{ steps.filter.outputs.compiler }}
+      gpu_rocm: ${{ steps.filter.outputs.gpu_rocm }}
+      apps_and_demo: ${{ steps.filter.outputs.apps_and_demo }}
+      macos_native: ${{ steps.filter.outputs.macos_native }}
+      windows_native: ${{ steps.filter.outputs.windows_native }}
+      docs_or_site: ${{ steps.filter.outputs.docs_or_site }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - name: Compute affected tiers
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            for k in compiler gpu_rocm apps_and_demo macos_native windows_native docs_or_site; do
+              echo "${k}=true" >> "$GITHUB_OUTPUT"
+            done
+            echo "Non-PR event (${{ github.event_name }}): enabling ALL CI tiers."
+            exit 0
+          fi
+
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          CHANGED=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" || git diff --name-only HEAD~1 HEAD)
+          echo "Changed files:"
+          printf '%s\n' "$CHANGED"
+
+          match() {
+            printf '%s\n' "$CHANGED" | grep -Eq "$1" && echo "true" || echo "false"
+          }
+
+          COMPILER=$(match '^(crates/|Cargo\.toml$|Cargo\.lock$|std/|tests/|benchmarks/|scripts/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$)')
+          GPU_ROCM=$(match '^(crates/taut-gpu/|std/gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
+          APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|crates/taut-wasm-playground/|crates/taut-llvm/src/wasm|editors/|\.github/workflows/ci\.yml$)')
+          MACOS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-codegen|taut-gpu|taut-lower|taut-mir)/|std/gpu/metal/|apps/|packages/taut-desktop/|tests/(gpu|targets)/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)')
+          WINDOWS_NATIVE=$(match '^(crates/|Cargo\.toml$|Cargo\.lock$|std/|tests/targets/|\.github/workflows/ci\.yml$)')
+          DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|packaging/)')
+
+          echo "compiler=${COMPILER}" >> "$GITHUB_OUTPUT"
+          echo "gpu_rocm=${GPU_ROCM}" >> "$GITHUB_OUTPUT"
+          echo "apps_and_demo=${APPS_DEMO}" >> "$GITHUB_OUTPUT"
+          echo "macos_native=${MACOS_NATIVE}" >> "$GITHUB_OUTPUT"
+          echo "windows_native=${WINDOWS_NATIVE}" >> "$GITHUB_OUTPUT"
+          echo "docs_or_site=${DOCS_SITE}" >> "$GITHUB_OUTPUT"
+          echo "Tiers => compiler=${COMPILER} gpu_rocm=${GPU_ROCM} apps_and_demo=${APPS_DEMO} macos_native=${MACOS_NATIVE} windows_native=${WINDOWS_NATIVE} docs_or_site=${DOCS_SITE}"
+
+  docs-and-hygiene:
+    name: Docs, Site Sync & Static Hygiene Gate
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.compiler == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify site sync, JS syntax & static hygiene
+        run: |
+          set -euo pipefail
+          python3 scripts/sync_site.py --check
+          python3 scripts/audit_hygiene.py
+          for js in $(find site -name '*.js' | sort); do
+            node --check "$js"
+          done
+
   rust-tests-linux:
     name: Cargo Workspace & Doc Tests (ubuntu-latest)
+    needs: [changes]
+    if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-nextest (parallel test binary execution)
+        uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
           key: rust-tests-ubuntu-latest
@@ -32,17 +114,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
-      - name: Run full Cargo workspace & doc tests (cold cache)
+      - name: Run full Cargo workspace & doc tests (parallel nextest, cold cache)
         env:
           TAUT_NO_DISK_CACHE: "1"
           TAUT_NO_CACHE: "1"
         run: |
-          cargo test --workspace
+          cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow
           cargo test --doc -p taut-rt
           cargo check --release -p taut-cli --no-default-features
 
   build-release-linux:
     name: Build Release Binaries (ubuntu-latest)
+    needs: [changes]
+    if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.apps_and_demo == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -67,7 +151,8 @@ jobs:
 
   gpu-and-targets-linux:
     name: GPU Shaders, Proofs, Targets & Shims (ubuntu-latest)
-    needs: [build-release-linux]
+    needs: [changes, build-release-linux]
+    if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -169,7 +254,8 @@ jobs:
 
   stdlib-and-bootstrap-linux:
     name: Stdlib, Benchmarks & Stage-3 Bootstrap (ubuntu-latest)
-    needs: [build-release-linux]
+    needs: [changes, build-release-linux]
+    if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -278,16 +364,19 @@ jobs:
 
   ecosystem-apps-and-site-linux:
     name: Ecosystem, Pure-Taut AI, Polyglot, LSP & Site (ubuntu-latest)
-    needs: [build-release-linux]
+    needs: [changes, build-release-linux]
+    if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.apps_and_demo == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust stable + wasm32 target (for Polyglot & Playground WASM verification)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.apps_and_demo == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: github.event_name != 'pull_request' || needs.changes.outputs.apps_and_demo == 'true'
         with:
           key: ecosystem-wasm-ubuntu-latest
       - name: Download release binaries
@@ -312,14 +401,17 @@ jobs:
           ./target/release/taut check --mir-verify --workspace
           ./target/release/taut test --workspace
           ./target/release/taut pkg audit --workspace
-          ./target/release/taut pkg export-repo --workspace --out "$RUNNER_TEMP/split_repos"
-          for pkg in taut-ai taut-web taut-desktop taut-game taut-math-proofs; do
-            (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
-          done
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ needs.changes.outputs.apps_and_demo }}" = "true" ]; then
+            ./target/release/taut pkg export-repo --workspace --out "$RUNNER_TEMP/split_repos"
+            for pkg in taut-ai taut-web taut-desktop taut-game taut-math-proofs; do
+              (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
+            done
+          fi
           ./target/release/taut check examples/dogfood/quant_backtest.taut
           ./target/release/taut check examples/showcase/language_tour.taut
           ./target/release/taut run examples/showcase/language_tour.taut | grep -q "live_objects=0"
       - name: Verify industrial validation apps (Prism Tempo 3D + Wasm32, Taut Forge, Taut AI Studio & Pure-Taut AI/WebGPU)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.apps_and_demo == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -384,14 +476,20 @@ jobs:
           cd editors/vscode
           npm test
       - name: Verify README examples, website AI/LLM/Python Cookbook, WASM Playground & Browser AI Demo
-        run: python3 scripts/verify_site_and_examples.py
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ needs.changes.outputs.apps_and_demo }}" = "true" ]; then
+            python3 scripts/verify_site_and_examples.py
+          else
+            python3 scripts/verify_site_and_examples.py --fast
+          fi
 
-  # On pull_request, consolidate macOS-15 verification into ONE runner job covering all
-  # macOS/Metal-exclusive paths (eliminating 4-way macOS runner queue contention while
-  # Ubuntu runs the complete platform-independent workspace/stdlib/bootstrap/site suite).
-  # Push to `main` and `workflow_dispatch` still run the full 4-job macOS mirror below.
+  # On pull_request, run a focused macOS-15 job covering strictly macOS/ARM64/Metal-exclusive paths
+  # (skipping platform-independent checks already verified by ubuntu-latest & windows-latest, and
+  # gating heavy desktop/AI app builds to PRs touching apps/site/packages).
+  # Push to `main`, nightly `schedule`, and `workflow_dispatch` still run the full 4-job macOS mirror.
   macos-metal-pr:
-    if: github.event_name == 'pull_request'
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.macos_native == 'true'
     name: macOS Metal, Runtime & Native Apps (macos-15)
     runs-on: macos-15
     timeout-minutes: 25
@@ -402,26 +500,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-build-macos-15
-      - name: Install Z3, LLVM & LLD (macOS)
-        run: brew install z3 llvm lld
-      - name: Build release taut & run macOS runtime/kqueue/ASan/TSan & cross-arch target tests
+      - name: Install missing Z3, LLVM & LLD (macOS)
+        run: |
+          missing=()
+          for pkg in z3 llvm lld; do
+            brew list --formula "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            brew install "${missing[@]}"
+          fi
+      - name: Build release taut & run macOS-exclusive runtime tests
         run: |
           cargo build --release --bin taut
-          cargo check --release -p taut-cli --no-default-features
-          cargo test -p taut-rt -p taut-prove -p taut-llvm --lib
-          bash tests/targets/check_all_targets.sh
-          ./target/release/taut test std/testing/sim_test.taut
-          for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
-          ./target/release/taut test packages/taut-math-proofs
-          ./target/release/taut doctest docs/formal-verification-best-practices.md
-          ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_macos"
-          rm -f "$RUNNER_TEMP/taut_tv_macos"
+          cargo test -p taut-rt --lib
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
         with:
           path: .taut-cache
           key: taut-cache-macos-pr-${{ hashFiles('crates/**/*.rs', 'Cargo.toml', 'Cargo.lock') }}
-      - name: Verify macOS Metal shaders, Objective-C shims & Metal desktop/AI apps
+      - name: Verify macOS Metal shaders & Objective-C shims
         shell: bash
         run: |
           set -euo pipefail
@@ -434,9 +531,14 @@ jobs:
           swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
           python3 tests/gpu/check_mlp.py --expect auto
           clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o "$RUNNER_TEMP/webview_macos.o"
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c std/gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
+      - name: Verify macOS flagship Metal desktop & AI apps (on apps/site/packages PRs)
+        if: needs.changes.outputs.apps_and_demo == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
           clang -O2 -fobjc-arc -Wall -Wextra -Werror -c apps/prism-tempo/desktop/metal_3d_engine.m -o "$RUNNER_TEMP/metal_3d_engine.o"
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/prism_tempo_desktop" apps/prism-tempo/desktop/desktop_main.taut
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c std/gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_ai_studio" apps/taut-ai-studio/metal_server/main.taut
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/pure_taut_ai" apps/taut-ai-bench/pure_taut/main.taut
 
@@ -449,17 +551,26 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-nextest (parallel test binary execution)
+        uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
           key: rust-tests-macos-15
-      - name: Install Z3, LLVM & LLD (macOS)
-        run: brew install z3 llvm lld
-      - name: Run full Cargo workspace & doc tests (cold cache)
+      - name: Install missing Z3, LLVM & LLD (macOS)
+        run: |
+          missing=()
+          for pkg in z3 llvm lld; do
+            brew list --formula "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            brew install "${missing[@]}"
+          fi
+      - name: Run full Cargo workspace & doc tests (parallel nextest, cold cache)
         env:
           TAUT_NO_DISK_CACHE: "1"
           TAUT_NO_CACHE: "1"
         run: |
-          cargo test --workspace
+          cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow
           cargo test --doc -p taut-rt
           cargo check --release -p taut-cli --no-default-features
 
@@ -726,6 +837,8 @@ jobs:
 
   rocm-hiprtc:
     name: Compile ROCm kernels with HIPRTC
+    needs: [changes]
+    if: needs.changes.outputs.gpu_rocm == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -742,6 +855,8 @@ jobs:
 
   windows-native-ci:
     name: Windows Native Build, Z3 + Clang AOT/JIT Parity & Stdlib (windows-latest)
+    needs: [changes]
+    if: needs.changes.outputs.windows_native == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     env:

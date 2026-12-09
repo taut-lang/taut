@@ -44,7 +44,33 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-lib=ws2_32");
     } else if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("unix") {
-        println!("cargo:rustc-link-lib=curl");
+        let is_apple = std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple");
+        let target = std::env::var("TARGET").unwrap_or_default();
+        let host = std::env::var("HOST").unwrap_or_default();
+        let has_libcurl = if is_apple || target == host {
+            true
+        } else {
+            // Probe target C compiler for `<curl/curl.h>` on Linux cross-compilation targets
+            // (e.g. i686-unknown-linux-gnu / armv7-unknown-linux-gnueabihf without foreign libcurl-dev).
+            let probe_path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
+                .join("taut_curl_probe.c");
+            let _ = std::fs::write(&probe_path, "#include <curl/curl.h>\nint taut_curl_ok(void){return 0;}\n");
+            let compiler = cc::Build::new().get_compiler();
+            compiler
+                .to_command()
+                .arg("-E")
+                .arg(&probe_path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        if has_libcurl {
+            println!("cargo:rustc-link-lib=curl");
+        } else {
+            core_build.define("TAUT_HTTP_NO_LIBCURL", None);
+        }
     }
     core_build.compile("taut_perceus_core");
 

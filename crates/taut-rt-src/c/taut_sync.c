@@ -26,23 +26,43 @@ static __inline int64_t tn_atom_load_i64(volatile int64_t* p, int ord) {
 }
 static __inline void tn_atom_store_i64(volatile int64_t* p, int64_t v, int ord) {
     (void)ord;
+#  if defined(_M_IX86)
+    (void)taut_msvc_x86_xchg64((volatile long long*)p, (long long)v);
+#  else
     (void)_InterlockedExchange64((volatile long long*)p, (long long)v);
+#  endif
 }
 static __inline int64_t tn_atom_fetch_add_i64(volatile int64_t* p, int64_t d, int ord) {
     (void)ord;
+#  if defined(_M_IX86)
+    return (int64_t)taut_msvc_x86_xadd64((volatile long long*)p, (long long)d);
+#  else
     return (int64_t)_InterlockedExchangeAdd64((volatile long long*)p, (long long)d);
+#  endif
 }
 static __inline int64_t tn_atom_fetch_sub_i64(volatile int64_t* p, int64_t d, int ord) {
     (void)ord;
+#  if defined(_M_IX86)
+    return (int64_t)taut_msvc_x86_xadd64((volatile long long*)p, -(long long)d);
+#  else
     return (int64_t)_InterlockedExchangeAdd64((volatile long long*)p, -(long long)d);
+#  endif
 }
 static __inline int64_t tn_atom_sub_fetch_i64(volatile int64_t* p, int64_t d, int ord) {
     (void)ord;
+#  if defined(_M_IX86)
+    return (int64_t)(taut_msvc_x86_xadd64((volatile long long*)p, -(long long)d) - (long long)d);
+#  else
     return (int64_t)(_InterlockedExchangeAdd64((volatile long long*)p, -(long long)d) - (long long)d);
+#  endif
 }
 static __inline int64_t tn_atom_xchg_i64(volatile int64_t* p, int64_t v, int ord) {
     (void)ord;
+#  if defined(_M_IX86)
+    return (int64_t)taut_msvc_x86_xchg64((volatile long long*)p, (long long)v);
+#  else
     return (int64_t)_InterlockedExchange64((volatile long long*)p, (long long)v);
+#  endif
 }
 static __inline int tn_atom_cas_i64(volatile int64_t* p, int64_t* exp, int64_t des, int s_ord, int f_ord) {
     (void)s_ord; (void)f_ord;
@@ -58,11 +78,19 @@ static __inline uint64_t tn_atom_load_u64(volatile uint64_t* p, int ord) {
 }
 static __inline void tn_atom_store_u64(volatile uint64_t* p, uint64_t v, int ord) {
     (void)ord;
+#  if defined(_M_IX86)
+    (void)taut_msvc_x86_xchg64((volatile long long*)p, (long long)v);
+#  else
     (void)_InterlockedExchange64((volatile long long*)p, (long long)v);
+#  endif
 }
 static __inline uint64_t tn_atom_fetch_add_u64(volatile uint64_t* p, uint64_t d, int ord) {
     (void)ord;
+#  if defined(_M_IX86)
+    return (uint64_t)taut_msvc_x86_xadd64((volatile long long*)p, (long long)d);
+#  else
     return (uint64_t)_InterlockedExchangeAdd64((volatile long long*)p, (long long)d);
+#  endif
 }
 static __inline int32_t tn_atom_load_i32(volatile int32_t* p, int ord) {
     (void)ord;
