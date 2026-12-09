@@ -314,6 +314,76 @@ fn eval_mir_fn_bounded_out(
     Ok((rv, self_out))
 }
 
+/// Checks whether `MirInst::Call { dst, .. }` at `(bb_idx, inst_idx)` is in tail position.
+///
+/// Recognizes direct returns (`Return(Some(dst))`, `Return(None)`) as well as multi-hop
+/// `if`/`else`/`match` merge-block forwarding chains (`Jump target(%dst) -> ... -> Return`),
+/// ignoring no-op `RcMove` instructions along the tail path.
+///
+/// Returns:
+/// - `Some(false)` when the callee's return value is returned directly to the caller;
+/// - `Some(true)` when the caller discards the return value via `Return(None)` (`Unit`);
+/// - `None` when the call is not in tail position.
+fn is_tail_call_return_mode(
+    f: &MirFunction,
+    bb_idx: usize,
+    inst_idx: usize,
+    dst: MirVal,
+) -> Option<bool> {
+    let bb = f.blocks.get(bb_idx)?;
+    if bb.insts[inst_idx + 1..]
+        .iter()
+        .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+    {
+        return None;
+    }
+    let mut tracked = Some(dst);
+    let mut cur_term = &bb.term;
+    for _ in 0..8 {
+        match cur_term {
+            MirTerminator::Return(Some(rv)) => {
+                return if tracked == Some(*rv) {
+                    Some(false)
+                } else {
+                    None
+                };
+            }
+            MirTerminator::Return(None) => {
+                return Some(true);
+            }
+            MirTerminator::Jump { target, args } => {
+                let next_bb = f.blocks.get(target.0 as usize)?;
+                if next_bb
+                    .insts
+                    .iter()
+                    .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+                {
+                    return None;
+                }
+                if args.len() != next_bb.params.len() {
+                    return None;
+                }
+                if let Some(tv) = tracked {
+                    if let Some(pos) = args.iter().position(|a| *a == tv) {
+                        tracked = Some(next_bb.params[pos].val);
+                    } else {
+                        // `dst` is not forwarded; only valid if the forwarding chain ends in `Return(None)`.
+                        tracked = None;
+                    }
+                }
+                cur_term = &next_bb.term;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[inline]
+fn fn_has_inout_or_self(f: &MirFunction) -> bool {
+    !f.inout_params.is_empty() || f.params.first().is_some_and(|(n, _)| n == "self")
+}
+
 fn eval_mir_fn_bounded_inout(
     prog: &MirProgram,
     fn_name: &str,
@@ -322,64 +392,77 @@ fn eval_mir_fn_bounded_inout(
     output: &mut Vec<String>,
     bufs: &mut Vec<Vec<u8>>,
 ) -> Result<(MirValue, Vec<(usize, MirValue)>), String> {
-    // Handle built-in & canonical stdlib static constructors before looking up MIR functions
-    if let Some(res) = try_eval_builtin_call(fn_name, args, output, bufs)? {
-        return Ok((res, Vec::new()));
-    }
-
-    let f: &MirFunction = prog
-        .functions
-        .iter()
-        .find(|f| f.name == fn_name)
-        .ok_or_else(|| format!("MIR function `{}` not found", fn_name))?;
-    if f.params.len() != args.len() {
-        return Err(format!(
-            "MIR function `{}` expects {} arg(s), got {}",
-            fn_name,
-            f.params.len(),
-            args.len()
-        ));
-    }
+    let mut cur_fn_name = fn_name.to_string();
+    let mut cur_args: Vec<MirValue> = args.to_vec();
     let mut locals: BTreeMap<String, MirValue> = BTreeMap::new();
-    for ((pname, _), aval) in f.params.iter().zip(args.iter()) {
-        locals.insert(pname.clone(), aval.clone());
-    }
     let mut vals: BTreeMap<MirVal, MirValue> = BTreeMap::new();
-    let mut cur_bb = 0usize;
+    let mut trampolined = false;
+    let mut force_unit_return = false;
 
-    loop {
-        if *steps_left == 0 {
-            return Err(format!("MIR evaluator step budget exceeded in `{}`", fn_name));
+    'trampoline: loop {
+        // Handle built-in & canonical stdlib static constructors before looking up MIR functions
+        if let Some(res) = try_eval_builtin_call(&cur_fn_name, &cur_args, output, bufs)? {
+            let rv = if force_unit_return { MirValue::Unit } else { res };
+            return Ok((rv, Vec::new()));
         }
-        *steps_left -= 1;
-        let bb = f
-            .blocks
-            .get(cur_bb)
-            .ok_or_else(|| format!("invalid block bb{} in `{}`", cur_bb, fn_name))?;
-        for inst in &bb.insts {
-            match inst {
-                MirInst::ConstInt { dst, val } => {
-                    vals.insert(*dst, MirValue::Int(*val));
+
+        let f: &MirFunction = prog
+            .functions
+            .iter()
+            .find(|f| f.name == cur_fn_name)
+            .ok_or_else(|| format!("MIR function `{}` not found", cur_fn_name))?;
+
+        'self_tail: loop {
+            if f.params.len() != cur_args.len() {
+                return Err(format!(
+                    "MIR function `{}` expects {} arg(s), got {}",
+                    f.name,
+                    f.params.len(),
+                    cur_args.len()
+                ));
+            }
+            locals.clear();
+            for ((pname, _), aval) in f.params.iter().zip(cur_args.drain(..)) {
+                locals.insert(pname.clone(), aval);
+            }
+            vals.clear();
+            let mut cur_bb = 0usize;
+
+            loop {
+                if *steps_left == 0 {
+                    return Err(format!(
+                        "MIR evaluator step budget exceeded in `{}`",
+                        f.name
+                    ));
                 }
-                MirInst::ConstFloat { dst, val } => {
-                    vals.insert(*dst, MirValue::Float(*val));
-                }
-                MirInst::ConstBool { dst, val } => {
-                    vals.insert(*dst, MirValue::Bool(*val));
-                }
-                MirInst::ConstText { dst, val } => {
-                    vals.insert(*dst, MirValue::Text(val.clone()));
-                }
-                MirInst::ConstUnit { dst } => {
-                    vals.insert(*dst, MirValue::Unit);
-                }
-                MirInst::LoadLocal { dst, name, .. } => {
-                    let v = locals
-                        .get(name)
-                        .cloned()
-                        .ok_or_else(|| format!("load of uninitialized local `${}` in `{}`", name, fn_name))?;
-                    vals.insert(*dst, v);
-                }
+                *steps_left -= 1;
+                let bb = f
+                    .blocks
+                    .get(cur_bb)
+                    .ok_or_else(|| format!("invalid block bb{} in `{}`", cur_bb, f.name))?;
+                for (inst_idx, inst) in bb.insts.iter().enumerate() {
+                    match inst {
+                        MirInst::ConstInt { dst, val } => {
+                            vals.insert(*dst, MirValue::Int(*val));
+                        }
+                        MirInst::ConstFloat { dst, val } => {
+                            vals.insert(*dst, MirValue::Float(*val));
+                        }
+                        MirInst::ConstBool { dst, val } => {
+                            vals.insert(*dst, MirValue::Bool(*val));
+                        }
+                        MirInst::ConstText { dst, val } => {
+                            vals.insert(*dst, MirValue::Text(val.clone()));
+                        }
+                        MirInst::ConstUnit { dst } => {
+                            vals.insert(*dst, MirValue::Unit);
+                        }
+                        MirInst::LoadLocal { dst, name, .. } => {
+                            let v = locals.get(name).cloned().ok_or_else(|| {
+                                format!("load of uninitialized local `${}` in `{}`", name, f.name)
+                            })?;
+                            vals.insert(*dst, v);
+                        }
                 MirInst::StoreLocal { name, val } => {
                     let v = vals
                         .get(val)
@@ -650,6 +733,22 @@ fn eval_mir_fn_bounded_inout(
                                 .ok_or_else(|| format!("undefined SSA value %{} in call", a.0))?,
                         );
                     }
+                    let can_trampoline = (trampolined || !fn_has_inout_or_self(f))
+                        && !f.call_inout_writebacks.contains_key(dst);
+                    if can_trampoline
+                        && let Some(discard_to_unit) =
+                            is_tail_call_return_mode(f, cur_bb, inst_idx, *dst)
+                    {
+                        trampolined = true;
+                        force_unit_return |= discard_to_unit;
+                        cur_args = cargs;
+                        if callee == &f.name {
+                            continue 'self_tail;
+                        }
+                        cur_fn_name.clear();
+                        cur_fn_name.push_str(callee);
+                        continue 'trampoline;
+                    }
                     let (rv, inout_outs) = eval_mir_fn_bounded_inout(
                         prog, callee, &cargs, steps_left, output, bufs,
                     )?;
@@ -708,7 +807,7 @@ fn eval_mir_fn_bounded_inout(
                 }
                 MirInst::RcMove { .. } => {}
                 MirInst::Unsupported { reason, .. } => {
-                    return Err(format!("unsupported MIR op in `{}`: {}", fn_name, reason));
+                    return Err(format!("unsupported MIR op in `{}`: {}", f.name, reason));
                 }
             }
         }
@@ -785,10 +884,16 @@ fn eval_mir_fn_bounded_inout(
                 cur_bb = ti;
             }
             MirTerminator::Return(Some(v)) => {
-                let rv = vals
+                let mut rv = vals
                     .get(v)
                     .cloned()
                     .ok_or_else(|| format!("undefined return value %{}", v.0))?;
+                if force_unit_return {
+                    rv = MirValue::Unit;
+                }
+                if trampolined {
+                    return Ok((rv, Vec::new()));
+                }
                 let mut inout_outs = Vec::new();
                 for &pidx in &f.inout_params {
                     if let Some((pname, _)) = f.params.get(pidx) {
@@ -807,6 +912,9 @@ fn eval_mir_fn_bounded_inout(
                 return Ok((rv, inout_outs));
             }
             MirTerminator::Return(None) => {
+                if trampolined {
+                    return Ok((MirValue::Unit, Vec::new()));
+                }
                 let mut inout_outs = Vec::new();
                 for &pidx in &f.inout_params {
                     if let Some((pname, _)) = f.params.get(pidx) {
@@ -825,7 +933,9 @@ fn eval_mir_fn_bounded_inout(
                 return Ok((MirValue::Unit, inout_outs));
             }
             MirTerminator::Unreachable => {
-                return Err(format!("executed unreachable block bb{} in `{}`", cur_bb, fn_name));
+                return Err(format!("executed unreachable block bb{} in `{}`", cur_bb, f.name));
+            }
+        }
             }
         }
     }
@@ -2525,5 +2635,130 @@ fn mir_value_hash(v: &MirValue) -> i64 {
             h & MASK
         }
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tailcall_tests {
+    use super::*;
+    use crate::lower_program_to_mir;
+
+    #[test]
+    fn tailcall_trampoline_handles_100k_self_mutual_and_unit_recursion() {
+        let src = r#"
+pub fn sum_tail(n Int, acc Int) Int {
+    if n <= 0 {
+        acc
+    } else {
+        sum_tail(n - 1, acc + n)
+    }
+}
+
+pub fn sum_match_tail(n Int, acc Int) Int {
+    match n {
+        0 => acc
+        _ => sum_match_tail(n - 1, acc + n)
+    }
+}
+
+pub fn is_even(n Int) Bool {
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+
+pub fn is_odd(n Int) Bool {
+    if n == 0 { false } else { is_even(n - 1) }
+}
+
+pub fn countdown_unit(n Int) {
+    if n <= 0 {
+        return
+    }
+    countdown_unit(n - 1)
+}
+
+pub fn add_inout(inout x Int, delta Int) Int {
+    x = x + delta
+    x
+}
+
+pub fn caller_with_inout_and_tail(seed Int) Int {
+    var v = seed
+    let _r = add_inout(v, 7)
+    sum_tail(10000, v)
+}
+
+pub fn bump_then_tail(inout x Int) Int {
+    x = x + 10
+    sum_tail(10000, x)
+}
+
+pub fn verify_inout_tail_caller(seed Int) Int {
+    var v = seed
+    let s = bump_then_tail(v)
+    // v must be written back to seed+10 (not lost to trampoline!), and s = 50_005_000 + (seed+10)
+    s + v
+}
+
+pub fn unit_discarding_int_tail(n Int) {
+    if n <= 0 {
+        return
+    }
+    sum_tail(n, 0)
+}
+
+pub fn spin_forever(n Int) Int {
+    spin_forever(n + 1)
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse tailcall program");
+        let mir = lower_program_to_mir(&prog);
+
+        // 100,000-deep if/else merge-block self-tail recursion (O(1) Rust stack!)
+        assert_eq!(
+            eval_mir_fn(&mir, "sum_tail", &[MirValue::Int(100_000), MirValue::Int(0)]).unwrap(),
+            MirValue::Int(5_000_050_000)
+        );
+        // 50,000-deep match-arm merge-block self-tail recursion
+        assert_eq!(
+            eval_mir_fn(&mir, "sum_match_tail", &[MirValue::Int(50_000), MirValue::Int(0)])
+                .unwrap(),
+            MirValue::Int(1_250_025_000)
+        );
+        // 50,000-deep mutual tail recursion (even <-> odd)
+        assert_eq!(
+            eval_mir_fn(&mir, "is_even", &[MirValue::Int(50_000)]).unwrap(),
+            MirValue::Bool(true)
+        );
+        assert_eq!(
+            eval_mir_fn(&mir, "is_odd", &[MirValue::Int(50_001)]).unwrap(),
+            MirValue::Bool(true)
+        );
+        // 25,000-deep Unit-returning tail recursion
+        assert_eq!(
+            eval_mir_fn(&mir, "countdown_unit", &[MirValue::Int(25_000)]).unwrap(),
+            MirValue::Unit
+        );
+        // Soundness: inout writeback preserved both before and across a function with inout + tailcall
+        assert_eq!(
+            eval_mir_fn(&mir, "caller_with_inout_and_tail", &[MirValue::Int(3)]).unwrap(),
+            MirValue::Int(50_005_010)
+        );
+        assert_eq!(
+            eval_mir_fn(&mir, "verify_inout_tail_caller", &[MirValue::Int(5)]).unwrap(),
+            MirValue::Int(50_005_030)
+        );
+        // Soundness: Unit function ending in Int-returning tail call still returns Unit
+        assert_eq!(
+            eval_mir_fn(&mir, "unit_discarding_int_tail", &[MirValue::Int(10_000)]).unwrap(),
+            MirValue::Unit
+        );
+        // Infinite tail recursion cleanly hits step budget instead of overflowing the stack
+        let err = eval_mir_fn(&mir, "spin_forever", &[MirValue::Int(0)])
+            .expect_err("infinite tail recursion must hit step budget");
+        assert!(
+            err.contains("step budget exceeded"),
+            "unexpected error: {}",
+            err
+        );
     }
 }
