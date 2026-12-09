@@ -157,5 +157,32 @@ Real-world compiler engineering probes (Kova Phase 0.5 Host Readiness Spikes 1�
 4. **Stage-3 `UnsealedHandle.seal` overflow trap** (`verified_core_mir.taut`): rewrote `a + b == target_sum` to overflow-free `self.a <= self.target_sum && self.target_sum - self.a == self.b`.
 5. **Narrow integer `as?` silent truncation** (`taut-verify/src/checker/contracts.rs`, `taut-lower/src/lower_interfaces/exprs_generics.rs`): `eval_refinement_cast` and `lower_fallible_refinement_check` now enforce narrow primitive bounds (`UInt8`/`Int16`/`UInt32`/`UInt64`) before eliding runtime checks or returning `Ok(...)` (caught live by Node V8 Wasm test on `300 as? UInt8`).
 
+---
+
+## 2026-12-09 (Part 4): Iteration Velocity, CI Stratification & Architectural Modularity (`D-23`, PRs #174–#177)
+
+### Problem Diagnosis (Measured Before Refactoring)
+- Single-PR CI wall-clock time had grown to **8–12 minutes** even on doc/version-only PRs (PR #173: `macos-15` 471s, `rust-tests-linux` 339s, `ecosystem-apps-and-site-linux` 138s, zero path filtering).
+- Three mega integration test monoliths (`verifier_suite.rs` 13,451 LOC, `llvm_aot_suite.rs` 13,154 LOC, `evolve_suite.rs` 8,102 LOC) and three >3,250-LOC compiler monoliths (`m4_m5.rs` 3,854, `jit/compile.rs` 3,788, `smt/encode.rs` 3,294) slowed navigation, compilation, and maintenance.
+- `ExprKind::` matching had spread to 6,525 sites across 11 crates (including 48 in `taut-cli`), and two protocol model-checking tests (`barrier_and_effect_budget` 136.6s and `ghost_field_ever_settled` 130.4s in CI) dominated >60% of `cargo test --workspace` runtime because `taut-mir` ran unoptimized (`opt-level = 0`) in test builds.
+- `v0.5.0` multi-platform release workflow also exposed two 32-bit C runtime build gaps (`i686`/`armv7` Linux cross-compile missing foreign `curl/curl.h`, and `i686-pc-windows-msvc` missing x64-only 64-bit intrinsics).
+
+### Executed Changes & Measured Before/After Impact
+1. **Wave A (`#174` — Tiered CI, `cargo-nextest`, `taut-mir` dev-opt, LSP URI isolation & 32-bit runtime fixes)**:
+   - `Cargo Workspace & Doc Tests (ubuntu-latest)`: **339s -> 213s (-37%)** via parallel `cargo-nextest` + `[profile.dev.package.taut-mir] opt-level = 2` (`barrier_and_effect_budget`: **38.0s -> 11.4s**, **3.33× faster**; `ghost_field_ever_settled`: **10.65s**).
+   - `macOS Metal, Runtime & Native Apps (macos-15)`: **471s -> 268s (-43%)** via de-duplication & conditional Homebrew installs.
+   - `Ecosystem, Pure-Taut AI, Polyglot, LSP & Site (ubuntu-latest)` on core compiler PRs: **138s -> 42s (3.3× faster)** via `verify_site_and_examples.py --fast` + gating flagship apps & WASM rebuilds to `apps_and_demo` PRs / `main` / nightly `schedule`.
+   - Fixed 18 virtual `file:///tmp/...` LSP unit test URIs (`file:///taut-virtual-lsp/...`) that raced with parallel `cargo-nextest` temp files (19 LSP unit tests pass in **0.63s**).
+   - Fixed 32-bit `i686`/`armv7` Linux (`TAUT_HTTP_NO_LIBCURL` target probe + `popen` fallback) and `i686-pc-windows-msvc` (`_M_IX86` bitops & atomic CAS fallbacks).
+2. **Wave B (`#175` — Modularize 34.7k-LOC Mega Test Suites)**:
+   - Split `verifier_suite.rs` (13,451 LOC -> 6 files), `llvm_aot_suite.rs` (13,154 LOC -> 7 files), and `evolve_suite.rs` (8,102 LOC -> 5 files) with zero dropped tests (272/272) and zero warnings; local `verifier_suite` dropped **17.6s -> 5.05s (3.5× faster)**.
+3. **Wave C (`#176` — Single-Source MIR→LLVM Expansion, Shared AST Helpers & Monolith Splits)**:
+   - Expanded `taut-llvm/src/llvm_aot/mir_lower.rs` to lower `for` integer range loops, `mutate`, scalar `inout` parameters & nested `call_inout_writebacks`, and scalar `Option`/`Result` enums directly from `MirFunction`.
+   - Centralized `expr_brief`, `infer_expr_display_type`, and `collect_call_sites_{expr,block}` in `crates/taut-syntax/src/ast_helpers.rs` (`taut-cli` `ExprKind::` matches **48 -> 2**, **-96%**).
+   - Decomposed `m4_m5.rs` (3,854 -> 4 files), `jit/compile.rs` (3,788 -> 3 files), and `smt/encode.rs` (3,294 -> 3 files); largest `.rs` file across the entire 305k-LOC workspace is now **3,223 LOC** (down from 13,451 LOC).
+4. **Wave D (`#177` — `D-23` Governance & Permanent `H15` Ratchets)**:
+   - Added `H15` in `scripts/audit_hygiene.py` enforcing `<= 3,500 LOC` per `.rs` file under `crates/` and `<= 5` `ExprKind::` matches in `crates/taut-cli/src/`, and recorded finalized normative architecture rules in `docs/DECISIONS.md` (`D-23`).
+
+
 
 

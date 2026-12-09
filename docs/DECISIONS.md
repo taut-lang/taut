@@ -202,3 +202,19 @@
 - **Standalone Wasm 1.0 MVP Direct Backend (`taut build-wasm` / `wasm_general`)**:
   - Emits self-contained `.wasm` 1.0 MVP binaries with zero external toolchain dependencies using a Section 6 mutable `$heap_ptr` bump allocator (auto `memory.grow`) and Section 11 interned `Text` data segment.
   - Supports all 12 scalar types (including IEEE-754 RNE `Float16` and `BFloat16`), `Record`/`RecordUpdate`/`Mutate`/`impl`/`inout`/`Bitfield`/`GenericInst`, `Enum`/`Option`/`Result`/`?`/`as?`, `Tuple`/`LetTuple`, `List`/`ArrayRepeat`/`Index`/`push`/`pop`/`len`, `Text`/`++`/`==`, exhaustive `Match` across all 11 `Pattern` forms + guards, `For` (ranges, `step`, lists, `break`/`continue`), `Defer` (LIFO), and `Phase`.
+
+### D-23 · Tiered Path-Aware CI, Modular Test Suites, Single-Source MIR Convergence & Hygiene Ratchets (`H15`)
+- **Tiered Path-Aware CI & Peripheral Hot-Path Decoupling (`.github/workflows/ci.yml`)**:
+  - A pure-bash `changes` classifier job gates PR jobs to affected subsystems (`compiler`, `gpu_rocm`, `apps_and_demo`, `macos_native`, `windows_native`, `docs_or_site`), running a lightweight `docs-and-hygiene` gate for doc-only PRs and skipping untouched ROCm/flagship-app/WASM rebuilds (`verify_site_and_examples.py --fast`) on core compiler PRs.
+  - `push` to `main`, nightly `schedule` (`0 3 * * *`), and `workflow_dispatch` unconditionally enable all tiers (full 4-job macOS mirror, Windows, Linux, ROCm, flagship apps, Playground WASM, and Browser AI Demo WASM).
+  - `rust-tests-linux` and `rust-tests-macos` execute workspace test binaries in parallel via `cargo-nextest`; `Cargo.toml` sets `[profile.dev.package.taut-mir] opt-level = 2` so MIR protocol model-checking tests run at optimized speed in dev/test builds.
+  - `macos-metal-pr` covers strictly macOS/ARM64/Metal-exclusive paths (avoiding Linux-duplicated verification steps) and installs only missing Homebrew formulae.
+  - Virtual LSP unit test URIs use isolated `file:///taut-virtual-lsp/...` paths rather than `/tmp/` so parallel test processes never cross-contaminate package loading.
+- **Single-Source Typed MIR Convergence & Shared Frontend AST Helpers**:
+  - `crates/taut-llvm/src/llvm_aot/mir_lower.rs` progressively converges backend emission onto `taut-mir::MirFunction` (covering pure scalars, `for` range loops, `mutate`, scalar `inout` parameters & nested `call_inout_writebacks`, stack-allocated scalar `Option`/`Result`/enums, tuples, records, and non-escaping local `List[Int]`) while remaining strictly fail-closed outside the verified subset.
+  - Reusable AST traversal queries (`expr_brief`, `infer_expr_display_type`, `collect_call_sites_{expr,block}`) reside in `crates/taut-syntax/src/ast_helpers.rs` rather than being duplicated in `taut-cli` or downstream crates.
+- **Architectural Modularity Ratchets (`H15`)**:
+  - `scripts/audit_hygiene.py` enforces two permanent anti-regression ratchets: every `.rs` source and test file under `crates/` stays `<= 3,500` lines, and `crates/taut-cli/src/` stays `<= 5` `ExprKind::` matches.
+- **Cross-Platform 32-Bit C Runtime Portability**:
+  - `crates/taut-rt/build.rs` probes the target C compiler for `<curl/curl.h>` on Linux cross-compilation targets (`i686`/`armv7`), falling back cleanly to `TAUT_HTTP_NO_LIBCURL` (`popen("curl ...")`) when foreign libcurl development headers are absent.
+  - `crates/taut-rt-src/c/{taut_portable_core.c,taut_sync.c}` guard 64-bit-only MSVC intrinsics behind `_M_X64 || _M_ARM64` with exact 32-bit `_M_IX86` fallbacks.

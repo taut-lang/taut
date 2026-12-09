@@ -406,6 +406,27 @@ def check_decisions_governance(errors: list[str]) -> None:
         )
 
 
+def check_arch_modularity_ratchets(errors: list[str]) -> None:
+    """Enforce architectural modularity and AST-sprawl ratchets (`H15`, D-23)."""
+    max_rs_lines = 3500
+    for p in sorted((ROOT / "crates").rglob("*.rs")):
+        rel = str(p.relative_to(ROOT))
+        n_lines = len(p.read_text(encoding="utf-8").splitlines())
+        if n_lines > max_rs_lines:
+            errors.append(
+                f"[H15:arch-monolith] {rel}: {n_lines} lines exceeds cap of {max_rs_lines} lines "
+                "(decompose into focused submodules per docs/DECISIONS.md D-23)"
+            )
+    cli_expr_kind = 0
+    for p in sorted((ROOT / "crates/taut-cli/src").rglob("*.rs")):
+        cli_expr_kind += p.read_text(encoding="utf-8").count("ExprKind::")
+    if cli_expr_kind > 5:
+        errors.append(
+            f"[H15:ast-sprawl] crates/taut-cli/src contains {cli_expr_kind} `ExprKind::` matches (cap <= 5; "
+            "centralize AST queries in crates/taut-syntax/src/ast_helpers.rs)"
+        )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -422,6 +443,7 @@ def main() -> int:
     check_no_tracked_wasm_binaries(errors)
     check_stdlib_oop_api_norm(errors)
     check_decisions_governance(errors)
+    check_arch_modularity_ratchets(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -433,7 +455,8 @@ def main() -> int:
         "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
         "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
-        "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance)"
+        "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
+        "H15 modularity & AST-sprawl ratchets)"
     )
     return 0
 
