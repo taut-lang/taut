@@ -299,9 +299,15 @@ impl CheckerCtx {
 
     pub(super) fn expr_smt_encodable(&self, expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
+            ExprKind::Int(_)
+            | ExprKind::UnitValue { .. }
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Ident(_) => true,
             ExprKind::Old(inner) => self.expr_smt_encodable(inner),
-            ExprKind::Field { target, .. } => matches!(&target.kind, ExprKind::Ident(_)),
+            ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+                matches!(&target.kind, ExprKind::Ident(_))
+            }
             ExprKind::Index { target, index } => {
                 matches!(&target.kind, ExprKind::Ident(_)) && self.expr_smt_encodable(index)
             }

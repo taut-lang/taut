@@ -8,6 +8,9 @@ impl<'a> LlvmFnGen<'a> {
     ) -> Result<String, String> {
         match &expr.kind {
             ExprKind::Int(n) => Ok(n.to_string()),
+            ExprKind::UnitValue { value, unit } => {
+                Ok(taut_syntax::unit_value_scaled(*value, unit).to_string())
+            }
             ExprKind::Float(x) => Ok(self.emit_float_lit_for_expected(*x, expected_ty)),
             ExprKind::Bool(b) => Ok(if *b { "1" } else { "0" }.into()),
             ExprKind::Str(s) => {

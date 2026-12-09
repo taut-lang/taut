@@ -125,6 +125,26 @@ impl CheckerCtx {
                         }
                     }
                 }
+            } else if let ExprKind::Tuple(elems) = &te.kind {
+                for (tidx, eexpr) in elems.iter().enumerate() {
+                    let rt = format!("{}.{}", ret_sym, tidx);
+                    check_env.set_int(rt.clone(), env.eval_abs_int(eexpr, None));
+                    if let Some(ep) = expr_simple_path(eexpr) {
+                        check_env.diffs.insert((rt.clone(), ep.clone()), 0);
+                        check_env.diffs.insert((ep.clone(), rt.clone()), 0);
+                    }
+                }
+            } else if let ExprKind::Ident(src_name) = &te.kind
+                && let Some(TypeExpr::Tuple(telems, _)) =
+                    f.ret_ty.as_ref().map(|rt| self.resolve_base_type(rt))
+            {
+                for tidx in 0..telems.len() {
+                    let rt = format!("{}.{}", ret_sym, tidx);
+                    let st = format!("{}.{}", src_name, tidx);
+                    check_env.set_int(rt.clone(), env.get_int(&st));
+                    check_env.diffs.insert((rt.clone(), st.clone()), 0);
+                    check_env.diffs.insert((st, rt), 0);
+                }
             } else {
                 // Propagate symbolic length `__len__<ret_sym>` for direct List/Text/Bytes returns!
                 let rlk = format!("__len__{}", ret_sym);
@@ -270,6 +290,60 @@ impl CheckerCtx {
                         q.declare_int(rlk.clone());
                         q.declare_int(slk.clone());
                         q.premises.push(format!("(= {} {})", rlk, slk));
+                    }
+                }
+            } else if let ExprKind::Tuple(elems) = &te.kind {
+                for (tidx, eexpr) in elems.iter().enumerate() {
+                    let rt_smt = format!("{}__{}", ret_sym, tidx);
+                    let ety = self.infer_expr_type(eexpr, var_types);
+                    if q.is_expr_declared(eexpr, &BTreeMap::new()) {
+                        if let Some(fsort) = self.float_sort_of_ty(&ety) {
+                            match fsort {
+                                crate::smt::SmtSort::Float32 => q.declare_f32(rt_smt.clone()),
+                                _ => q.declare_f64(rt_smt.clone()),
+                            }
+                            let _ = q.add_binding_eq(&rt_smt, eexpr, &BTreeMap::new());
+                        } else if self.is_bool_ty(&ety) {
+                            q.declare_bool(rt_smt.clone());
+                            let _ = q.add_binding_eq(&rt_smt, eexpr, &BTreeMap::new());
+                        } else if self.is_int_ty(&ety) {
+                            q.declare_int(rt_smt.clone());
+                            let _ = q.add_binding_eq(&rt_smt, eexpr, &BTreeMap::new());
+                        }
+                    }
+                }
+            } else if let ExprKind::Ident(src_name) = &te.kind
+                && let Some(TypeExpr::Tuple(telems, _)) =
+                    f.ret_ty.as_ref().map(|rt| self.resolve_base_type(rt))
+            {
+                for (tidx, ety) in telems.iter().enumerate() {
+                    let rt_smt = format!("{}__{}", ret_sym, tidx);
+                    let src_e = Expr {
+                        kind: ExprKind::TupleIndex {
+                            target: Box::new(Expr {
+                                kind: ExprKind::Ident(src_name.clone()),
+                                span: te.span,
+                                id: Default::default(),
+                            }),
+                            index: tidx,
+                        },
+                        span: te.span,
+                        id: Default::default(),
+                    };
+                    if q.is_expr_declared(&src_e, &BTreeMap::new()) {
+                        if let Some(fsort) = self.float_sort_of_ty(ety) {
+                            match fsort {
+                                crate::smt::SmtSort::Float32 => q.declare_f32(rt_smt.clone()),
+                                _ => q.declare_f64(rt_smt.clone()),
+                            }
+                            let _ = q.add_binding_eq(&rt_smt, &src_e, &BTreeMap::new());
+                        } else if self.is_bool_ty(ety) {
+                            q.declare_bool(rt_smt.clone());
+                            let _ = q.add_binding_eq(&rt_smt, &src_e, &BTreeMap::new());
+                        } else if self.is_int_ty(ety) {
+                            q.declare_int(rt_smt.clone());
+                            let _ = q.add_binding_eq(&rt_smt, &src_e, &BTreeMap::new());
+                        }
                     }
                 }
             } else {

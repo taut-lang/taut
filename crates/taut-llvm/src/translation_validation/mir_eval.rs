@@ -10,10 +10,54 @@ pub(super) struct TvMirCtx<'a> {
 
 pub(super) const MAX_TV_CALL_DEPTH: usize = 6;
 
-pub(super) fn encode_mir_fn_with_args(
+fn eval_mir_sym_handle<F>(expr: &BvExpr, f: &F) -> Option<BvExpr>
+where
+    F: Fn(i64) -> Option<BvExpr>,
+{
+    match expr {
+        BvExpr::Const(hid) => f(*hid),
+        BvExpr::Ite(cond, t, e) => {
+            let tv = eval_mir_sym_handle(t, f)?;
+            let ev = eval_mir_sym_handle(e, f)?;
+            Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(ev)).simplify())
+        }
+        _ => None,
+    }
+}
+
+fn eval_mir_sym_handle_partial<F>(expr: &BvExpr, f: &F) -> Option<BvExpr>
+where
+    F: Fn(i64) -> Option<BvExpr>,
+{
+    match expr {
+        BvExpr::Const(hid) => f(*hid),
+        BvExpr::Ite(cond, t, e) => match (
+            eval_mir_sym_handle_partial(t, f),
+            eval_mir_sym_handle_partial(e, f),
+        ) {
+            (Some(tv), Some(ev)) => {
+                Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(ev)).simplify())
+            }
+            (Some(tv), None) => {
+                Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(BvExpr::Const(0))).simplify())
+            }
+            (None, Some(ev)) => {
+                Some(BvExpr::Ite(cond.clone(), Box::new(BvExpr::Const(0)), Box::new(ev)).simplify())
+            }
+            (None, None) => None,
+        },
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn encode_mir_fn_with_state(
     f: &MirFunction,
     mir_ctx: &TvMirCtx<'_>,
     arg_exprs: &[BvExpr],
+    records: &mut BTreeMap<i64, BTreeMap<String, BvExpr>>,
+    enums: &mut BTreeMap<i64, (String, Vec<BvExpr>)>,
+    next_rec_id: &mut i64,
     call_depth: usize,
 ) -> Result<BvExpr, String> {
     if call_depth > MAX_TV_CALL_DEPTH {
@@ -22,17 +66,19 @@ pub(super) fn encode_mir_fn_with_args(
     if !f.inout_params.is_empty() {
         return Err("inout params outside scalar TV subset".into());
     }
-    if f.param_types
-        .iter()
-        .any(|t| !matches!(t, MirType::Int | MirType::Bool | MirType::Float))
-    {
-        return Err("non-scalar parameter type".into());
-    }
-    if !matches!(
-        f.ret_mir_ty,
-        MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
-    ) {
-        return Err("non-scalar return type".into());
+    if call_depth == 0 {
+        if f.param_types
+            .iter()
+            .any(|t| !matches!(t, MirType::Int | MirType::Bool | MirType::Float))
+        {
+            return Err("non-scalar parameter type".into());
+        }
+        if !matches!(
+            f.ret_mir_ty,
+            MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
+        ) {
+            return Err("non-scalar return type".into());
+        }
     }
     if f.blocks.is_empty() || arg_exprs.len() != f.params.len() {
         return Err("empty MIR function or arity mismatch".into());
@@ -43,9 +89,6 @@ pub(super) fn encode_mir_fn_with_args(
     }
     let vals: BTreeMap<MirVal, BvExpr> = BTreeMap::new();
     let visits: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut records: BTreeMap<i64, BTreeMap<String, BvExpr>> = BTreeMap::new();
-    let mut enums: BTreeMap<i64, (String, Vec<BvExpr>)> = BTreeMap::new();
-    let mut next_rec_id: i64 = -0x7000_0000_0000_0001i64;
     let mut sym_branches: usize = 0;
     eval_mir_block(
         f,
@@ -53,13 +96,33 @@ pub(super) fn encode_mir_fn_with_args(
         0,
         locals,
         vals,
-        &mut records,
-        &mut enums,
-        &mut next_rec_id,
+        records,
+        enums,
+        next_rec_id,
         &visits,
         0,
         call_depth,
         &mut sym_branches,
+    )
+}
+
+pub(super) fn encode_mir_fn_with_args(
+    f: &MirFunction,
+    mir_ctx: &TvMirCtx<'_>,
+    arg_exprs: &[BvExpr],
+    call_depth: usize,
+) -> Result<BvExpr, String> {
+    let mut records: BTreeMap<i64, BTreeMap<String, BvExpr>> = BTreeMap::new();
+    let mut enums: BTreeMap<i64, (String, Vec<BvExpr>)> = BTreeMap::new();
+    let mut next_rec_id: i64 = -0x7000_0000_0000_0001i64;
+    encode_mir_fn_with_state(
+        f,
+        mir_ctx,
+        arg_exprs,
+        &mut records,
+        &mut enums,
+        &mut next_rec_id,
+        call_depth,
     )
 }
 
@@ -299,16 +362,15 @@ pub(super) fn eval_mir_block(
                     .cloned()
                     .ok_or_else(|| format!("missing MIR enum target {:?}", target))?
                     .simplify();
-                let BvExpr::Const(eid) = tv else {
-                    return Err("symbolic enum handle in EnumTagEq".into());
-                };
-                let (actual_var, _) = enums
-                    .get(&eid)
-                    .ok_or_else(|| format!("missing MIR enum handle {}", eid))?;
-                let matched = actual_var == variant
-                    || actual_var.rsplit('.').next() == Some(variant.as_str())
-                    || variant.rsplit('.').next() == Some(actual_var.as_str());
-                vals.insert(*dst, BvExpr::Const(if matched { 1 } else { 0 }));
+                let res = eval_mir_sym_handle(&tv, &|eid| {
+                    let (actual_var, _) = enums.get(&eid)?;
+                    let matched = actual_var == variant
+                        || actual_var.rsplit('.').next() == Some(variant.as_str())
+                        || variant.rsplit('.').next() == Some(actual_var.as_str());
+                    Some(BvExpr::Const(if matched { 1 } else { 0 }))
+                })
+                .ok_or_else(|| "symbolic enum handle in EnumTagEq".to_string())?;
+                vals.insert(*dst, res);
             }
             MirInst::EnumFieldLoad { dst, target, index, .. } => {
                 let tv = vals
@@ -316,14 +378,10 @@ pub(super) fn eval_mir_block(
                     .cloned()
                     .ok_or_else(|| format!("missing MIR enum field target {:?}", target))?
                     .simplify();
-                let BvExpr::Const(eid) = tv else {
-                    return Err("symbolic enum handle in EnumFieldLoad".into());
-                };
-                let fval = enums
-                    .get(&eid)
-                    .and_then(|(_, fs)| fs.get(*index))
-                    .cloned()
-                    .ok_or_else(|| format!("missing MIR enum payload slot {}", index))?;
+                let fval = eval_mir_sym_handle_partial(&tv, &|eid| {
+                    enums.get(&eid).and_then(|(_, fs)| fs.get(*index)).cloned()
+                })
+                .ok_or_else(|| format!("missing MIR enum payload slot {}", index))?;
                 vals.insert(*dst, fval);
             }
             MirInst::AllocTuple { dst, elems } => {
@@ -461,6 +519,31 @@ pub(super) fn eval_mir_block(
                         }
                     }
                 }
+                if callee == "list_filled" && args.len() == 2 {
+                    let nv = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR list_filled() len arg".to_string())?
+                        .simplify();
+                    let vv = vals
+                        .get(&args[1])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR list_filled() val arg".to_string())?
+                        .simplify();
+                    if let BvExpr::Const(n) = nv
+                        && (0..=64).contains(&n)
+                    {
+                        let new_lid = *next_rec_id;
+                        *next_rec_id = next_rec_id.wrapping_sub(1);
+                        enums.insert(new_lid, ("__List".into(), vec![vv; n as usize]));
+                        vals.insert(*dst, BvExpr::Const(new_lid));
+                        continue;
+                    }
+                }
+                if callee == "__mir_assert" {
+                    vals.insert(*dst, BvExpr::Const(0));
+                    continue;
+                }
                 if callee == "push" && args.len() == 2 {
                     let tv = vals
                         .get(&args[0])
@@ -496,8 +579,95 @@ pub(super) fn eval_mir_block(
                         .simplify();
                     eval_args.push(av);
                 }
-                let res = encode_mir_fn_with_args(callee_fn, mir_ctx, &eval_args, call_depth + 1)?;
+                let res = encode_mir_fn_with_state(
+                    callee_fn,
+                    mir_ctx,
+                    &eval_args,
+                    records,
+                    enums,
+                    next_rec_id,
+                    call_depth + 1,
+                )?;
                 vals.insert(*dst, res.simplify());
+            }
+            MirInst::MethodCall {
+                dst,
+                receiver,
+                method,
+                args,
+                inout_slot,
+                ..
+            } => {
+                let rv = vals
+                    .get(receiver)
+                    .cloned()
+                    .ok_or_else(|| format!("missing MIR MethodCall receiver {:?}", receiver))?
+                    .simplify();
+                if matches!(method.as_str(), "len" | "byte_len") && args.is_empty() {
+                    if let BvExpr::Const(lid) = rv
+                        && let Some((_, fs)) = enums.get(&lid)
+                    {
+                        vals.insert(*dst, BvExpr::Const(fs.len() as i64));
+                        continue;
+                    }
+                }
+                if method == "push" && args.len() == 1 {
+                    let nv = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| "missing MIR MethodCall push arg".to_string())?
+                        .simplify();
+                    if let BvExpr::Const(lid) = rv
+                        && let Some((_, fs)) = enums.get(&lid).cloned()
+                    {
+                        let mut nfs = fs;
+                        nfs.push(nv);
+                        let new_lid = *next_rec_id;
+                        *next_rec_id = next_rec_id.wrapping_sub(1);
+                        enums.insert(new_lid, ("__List".into(), nfs));
+                        if let Some(slot) = inout_slot {
+                            locals.insert(slot.clone(), BvExpr::Const(new_lid));
+                        }
+                        vals.insert(*dst, BvExpr::Const(new_lid));
+                        continue;
+                    }
+                }
+                // Match unique `<Type>.<method>` or `<Type>__<method>` impl function in `mir_ctx.fns`
+                let dot_suffix = format!(".{}", method);
+                let dunder_suffix = format!("__{}", method);
+                let mut matches = mir_ctx.fns.iter().filter(|(k, mf)| {
+                    (k.ends_with(&dot_suffix) || k.ends_with(&dunder_suffix))
+                        && mf.params.len() == args.len() + 1
+                });
+                if let Some((_, &callee_fn)) = matches.next()
+                    && matches.next().is_none()
+                {
+                    let mut eval_args = Vec::with_capacity(args.len() + 1);
+                    eval_args.push(rv);
+                    for a in args {
+                        let av = vals
+                            .get(a)
+                            .cloned()
+                            .ok_or_else(|| format!("missing MIR MethodCall arg {:?}", a))?
+                            .simplify();
+                        eval_args.push(av);
+                    }
+                    let res = encode_mir_fn_with_state(
+                        callee_fn,
+                        mir_ctx,
+                        &eval_args,
+                        records,
+                        enums,
+                        next_rec_id,
+                        call_depth + 1,
+                    )?;
+                    vals.insert(*dst, res.simplify());
+                    continue;
+                }
+                return Err(format!(
+                    "MIR MethodCall `{}` outside scalar TV subset",
+                    method
+                ));
             }
             MirInst::RcMove { .. } => {}
             other => return Err(format!("MIR inst outside scalar TV subset: {:?}", other)),

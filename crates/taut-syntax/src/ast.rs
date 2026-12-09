@@ -952,6 +952,18 @@ pub enum ExprKind {
     },
 }
 
+/// Canonical SI / domain unit scaling for `ExprKind::UnitValue` (e.g. `64 KiB` -> `65536`, `2 s` -> `2000`).
+pub fn unit_value_scaled(value: i64, unit: &str) -> i64 {
+    match unit {
+        "KiB" => value.saturating_mul(1024),
+        "MiB" => value.saturating_mul(1024 * 1024),
+        "GiB" => value.saturating_mul(1024 * 1024 * 1024),
+        "s" => value.saturating_mul(1000),
+        "m" => value.saturating_mul(60_000),
+        _ => value,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CallArg {
     pub name: Option<String>,

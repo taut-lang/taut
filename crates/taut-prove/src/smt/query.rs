@@ -1111,7 +1111,10 @@ impl SmtQuery {
         bound: &mut BTreeSet<String>,
     ) -> bool {
         match &expr.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Int(_)
+            | ExprKind::UnitValue { .. }
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_) => true,
             ExprKind::Ident(s) => {
                 if s == "None"
                     || bound.contains(s)
@@ -1183,6 +1186,39 @@ impl SmtQuery {
                     subst,
                 ) {
                     if is_raw || subst.contains_key(&full) || self.vars.contains_key(&full) {
+                        return true;
+                    }
+                }
+                false
+            }
+            ExprKind::TupleIndex { target, index } => {
+                if let ExprKind::Ident(base) = &target.kind {
+                    let full = format!("{}.{}", base, index);
+                    let flat = smt_ident(&full);
+                    if subst.contains_key(&full)
+                        || self.vars.contains_key(&full)
+                        || self.vars.contains_key(&flat)
+                    {
+                        return true;
+                    }
+                    if let Some(prefix) = subst.get(base) {
+                        if !prefix.starts_with('(') {
+                            let resolved = format!("{}.{}", prefix, index);
+                            let resolved_flat = smt_ident(&resolved);
+                            return subst.contains_key(&resolved)
+                                || self.vars.contains_key(&resolved)
+                                || self.vars.contains_key(&resolved_flat);
+                        }
+                    }
+                    return false;
+                }
+                if let Some((full, is_raw)) = resolve_smt_field_path(expr, subst) {
+                    let flat = smt_ident(&full);
+                    if is_raw
+                        || subst.contains_key(&full)
+                        || self.vars.contains_key(&full)
+                        || self.vars.contains_key(&flat)
+                    {
                         return true;
                     }
                 }

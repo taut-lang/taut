@@ -1450,13 +1450,25 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                             let Some(cond_b) = arg_syms[0].as_bool() else {
                                 return MirVerifyOutcome::Unsupported("__mir_assert non-bool".into());
                             };
-                            obligations.push((
-                                "MIR assertion / exhaustive match check".into(),
-                                path_cond.clone(),
-                                cond_b.to_string(),
-                            ));
-                            enc.asserts.push(format!("(=> {} {})", path_cond, cond_b));
-                            if cond_b == "false" {
+                            let cond_s = cond_b.to_string();
+                            // Soundness: prove assertion BEFORE assuming it into `enc.asserts`!
+                            match enc.check_obligation(&path_cond, &cond_s) {
+                                SmtOutcome::Proved => {}
+                                SmtOutcome::Counterexample(m) => {
+                                    if enc.has_approx {
+                                        return MirVerifyOutcome::Unknown(
+                                            "extended MIR could not confirm MIR assertion under loop/call approximation".into(),
+                                        );
+                                    }
+                                    return MirVerifyOutcome::Refuted {
+                                        clause: "MIR assertion / exhaustive match check".into(),
+                                        counterexample: m,
+                                    };
+                                }
+                                SmtOutcome::Unknown(msg) => return MirVerifyOutcome::Unknown(msg),
+                            }
+                            enc.asserts.push(format!("(=> {} {})", path_cond, cond_s));
+                            if cond_s == "false" {
                                 // Trap block is unreachable when exhaustive; skip its dummy Return(None).
                                 continue 'blocks;
                             }

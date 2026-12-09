@@ -953,3 +953,148 @@ pub fn main() Int {
         slice
     );
 }
+
+#[test]
+fn translation_validation_wave2_tuples_records_for_defer_mutate_try_array_unit_methods() {
+    let src = r#"
+pub record Vec2 {
+    x Int
+    y Int
+}
+
+impl Vec2 {
+    pub pure fn dot_sum(self, bias Int) Int {
+        self.x + self.y + bias
+    }
+}
+
+pub pure fn tv_tuple_and_patterns(a Int, b Int) Int {
+    let t = (a + 1, b + 2)
+    let (u, v) = t
+    let p = match t {
+        (0, y) => y
+        (x, y) => x + y
+    }
+    u + v + t.0 + t.1 + p
+}
+
+pub pure fn tv_record_update_and_patterns(a Int, b Int) Int {
+    let v0 = Vec2 { x = a, y = b }
+    let v1 = Vec2 { ..v0, y = b + 5 }
+    let r = match v1 {
+        Vec2 { x, y } => x + y
+    }
+    let m = match a {
+        k @ 1..=5 => k * 2
+        _ => a
+    }
+    r + m
+}
+
+pub fn tv_mutate_and_defer(a Int) Int {
+    var v = Vec2 { x = a, y = 1 }
+    mutate v {
+        v.x = v.x + 3
+        v.y = v.y + 4
+    }
+    var acc = v.x + v.y
+    {
+        defer { acc = acc + 10 }
+        acc = acc * 2
+    }
+    acc
+}
+
+pub pure fn tv_for_range(a Int) Int {
+    var acc = a
+    for i in 0..5 {
+        acc = acc + i
+    }
+    acc
+}
+
+pub pure fn tv_array_repeat_and_methods(a Int) Int {
+    let arr = [a; 4]
+    var xs = [a, a + 1]
+    xs.push(a + 2)
+    arr[0] + arr[3] + len(arr) + xs[0] + xs[2] + xs.len()
+}
+
+pub pure fn tv_unit_and_impl_method(a Int) Int {
+    let v = Vec2 { x = a, y = 2 KiB }
+    let t = 3 s
+    v.dot_sum(t)
+}
+
+pub pure fn helper_opt(x Int) Option[Int] {
+    if x >= 0 { Some(x + 1) } else { None }
+}
+
+pub pure fn try_double(x Int) Option[Int] {
+    let v = helper_opt(x)?
+    Some(v * 2)
+}
+
+pub pure fn tv_try_option(x Int) Int {
+    match try_double(x) {
+        Some(v) => v
+        None => -1
+    }
+}
+
+pub fn main() Int {
+    let s1 = tv_tuple_and_patterns(1, 2) + tv_record_update_and_patterns(3, 4)
+    let s2 = tv_mutate_and_defer(5) + tv_for_range(6)
+    let s3 = tv_array_repeat_and_methods(7) + tv_unit_and_impl_method(8) + tv_try_option(9)
+    s1 + s2 + s3
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse wave2 TV suite");
+    let ir = emit_llvm_ir_with_options(&prog, false).expect("emit llvm ir");
+    let rep = validate_program_lowering(&prog, &ir).expect("run TV");
+    assert!(rep.ok, "wave2 TV suite must have zero mismatches: {:?}", rep);
+
+    for fname in [
+        "tv_tuple_and_patterns",
+        "tv_record_update_and_patterns",
+        "tv_mutate_and_defer",
+        "tv_for_range",
+        "tv_array_repeat_and_methods",
+        "tv_unit_and_impl_method",
+        "tv_try_option",
+    ] {
+        let r = rep
+            .functions
+            .iter()
+            .find(|f| f.fn_name == fname)
+            .unwrap_or_else(|| panic!("missing TV result for `{}` in {:?}", fname, rep.functions));
+        assert_eq!(
+            r.status,
+            TvStatus::ProvedEquivalent,
+            "expected `{}` to be ProvedEquivalent, got {:?}",
+            fname,
+            r
+        );
+    }
+
+    // Fault injection: corrupt `add` -> `sub` inside `tv_tuple_and_patterns` -> MUST catch Mismatch!
+    let fn_pos = ir.find("@taut_fn_tv_tuple_and_patterns").expect("tuple fn in IR");
+    let (head, tail) = ir.split_at(fn_pos);
+    let bad_tail = if tail.contains("@llvm.sadd.with.overflow.i64(") {
+        tail.replacen("@llvm.sadd.with.overflow.i64(", "@llvm.ssub.with.overflow.i64(", 1)
+    } else {
+        tail.replacen("add i64", "sub i64", 1)
+    };
+    let bad_ir = format!("{}{}", head, bad_tail);
+    assert_ne!(bad_ir, ir, "fault injection must mutate IR");
+    let rep_bad = validate_program_lowering(&prog, &bad_ir).expect("run TV on faulted IR");
+    assert!(
+        !rep_bad.ok
+            && rep_bad
+                .functions
+                .iter()
+                .any(|f| f.fn_name == "tv_tuple_and_patterns" && matches!(f.status, TvStatus::Mismatch { .. })),
+        "fault injection inside `tv_tuple_and_patterns` MUST be caught as Mismatch: {:?}",
+        rep_bad
+    );
+}

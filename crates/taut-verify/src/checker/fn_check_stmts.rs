@@ -361,6 +361,47 @@ impl CheckerCtx {
                                 ));
                             }
                         }
+                    } else if let ExprKind::Tuple(telems) = &value.kind {
+                        // Propagate concrete tuple literal elements (`t.0 == e0`, `t.1 == e1`, ...) into L0 & L1 SMT.
+                        for (tidx, eexpr) in telems.iter().enumerate() {
+                            let tkey = format!("{}.{}", name, tidx);
+                            let ety = self.infer_expr_type(eexpr, var_types);
+                            let eabs = env.eval_abs_int(eexpr, None);
+                            env.set_int(tkey.clone(), eabs);
+                            if let Some(fsort) = self.float_sort_of_ty(&ety) {
+                                self.cur_float_sorts.insert(tkey.clone(), fsort);
+                                if let Some(sk) = self.float_scalar_of_ty(&ety) {
+                                    env.float_precisions.insert(tkey.clone(), sk);
+                                }
+                                if let Some((lo, hi)) = env.eval_abs_float(eexpr, None) {
+                                    env.set_float(tkey.clone(), lo, hi);
+                                }
+                                if env.eval_is_finite(eexpr, None) {
+                                    env.finite_floats.insert(tkey.clone());
+                                }
+                            } else if self.is_bool_ty(&ety) {
+                                self.cur_bool_vars.insert(tkey.clone());
+                            } else if self.is_int_ty(&ety) {
+                                smt_int_vars.insert(tkey.clone());
+                            }
+                            if let Some(ep) = expr_simple_path(eexpr) {
+                                if !was_shadowed || (!ep.starts_with(&format!("{}.", name)) && ep != *name) {
+                                    env.diffs.insert((tkey.clone(), ep.clone()), 0);
+                                    env.diffs.insert((ep, tkey.clone()), 0);
+                                }
+                            }
+                            if allow_smt_bind_eq
+                                && (self.is_int_ty(&ety)
+                                    || self.is_float_ty(&ety)
+                                    || self.is_bool_ty(&ety))
+                                && self.expr_smt_encodable(eexpr)
+                            {
+                                smt_premises.push((
+                                    Self::make_bind_eq(tkey, eexpr.clone(), eexpr.span),
+                                    BTreeMap::new(),
+                                ));
+                            }
+                        }
                     } else if let Some((src, fields_snap)) = pre_ident_rec_fields {
                         for (fname, fty, fabs, fiv, ffin, fsk) in fields_snap {
                             let src_k = format!("{}.{}", src, fname);
@@ -1177,6 +1218,47 @@ impl CheckerCtx {
                         inferred
                     };
                     let base = self.resolve_base_type(&effective_ty);
+                    let pre_tup_lit_snap: Option<Vec<(AbsInt, Option<(f64, f64)>, bool, Option<String>, Expr)>> =
+                        if let ExprKind::Tuple(telems) = &value.kind {
+                            Some(
+                                telems
+                                    .iter()
+                                    .map(|e| {
+                                        (
+                                            env.eval_abs_int(e, None),
+                                            env.eval_abs_float(e, None),
+                                            env.eval_is_finite(e, None),
+                                            expr_simple_path(e),
+                                            e.clone(),
+                                        )
+                                    })
+                                    .collect(),
+                            )
+                        } else {
+                            None
+                        };
+                    let pre_tup_ident_snap: Option<(String, Vec<(AbsInt, Option<(f64, f64)>, bool)>)> =
+                        if let ExprKind::Ident(src) = &value.kind {
+                            if let TypeExpr::Tuple(ref te, _) = base {
+                                Some((
+                                    src.clone(),
+                                    (0..te.len())
+                                        .map(|i| {
+                                            let k = format!("{}.{}", src, i);
+                                            (
+                                                env.get_int(&k),
+                                                env.floats.get(&k).copied(),
+                                                env.finite_floats.contains(&k),
+                                            )
+                                        })
+                                        .collect(),
+                                ))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
                     match base {
                         TypeExpr::Tuple(elems, _) => {
                             if elems.len() != names.len() {
@@ -1210,6 +1292,80 @@ impl CheckerCtx {
                                     mutable_vars.remove(n);
                                 }
                                 self.assume_type_facts(n, &ety, env, smt_int_vars, smt_premises);
+                                if let Some(ref snaps) = pre_tup_lit_snap
+                                    && let Some((eabs, efiv, effin, ep, eexpr)) = snaps.get(i)
+                                {
+                                    let cur = env.get_int(n);
+                                    env.set_int(
+                                        n.clone(),
+                                        cur.refine_interval(eabs.interval),
+                                    );
+                                    if let Some((lo, hi)) = *efiv {
+                                        env.set_float(n.clone(), lo, hi);
+                                    }
+                                    if *effin {
+                                        env.finite_floats.insert(n.clone());
+                                    }
+                                    if let Some(p) = ep
+                                        && p != n
+                                    {
+                                        env.diffs.insert((n.clone(), p.clone()), 0);
+                                        env.diffs.insert((p.clone(), n.clone()), 0);
+                                    }
+                                    let self_mentions = premise_mentions_target(eexpr, &BTreeMap::new(), n);
+                                    if !self_mentions
+                                        && (self.is_int_ty(&ety)
+                                            || self.is_float_ty(&ety)
+                                            || self.is_bool_ty(&ety))
+                                        && self.expr_smt_encodable(eexpr)
+                                    {
+                                        env.assume_expr(
+                                            &Self::make_bind_eq(n.clone(), eexpr.clone(), eexpr.span),
+                                            None,
+                                        );
+                                        smt_premises.push((
+                                            Self::make_bind_eq(n.clone(), eexpr.clone(), eexpr.span),
+                                            BTreeMap::new(),
+                                        ));
+                                    }
+                                } else if let Some((ref src, ref snaps)) = pre_tup_ident_snap
+                                    && let Some((eabs, efiv, effin)) = snaps.get(i)
+                                {
+                                    let cur = env.get_int(n);
+                                    env.set_int(n.clone(), cur.refine_interval(eabs.interval));
+                                    if let Some((lo, hi)) = *efiv {
+                                        env.set_float(n.clone(), lo, hi);
+                                    }
+                                    if *effin {
+                                        env.finite_floats.insert(n.clone());
+                                    }
+                                    let src_k = format!("{}.{}", src, i);
+                                    if src != n {
+                                        env.diffs.insert((n.clone(), src_k.clone()), 0);
+                                        env.diffs.insert((src_k.clone(), n.clone()), 0);
+                                        if self.is_int_ty(&ety)
+                                            || self.is_float_ty(&ety)
+                                            || self.is_bool_ty(&ety)
+                                        {
+                                            let src_e = Expr {
+                                                kind: ExprKind::TupleIndex {
+                                                    target: Box::new(Expr {
+                                                        kind: ExprKind::Ident(src.clone()),
+                                                        span: *span,
+                                                        id: Default::default(),
+                                                    }),
+                                                    index: i,
+                                                },
+                                                span: *span,
+                                                id: Default::default(),
+                                            };
+                                            smt_premises.push((
+                                                Self::make_bind_eq(n.clone(), src_e, *span),
+                                                BTreeMap::new(),
+                                            ));
+                                        }
+                                    }
+                                }
                             }
                         }
                         TypeExpr::Named { ref name, .. } if name == "Any" => {

@@ -10,17 +10,17 @@
 //! 5. Self-recursive `pure fn` with well-founded `@verify.decreases(measure)` termination + inductive `ensures`
 //! 6. `inout` parameters with `old(...)` pre-state snapshots in `ensures`
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use taut_mir::{
-    BlockId, MirFunction, MirInst, MirProgram, MirTerminator, MirVal, lower_program_to_mir,
-    verify_mir_fn,
+    BlockId, MirFunction, MirInst, MirLoopInfo, MirProgram, MirTerminator, MirVal,
+    lower_program_to_mir, verify::terminator_edges, verify_mir_fn,
 };
 use taut_syntax::*;
 
 use crate::mir_verify::{
     I64_MAX_SMT, I64_MIN_SMT, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,
     conjoin_cond, encode_cast_int_smt, encode_wrap64_add, encode_wrap64_neg,
-    encode_wrap64_sub, topological_order_without_backedges,
+    encode_wrap64_sub,
 };
 
 fn implies_cond(rc: &str, formula: &str) -> String {
@@ -327,7 +327,7 @@ impl M5SmtBuilder {
                     "Int",
                     if record_in_vars { Some(SmtSort::Int) } else { None },
                 );
-                self.assert_formula(format!("(<= 0 {})", len));
+                self.assert_formula(format!("(and (<= 0 {}) (<= {} {}))", len, len, I64_MAX_SMT));
                 if let Some((esmt, _)) = elem.smt_scalar_sort() {
                     if matches!(**elem, M5Shape::Float64 | M5Shape::Float32) {
                         self.uses_fp = true;
@@ -767,6 +767,16 @@ fn resolve_m5_type(
             }
             Ok((M5Shape::Tuple(shapes), Vec::new()))
         }
+        TypeExpr::Array { elem, .. } => {
+            let (eshape, _) = resolve_m5_type(elem, ctx, depth + 1)?;
+            if eshape.smt_scalar_sort().is_none() && !eshape.is_flat_scalar_record() {
+                return Err(format!(
+                    "Array element type `{}` not scalar or flat scalar Record in M5 MIR verifier",
+                    elem.display_name()
+                ));
+            }
+            Ok((M5Shape::List { elem: Box::new(eshape) }, Vec::new()))
+        }
         _ => Err(format!("unsupported type `{}` in M5 MIR verifier", ty.display_name())),
     }
 }
@@ -834,6 +844,18 @@ fn encode_m5_contract(
             bits: 64,
             signed: true,
         }),
+        ExprKind::UnitValue { value, unit } => {
+            let n = taut_syntax::unit_value_scaled(*value, unit);
+            Ok(M5Sym::Int {
+                term: if n < 0 {
+                    format!("(- {})", n.unsigned_abs())
+                } else {
+                    n.to_string()
+                },
+                bits: 64,
+                signed: true,
+            })
+        }
         ExprKind::Bool(v) => Ok(M5Sym::Bool(if *v { "true" } else { "false" }.into())),
         ExprKind::Float(x) => {
             b.uses_fp = true;
@@ -949,7 +971,88 @@ fn encode_m5_contract(
                     return Err("`is_nan(...)` requires Float argument".into());
                 }
             }
+            if let ExprKind::Field { target, field } = &callee.kind
+                && matches!(field.as_str(), "len" | "byte_len")
+                && args.is_empty()
+            {
+                let lv = encode_m5_contract(target, env, old_env, self_val, ctx, b)?;
+                if let M5Sym::List { len, .. } = lv {
+                    return Ok(M5Sym::Int {
+                        term: len,
+                        bits: 64,
+                        signed: true,
+                    });
+                }
+                return Err("`.len()` requires List argument in M5 contract".into());
+            }
             Err("unsupported call in M5 contract expression".into())
+        }
+        ExprKind::Cast { expr: inner, ty } => {
+            let iv = encode_m5_contract(inner, env, old_env, self_val, ctx, b)?;
+            let tname = ty.display_name();
+            match tname.as_str() {
+                "Float32" => {
+                    b.uses_fp = true;
+                    match iv {
+                        M5Sym::Float { is_f32: true, .. } => Ok(iv),
+                        M5Sym::Float { term, is_f32: false } => Ok(M5Sym::Float {
+                            term: format!("((_ to_fp 8 24) RNE {})", term),
+                            is_f32: true,
+                        }),
+                        M5Sym::Int { term, .. } => Ok(M5Sym::Float {
+                            term: format!("((_ to_fp 8 24) RNE (to_real {}))", term),
+                            is_f32: true,
+                        }),
+                        _ => Err("unsupported cast to Float32 in M5 contract".into()),
+                    }
+                }
+                "Float" | "Float64" => {
+                    b.uses_fp = true;
+                    match iv {
+                        M5Sym::Float { is_f32: false, .. } => Ok(iv),
+                        M5Sym::Float { term, is_f32: true } => Ok(M5Sym::Float {
+                            term: format!("((_ to_fp 11 53) RNE {})", term),
+                            is_f32: false,
+                        }),
+                        M5Sym::Int { term, .. } => Ok(M5Sym::Float {
+                            term: format!("((_ to_fp 11 53) RNE (to_real {}))", term),
+                            is_f32: false,
+                        }),
+                        _ => Err("unsupported cast to Float64 in M5 contract".into()),
+                    }
+                }
+                _ => {
+                    if let (Ok((M5Shape::Int { bits, signed }, _)), M5Sym::Int { term, bits: src_bits, signed: src_signed }) =
+                        (resolve_m5_type(ty, ctx, 0), iv)
+                    {
+                        let casted = if bits == 64 && !signed {
+                            if src_bits == 64 && !src_signed {
+                                term
+                            } else {
+                                format!("(mod {} 18446744073709551616)", term)
+                            }
+                        } else if bits == 64 && signed {
+                            if src_bits == 64 && !src_signed {
+                                format!(
+                                    "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
+                                    term, term, term
+                                )
+                            } else {
+                                term
+                            }
+                        } else {
+                            encode_cast_int_smt(&term, bits, signed)?
+                        };
+                        Ok(M5Sym::Int {
+                            term: casted,
+                            bits,
+                            signed,
+                        })
+                    } else {
+                        Err(format!("unsupported cast to `{}` in M5 contract", tname))
+                    }
+                }
+            }
         }
         ExprKind::Unary { op, expr: inner } => {
             let v = encode_m5_contract(inner, env, old_env, self_val, ctx, b)?;
@@ -1248,6 +1351,16 @@ pub fn verify_program_via_mir_m5(program: &Program) -> MirVerifyReport {
             Item::Fn(f) => {
                 decl_map.insert(f.name.clone(), f);
             }
+            Item::Impl(imp) if imp.type_params.is_empty() => {
+                let tname = imp.target_ty.display_name();
+                if !tname.contains('[') {
+                    for m in &imp.methods {
+                        if m.type_params.is_empty() && !m.is_ghost {
+                            decl_map.insert(format!("{}.{}", tname, m.name), m);
+                        }
+                    }
+                }
+            }
             Item::TypeAlias(ta) => {
                 type_aliases.insert(ta.name.clone(), ta);
             }
@@ -1378,6 +1491,130 @@ fn shape_has_record_invariant(shape: &M5Shape, ctx: &M5Ctx<'_>) -> bool {
     }
 }
 
+fn m5_detect_unit_for_idx_slot(mf: &MirFunction, lp: &MirLoopInfo) -> Option<String> {
+    let hdr_bb = mf.blocks.get(lp.hdr_bb.0 as usize)?;
+    if !hdr_bb.label.starts_with("for_hdr") {
+        return None;
+    }
+    let idx_slot = hdr_bb.insts.iter().find_map(|inst| match inst {
+        MirInst::LoadLocal { name, .. } if name.starts_with("__for_idx") => Some(name.clone()),
+        _ => None,
+    })?;
+    // Verify the only write to `idx_slot` inside `lp.loop_blocks` is a unit `+ 1` step in `for_step`.
+    let mut step_writes = 0usize;
+    for &bid in &lp.loop_blocks {
+        let bb = mf.blocks.get(bid.0 as usize)?;
+        for (i, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::StoreLocal { name, val } = inst
+                && name == &idx_slot
+            {
+                if !bb.label.starts_with("for_step") {
+                    return None;
+                }
+                let is_plus_one = i >= 2
+                    && matches!(
+                        (&bb.insts[i - 2], &bb.insts[i - 1]),
+                        (
+                            MirInst::ConstInt { dst: one_v, val: 1 },
+                            MirInst::BinOp {
+                                dst: add_v,
+                                op,
+                                rhs,
+                                ..
+                            }
+                        ) if add_v == val && op == "Add" && rhs == one_v
+                    );
+                if !is_plus_one {
+                    return None;
+                }
+                step_writes += 1;
+            }
+        }
+    }
+    (step_writes == 1).then_some(idx_slot)
+}
+
+fn m5_topological_order(mf: &MirFunction) -> Result<(Vec<usize>, BTreeMap<usize, usize>), String> {
+    let mut loop_by_hdr: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut all_loop_blocks: BTreeSet<BlockId> = BTreeSet::new();
+    for (li, lp) in mf.loops.iter().enumerate() {
+        if lp.has_nested_loop {
+            return Err("nested loop not supported in M5 MIR verifier".into());
+        }
+        if lp.has_break || lp.has_continue {
+            return Err("loop with break/continue not supported in M5 MIR verifier".into());
+        }
+        if lp.cond_has_side_effect_or_exit {
+            return Err("loop condition with side effects not supported in M5 MIR verifier".into());
+        }
+        if lp.invariants.is_empty() {
+            return Err("loop without explicit `invariant` clause not supported in M5 MIR verifier".into());
+        }
+        if lp.decreases.is_none() && m5_detect_unit_for_idx_slot(mf, lp).is_none() {
+            return Err("loop without explicit `decreases` (or unit-step `for`) not supported in M5 MIR verifier".into());
+        }
+        let hdr_idx = lp.hdr_bb.0 as usize;
+        if loop_by_hdr.insert(hdr_idx, li).is_some() {
+            return Err("duplicate loop header block in MIR".into());
+        }
+        for &b in &lp.loop_blocks {
+            if !all_loop_blocks.insert(b) {
+                return Err("overlapping loop blocks not supported in M5 MIR verifier".into());
+            }
+        }
+    }
+    let n = mf.blocks.len();
+    let mut indeg = vec![0usize; n];
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (bi, bb) in mf.blocks.iter().enumerate() {
+        for (target, _) in terminator_edges(&bb.term) {
+            let ti = target.0 as usize;
+            if ti < n {
+                if let Some(&li) = loop_by_hdr.get(&ti)
+                    && mf.loops[li].loop_blocks.contains(&BlockId(bi as u32))
+                {
+                    continue;
+                }
+                adj[bi].push(ti);
+                indeg[ti] += 1;
+            }
+        }
+    }
+    let mut q = VecDeque::new();
+    for (bi, &d) in indeg.iter().enumerate() {
+        if d == 0 {
+            q.push_back(bi);
+        }
+    }
+    let mut topo = Vec::with_capacity(n);
+    while let Some(u) = q.pop_front() {
+        topo.push(u);
+        for &v in &adj[u] {
+            indeg[v] -= 1;
+            if indeg[v] == 0 {
+                q.push_back(v);
+            }
+        }
+    }
+    if topo.len() != n {
+        return Err("CFG has cycle not covered by declared M5 loops".into());
+    }
+    Ok((topo, loop_by_hdr))
+}
+
+fn build_m5_loop_env(
+    slots: &BTreeMap<String, M5Sym>,
+    var_map: &BTreeMap<String, String>,
+) -> BTreeMap<String, M5Sym> {
+    let mut env = slots.clone();
+    for (src_name, slot_name) in var_map {
+        if let Some(sv) = slots.get(slot_name) {
+            env.insert(src_name.clone(), sv.clone());
+        }
+    }
+    env
+}
+
 fn verify_single_fn_m5(
     decl: &FnDecl,
     mf: &MirFunction,
@@ -1389,11 +1626,6 @@ fn verify_single_fn_m5(
     }
     if let Err(ir_errs) = verify_mir_fn(mf) {
         return MirVerifyOutcome::IrInvalid(ir_errs.into_iter().map(|e| e.message).collect());
-    }
-    if !mf.loops.is_empty() {
-        return MirVerifyOutcome::Unsupported(
-            "loops are verified by Milestone-3 loop driver; M5 covers DAG/ADT/List/Float/Recursion/Inout".into(),
-        );
     }
     if mf.blocks.is_empty() || mf.blocks.len() > 256 {
         return MirVerifyOutcome::Unsupported("empty or oversized MIR CFG in M5".into());
@@ -1408,11 +1640,30 @@ fn verify_single_fn_m5(
         }
     }
 
+    let self_tmap: BTreeMap<String, TypeExpr> = mf
+        .name
+        .split_once('.')
+        .map(|(tname, _)| {
+            let mut m = BTreeMap::new();
+            m.insert(
+                "Self".into(),
+                TypeExpr::Named {
+                    name: tname.to_string(),
+                    version: None,
+                    args: Vec::new(),
+                    span: Span::default(),
+                },
+            );
+            m
+        })
+        .unwrap_or_default();
+
     let mut b = M5SmtBuilder::new();
     let mut entry_env: BTreeMap<String, M5Sym> = BTreeMap::new();
     let mut inout_params: Vec<String> = Vec::new();
     for p in &decl.params {
-        let (pshape, ppreds) = match resolve_m5_type(&p.effective_type(), ctx, 0) {
+        let p_eff_ty = subst_m5_type_expr(&p.effective_type(), &self_tmap);
+        let (pshape, ppreds) = match resolve_m5_type(&p_eff_ty, ctx, 0) {
             Ok(v) => v,
             Err(r) => return MirVerifyOutcome::Unsupported(r),
         };
@@ -1448,7 +1699,8 @@ fn verify_single_fn_m5(
         entry_env.insert(p.name.clone(), psym);
     }
 
-    let ret_resolved: Option<(M5Shape, Vec<Expr>)> = match &decl.ret_ty {
+    let ret_ty_subst = decl.ret_ty.as_ref().map(|rt| subst_m5_type_expr(rt, &self_tmap));
+    let ret_resolved: Option<(M5Shape, Vec<Expr>)> = match &ret_ty_subst {
         Some(rt) => match resolve_m5_type(rt, ctx, 0) {
             Ok(v) => Some(v),
             Err(r) => return MirVerifyOutcome::Unsupported(r),
@@ -1510,7 +1762,7 @@ fn verify_single_fn_m5(
         None
     };
 
-    let (topo, _) = match topological_order_without_backedges(mf) {
+    let (topo, loop_by_hdr) = match m5_topological_order(mf) {
         Ok(t) => t,
         Err(r) => return MirVerifyOutcome::Unsupported(r),
     };
@@ -1520,6 +1772,14 @@ fn verify_single_fn_m5(
         .enumerate()
         .map(|(i, bb)| (bb.id, i))
         .collect();
+    let mut loop_for_idx_init: BTreeMap<usize, (String, String)> = BTreeMap::new();
+    let mut loop_dec_havoc: BTreeMap<usize, String> = BTreeMap::new();
+    let mut loop_body_to_idx: BTreeMap<usize, usize> = BTreeMap::new();
+    for (li, lp) in mf.loops.iter().enumerate() {
+        if let Some(body_bb) = lp.body_bb {
+            loop_body_to_idx.insert(bb_idx_map[&body_bb], li);
+        }
+    }
 
     struct InEdge {
         cond: String,
@@ -1613,6 +1873,109 @@ fn verify_single_fn_m5(
             }
             (rc, merged_slots, merged_tag_eq, merged_tag_ne)
         };
+
+        // Sound Floyd-Hoare inductive loop cutpoint at loop headers!
+        if let Some(&li) = loop_by_hdr.get(&bb_idx) {
+            let lp = &mf.loops[li];
+            let entry_loop_env = build_m5_loop_env(&slots, &lp.entry_var_map);
+            for (ii, inv) in lp.invariants.iter().enumerate() {
+                let ib = match encode_m5_contract(inv, &entry_loop_env, None, None, ctx, &mut b)
+                    .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                {
+                    Ok(ib) => ib,
+                    Err(r) => return MirVerifyOutcome::Unsupported(r),
+                };
+                // Check loop entry invariant IMMEDIATELY before assuming any havoc'd loop invariants
+                // (prevents an invariant over unmodified variables from proving itself!).
+                let ob = implies_cond(&rc, &ib);
+                match b.check_obligation(&ob) {
+                    SmtOutcome::Proved => {}
+                    SmtOutcome::Counterexample(ce) => {
+                        return MirVerifyOutcome::Refuted {
+                            clause: format!("loop invariant #{} entry check", ii + 1),
+                            counterexample: clean_m5_model(ce),
+                        };
+                    }
+                    SmtOutcome::Unknown(r) => {
+                        return MirVerifyOutcome::Unknown(format!(
+                            "loop invariant #{} entry check undetermined: {}",
+                            ii + 1,
+                            r
+                        ));
+                    }
+                }
+            }
+            let unit_for_idx = m5_detect_unit_for_idx_slot(mf, lp);
+            if let Some(ref islot) = unit_for_idx {
+                if let Some(iv) = slots.get(islot) {
+                    if let Ok(iterm) = iv.as_int() {
+                        loop_for_idx_init.insert(li, (islot.clone(), iterm.to_string()));
+                    }
+                }
+            }
+            let mut modified_slots = BTreeSet::new();
+            for &lbid in &lp.loop_blocks {
+                let lbb = &mf.blocks[lbid.0 as usize];
+                for linst in &lbb.insts {
+                    match linst {
+                        MirInst::StoreLocal { name, .. } => {
+                            modified_slots.insert(name.clone());
+                        }
+                        MirInst::MethodCall { inout_slot: Some(name), .. } => {
+                            modified_slots.insert(name.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for mslot in &modified_slots {
+                if let Some(orig_sym) = slots.get(mslot).cloned() {
+                    let hkey = b.fresh(&format!("lh_{}", smt_ident(mslot)));
+                    let hsym = match b.declare_shape(&hkey, &orig_sym.shape(), false) {
+                        Ok(s) => s,
+                        Err(r) => return MirVerifyOutcome::Unsupported(r),
+                    };
+                    if let Err(r) = assume_record_invariants(&hsym, ctx, &mut b) {
+                        return MirVerifyOutcome::Unsupported(r);
+                    }
+                    slots.insert(mslot.clone(), hsym);
+                }
+            }
+            let havoc_loop_env = build_m5_loop_env(&slots, &lp.entry_var_map);
+            for inv in &lp.invariants {
+                match encode_m5_contract(inv, &havoc_loop_env, None, None, ctx, &mut b)
+                    .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                {
+                    Ok(ib) => b.assert_formula(implies_cond(&rc, &ib)),
+                    Err(r) => return MirVerifyOutcome::Unsupported(r),
+                }
+            }
+            if let Some((islot, init_term)) = loop_for_idx_init.get(&li) {
+                if let Some(hv) = slots.get(islot)
+                    && let Ok(hterm) = hv.as_int()
+                {
+                    b.assert_formula(implies_cond(&rc, &format!("(>= {} {})", hterm, init_term)));
+                }
+            }
+            if let Some(ref dec_e) = lp.decreases {
+                match encode_m5_contract(dec_e, &havoc_loop_env, None, None, ctx, &mut b)
+                    .and_then(|v| v.as_int().map(|s| s.to_string()))
+                {
+                    Ok(dt) => {
+                        loop_dec_havoc.insert(li, dt);
+                    }
+                    Err(r) => return MirVerifyOutcome::Unsupported(r),
+                }
+            }
+        }
+        if let Some(&li) = loop_body_to_idx.get(&bb_idx) {
+            if let Some(dec_h) = loop_dec_havoc.get(&li) {
+                obligations.push((
+                    "loop decreases non-negative on body entry".into(),
+                    implies_cond(&rc, &format!("(>= {} 0)", dec_h)),
+                ));
+            }
+        }
 
         let mut block_dead = false;
         for inst in &bb.insts {
@@ -1734,8 +2097,8 @@ fn verify_single_fn_m5(
                     };
                     let res = match encode_m5_mir_binop(
                         op,
-                        lv,
-                        rv,
+                        lv.clone(),
+                        rv.clone(),
                         &rc,
                         &mut b,
                         &mut obligations,
@@ -1744,6 +2107,17 @@ fn verify_single_fn_m5(
                         Ok(v) => v,
                         Err(r) => return MirVerifyOutcome::Unsupported(r),
                     };
+                    if matches!(op.as_str(), "Or" | "||") {
+                        if matches!(&lv, M5Sym::Bool(s) if s == "false")
+                            && let Some(te) = tag_eq_vals.get(rhs).cloned()
+                        {
+                            tag_eq_vals.insert(*dst, te);
+                        } else if matches!(&rv, M5Sym::Bool(s) if s == "false")
+                            && let Some(te) = tag_eq_vals.get(lhs).cloned()
+                        {
+                            tag_eq_vals.insert(*dst, te);
+                        }
+                    }
                     val_syms.insert(*dst, res);
                 }
                 MirInst::CastInt {
@@ -1983,12 +2357,23 @@ fn verify_single_fn_m5(
                     variant,
                 } => {
                     let Some(M5Sym::Enum {
-                        tag, variants, ..
+                        name: enum_name,
+                        tag,
+                        variants,
                     }) = val_syms.get(target)
                     else {
                         return MirVerifyOutcome::Unsupported("EnumTagEq on non-Enum".into());
                     };
-                    let Some(vidx) = variants.iter().position(|(vn, _)| vn == variant) else {
+                    let Some(vidx) = variants.iter().position(|(vn, _)| {
+                        vn == variant || variant.rsplit('.').next() == Some(vn.as_str())
+                    }) else {
+                        if matches!(
+                            (enum_name.as_str(), variant.as_str()),
+                            ("Option", "Ok" | "Err") | ("Result", "Some" | "None")
+                        ) {
+                            val_syms.insert(*dst, M5Sym::Bool("false".into()));
+                            continue;
+                        }
                         return MirVerifyOutcome::Unsupported(format!("unknown variant `{}`", variant));
                     };
                     tag_eq_vals.insert(*dst, (tag.clone(), vidx));
@@ -2339,6 +2724,63 @@ fn verify_single_fn_m5(
                                 signed: true,
                             },
                         );
+                    } else if callee == "list_filled" && args.len() == 2 {
+                        b.uses_array = true;
+                        let (Some(nv), Some(vv)) = (val_syms.get(&args[0]), val_syms.get(&args[1])) else {
+                            return MirVerifyOutcome::Unsupported("missing list_filled args".into());
+                        };
+                        let n_t = match nv.as_int() {
+                            Ok(t) => t,
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
+                        };
+                        let eshape = vv.shape();
+                        let Some((esmt, _)) = eshape.smt_scalar_sort() else {
+                            return MirVerifyOutcome::Unsupported("non-scalar list_filled elem".into());
+                        };
+                        let vterm = match vv {
+                            M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
+                            M5Sym::Bool(t) => t.clone(),
+                            _ => return MirVerifyOutcome::Unsupported("non-scalar list_filled elem".into()),
+                        };
+                        let arr_term = format!("((as const (Array Int {})) {})", esmt, vterm);
+                        let len_term = format!("(ite (>= {} 0) {} 0)", n_t, n_t);
+                        val_syms.insert(
+                            *dst,
+                            M5Sym::List {
+                                elem_shape: eshape,
+                                len: len_term,
+                                storage: M5ListStorage::Scalar(arr_term),
+                            },
+                        );
+                    } else if matches!(
+                        callee.as_str(),
+                        "int_to_f32" | "int_to_float" | "int_to_f64" | "float_to_f32" | "f64_to_f32" | "f32_to_f64"
+                    ) && args.len() == 1
+                    {
+                        b.uses_fp = true;
+                        let Some(av) = val_syms.get(&args[0]) else {
+                            return MirVerifyOutcome::Unsupported("missing float cast arg".into());
+                        };
+                        let res = match (callee.as_str(), av) {
+                            ("int_to_f32", M5Sym::Int { term, .. }) => M5Sym::Float {
+                                term: format!("((_ to_fp 8 24) RNE (to_real {}))", term),
+                                is_f32: true,
+                            },
+                            ("int_to_float" | "int_to_f64", M5Sym::Int { term, .. }) => M5Sym::Float {
+                                term: format!("((_ to_fp 11 53) RNE (to_real {}))", term),
+                                is_f32: false,
+                            },
+                            ("float_to_f32" | "f64_to_f32", M5Sym::Float { term, .. }) => M5Sym::Float {
+                                term: format!("((_ to_fp 8 24) RNE {})", term),
+                                is_f32: true,
+                            },
+                            ("f32_to_f64", M5Sym::Float { term, .. }) => M5Sym::Float {
+                                term: format!("((_ to_fp 11 53) RNE {})", term),
+                                is_f32: false,
+                            },
+                            _ => return MirVerifyOutcome::Unsupported(format!("invalid operand for `{}`", callee)),
+                        };
+                        val_syms.insert(*dst, res);
                     } else if callee == "is_finite" && args.len() == 1 {
                         let Some(M5Sym::Float { term, .. }) = val_syms.get(&args[0]) else {
                             return MirVerifyOutcome::Unsupported("is_finite() on non-Float".into());
@@ -2358,15 +2800,28 @@ fn verify_single_fn_m5(
                             );
                         };
                         let cond_b = cond_b.clone();
-                        obligations.push((
-                            "MIR assertion / exhaustive match check".into(),
-                            implies_cond(&rc, &cond_b),
-                        ));
+                        let ob = implies_cond(&rc, &cond_b);
+                        // Prove assertion BEFORE asserting it into `b` (never circularly assume an unproved assert!).
+                        match b.check_obligation(&ob) {
+                            SmtOutcome::Proved => {}
+                            SmtOutcome::Counterexample(ce) => {
+                                return MirVerifyOutcome::Refuted {
+                                    clause: "MIR assertion / exhaustive match check".into(),
+                                    counterexample: clean_m5_model(ce),
+                                };
+                            }
+                            SmtOutcome::Unknown(r) => {
+                                return MirVerifyOutcome::Unknown(format!(
+                                    "MIR assertion undetermined: {}",
+                                    r
+                                ));
+                            }
+                        }
                         if cond_b == "false" {
                             block_dead = true;
                             break;
                         }
-                        b.assert_formula(implies_cond(&rc, &cond_b));
+                        b.assert_formula(ob);
                     } else if let Some(cdecl) = ctx.decl_map.get(callee).copied() {
                         if !cdecl.is_pure {
                             return MirVerifyOutcome::Unsupported(format!(
@@ -2472,6 +2927,177 @@ fn verify_single_fn_m5(
                         ));
                     }
                 }
+                MirInst::MethodCall {
+                    dst,
+                    receiver,
+                    method,
+                    args,
+                    inout_slot,
+                    ..
+                } => {
+                    let Some(rv) = val_syms.get(receiver).cloned() else {
+                        return MirVerifyOutcome::Unsupported("missing MethodCall receiver".into());
+                    };
+                    if matches!(method.as_str(), "len" | "byte_len") && args.is_empty() {
+                        let M5Sym::List { len, .. } = rv else {
+                            return MirVerifyOutcome::Unsupported("MethodCall len() on non-List".into());
+                        };
+                        val_syms.insert(
+                            *dst,
+                            M5Sym::Int {
+                                term: len,
+                                bits: 64,
+                                signed: true,
+                            },
+                        );
+                    } else if method == "push" && args.len() == 1 {
+                        b.uses_array = true;
+                        let M5Sym::List {
+                            elem_shape,
+                            len,
+                            storage: M5ListStorage::Scalar(arr),
+                        } = rv
+                        else {
+                            return MirVerifyOutcome::Unsupported("MethodCall push() on non-scalar List".into());
+                        };
+                        let Some(nv) = val_syms.get(&args[0]).cloned() else {
+                            return MirVerifyOutcome::Unsupported("missing push arg".into());
+                        };
+                        let nterm = match &nv {
+                            M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
+                            M5Sym::Bool(t) => t.clone(),
+                            _ => return MirVerifyOutcome::Unsupported("non-scalar push elem".into()),
+                        };
+                        let new_list = M5Sym::List {
+                            elem_shape,
+                            len: format!("(+ {} 1)", len),
+                            storage: M5ListStorage::Scalar(format!("(store {} {} {})", arr, len, nterm)),
+                        };
+                        if let Some(slot_name) = inout_slot {
+                            slots.insert(slot_name.clone(), new_list.clone());
+                        }
+                        val_syms.insert(*dst, new_list);
+                    } else {
+                        let rec_name = match &rv {
+                            M5Sym::Record { name, .. } => Some(name.as_str()),
+                            M5Sym::Enum { name, .. } => Some(name.as_str()),
+                            _ => None,
+                        };
+                        let cdecl_opt = rec_name.and_then(|n| {
+                            ctx.decl_map
+                                .get(&format!("{}.{}", n, method))
+                                .or_else(|| ctx.decl_map.get(&format!("{}__{}", n, method)))
+                                .copied()
+                        });
+                        let Some(cdecl) = cdecl_opt else {
+                            return MirVerifyOutcome::Unsupported(format!(
+                                "unknown MethodCall `{}` in M5",
+                                method
+                            ));
+                        };
+                        if !cdecl.is_pure || cdecl.params.len() != args.len() + 1 {
+                            return MirVerifyOutcome::Unsupported(format!(
+                                "impure or arity-mismatched MethodCall `{}` in M5",
+                                method
+                            ));
+                        }
+                        let mut call_env = BTreeMap::new();
+                        call_env.insert(cdecl.params[0].name.clone(), rv.clone());
+                        let mut callee_self_tmap = BTreeMap::new();
+                        if let Some(rn) = rec_name {
+                            callee_self_tmap.insert(
+                                "Self".into(),
+                                TypeExpr::Named {
+                                    name: rn.to_string(),
+                                    version: None,
+                                    args: Vec::new(),
+                                    span: Span::default(),
+                                },
+                            );
+                        }
+                        for (p, av) in cdecl.params.iter().skip(1).zip(args.iter()) {
+                            let Some(sv) = val_syms.get(av).cloned() else {
+                                return MirVerifyOutcome::Unsupported("missing method call arg".into());
+                            };
+                            let pty = subst_m5_type_expr(&p.effective_type(), &callee_self_tmap);
+                            if let Ok((_, ppreds)) = resolve_m5_type(&pty, ctx, 0) {
+                                for pp in &ppreds {
+                                    match encode_m5_contract(pp, &BTreeMap::new(), None, Some(&sv), ctx, &mut b)
+                                        .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                                    {
+                                        Ok(pb) => obligations.push((
+                                            format!("type refinement of param `{}` in `{}`", p.name, method),
+                                            implies_cond(&rc, &pb),
+                                        )),
+                                        Err(r) => return MirVerifyOutcome::Unsupported(r),
+                                    }
+                                }
+                            }
+                            if let Some(pp) = &p.predicate {
+                                match encode_m5_contract(pp, &call_env, None, Some(&sv), ctx, &mut b)
+                                    .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                                {
+                                    Ok(pb) => obligations.push((
+                                        format!("parameter predicate of `{}` in `{}`", p.name, method),
+                                        implies_cond(&rc, &pb),
+                                    )),
+                                    Err(r) => return MirVerifyOutcome::Unsupported(r),
+                                }
+                            }
+                            call_env.insert(p.name.clone(), sv);
+                        }
+                        for req in &cdecl.requires {
+                            match encode_m5_contract(req, &call_env, None, None, ctx, &mut b)
+                                .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                            {
+                                Ok(rb) => obligations.push((
+                                    format!("precondition of method `{}`", method),
+                                    implies_cond(&rc, &rb),
+                                )),
+                                Err(r) => return MirVerifyOutcome::Unsupported(r),
+                            }
+                        }
+                        let Some(crt_raw) = &cdecl.ret_ty else {
+                            return MirVerifyOutcome::Unsupported("unit method unsupported in M5".into());
+                        };
+                        let crt = subst_m5_type_expr(crt_raw, &callee_self_tmap);
+                        let (crshape, crpreds) = match resolve_m5_type(&crt, ctx, 0) {
+                            Ok(v) => v,
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
+                        };
+                        let pfx = b.fresh("mret");
+                        let ret_sym = match b.declare_shape(&pfx, &crshape, false) {
+                            Ok(v) => v,
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
+                        };
+                        let mut ens_env = call_env.clone();
+                        ens_env.insert("result".into(), ret_sym.clone());
+                        for cp in &crpreds {
+                            if let Ok(pv) = encode_m5_contract(
+                                cp,
+                                &BTreeMap::new(),
+                                None,
+                                Some(&ret_sym),
+                                ctx,
+                                &mut b,
+                            ) {
+                                if let Ok(pb) = pv.as_bool() {
+                                    b.assert_formula(implies_cond(&rc, pb));
+                                }
+                            }
+                        }
+                        for ens in &cdecl.ensures {
+                            if let Ok(ev) =
+                                encode_m5_contract(ens, &ens_env, Some(&call_env), None, ctx, &mut b)
+                            {
+                                if let Ok(eb) = ev.as_bool() {
+                                    b.assert_formula(implies_cond(&rc, eb));
+                                }
+                            }
+                        }
+                        val_syms.insert(*dst, ret_sym);
+                    }
+                }
                 MirInst::RcMove { .. } => {}
                 MirInst::Unsupported { reason, .. }
                     if reason == "non-exhaustive match fallthrough" =>
@@ -2499,21 +3125,62 @@ fn verify_single_fn_m5(
         match &bb.term {
             MirTerminator::Jump { target, args } => {
                 let tidx = bb_idx_map[target];
-                let eargs: Vec<M5Sym> = match args
-                    .iter()
-                    .map(|a| val_syms.get(a).cloned().ok_or("missing jump arg".to_string()))
-                    .collect()
+                if let Some(&li) = loop_by_hdr.get(&tidx)
+                    && mf.loops[li].loop_blocks.contains(&bb.id)
                 {
-                    Ok(v) => v,
-                    Err(r) => return MirVerifyOutcome::Unsupported(r),
-                };
-                incoming.entry(tidx).or_default().push(InEdge {
-                    cond: rc,
-                    args: eargs,
-                    slots,
-                    tag_eq: cur_tag_eq,
-                    tag_ne: cur_tag_ne,
-                });
+                    let lp = &mf.loops[li];
+                    let post_loop_env = build_m5_loop_env(&slots, &lp.entry_var_map);
+                    for (ii, inv) in lp.invariants.iter().enumerate() {
+                        match encode_m5_contract(inv, &post_loop_env, None, None, ctx, &mut b)
+                            .and_then(|v| v.as_bool().map(|s| s.to_string()))
+                        {
+                            Ok(ib) => obligations.push((
+                                format!("loop invariant #{} preservation check", ii + 1),
+                                implies_cond(&rc, &ib),
+                            )),
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
+                        }
+                    }
+                    if let Some((islot, init_term)) = loop_for_idx_init.get(&li) {
+                        if let Some(pv) = slots.get(islot)
+                            && let Ok(pterm) = pv.as_int()
+                        {
+                            obligations.push((
+                                "for-loop counter lower-bound preservation".into(),
+                                implies_cond(&rc, &format!("(>= {} {})", pterm, init_term)),
+                            ));
+                        }
+                    }
+                    if let (Some(dec_e), Some(dec_h)) = (&lp.decreases, loop_dec_havoc.get(&li)) {
+                        match encode_m5_contract(dec_e, &post_loop_env, None, None, ctx, &mut b)
+                            .and_then(|v| v.as_int().map(|s| s.to_string()))
+                        {
+                            Ok(dp) => {
+                                obligations.push((
+                                    "loop decreases strictly decreasing check".into(),
+                                    implies_cond(&rc, &format!("(< {} {})", dp, dec_h)),
+                                ));
+                            }
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
+                        }
+                    }
+                } else {
+                    let eargs: Vec<M5Sym> = match args
+                        .iter()
+                        .map(|a| val_syms.get(a).cloned().ok_or("missing jump arg".to_string()))
+                        .collect()
+                    {
+                        Ok(v) => v,
+                        Err(r) => return MirVerifyOutcome::Unsupported(r),
+                    };
+                    incoming.entry(tidx).or_default().push(InEdge {
+                        cond: rc,
+                        args: eargs,
+                        slots,
+                        tag_eq: cur_tag_eq,
+                        tag_ne: cur_tag_ne,
+                    });
+                }
             }
             MirTerminator::Branch {
                 cond,

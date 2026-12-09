@@ -1825,6 +1825,9 @@ impl L0Env {
     pub fn eval_abs_int(&self, expr: &Expr, self_var: Option<&str>) -> AbsInt {
         match &expr.kind {
             ExprKind::Int(n) => AbsInt::exact(*n as i128),
+            ExprKind::UnitValue { value, unit } => {
+                AbsInt::exact(taut_syntax::unit_value_scaled(*value, unit) as i128)
+            }
             ExprKind::Cast { expr: inner, ty } => {
                 let a = self.eval_abs_int(inner, self_var);
                 if let TypeExpr::Named { name, .. } = ty {
@@ -1900,6 +1903,14 @@ impl L0Env {
             ExprKind::Field { target, field } => {
                 if let Some(base) = expr_var_name(target, self_var) {
                     let key = format!("{}.{}", base, field);
+                    self.get_int(&key)
+                } else {
+                    AbsInt::top()
+                }
+            }
+            ExprKind::TupleIndex { target, index } => {
+                if let Some(base) = expr_var_name(target, self_var) {
+                    let key = format!("{}.{}", base, index);
                     self.get_int(&key)
                 } else {
                     AbsInt::top()
@@ -2888,6 +2899,10 @@ fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
         ExprKind::Field { target, field } => {
             let base = expr_var_name(target, self_var)?;
             Some(format!("{}.{}", base, field))
+        }
+        ExprKind::TupleIndex { target, index } => {
+            let base = expr_var_name(target, self_var)?;
+            Some(format!("{}.{}", base, index))
         }
         ExprKind::Old(inner) => {
             let base = expr_var_name(inner, self_var)?;
