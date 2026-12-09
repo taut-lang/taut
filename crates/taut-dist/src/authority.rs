@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -118,16 +118,19 @@ impl std::fmt::Display for FencingError {
     }
 }
 
-/// Partitioned Single-Writer Authority + SQLite Persistence with Hard `exec_epoch` Fencing
-/// and Immutable Branch-Aware Turn DAG (`Interrupt` = O(1) new branch from last closed turn!).
+/// Partitioned Single-Writer Authority + SQLite WAL Persistence with Hard `exec_epoch` Fencing,
+/// dedicated lock-free WAL read-only connection for file-backed stores, and Immutable Branch-Aware Turn DAG.
 #[derive(Clone)]
 pub struct AuthorityStore {
     conn: Arc<Mutex<Connection>>,
+    /// Dedicated read-only WAL connection for file-backed DBs so reads never block behind active writers.
+    reader_conn: Option<Arc<Mutex<Connection>>>,
 }
 
 impl AuthorityStore {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let conn = if path.to_str() == Some(":memory:") {
+        let is_memory = path.to_str() == Some(":memory:");
+        let conn = if is_memory {
             Connection::open_in_memory().map_err(|e| e.to_string())?
         } else {
             Connection::open(path).map_err(|e| e.to_string())?
@@ -214,9 +217,33 @@ impl AuthorityStore {
             "ALTER TABLE sessions ADD COLUMN lease_expires_at_ms INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let reader_conn = if !is_memory {
+            let rconn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(|e| e.to_string())?;
+            rconn
+                .execute_batch(
+                    "PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384;",
+                )
+                .map_err(|e| e.to_string())?;
+            Some(Arc::new(Mutex::new(rconn)))
+        } else {
+            None
+        };
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            reader_conn,
         })
+    }
+
+    pub fn has_dedicated_wal_reader(&self) -> bool {
+        self.reader_conn.is_some()
+    }
+
+    fn read_conn(&self) -> &Arc<Mutex<Connection>> {
+        self.reader_conn.as_ref().unwrap_or(&self.conn)
     }
 
     pub fn ensure_session(&self, session_id: &str) -> Result<(), String> {
@@ -230,7 +257,7 @@ impl AuthorityStore {
     }
 
     pub fn current_epoch(&self, session_id: &str) -> i64 {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn().lock().unwrap();
         conn.query_row(
             "SELECT exec_epoch FROM sessions WHERE session_id = ?1",
             params![session_id],
@@ -242,7 +269,7 @@ impl AuthorityStore {
     /// Finds any session ready for execution (`phase = 'runnable'`) OR whose executing worker's
     /// lease TTL has expired (`phase = 'executing' AND lease_expires_at_ms <= now_ms`).
     pub fn find_runnable_session(&self, now_ms: i64) -> Option<String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn().lock().unwrap();
         conn.query_row(
             "SELECT session_id FROM sessions WHERE phase = 'runnable' OR (phase = 'executing' AND lease_expires_at_ms > 0 AND lease_expires_at_ms <= ?1) ORDER BY session_id ASC LIMIT 1",
             params![now_ms],
@@ -819,41 +846,50 @@ impl AuthorityStore {
     /// Incremental catch-up query (`GET /api/sessions/<id>/sync?since_seq=N`):
     /// Enforces `NoSilentGap`: returns `ResetRequired` (HTTP 410) whenever `since_seq < journal_floor`!
     pub fn sync_since(&self, session_id: &str, since_seq: i64) -> Result<SyncSinceResult, String> {
-        self.ensure_session(session_id)?;
-        let conn = self.conn.lock().unwrap();
-        let (head_seq, floor_seq): (i64, i64) = conn
-            .query_row(
-                "SELECT journal_seq, journal_floor FROM sessions WHERE session_id = ?1",
-                params![session_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|e| e.to_string())?;
-        if since_seq < floor_seq {
-            return Ok(SyncSinceResult::ResetRequired {
-                floor_seq,
-                head_seq,
-            });
-        }
-        let mut stmt = conn
-            .prepare("SELECT seq, session_id, event_kind, payload FROM journal_entries WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC")
-            .map_err(|e| e.to_string())?;
-        let entries: Vec<JournalEntry> = stmt
-            .query_map(params![session_id, since_seq], |r| {
-                Ok(JournalEntry {
-                    seq: r.get(0)?,
-                    session_id: r.get(1)?,
-                    event_kind: r.get(2)?,
-                    payload: r.get(3)?,
+        let query_once = |conn: &Connection| -> Result<Option<SyncSinceResult>, String> {
+            let meta: Option<(i64, i64)> = conn
+                .query_row(
+                    "SELECT journal_seq, journal_floor FROM sessions WHERE session_id = ?1",
+                    params![session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            let Some((head_seq, floor_seq)) = meta else {
+                return Ok(None);
+            };
+            if since_seq < floor_seq {
+                return Ok(Some(SyncSinceResult::ResetRequired {
+                    floor_seq,
+                    head_seq,
+                }));
+            }
+            let mut stmt = conn
+                .prepare("SELECT seq, session_id, event_kind, payload FROM journal_entries WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC")
+                .map_err(|e| e.to_string())?;
+            let entries: Vec<JournalEntry> = stmt
+                .query_map(params![session_id, since_seq], |r| {
+                    Ok(JournalEntry {
+                        seq: r.get(0)?,
+                        session_id: r.get(1)?,
+                        event_kind: r.get(2)?,
+                        payload: r.get(3)?,
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .collect();
-        Ok(SyncSinceResult::Incremental {
-            head_seq,
-            floor_seq,
-            entries,
-        })
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(Some(SyncSinceResult::Incremental {
+                head_seq,
+                floor_seq,
+                entries,
+            }))
+        };
+        if let Some(res) = query_once(&self.read_conn().lock().unwrap())? {
+            return Ok(res);
+        }
+        self.ensure_session(session_id)?;
+        query_once(&self.read_conn().lock().unwrap())?
+            .ok_or_else(|| format!("session `{}` missing after ensure_session", session_id))
     }
 
     /// ReceiptPort.Append:
@@ -878,95 +914,106 @@ impl AuthorityStore {
     }
 
     /// Read authoritative projection along the active `(conv_gen, active_branch)` chain!
+    /// Uses the lock-free WAL read-only connection on file-backed DBs so reads never block writers.
     pub fn read_session_view(&self, session_id: &str) -> Result<SessionStateView, String> {
+        let query_view = |conn: &Connection| -> Result<Option<SessionStateView>, String> {
+            let meta: Option<(i64, i64, i64, String, Option<String>, Option<String>, i64, i64)> = conn
+                .query_row(
+                    "SELECT conv_gen, active_branch, exec_epoch, phase, active_run_id, active_stream_id, journal_seq, journal_floor FROM sessions WHERE session_id = ?1",
+                    params![session_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
+                    },
+                )
+                .ok();
+            let Some((
+                conv_gen,
+                active_branch,
+                exec_epoch,
+                phase,
+                active_run_id,
+                active_stream_id,
+                journal_head_seq,
+                journal_floor_seq,
+            )) = meta
+            else {
+                return Ok(None);
+            };
+
+            let mut stmt = conn
+                .prepare("SELECT turn_id, session_id, conv_gen, branch_id, parent_turn_id, run_id, role, content, closed FROM turns WHERE session_id = ?1 AND conv_gen = ?2 AND branch_id = ?3 ORDER BY turn_id ASC")
+                .map_err(|e| e.to_string())?;
+            let history: Vec<TurnRecord> = stmt
+                .query_map(params![session_id, conv_gen, active_branch], |r| {
+                    Ok(TurnRecord {
+                        turn_id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        conv_gen: r.get(2)?,
+                        branch_id: r.get(3)?,
+                        parent_turn_id: r.get(4)?,
+                        run_id: r.get(5)?,
+                        role: r.get(6)?,
+                        content: r.get(7)?,
+                        closed: r.get::<_, i64>(8)? != 0,
+                    })
+                })
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+
+            let mut qstmt = conn
+                .prepare("SELECT id, kind, client_msg_id, text FROM inbox WHERE session_id = ?1 AND state = 'pending' ORDER BY id ASC")
+                .map_err(|e| e.to_string())?;
+            let queued: Vec<QueuedItem> = qstmt
+                .query_map(params![session_id], |r| {
+                    Ok(QueuedItem {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        client_msg_id: r.get(2)?,
+                        text: r.get(3)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+
+            let late_audit_receipts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM receipts WHERE session_id = ?1",
+                    params![session_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+
+            Ok(Some(SessionStateView {
+                session_id: session_id.to_string(),
+                conv_gen,
+                active_branch,
+                exec_epoch,
+                phase,
+                active_run_id,
+                active_stream_id,
+                history,
+                queued,
+                late_audit_receipts: late_audit_receipts as usize,
+                journal_head_seq,
+                journal_floor_seq,
+            }))
+        };
+        if let Some(view) = query_view(&self.read_conn().lock().unwrap())? {
+            return Ok(view);
+        }
         self.ensure_session(session_id)?;
-        let conn = self.conn.lock().unwrap();
-        let (conv_gen, active_branch, exec_epoch, phase, active_run_id, active_stream_id, journal_head_seq, journal_floor_seq): (
-            i64,
-            i64,
-            i64,
-            String,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-        ) = conn
-            .query_row(
-                "SELECT conv_gen, active_branch, exec_epoch, phase, active_run_id, active_stream_id, journal_seq, journal_floor FROM sessions WHERE session_id = ?1",
-                params![session_id],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                    ))
-                },
-            )
-            .map_err(|e| e.to_string())?;
-
-        let mut stmt = conn
-            .prepare("SELECT turn_id, session_id, conv_gen, branch_id, parent_turn_id, run_id, role, content, closed FROM turns WHERE session_id = ?1 AND conv_gen = ?2 AND branch_id = ?3 ORDER BY turn_id ASC")
-            .map_err(|e| e.to_string())?;
-        let history: Vec<TurnRecord> = stmt
-            .query_map(params![session_id, conv_gen, active_branch], |r| {
-                Ok(TurnRecord {
-                    turn_id: r.get(0)?,
-                    session_id: r.get(1)?,
-                    conv_gen: r.get(2)?,
-                    branch_id: r.get(3)?,
-                    parent_turn_id: r.get(4)?,
-                    run_id: r.get(5)?,
-                    role: r.get(6)?,
-                    content: r.get(7)?,
-                    closed: r.get::<_, i64>(8)? != 0,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .collect();
-
-        let mut qstmt = conn
-            .prepare("SELECT id, kind, client_msg_id, text FROM inbox WHERE session_id = ?1 AND state = 'pending' ORDER BY id ASC")
-            .map_err(|e| e.to_string())?;
-        let queued: Vec<QueuedItem> = qstmt
-            .query_map(params![session_id], |r| {
-                Ok(QueuedItem {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    client_msg_id: r.get(2)?,
-                    text: r.get(3)?,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .collect();
-
-        let late_audit_receipts: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM receipts WHERE session_id = ?1",
-                params![session_id],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-
-        Ok(SessionStateView {
-            session_id: session_id.to_string(),
-            conv_gen,
-            active_branch,
-            exec_epoch,
-            phase,
-            active_run_id,
-            active_stream_id,
-            history,
-            queued,
-            late_audit_receipts: late_audit_receipts as usize,
-            journal_head_seq,
-            journal_floor_seq,
-        })
+        query_view(&self.read_conn().lock().unwrap())?
+            .ok_or_else(|| format!("session `{}` missing after ensure_session", session_id))
     }
 }

@@ -39,6 +39,25 @@ debug = 0
 opt-level = 2
 debug = 0
 
+# Optimize stable third-party JIT/hashing/JSON hot-path crates in dev/test builds:
+# cached once by rust-cache / local target/ (ZERO incremental recompile cost when editing
+# `crates/taut-*`), accelerating every Cranelift JIT, SHA-256 cache, and LSP/JSON test!
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.sha2]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.serde_json]
+opt-level = 2
+debug = 0
+
 # Fast optimized compiler iteration profile (`cargo build --profile dev-opt -p taut-cli`):
 # near-release compiler throughput with incremental compilation & 256 CGUs.
 [profile.dev-opt]

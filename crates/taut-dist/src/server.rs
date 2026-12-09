@@ -31,6 +31,16 @@ impl ServerConfig {
     }
 }
 
+async fn run_blocking<T, F>(f: F) -> Result<T, Box<dyn std::error::Error + Send + Sync>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("blocking sqlite task failed: {}", e).into())
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -236,7 +246,9 @@ async fn handle_conn(
             let mut sock = reader.into_inner();
             // Unified Multiplexed SSE: Subscribe BEFORE first authoritative read!
             let mut rx = kernel.subscribe_session(&sid);
-            let initial = kernel.build_snapshot_frame(&sid)?;
+            let k_init = kernel.clone();
+            let sid_init = sid.clone();
+            let initial = run_blocking(move || k_init.build_snapshot_frame(&sid_init)).await??;
             let hello = MuxFrame::Hello {
                 conn_id: format!("conn_{}", std::process::id()),
                 coalesce_ms: kernel.web_coalesce_ms(),
@@ -260,7 +272,9 @@ async fn handle_conn(
                                 }
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                if let Ok(snap) = kernel.build_snapshot_frame(&sid) {
+                                let k_lag = kernel.clone();
+                                let sid_lag = sid.clone();
+                                if let Ok(Ok(snap)) = run_blocking(move || k_lag.build_snapshot_frame(&sid_lag)).await {
                                     if write_sse(&mut sock, &snap).await.is_err() { break; }
                                 }
                             }
@@ -335,8 +349,9 @@ async fn dispatch_http_request(
     }
 
     if method == "GET" && (path == "/api/state" || path.starts_with("/api/state?")) {
-        let sid = query_param(path, "session").unwrap_or("main");
-        let view = kernel.authority.read_session_view(sid)?;
+        let sid = query_param(path, "session").unwrap_or("main").to_string();
+        let auth = kernel.authority.clone();
+        let view = run_blocking(move || auth.read_session_view(&sid)).await??;
         let json = serde_json::to_string_pretty(&view)?;
         write_http(sock, 200, "application/json", &json, keep_alive).await?;
         return Ok(());
@@ -351,9 +366,11 @@ async fn dispatch_http_request(
 
     if method == "POST" && path == "/api/admin/gc_floor" {
         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
-        let sid = v["session_id"].as_str().unwrap_or("main");
+        let sid = v["session_id"].as_str().unwrap_or("main").to_string();
         let retain = v["retain_last"].as_i64().unwrap_or(1);
-        let (floor, head) = kernel.authority.gc_journal_floor(sid, retain)?;
+        let auth = kernel.authority.clone();
+        let sid_q = sid.clone();
+        let (floor, head) = run_blocking(move || auth.gc_journal_floor(&sid_q, retain)).await??;
         let resp =
             serde_json::json!({ "ok": true, "session_id": sid, "floor_seq": floor, "head_seq": head })
                 .to_string();
@@ -361,28 +378,36 @@ async fn dispatch_http_request(
         return Ok(());
     }
 
-    // --- External Worker OS Process RPCs (Hard-Fenced, Keep-Alive Pooled!) ---
+    // --- External Worker OS Process RPCs (Hard-Fenced, Keep-Alive Pooled, Non-Blocking SQLite!) ---
     if method == "POST" && path == "/rpc/claim" {
         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
-        let sid = v["session_id"].as_str().unwrap_or("main");
-        let wid = v["worker_id"].as_str().unwrap_or("worker-ext");
+        let sid = v["session_id"].as_str().unwrap_or("main").to_string();
+        let wid = v["worker_id"].as_str().unwrap_or("worker-ext").to_string();
         let force = v["force_takeover"].as_bool().unwrap_or(false);
         let lease_ttl_ms = v["lease_ttl_ms"].as_i64().unwrap_or(DEFAULT_LEASE_TTL_MS);
-        kernel.authority.ensure_session(sid)?;
-        if let Some(slice) = kernel.authority.claim_slice_with_lease(
-            sid,
-            wid,
-            force,
-            lease_ttl_ms,
-            crate::authority::now_unix_ms(),
-        )? {
+        let auth = kernel.authority.clone();
+        let sid_q = sid.clone();
+        let claimed = run_blocking(move || -> Result<Option<ExecSlice>, String> {
+            auth.ensure_session(&sid_q)?;
+            auth.claim_slice_with_lease(
+                &sid_q,
+                &wid,
+                force,
+                lease_ttl_ms,
+                crate::authority::now_unix_ms(),
+            )
+        })
+        .await??;
+        if let Some(slice) = claimed {
             kernel.record_trace(TraceEvent::ClaimSlice {
                 session_id: slice.session_id.clone(),
                 worker_id: slice.worker_id.clone(),
                 branch_id: slice.branch_id,
                 exec_epoch: slice.exec_epoch,
             });
-            kernel.publish_snapshot(sid, None);
+            let k_pub = kernel.clone();
+            let sid_pub = sid.clone();
+            let _ = run_blocking(move || k_pub.publish_snapshot(&sid_pub, None)).await;
             write_http(sock, 200, "application/json", &serde_json::to_string(&slice)?, keep_alive).await?;
         } else {
             write_http(sock, 204, "application/json", "", keep_alive).await?;
@@ -394,7 +419,8 @@ async fn dispatch_http_request(
         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let slice: ExecSlice = serde_json::from_value(v["slice"].clone())?;
         let lease_ttl_ms = v["lease_ttl_ms"].as_i64().unwrap_or(DEFAULT_LEASE_TTL_MS);
-        match kernel.authority.renew_lease_fenced(&slice, lease_ttl_ms) {
+        let auth = kernel.authority.clone();
+        match run_blocking(move || auth.renew_lease_fenced(&slice, lease_ttl_ms)).await? {
             Ok(exp) => {
                 let resp = serde_json::json!({ "ok": true, "lease_expires_at_ms": exp }).to_string();
                 write_http(sock, 200, "application/json", &resp, keep_alive).await?;
@@ -411,8 +437,9 @@ async fn dispatch_http_request(
         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let slice: ExecSlice = serde_json::from_value(v["slice"].clone())?;
         let seq = v["seq"].as_u64().unwrap_or(1);
-        let delta = v["delta"].as_str().unwrap_or("");
-        match kernel.proxy_emit_token(&slice, seq, delta) {
+        let delta = v["delta"].as_str().unwrap_or("").to_string();
+        let k = kernel.clone();
+        match run_blocking(move || k.proxy_emit_token(&slice, seq, &delta)).await? {
             Ok(()) => write_http(sock, 200, "application/json", r#"{"ok":true}"#, keep_alive).await?,
             Err(e) => {
                 let err = serde_json::json!({ "ok": false, "error": e.to_string() }).to_string();
@@ -425,7 +452,8 @@ async fn dispatch_http_request(
     if method == "POST" && path == "/rpc/steer/drain" {
         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let slice: ExecSlice = serde_json::from_value(v["slice"].clone())?;
-        match kernel.authority.drain_steering_fenced(&slice) {
+        let auth = kernel.authority.clone();
+        match run_blocking(move || auth.drain_steering_fenced(&slice)).await? {
             Ok(items) => {
                 write_http(sock, 200, "application/json", &serde_json::to_string(&items)?, keep_alive).await?;
             }
@@ -440,8 +468,11 @@ async fn dispatch_http_request(
     if method == "POST" && path == "/rpc/commit" {
         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
         let slice: ExecSlice = serde_json::from_value(v["slice"].clone())?;
-        let text = v["assistant_text"].as_str().unwrap_or("");
-        match kernel.authority.commit_turn_fenced(&slice, text) {
+        let text = v["assistant_text"].as_str().unwrap_or("").to_string();
+        let auth = kernel.authority.clone();
+        let slice_q = slice.clone();
+        let text_q = text.clone();
+        match run_blocking(move || auth.commit_turn_fenced(&slice_q, &text_q)).await? {
             Ok(promoted) => {
                 kernel.record_trace(TraceEvent::CommitTurn {
                     session_id: slice.session_id.clone(),
@@ -449,7 +480,9 @@ async fn dispatch_http_request(
                     exec_epoch: slice.exec_epoch,
                     run_id: slice.run_id.clone(),
                 });
-                kernel.publish_snapshot(&slice.session_id, Some(text));
+                let k_pub = kernel.clone();
+                let sid_pub = slice.session_id.clone();
+                let _ = run_blocking(move || k_pub.publish_snapshot(&sid_pub, Some(&text))).await;
                 if promoted.is_some() {
                     kernel.notify_work();
                 }
@@ -457,7 +490,9 @@ async fn dispatch_http_request(
                 write_http(sock, 200, "application/json", &resp, keep_alive).await?;
             }
             Err(e) => {
-                let auth_epoch = kernel.authority.current_epoch(&slice.session_id);
+                let auth_ep = kernel.authority.clone();
+                let sid_ep = slice.session_id.clone();
+                let auth_epoch = run_blocking(move || auth_ep.current_epoch(&sid_ep)).await?;
                 kernel.record_trace(TraceEvent::StorageCommitRejectedStale {
                     session_id: slice.session_id.clone(),
                     worker_epoch: slice.exec_epoch,
@@ -472,17 +507,20 @@ async fn dispatch_http_request(
 
     if method == "POST" && path == "/rpc/receipt" {
         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
-        let attempt_id = v["attempt_id"].as_str().unwrap_or("att_ext");
-        let session_id = v["session_id"].as_str().unwrap_or("main");
+        let attempt_id = v["attempt_id"].as_str().unwrap_or("att_ext").to_string();
+        let session_id = v["session_id"].as_str().unwrap_or("main").to_string();
         let branch_id = v["branch_id"].as_i64().unwrap_or(1);
         let exec_epoch = v["exec_epoch"].as_i64().unwrap_or(0);
-        let outcome = v["outcome"].as_str().unwrap_or("late");
-        let payload = v["payload"].as_str().unwrap_or("");
-        kernel
-            .authority
-            .append_late_receipt(attempt_id, session_id, branch_id, exec_epoch, outcome, payload)?;
+        let outcome = v["outcome"].as_str().unwrap_or("late").to_string();
+        let payload = v["payload"].as_str().unwrap_or("").to_string();
+        let auth = kernel.authority.clone();
+        let sid_q = session_id.clone();
+        run_blocking(move || {
+            auth.append_late_receipt(&attempt_id, &sid_q, branch_id, exec_epoch, &outcome, &payload)
+        })
+        .await??;
         kernel.record_trace(TraceEvent::LateReceiptAudit {
-            session_id: session_id.into(),
+            session_id,
             branch_id,
             exec_epoch,
         });
@@ -491,9 +529,11 @@ async fn dispatch_http_request(
     }
 
     // --- Multi-Session Client API (`/api/sessions/<sid>/{state,sync,send,steer,followup,interrupt}`) ---
-    if let Some((sid, action)) = parse_session_route(path) {
+    if let Some((sid_raw, action)) = parse_session_route(path) {
+        let sid = sid_raw.to_string();
         if method == "GET" && action == "state" {
-            let view = kernel.authority.read_session_view(sid)?;
+            let auth = kernel.authority.clone();
+            let view = run_blocking(move || auth.read_session_view(&sid)).await??;
             let json = serde_json::to_string_pretty(&view)?;
             write_http(sock, 200, "application/json", &json, keep_alive).await?;
             return Ok(());
@@ -502,13 +542,15 @@ async fn dispatch_http_request(
             let since_seq: i64 = query_param(path, "since_seq")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);
-            match kernel.authority.sync_since(sid, since_seq)? {
+            let auth = kernel.authority.clone();
+            let sid_q = sid.clone();
+            match run_blocking(move || auth.sync_since(&sid_q, since_seq)).await?? {
                 SyncSinceResult::ResetRequired {
                     floor_seq,
                     head_seq,
                 } => {
                     kernel.record_trace(TraceEvent::SyncGapReset410 {
-                        session_id: sid.into(),
+                        session_id: sid,
                         since_seq: since_seq.max(0) as u64,
                         floor_seq: floor_seq.max(0) as u64,
                     });
@@ -528,10 +570,14 @@ async fn dispatch_http_request(
         }
         if method == "POST" && action == "send" {
             let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
-            let text = v["text"].as_str().unwrap_or("hello");
-            let cid = v["client_msg_id"].as_str().unwrap_or("c1");
-            let (id, started) = kernel.authority.send_message(sid, cid, text)?;
-            kernel.publish_snapshot(sid, None);
+            let text = v["text"].as_str().unwrap_or("hello").to_string();
+            let cid = v["client_msg_id"].as_str().unwrap_or("c1").to_string();
+            let auth = kernel.authority.clone();
+            let sid_q = sid.clone();
+            let (id, started) =
+                run_blocking(move || auth.send_message(&sid_q, &cid, &text)).await??;
+            let k_pub = kernel.clone();
+            let _ = run_blocking(move || k_pub.publish_snapshot(&sid, None)).await;
             kernel.notify_work();
             let resp = serde_json::json!({ "ok": true, "id": id, "started": started }).to_string();
             write_http(sock, 200, "application/json", &resp, keep_alive).await?;
@@ -539,34 +585,46 @@ async fn dispatch_http_request(
         }
         if method == "POST" && action == "steer" {
             let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
-            let text = v["text"].as_str().unwrap_or("be concise");
-            let cid = v["client_msg_id"].as_str().unwrap_or("s1");
-            kernel.authority.enqueue_steer(sid, cid, text)?;
-            kernel.publish_snapshot(sid, None);
+            let text = v["text"].as_str().unwrap_or("be concise").to_string();
+            let cid = v["client_msg_id"].as_str().unwrap_or("s1").to_string();
+            let auth = kernel.authority.clone();
+            let sid_q = sid.clone();
+            run_blocking(move || auth.enqueue_steer(&sid_q, &cid, &text)).await??;
+            let k_pub = kernel.clone();
+            let _ = run_blocking(move || k_pub.publish_snapshot(&sid, None)).await;
             write_http(sock, 200, "application/json", r#"{"ok":true}"#, keep_alive).await?;
             return Ok(());
         }
         if method == "POST" && action == "followup" {
             let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
-            let text = v["text"].as_str().unwrap_or("next task");
-            let cid = v["client_msg_id"].as_str().unwrap_or("f1");
-            kernel.authority.enqueue_followup(sid, cid, text)?;
-            kernel.publish_snapshot(sid, None);
+            let text = v["text"].as_str().unwrap_or("next task").to_string();
+            let cid = v["client_msg_id"].as_str().unwrap_or("f1").to_string();
+            let auth = kernel.authority.clone();
+            let sid_q = sid.clone();
+            run_blocking(move || auth.enqueue_followup(&sid_q, &cid, &text)).await??;
+            let k_pub = kernel.clone();
+            let _ = run_blocking(move || k_pub.publish_snapshot(&sid, None)).await;
             write_http(sock, 200, "application/json", r#"{"ok":true}"#, keep_alive).await?;
             return Ok(());
         }
         if method == "POST" && action == "interrupt" {
             let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
-            let text = v["text"].as_str().unwrap_or("stop and switch topic");
-            let cid = v["cmd_id"].as_str().unwrap_or("int1");
-            match kernel.authority.interrupt(sid, cid, text) {
+            let text = v["text"]
+                .as_str()
+                .unwrap_or("stop and switch topic")
+                .to_string();
+            let cid = v["cmd_id"].as_str().unwrap_or("int1").to_string();
+            let auth = kernel.authority.clone();
+            let sid_q = sid.clone();
+            match run_blocking(move || auth.interrupt(&sid_q, &cid, &text)).await? {
                 Ok(out) => {
                     kernel.record_trace(TraceEvent::Interrupt {
-                        session_id: sid.into(),
+                        session_id: sid.clone(),
                         new_branch: out.new_branch,
                         new_epoch: out.new_epoch,
                     });
-                    kernel.publish_snapshot(sid, None);
+                    let k_pub = kernel.clone();
+                    let _ = run_blocking(move || k_pub.publish_snapshot(&sid, None)).await;
                     kernel.notify_work();
                     write_http(sock, 200, "application/json", &serde_json::to_string(&out)?, keep_alive).await?;
                 }

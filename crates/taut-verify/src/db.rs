@@ -1840,9 +1840,17 @@ pub(crate) fn compute_fn_item_key(env: &FnEnvIndex, item: &Item, prog: &Program)
     format!("{}__{}", item_bucket_prefix(item, prog), &hex[..32])
 }
 
+fn canonical_file_path_for_cache(path: &str) -> String {
+    canonical_std_rel_path(path).unwrap_or_else(|| path.replace('\\', "/"))
+}
+
 /// Converts all `NodeId`s in `delta` into item-local 1-based pre-order ordinals so cached entries
 /// remain valid across edits/processes even when global `NodeId` numbering shifts.
-fn relativize_delta_for_item(delta: &ItemCheckDelta, item: &Item) -> ItemCheckDelta {
+fn relativize_delta_for_item(
+    delta: &ItemCheckDelta,
+    item: &Item,
+    prog: &Program,
+) -> ItemCheckDelta {
     let live_ids = taut_syntax::collect_item_node_ids(item);
     let mut to_ordinal = BTreeMap::new();
     for (idx, &nid) in live_ids.iter().enumerate() {
@@ -1852,7 +1860,37 @@ fn relativize_delta_for_item(delta: &ItemCheckDelta, item: &Item) -> ItemCheckDe
     }
     let mut out = delta.clone();
     out.expected_node_count = live_ids.len();
-    out.source_file_id = item_file_id(item);
+    let item_fid = item_file_id(item);
+    out.source_file_id = item_fid;
+    let mut referenced_fids = BTreeSet::new();
+    referenced_fids.insert(item_fid);
+    for p in &out.proofs {
+        referenced_fids.insert(p.span.file_id);
+    }
+    for d in &out.diagnostics {
+        referenced_fids.insert(d.span.file_id);
+    }
+    for sc in &out.semantic_scopes {
+        referenced_fids.insert(sc.file_id);
+    }
+    for bd in &out.semantic_binding_defs {
+        referenced_fids.insert(bd.file_id);
+        referenced_fids.insert(bd.def_span.file_id);
+    }
+    for &k in out
+        .semantic_local_types
+        .keys()
+        .chain(out.semantic_expr_end_types.keys())
+    {
+        referenced_fids.insert((k >> 32) as u32);
+    }
+    let mut fid_paths = BTreeMap::new();
+    for fid in referenced_fids {
+        if let Some(p) = prog.source_files.get(fid as usize) {
+            fid_paths.insert(fid, canonical_file_path_for_cache(p));
+        }
+    }
+    out.file_id_paths = fid_paths;
     out.proved_safe_indices = delta.proved_safe_indices.remap_ids(&to_ordinal);
     out.proved_no_overflow = delta.proved_no_overflow.remap_ids(&to_ordinal);
     out.proved_nonzero_divs = delta.proved_nonzero_divs.remap_ids(&to_ordinal);
@@ -1867,17 +1905,53 @@ fn relativize_delta_for_item(delta: &ItemCheckDelta, item: &Item) -> ItemCheckDe
 }
 
 /// Re-anchors cached item-local pre-order ordinals (and `file_id`s for cross-program `std/` hits)
-/// back to the current compilation's live `NodeId`s and `file_id`.
-/// Returns `None` (fail-closed cache miss) if the item's node structure does not match exactly.
-fn reanchor_delta_for_item(delta: &ItemCheckDelta, item: &Item) -> Option<ItemCheckDelta> {
+/// back to the current compilation's live `NodeId`s and `file_id`s.
+/// Returns `None` (fail-closed cache miss) if the item's node structure or any referenced
+/// cross-file `file_id` cannot be mapped soundly to the current `Program`.
+fn reanchor_delta_for_item(
+    delta: &ItemCheckDelta,
+    item: &Item,
+    prog: &Program,
+) -> Option<ItemCheckDelta> {
     let live_ids = taut_syntax::collect_item_node_ids(item);
     if delta.expected_node_count != live_ids.len() {
         return None;
     }
     let old_fid = delta.source_file_id;
     let new_fid = item_file_id(item);
+    let mut live_path_to_fid: BTreeMap<String, u32> = BTreeMap::new();
+    for (idx, p) in prog.source_files.iter().enumerate() {
+        live_path_to_fid.insert(canonical_file_path_for_cache(p), idx as u32);
+    }
+    let mut fid_map: BTreeMap<u32, u32> = BTreeMap::new();
+    fid_map.insert(old_fid, new_fid);
+    for (&cached_fid, cached_path) in &delta.file_id_paths {
+        if cached_fid == old_fid {
+            continue;
+        }
+        let live_fid = *live_path_to_fid.get(cached_path)?;
+        fid_map.insert(cached_fid, live_fid);
+    }
+    let num_files = prog.source_files.len();
+    let resolve_fid = |fid: u32| -> Option<u32> {
+        if let Some(&mapped) = fid_map.get(&fid) {
+            if (mapped as usize) < num_files {
+                return Some(mapped);
+            }
+            return None;
+        }
+        // Fail closed on legacy cache entries that lack `file_id_paths` for sibling files
+        // whenever `old_fid != new_fid` or the raw `file_id` is out of bounds.
+        if old_fid == new_fid && (fid as usize) < num_files {
+            Some(fid)
+        } else {
+            None
+        }
+    };
+
     let mut out = delta.clone();
     out.source_file_id = new_fid;
+    out.file_id_paths.clear();
     out.proved_safe_indices = delta.proved_safe_indices.reanchor_from_ordinals(&live_ids)?;
     out.proved_no_overflow = delta.proved_no_overflow.reanchor_from_ordinals(&live_ids)?;
     out.proved_nonzero_divs = delta.proved_nonzero_divs.reanchor_from_ordinals(&live_ids)?;
@@ -1895,59 +1969,54 @@ fn reanchor_delta_for_item(delta: &ItemCheckDelta, item: &Item) -> Option<ItemCh
     out.hir = delta.hir.reanchor_from_ordinals(&live_ids)?;
     if old_fid != new_fid {
         out.hir.remap_file_id(old_fid, new_fid);
-        for p in &mut out.proofs {
-            if p.span.file_id == old_fid {
-                p.span.file_id = new_fid;
-            }
+    }
+    for p in &mut out.proofs {
+        p.span.file_id = resolve_fid(p.span.file_id)?;
+    }
+    for d in &mut out.diagnostics {
+        d.span.file_id = resolve_fid(d.span.file_id)?;
+    }
+    let remap_pos_map = |m: &BTreeMap<u64, String>| -> Option<BTreeMap<u64, String>> {
+        let mut res = BTreeMap::new();
+        for (&k, v) in m {
+            let fid = (k >> 32) as u32;
+            let off = k & 0xFFFF_FFFF;
+            let nfid = resolve_fid(fid)?;
+            res.insert(((nfid as u64) << 32) | off, v.clone());
         }
-        for d in &mut out.diagnostics {
-            if d.span.file_id == old_fid {
-                d.span.file_id = new_fid;
-            }
-        }
-        let remap_pos_map = |m: &BTreeMap<u64, String>| -> BTreeMap<u64, String> {
-            m.iter()
-                .map(|(&k, v)| {
-                    let fid = (k >> 32) as u32;
-                    let off = k & 0xFFFF_FFFF;
-                    let nk = if fid == old_fid {
-                        ((new_fid as u64) << 32) | off
-                    } else {
-                        k
-                    };
-                    (nk, v.clone())
-                })
-                .collect()
-        };
-        out.semantic_local_types = remap_pos_map(&out.semantic_local_types);
-        out.semantic_expr_end_types = remap_pos_map(&out.semantic_expr_end_types);
-        for sc in &mut out.semantic_scopes {
-            if sc.file_id == old_fid {
-                sc.file_id = new_fid;
-            }
-        }
-        for bd in &mut out.semantic_binding_defs {
-            if bd.file_id == old_fid {
-                bd.file_id = new_fid;
-            }
-            if bd.def_span.file_id == old_fid {
-                bd.def_span.file_id = new_fid;
-            }
-        }
+        Some(res)
+    };
+    out.semantic_local_types = remap_pos_map(&out.semantic_local_types)?;
+    out.semantic_expr_end_types = remap_pos_map(&out.semantic_expr_end_types)?;
+    for sc in &mut out.semantic_scopes {
+        sc.file_id = resolve_fid(sc.file_id)?;
+    }
+    for bd in &mut out.semantic_binding_defs {
+        bd.file_id = resolve_fid(bd.file_id)?;
+        bd.def_span.file_id = resolve_fid(bd.def_span.file_id)?;
     }
     Some(out)
 }
 
-pub(crate) fn load_fn_delta_cached_for_item(key: &str, item: &Item) -> Option<ItemCheckDelta> {
+pub(crate) fn load_fn_delta_cached_for_item(
+    key: &str,
+    item: &Item,
+    prog: &Program,
+) -> Option<ItemCheckDelta> {
     let raw = load_fn_delta_cached(key)?;
-    reanchor_delta_for_item(&raw, item)
+    reanchor_delta_for_item(&raw, item, prog)
 }
 
-pub(crate) fn store_fn_delta_cached_for_item(key: &str, item: &Item, delta: &ItemCheckDelta) {
+pub(crate) fn store_fn_delta_cached_for_item(
+    key: &str,
+    item: &Item,
+    prog: &Program,
+    delta: &ItemCheckDelta,
+) {
     if fn_mem_cache_disabled() || !delta.diagnostics.is_empty() {
         return;
     }
-    let rel = relativize_delta_for_item(delta, item);
+    let rel = relativize_delta_for_item(delta, item, prog);
     store_fn_delta_cached(key, &rel);
 }
 
