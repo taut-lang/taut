@@ -8,12 +8,13 @@
 //! into standalone LEB128 `.wasm` binaries runnable directly in V8/Node/browsers/Wasmtime.
 
 mod emitter;
+mod emitter_exprs;
 mod runtime;
 
 #[cfg(test)]
 mod tests;
 
-use crate::lower_interfaces::prepare_program_for_codegen_with_hir;
+use taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir;
 use emitter::compile_wasm_fn;
 use runtime::{build_runtime_helpers, WasmRtIds};
 use std::collections::BTreeMap;
@@ -82,7 +83,7 @@ pub fn compile_program_to_wasm(program: &Program) -> Result<Vec<u8>, String> {
         program,
         Some(&rep.mir.infallible_casts),
         Some(&rep.mir.hir),
-        |p| crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+        |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
 
     let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();

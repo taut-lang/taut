@@ -17,3 +17,4 @@ taut-gpu.workspace = true
 
 [dev-dependencies]
 taut-pkg.workspace = true
+taut-polyglot.workspace = true

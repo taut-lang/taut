@@ -65,9 +65,9 @@ jobs:
 
           COMPILER=$(match '^(crates/|Cargo\.toml$|Cargo\.lock$|std/|tests/|benchmarks/|scripts/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$)')
           GPU_ROCM=$(match '^(crates/taut-gpu/|std/gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
-          APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|crates/taut-wasm-playground/|crates/taut-llvm/src/wasm|editors/|\.github/workflows/ci\.yml$)')
-          MACOS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-codegen|taut-gpu|taut-lower|taut-mir)/|std/gpu/metal/|apps/|packages/taut-desktop/|tests/(gpu|targets)/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)')
-          WINDOWS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-codegen|taut-cli|taut-pkg|taut-dist|taut-lower|taut-mir)/|Cargo\.toml$|Cargo\.lock$|std/|tests/targets/|\.github/workflows/ci\.yml$)')
+          APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|crates/taut-wasm-playground/|crates/taut-wasm/|crates/taut-polyglot/|editors/|\.github/workflows/ci\.yml$)')
+          MACOS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-wasm|taut-polyglot|taut-codegen|taut-gpu|taut-lower|taut-mir)/|std/gpu/metal/|apps/|packages/taut-desktop/|tests/(gpu|targets)/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)')
+          WINDOWS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-wasm|taut-polyglot|taut-codegen|taut-cli|taut-pkg|taut-dist|taut-lower|taut-mir)/|Cargo\.toml$|Cargo\.lock$|std/|tests/targets/|\.github/workflows/ci\.yml$)')
           DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|packaging/)')
 
           echo "compiler=${COMPILER}" >> "$GITHUB_OUTPUT"
@@ -920,7 +920,7 @@ jobs:
             cargo check --release -p taut-cli --no-default-features --locked
           fi
           cargo nextest run --locked --no-fail-fast --status-level fail \
-            -p taut-syntax -p taut-mir -p taut-lower -p taut-gpu -p taut-rt -p taut-prove -p taut-dist
+            -p taut-syntax -p taut-mir -p taut-lower -p taut-gpu -p taut-rt -p taut-prove -p taut-dist -p taut-polyglot -p taut-wasm
           cargo nextest run --locked --no-fail-fast --status-level fail \
             -p taut-llvm --lib -E 'test(targets::tests)'
           cargo nextest run --locked --no-fail-fast --status-level fail \

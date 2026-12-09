@@ -406,9 +406,24 @@ def check_decisions_governance(errors: list[str]) -> None:
         )
 
 
+def _parse_cargo_deps_section(cargo_path: Path) -> set[str]:
+    deps: set[str] = set()
+    in_deps = False
+    for line in cargo_path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            in_deps = s == "[dependencies]"
+            continue
+        if in_deps and "=" in s and not s.startswith("#"):
+            key = s.split("=", 1)[0].strip().split(".", 1)[0].strip()
+            if key:
+                deps.add(key)
+    return deps
+
+
 def check_arch_modularity_ratchets(errors: list[str]) -> None:
-    """Enforce architectural modularity and AST-sprawl ratchets (`H15`, D-23)."""
-    max_rs_lines = 3100
+    """Enforce architectural modularity, crate DAG isolation, and AST-sprawl ratchets (`H15`, D-23)."""
+    max_rs_lines = 2500
     for p in sorted((ROOT / "crates").rglob("*.rs")):
         rel = str(p.relative_to(ROOT))
         n_lines = len(p.read_text(encoding="utf-8").splitlines())
@@ -425,6 +440,19 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
             f"[H15:ast-sprawl] crates/taut-cli/src contains {cli_expr_kind} `ExprKind::` matches (cap <= 5; "
             "centralize AST queries in crates/taut-syntax/src/ast_helpers.rs)"
         )
+    # Enforce clean leaf crate boundaries for `taut-polyglot` and `taut-wasm` (must never depend on `taut-llvm`).
+    polyglot_deps = _parse_cargo_deps_section(ROOT / "crates/taut-polyglot/Cargo.toml")
+    polyglot_allowed = {"taut-syntax", "serde_json"}
+    if polyglot_deps - polyglot_allowed:
+        errors.append(
+            f"[H15:crate-dag] `taut-polyglot` unauthorized [dependencies]: {sorted(polyglot_deps - polyglot_allowed)}"
+        )
+    wasm_deps = _parse_cargo_deps_section(ROOT / "crates/taut-wasm/Cargo.toml")
+    for forbidden_dep in ("taut-llvm", "taut-codegen", "taut-polyglot"):
+        if forbidden_dep in wasm_deps:
+            errors.append(
+                f"[H15:crate-dag] `taut-wasm` must stay independent of `{forbidden_dep}`"
+            )
 
 
 def check_tcb_boundary(errors: list[str]) -> None:
@@ -439,6 +467,7 @@ def check_tcb_boundary(errors: list[str]) -> None:
         "crates/taut-mir/src/lib.rs",
         "crates/taut-mir/src/cfg_audit.rs",
         "crates/taut-mir/src/eval.rs",
+        "crates/taut-mir/src/eval_builtins.rs",
         "crates/taut-verify/src/receipt.rs",
         "crates/taut-verify/src/resolve.rs",
         "scripts/audit_proof_kernel_independent.py",
@@ -462,27 +491,13 @@ def check_tcb_boundary(errors: list[str]) -> None:
                         f"[H16:tcb-boundary] pure TCB kernel `{rel}` must not reference `{forbidden}`"
                     )
     # Enforce minimal dependency sets on `taut-syntax` and `taut-prove` [dependencies].
-    def parse_section_deps(cargo_path: Path) -> set[str]:
-        deps: set[str] = set()
-        in_deps = False
-        for line in cargo_path.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if s.startswith("["):
-                in_deps = s == "[dependencies]"
-                continue
-            if in_deps and "=" in s and not s.startswith("#"):
-                key = s.split("=", 1)[0].strip().split(".", 1)[0].strip()
-                if key:
-                    deps.add(key)
-        return deps
-
-    syntax_deps = parse_section_deps(ROOT / "crates/taut-syntax/Cargo.toml")
+    syntax_deps = _parse_cargo_deps_section(ROOT / "crates/taut-syntax/Cargo.toml")
     if syntax_deps - {"serde"}:
         errors.append(
             f"[H16:tcb-boundary] `taut-syntax` unauthorized [dependencies]: {sorted(syntax_deps - {'serde'})}"
         )
     prove_allowed = {"taut-syntax", "taut-mir", "serde", "serde_json", "sha2"}
-    prove_deps = parse_section_deps(ROOT / "crates/taut-prove/Cargo.toml")
+    prove_deps = _parse_cargo_deps_section(ROOT / "crates/taut-prove/Cargo.toml")
     if prove_deps - prove_allowed:
         errors.append(
             f"[H16:tcb-boundary] `taut-prove` unauthorized [dependencies]: {sorted(prove_deps - prove_allowed)}"

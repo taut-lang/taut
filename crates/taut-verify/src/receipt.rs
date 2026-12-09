@@ -26,7 +26,9 @@ pub const TCB_MODULES: &[&str] = &[
     "crates/taut-mir/src/lib.rs",
     "crates/taut-mir/src/cfg_audit.rs",
     "crates/taut-mir/src/eval.rs",
+    "crates/taut-mir/src/eval_builtins.rs",
     "crates/taut-verify/src/receipt.rs",
+    "crates/taut-verify/src/resolve.rs",
     "scripts/audit_proof_kernel_independent.py",
 ];
 

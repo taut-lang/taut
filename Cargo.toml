@@ -12,12 +12,35 @@ members = [
     "crates/taut-lower",
     "crates/taut-gpu",
     "crates/taut-wasm-client",
+    "crates/taut-polyglot",
+    "crates/taut-wasm",
     "crates/taut-llvm",
     "crates/taut-codegen",
     "crates/taut-dist",
     "crates/taut-llm",
     "crates/taut-cli",
     "crates/taut-wasm-playground",
+]
+# Exclude standalone companion utilities (`taut-llm`) and browser playground (`taut-wasm-playground`)
+# from default compiler builds; `cargo test --workspace` and release `--bin taut-llm` still build all.
+default-members = [
+    "crates/taut-syntax",
+    "crates/taut-pkg",
+    "crates/taut-prove",
+    "crates/taut-verify",
+    "crates/taut-evolve",
+    "crates/taut-mir",
+    "crates/taut-rt-src",
+    "crates/taut-rt",
+    "crates/taut-lower",
+    "crates/taut-gpu",
+    "crates/taut-wasm-client",
+    "crates/taut-polyglot",
+    "crates/taut-wasm",
+    "crates/taut-llvm",
+    "crates/taut-codegen",
+    "crates/taut-dist",
+    "crates/taut-cli",
 ]
 
 # Fast developer & test iteration: line-tables-only DWARF + unpacked split-debuginfo
@@ -105,5 +128,7 @@ taut-rt = { path = "crates/taut-rt" }
 taut-lower = { path = "crates/taut-lower" }
 taut-gpu = { path = "crates/taut-gpu" }
 taut-wasm-client = { path = "crates/taut-wasm-client" }
+taut-polyglot = { path = "crates/taut-polyglot" }
+taut-wasm = { path = "crates/taut-wasm" }
 taut-llvm = { path = "crates/taut-llvm" }
 taut-codegen = { path = "crates/taut-codegen" }

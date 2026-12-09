@@ -599,6 +599,7 @@ mod fn_gen_simd;
 mod ir_module;
 mod mir_lower;
 mod stmts;
+mod stmts_assign;
 
 pub use mir_lower::MirLlvmLoweringStats;
 

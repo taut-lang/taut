@@ -8,77 +8,77 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
-struct WasmFnEmitter<'a> {
-    fn_name: &'a str,
-    sigs: &'a BTreeMap<String, FnSigWasm>,
-    meta: &'a WasmModuleMeta,
-    rt: &'a WasmRtIds,
-    return_ty: Option<WasmTy>,
-    return_taut_ty: Option<TypeExpr>,
-    proved_no_overflow: Option<&'a taut_syntax::ProofSet>,
-    locals: BTreeMap<String, (u32, WasmTy)>,
-    inout_locals: BTreeSet<String>,
-    local_scalars: BTreeMap<String, Option<ScalarKind>>,
-    local_taut_tys: BTreeMap<String, TypeExpr>,
-    extra_locals: Vec<WasmTy>,
-    next_local: u32,
-    code: Vec<u8>,
-    nesting: u32,
+pub(super) struct WasmFnEmitter<'a> {
+    pub(super) fn_name: &'a str,
+    pub(super) sigs: &'a BTreeMap<String, FnSigWasm>,
+    pub(super) meta: &'a WasmModuleMeta,
+    pub(super) rt: &'a WasmRtIds,
+    pub(super) return_ty: Option<WasmTy>,
+    pub(super) return_taut_ty: Option<TypeExpr>,
+    pub(super) proved_no_overflow: Option<&'a taut_syntax::ProofSet>,
+    pub(super) locals: BTreeMap<String, (u32, WasmTy)>,
+    pub(super) inout_locals: BTreeSet<String>,
+    pub(super) local_scalars: BTreeMap<String, Option<ScalarKind>>,
+    pub(super) local_taut_tys: BTreeMap<String, TypeExpr>,
+    pub(super) extra_locals: Vec<WasmTy>,
+    pub(super) next_local: u32,
+    pub(super) code: Vec<u8>,
+    pub(super) nesting: u32,
     /// `(break_nest, cont_nest, defer_scope_depth)`
-    loop_depths: Vec<(u32, u32, usize)>,
-    defer_scopes: Vec<Vec<Block>>,
+    pub(super) loop_depths: Vec<(u32, u32, usize)>,
+    pub(super) defer_scopes: Vec<Vec<Block>>,
 }
 
 impl<'a> WasmFnEmitter<'a> {
-    fn is_proved_no_ov(&self, id: NodeId) -> bool {
+    pub(super) fn is_proved_no_ov(&self, id: NodeId) -> bool {
         self.proved_no_overflow
             .is_some_and(|ps| ps.contains_for(id, Some(self.fn_name)))
     }
 
-    fn emit_i32_const(&mut self, v: i32) {
+    pub(super) fn emit_i32_const(&mut self, v: i32) {
         self.code.push(0x41);
         push_sleb32(&mut self.code, v);
     }
 
-    fn emit_i64_const(&mut self, v: i64) {
+    pub(super) fn emit_i64_const(&mut self, v: i64) {
         self.code.push(0x42);
         push_sleb64(&mut self.code, v);
     }
 
-    fn emit_local_get(&mut self, idx: u32) {
+    pub(super) fn emit_local_get(&mut self, idx: u32) {
         self.code.push(0x20);
         push_uleb(&mut self.code, idx);
     }
 
-    fn emit_local_set(&mut self, idx: u32) {
+    pub(super) fn emit_local_set(&mut self, idx: u32) {
         self.code.push(0x21);
         push_uleb(&mut self.code, idx);
     }
 
-    fn emit_call(&mut self, fn_idx: u32) {
+    pub(super) fn emit_call(&mut self, fn_idx: u32) {
         self.code.push(0x10);
         push_uleb(&mut self.code, fn_idx);
     }
 
-    fn emit_trap_if_top_i32(&mut self) {
+    pub(super) fn emit_trap_if_top_i32(&mut self) {
         self.code.extend_from_slice(&[0x04, 0x40, 0x00, 0x0B]);
     }
 
-    fn alloc_temp(&mut self, ty: WasmTy) -> u32 {
+    pub(super) fn alloc_temp(&mut self, ty: WasmTy) -> u32 {
         let idx = self.next_local;
         self.next_local += 1;
         self.extra_locals.push(ty);
         idx
     }
 
-    fn alloc_local(&mut self, name: &str, ty: WasmTy) -> u32 {
+    pub(super) fn alloc_local(&mut self, name: &str, ty: WasmTy) -> u32 {
         let idx = self.alloc_temp(ty);
         self.locals.insert(name.to_string(), (idx, ty));
         self.inout_locals.remove(name);
         idx
     }
 
-    fn emit_pack_to_i64_bits(&mut self, ty: WasmTy) {
+    pub(super) fn emit_pack_to_i64_bits(&mut self, ty: WasmTy) {
         match ty {
             WasmTy::I64 => {}
             WasmTy::F64 => self.code.push(0xBD), // i64.reinterpret_f64
@@ -89,7 +89,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn emit_unpack_from_i64_bits(&mut self, ty: WasmTy) {
+    pub(super) fn emit_unpack_from_i64_bits(&mut self, ty: WasmTy) {
         match ty {
             WasmTy::I64 => {}
             WasmTy::F64 => self.code.push(0xBF), // f64.reinterpret_i64
@@ -100,12 +100,12 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn emit_alloc_bytes(&mut self, bytes: i32) {
+    pub(super) fn emit_alloc_bytes(&mut self, bytes: i32) {
         self.emit_i32_const(bytes);
         self.emit_call(self.rt.alloc);
     }
 
-    fn emit_load_slot_from_local(&mut self, ptr_local: u32, byte_off: u32, val_ty: WasmTy) {
+    pub(super) fn emit_load_slot_from_local(&mut self, ptr_local: u32, byte_off: u32, val_ty: WasmTy) {
         self.emit_local_get(ptr_local);
         self.code.push(0xA7); // i32.wrap_i64
         self.code.extend_from_slice(&[0x29, 0x00]); // i64.load align=0
@@ -113,7 +113,7 @@ impl<'a> WasmFnEmitter<'a> {
         self.emit_unpack_from_i64_bits(val_ty);
     }
 
-    fn emit_store_slot_to_local(&mut self, ptr_local: u32, byte_off: u32, val_ty: WasmTy) {
+    pub(super) fn emit_store_slot_to_local(&mut self, ptr_local: u32, byte_off: u32, val_ty: WasmTy) {
         let vtmp = self.alloc_temp(val_ty);
         self.emit_local_set(vtmp);
         self.emit_local_get(ptr_local);
@@ -124,7 +124,7 @@ impl<'a> WasmFnEmitter<'a> {
         push_uleb(&mut self.code, byte_off);
     }
 
-    fn emit_read_named_local(&mut self, name: &str) -> Result<WasmTy, String> {
+    pub(super) fn emit_read_named_local(&mut self, name: &str) -> Result<WasmTy, String> {
         let Some(&(idx, ty)) = self.locals.get(name) else {
             return Err(format!("unknown identifier `{}` in wasm32 backend", name));
         };
@@ -136,7 +136,7 @@ impl<'a> WasmFnEmitter<'a> {
         Ok(ty)
     }
 
-    fn emit_write_named_local(&mut self, name: &str) -> Result<(), String> {
+    pub(super) fn emit_write_named_local(&mut self, name: &str) -> Result<(), String> {
         let Some(&(idx, ty)) = self.locals.get(name) else {
             return Err(format!("unknown local `{}` in wasm32 assign", name));
         };
@@ -148,7 +148,7 @@ impl<'a> WasmFnEmitter<'a> {
         Ok(())
     }
 
-    fn emit_normalize_int_scalar(&mut self, sk: ScalarKind) {
+    pub(super) fn emit_normalize_int_scalar(&mut self, sk: ScalarKind) {
         match sk {
             ScalarKind::U8 | ScalarKind::U16 | ScalarKind::U32 => {
                 self.emit_i64_const(sk.mask_u64() as i64);
@@ -165,7 +165,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn emit_normalize_float_scalar(&mut self, sk: ScalarKind) {
+    pub(super) fn emit_normalize_float_scalar(&mut self, sk: ScalarKind) {
         match sk {
             ScalarKind::F16 => self.emit_call(self.rt.round_f16),
             ScalarKind::BF16 => self.emit_call(self.rt.round_bf16),
@@ -173,7 +173,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn scalar_kind_of_expr(&self, expr: &Expr) -> Option<ScalarKind> {
+    pub(super) fn scalar_kind_of_expr(&self, expr: &Expr) -> Option<ScalarKind> {
         match &expr.kind {
             ExprKind::Ident(s) => self.local_scalars.get(s).copied().flatten(),
             ExprKind::Cast { ty, .. } => ty_to_scalar_kind(ty, &self.meta.aliases),
@@ -240,7 +240,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn named_ty(name: &str, args: Vec<TypeExpr>) -> TypeExpr {
+    pub(super) fn named_ty(name: &str, args: Vec<TypeExpr>) -> TypeExpr {
         TypeExpr::Named {
             name: name.to_string(),
             version: None,
@@ -249,7 +249,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn resolve_record_field(&self, ty: &TypeExpr, field: &str) -> Option<(usize, TypeExpr)> {
+    pub(super) fn resolve_record_field(&self, ty: &TypeExpr, field: &str) -> Option<(usize, TypeExpr)> {
         let TypeExpr::Named { name, .. } = resolve_alias_base(ty, &self.meta.aliases) else {
             return None;
         };
@@ -261,7 +261,7 @@ impl<'a> WasmFnEmitter<'a> {
             .map(|(i, (_, fty))| (i, fty.clone()))
     }
 
-    fn list_elem_ty(&self, ty: &TypeExpr) -> Option<TypeExpr> {
+    pub(super) fn list_elem_ty(&self, ty: &TypeExpr) -> Option<TypeExpr> {
         match resolve_alias_base(ty, &self.meta.aliases) {
             TypeExpr::Named { name, args, .. } if name == "List" && args.len() == 1 => {
                 Some(args[0].clone())
@@ -271,11 +271,11 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn is_text_ty(&self, ty: &TypeExpr) -> bool {
+    pub(super) fn is_text_ty(&self, ty: &TypeExpr) -> bool {
         matches!(resolve_alias_base(ty, &self.meta.aliases), TypeExpr::Named { name, .. } if name == "Text")
     }
 
-    fn infer_expr_taut_ty(&self, expr: &Expr) -> Option<TypeExpr> {
+    pub(super) fn infer_expr_taut_ty(&self, expr: &Expr) -> Option<TypeExpr> {
         match &expr.kind {
             ExprKind::Int(_) | ExprKind::UnitValue { .. } => Some(Self::named_ty("Int", vec![])),
             ExprKind::Float(_) => Some(Self::named_ty("Float", vec![])),
@@ -464,7 +464,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn resolve_variant_payload_tys(&self, scrut_ty: Option<&TypeExpr>, vname: &str) -> Vec<TypeExpr> {
+    pub(super) fn resolve_variant_payload_tys(&self, scrut_ty: Option<&TypeExpr>, vname: &str) -> Vec<TypeExpr> {
         let short = vname.rsplit('.').next().unwrap_or(vname);
         if let Some(st) = scrut_ty {
             if let TypeExpr::Named { name, args, .. } = resolve_alias_base(st, &self.meta.aliases) {
@@ -491,7 +491,7 @@ impl<'a> WasmFnEmitter<'a> {
             .unwrap_or_default()
     }
 
-    fn resolve_variant_tag(&self, scrut_ty: Option<&TypeExpr>, vname: &str) -> Result<i64, String> {
+    pub(super) fn resolve_variant_tag(&self, scrut_ty: Option<&TypeExpr>, vname: &str) -> Result<i64, String> {
         if let Some(&t) = self.meta.enum_tags.get(vname) {
             return Ok(t);
         }
@@ -511,7 +511,7 @@ impl<'a> WasmFnEmitter<'a> {
             .ok_or_else(|| format!("unknown enum variant `{}` in wasm32 backend", vname))
     }
 
-    fn emit_defers_from(&mut self, start_depth: usize) -> Result<(), String> {
+    pub(super) fn emit_defers_from(&mut self, start_depth: usize) -> Result<(), String> {
         let scopes: Vec<Vec<Block>> = self.defer_scopes[start_depth..].to_vec();
         for scope in scopes.into_iter().rev() {
             for blk in scope.into_iter().rev() {
@@ -521,7 +521,7 @@ impl<'a> WasmFnEmitter<'a> {
         Ok(())
     }
 
-    fn emit_checked_i64_arith(
+    pub(super) fn emit_checked_i64_arith(
         &mut self,
         op: BinOp,
         sk: Option<ScalarKind>,
@@ -698,7 +698,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn emit_checked_i64_div_rem(
+    pub(super) fn emit_checked_i64_div_rem(
         &mut self,
         is_rem: bool,
         sk: Option<ScalarKind>,
@@ -735,7 +735,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn emit_checked_i64_shift(
+    pub(super) fn emit_checked_i64_shift(
         &mut self,
         is_shl: bool,
         sk: Option<ScalarKind>,
@@ -765,17 +765,17 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn emit_as(&mut self, value: &Expr, ty: WasmTy) -> Result<(), String> {
+    pub(super) fn emit_as(&mut self, value: &Expr, ty: WasmTy) -> Result<(), String> {
         let actual = self.emit_expr(value)?;
         self.code.extend(conversion(actual, ty));
         Ok(())
     }
 
-    fn emit_block(&mut self, blk: &Block, want_val: bool) -> Result<WasmTy, String> {
+    pub(super) fn emit_block(&mut self, blk: &Block, want_val: bool) -> Result<WasmTy, String> {
         Ok(self.emit_block_branch(blk, want_val)?.unwrap_or(WasmTy::I64))
     }
 
-    fn emit_block_branch(&mut self, blk: &Block, want_val: bool) -> Result<Option<WasmTy>, String> {
+    pub(super) fn emit_block_branch(&mut self, blk: &Block, want_val: bool) -> Result<Option<WasmTy>, String> {
         let saved_locals = self.locals.clone();
         let saved_inout = self.inout_locals.clone();
         let saved_scalars = self.local_scalars.clone();
@@ -836,7 +836,7 @@ impl<'a> WasmFnEmitter<'a> {
         res
     }
 
-    fn emit_expr_opt(&mut self, expr: &Expr) -> Result<Option<WasmTy>, String> {
+    pub(super) fn emit_expr_opt(&mut self, expr: &Expr) -> Result<Option<WasmTy>, String> {
         match &expr.kind {
             ExprKind::If {
                 cond,
@@ -917,7 +917,7 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn emit_compound_op(
+    pub(super) fn emit_compound_op(
         &mut self,
         vty: WasmTy,
         op: &AssignOp,
@@ -982,7 +982,7 @@ impl<'a> WasmFnEmitter<'a> {
         Ok(())
     }
 
-    fn emit_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
+    pub(super) fn emit_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::Let { name, ty, value, .. } => {
                 let vty = self.emit_expr(value)?;
@@ -1281,7 +1281,7 @@ impl<'a> WasmFnEmitter<'a> {
         Ok(())
     }
 
-    fn emit_for_stmt(
+    pub(super) fn emit_for_stmt(
         &mut self,
         binding: &ForBinding,
         iter: &Expr,
@@ -1476,7 +1476,7 @@ impl<'a> WasmFnEmitter<'a> {
         Ok(())
     }
 
-    fn emit_pattern_check_and_bind(
+    pub(super) fn emit_pattern_check_and_bind(
         &mut self,
         val_local: u32,
         val_wty: WasmTy,
@@ -1673,7 +1673,7 @@ impl<'a> WasmFnEmitter<'a> {
         Ok(())
     }
 
-    fn emit_match(
+    pub(super) fn emit_match(
         &mut self,
         scrutinee: &Expr,
         arms: &[MatchArm],
@@ -1771,1181 +1771,6 @@ impl<'a> WasmFnEmitter<'a> {
         }
     }
 
-    fn emit_alloc_enum(&mut self, tag: i64, args: &[CallArg]) -> Result<WasmTy, String> {
-        let ptr = self.alloc_temp(WasmTy::I64);
-        self.emit_alloc_bytes(((1 + args.len()) * 8) as i32);
-        self.emit_local_set(ptr);
-        self.emit_i64_const(tag);
-        self.emit_store_slot_to_local(ptr, 0, WasmTy::I64);
-        for (i, a) in args.iter().enumerate() {
-            let aty = self.emit_expr(&a.value)?;
-            self.emit_store_slot_to_local(ptr, ((1 + i) * 8) as u32, aty);
-        }
-        self.emit_local_get(ptr);
-        Ok(WasmTy::I64)
-    }
-
-    fn emit_expr(&mut self, expr: &Expr) -> Result<WasmTy, String> {
-        match &expr.kind {
-            ExprKind::Int(n) => {
-                self.emit_i64_const(*n);
-                Ok(WasmTy::I64)
-            }
-            ExprKind::UnitValue { value, unit } => {
-                self.emit_i64_const(taut_syntax::unit_value_scaled(*value, unit));
-                Ok(WasmTy::I64)
-            }
-            ExprKind::Float(x) => {
-                self.code.push(0x44); // f64.const
-                self.code.extend_from_slice(&x.to_le_bytes());
-                Ok(WasmTy::F64)
-            }
-            ExprKind::Bool(b) => {
-                self.emit_i64_const(if *b { 1 } else { 0 });
-                Ok(WasmTy::I64)
-            }
-            ExprKind::Str(s) => {
-                let off = *self
-                    .meta
-                    .string_offsets
-                    .get(s)
-                    .ok_or_else(|| format!("uninterned string literal `{}`", s))?;
-                self.emit_i64_const(off as i64);
-                Ok(WasmTy::I64)
-            }
-            ExprKind::Ident(s) => {
-                if self.locals.contains_key(s) {
-                    return self.emit_read_named_local(s);
-                }
-                if let Some(&tag) = self.meta.enum_tags.get(s) {
-                    return self.emit_alloc_enum(tag, &[]);
-                }
-                Err(format!("unknown identifier `{}` in wasm32 backend", s))
-            }
-            ExprKind::Unary { op, expr: inner } => {
-                let sk = self.scalar_kind_of_expr(inner);
-                let ty = self.emit_expr(inner)?;
-                match (ty, op) {
-                    (WasmTy::I64, UnOp::Neg) => {
-                        let tmp = self.alloc_temp(WasmTy::I64);
-                        self.emit_local_set(tmp);
-                        if !self.is_proved_no_ov(expr.id) {
-                            if sk.is_some_and(|k| k.is_unsigned()) {
-                                self.emit_local_get(tmp);
-                                self.emit_i64_const(0);
-                                self.code.push(0x52);
-                                self.emit_trap_if_top_i32();
-                            } else {
-                                let ty_min =
-                                    sk.and_then(|k| k.min_i128()).unwrap_or(i64::MIN as i128) as i64;
-                                self.emit_local_get(tmp);
-                                self.emit_i64_const(ty_min);
-                                self.code.push(0x51);
-                                self.emit_trap_if_top_i32();
-                            }
-                        }
-                        self.emit_i64_const(0);
-                        self.emit_local_get(tmp);
-                        self.code.push(0x7D);
-                        if let Some(k) = sk {
-                            self.emit_normalize_int_scalar(k);
-                        }
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F32, UnOp::Neg) => {
-                        self.code.push(0x8C);
-                        Ok(WasmTy::F32)
-                    }
-                    (WasmTy::F64, UnOp::Neg) => {
-                        self.code.push(0x9A);
-                        Ok(WasmTy::F64)
-                    }
-                    (WasmTy::I64, UnOp::Not) => {
-                        self.code.push(0x50);
-                        self.code.push(0xAD);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, UnOp::BitNot) => {
-                        self.emit_i64_const(-1);
-                        self.code.push(0x85);
-                        if let Some(k) = sk {
-                            self.emit_normalize_int_scalar(k);
-                        }
-                        Ok(WasmTy::I64)
-                    }
-                    _ => Err(format!("unsupported unary op {:?} in wasm32", op)),
-                }
-            }
-            ExprKind::Binary { op, left, right } => {
-                if matches!(op, BinOp::And | BinOp::Or) {
-                    let lt = self.emit_expr(left)?;
-                    if lt != WasmTy::I64 {
-                        return Err(format!("logical {:?} requires Bool/I64 operand in wasm32", op));
-                    }
-                    self.code.extend_from_slice(&[0x42, 0x00, 0x52]);
-                    self.code.extend_from_slice(&[0x04, WasmTy::I64.byte()]);
-                    self.nesting += 1;
-                    if *op == BinOp::And {
-                        let rt = self.emit_expr(right)?;
-                        if rt != WasmTy::I64 {
-                            return Err("logical && RHS must be Bool/I64 in wasm32".into());
-                        }
-                        self.code.extend_from_slice(&[0x42, 0x00, 0x52, 0xAD]);
-                        self.code.push(0x05);
-                        self.code.extend_from_slice(&[0x42, 0x00]);
-                    } else {
-                        self.code.extend_from_slice(&[0x42, 0x01]);
-                        self.code.push(0x05);
-                        let rt = self.emit_expr(right)?;
-                        if rt != WasmTy::I64 {
-                            return Err("logical || RHS must be Bool/I64 in wasm32".into());
-                        }
-                        self.code.extend_from_slice(&[0x42, 0x00, 0x52, 0xAD]);
-                    }
-                    self.nesting -= 1;
-                    self.code.push(0x0B);
-                    return Ok(WasmTy::I64);
-                }
-                if *op == BinOp::Concat {
-                    let is_text = self
-                        .infer_expr_taut_ty(left)
-                        .is_some_and(|t| self.is_text_ty(&t))
-                        || self
-                            .infer_expr_taut_ty(right)
-                            .is_some_and(|t| self.is_text_ty(&t));
-                    self.emit_as(left, WasmTy::I64)?;
-                    self.emit_as(right, WasmTy::I64)?;
-                    self.emit_call(if is_text {
-                        self.rt.str_concat
-                    } else {
-                        self.rt.list_concat
-                    });
-                    return Ok(WasmTy::I64);
-                }
-                if matches!(op, BinOp::Eq | BinOp::Ne) {
-                    let is_text = self
-                        .infer_expr_taut_ty(left)
-                        .is_some_and(|t| self.is_text_ty(&t))
-                        || self
-                            .infer_expr_taut_ty(right)
-                            .is_some_and(|t| self.is_text_ty(&t));
-                    if is_text {
-                        self.emit_as(left, WasmTy::I64)?;
-                        self.emit_as(right, WasmTy::I64)?;
-                        self.emit_call(self.rt.str_eq);
-                        if *op == BinOp::Ne {
-                            self.code.push(0x50); // eqz
-                            self.code.push(0xAD); // extend_i32_u
-                        }
-                        return Ok(WasmTy::I64);
-                    }
-                }
-                let lt = self.emit_expr(left)?;
-                let left_end = self.code.len();
-                let rt = self.emit_expr(right)?;
-                let op_ty = if lt == WasmTy::F32 || rt == WasmTy::F32 {
-                    if let Some(insn) = conversion(lt, WasmTy::F32) {
-                        self.code.insert(left_end, insn);
-                    }
-                    self.code.extend(conversion(rt, WasmTy::F32));
-                    WasmTy::F32
-                } else {
-                    lt
-                };
-                let eff_sk = match (
-                    self.scalar_kind_of_expr(left),
-                    self.scalar_kind_of_expr(right),
-                ) {
-                    (Some(k), _) if k != ScalarKind::I64 => Some(k),
-                    (_, Some(k)) if k != ScalarKind::I64 => Some(k),
-                    (Some(k), _) | (_, Some(k)) => Some(k),
-                    _ => None,
-                };
-                let is_unsigned = eff_sk.is_some_and(|k| k.is_unsigned());
-                let proved = self.is_proved_no_ov(expr.id);
-                match (op_ty, op) {
-                    (WasmTy::I64, BinOp::Add | BinOp::Sub | BinOp::Mul) => {
-                        self.emit_checked_i64_arith(*op, eff_sk, proved);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Div) => {
-                        self.emit_checked_i64_div_rem(false, eff_sk, proved);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Mod) => {
-                        self.emit_checked_i64_div_rem(true, eff_sk, proved);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::BitAnd) => {
-                        self.code.push(0x83);
-                        if let Some(k) = eff_sk {
-                            self.emit_normalize_int_scalar(k);
-                        }
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::BitOr) => {
-                        self.code.push(0x84);
-                        if let Some(k) = eff_sk {
-                            self.emit_normalize_int_scalar(k);
-                        }
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::BitXor) => {
-                        self.code.push(0x85);
-                        if let Some(k) = eff_sk {
-                            self.emit_normalize_int_scalar(k);
-                        }
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Shl) => {
-                        self.emit_checked_i64_shift(true, eff_sk, proved);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Shr) => {
-                        self.emit_checked_i64_shift(false, eff_sk, proved);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Eq) => {
-                        self.code.extend_from_slice(&[0x51, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Ne) => {
-                        self.code.extend_from_slice(&[0x52, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Lt) => {
-                        self.code
-                            .extend_from_slice(&[if is_unsigned { 0x54 } else { 0x53 }, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Gt) => {
-                        self.code
-                            .extend_from_slice(&[if is_unsigned { 0x56 } else { 0x55 }, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Le) => {
-                        self.code
-                            .extend_from_slice(&[if is_unsigned { 0x58 } else { 0x57 }, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::I64, BinOp::Ge) => {
-                        self.code
-                            .extend_from_slice(&[if is_unsigned { 0x5A } else { 0x59 }, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F32, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) => {
-                        self.code.push(match op {
-                            BinOp::Add => 0x92,
-                            BinOp::Sub => 0x93,
-                            BinOp::Mul => 0x94,
-                            _ => 0x95,
-                        });
-                        if let Some(k) = eff_sk {
-                            self.emit_normalize_float_scalar(k);
-                        }
-                        Ok(WasmTy::F32)
-                    }
-                    (WasmTy::F32, BinOp::Eq) => {
-                        self.code.extend_from_slice(&[0x5B, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F32, BinOp::Ne) => {
-                        self.code.extend_from_slice(&[0x5C, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F32, BinOp::Lt) => {
-                        self.code.extend_from_slice(&[0x5D, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F32, BinOp::Gt) => {
-                        self.code.extend_from_slice(&[0x5E, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F32, BinOp::Le) => {
-                        self.code.extend_from_slice(&[0x5F, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F32, BinOp::Ge) => {
-                        self.code.extend_from_slice(&[0x60, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F64, BinOp::Add) => {
-                        self.code.push(0xA0);
-                        Ok(WasmTy::F64)
-                    }
-                    (WasmTy::F64, BinOp::Sub) => {
-                        self.code.push(0xA1);
-                        Ok(WasmTy::F64)
-                    }
-                    (WasmTy::F64, BinOp::Mul) => {
-                        self.code.push(0xA2);
-                        Ok(WasmTy::F64)
-                    }
-                    (WasmTy::F64, BinOp::Div) => {
-                        self.code.push(0xA3);
-                        Ok(WasmTy::F64)
-                    }
-                    (WasmTy::F64, BinOp::Eq) => {
-                        self.code.extend_from_slice(&[0x61, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F64, BinOp::Ne) => {
-                        self.code.extend_from_slice(&[0x62, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F64, BinOp::Lt) => {
-                        self.code.extend_from_slice(&[0x63, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F64, BinOp::Gt) => {
-                        self.code.extend_from_slice(&[0x64, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F64, BinOp::Le) => {
-                        self.code.extend_from_slice(&[0x65, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    (WasmTy::F64, BinOp::Ge) => {
-                        self.code.extend_from_slice(&[0x66, 0xAD]);
-                        Ok(WasmTy::I64)
-                    }
-                    _ => Err(format!("unsupported binary op {:?} in wasm32", op)),
-                }
-            }
-            ExprKind::Cast { expr: inner, ty } => {
-                let src = self.emit_expr(inner)?;
-                let dst = ty_to_wasm(ty, &self.meta.aliases);
-                self.code.extend(conversion(src, dst));
-                if dst == WasmTy::I64 {
-                    if let Some(k) = ty_to_scalar_kind(ty, &self.meta.aliases) {
-                        self.emit_normalize_int_scalar(k);
-                    }
-                } else if dst == WasmTy::F32 {
-                    if let Some(k) = ty_to_scalar_kind(ty, &self.meta.aliases) {
-                        self.emit_normalize_float_scalar(k);
-                    }
-                }
-                Ok(dst)
-            }
-            ExprKind::TryCast { expr: inner, ty } => {
-                // Returns Result[T, Text]: Ok(v) (tag=0, payload=v) if in range, else Err("cast overflow") (tag=1)
-                let err_msg_off = self
-                    .meta
-                    .string_offsets
-                    .get("cast overflow")
-                    .copied()
-                    .unwrap_or(16) as i64;
-                let src_sk = self.scalar_kind_of_expr(inner);
-                let src_ty = self.emit_expr(inner)?;
-                let dst_sk = ty_to_scalar_kind(ty, &self.meta.aliases);
-                let dst_ty = ty_to_wasm(ty, &self.meta.aliases);
-                let out_res = self.alloc_temp(WasmTy::I64);
-                if src_ty == WasmTy::I64 && dst_ty == WasmTy::I64 {
-                    let vtmp = self.alloc_temp(WasmTy::I64);
-                    self.emit_local_set(vtmp);
-                    let src_unsigned = src_sk.is_some_and(|k| k.is_unsigned());
-                    if let Some(k) = dst_sk {
-                        let lo = k.min_i128().unwrap_or(i64::MIN as i128);
-                        let hi = k.max_i128().unwrap_or(i64::MAX as i128);
-                        if src_unsigned {
-                            self.emit_local_get(vtmp);
-                            self.emit_i64_const(hi as i64);
-                            self.code.push(0x58); // le_u
-                        } else if k == ScalarKind::U64 {
-                            self.emit_local_get(vtmp);
-                            self.emit_i64_const(0);
-                            self.code.push(0x59); // ge_s
-                        } else {
-                            self.emit_local_get(vtmp);
-                            self.emit_i64_const(lo as i64);
-                            self.code.push(0x59); // ge_s
-                            self.emit_local_get(vtmp);
-                            self.emit_i64_const(hi as i64);
-                            self.code.push(0x57); // le_s
-                            self.code.push(0x71); // i32.and
-                        }
-                    } else {
-                        self.emit_i32_const(1);
-                    }
-                    self.code.extend_from_slice(&[0x04, 0x40]);
-                    // Ok(normalized(vtmp)) -> tag = 0
-                    self.emit_alloc_bytes(16);
-                    self.emit_local_set(out_res);
-                    self.emit_i64_const(0);
-                    self.emit_store_slot_to_local(out_res, 0, WasmTy::I64);
-                    self.emit_local_get(vtmp);
-                    if let Some(k) = dst_sk {
-                        self.emit_normalize_int_scalar(k);
-                    }
-                    self.emit_store_slot_to_local(out_res, 8, WasmTy::I64);
-                    self.code.push(0x05); // else Err("cast overflow") -> tag = 1
-                    self.emit_alloc_bytes(16);
-                    self.emit_local_set(out_res);
-                    self.emit_i64_const(1);
-                    self.emit_store_slot_to_local(out_res, 0, WasmTy::I64);
-                    self.emit_i64_const(err_msg_off);
-                    self.emit_store_slot_to_local(out_res, 8, WasmTy::I64);
-                    self.code.push(0x0B);
-                } else {
-                    self.code.extend(conversion(src_ty, dst_ty));
-                    if dst_ty == WasmTy::F32 {
-                        if let Some(k) = dst_sk {
-                            self.emit_normalize_float_scalar(k);
-                        }
-                    }
-                    let vtmp = self.alloc_temp(dst_ty);
-                    self.emit_local_set(vtmp);
-                    self.emit_alloc_bytes(16);
-                    self.emit_local_set(out_res);
-                    self.emit_i64_const(0);
-                    self.emit_store_slot_to_local(out_res, 0, WasmTy::I64);
-                    self.emit_local_get(vtmp);
-                    self.emit_store_slot_to_local(out_res, 8, dst_ty);
-                }
-                self.emit_local_get(out_res);
-                Ok(WasmTy::I64)
-            }
-            ExprKind::RecordLit { name, fields, .. } => {
-                let decl_fields = self
-                    .meta
-                    .records
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| format!("unknown record `{}` in wasm32 backend", name))?;
-                let ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes((decl_fields.len().max(1) * 8) as i32);
-                self.emit_local_set(ptr);
-                for (fname, fexpr) in fields {
-                    let Some((fidx, (_, fty))) = decl_fields
-                        .iter()
-                        .enumerate()
-                        .find(|(_, (dn, _))| dn == fname)
-                    else {
-                        continue;
-                    };
-                    let fwty = ty_to_wasm(fty, &self.meta.aliases);
-                    let fsk = ty_to_scalar_kind(fty, &self.meta.aliases);
-                    self.emit_as(fexpr, fwty)?;
-                    if fwty == WasmTy::I64 {
-                        if let Some(k) = fsk {
-                            self.emit_normalize_int_scalar(k);
-                        }
-                    } else if fwty == WasmTy::F32 {
-                        if let Some(k) = fsk {
-                            self.emit_normalize_float_scalar(k);
-                        }
-                    }
-                    self.emit_store_slot_to_local(ptr, (fidx * 8) as u32, fwty);
-                }
-                self.emit_local_get(ptr);
-                Ok(WasmTy::I64)
-            }
-            ExprKind::RecordUpdate { name, base, fields, .. } => {
-                let decl_fields = self
-                    .meta
-                    .records
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| format!("unknown record `{}` in wasm32 update", name))?;
-                let base_ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_as(base, WasmTy::I64)?;
-                self.emit_local_set(base_ptr);
-                let new_ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes((decl_fields.len().max(1) * 8) as i32);
-                self.emit_local_set(new_ptr);
-                for i in 0..decl_fields.len() {
-                    self.emit_load_slot_from_local(base_ptr, (i * 8) as u32, WasmTy::I64);
-                    self.emit_store_slot_to_local(new_ptr, (i * 8) as u32, WasmTy::I64);
-                }
-                for (fname, fexpr) in fields {
-                    let Some((fidx, (_, fty))) = decl_fields
-                        .iter()
-                        .enumerate()
-                        .find(|(_, (dn, _))| dn == fname)
-                    else {
-                        continue;
-                    };
-                    let fwty = ty_to_wasm(fty, &self.meta.aliases);
-                    let fsk = ty_to_scalar_kind(fty, &self.meta.aliases);
-                    self.emit_as(fexpr, fwty)?;
-                    if fwty == WasmTy::I64 {
-                        if let Some(k) = fsk {
-                            self.emit_normalize_int_scalar(k);
-                        }
-                    } else if fwty == WasmTy::F32 {
-                        if let Some(k) = fsk {
-                            self.emit_normalize_float_scalar(k);
-                        }
-                    }
-                    self.emit_store_slot_to_local(new_ptr, (fidx * 8) as u32, fwty);
-                }
-                self.emit_local_get(new_ptr);
-                Ok(WasmTy::I64)
-            }
-            ExprKind::Field { target, field } => {
-                // Unit enum variant `Enum.Variant` / `Option.None`
-                if let ExprKind::Ident(en) = &target.kind {
-                    let qual = format!("{en}.{field}");
-                    if let Some(&tag) = self.meta.enum_tags.get(&qual) {
-                        return self.emit_alloc_enum(tag, &[]);
-                    }
-                }
-                let rec_ty = self
-                    .infer_expr_taut_ty(target)
-                    .ok_or_else(|| format!("cannot infer record type for `.{}` in wasm32", field))?;
-                let (fidx, fty) = self
-                    .resolve_record_field(&rec_ty, field)
-                    .ok_or_else(|| format!("unknown record field `{}` in wasm32", field))?;
-                let fwty = ty_to_wasm(&fty, &self.meta.aliases);
-                let ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_as(target, WasmTy::I64)?;
-                self.emit_local_set(ptr);
-                self.emit_load_slot_from_local(ptr, (fidx * 8) as u32, fwty);
-                Ok(fwty)
-            }
-            ExprKind::Tuple(elems) => {
-                let ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes((elems.len().max(1) * 8) as i32);
-                self.emit_local_set(ptr);
-                for (i, el) in elems.iter().enumerate() {
-                    let ety = self.emit_expr(el)?;
-                    self.emit_store_slot_to_local(ptr, (i * 8) as u32, ety);
-                }
-                self.emit_local_get(ptr);
-                Ok(WasmTy::I64)
-            }
-            ExprKind::TupleIndex { target, index } => {
-                let tup_ty = self.infer_expr_taut_ty(target);
-                let ewty = match tup_ty
-                    .as_ref()
-                    .map(|t| resolve_alias_base(t, &self.meta.aliases))
-                {
-                    Some(TypeExpr::Tuple(ts, _)) => ts
-                        .get(*index)
-                        .map(|t| ty_to_wasm(t, &self.meta.aliases))
-                        .unwrap_or(WasmTy::I64),
-                    _ => WasmTy::I64,
-                };
-                let ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_as(target, WasmTy::I64)?;
-                self.emit_local_set(ptr);
-                self.emit_load_slot_from_local(ptr, (*index * 8) as u32, ewty);
-                Ok(ewty)
-            }
-            ExprKind::List(elems) => {
-                let hdr = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes(24);
-                self.emit_local_set(hdr);
-                let cap = elems.len().max(4);
-                let data = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes((cap * 8) as i32);
-                self.emit_local_set(data);
-                self.emit_i64_const(elems.len() as i64);
-                self.emit_store_slot_to_local(hdr, 0, WasmTy::I64);
-                self.emit_i64_const(cap as i64);
-                self.emit_store_slot_to_local(hdr, 8, WasmTy::I64);
-                self.emit_local_get(data);
-                self.emit_store_slot_to_local(hdr, 16, WasmTy::I64);
-                for (i, el) in elems.iter().enumerate() {
-                    let ety = self.emit_expr(el)?;
-                    self.emit_store_slot_to_local(data, (i * 8) as u32, ety);
-                }
-                self.emit_local_get(hdr);
-                Ok(WasmTy::I64)
-            }
-            ExprKind::ArrayRepeat { value, len } => {
-                let val_ty = self.emit_expr(value)?;
-                let val_bits = self.alloc_temp(WasmTy::I64);
-                self.emit_pack_to_i64_bits(val_ty);
-                self.emit_local_set(val_bits);
-                let hdr = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes(24);
-                self.emit_local_set(hdr);
-                let cap = (*len).max(1);
-                let data = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes((cap * 8) as i32);
-                self.emit_local_set(data);
-                self.emit_i64_const(*len as i64);
-                self.emit_store_slot_to_local(hdr, 0, WasmTy::I64);
-                self.emit_i64_const(cap as i64);
-                self.emit_store_slot_to_local(hdr, 8, WasmTy::I64);
-                self.emit_local_get(data);
-                self.emit_store_slot_to_local(hdr, 16, WasmTy::I64);
-                // Fill loop 0..len
-                let i_var = self.alloc_temp(WasmTy::I64);
-                self.emit_i64_const(0);
-                self.emit_local_set(i_var);
-                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
-                self.emit_local_get(i_var);
-                self.emit_i64_const(*len as i64);
-                self.code.push(0x59); // ge_s
-                self.code.extend_from_slice(&[0x0D, 0x01]);
-                self.emit_local_get(data);
-                self.emit_local_get(i_var);
-                self.emit_i64_const(3);
-                self.code.push(0x86);
-                self.code.push(0x7C);
-                self.code.push(0xA7); // i32.wrap_i64
-                self.emit_local_get(val_bits);
-                self.code.extend_from_slice(&[0x37, 0x00, 0x00]);
-                self.emit_local_get(i_var);
-                self.emit_i64_const(1);
-                self.code.push(0x7C);
-                self.emit_local_set(i_var);
-                self.code.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]);
-                self.emit_local_get(hdr);
-                Ok(WasmTy::I64)
-            }
-            ExprKind::Index { target, index } => {
-                if let ExprKind::Range { start, end } = &index.kind {
-                    // List slice xs[start..end]
-                    let hdr = self.alloc_temp(WasmTy::I64);
-                    self.emit_as(target, WasmTy::I64)?;
-                    self.emit_local_set(hdr);
-                    let s_var = self.alloc_temp(WasmTy::I64);
-                    let e_var = self.alloc_temp(WasmTy::I64);
-                    self.emit_as(start, WasmTy::I64)?;
-                    self.emit_local_set(s_var);
-                    self.emit_as(end, WasmTy::I64)?;
-                    self.emit_local_set(e_var);
-                    let slen = self.alloc_temp(WasmTy::I64);
-                    self.emit_local_get(e_var);
-                    self.emit_local_get(s_var);
-                    self.code.push(0x7D); // sub
-                    self.emit_local_set(slen);
-                    let nhdr = self.alloc_temp(WasmTy::I64);
-                    self.emit_alloc_bytes(24);
-                    self.emit_local_set(nhdr);
-                    let ndata = self.alloc_temp(WasmTy::I64);
-                    self.emit_local_get(slen);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7C);
-                    self.emit_i64_const(3);
-                    self.code.push(0x86);
-                    self.code.push(0xA7);
-                    self.emit_call(self.rt.alloc);
-                    self.emit_local_set(ndata);
-                    self.emit_local_get(slen);
-                    self.emit_store_slot_to_local(nhdr, 0, WasmTy::I64);
-                    self.emit_local_get(slen);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7C);
-                    self.emit_store_slot_to_local(nhdr, 8, WasmTy::I64);
-                    self.emit_local_get(ndata);
-                    self.emit_store_slot_to_local(nhdr, 16, WasmTy::I64);
-                    let src_data = self.alloc_temp(WasmTy::I64);
-                    self.emit_load_slot_from_local(hdr, 16, WasmTy::I64);
-                    self.emit_local_set(src_data);
-                    let i_var = self.alloc_temp(WasmTy::I64);
-                    self.emit_i64_const(0);
-                    self.emit_local_set(i_var);
-                    self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
-                    self.emit_local_get(i_var);
-                    self.emit_local_get(slen);
-                    self.code.push(0x59);
-                    self.code.extend_from_slice(&[0x0D, 0x01]);
-                    self.emit_local_get(ndata);
-                    self.emit_local_get(i_var);
-                    self.emit_i64_const(3);
-                    self.code.push(0x86);
-                    self.code.push(0x7C);
-                    self.code.push(0xA7);
-                    self.emit_local_get(src_data);
-                    self.emit_local_get(s_var);
-                    self.emit_local_get(i_var);
-                    self.code.push(0x7C);
-                    self.emit_i64_const(3);
-                    self.code.push(0x86);
-                    self.code.push(0x7C);
-                    self.code.push(0xA7);
-                    self.code.extend_from_slice(&[0x29, 0x00, 0x00]);
-                    self.code.extend_from_slice(&[0x37, 0x00, 0x00]);
-                    self.emit_local_get(i_var);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7C);
-                    self.emit_local_set(i_var);
-                    self.code.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]);
-                    self.emit_local_get(nhdr);
-                    return Ok(WasmTy::I64);
-                }
-                let elem_ty = self
-                    .infer_expr_taut_ty(target)
-                    .and_then(|t| self.list_elem_ty(&t));
-                let ewty = elem_ty
-                    .as_ref()
-                    .map(|t| ty_to_wasm(t, &self.meta.aliases))
-                    .unwrap_or(WasmTy::I64);
-                let hdr = self.alloc_temp(WasmTy::I64);
-                self.emit_as(target, WasmTy::I64)?;
-                self.emit_local_set(hdr);
-                let idx_tmp = self.alloc_temp(WasmTy::I64);
-                self.emit_as(index, WasmTy::I64)?;
-                self.emit_local_set(idx_tmp);
-                // Bounds check
-                self.emit_local_get(idx_tmp);
-                self.emit_i64_const(0);
-                self.code.push(0x53);
-                self.emit_local_get(idx_tmp);
-                self.emit_load_slot_from_local(hdr, 0, WasmTy::I64);
-                self.code.push(0x59);
-                self.code.push(0x72);
-                self.emit_trap_if_top_i32();
-                let slot_ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_load_slot_from_local(hdr, 16, WasmTy::I64);
-                self.emit_local_get(idx_tmp);
-                self.emit_i64_const(3);
-                self.code.push(0x86);
-                self.code.push(0x7C);
-                self.emit_local_set(slot_ptr);
-                self.emit_load_slot_from_local(slot_ptr, 0, ewty);
-                Ok(ewty)
-            }
-            ExprKind::Try(inner) => {
-                let inner_ty = self.infer_expr_taut_ty(inner);
-                let is_result = inner_ty
-                    .as_ref()
-                    .is_some_and(|t| matches!(resolve_alias_base(t, &self.meta.aliases), TypeExpr::Named { name, .. } if name == "Result"))
-                    || self.return_taut_ty.as_ref().is_some_and(|t| matches!(resolve_alias_base(t, &self.meta.aliases), TypeExpr::Named { name, .. } if name == "Result"));
-                let err_tag = if is_result { 1i64 } else { 0i64 };
-                let ok_ty = inner_ty
-                    .as_ref()
-                    .and_then(|t| match resolve_alias_base(t, &self.meta.aliases) {
-                        TypeExpr::Named { args, .. } if !args.is_empty() => {
-                            Some(ty_to_wasm(&args[0], &self.meta.aliases))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(WasmTy::I64);
-                let ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_as(inner, WasmTy::I64)?;
-                self.emit_local_set(ptr);
-                self.emit_load_slot_from_local(ptr, 0, WasmTy::I64);
-                self.emit_i64_const(err_tag);
-                self.code.push(0x51); // eq -> early return
-                self.code.extend_from_slice(&[0x04, 0x40]);
-                self.nesting += 1;
-                self.emit_defers_from(0)?;
-                self.emit_local_get(ptr);
-                self.code.push(0x0F); // return Option/Result ptr
-                self.nesting -= 1;
-                self.code.push(0x0B);
-                self.emit_load_slot_from_local(ptr, 8, ok_ty);
-                Ok(ok_ty)
-            }
-            ExprKind::Match { scrutinee, arms } => self.emit_match(scrutinee, arms, true),
-            ExprKind::If { .. }
-            | ExprKind::Block(_)
-            | ExprKind::Unsafe(_)
-            | ExprKind::Comptime(_) => Ok(self.emit_expr_opt(expr)?.unwrap_or(WasmTy::I64)),
-            ExprKind::Call { callee, args } => self.emit_call_expr(callee, args),
-            _ => Err(format!(
-                "unsupported expr in general wasm32 MVP: {:?}",
-                expr.kind
-            )),
-        }
-    }
-
-    fn emit_call_expr(&mut self, callee: &Expr, args: &[CallArg]) -> Result<WasmTy, String> {
-        // Method calls & qualified enum constructors `X.m(...)`
-        if let ExprKind::Field { target, field } = &callee.kind {
-            if let ExprKind::Ident(en) = &target.kind {
-                let qual = format!("{en}.{field}");
-                if let Some(&tag) = self.meta.enum_tags.get(&qual) {
-                    return self.emit_alloc_enum(tag, args);
-                }
-            }
-            match field.as_str() {
-                "len" if args.is_empty() => {
-                    let hdr = self.alloc_temp(WasmTy::I64);
-                    self.emit_as(target, WasmTy::I64)?;
-                    self.emit_local_set(hdr);
-                    self.emit_load_slot_from_local(hdr, 0, WasmTy::I64);
-                    return Ok(WasmTy::I64);
-                }
-                "abs" if args.is_empty() => {
-                    let ty = self.emit_expr(target)?;
-                    match ty {
-                        WasmTy::F32 => {
-                            self.code.push(0x8B);
-                            return Ok(WasmTy::F32);
-                        }
-                        WasmTy::F64 => {
-                            self.code.push(0x99);
-                            return Ok(WasmTy::F64);
-                        }
-                        WasmTy::I64 => {
-                            let tmp = self.alloc_temp(WasmTy::I64);
-                            self.emit_local_set(tmp);
-                            self.emit_local_get(tmp);
-                            self.emit_i64_const(0);
-                            self.code.push(0x53);
-                            self.code.extend_from_slice(&[0x04, WasmTy::I64.byte()]);
-                            self.emit_i64_const(0);
-                            self.emit_local_get(tmp);
-                            self.code.push(0x7D);
-                            self.code.push(0x05);
-                            self.emit_local_get(tmp);
-                            self.code.push(0x0B);
-                            return Ok(WasmTy::I64);
-                        }
-                    }
-                }
-                "push" if args.len() == 1 => {
-                    self.emit_as(target, WasmTy::I64)?;
-                    let ety = self.emit_expr(&args[0].value)?;
-                    self.emit_pack_to_i64_bits(ety);
-                    self.emit_call(self.rt.list_push);
-                    return Ok(WasmTy::I64);
-                }
-                "pop" if args.is_empty() => {
-                    let hdr = self.alloc_temp(WasmTy::I64);
-                    self.emit_as(target, WasmTy::I64)?;
-                    self.emit_local_set(hdr);
-                    let len_v = self.alloc_temp(WasmTy::I64);
-                    self.emit_load_slot_from_local(hdr, 0, WasmTy::I64);
-                    self.emit_local_set(len_v);
-                    let out_opt = self.alloc_temp(WasmTy::I64);
-                    self.emit_local_get(len_v);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // gt_s
-                    self.code.extend_from_slice(&[0x04, 0x40]);
-                    // decrement len, load last slot, wrap in Some
-                    let nlen = self.alloc_temp(WasmTy::I64);
-                    self.emit_local_get(len_v);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D);
-                    self.emit_local_set(nlen);
-                    self.emit_local_get(nlen);
-                    self.emit_store_slot_to_local(hdr, 0, WasmTy::I64);
-                    let slot_ptr = self.alloc_temp(WasmTy::I64);
-                    self.emit_load_slot_from_local(hdr, 16, WasmTy::I64);
-                    self.emit_local_get(nlen);
-                    self.emit_i64_const(3);
-                    self.code.push(0x86);
-                    self.code.push(0x7C);
-                    self.emit_local_set(slot_ptr);
-                    let val_bits = self.alloc_temp(WasmTy::I64);
-                    self.emit_load_slot_from_local(slot_ptr, 0, WasmTy::I64);
-                    self.emit_local_set(val_bits);
-                    self.emit_alloc_bytes(16);
-                    self.emit_local_set(out_opt);
-                    self.emit_i64_const(1);
-                    self.emit_store_slot_to_local(out_opt, 0, WasmTy::I64);
-                    self.emit_local_get(val_bits);
-                    self.emit_store_slot_to_local(out_opt, 8, WasmTy::I64);
-                    self.code.push(0x05); // else None
-                    self.emit_alloc_bytes(8);
-                    self.emit_local_set(out_opt);
-                    self.emit_i64_const(0);
-                    self.emit_store_slot_to_local(out_opt, 0, WasmTy::I64);
-                    self.code.push(0x0B);
-                    self.emit_local_get(out_opt);
-                    return Ok(WasmTy::I64);
-                }
-                _ => {}
-            }
-            return Err(format!(
-                "unsupported method call `.{}` in general wasm32 MVP",
-                field
-            ));
-        }
-
-        let ExprKind::Ident(fname) = &callee.kind else {
-            return Err("indirect calls not yet supported in general wasm32 MVP".into());
-        };
-
-        // Built-in functions & unqualified enum constructors
-        match fname.as_str() {
-            "buf_new" if args.is_empty() => {
-                let empty_off = self.meta.string_offsets.get("").copied().unwrap_or(16) as i64;
-                let cell = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes(8);
-                self.emit_local_set(cell);
-                self.emit_i64_const(empty_off);
-                self.emit_store_slot_to_local(cell, 0, WasmTy::I64);
-                self.emit_local_get(cell);
-                return Ok(WasmTy::I64);
-            }
-            "buf_push" | "buf_push_str" | "buf_push_text" if args.len() == 2 => {
-                let cell = self.alloc_temp(WasmTy::I64);
-                self.emit_as(&args[0].value, WasmTy::I64)?;
-                self.emit_local_set(cell);
-                let rhs = self.alloc_temp(WasmTy::I64);
-                self.emit_as(&args[1].value, WasmTy::I64)?;
-                self.emit_local_set(rhs);
-                self.emit_load_slot_from_local(cell, 0, WasmTy::I64);
-                self.emit_local_get(rhs);
-                self.emit_call(self.rt.str_concat);
-                self.emit_store_slot_to_local(cell, 0, WasmTy::I64);
-                self.emit_local_get(cell);
-                return Ok(WasmTy::I64);
-            }
-            "buf_to_text" | "buf_finish" if args.len() == 1 => {
-                let cell = self.alloc_temp(WasmTy::I64);
-                self.emit_as(&args[0].value, WasmTy::I64)?;
-                self.emit_local_set(cell);
-                self.emit_load_slot_from_local(cell, 0, WasmTy::I64);
-                return Ok(WasmTy::I64);
-            }
-            "len" if args.len() == 1 => {
-                let hdr = self.alloc_temp(WasmTy::I64);
-                self.emit_as(&args[0].value, WasmTy::I64)?;
-                self.emit_local_set(hdr);
-                self.emit_load_slot_from_local(hdr, 0, WasmTy::I64);
-                return Ok(WasmTy::I64);
-            }
-            "push" | "list_push" if args.len() == 2 => {
-                self.emit_as(&args[0].value, WasmTy::I64)?;
-                let ety = self.emit_expr(&args[1].value)?;
-                self.emit_pack_to_i64_bits(ety);
-                self.emit_call(self.rt.list_push);
-                return Ok(WasmTy::I64);
-            }
-            "pop" | "list_pop" if args.len() == 1 => {
-                let hdr = self.alloc_temp(WasmTy::I64);
-                self.emit_as(&args[0].value, WasmTy::I64)?;
-                self.emit_local_set(hdr);
-                let len_v = self.alloc_temp(WasmTy::I64);
-                self.emit_load_slot_from_local(hdr, 0, WasmTy::I64);
-                self.emit_local_set(len_v);
-                let out_opt = self.alloc_temp(WasmTy::I64);
-                self.emit_local_get(len_v);
-                self.emit_i64_const(0);
-                self.code.push(0x55);
-                self.code.extend_from_slice(&[0x04, 0x40]);
-                let nlen = self.alloc_temp(WasmTy::I64);
-                self.emit_local_get(len_v);
-                self.emit_i64_const(1);
-                self.code.push(0x7D);
-                self.emit_local_set(nlen);
-                self.emit_local_get(nlen);
-                self.emit_store_slot_to_local(hdr, 0, WasmTy::I64);
-                let slot_ptr = self.alloc_temp(WasmTy::I64);
-                self.emit_load_slot_from_local(hdr, 16, WasmTy::I64);
-                self.emit_local_get(nlen);
-                self.emit_i64_const(3);
-                self.code.push(0x86);
-                self.code.push(0x7C);
-                self.emit_local_set(slot_ptr);
-                let val_bits = self.alloc_temp(WasmTy::I64);
-                self.emit_load_slot_from_local(slot_ptr, 0, WasmTy::I64);
-                self.emit_local_set(val_bits);
-                self.emit_alloc_bytes(16);
-                self.emit_local_set(out_opt);
-                self.emit_i64_const(1);
-                self.emit_store_slot_to_local(out_opt, 0, WasmTy::I64);
-                self.emit_local_get(val_bits);
-                self.emit_store_slot_to_local(out_opt, 8, WasmTy::I64);
-                self.code.push(0x05);
-                self.emit_alloc_bytes(8);
-                self.emit_local_set(out_opt);
-                self.emit_i64_const(0);
-                self.emit_store_slot_to_local(out_opt, 0, WasmTy::I64);
-                self.code.push(0x0B);
-                self.emit_local_get(out_opt);
-                return Ok(WasmTy::I64);
-            }
-            "list_new" if args.is_empty() => {
-                let hdr = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes(24);
-                self.emit_local_set(hdr);
-                let data = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes(32);
-                self.emit_local_set(data);
-                self.emit_i64_const(0);
-                self.emit_store_slot_to_local(hdr, 0, WasmTy::I64);
-                self.emit_i64_const(4);
-                self.emit_store_slot_to_local(hdr, 8, WasmTy::I64);
-                self.emit_local_get(data);
-                self.emit_store_slot_to_local(hdr, 16, WasmTy::I64);
-                self.emit_local_get(hdr);
-                return Ok(WasmTy::I64);
-            }
-            "list_filled" if args.len() == 2 => {
-                let n_var = self.alloc_temp(WasmTy::I64);
-                self.emit_as(&args[0].value, WasmTy::I64)?;
-                self.emit_local_set(n_var);
-                let val_ty = self.emit_expr(&args[1].value)?;
-                let val_bits = self.alloc_temp(WasmTy::I64);
-                self.emit_pack_to_i64_bits(val_ty);
-                self.emit_local_set(val_bits);
-                let hdr = self.alloc_temp(WasmTy::I64);
-                self.emit_alloc_bytes(24);
-                self.emit_local_set(hdr);
-                let data = self.alloc_temp(WasmTy::I64);
-                self.emit_local_get(n_var);
-                self.emit_i64_const(1);
-                self.code.push(0x7C);
-                self.emit_i64_const(3);
-                self.code.push(0x86);
-                self.code.push(0xA7);
-                self.emit_call(self.rt.alloc);
-                self.emit_local_set(data);
-                self.emit_local_get(n_var);
-                self.emit_store_slot_to_local(hdr, 0, WasmTy::I64);
-                self.emit_local_get(n_var);
-                self.emit_i64_const(1);
-                self.code.push(0x7C);
-                self.emit_store_slot_to_local(hdr, 8, WasmTy::I64);
-                self.emit_local_get(data);
-                self.emit_store_slot_to_local(hdr, 16, WasmTy::I64);
-                let i_var = self.alloc_temp(WasmTy::I64);
-                self.emit_i64_const(0);
-                self.emit_local_set(i_var);
-                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
-                self.emit_local_get(i_var);
-                self.emit_local_get(n_var);
-                self.code.push(0x59);
-                self.code.extend_from_slice(&[0x0D, 0x01]);
-                self.emit_local_get(data);
-                self.emit_local_get(i_var);
-                self.emit_i64_const(3);
-                self.code.push(0x86);
-                self.code.push(0x7C);
-                self.code.push(0xA7);
-                self.emit_local_get(val_bits);
-                self.code.extend_from_slice(&[0x37, 0x00, 0x00]);
-                self.emit_local_get(i_var);
-                self.emit_i64_const(1);
-                self.code.push(0x7C);
-                self.emit_local_set(i_var);
-                self.code.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]);
-                self.emit_local_get(hdr);
-                return Ok(WasmTy::I64);
-            }
-            "abs" if args.len() == 1 => {
-                let ty = self.emit_expr(&args[0].value)?;
-                match ty {
-                    WasmTy::F32 => {
-                        self.code.push(0x8B); // f32.abs
-                        return Ok(WasmTy::F32);
-                    }
-                    WasmTy::F64 => {
-                        self.code.push(0x99); // f64.abs
-                        return Ok(WasmTy::F64);
-                    }
-                    WasmTy::I64 => {
-                        let tmp = self.alloc_temp(WasmTy::I64);
-                        self.emit_local_set(tmp);
-                        self.emit_local_get(tmp);
-                        self.emit_i64_const(0);
-                        self.code.push(0x53); // lt_s
-                        self.code.extend_from_slice(&[0x04, WasmTy::I64.byte()]);
-                        self.emit_i64_const(0);
-                        self.emit_local_get(tmp);
-                        self.code.push(0x7D);
-                        self.code.push(0x05);
-                        self.emit_local_get(tmp);
-                        self.code.push(0x0B);
-                        return Ok(WasmTy::I64);
-                    }
-                }
-            }
-            "min" | "max" if args.len() == 2 => {
-                let lt = self.emit_expr(&args[0].value)?;
-                let a = self.alloc_temp(lt);
-                self.emit_local_set(a);
-                self.emit_as(&args[1].value, lt)?;
-                let b = self.alloc_temp(lt);
-                self.emit_local_set(b);
-                match lt {
-                    WasmTy::F32 => {
-                        self.emit_local_get(a);
-                        self.emit_local_get(b);
-                        self.code.push(if fname == "min" { 0x96 } else { 0x97 });
-                    }
-                    WasmTy::F64 => {
-                        self.emit_local_get(a);
-                        self.emit_local_get(b);
-                        self.code.push(if fname == "min" { 0xA4 } else { 0xA5 });
-                    }
-                    WasmTy::I64 => {
-                        self.emit_local_get(a);
-                        self.emit_local_get(b);
-                        self.emit_local_get(a);
-                        self.emit_local_get(b);
-                        self.code.push(if fname == "min" { 0x53 } else { 0x55 }); // lt_s / gt_s
-                        self.code.push(0x1B); // select
-                    }
-                }
-                return Ok(lt);
-            }
-            _ => {}
-        }
-
-        if let Some(&tag) = self.meta.enum_tags.get(fname) {
-            return self.emit_alloc_enum(tag, args);
-        }
-
-        let Some(sig) = self.sigs.get(fname) else {
-            return Err(format!("unknown wasm32 function `{}`", fname));
-        };
-        if sig.params.len() != args.len() {
-            return Err(format!("wrong argument count for wasm32 function `{fname}`"));
-        }
-
-        // Handle `inout` arguments by boxing into an 8-byte linear-memory cell before the call
-        // and writing the mutated value back into the caller's variable after the call!
-        let mut writebacks: Vec<(String, u32, WasmTy)> = Vec::new();
-        for ((arg, &pty), (&is_io, ptaut)) in args
-            .iter()
-            .zip(&sig.params)
-            .zip(sig.param_is_inout.iter().zip(&sig.param_taut_tys))
-        {
-            if is_io {
-                let val_wty = ty_to_wasm(ptaut, &self.meta.aliases);
-                if let ExprKind::Ident(vname) = &arg.value.kind {
-                    if self.inout_locals.contains(vname) {
-                        // Already boxed: forward the pointer directly!
-                        let &(pidx, _) = self.locals.get(vname).unwrap();
-                        self.emit_local_get(pidx);
-                        continue;
-                    }
-                    let cell = self.alloc_temp(WasmTy::I64);
-                    self.emit_alloc_bytes(8);
-                    self.emit_local_set(cell);
-                    self.emit_as(&arg.value, val_wty)?;
-                    self.emit_store_slot_to_local(cell, 0, val_wty);
-                    self.emit_local_get(cell);
-                    writebacks.push((vname.clone(), cell, val_wty));
-                } else {
-                    let cell = self.alloc_temp(WasmTy::I64);
-                    self.emit_alloc_bytes(8);
-                    self.emit_local_set(cell);
-                    self.emit_as(&arg.value, val_wty)?;
-                    self.emit_store_slot_to_local(cell, 0, val_wty);
-                    self.emit_local_get(cell);
-                }
-            } else {
-                self.emit_as(&arg.value, pty)?;
-            }
-        }
-        self.emit_call(sig.idx);
-        let ret_ty = sig.ret;
-        if !writebacks.is_empty() {
-            let ret_tmp = ret_ty.map(|rt| {
-                let t = self.alloc_temp(rt);
-                self.emit_local_set(t);
-                t
-            });
-            for (vname, cell, val_wty) in writebacks {
-                self.emit_load_slot_from_local(cell, 0, val_wty);
-                self.emit_write_named_local(&vname)?;
-            }
-            if let (Some(t), Some(rt)) = (ret_tmp, ret_ty) {
-                self.emit_local_get(t);
-                return Ok(rt);
-            }
-            self.emit_i64_const(0);
-            return Ok(WasmTy::I64);
-        }
-        if let Some(rt) = ret_ty {
-            Ok(rt)
-        } else {
-            self.emit_i64_const(0);
-            Ok(WasmTy::I64)
-        }
-    }
 }
 
 pub(super) fn compile_wasm_fn(

@@ -703,7 +703,7 @@ pub fn main() Int { 0 }
         opts.opt_level = "O2".into();
         opts.apply_verified_mir(&rep.mir);
         compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).unwrap();
-        let mjs_src = crate::bindings::emit_wasm_mjs_loader(&prog);
+        let mjs_src = taut_polyglot::bindings::emit_wasm_mjs_loader(&prog);
         fs::write(&out_mjs, mjs_src).unwrap();
 
         if Command::new("node")
@@ -838,7 +838,7 @@ pub fn main() Int { 0 }
         opts.opt_level = "O2".into();
         opts.apply_verified_mir(&rep.mir);
         compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).unwrap();
-        let mjs_src = crate::bindings::emit_wasm_mjs_loader(&prog);
+        let mjs_src = taut_polyglot::bindings::emit_wasm_mjs_loader(&prog);
         fs::write(&out_mjs, mjs_src).unwrap();
 
         if Command::new("node")
@@ -935,7 +935,7 @@ pub fn main() Int { 0 }
         opts.apply_verified_mir(&rep.mir);
         let art = compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).expect("compile wasm32");
         assert!(art.binary_bytes > 100);
-        let mjs = crate::bindings::emit_wasm_mjs_loader(&prog);
+        let mjs = taut_polyglot::bindings::emit_wasm_mjs_loader(&prog);
         fs::write(&out_mjs, &mjs).unwrap();
 
         if Command::new("node")

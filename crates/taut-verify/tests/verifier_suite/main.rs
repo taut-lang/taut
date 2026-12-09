@@ -7,3 +7,4 @@ mod part_03_types_and_containers;
 mod part_04_effects_and_linearity;
 mod part_05_generics_and_traits;
 mod part_06_proofs_and_bitfields;
+mod part_07_extended;

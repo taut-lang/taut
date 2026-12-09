@@ -1,0 +1,697 @@
+    use super::*;
+
+    #[test]
+    fn reactive_view_bounds_change_invalidates_disk_and_memory_cache() {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let load_src = |src: &str, name: &str| {
+            let fake = repo_root.join(format!("examples/dast_mini/__{}.taut", name));
+            let mut ov = BTreeMap::new();
+            ov.insert(fake.clone(), src.to_string());
+            taut_pkg::load_package_with_overlays(
+                &fake,
+                taut_pkg::LoadMode::Production,
+                &BTreeMap::new(),
+                &ov,
+            )
+            .unwrap()
+        };
+        let ok_src = r#"
+import std.sync.topology as sync
+
+@sync.view(
+    "session.msg_list",
+    durability = "Reconstructible",
+    max_items = 50,
+    max_payload = 16 MiB,
+    max_frame = 4 MiB,
+    journal_budget = 16 MiB,
+    offline_recovery = "BoundedReset"
+)
+pub record SyncView {
+    session_id Text
+}
+"#;
+        let bad_src = ok_src.replace("BoundedReset", "NeverReset");
+        let ok_prog = load_src(ok_src, "db_cache_ok");
+        let bad_prog = load_src(&bad_src, "db_cache_bad");
+        assert_ne!(
+            program_full_hash(&ok_prog),
+            program_full_hash(&bad_prog),
+            "@sync.view declaration edits must change program_full_hash"
+        );
+
+        let cache_dir = std::env::temp_dir().join(format!(
+            "taut_verify_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let (r1, hit1) = check_program_cached_on_disk(&ok_prog, &cache_dir);
+        assert!(r1.ok && !hit1, "first BoundedReset check should pass with miss");
+        let (r2, hit2) = check_program_cached_on_disk(&ok_prog, &cache_dir);
+        assert!(r2.ok && hit2, "second BoundedReset check should hit cache");
+        let (r3, hit3) = check_program_cached_on_disk(&bad_prog, &cache_dir);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        assert!(!hit3, "NeverReset must NEVER hit BoundedReset cache entry");
+        assert!(
+            !r3.ok && r3.diagnostics.iter().any(|d| d.code == "P2014"),
+            "NeverReset with bounded journal_budget must fail with P2014, got: {:?}",
+            r3.diagnostics
+        );
+    }
+
+    #[test]
+    fn extern_fn_is_variadic_change_invalidates_disk_and_memory_cache() {
+        let var_src = r#"
+extern "C" {
+    fn mysum(a Int, ...) Int
+}
+pub fn main() Int {
+    unsafe { mysum(1, 2) }
+}
+"#;
+        let nonvar_src = var_src.replace(", ...", "     ");
+        let var_prog = parse(var_src).unwrap();
+        let nonvar_prog = parse(&nonvar_src).unwrap();
+        assert_ne!(
+            program_signature_hash(&var_prog),
+            program_signature_hash(&nonvar_prog),
+            "ExternFn.is_variadic change must invalidate program_signature_hash"
+        );
+        assert_ne!(
+            program_full_hash(&var_prog),
+            program_full_hash(&nonvar_prog),
+            "ExternFn.is_variadic change must invalidate program_full_hash"
+        );
+
+        let cache_dir = std::env::temp_dir().join(format!(
+            "taut_verify_variadic_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let (r1, hit1) = check_program_cached_on_disk(&var_prog, &cache_dir);
+        assert!(r1.ok && !hit1, "variadic extern call should pass with miss");
+        let (r2, hit2) = check_program_cached_on_disk(&nonvar_prog, &cache_dir);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        assert!(!hit2, "removing `, ...` must NEVER hit variadic cache entry");
+        assert!(
+            !r2.ok && r2.diagnostics.iter().any(|d| d.code == "E0202"),
+            "non-variadic call with extra arg must fail with E0202, got: {:?}",
+            r2.diagnostics
+        );
+    }
+
+    #[test]
+    fn stale_v3_disk_cache_is_invalidated_by_v4_verifier() {
+        let src = r#"
+pub pure fn inc(x Float) Float { x + 1.0 }
+pub fn check_inc(x Float) Float
+    ensures result > x
+{
+    inc(x)
+}
+"#;
+        let prog = parse(src).unwrap();
+        let cache_dir = std::env::temp_dir().join(format!(
+            "taut_verify_v4_cache_invalidation_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        // Seed a legacy `verify_v3.json` entry claiming PASS (as produced by b689745).
+        let fake_pass = check_program(&parse("pub fn ok() Int { 1 }").unwrap());
+        assert!(fake_pass.ok);
+        let mut stale_map = BTreeMap::new();
+        stale_map.insert(format!("v3_{}", program_full_hash(&prog)), fake_pass);
+        std::fs::write(
+            cache_dir.join("verify_v3.json"),
+            serde_json::to_string(&stale_map).unwrap(),
+        )
+        .unwrap();
+
+        let (report, hit) = check_program_cached_on_disk(&prog, &cache_dir);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        assert!(!hit, "v4 verifier must NEVER hit stale verify_v3.json cache");
+        assert!(
+            !report.ok && report.diagnostics.iter().any(|d| d.code == "V1004"),
+            "unbounded float inc(x) > x must fail with V1004, got: {:?}",
+            report.diagnostics
+        );
+    }
+
+    #[test]
+    fn stale_verify_cache_versions_are_pruned_on_persist() {
+        let prog = parse("pub pure fn ok(x Int) Int ensures result == x { x }").unwrap();
+        let cache_dir = std::env::temp_dir().join(format!(
+            "taut_verify_prune_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let old1 = cache_dir.join("verify_v1.json");
+        let old14 = cache_dir.join("verify_v14.json");
+        std::fs::write(&old1, "{}").unwrap();
+        std::fs::write(&old14, "{}").unwrap();
+
+        let (rep, hit) = check_program_cached_on_disk(&prog, &cache_dir);
+        assert!(rep.ok && !hit);
+        assert!(!old1.exists(), "stale verify_v1.json must be pruned");
+        assert!(!old14.exists(), "stale verify_v14.json must be pruned");
+        assert!(cache_dir.join(format!("verify_{}", VERIFY_CACHE_VERSION)).is_dir());
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn modelcheck_disk_cache_hits_on_unchanged_and_invalidates_on_edit() {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let load_inline = |name: &str, src: &str| {
+            let fake = repo_root.join(format!("examples/protocols/__{}.taut", name));
+            let mut ov = BTreeMap::new();
+            ov.insert(fake.clone(), src.to_string());
+            taut_pkg::load_package_with_overlays(
+                &fake,
+                taut_pkg::LoadMode::Production,
+                &BTreeMap::new(),
+                &ov,
+            )
+            .expect("load mc fixture")
+        };
+        let src_ok = r#"
+import std.verify
+
+pub record Counter {
+    val Int
+}
+
+pub enum Ev { Inc }
+pub enum Rej { Maxed }
+
+@verify.model_check(name = "ok_case", init = init_c, events = evs_c, invariants = [bounded], max_states = 16)
+impl StateMachine for Counter {
+    type Event = Ev
+    type Rejection = Rej
+    pub pure fn step(self, ev Ev) Result[Counter, Rej] {
+        match ev {
+            Inc => if self.val < 3 {
+                Ok(Counter { val = self.val + 1 })
+            } else {
+                Err(Maxed)
+            }
+        }
+    }
+}
+
+pub pure fn init_c() Counter { Counter { val = 0 } }
+pub pure fn evs_c(s Counter) List[Ev] { [Inc] }
+pub pure fn bounded(s Counter) Bool { s.val <= 3 }
+"#;
+        let src_bad = src_ok.replace("s.val <= 3", "s.val <= 2");
+        let prog_ok = load_inline("mc_cache_ok", src_ok);
+        let prog_bad = load_inline("mc_cache_bad", &src_bad);
+        let cache_dir = std::env::temp_dir().join(format!(
+            "taut_mc_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let (r1, hit1) = check_program_protocols_cached_on_disk(&prog_ok, &cache_dir);
+        assert!(
+            r1.ok && !hit1 && !r1.cases.is_empty(),
+            "first modelcheck should miss and pass: ok={} hit={} cases={:?}",
+            r1.ok,
+            hit1,
+            r1.cases
+        );
+        let (r2, hit2) = check_program_protocols_cached_on_disk(&prog_ok, &cache_dir);
+        assert!(
+            r2.ok && hit2 && r2.cases.len() == r1.cases.len(),
+            "unchanged modelcheck should hit disk cache: ok={} hit={} cases={:?}",
+            r2.ok,
+            hit2,
+            r2.cases
+        );
+        let (r3, hit3) = check_program_protocols_cached_on_disk(&prog_bad, &cache_dir);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        assert!(
+            !hit3 && !r3.ok,
+            "edited invariant must invalidate modelcheck cache and fail: ok={} hit={} cases={:?}",
+            r3.ok,
+            hit3,
+            r3.cases
+        );
+    }
+
+    #[test]
+    fn per_fn_ssa_counter_reset_keeps_downstream_vc_hashes_stable() {
+        // Editing `alpha()` (adding extra branches/SSA vars) MUST NOT shift `ssa_counter`
+        // inside `beta()`, so `beta()`'s L1 Z3 VCs remain 100% cache-identical!
+        let v1 = r#"
+pub pure fn alpha(x Int where self >= 0) Int {
+    var a = x
+    if a > 10 { a = a - 1 }
+    a
+}
+pub pure fn beta(n Int where self >= 1 && self <= 32) Int {
+    var s = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant s >= 0
+        decreases n - i
+    {
+        if i > 0 { s = s + i }
+        i += 1
+    }
+    s
+}
+"#;
+        let v2 = v1.replace(
+            "if a > 10 { a = a - 1 }",
+            "if a > 10 { a = a - 1 }\n    if a > 5 { a = a - 1 }\n    if a > 2 { a = a - 1 }",
+        );
+        let p1 = parse(v1).unwrap();
+        let p2 = parse(&v2).unwrap();
+        crate::smt::begin_proof_recording();
+        let r1 = check_program(&p1);
+        let c1 = crate::smt::end_proof_recording();
+        assert!(r1.ok && !c1.is_empty());
+
+        crate::smt::begin_proof_recording();
+        let r2 = check_program(&p2);
+        let c2 = crate::smt::end_proof_recording();
+        assert!(r2.ok && !c2.is_empty());
+
+        // Every proof certificate emitted for `beta` in v1 must have an IDENTICAL SHA-256 in v2!
+        let h2: std::collections::BTreeSet<String> = c2.iter().map(|c| c.sha256.clone()).collect();
+        let beta_certs_v1: Vec<&crate::smt::ExportedProofCert> = c1
+            .iter()
+            .filter(|c| c.smtlib2.contains("(declare-const s Int)"))
+            .collect();
+        assert!(
+            !beta_certs_v1.is_empty(),
+            "expected at least one L1 proof cert for `beta`"
+        );
+        for cert in beta_certs_v1 {
+            assert!(
+                h2.contains(&cert.sha256),
+                "editing `alpha()` shifted `beta()` VC hash! cert:\n{}",
+                cert.smtlib2
+            );
+        }
+    }
+
+    #[test]
+    fn per_fn_early_cutoff_cache_skips_unchanged_fns_and_invalidates_on_sig_or_pure_edit() {
+        let base_src = r#"
+pub pure fn helper_leaf(x Int where self >= 0 && self <= 100) Int
+    ensures result >= 0 && result <= 200
+{
+    x * 2
+}
+
+pub pure fn helper_scale(x Int where self >= 0 && self <= 100) Int
+    ensures result >= 0 && result <= 200
+{
+    helper_leaf(x)
+}
+
+pub pure fn helper_other(x Int where self >= 0 && self <= 100) Int
+    ensures result >= 0 && result <= 100
+{
+    x
+}
+
+pub fn worker_b(n Int where self >= 1 && self <= 10) Int
+    ensures result >= 2
+{
+    var acc = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant acc >= 0
+        decreases n - i
+    {
+        acc = acc + helper_other(1)
+        i += 1
+    }
+    acc + 2
+}
+
+pub fn worker_a(n Int where self >= 1 && self <= 10) Int
+    ensures result >= 2
+{
+    helper_scale(n)
+}
+"#;
+        // 1. Editing `worker_a`'s non-pure body preserves `base_env_hash` AND unchanged `worker_b`'s key!
+        let edited_body_src = base_src.replace("helper_scale(n)", "helper_scale(n) + 1");
+        // 2. Editing `worker_a`'s signature (`ensures`) invalidates `base_env_hash`!
+        let edited_sig_src = base_src.replace(
+            "ensures result >= 2\n{\n    helper_scale(n)",
+            "ensures result >= 1\n{\n    helper_scale(n)",
+        );
+        // 3. Editing `pure fn helper_leaf`'s body (same byte length so `worker_b` spans don't shift!)
+        //    preserves `base_env_hash` AND `worker_b`'s key (unrelated!) while invalidating
+        //    transitive callers `helper_scale` and `worker_a`!
+        let edited_pure_src = base_src.replace("x * 2", "x + x");
+
+        let p_base = parse(base_src).unwrap();
+        let p_body = parse(&edited_body_src).unwrap();
+        let p_sig = parse(&edited_sig_src).unwrap();
+        let p_pure = parse(&edited_pure_src).unwrap();
+
+        let empty_fns = BTreeMap::new();
+        let env_base = compute_fn_env_index(&p_base, &empty_fns);
+        let env_body = compute_fn_env_index(&p_body, &empty_fns);
+        let env_sig = compute_fn_env_index(&p_sig, &empty_fns);
+        let env_pure = compute_fn_env_index(&p_pure, &empty_fns);
+
+        assert_eq!(
+            env_base.base_env_hash, env_body.base_env_hash,
+            "editing a non-pure fn body must preserve base_env_hash for early cutoff"
+        );
+        assert_ne!(
+            env_base.base_env_hash, env_sig.base_env_hash,
+            "editing a function signature/contract must invalidate base_env_hash"
+        );
+        assert_eq!(
+            env_base.base_env_hash, env_pure.base_env_hash,
+            "fn_v2: editing a non-global-root pure fn body must preserve base_env_hash"
+        );
+
+        fn find_fn<'a>(p: &'a Program, name: &str) -> &'a Item {
+            p.items
+                .iter()
+                .find(|it| matches!(it, Item::Fn(f) if f.name == name))
+                .unwrap()
+        }
+        let key_b_base = compute_fn_item_key(&env_base, find_fn(&p_base, "worker_b"), &p_base);
+        let key_b_body = compute_fn_item_key(&env_body, find_fn(&p_body, "worker_b"), &p_body);
+        let key_b_pure = compute_fn_item_key(&env_pure, find_fn(&p_pure, "worker_b"), &p_pure);
+        let key_a_base = compute_fn_item_key(&env_base, find_fn(&p_base, "worker_a"), &p_base);
+        let key_a_body = compute_fn_item_key(&env_body, find_fn(&p_body, "worker_a"), &p_body);
+        let key_a_pure = compute_fn_item_key(&env_pure, find_fn(&p_pure, "worker_a"), &p_pure);
+        let key_hs_base = compute_fn_item_key(&env_base, find_fn(&p_base, "helper_scale"), &p_base);
+        let key_hs_pure = compute_fn_item_key(&env_pure, find_fn(&p_pure, "helper_scale"), &p_pure);
+
+        assert_eq!(key_b_base, key_b_body, "unchanged sibling fn must reuse exact item key");
+        assert_eq!(
+            key_b_base, key_b_pure,
+            "fn_v2: editing unrelated pure fn `helper_leaf` must NOT invalidate `worker_b`"
+        );
+        assert_ne!(key_a_base, key_a_body, "edited fn must compute a fresh item key");
+        assert_ne!(
+            key_hs_base, key_hs_pure,
+            "fn_v2: direct caller `helper_scale` of edited pure fn MUST be invalidated"
+        );
+        assert_ne!(
+            key_a_base, key_a_pure,
+            "fn_v2: transitive caller `worker_a` -> `helper_scale` -> `helper_leaf` MUST be invalidated"
+        );
+
+        // Run real check_program on both and verify correctness (plus warm lookup when cache enabled)
+        let r_base = check_program(&p_base);
+        let r_body = check_program(&p_body);
+        let r_pure = check_program(&p_pure);
+        assert!(r_base.ok, "base failed: {:?}", r_base.diagnostics);
+        assert!(r_body.ok, "edited body failed: {:?}", r_body.diagnostics);
+        assert!(r_pure.ok, "edited pure failed: {:?}", r_pure.diagnostics);
+        if !fn_mem_cache_disabled() {
+            assert!(
+                load_fn_delta_cached(&key_b_body).is_some(),
+                "unchanged `worker_b` delta should be present in per-fn cache after base check"
+            );
+            assert!(
+                load_fn_delta_cached(&key_b_pure).is_some(),
+                "unrelated `worker_b` delta should stay warm even after editing `pure fn helper_leaf`"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_verify_matches_serial_verify_deterministically() {
+        let src = r#"
+pub record Vec2 { x Float, y Float }
+
+pub pure fn clamp_idx(i Int where self >= 0 && self <= 50) Int {
+    if i > 10 { 10 } else { i }
+}
+
+pub pure fn vec_dot(a Vec2, b Vec2) Float {
+    a.x * b.x + a.y * b.y
+}
+
+pub pure fn vec_scale(a Vec2, s Float) Vec2 {
+    Vec2 { x = a.x * s, y = a.y * s }
+}
+
+pub fn f1(n Int where self >= 1 && self <= 20) Int ensures result >= 0 {
+    var s = 0
+    var i = 0
+    while i < n invariant 0 <= i && i <= n invariant s >= 0 decreases n - i {
+        s = s + clamp_idx(i)
+        i += 1
+    }
+    s
+}
+
+pub fn f2(n Int where self >= 1 && self <= 20) Int ensures result >= n {
+    var s = 0
+    var i = 0
+    while i < n invariant 0 <= i && i <= n invariant s >= i decreases n - i {
+        s = s + 1
+        i += 1
+    }
+    s
+}
+
+pub fn f3(a Int where self >= 0 && self <= 10, b Int where self >= 1 && self <= 10) Int
+    ensures result >= 0
+{
+    (a * 10) / b
+}
+
+pub fn f4(xs List[Int] where len(self) >= 2) Int {
+    xs[0] + xs[1]
+}
+
+pub fn f5(v Vec2) Float {
+    vec_dot(vec_scale(v, 2.0), v)
+}
+
+pub fn f6(x Int where self >= 5 && self <= 15) Int ensures result >= 0 {
+    x - 5
+}
+"#;
+        let prog = parse(src).unwrap();
+        let serial = crate::checker::check_program_with_options(&prog, true, true);
+        let parallel = crate::checker::check_program_with_options(&prog, false, true);
+        assert!(serial.ok, "serial check failed: {:?}", serial.diagnostics);
+        assert_eq!(serial.ok, parallel.ok);
+        assert_eq!(serial.diagnostics.len(), parallel.diagnostics.len());
+        assert_eq!(serial.proofs.len(), parallel.proofs.len());
+        assert_eq!(serial.proved_safe_indices, parallel.proved_safe_indices);
+        assert_eq!(serial.infallible_casts, parallel.infallible_casts);
+        assert_eq!(
+            format!("{:?}", serial.mir),
+            format!("{:?}", parallel.mir),
+            "parallel VerifiedMir must match serial deterministically"
+        );
+        // Verify deterministic proof ordering!
+        let s_obs: Vec<&str> = serial.proofs.iter().map(|p| p.obligation.as_str()).collect();
+        let p_obs: Vec<&str> = parallel.proofs.iter().map(|p| p.obligation.as_str()).collect();
+        assert_eq!(s_obs, p_obs, "parallel verification proof order must match serial deterministically");
+    }
+
+    #[test]
+    fn upstream_declaration_mutations_invalidate_downstream_fn_cache_matrix() {
+        // Exhaustive upstream mutation invalidation matrix (`D-17`):
+        // Mutating ANY upstream declaration (`const`, `type ... where`, `record ... where`,
+        // `enum`, `interface`, `impl`, `extern fn`, `pure fn` body) MUST invalidate downstream
+        // verification keys (via either `base_env_hash` or per-function `compute_fn_item_key`).
+        let base_src = r#"
+pub const BASE_CAP Int = 100
+pub type Bounded = Int where self >= 0 && self <= 50
+pub record Boxed {
+    lo Int
+    hi Int
+} where lo <= hi
+pub enum Mode {
+    Fast
+    Safe(Int)
+}
+pub interface Scorer {
+    pure fn score(self) Int ensures result >= 0
+}
+impl Scorer for Boxed {
+    pub pure fn score(self) Int ensures result >= 0 {
+        self.hi - self.lo
+    }
+}
+extern "C" fn c_ext_probe(x Int) Int
+pub pure fn pure_bias(x Int) Int {
+    x + 1
+}
+
+pub fn consumer(b Boxed, m Mode, v Bounded) Int
+    ensures result >= 0
+{
+    let s = b.score()
+    let mv = match m {
+        Mode.Fast => 1
+        Mode.Safe(k) => if k >= 0 { k } else { 0 }
+    }
+    let pb = pure_bias(v)
+    if pb >= 0 && s >= 0 && BASE_CAP > 0 { s + mv + pb } else { 0 }
+}
+"#;
+        let mutations: Vec<(&str, String)> = vec![
+            ("const_value", base_src.replace("BASE_CAP Int = 100", "BASE_CAP Int = 200")),
+            ("type_alias_where", base_src.replace("self <= 50", "self <= 80")),
+            ("record_where", base_src.replace("where lo <= hi", "where lo <= hi && lo >= 0")),
+            ("enum_variant", base_src.replace("Safe(Int)", "Safe(Int)\n    Turbo")),
+            ("interface_ensures", base_src.replace("pure fn score(self) Int ensures result >= 0", "pure fn score(self) Int ensures result >= 1")),
+            ("impl_method_body", base_src.replace("self.hi - self.lo", "self.hi - self.lo + 1")),
+            ("extern_fn_sig", base_src.replace("c_ext_probe(x Int) Int", "c_ext_probe(x Int, y Int) Int")),
+            ("pure_fn_body", base_src.replace("x + 1", "x + 2")),
+        ];
+
+        let p_base = parse(base_src).expect("parse base");
+        let empty = BTreeMap::new();
+        let env_base = compute_fn_env_index(&p_base, &empty);
+        let consumer_base = p_base
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name == "consumer"))
+            .expect("consumer fn");
+        let key_base = compute_fn_item_key(&env_base, consumer_base, &p_base);
+
+        for (label, mutated_src) in mutations {
+            let p_mut = parse(&mutated_src)
+                .unwrap_or_else(|e| panic!("parse mutation `{}` failed: {}", label, e));
+            let env_mut = compute_fn_env_index(&p_mut, &empty);
+            let consumer_mut = p_mut
+                .items
+                .iter()
+                .find(|it| matches!(it, Item::Fn(f) if f.name == "consumer"))
+                .expect("consumer fn in mutated");
+            let key_mut = compute_fn_item_key(&env_mut, consumer_mut, &p_mut);
+            assert!(
+                env_base.base_env_hash != env_mut.base_env_hash || key_base != key_mut,
+                "CACHE SOUNDNESS FAILURE: upstream `{}` mutation failed to invalidate downstream `consumer` cache key!",
+                label
+            );
+        }
+    }
+
+    #[test]
+    fn kova_p1_std_fn_cache_hits_across_distinct_programs_with_different_file_ids() {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let load_inline = |name: &str, src: &str| {
+            let fake = repo_root.join(format!("examples/basics/__{}.taut", name));
+            let mut ov = BTreeMap::new();
+            ov.insert(fake.clone(), src.to_string());
+            taut_pkg::load_package_with_overlays(
+                &fake,
+                taut_pkg::LoadMode::Production,
+                &BTreeMap::new(),
+                &ov,
+            )
+            .expect("load std cache fixture")
+        };
+        let src_a = r#"
+import std.time
+
+pub fn prog_a() Int {
+    time.days_from_civil(2026, 1, 1)
+}
+"#;
+        // Program B imports std.math BEFORE std.time so `std/time` receives a different numeric `file_id`
+        // AND completely different user items!
+        let src_b = r#"
+import std.math
+import std.time
+
+pub pure fn extra_user_helper(x Int) Int { x + 7 }
+
+pub fn prog_b(x Int) Int {
+    let d = time.days_from_civil(2026, 1, 1)
+    let m = math.gcd(extra_user_helper(x), 12)
+    d + m
+}
+"#;
+        let prog_a = load_inline("kova_std_cache_a", src_a);
+        let prog_b = load_inline("kova_std_cache_b", src_b);
+
+        // Sanity-check that `std/time` indeed received distinct file_ids in prog_a vs prog_b
+        // and that its per-item key is identical across both programs!
+        let env_a = compute_fn_env_index(&prog_a, &BTreeMap::new());
+        let env_b = compute_fn_env_index(&prog_b, &BTreeMap::new());
+        let time_item_a = prog_a
+            .items
+            .iter()
+            .find(|it| {
+                let Item::Fn(f) = it else { return false };
+                prog_a
+                    .source_files
+                    .get(f.span.file_id as usize)
+                    .and_then(|p| canonical_std_rel_path(p))
+                    .is_some_and(|r| r.starts_with("std/time/"))
+            })
+            .expect("std/time fn item in prog_a");
+        let (time_fn_name, time_fid_a) = match time_item_a {
+            Item::Fn(f) => (f.name.clone(), f.span.file_id),
+            _ => unreachable!(),
+        };
+        let time_item_b = prog_b
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name == time_fn_name))
+            .expect("matching std/time fn item in prog_b");
+        let time_fid_b = match time_item_b {
+            Item::Fn(f) => f.span.file_id,
+            _ => unreachable!(),
+        };
+        assert_ne!(
+            time_fid_a,
+            time_fid_b,
+            "fixture must assign distinct file_id to std/time across programs A and B"
+        );
+        let key_a = compute_fn_item_key(&env_a, time_item_a, &prog_a);
+        let key_b = compute_fn_item_key(&env_b, time_item_b, &prog_b);
+        assert!(
+            key_a.starts_with("std_"),
+            "std/ item key must use cross-program std_ namespace, got: {}",
+            key_a
+        );
+        assert_eq!(
+            key_a, key_b,
+            "std/time item cache key MUST be identical across distinct programs with different file_ids!"
+        );
+
+        // Verify full check_program produces valid file_ids on all proofs for prog_b!
+        let rep_a = check_program(&prog_a);
+        assert!(rep_a.ok, "prog_a check failed: {:?}", rep_a.diagnostics);
+        let rep_b = check_program(&prog_b);
+        assert!(rep_b.ok, "prog_b check failed: {:?}", rep_b.diagnostics);
+        assert!(
+            rep_b.proofs.iter().all(|p| (p.span.file_id as usize) < prog_b.source_files.len()),
+            "every proof span.file_id must remain valid after cross-program std/ cache re-anchoring"
+        );
+        let has_reanchored_time_proof = rep_b.proofs.iter().any(|p| p.span.file_id == time_fid_b);
+        assert!(
+            has_reanchored_time_proof,
+            "expected std/time proofs in prog_b to be re-anchored to prog_b's file_id {}",
+            time_fid_b
+        );
+    }
