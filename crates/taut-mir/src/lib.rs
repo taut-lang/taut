@@ -537,16 +537,39 @@ fn lower_program_core(
     run_opts: bool,
     include_ghost: bool,
 ) -> MirProgram {
+    let has_repr_int_enum = program.items.iter().any(|it| {
+        matches!(
+            it,
+            Item::Enum(e)
+                if e.type_params.is_empty()
+                    && taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some()
+        )
+    });
+    let lowered_prog_owned;
+    let program = if has_repr_int_enum {
+        let mut p = program.clone();
+        taut_syntax::layout::lower_repr_int_enum_items(&mut p.items);
+        lowered_prog_owned = p;
+        &lowered_prog_owned
+    } else {
+        program
+    };
     let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut refined_aliases: BTreeSet<String> = BTreeSet::new();
     for item in &program.items {
-        if let Item::TypeAlias(ta) = item {
-            if ta.type_params.is_empty() && ta.variadic_param.is_none() {
+        match item {
+            Item::TypeAlias(ta) if ta.type_params.is_empty() && ta.variadic_param.is_none() => {
                 aliases.insert(ta.name.clone(), ta.base.clone());
                 if ta.predicate.is_some() {
                     refined_aliases.insert(ta.name.clone());
                 }
             }
+            Item::Enum(e) if e.type_params.is_empty() => {
+                if let Some(repr_ty) = taut_syntax::layout::explicit_int_repr_attr(&e.attrs) {
+                    aliases.insert(e.name.clone(), repr_ty);
+                }
+            }
+            _ => {}
         }
     }
     let mut known_records: BTreeSet<String> = BTreeSet::new();

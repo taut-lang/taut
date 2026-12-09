@@ -485,7 +485,12 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
                 if len(subtitle) > 0 {
                     kids = push(kids, vdom.vel("p", [vdom.vprop("data-ui", "Subtitle")], [vdom.vtext(subtitle)]))
                 }
-                vdom.vel_keyed("header", key, [vdom.vprop("data-ui", "Header"), vdom.vprop("title", title), vdom.vprop("subtitle", subtitle)], kids)
+                vdom.vel_keyed(
+                    "header",
+                    key,
+                    [vdom.vprop("data-ui", "Header"), vdom.vprop("title", title), vdom.vprop("subtitle", subtitle)],
+                    kids
+                )
             } else if cname == "Metric" {
                 let label = if len(call.args) >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
                 let val = if len(call.args) >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }

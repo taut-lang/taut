@@ -349,6 +349,8 @@ pub struct VariantDecl {
     pub name: String,
     pub fields: Vec<FieldDecl>,
     pub predicate: Option<Expr>,
+    #[serde(default)]
+    pub discriminant: Option<i64>,
     pub span: Span,
 }
 

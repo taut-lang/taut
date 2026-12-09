@@ -244,7 +244,12 @@ pub pure fn hpack_table_get(tbl HpackTable, index types.Positive) Option[H2Heade
 }
 
 /// RFC 7541 §5.1 integer encoding with `prefix_bits` (4..8) and `mask_bits` top pattern.
-pub pure fn hpack_push_int(buf Bytes, val types.NonNegative, prefix_bits Int where self >= 4 && self <= 8, top_mask Int) Bytes {
+pub pure fn hpack_push_int(
+    buf Bytes,
+    val types.NonNegative,
+    prefix_bits Int where self >= 4 && self <= 8,
+    top_mask Int
+) Bytes {
     let max_prefix = (1 << prefix_bits) - 1
     var out = buf
     if val < max_prefix {
@@ -266,7 +271,11 @@ pub record HpackIntDecoded {
     next  types.NonNegative
 }
 
-pub pure fn hpack_read_int(buf Bytes, off types.NonNegative, prefix_bits Int where self >= 4 && self <= 8) Result[HpackIntDecoded, Text] {
+pub pure fn hpack_read_int(
+    buf Bytes,
+    off types.NonNegative,
+    prefix_bits Int where self >= 4 && self <= 8
+) Result[HpackIntDecoded, Text] {
     let n = buf.len()
     if off >= n {
         return Err("hpack: unexpected EOF reading integer")

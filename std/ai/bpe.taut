@@ -506,7 +506,18 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
                 let aid = tok_lookup_bytes(vocab_pool, vocab_offs, vocab_lens, tok_buckets, tok_mask, hdr, a_off, a_len)
                 let bid = tok_lookup_bytes(vocab_pool, vocab_offs, vocab_lens, tok_buckets, tok_mask, hdr, b_off, b_len)
                 if aid >= 0 && bid >= 0 {
-                    let oid = tok_lookup_concat_bytes(vocab_pool, vocab_offs, vocab_lens, tok_buckets, tok_mask, hdr, a_off, a_len, b_off, b_len)
+                    let oid = tok_lookup_concat_bytes(
+                        vocab_pool,
+                        vocab_offs,
+                        vocab_lens,
+                        tok_buckets,
+                        tok_mask,
+                        hdr,
+                        a_off,
+                        a_len,
+                        b_off,
+                        b_len
+                    )
                     if oid >= 0 {
                         let packed = (aid << 20) | bid
                         let key = packed + 1

@@ -368,7 +368,12 @@ pure fn fixed_dist_table() Result[HuffTable, Text] {
     build_huff_table(list_filled(32, 5))
 }
 
-pure fn decode_huff_block(inout br BitReader, lit_tbl HuffTable, dist_tbl HuffTable, inout out Bytes) Result[Int, Text] {
+pure fn decode_huff_block(
+    inout br BitReader,
+    lit_tbl HuffTable,
+    dist_tbl HuffTable,
+    inout out Bytes
+) Result[Int, Text] {
     let len_bases = DEFLATE_LEN_BASES
     let len_extras = DEFLATE_LEN_EXTRAS
     let dist_bases = DEFLATE_DIST_BASES

@@ -290,7 +290,11 @@ impl GpuQuadPass {
 
     /// Consumes `self` and submits the entire batched quad pass in ONE instanced Metal GPU draw call,
     /// returning the rendered `width * height * 4` RGBA8 framebuffer bytes!
-    pub fn submit_offscreen(self, width Int where 1 <= self && self <= 4096, height Int where 1 <= self && self <= 4096) Bytes {
+    pub fn submit_offscreen(
+        self,
+        width Int where 1 <= self && self <= 4096,
+        height Int where 1 <= self && self <= 4096
+    ) Bytes {
         let total = width * height * 4
         var rgba = bytes_filled(total, 0)
         unsafe {

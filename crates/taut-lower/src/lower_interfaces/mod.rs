@@ -1469,6 +1469,11 @@ where
         }
     }
 
+    // Lower verified `@ffi.repr(<IntTy>)` unit-only enums to their exact integer discriminants
+    // so JIT, LLVM AOT, and Wasm get zero-alloc scalar ops, compact 1B/2B/4B/8B flat POD lists,
+    // and direct `switch i64` jump tables.
+    taut_syntax::layout::lower_repr_int_enum_items(&mut final_items);
+
     Ok(PreparedProgram {
         program: Program {
             items: final_items,

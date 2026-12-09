@@ -134,6 +134,24 @@ fn run_via_kova(prog: &Program, report: &taut_verify::CheckReport, file: &str) -
     }
 }
 
+fn program_has_c_src(prog: &Program) -> bool {
+    let host_os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    prog.items.iter().any(|item| {
+        let attrs = match item {
+            Item::ExternFn(ef) => Some(&ef.attrs),
+            Item::Fn(f) => Some(&f.attrs),
+            _ => None,
+        };
+        attrs.is_some_and(|a| !taut_syntax::layout::extract_c_sources_for_os(a, host_os).is_empty())
+    })
+}
+
 fn run_via_aot(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
     if !taut_llvm::llvm_aot::has_clang() {
         eprintln!(
@@ -248,6 +266,13 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
         ExecBackend::Aot => return run_via_aot(&prog, &report),
         ExecBackend::Kova => return run_via_kova(&prog, &report, file),
         ExecBackend::Auto => {
+            if program_has_c_src(&prog) {
+                eprintln!(
+                    "note: `{}` declares `@ffi.c_src(...)` companion C sources; executing via `--backend=aot` to compile & link them.",
+                    file
+                );
+                return run_via_aot(&prog, &report);
+            }
             #[cfg(not(feature = "jit"))]
             {
                 if let Ok(mir) = prepare_mir_for_exec(&prog, &report) {
@@ -258,7 +283,15 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
                 return run_via_aot(&prog, &report);
             }
         }
-        ExecBackend::Jit => {}
+        ExecBackend::Jit => {
+            if program_has_c_src(&prog) {
+                eprintln!(
+                    "error: `--backend=jit` cannot link companion `@ffi.c_src(...)` C sources in `{}`; re-run with `--backend=aot` (or default `--backend=auto`).",
+                    file
+                );
+                return ExitCode::from(1);
+            }
+        }
     }
 
     #[cfg(not(feature = "jit"))]
@@ -766,6 +799,22 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                 continue;
             }
             ExecBackend::Auto => {
+                if program_has_c_src(&prog) {
+                    eprintln!(
+                        "note: `{}` declares `@ffi.c_src(...)` companion C sources; running tests via `--backend=aot` to compile & link them.",
+                        pkg.display()
+                    );
+                    run_tests_via_aot(
+                        pkg,
+                        &prog,
+                        &report,
+                        &selected,
+                        check_leaks,
+                        &mut total_passed,
+                        &mut total_failed,
+                    );
+                    continue;
+                }
                 #[cfg(not(feature = "jit"))]
                 {
                     let mir_ok = prepare_mir_for_exec(&prog, &report)
@@ -796,7 +845,16 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                     continue;
                 }
             }
-            ExecBackend::Jit => {}
+            ExecBackend::Jit => {
+                if program_has_c_src(&prog) {
+                    eprintln!(
+                        "FAIL `{}`: `--backend=jit` cannot link companion `@ffi.c_src(...)` C sources; re-run with `--backend=aot` (or default `--backend=auto`).",
+                        pkg.display()
+                    );
+                    total_failed += selected.len();
+                    continue;
+                }
+            }
         }
 
         #[cfg(not(feature = "jit"))]

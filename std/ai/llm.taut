@@ -291,7 +291,15 @@ fn encode_step_internal(m LLM, tok_id Int, pos Int, compute_logits Bool) {
         } else {
             encode_quant_gemv(p, m.mmap_buf, lo.wgate, lo.wgate_ty, m.b_xn, m.b_gate, dff, d, 0)
             encode_quant_gemv(p, m.mmap_buf, lo.wup, lo.wup_ty, m.b_xn, m.b_up, dff, d, 0)
-            hal.ai_dispatch(p.swiglu_mul, b0=m.b_gate, b1=m.b_up, b2=m.b_gate, p0=dff, gx=hal.ai_ceil_div(dff, 256), tx=256)
+            hal.ai_dispatch(
+                p.swiglu_mul,
+                b0=m.b_gate,
+                b1=m.b_up,
+                b2=m.b_gate,
+                p0=dff,
+                gx=hal.ai_ceil_div(dff, 256),
+                tx=256
+            )
         }
         encode_quant_gemv(p, m.mmap_buf, lo.wdown, lo.wdown_ty, m.b_gate, m.b_x, d, dff, 1)
         l += 1
@@ -338,7 +346,17 @@ fn encode_prefill_mma(m LLM, n_prompt Int) {
     while l < len(m.layers) {
         let lo = m.layers[l]
         let kv_off = l * kv_layer_bytes
-        hal.ai_dispatch(p.rmsnorm_f16, b0=m.b_x, b1=m.mmap_buf, o1=lo.attn_norm, b2=m.b_xn, p0=d, f0=eps, gx=n_prompt, tx=256)
+        hal.ai_dispatch(
+            p.rmsnorm_f16,
+            b0=m.b_x,
+            b1=m.mmap_buf,
+            o1=lo.attn_norm,
+            b2=m.b_xn,
+            p0=d,
+            f0=eps,
+            gx=n_prompt,
+            tx=256
+        )
         encode_quant_mma_sk(p, m.mmap_buf, lo.wq, lo.wq_ty, m.b_xn, m.b_q, m.b_split, n_prompt, d, d, 0)
         encode_quant_mma_sk(p, m.mmap_buf, lo.wk, lo.wk_ty, m.b_xn, m.b_k, m.b_split, n_prompt, kv_dim, d, 0)
         encode_quant_mma_sk(p, m.mmap_buf, lo.wv, lo.wv_ty, m.b_xn, m.b_v, m.b_split, n_prompt, kv_dim, d, 0)
@@ -356,10 +374,28 @@ fn encode_prefill_mma(m LLM, n_prompt Int) {
             gx=hal.ai_ceil_div(n_prompt, 4), gy=nh, tx=128,
         )
         encode_quant_mma_sk(p, m.mmap_buf, lo.wo, lo.wo_ty, m.b_attn, m.b_x, m.b_split, n_prompt, d, d, 1)
-        hal.ai_dispatch(p.rmsnorm_f16, b0=m.b_x, b1=m.mmap_buf, o1=lo.ffn_norm, b2=m.b_xn, p0=d, f0=eps, gx=n_prompt, tx=256)
+        hal.ai_dispatch(
+            p.rmsnorm_f16,
+            b0=m.b_x,
+            b1=m.mmap_buf,
+            o1=lo.ffn_norm,
+            b2=m.b_xn,
+            p0=d,
+            f0=eps,
+            gx=n_prompt,
+            tx=256
+        )
         encode_quant_mma_sk(p, m.mmap_buf, lo.wgate, lo.wgate_ty, m.b_xn, m.b_gate, m.b_split, n_prompt, dff, d, 0)
         encode_quant_mma_sk(p, m.mmap_buf, lo.wup, lo.wup_ty, m.b_xn, m.b_up, m.b_split, n_prompt, dff, d, 0)
-        hal.ai_dispatch(p.swiglu_mul_f16, b0=m.b_gate, b1=m.b_up, b2=m.b_act_f16, p0=n_prompt * dff, gx=hal.ai_ceil_div(n_prompt * dff, 256), tx=256)
+        hal.ai_dispatch(
+            p.swiglu_mul_f16,
+            b0=m.b_gate,
+            b1=m.b_up,
+            b2=m.b_act_f16,
+            p0=n_prompt * dff,
+            gx=hal.ai_ceil_div(n_prompt * dff, 256),
+            tx=256
+        )
         encode_quant_mma_sk(p, m.mmap_buf, lo.wdown, lo.wdown_ty, m.b_act_f16, m.b_x, m.b_split, n_prompt, d, dff, 1)
         l += 1
     }

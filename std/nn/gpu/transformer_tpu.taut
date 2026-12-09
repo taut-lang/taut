@@ -482,7 +482,14 @@ module @taut_tpu_llama3_gqa_int8mxu {{
                                     buf_finish(out)
                                 }
 
-                                fn shlo_emit_unpack_2d(pfx Text, src Text, k Int, n Int, quant_bits Int, out_var Text) Text {
+                                fn shlo_emit_unpack_2d(
+                                    pfx Text,
+                                    src Text,
+                                    k Int,
+                                    n Int,
+                                    quant_bits Int,
+                                    out_var Text
+                                ) Text {
                                     let ks = text.from_int(k)
                                     let ns = text.from_int(n)
                                     if quant_bits == 4 {
@@ -647,7 +654,11 @@ module @taut_tpu_llama3_fused_unrolled {{
                                                         /// Emits a COMPLETE XLA-Fused Llama-3 Transformer Layer (`RMSNorm + Q/K/V + Causal Attention + Wo + Residual + RMSNorm + SwiGLU FFN + Wdown + Residual`)
                                                         /// in StableHLO MLIR! XLA fuses ALL elementwise + norm + SiLU ops directly into TPU VMEM around MXU matmuls!
                                                         /// Inputs: (%x[S, D], %n1[D], %wq[D, D], %wk[D, D], %wv[D, D], %wo[D, D], %n2[D], %wg[D, F], %wu[D, F], %wd[F, D]) -> tensor<SxDxbf16>
-                                                        pub fn shlo_llama3_block_bf16(seq Int where self > 0, d Int where self > 0, dff Int where self > 0) Text {
+                                                        pub fn shlo_llama3_block_bf16(
+                                                            seq Int where self > 0,
+                                                            d Int where self > 0,
+                                                            dff Int where self > 0
+                                                        ) Text {
                                                             let s = text.from_int(seq)
                                                             let ds = text.from_int(d)
                                                             let fs = text.from_int(dff)
@@ -737,7 +748,13 @@ module @taut_tpu_llama3_block {{
                                                         /// Emits a SINGLE-GRAPH ALL-N-LAYERS Fused Llama-3 StableHLO Module (`stablehlo.while` scan over stacked 3D weights)
                                                         /// — executes ALL 16 Transformer layers + Final RMSNorm inside ONE single `PJRT_LoadedExecutable_Execute` call
                                                         /// with ZERO intermediate Host<->TPU round-trips! Supports BOTH BF16 (`w8=false`) and W8A16 INT8 (`w8=true`)!
-                                                        pub fn shlo_llama3_full_model(n_layers Int where self > 0, seq Int where self > 0, d Int where self > 0, dff Int where self > 0, w8 Bool) Text {
+                                                        pub fn shlo_llama3_full_model(
+                                                            n_layers Int where self > 0,
+                                                            seq Int where self > 0,
+                                                            d Int where self > 0,
+                                                            dff Int where self > 0,
+                                                            w8 Bool
+                                                        ) Text {
                                                             let ls = text.from_int(n_layers)
                                                             let s = text.from_int(seq)
                                                             let ds = text.from_int(d)

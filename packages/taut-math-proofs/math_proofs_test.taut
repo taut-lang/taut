@@ -73,7 +73,16 @@ fn test_self_hosted_verified_proof_kernel_ref() {
     // 7. Full EUF Congruence Closure checker: x==y |- f(x)==f(y), but x==y !|- f(x)==g(y)
     // Nodes: 0=x, 1=y, 2=f(0), 3=f(1), 4=g(1)
     assert pkr.check_euf_congruence_unsat(5, [-1, -1, 0, 0, 1], [-1, -1, 0, 1, 1], [-1, -1, -1, -1, -1], [0], [1], 2, 3)
-    assert !pkr.check_euf_congruence_unsat(5, [-1, -1, 0, 0, 1], [-1, -1, 0, 1, 1], [-1, -1, -1, -1, -1], [0], [1], 2, 4)
+    assert !pkr.check_euf_congruence_unsat(
+        5,
+        [-1, -1, 0, 0, 1],
+        [-1, -1, 0, 1, 1],
+        [-1, -1, -1, -1, -1],
+        [0],
+        [1],
+        2,
+        4
+    )
 
     // 8. Full RUP multi-clause refutation checker:
     // Base clauses: (1), (-1, 2), (-2, 3), (-3) -> derived RUP lemma: ()

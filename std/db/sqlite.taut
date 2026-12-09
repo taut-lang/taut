@@ -11,10 +11,22 @@ extern "C" fn sqlite3_open(filename Ptr[UInt8], pp_db MutPtr[MutPtr[CVoid]]) CIn
 extern "C" fn sqlite3_close(db MutPtr[CVoid]) CInt
 
 @ffi.link("sqlite3")
-extern "C" fn sqlite3_exec(db MutPtr[CVoid], sql Ptr[UInt8], cb Ptr[CVoid], arg MutPtr[CVoid], err_out MutPtr[MutPtr[UInt8]]) CInt
+extern "C" fn sqlite3_exec(
+    db MutPtr[CVoid],
+    sql Ptr[UInt8],
+    cb Ptr[CVoid],
+    arg MutPtr[CVoid],
+    err_out MutPtr[MutPtr[UInt8]]
+) CInt
 
 @ffi.link("sqlite3")
-extern "C" fn sqlite3_prepare_v2(db MutPtr[CVoid], sql Ptr[UInt8], nbyte CInt, pp_stmt MutPtr[MutPtr[CVoid]], pz_tail MutPtr[Ptr[UInt8]]) CInt
+extern "C" fn sqlite3_prepare_v2(
+    db MutPtr[CVoid],
+    sql Ptr[UInt8],
+    nbyte CInt,
+    pp_stmt MutPtr[MutPtr[CVoid]],
+    pz_tail MutPtr[Ptr[UInt8]]
+) CInt
 
 @ffi.link("sqlite3")
 extern "C" fn sqlite3_step(stmt MutPtr[CVoid]) CInt

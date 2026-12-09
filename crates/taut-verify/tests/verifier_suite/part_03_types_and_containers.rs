@@ -2258,3 +2258,110 @@ pub fn caller_impure_unsupported(x Int) Int
         let report = check_program(&parse(src).unwrap());
         assert!(report.ok, "{:?}", report.diagnostics);
     }
+
+    #[test]
+    fn round5_b1_repr_int_enum_type_isolation_exhaustiveness_and_discriminant_validation() {
+        // Positive: integer-backed enum with explicit & auto-incrementing discriminants,
+        // exhaustive match, `as Int32` / `as Int` cast, List[Op], and exact `size_of` / `align_of`.
+        let ok_src = r#"
+import std.ffi
+
+@ffi.repr(Int32)
+pub enum Op {
+    Add = 10
+    Sub
+    Mul = 20
+    Div
+}
+
+@ffi.repr(UInt8)
+pub enum Flag {
+    Off = 0
+    On = 1
+    Sticky = 255
+}
+
+pub fn op_weight(op Op) Int {
+    match op {
+        Op.Add | Op.Sub => 1
+        Op.Mul => 2
+        Op.Div => 3
+    }
+}
+
+pub fn op_code(op Op) Int32 {
+    op as Int32
+}
+
+pub fn demo() Int {
+    let xs List[Op] = [Op.Add, Op.Sub, Op.Mul, Op.Div]
+    let f Flag = Flag.Sticky
+    let sz = (size_of[Op]() as Int) + (size_of[Flag]() as Int)
+    op_weight(xs[0]) + (op_code(Op.Div) as Int) + (f as Int) + sz
+}
+"#;
+        let rep = check_program(&parse(ok_src).expect("parse repr-int enum"));
+        assert!(rep.ok, "valid @ffi.repr(Int32) enum failed verify: {:?}", rep.diagnostics);
+
+        // Negative 1: Strong type isolation (cannot implicitly assign Op to Int32)
+        let bad_iso = r#"
+import std.ffi
+@ffi.repr(Int32)
+pub enum Op { Add = 10, Sub = 11 }
+pub fn bad() Int32 { Op.Add }
+"#;
+        let r = check_program(&parse(bad_iso).unwrap());
+        assert!(!r.ok && r.diagnostics.iter().any(|d| d.code == "E0205"), "expected E0205 type isolation: {:?}", r.diagnostics);
+
+        // Negative 2: Maranget exhaustiveness (missing Op.Mul)
+        let bad_exh = r#"
+import std.ffi
+@ffi.repr(Int32)
+pub enum Op { Add = 10, Sub = 11, Mul = 12 }
+pub fn bad(op Op) Int {
+    match op {
+        Op.Add => 1
+        Op.Sub => 2
+    }
+}
+"#;
+        let r = check_program(&parse(bad_exh).unwrap());
+        assert!(!r.ok && r.diagnostics.iter().any(|d| d.code == "E0301"), "expected E0301 non-exhaustive match: {:?}", r.diagnostics);
+
+        // Negative 3: Duplicate discriminant
+        let bad_dup = r#"
+import std.ffi
+@ffi.repr(Int32)
+pub enum Op { Add = 10, Sub, Clash = 11 }
+"#;
+        let r = check_program(&parse(bad_dup).unwrap());
+        assert!(!r.ok && r.diagnostics.iter().any(|d| d.code == "E0201" && d.message.contains("duplicate discriminant")), "expected E0201 duplicate discriminant: {:?}", r.diagnostics);
+
+        // Negative 4: Out-of-range discriminant for UInt8 (256)
+        let bad_range = r#"
+import std.ffi
+@ffi.repr(UInt8)
+pub enum Flag { High = 255, Overflow }
+"#;
+        let r = check_program(&parse(bad_range).unwrap());
+        assert!(!r.ok && r.diagnostics.iter().any(|d| d.code == "E0201" && d.message.contains("does not fit")), "expected E0201 out-of-range discriminant: {:?}", r.diagnostics);
+
+        // Negative 5: Payload variant rejected on @ffi.repr(Int32)
+        let bad_payload = r#"
+import std.ffi
+@ffi.repr(Int32)
+pub enum Op { Add = 1, Imm(Int32) }
+"#;
+        let r = check_program(&parse(bad_payload).unwrap());
+        assert!(!r.ok && r.diagnostics.iter().any(|d| d.code == "E0201" && d.message.contains("payload")), "expected E0201 payload variant rejection: {:?}", r.diagnostics);
+
+        // Negative 6: Soundness — cannot forge an enum via `x as Op` from arbitrary Int32
+        let bad_forge = r#"
+import std.ffi
+@ffi.repr(Int32)
+pub enum Op { Add = 10, Sub = 11 }
+pub fn bad(x Int32) Op { x as Op }
+"#;
+        let r = check_program(&parse(bad_forge).unwrap());
+        assert!(!r.ok && r.diagnostics.iter().any(|d| d.code == "E0205"), "expected E0205 rejecting Int32 as Op forge: {:?}", r.diagnostics);
+    }

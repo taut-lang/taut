@@ -161,7 +161,14 @@ impl Parser {
 
     pub(super) fn parse_bitor(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_bitxor()?;
-        while self.peek().kind == TokenKind::Pipe {
+        while self.peek().kind == TokenKind::Pipe
+            || (self.paren_depth > 0
+                && self.peek().kind == TokenKind::Newline
+                && self.peek_ahead_non_nl(0).kind == TokenKind::Pipe)
+        {
+            if self.peek().kind == TokenKind::Newline {
+                self.skip_newlines();
+            }
             self.bump();
             self.skip_newlines();
             let right = self.parse_bitxor()?;
@@ -1343,7 +1350,9 @@ impl Parser {
                     }
                     let arm_start = self.peek().span;
                     let mut patterns = vec![self.parse_pattern()?];
-                    while self.eat(&TokenKind::Pipe) {
+                    while self.eat_nl_before_binop(|k| *k == TokenKind::Pipe) {
+                        self.bump();
+                        self.skip_newlines();
                         patterns.push(self.parse_pattern()?);
                     }
                     let guard = if self.eat(&TokenKind::If) {
@@ -1372,39 +1381,47 @@ impl Parser {
             }
             TokenKind::LParen => {
                 self.bump();
-                self.skip_newlines();
-                if self.peek().kind == TokenKind::RParen {
-                    let end = self.bump().span;
-                    return Ok(Expr {
-                        kind: ExprKind::Tuple(Vec::new()),
-                        span: tok.span.merge(end),
-                     id: Default::default() });
-                }
-                let first = self.parse_expr()?;
-                if self.eat(&TokenKind::Comma) {
-                    let mut elems = vec![first];
-                    loop {
-                        self.skip_newlines();
-                        if self.peek().kind == TokenKind::RParen {
-                            let end = self.bump().span;
-                            return Ok(Expr {
-                                kind: ExprKind::Tuple(elems),
-                                span: tok.span.merge(end),
-                             id: Default::default() });
-                        }
-                        elems.push(self.parse_expr()?);
-                        if !self.eat(&TokenKind::Comma) {
-                            let end = self.expect(TokenKind::RParen)?.span;
-                            return Ok(Expr {
-                                kind: ExprKind::Tuple(elems),
-                                span: tok.span.merge(end),
-                             id: Default::default() });
-                        }
+                self.paren_depth += 1;
+                let res = (|| -> Result<Expr, ParseError> {
+                    self.skip_newlines();
+                    if self.peek().kind == TokenKind::RParen {
+                        let end = self.bump().span;
+                        return Ok(Expr {
+                            kind: ExprKind::Tuple(Vec::new()),
+                            span: tok.span.merge(end),
+                            id: Default::default(),
+                        });
                     }
-                } else {
-                    self.expect(TokenKind::RParen)?;
-                    Ok(first)
-                }
+                    let first = self.parse_expr()?;
+                    if self.eat(&TokenKind::Comma) {
+                        let mut elems = vec![first];
+                        loop {
+                            self.skip_newlines();
+                            if self.peek().kind == TokenKind::RParen {
+                                let end = self.bump().span;
+                                return Ok(Expr {
+                                    kind: ExprKind::Tuple(elems),
+                                    span: tok.span.merge(end),
+                                    id: Default::default(),
+                                });
+                            }
+                            elems.push(self.parse_expr()?);
+                            if !self.eat(&TokenKind::Comma) {
+                                let end = self.expect(TokenKind::RParen)?.span;
+                                return Ok(Expr {
+                                    kind: ExprKind::Tuple(elems),
+                                    span: tok.span.merge(end),
+                                    id: Default::default(),
+                                });
+                            }
+                        }
+                    } else {
+                        self.expect(TokenKind::RParen)?;
+                        Ok(first)
+                    }
+                })();
+                self.paren_depth -= 1;
+                res
             }
             TokenKind::LBracket => {
                 self.bump();
@@ -2303,6 +2320,7 @@ impl Parser {
                     tokens: inner_toks,
                     pos: 0,
                     no_struct_lit: false,
+                    paren_depth: 0,
                     recover: false,
                     errors: Vec::new(),
                 };

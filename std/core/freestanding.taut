@@ -73,7 +73,13 @@ pub pure fn ring_space(head types.NonNegative, tail types.NonNegative, cap types
 /// Zero-alloc push of one byte into a caller-owned static/stack ring buffer `buf[0..cap)`.
 /// Returns `true` and advances `tail` if space was available, or `false` if full.
 @mem.no_heap
-pub fn ring_push_u8(buf MutPtr[UInt8], cap types.Positive, head types.NonNegative, inout tail types.NonNegative, val types.ByteVal) Bool
+pub fn ring_push_u8(
+    buf MutPtr[UInt8],
+    cap types.Positive,
+    head types.NonNegative,
+    inout tail types.NonNegative,
+    val types.ByteVal
+) Bool
     requires head < cap && tail < cap
     ensures tail < cap
 {
@@ -121,7 +127,12 @@ pub pure fn arena_align_up(offset types.NonNegative, align types.Positive) types
 /// Attempts to carve `size` bytes aligned to `align` from a fixed arena of `capacity` bytes.
 /// On success, advances `cursor` and returns the aligned starting byte offset; returns `-1` on OOM.
 @mem.no_heap
-pub pure fn arena_alloc_offset(inout cursor types.NonNegative, capacity types.NonNegative, size types.NonNegative, align types.Positive) Int
+pub pure fn arena_alloc_offset(
+    inout cursor types.NonNegative,
+    capacity types.NonNegative,
+    size types.NonNegative,
+    align types.Positive
+) Int
     requires cursor <= capacity
     ensures cursor <= capacity && (result == -1 || (result >= 0 && result + size <= capacity))
 {

@@ -347,7 +347,11 @@ pure fn json_write_escaped(b builder.TextBuilder, s Text) {
     var i = 0
     while i < n {
         while i + 16 <= n {
-            let m = simd_bytes_cmpeq_mask16(s, i, 34) | simd_bytes_cmpeq_mask16(s, i, 92) | simd_bytes_cmplt_mask16(s, i, 32)
+            let m = simd_bytes_cmpeq_mask16(
+                s,
+                i,
+                34
+            ) | simd_bytes_cmpeq_mask16(s, i, 92) | simd_bytes_cmplt_mask16(s, i, 32)
             if m != 0 {
                 i += ctz(m)
                 break

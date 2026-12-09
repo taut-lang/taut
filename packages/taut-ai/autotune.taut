@@ -18,7 +18,12 @@ pub record TileConfig {
 }
 
 /// Computes shared-memory bytes required for double-buffered FP32 A[tm x tk] + B[tk x tn] tiles.
-pub pure fn tile_shared_bytes(tm types.Positive, tn types.Positive, tk types.Positive, elem_bytes types.Positive) types.Positive
+pub pure fn tile_shared_bytes(
+    tm types.Positive,
+    tn types.Positive,
+    tk types.Positive,
+    elem_bytes types.Positive
+) types.Positive
     ensures result == (tm * tk + tk * tn) * elem_bytes
 {
     (tm * tk + tk * tn) * elem_bytes

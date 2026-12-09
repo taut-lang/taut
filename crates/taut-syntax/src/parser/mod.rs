@@ -27,6 +27,7 @@ pub fn parse_with_file_id(src: &str, file_id: u32) -> Result<Program, ParseError
         tokens,
         pos: 0,
         no_struct_lit: false,
+        paren_depth: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -63,6 +64,7 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
         tokens,
         pos: 0,
         no_struct_lit: false,
+        paren_depth: 0,
         recover: true,
         errors: Vec::new(),
     };
@@ -98,6 +100,7 @@ pub fn parse_expr_str(src: &str, file_id: u32) -> Result<Expr, ParseError> {
         tokens,
         pos: 0,
         no_struct_lit: false,
+        paren_depth: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -111,6 +114,7 @@ pub fn parse_type_str(src: &str, file_id: u32) -> Result<TypeExpr, ParseError> {
         tokens,
         pos: 0,
         no_struct_lit: false,
+        paren_depth: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -135,6 +139,7 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     no_struct_lit: bool,
+    paren_depth: usize,
     recover: bool,
     errors: Vec<ParseError>,
 }
