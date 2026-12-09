@@ -6,6 +6,7 @@
 //! and returns exact `BitUnpackWitness`es certified via `KernelRule::BvBoundsUnsat`.
 
 use super::{L0Env, expr_var_name};
+use std::collections::BTreeMap;
 use taut_syntax::*;
 
 /// A single non-overlapping bitfield segment inside a packed non-negative 64-bit integer:
@@ -123,6 +124,124 @@ impl L0Env {
         self.extract_bit_pack_with_inline(expr, self_var, Some(inline_var))
     }
 
+    /// Evaluates a pure `let`-only block (as emitted by multi-statement hygienic `quote expr { let ...; ... }`
+    /// macros) into a cloned child `L0Env`, recording `local_lets` so any returned `BitPackSpec` can inline
+    /// out-of-scope hygienic locals back to caller-scope expressions.
+    pub(super) fn eval_let_block_for_bitpack<'a>(
+        &self,
+        blk: &'a Block,
+        self_var: Option<&str>,
+    ) -> Option<(L0Env, BTreeMap<String, Expr>, &'a Expr)> {
+        let tail = blk.tail.as_deref()?;
+        if blk.stmts.is_empty() || blk.stmts.len() > 24 {
+            return None;
+        }
+        let mut sub = self.clone();
+        let mut local_lets: BTreeMap<String, Expr> = BTreeMap::new();
+        for stmt in &blk.stmts {
+            let Stmt::Let { name, value, .. } = stmt else {
+                return None;
+            };
+            let abs = sub.eval_abs_int(value, self_var);
+            let bm = sub.eval_bit_mask(value, self_var);
+            let pack = sub
+                .extract_bit_pack(value, self_var)
+                .filter(|p| !p.mentions_var(name));
+            sub.remove_var_and_fields(name);
+            sub.set_int(name.clone(), abs);
+            if let Some((m, p)) = bm {
+                sub.set_bit_mask(name.clone(), m, p);
+            }
+            if let Some(pk) = pack {
+                sub.bit_pack_bindings.insert(name.clone(), pk);
+            }
+            let eq = Expr::new(
+                ExprKind::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr::new(ExprKind::Ident(name.clone()), value.span)),
+                    right: Box::new(value.clone()),
+                },
+                value.span,
+            );
+            sub.assume_expr(&eq, self_var);
+            let inlined_val = Self::substitute_block_locals(value, &local_lets, 0);
+            local_lets.insert(name.clone(), inlined_val);
+        }
+        Some((sub, local_lets, tail))
+    }
+
+    fn substitute_block_locals(
+        expr: &Expr,
+        locals: &BTreeMap<String, Expr>,
+        depth: usize,
+    ) -> Expr {
+        if depth > 16 || locals.is_empty() {
+            return expr.clone();
+        }
+        match &expr.kind {
+            ExprKind::Ident(v) => locals
+                .get(v)
+                .cloned()
+                .unwrap_or_else(|| expr.clone()),
+            ExprKind::Unary { op, expr: inner } => Expr::new(
+                ExprKind::Unary {
+                    op: *op,
+                    expr: Box::new(Self::substitute_block_locals(inner, locals, depth + 1)),
+                },
+                expr.span,
+            ),
+            ExprKind::Binary { op, left, right } => Expr::new(
+                ExprKind::Binary {
+                    op: *op,
+                    left: Box::new(Self::substitute_block_locals(left, locals, depth + 1)),
+                    right: Box::new(Self::substitute_block_locals(right, locals, depth + 1)),
+                },
+                expr.span,
+            ),
+            ExprKind::Cast { expr: inner, ty } => Expr::new(
+                ExprKind::Cast {
+                    expr: Box::new(Self::substitute_block_locals(inner, locals, depth + 1)),
+                    ty: ty.clone(),
+                },
+                expr.span,
+            ),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                let mut tb = then_block.clone();
+                if tb.stmts.is_empty()
+                    && let Some(t) = &tb.tail
+                {
+                    tb.tail = Some(Box::new(Self::substitute_block_locals(
+                        t,
+                        locals,
+                        depth + 1,
+                    )));
+                }
+                Expr::new(
+                    ExprKind::If {
+                        cond: Box::new(Self::substitute_block_locals(cond, locals, depth + 1)),
+                        then_block: tb,
+                        else_branch: else_branch
+                            .as_deref()
+                            .map(|e| Box::new(Self::substitute_block_locals(e, locals, depth + 1))),
+                    },
+                    expr.span,
+                )
+            }
+            ExprKind::Block(b) if b.stmts.is_empty() => {
+                if let Some(t) = &b.tail {
+                    Self::substitute_block_locals(t, locals, depth + 1)
+                } else {
+                    expr.clone()
+                }
+            }
+            _ => expr.clone(),
+        }
+    }
+
     fn extract_bit_pack_with_inline(
         &self,
         expr: &Expr,
@@ -130,6 +249,18 @@ impl L0Env {
         inline_var: Option<&str>,
     ) -> Option<BitPackSpec> {
         let expr = Self::unwrap_transparent_block(expr);
+        if let ExprKind::Block(blk) = &expr.kind
+            && !blk.stmts.is_empty()
+        {
+            let (sub, local_lets, tail) = self.eval_let_block_for_bitpack(blk, self_var)?;
+            let mut spec = sub.extract_bit_pack_with_inline(tail, self_var, inline_var)?;
+            for seg in &mut spec.segments {
+                if let Some(se) = &mut seg.expr {
+                    *se = Self::substitute_block_locals(se, &local_lets, 0);
+                }
+            }
+            return Some(spec);
+        }
         if let Some(v) = expr_var_name(expr, self_var)
             && let Some(spec) = self.bit_pack_bindings.get(&v)
         {
@@ -194,6 +325,36 @@ impl L0Env {
             return false;
         }
         let expr = Self::unwrap_transparent_block(expr);
+
+        // 0. Pure `let`-only hygienic macro block `{ let a = ...; tail }`.
+        if let ExprKind::Block(blk) = &expr.kind
+            && !blk.stmts.is_empty()
+        {
+            let Some((sub, local_lets, tail)) = self.eval_let_block_for_bitpack(blk, self_var)
+            else {
+                return false;
+            };
+            let mut sub_spec = BitPackSpec::default();
+            if sub.collect_bit_pack_segments(
+                tail,
+                self_var,
+                inline_var,
+                or_depth + 1,
+                alias_depth + 1,
+                &mut sub_spec,
+            ) {
+                for mut seg in sub_spec.segments {
+                    if let Some(se) = &mut seg.expr {
+                        *se = Self::substitute_block_locals(se, &local_lets, 0);
+                    }
+                    if !out.try_push(seg) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
 
         // 1. Recursive bitwise-OR flattening.
         if let ExprKind::Binary {

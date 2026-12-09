@@ -209,7 +209,7 @@ pub(crate) fn cmd_fmt(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        if let Err(e) = taut_syntax::parse(&src) {
+        if let Err(e) = taut_syntax::parse_with_file_id(&src, 0) {
             eprintln!("syntax error in `{}`: {}", file.display(), e);
             return ExitCode::from(1);
         }

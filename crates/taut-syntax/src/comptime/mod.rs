@@ -873,7 +873,7 @@ mod eval;
 mod expand;
 mod hygiene;
 
-pub use expand::{eval_comptime_in_fn, expand_comptime_and_macros};
+pub use expand::{eval_comptime_in_fn, expand_comptime_and_macros, expand_local_comptime_blocks};
 use eval::*;
 use expand::*;
 use hygiene::*;

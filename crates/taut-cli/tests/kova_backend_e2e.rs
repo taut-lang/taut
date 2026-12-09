@@ -327,3 +327,143 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_round5_a1_check_test_a2_comptime_a3_fmt_const_range_a4_qualified_variant_aot() {
+    let dir = std::env::temp_dir().join(format!("taut_round5_cli_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("interp")).unwrap();
+    fs::create_dir_all(dir.join("pack")).unwrap();
+    fs::write(
+        dir.join("taut.toml"),
+        "[package]\nname = \"round5_cli\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("pack/consts.taut"),
+        r#"pub const M_FADD Int32 = 10i32
+pub const M_FTRUNC Int32 = 15i32
+
+comptime fn gen_helpers() Any {
+    quote items {
+        pub pure fn ct_double(x Int) Int {
+            x * 2
+        }
+    }
+}
+
+comptime { gen_helpers() }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("interp/eval.taut"),
+        r#"pub enum EvalOutcome {
+    Returned(Int)
+    Trapped(Int)
+}
+
+pub fn eval_val(x Int) EvalOutcome {
+    if x >= 0 {
+        EvalOutcome.Returned(x)
+    } else {
+        EvalOutcome.Trapped(-x)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let main_path = dir.join("main.taut");
+    fs::write(
+        &main_path,
+        r#"import pack
+import interp
+
+pub fn classify(op Int32) Int {
+    match op {
+        pack.M_FADD..=pack.M_FTRUNC => 1
+        _ => 0
+    }
+}
+
+pub fn run_eval(x Int) Int {
+    match interp.eval_val(x) {
+        interp.Returned(v) => pack.ct_double(v)
+        interp.Trapped(code) => -code
+    }
+}
+
+pub fn main() Int {
+    classify(12i32) + run_eval(21)
+}
+"#,
+    )
+    .unwrap();
+    let bad_test_path = dir.join("broken_test.taut");
+    fs::write(
+        &bad_test_path,
+        "@test\nfn bad_test() {\n    assert nonexistent_symbol_xyz() == 1\n}\n",
+    )
+    .unwrap();
+
+    // A3: `taut fmt --check main.taut` must accept cross-module ConstRange (`pack.M_FADD..=pack.M_FTRUNC`)!
+    let fmt_out = Command::new(taut_bin())
+        .args(["fmt", "--check", main_path.to_str().unwrap()])
+        .output()
+        .expect("taut fmt --check");
+    assert!(
+        fmt_out.status.success(),
+        "A3: taut fmt --check failed on cross-module ConstRange:\n{}\n{}",
+        String::from_utf8_lossy(&fmt_out.stdout),
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    // A1: `taut check broken_test.taut` inside a `taut.toml` package MUST fail closed (never silently skip!).
+    let check_bad = Command::new(taut_bin())
+        .args(["check", bad_test_path.to_str().unwrap()])
+        .output()
+        .expect("taut check broken_test.taut");
+    assert!(
+        !check_bad.status.success(),
+        "A1: taut check broken_test.taut MUST NOT fail open!\n{}\n{}",
+        String::from_utf8_lossy(&check_bad.stdout),
+        String::from_utf8_lossy(&check_bad.stderr)
+    );
+    // Also `taut check <dir> --tests` must fail closed on `broken_test.taut`!
+    let check_dir_tests = Command::new(taut_bin())
+        .args(["check", dir.to_str().unwrap(), "--tests"])
+        .output()
+        .expect("taut check --tests");
+    assert!(
+        !check_dir_tests.status.success(),
+        "A1: taut check --tests MUST check *_test.taut files!"
+    );
+
+    // Remove broken test file so production + AOT run cleanly.
+    let _ = fs::remove_file(&bad_test_path);
+
+    // A2 + A4: cross-module comptime-generated `pack.ct_double` + module-qualified `interp.Returned(v)`
+    // must verify and run identically in BOTH JIT and LLVM AOT!
+    for backend in ["jit", "aot"] {
+        let run_out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, main_path.to_str().unwrap()])
+            .output()
+            .expect("taut run");
+        assert!(
+            run_out.status.success(),
+            "A2/A4 failed on --backend {}:\n{}\n{}",
+            backend,
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run_out.stdout);
+        assert!(
+            stdout.contains("main() => 43"),
+            "backend={} unexpected stdout:\n{}",
+            backend,
+            stdout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -2054,3 +2054,86 @@ pub pure fn bad_b_cond_shift(cond Cond4, rel_insts Int) UInt32
             "wrong shift `>> 6` vs `<< 5` in masked RHS ensures MUST fail closed!"
         );
     }
+
+    #[test]
+    fn round5_a5_multistmt_hygienic_quote_expr_macro_penetrates_l0fast_bitpack() {
+        let pos_src = r#"
+type Reg5 = Int where self >= 0 && self <= 31
+type Cond4 = Int where self >= 0 && self <= 15
+
+macro a64_fp3_multi(is_f64, c64, c32, rd, rn, rm) {
+    quote expr {
+        let base = if is_f64 { c64 } else { c32 }
+        let hi = rm << 16
+        let mid = rn << 5
+        (base | hi | mid | rd) as UInt32
+    }
+}
+
+macro a64_bcond_multi(cond, rel) {
+    quote expr {
+        let imm19 = rel & 524287
+        let shifted = imm19 << 5
+        (0x54000000 | shifted | cond) as UInt32
+    }
+}
+
+pub pure fn enc_fp_add_macro(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
+    ensures (((result as Int) >> 16) & 31) == rm
+    ensures (((result as Int) >> 5) & 31) == rn
+    ensures ((result as Int) & 31) == rd
+{
+    a64_fp3_multi!(is_f64, 0x1e602800, 0x1e202800, rd, rn, rm)
+}
+
+pub pure fn enc_b_cond_macro(cond Cond4, rel_insts Int) UInt32
+    requires rel_insts >= -262144 && rel_insts <= 262143
+    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result as Int) & 15) == cond
+{
+    a64_bcond_multi!(cond, rel_insts)
+}
+"#;
+        let prog = parse(pos_src).expect("parse multistmt quote expr macro");
+        let rep = taut_verify::checker::check_program_with_options(&prog, true, true);
+        assert!(
+            rep.ok,
+            "multi-statement hygienic quote expr macro must verify cleanly: {:?}",
+            rep.diagnostics
+        );
+        let non_l0: Vec<_> = rep
+            .proofs
+            .iter()
+            .filter(|p| p.tier != ProofTier::L0Fast)
+            .collect();
+        assert!(
+            non_l0.is_empty(),
+            "multi-statement quote expr macro MUST discharge 100% in L0Fast (0 Z3), got: {:?}",
+            non_l0
+        );
+
+        // Soundness negative control: overlapping opcode bit inside macro block MUST fail closed!
+        let neg_src = r#"
+type Reg5 = Int where self >= 0 && self <= 31
+macro bad_macro(is_f64, rd, rn) {
+    quote expr {
+        let base = if is_f64 { 0x1e602800 } else { 0x1e202801 }
+        (base | (rn << 5) | rd) as UInt32
+    }
+}
+pub pure fn enc_bad(is_f64 Bool, rd Reg5, rn Reg5) UInt32
+    ensures ((result as Int) & 31) == rd
+{
+    bad_macro!(is_f64, rd, rn)
+}
+"#;
+        let rep_neg = taut_verify::checker::check_program_with_options(
+            &parse(neg_src).expect("parse neg macro"),
+            true,
+            true,
+        );
+        assert!(
+            !rep_neg.ok,
+            "overlapping opcode inside multi-statement macro MUST NOT falsely verify!"
+        );
+    }
