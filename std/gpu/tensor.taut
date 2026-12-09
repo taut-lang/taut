@@ -1034,7 +1034,12 @@ pub pure fn tg_ragged_matmul[DType](a Tensor2D[DType], b Tensor2D[DType], valid_
 }
 
 /// Dense floating-point CPU reference for Structured Block-Sparse MatMul.
-pub pure fn tg_block_sparse_matmul[DType](a Tensor2D[DType], b Tensor2D[DType], density_pct Int, block_size Int) Tensor2D[DType]
+pub pure fn tg_block_sparse_matmul[DType](
+    a Tensor2D[DType],
+    b Tensor2D[DType],
+    density_pct Int,
+    block_size Int
+) Tensor2D[DType]
     requires a.cols == b.rows && len(a.data) == a.rows * a.cols && len(b.data) == b.rows * b.cols
     ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
 {

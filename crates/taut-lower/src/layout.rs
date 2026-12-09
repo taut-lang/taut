@@ -174,14 +174,18 @@ impl LayoutTable {
                 _ => None,
             })
             .collect();
-        let enum_names: BTreeSet<String> = program
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Enum(e) => Some(e.name.clone()),
-                _ => None,
-            })
-            .collect();
+        let mut enum_names: BTreeSet<String> = BTreeSet::new();
+        for item in &program.items {
+            if let Item::Enum(e) = item {
+                if e.type_params.is_empty()
+                    && let Some(repr_ty) = taut_syntax::layout::explicit_int_repr_attr(&e.attrs)
+                {
+                    alias_bases.insert(e.name.clone(), repr_ty);
+                } else {
+                    enum_names.insert(e.name.clone());
+                }
+            }
+        }
 
         let mut records: BTreeMap<String, RecordLayout> = BTreeMap::new();
         let mut field_to_idx: BTreeMap<String, usize> = BTreeMap::new();
@@ -277,6 +281,11 @@ impl LayoutTable {
                     extern_fns.insert(ef.name.clone(), ef.clone());
                 }
                 Item::Enum(e) => {
+                    if e.type_params.is_empty()
+                        && taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some()
+                    {
+                        continue;
+                    }
                     for v in &e.variants {
                         let payload_tys: Vec<TypeExpr> =
                             v.fields.iter().map(|f| f.ty.clone()).collect();

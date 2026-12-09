@@ -341,7 +341,13 @@ pub fn serve_main() Int {
                         send_http(cfd, 200, "OK", "application/json", resp)
                     }
                 } else {
-                    send_http(cfd, 404, "Not Found", "application/json", json.to_json_string(ServerErrDto { error = "not found" }))
+                    send_http(
+                        cfd,
+                        404,
+                        "Not Found",
+                        "application/json",
+                        json.to_json_string(ServerErrDto { error = "not found" })
+                    )
                 }
                 net_close(cfd)
             }

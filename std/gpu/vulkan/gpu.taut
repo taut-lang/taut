@@ -17,7 +17,16 @@ extern "C" {
     fn tn_vk_buf_read(handle Int, dst_ptr Ptr[UInt8], byte_len Int) Int
     fn tn_vk_buf_free(handle Int) Int
     fn tn_vk_pipe_create(spv_ptr Ptr[UInt8], spv_bytes Int, n_bindings Int, push_bytes Int) Int
-    fn tn_vk_pipe_dispatch(pipe_h Int, bufs_ptr Ptr[UInt8], n_bufs Int, push_ptr Ptr[UInt8], push_bytes Int, gx Int, gy Int, gz Int) Int
+    fn tn_vk_pipe_dispatch(
+        pipe_h Int,
+        bufs_ptr Ptr[UInt8],
+        n_bufs Int,
+        push_ptr Ptr[UInt8],
+        push_bytes Int,
+        gx Int,
+        gy Int,
+        gz Int
+    ) Int
     fn tn_vk_pipe_free(pipe_h Int) Int
     fn tn_vk_self_test() Int
 }

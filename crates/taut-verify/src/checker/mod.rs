@@ -1651,6 +1651,21 @@ impl CheckerCtx {
                             self.check_type_bounds(&f.ty, f.span);
                         }
                     }
+                    let has_int_repr = taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some();
+                    let has_explicit_disc = e.variants.iter().any(|v| v.discriminant.is_some());
+                    if has_int_repr || has_explicit_disc {
+                        if let Err(msg) = taut_syntax::layout::enum_variant_discriminants(e) {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0201".into(),
+                                message: msg,
+                                span: e.span,
+                                notes: vec![
+                                    "enums with `@ffi.repr(<IntTy>)` or explicit `= N` discriminants must have unit-only variants with distinct in-range discriminants".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
                     self.cur_type_params = prev_tp;
                     self.cur_type_param_bounds = prev_bounds;
                     self.cur_file_id = prev_fid;

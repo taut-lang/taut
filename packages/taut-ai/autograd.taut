@@ -48,7 +48,12 @@ pub pure fn device_tensor_zeros(rows types.Positive, cols types.Positive, backen
     }
 }
 
-pub pure fn device_tensor_from(rows types.Positive, cols types.Positive, backend DeviceBackend, data List[Float]) DeviceTensor
+pub pure fn device_tensor_from(
+    rows types.Positive,
+    cols types.Positive,
+    backend DeviceBackend,
+    data List[Float]
+) DeviceTensor
     requires len(data) == rows * cols
     ensures result.rows == rows && result.cols == cols && len(result.data) == rows * cols
 {

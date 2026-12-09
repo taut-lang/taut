@@ -236,7 +236,14 @@ impl TpuExecutable {
         TpuBuffer { handle = oh, n_elems = out_elems, dtype = out_dtype }
     }
 
-    pub fn run_pipelined(inout self, in_handles List[Int], chain_arg_idx Int, iters Int, out_elems Int, out_dtype Int) TpuBuffer {
+    pub fn run_pipelined(
+        inout self,
+        in_handles List[Int],
+        chain_arg_idx Int,
+        iters Int,
+        out_elems Int,
+        out_dtype Int
+    ) TpuBuffer {
         let oh = unsafe { tn_tpu_exec_pipelined(self.handle, list_data_ptr(in_handles), len(in_handles), chain_arg_idx, iters) }
         TpuBuffer { handle = oh, n_elems = out_elems, dtype = out_dtype }
     }

@@ -412,7 +412,12 @@ impl ops.Drop for TlsStream {
 }
 
 /// Performs a complete HTTP/1.1 GET over TLS using `ctx` and optional SNI hostname.
-pub fn https_get_with_context(ctx TlsContext, host_port Text, sni_host Text, target Text) Result[http.HttpResponse, Text] {
+pub fn https_get_with_context(
+    ctx TlsContext,
+    host_port Text,
+    sni_host Text,
+    target Text
+) Result[http.HttpResponse, Text] {
     let fd = net_tcp_connect(host_port)
     if fd < 0 {
         return Err("TCP connect failed: " ++ host_port)

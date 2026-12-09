@@ -10,7 +10,15 @@ extern "C" {
     fn tn_linear_relu_last() Int
     fn tn_linear_relu_record(value Int) Int
     fn tn_linear_backend_status() Int
-    fn tn_linear_graph_run(a Ptr[UInt8], w Ptr[UInt8], b Ptr[UInt8], w2 Ptr[UInt8], b2 Ptr[UInt8], out Ptr[UInt8], geometry Ptr[UInt8]) Int
+    fn tn_linear_graph_run(
+        a Ptr[UInt8],
+        w Ptr[UInt8],
+        b Ptr[UInt8],
+        w2 Ptr[UInt8],
+        b2 Ptr[UInt8],
+        out Ptr[UInt8],
+        geometry Ptr[UInt8]
+    ) Int
 }
 
 pub enum FallbackPolicy { AllowCpuFallback, RequireGpu, CpuOnly }
@@ -64,7 +72,15 @@ fn graph_transport(xs List[Float32]) List[Float] {
     data
 }
 
-fn graph_try(a tensor.Tensor2D, w tensor.Tensor2D, b tensor.Tensor2D, w2 tensor.Tensor2D, b2 tensor.Tensor2D, second Bool, policy FallbackPolicy) Result[GraphExecution, Int] {
+fn graph_try(
+    a tensor.Tensor2D,
+    w tensor.Tensor2D,
+    b tensor.Tensor2D,
+    w2 tensor.Tensor2D,
+    b2 tensor.Tensor2D,
+    second Bool,
+    policy FallbackPolicy
+) Result[GraphExecution, Int] {
     if a.rows < 1 || a.rows > 4096 || a.cols < 1 || a.cols > 4096 || w.cols < 1 || w.cols > 4096 ||
     w.rows != a.cols || (b.rows != 1 && b.rows != a.rows) || b.cols != w.cols { return Err(-7) }
     if len(a.data) != a.rows*a.cols || len(w.data) != w.rows*w.cols || len(b.data) != b.rows*b.cols { return Err(-7) }
@@ -111,7 +127,12 @@ fn graph_error(status Int) Text {
     graph_trace(status).fallback_reason
 }
 
-pub fn gpu_run_linear_relu(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Tensor2D, policy FallbackPolicy) Result[GraphExecution, Text]
+pub fn gpu_run_linear_relu(
+    a tensor.Tensor2D,
+    w tensor.Tensor2D,
+    bias tensor.Tensor2D,
+    policy FallbackPolicy
+) Result[GraphExecution, Text]
     requires a.rows <= 4096 && a.cols <= 4096 && w.cols <= 4096
     requires a.cols == w.rows && (bias.rows == 1 || bias.rows == a.rows) && bias.cols == w.cols
     requires len(a.data) == a.rows * a.cols && len(w.data) == w.rows * w.cols
@@ -146,7 +167,14 @@ pub fn gpu_auto_linear_relu(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Te
     }
 }
 
-pub fn gpu_run_mlp(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Tensor2D, w2 tensor.Tensor2D, bias2 tensor.Tensor2D, policy FallbackPolicy) Result[GraphExecution, Text]
+pub fn gpu_run_mlp(
+    a tensor.Tensor2D,
+    w tensor.Tensor2D,
+    bias tensor.Tensor2D,
+    w2 tensor.Tensor2D,
+    bias2 tensor.Tensor2D,
+    policy FallbackPolicy
+) Result[GraphExecution, Text]
     requires a.rows <= 4096 && a.cols <= 4096 && w.cols <= 4096
     requires a.cols == w.rows && (bias.rows == 1 || bias.rows == a.rows) && bias.cols == w.cols
     requires len(a.data) == a.rows * a.cols && len(w.data) == w.rows * w.cols
@@ -170,7 +198,13 @@ pub fn gpu_run_mlp(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Tensor2D, w
     }
 }
 
-pub fn gpu_auto_mlp(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Tensor2D, w2 tensor.Tensor2D, bias2 tensor.Tensor2D) tensor.Tensor2D
+pub fn gpu_auto_mlp(
+    a tensor.Tensor2D,
+    w tensor.Tensor2D,
+    bias tensor.Tensor2D,
+    w2 tensor.Tensor2D,
+    bias2 tensor.Tensor2D
+) tensor.Tensor2D
     requires a.rows <= 4096 && a.cols <= 4096 && w.cols <= 4096
     requires a.cols == w.rows && (bias.rows == 1 || bias.rows == a.rows) && bias.cols == w.cols
     requires len(a.data) == a.rows * a.cols && len(w.data) == w.rows * w.cols

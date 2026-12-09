@@ -1355,7 +1355,15 @@ impl CheckerCtx {
                 );
                 let src_ty = self.resolve_base_type(&self.infer_expr_type(inner, var_types));
                 let dst_ty = self.resolve_base_type(ty);
+                let src_is_repr_int_enum = matches!(
+                    &src_ty,
+                    TypeExpr::Named { name, .. }
+                        if self.enums.get(name).is_some_and(|e| {
+                            taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some()
+                        })
+                );
                 let src_ok = self.scalar_kind_of_ty(&src_ty).is_some()
+                    || src_is_repr_int_enum
                     || matches!(&src_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.bitfields.contains_key(name));
                 let dst_ok = self.scalar_kind_of_ty(&dst_ty).is_some()
                     || matches!(&dst_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.bitfields.contains_key(name));

@@ -1225,17 +1225,51 @@ impl Parser {
                     }
                 }
             }
+            let mut discriminant: Option<i64> = None;
+            let mut disc_end: Option<Span> = None;
+            if fields.is_empty() && self.eat(&TokenKind::Eq) {
+                let neg = self.eat(&TokenKind::Minus);
+                let tok = self.bump();
+                match tok.kind {
+                    TokenKind::Int(n) => {
+                        let val = if neg {
+                            n.checked_neg().ok_or_else(|| ParseError {
+                                message: "integer overflow in enum variant discriminant".into(),
+                                span: tok.span,
+                            })?
+                        } else {
+                            n
+                        };
+                        discriminant = Some(val);
+                        disc_end = Some(tok.span);
+                    }
+                    other => {
+                        return Err(ParseError {
+                            message: format!(
+                                "expected integer literal discriminant after `=`, found {:?}",
+                                other
+                            ),
+                            span: tok.span,
+                        });
+                    }
+                }
+            }
             let predicate = if self.peek_non_nl().kind == TokenKind::Where {
                 self.eat(&TokenKind::Where);
                 Some(self.parse_expr()?)
             } else {
                 None
             };
-            let vend = predicate.as_ref().map(|e| e.span).unwrap_or(vstart);
+            let vend = predicate
+                .as_ref()
+                .map(|e| e.span)
+                .or(disc_end)
+                .unwrap_or(vstart);
             variants.push(VariantDecl {
                 name: vname,
                 fields,
                 predicate,
+                discriminant,
                 span: vstart.merge(vend),
             });
             self.eat_sep();

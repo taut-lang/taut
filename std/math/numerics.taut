@@ -90,22 +90,30 @@ pub pure fn promote_dtype(a DTypeKind, b DTypeKind) Result[DTypeKind, Text] {
         // Unsigned integer lattice
         (UInt8D, UInt16D) | (UInt16D, UInt8D) => Ok(UInt16D)
         (UInt8D, UInt32D) | (UInt32D, UInt8D) | (UInt16D, UInt32D) | (UInt32D, UInt16D) => Ok(UInt32D)
-        (UInt8D, UInt64D) | (UInt64D, UInt8D) | (UInt16D, UInt64D) | (UInt64D, UInt16D) | (UInt32D, UInt64D) | (UInt64D, UInt32D) => Ok(UInt64D)
+        (UInt8D, UInt64D) | (UInt64D, UInt8D) | (UInt16D, UInt64D) | (UInt64D, UInt16D) | (UInt32D, UInt64D)
+            | (UInt64D, UInt32D) => Ok(UInt64D)
 
         // Signed + narrower unsigned -> next wider signed integer
         (UInt8D, Int8D) | (Int8D, UInt8D) | (UInt8D, Int16D) | (Int16D, UInt8D) => Ok(Int16D)
-        (UInt8D, Int32D) | (Int32D, UInt8D) | (UInt16D, Int8D) | (Int8D, UInt16D) | (UInt16D, Int16D) | (Int16D, UInt16D) | (UInt16D, Int32D) | (Int32D, UInt16D) => Ok(Int32D)
-        (UInt8D, Int64D) | (Int64D, UInt8D) | (UInt16D, Int64D) | (Int64D, UInt16D) | (UInt32D, Int8D) | (Int8D, UInt32D) | (UInt32D, Int16D) | (Int16D, UInt32D) | (UInt32D, Int32D) | (Int32D, UInt32D) | (UInt32D, Int64D) | (Int64D, UInt32D) => Ok(Int64D)
+        (UInt8D, Int32D) | (Int32D, UInt8D) | (UInt16D, Int8D) | (Int8D, UInt16D) | (UInt16D, Int16D)
+            | (Int16D, UInt16D) | (UInt16D, Int32D) | (Int32D, UInt16D) => Ok(Int32D)
+        (UInt8D, Int64D) | (Int64D, UInt8D) | (UInt16D, Int64D) | (Int64D, UInt16D) | (UInt32D, Int8D)
+            | (Int8D, UInt32D) | (UInt32D, Int16D) | (Int16D, UInt32D) | (UInt32D, Int32D) | (Int32D, UInt32D)
+            | (UInt32D, Int64D) | (Int64D, UInt32D) => Ok(Int64D)
 
         // Floating-point lattice (BF16 + FP16 promotes cleanly to Float32 so neither mantissa nor exponent range is lost)
         (Float16D, BFloat16D) | (BFloat16D, Float16D) => Ok(Float32D)
         (Float16D, Float32D) | (Float32D, Float16D) | (BFloat16D, Float32D) | (Float32D, BFloat16D) => Ok(Float32D)
-        (Float16D, Float64D) | (Float64D, Float16D) | (BFloat16D, Float64D) | (Float64D, BFloat16D) | (Float32D, Float64D) | (Float64D, Float32D) => Ok(Float64D)
+        (Float16D, Float64D) | (Float64D, Float16D) | (BFloat16D, Float64D) | (Float64D, BFloat16D)
+            | (Float32D, Float64D) | (Float64D, Float32D) => Ok(Float64D)
 
         // Narrow exact integers + float
         (Int8D, Float16D) | (Float16D, Int8D) | (UInt8D, Float16D) | (Float16D, UInt8D) => Ok(Float16D)
-        (Int8D, Float32D) | (Float32D, Int8D) | (UInt8D, Float32D) | (Float32D, UInt8D) | (Int16D, Float32D) | (Float32D, Int16D) | (UInt16D, Float32D) | (Float32D, UInt16D) => Ok(Float32D)
-        (Int8D, Float64D) | (Float64D, Int8D) | (UInt8D, Float64D) | (Float64D, UInt8D) | (Int16D, Float64D) | (Float64D, Int16D) | (UInt16D, Float64D) | (Float64D, UInt16D) | (Int32D, Float64D) | (Float64D, Int32D) | (UInt32D, Float64D) | (Float64D, UInt32D) => Ok(Float64D)
+        (Int8D, Float32D) | (Float32D, Int8D) | (UInt8D, Float32D) | (Float32D, UInt8D) | (Int16D, Float32D)
+            | (Float32D, Int16D) | (UInt16D, Float32D) | (Float32D, UInt16D) => Ok(Float32D)
+        (Int8D, Float64D) | (Float64D, Int8D) | (UInt8D, Float64D) | (Float64D, UInt8D) | (Int16D, Float64D)
+            | (Float64D, Int16D) | (UInt16D, Float64D) | (Float64D, UInt16D) | (Int32D, Float64D) | (Float64D, Int32D)
+            | (UInt32D, Float64D) | (Float64D, UInt32D) => Ok(Float64D)
 
         _ => Err("ambiguous or lossy dtype promotion between " ++ dtype_name(a) ++ " and " ++ dtype_name(b) ++ "; insert an explicit cast")
     }

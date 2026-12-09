@@ -112,7 +112,15 @@ pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[Out
         let v5 = x[b0 + 1280]
         let v6 = x[b0 + 1536]
         let v7 = x[b0 + 1792]
-        let ss = gpu_fma(v0, v0, gpu_fma(v1, v1, gpu_fma(v2, v2, gpu_fma(v3, v3, gpu_fma(v4, v4, gpu_fma(v5, v5, gpu_fma(v6, v6, v7 * v7)))))))
+        let ss = gpu_fma(
+            v0,
+            v0,
+            gpu_fma(
+                v1,
+                v1,
+                gpu_fma(v2, v2, gpu_fma(v3, v3, gpu_fma(v4, v4, gpu_fma(v5, v5, gpu_fma(v6, v6, v7 * v7)))))
+            )
+        )
         let inv = gpu_rsqrt(wg_simd_sum_256(sh, ss) * 0.00048828125f32 + p.f0)
         out[b0] = (v0 * inv * w[tid]) as OutT
         out[b0 + 256] = (v1 * inv * w[tid + 256]) as OutT
@@ -1293,8 +1301,16 @@ pub fn k_q6_k_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
 
                 j += 1
             }
-            let bs0 = gpu_fma(s00, p00 as Float32, gpu_fma(s02, p02 as Float32, gpu_fma(s04, p04 as Float32, s06 * (p06 as Float32))))
-            let bs1 = gpu_fma(s10, p10 as Float32, gpu_fma(s12, p12 as Float32, gpu_fma(s14, p14 as Float32, s16 * (p16 as Float32))))
+            let bs0 = gpu_fma(
+                s00,
+                p00 as Float32,
+                gpu_fma(s02, p02 as Float32, gpu_fma(s04, p04 as Float32, s06 * (p06 as Float32)))
+            )
+            let bs1 = gpu_fma(
+                s10,
+                p10 as Float32,
+                gpu_fma(s12, p12 as Float32, gpu_fma(s14, p14 as Float32, s16 * (p16 as Float32)))
+            )
             a0 = gpu_fma(d0, bs0, a0)
             a1 = gpu_fma(d1, bs1, a1)
             b += 4

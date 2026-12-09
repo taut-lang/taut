@@ -1929,4 +1929,104 @@ pub fn main() Int {
             stdout
         );
     }
+
+    #[test]
+    fn round5_b1_repr_int_enum_zero_alloc_pod_and_llvm_switch() {
+        let src = r#"
+import std.ffi
+
+@ffi.repr(Int32)
+pub enum Op {
+    Add = 10
+    Sub
+    Mul = 20
+    Div
+}
+
+@ffi.repr(UInt8)
+pub enum Flag {
+    Off = 0
+    On = 1
+    Sticky = 250
+}
+
+pub fn eval_op(op Op) Int {
+    match op {
+        Op.Add | Op.Sub => 100
+        Op.Mul => 200
+        Op.Div => 300
+    }
+}
+
+pub fn make_op(i Int) Op {
+    match i % 4 {
+        0 => Op.Add
+        1 => Op.Sub
+        2 => Op.Mul
+        _ => Op.Div
+    }
+}
+
+pub fn main() Int {
+    var acc = 0
+    var i = 0
+    while i < 1000 {
+        let op = make_op(i)
+        acc = acc + eval_op(op) + (op as Int)
+        i += 1
+    }
+    let f = Flag.Sticky
+    let sz = (size_of[Op]() as Int) * 10 + (size_of[Flag]() as Int)
+    acc + (f as Int) + sz
+}
+"#;
+        let prog = parse(src).expect("parse @ffi.repr(Int32) enum test");
+        let rep = taut_verify::checker::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        // Per 4-cycle:
+        //   eval_op: 100 + 100 + 200 + 300 = 700
+        //   op as Int: 10 + 11 + 20 + 21 = 62
+        //   total per 4-cycle = 762 -> 250 * 762 = 190500
+        // + Flag.Sticky (250) + (4 * 10 + 1 = 41) = 190791
+        let expected = 190791;
+
+        // 1. JIT must allocate ZERO heap objects (pure scalar i32/u8)!
+        let _lock = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = JitProgram::compile(&prog).expect("JIT compile repr-int enum");
+        perceus::reset_stats();
+        let jit_res = jit.call_0("main").expect("JIT run main");
+        let st = perceus::snapshot_stats();
+        assert_eq!(jit_res, expected, "unexpected JIT result for @ffi.repr(Int32) enum");
+        assert_eq!(
+            st.total_allocs, 0,
+            "@ffi.repr(Int32) enum MUST have 0 heap allocations, got {}",
+            st.total_allocs
+        );
+        assert_eq!(st.live_objects, 0, "JIT live objects must be 0");
+
+        // 2. LLVM IR must emit direct `switch i64` jump tables WITHOUT any `@__tn_rc_tag`!
+        let ir = taut_llvm::llvm_aot::emit_llvm_ir(&prog).expect("emit LLVM IR");
+        assert!(
+            ir.contains("switch i64 "),
+            "expected LLVM `switch i64` jump table for @ffi.repr(Int32) enum match"
+        );
+        assert!(
+            !ir.contains("@__tn_rc_tag"),
+            "scalar @ffi.repr(Int32) enum must NOT emit boxed `@__tn_rc_tag` lookup"
+        );
+        let pid = std::process::id();
+        let bin = std::env::temp_dir().join(format!("taut_repr_int_enum_{}", pid));
+        let opts = taut_llvm::llvm_aot::BuildOptions {
+            opt_level: "O0".into(),
+            ..Default::default()
+        };
+        let (_a, out) = taut_llvm::llvm_aot::compile_and_run_for_test(&prog, &bin, &opts).unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains(&format!("main() => {}", expected)),
+            "LLVM AOT @ffi.repr(Int32) enum mismatch: {}",
+            stdout
+        );
+    }
 }

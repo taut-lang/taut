@@ -399,6 +399,7 @@ const MAX_LINE_WIDTH: usize = 120;
 fn is_leading_binop_line(trimmed: &str) -> bool {
     trimmed.starts_with("&& ")
         || trimmed.starts_with("|| ")
+        || trimmed.starts_with("| ")
         || trimmed.starts_with("++ ")
         || trimmed.starts_with("?? ")
 }
@@ -644,6 +645,381 @@ fn maybe_wrap_long_bool_chain(line: &str, indent_cols: usize) -> Vec<String> {
     result
 }
 
+/// Wraps a long multi-pattern `match` arm (`A | B | C | D => ...` > `MAX_LINE_WIDTH`)
+/// at top-level ` | ` separators before ` => `, placing `| ` at the start of continuation lines.
+fn maybe_wrap_long_match_arm(line: &str, indent_cols: usize) -> Vec<String> {
+    if indent_cols + line.len() <= MAX_LINE_WIDTH {
+        return vec![line.to_string()];
+    }
+    let (code_part, comment_part) = split_line_comment(line);
+    if comment_part.is_some() {
+        return vec![line.to_string()];
+    }
+    let code = code_part.trim();
+    if code.starts_with("//") || code.starts_with("/*") {
+        return vec![line.to_string()];
+    }
+    let bytes = code.as_bytes();
+    let mut in_str = false;
+    let mut paren = 0usize;
+    let mut brack = 0usize;
+    let mut brace = 0usize;
+    let mut arrow_pos: Option<usize> = None;
+    let mut pipe_positions: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(ni) = skip_byte_lit(bytes, i) {
+            i = ni;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => brack += 1,
+            b']' => brack = brack.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'=' if paren == 0
+                && brack == 0
+                && brace == 0
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'>' =>
+            {
+                arrow_pos = Some(i);
+                break;
+            }
+            b'|' if paren == 0
+                && brack == 0
+                && brace == 0
+                && i > 0
+                && i + 1 < bytes.len()
+                && bytes[i - 1] == b' '
+                && bytes[i + 1] == b' ' =>
+            {
+                pipe_positions.push(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(ap) = arrow_pos else {
+        return vec![line.to_string()];
+    };
+    if pipe_positions.is_empty() {
+        return vec![line.to_string()];
+    }
+    let pat_part = code[..ap].trim_end();
+    let rhs_part = code[ap..].trim();
+    let first = pat_part[..pipe_positions[0]].trim_end();
+    if first.is_empty() {
+        return vec![line.to_string()];
+    }
+    let mut segs: Vec<&str> = Vec::with_capacity(pipe_positions.len());
+    for (idx, &pos) in pipe_positions.iter().enumerate() {
+        let start = pos + 1;
+        let end = if idx + 1 < pipe_positions.len() {
+            pipe_positions[idx + 1]
+        } else {
+            pat_part.len()
+        };
+        segs.push(pat_part[start..end].trim());
+    }
+    let cont_cols = if first.starts_with("| ") {
+        indent_cols
+    } else {
+        indent_cols + 4
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = first.to_string();
+    let mut cur_cols = indent_cols;
+    for seg in segs {
+        let cand = cur_cols + cur.len() + 3 + seg.len();
+        if cand <= MAX_LINE_WIDTH {
+            cur.push_str(" | ");
+            cur.push_str(seg);
+        } else {
+            out.push(cur);
+            cur = format!("| {}", seg);
+            cur_cols = cont_cols;
+        }
+    }
+    if cur_cols + cur.len() + 1 + rhs_part.len() <= MAX_LINE_WIDTH {
+        cur.push(' ');
+        cur.push_str(rhs_part);
+        out.push(cur);
+    } else {
+        // Attach `=> ...` to last continuation line (keep match arm syntax unambiguous)
+        cur.push(' ');
+        cur.push_str(rhs_part);
+        out.push(cur);
+    }
+    if out.len() <= 1 {
+        return vec![line.to_string()];
+    }
+    out
+}
+
+/// Wraps a long parenthesized bitwise-OR chain (`(a | b | c | d)`) > `MAX_LINE_WIDTH`
+/// at ` | ` separators inside depth-1 parentheses (valid in Taut's parser with `paren_depth > 0`).
+fn maybe_wrap_long_paren_bitor(line: &str, indent_cols: usize) -> Vec<String> {
+    if indent_cols + line.len() <= MAX_LINE_WIDTH {
+        return vec![line.to_string()];
+    }
+    let (code_part, comment_part) = split_line_comment(line);
+    if comment_part.is_some() {
+        return vec![line.to_string()];
+    }
+    let code = code_part.trim();
+    if code.starts_with("//") || code.starts_with("/*") || code.contains("=>") {
+        return vec![line.to_string()];
+    }
+    let bytes = code.as_bytes();
+    let mut in_str = false;
+    let mut paren = 0usize;
+    let mut brack = 0usize;
+    let mut brace = 0usize;
+    let mut splits: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(ni) = skip_byte_lit(bytes, i) {
+            i = ni;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => brack += 1,
+            b']' => brack = brack.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'|' if paren == 1
+                && brack == 0
+                && brace == 0
+                && i > 0
+                && i + 1 < bytes.len()
+                && bytes[i - 1] == b' '
+                && bytes[i + 1] == b' ' =>
+            {
+                splits.push(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if splits.len() < 2 {
+        return vec![line.to_string()];
+    }
+    let first = code[..splits[0]].trim_end();
+    if first.is_empty() {
+        return vec![line.to_string()];
+    }
+    let mut segs: Vec<&str> = Vec::with_capacity(splits.len());
+    for (idx, &pos) in splits.iter().enumerate() {
+        let start = pos + 1;
+        let end = if idx + 1 < splits.len() {
+            splits[idx + 1]
+        } else {
+            code.len()
+        };
+        segs.push(code[start..end].trim());
+    }
+    let cont_cols = indent_cols + 4;
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = first.to_string();
+    let mut cur_cols = indent_cols;
+    for seg in segs {
+        let cand = cur_cols + cur.len() + 3 + seg.len();
+        if cand <= MAX_LINE_WIDTH {
+            cur.push_str(" | ");
+            cur.push_str(seg);
+        } else {
+            out.push(cur);
+            cur = format!("| {}", seg);
+            cur_cols = cont_cols;
+        }
+    }
+    out.push(cur);
+    if out.len() <= 1 {
+        return vec![line.to_string()];
+    }
+    out
+}
+
+/// Wraps a long single-line function signature or function call parameter/argument list
+/// (`> MAX_LINE_WIDTH` with >= 3 top-level comma-separated items inside its main `(...)`).
+fn maybe_wrap_long_paren_list(line: &str, indent_cols: usize) -> Vec<String> {
+    maybe_wrap_long_paren_list_depth(line, indent_cols, 0)
+}
+
+fn maybe_wrap_long_paren_list_depth(line: &str, indent_cols: usize, depth: usize) -> Vec<String> {
+    if depth >= 6 || indent_cols + line.len() <= MAX_LINE_WIDTH {
+        return vec![line.to_string()];
+    }
+    let (code_part, comment_part) = split_line_comment(line);
+    if comment_part.is_some() {
+        return vec![line.to_string()];
+    }
+    let code = code_part.trim();
+    if code.starts_with("//")
+        || code.starts_with("/*")
+        || code.starts_with("if ")
+        || code.starts_with("} else if ")
+        || code.starts_with("while ")
+        || code.starts_with("for ")
+        || code.starts_with("requires ")
+        || code.starts_with("ensures ")
+        || code.starts_with("invariant ")
+        || code.contains("=>")
+    {
+        return vec![line.to_string()];
+    }
+    let bytes = code.as_bytes();
+    let mut in_str = false;
+    let mut paren = 0usize;
+    let mut brack = 0usize;
+    let mut brace = 0usize;
+    let mut open_p: Option<usize> = None;
+    let mut close_p: Option<usize> = None;
+    let mut commas: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(ni) = skip_byte_lit(bytes, i) {
+            i = ni;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'[' => brack += 1,
+            b']' => brack = brack.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'(' => {
+                if paren == 0 && brack == 0 && brace == 0 && open_p.is_none() {
+                    open_p = Some(i);
+                }
+                paren += 1;
+            }
+            b')' => {
+                paren = paren.saturating_sub(1);
+                if paren == 0 && brack == 0 && brace == 0 && open_p.is_some() && close_p.is_none() {
+                    close_p = Some(i);
+                    break;
+                }
+            }
+            b',' if paren == 1 && brack == 0 && brace == 0 && open_p.is_some() && close_p.is_none() => {
+                commas.push(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let (Some(op), Some(cp)) = (open_p, close_p) else {
+        return vec![line.to_string()];
+    };
+    if commas.len() < 2 {
+        return vec![line.to_string()];
+    }
+    let prefix = &code[..=op];
+    let suffix = &code[cp..];
+    // Only wrap function headers or standalone call/let-call lines whose `(...)` is the main span.
+    let before_open = code[..op].trim();
+    if before_open.is_empty()
+        || before_open.ends_with('+')
+        || before_open.ends_with('-')
+        || before_open.ends_with('*')
+        || before_open.ends_with('/')
+    {
+        return vec![line.to_string()];
+    }
+    // Avoid wrapping if suffix contains another unbalanced delimiter or binary op continuation
+    if suffix.contains(';') {
+        return vec![line.to_string()];
+    }
+    let mut items: Vec<&str> = Vec::with_capacity(commas.len() + 1);
+    let mut seg_start = op + 1;
+    for &cpos in &commas {
+        let item = code[seg_start..cpos].trim();
+        if !item.is_empty() {
+            items.push(item);
+        }
+        seg_start = cpos + 1;
+    }
+    let last = code[seg_start..cp].trim();
+    if !last.is_empty() {
+        items.push(last);
+    }
+    if items.len() < 3 {
+        return vec![line.to_string()];
+    }
+    let mut out = Vec::with_capacity(items.len() + 2);
+    out.push(prefix.to_string());
+    let child_cols = indent_cols + 4;
+    for (idx, item) in items.iter().enumerate() {
+        let item_line = if idx + 1 < items.len() {
+            format!("{},", item)
+        } else {
+            (*item).to_string()
+        };
+        out.extend(maybe_wrap_long_paren_list_depth(
+            &item_line,
+            child_cols,
+            depth + 1,
+        ));
+    }
+    out.push(suffix.to_string());
+    out
+}
+
 /// Formats Taut source code with consistent 4-space `{}` / `()` / `[]`
 /// indentation, indented declaration/loop header clauses (`where`, `requires`,
 /// `ensures`, `decreases`, `modifies`, `invariant`), automatic expansion of
@@ -708,7 +1084,13 @@ pub fn format_taut_source(src: &str) -> String {
                 }
                 let est_cols = indent.saturating_sub(lc) * 4;
                 for blk_line in maybe_expand_long_single_line_block(&semi_line, est_cols) {
-                    expanded.extend(maybe_wrap_long_bool_chain(&blk_line, est_cols));
+                    for bool_line in maybe_wrap_long_bool_chain(&blk_line, est_cols) {
+                        for arm_line in maybe_wrap_long_match_arm(&bool_line, est_cols) {
+                            for or_line in maybe_wrap_long_paren_bitor(&arm_line, est_cols) {
+                                expanded.extend(maybe_wrap_long_paren_list(&or_line, est_cols));
+                            }
+                        }
+                    }
                 }
             }
             expanded
@@ -1091,5 +1473,74 @@ pub fn check_long(first_flag Bool, second_flag Bool, third_flag Bool, fourth_fla
         );
         crate::parse_with_file_id(&wrapped1, 0)
             .expect("auto-wrapped code must parse cleanly");
+    }
+
+    #[test]
+    fn round5_b3_leading_pipe_and_advanced_auto_wrapping() {
+        // 1. Parser accepts leading `|` inside `(...)` (`paren_depth > 0`) and in `match` arm patterns.
+        let leading_pipe_src = r#"
+pub fn encode_word(op Int, rd Int, rn Int, rm Int) Int {
+    (
+        (op << 24)
+        | (rm << 16)
+        | (rn << 5)
+        | rd
+    )
+}
+
+pub fn classify_op(op Int) Int {
+    match op {
+        1 | 2
+            | 3
+            | 4 => 10
+        _ => 0
+    }
+}
+"#;
+        let prog = crate::parse_with_file_id(leading_pipe_src, 0)
+            .expect("leading `|` inside (...) and in match arms must parse cleanly");
+        assert_eq!(prog.items.len(), 2);
+        let lp1 = format_taut_source(leading_pipe_src);
+        let lp2 = format_taut_source(&lp1);
+        assert_eq!(lp1, lp2, "leading pipe formatting must be idempotent");
+        crate::parse_with_file_id(&lp1, 0).expect("formatted leading pipe code must parse");
+
+        // 2. Auto-wrap >120-col multi-pattern match arm, >120-col parenthesized bitwise `|` chain,
+        //    and >120-col >=3-item function signature & call argument lists.
+        let long_src = r#"
+pub fn emit_long_signature(first_register_index Int, second_register_index Int, third_register_index Int, fourth_register_index Int) Int {
+    let packed = ((first_register_index << 24) | (second_register_index << 16) | (third_register_index << 8) | (fourth_register_index << 4) | 255)
+    let fallback = helper_call(first_register_index + 1000, second_register_index + 2000, third_register_index + 3000, fourth_register_index + 4000)
+    match packed {
+        100001 | 100002 | 100003 | 100004 | 100005 | 100006 | 100007 | 100008 | 100009 | 100010 | 100011 | 100012 | 100013 => 42
+        _ => fallback
+    }
+}
+"#;
+        let w1 = format_taut_source(long_src);
+        let w2 = format_taut_source(&w1);
+        assert_eq!(w1, w2, "Round 5 B3 auto-wrapping must be strictly idempotent");
+        assert!(
+            w1.contains("\n        | 1000") || w1.contains("\n            | 1000"),
+            "expected wrapped multi-pattern match arm, got:\n{}",
+            w1
+        );
+        assert!(
+            w1.contains("\n        | ("),
+            "expected wrapped parenthesized bitwise-OR chain, got:\n{}",
+            w1
+        );
+        assert!(
+            w1.contains("pub fn emit_long_signature(\n"),
+            "expected wrapped long function signature, got:\n{}",
+            w1
+        );
+        assert!(
+            w1.contains("helper_call(\n"),
+            "expected wrapped long call argument list, got:\n{}",
+            w1
+        );
+        crate::parse_with_file_id(&w1, 0)
+            .unwrap_or_else(|e| panic!("wrapped B3 output failed to parse: {}\n{}", e, w1));
     }
 }
