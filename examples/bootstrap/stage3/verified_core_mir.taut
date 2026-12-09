@@ -28,6 +28,14 @@ pub record SealedHandle {
 } where a >= 0 && b >= 0 && a + b == target_sum
 
 impl UnsealedHandle {
+    // In-place linear mutation via `inout self` keeps `UnsealedHandle` live until `seal(self)`!
+    pub fn adjust(inout self, delta Int)
+    requires delta > 0 && delta <= self.a && self.b <= self.target_sum - delta
+    {
+        self.a = self.a - delta
+        self.b = self.b + delta
+    }
+
     // Consumes `UnsealedHandle` linearly (`self`) and emits `Some(SealedHandle)` ONLY when
     // the record's conservation invariant is re-established.
     pub fn seal(self) Option[SealedHandle] {
@@ -52,17 +60,18 @@ ensures result == 0
     s.a + s.b - s.target_sum
 }
 
-// Demonstrates atomic mutation -> linear sealing -> verified escape with zero runtime traps.
+// Demonstrates linear `inout self` mutation -> linear sealing -> verified escape with zero runtime traps.
 pub fn verified_atomic_transfer(s SealedHandle, qty Int where self > 0) Int
 requires qty <= s.a
 ensures result == 0
 {
-    let h = UnsealedHandle {
+    var h = UnsealedHandle {
         rec_id = s.rec_id,
-        a = s.a - qty,
-        b = s.b + qty,
+        a = s.a,
+        b = s.b,
         target_sum = s.target_sum,
     }
+    h.adjust(qty)
     match h.seal() {
         Some(sealed) => emit_verified_escape(sealed)
         None => 0
@@ -221,12 +230,53 @@ ensures 0 <= idx && idx < list_len && req_lo <= val && val <= req_hi
 }
 
 // =========================================================================
-// 5. Self-Hosted Executable Test Suite (`taut test`)
+// 5. Core MIR Known-Bits Disjoint Bitfield & Signed-Immediate Chokepoint
+// =========================================================================
+
+// Packs `(op: 5-bit, rd: 5-bit)` into a 10-bit MIR header with disjoint masks AND
+// bitfield pack/unpack invertibility proved statically in L0Fast.
+pub pure fn pack_mir_header(
+    op Int where self >= 0 && self < 32,
+    rd Int where self >= 0 && self < 32
+) Int
+ensures (result >> 5) == op
+ensures (result & 31) == rd
+ensures result >= 0 && result < 1024
+{
+    assert ((op << 5) & rd) == 0
+    let hdr = (op << 5) | rd
+    hdr
+}
+
+// Packs `(hdr: 10-bit, imm12_u: 12-bit)` into a 22-bit instruction word with disjoint masks,
+// full pack/unpack invertibility, and safe `UInt32` narrowing proved statically in L0Fast.
+pub pure fn pack_mir_inst_word(
+    hdr Int where self >= 0 && self < 1024,
+    imm12_u Int where self >= 0 && self < 4096
+) Int
+ensures (result >> 12) == hdr
+ensures (result & 4095) == imm12_u
+{
+    assert ((hdr << 12) & imm12_u) == 0
+    let w = (hdr << 12) | imm12_u
+    let _narrowed UInt32 = w as UInt32
+    w
+}
+
+// Verifies two's-complement 12-bit signed immediate sign-extension roundtrip (`KernelBvOp::Sext`).
+pub pure fn sign_extend_imm12_roundtrip(imm Int where self >= -2048 && self <= 2047) Int
+ensures result == imm
+{
+    (imm << 52) >> 52
+}
+
+// =========================================================================
+// 6. Self-Hosted Executable Test Suite (`taut test`)
 // =========================================================================
 
 @test
 fn test_verified_core_mir_chokepoints() {
-    // 1. Linear Sealed/Unsealed state machine
+    // 1. Linear Sealed/Unsealed state machine with `inout self` mutation
     let s = SealedHandle { rec_id = 1, a = 10, b = 5, target_sum = 15 }
     assert verified_atomic_transfer(s, 4) == 0
     let bad_h = UnsealedHandle { rec_id = 2, a = 10, b = 6, target_sum = 15 }
@@ -251,4 +301,15 @@ fn test_verified_core_mir_chokepoints() {
     assert check_mir_store_index_refined(4, 0, 3, 1, 100, 1, 1000)
     assert !check_mir_store_index_refined(4, 0, 3, -5, 100, 1, 1000)
     assert !check_mir_store_index_refined(4, 0, 4, 1, 100, 1, 1000)
+
+    // 5. Known-bits disjoint bitfield pack & signed-immediate roundtrip
+    let hdr = pack_mir_header(19, 7)
+    assert (hdr >> 5) == 19
+    assert (hdr & 31) == 7
+    let w = pack_mir_inst_word(hdr, 1025)
+    assert ((w >> 12) >> 5) == 19
+    assert ((w >> 12) & 31) == 7
+    assert (w & 4095) == 1025
+    assert sign_extend_imm12_roundtrip(-1024) == -1024
+    assert sign_extend_imm12_roundtrip(2047) == 2047
 }
