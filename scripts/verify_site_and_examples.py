@@ -478,15 +478,20 @@ def verify_static_hygiene() -> None:
 
 
 def main() -> int:
+    fast_mode = "--fast" in sys.argv[1:]
     assert TAUT_BIN.is_file(), f"Taut binary not found at {TAUT_BIN}"
     verify_generated_site_in_sync()
     verify_readme_examples()
     verify_website_cookbook_ai_examples()
     verify_site_links_and_js()
-    verify_playground_wasm()
-    verify_browser_ai_demo()
+    if fast_mode:
+        print("4-5. [--fast] Skipping Playground & Browser AI Demo WASM rebuilds (covered on site/apps/wasm PRs, main & nightly).")
+    else:
+        verify_playground_wasm()
+        verify_browser_ai_demo()
     verify_static_hygiene()
-    print("\nALL WEBSITE, AI DEMO, PLAYGROUND, HYGIENE & README CHECKS PASSED!")
+    label = "FAST WEBSITE, HYGIENE & README CHECKS" if fast_mode else "ALL WEBSITE, AI DEMO, PLAYGROUND, HYGIENE & README CHECKS"
+    print(f"\n{label} PASSED!")
     return 0
 
 
