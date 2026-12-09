@@ -158,6 +158,10 @@ pub struct BuildArtifact {
     pub opt_level: String,
     pub cached_objects: usize,
     pub compiled_objects: usize,
+    pub ir_emit_ms: f64,
+    pub tv_ms: f64,
+    pub clang_link_ms: f64,
+    pub whole_build_cache_hit: bool,
 }
 
 use taut_lower::layout::{

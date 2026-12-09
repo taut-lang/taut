@@ -462,3 +462,141 @@ fn layer2_mir_pairwise_covering_array_100pct_and_seeded_deep_metamorphic_smoke()
     assert_eq!(deep.cases_passed, 20);
     assert_eq!(deep.metamorphic_pairs_verified, 20);
 }
+
+#[test]
+fn d19_d20_d21_live_capability_probes_positive_and_negative() {
+    let report = build_completeness_report();
+    assert!(
+        report.total_property_rows >= 16,
+        "expected >= 16 verification property rows (incl. D-19..D-21), got {}",
+        report.total_property_rows
+    );
+
+    // 1. D-21: Known-bits disjoint bitfield OR + zero-truncation UInt32 narrowing (positive + negative)
+    let bv_ok_src = r#"
+pub pure fn encode_add(rd Int where self >= 0 && self <= 31, rn Int where self >= 0 && self <= 31, rm Int where self >= 0 && self <= 31) UInt32
+    ensures ((0x8b000000 | (rm << 16)) & (rn << 5)) == 0
+    ensures (((0x8b000000 | (rm << 16)) | (rn << 5)) & rd) == 0
+{
+    let w = 0x8b000000 | (rm << 16) | (rn << 5) | rd
+    w as UInt32
+}
+"#;
+    let bv_ok = check_program(&parse(bv_ok_src).expect("parse bv_ok"));
+    assert!(bv_ok.ok, "D-21 known-bits disjoint OR must verify: {:?}", bv_ok.diagnostics);
+    assert!(
+        !bv_ok.mir.infallible_casts.is_empty(),
+        "D-21 zero-truncation `w as UInt32` must be recorded in infallible_casts"
+    );
+
+    let bv_bad_src = r#"
+pub pure fn bad_overlap(a Int where self >= 0 && self <= 31, b Int where self >= 0 && self <= 31) Int
+    ensures ((a << 2) & b) == 0
+{
+    (a << 2) | b
+}
+"#;
+    let bv_bad = check_program(&parse(bv_bad_src).expect("parse bv_bad"));
+    assert!(!bv_bad.ok, "D-21 overlapping bitfield OR must be rejected");
+
+    // 2. D-21: Linear record `inout self` mutation + explicit consuming `seal(self)` (positive + negative)
+    let lin_ok_src = r#"
+pub linear record UnsealedBlock {
+    count Int
+}
+
+pub record SealedBlock {
+    count Int
+}
+
+impl UnsealedBlock {
+    pub fn emit_inst(inout self) {
+        self.count = self.count + 1
+    }
+    pub fn seal(self) SealedBlock {
+        SealedBlock { count = self.count }
+    }
+}
+
+pub fn build_block() SealedBlock {
+    var b = UnsealedBlock { count = 0 }
+    b.emit_inst()
+    b.emit_inst()
+    b.seal()
+}
+"#;
+    let lin_ok = check_program(&parse(lin_ok_src).expect("parse lin_ok"));
+    assert!(lin_ok.ok, "D-21 linear record inout self + seal must verify: {:?}", lin_ok.diagnostics);
+
+    let lin_bad_src = r#"
+pub linear record UnsealedBlock {
+    count Int
+}
+impl UnsealedBlock {
+    pub fn emit_inst(inout self) {
+        self.count = self.count + 1
+    }
+}
+pub fn leak_block() Int {
+    var b = UnsealedBlock { count = 0 }
+    b.emit_inst()
+    0
+}
+"#;
+    let lin_bad = check_program(&parse(lin_bad_src).expect("parse lin_bad"));
+    assert!(
+        !lin_bad.ok && lin_bad.diagnostics.iter().any(|d| d.code == "E0821"),
+        "D-21 unconsumed linear record after inout self must fail with E0821, got {:?}",
+        lin_bad.diagnostics
+    );
+
+    // 3. D-20: Post-loop `len(xs) == n` inference on OOP `xs.push(...)`
+    let loop_len_src = r#"
+pub fn fill_and_sum(n Int where self >= 0 && self <= 100) Int {
+    var xs List[Int32] = []
+    var i = 0
+    while i < n {
+        xs.push(i as Int32)
+        i += 1
+    }
+    var sum = 0
+    var j = 0
+    while j < n {
+        sum += xs[j] as Int
+        j += 1
+    }
+    sum
+}
+"#;
+    let loop_len = check_program(&parse(loop_len_src).expect("parse loop_len"));
+    assert!(
+        loop_len.ok && !loop_len.mir.proved_safe_indices.is_empty(),
+        "D-20 post-loop len(xs)==n must prove xs[j] bounds-safe in L0: {:?}",
+        loop_len.diagnostics
+    );
+
+    // 4. D-19: Lexical-scoped zero-copy FFI view non-escape negative control (`E0808`)
+    let ffi_escape_src = r#"
+import std.ffi
+
+pub fn escape_ptr(xs List[Int32]) Ptr[Int32] {
+    ffi.with_list_i32_slice(xs, |p, _n| { p })
+}
+"#;
+    let fake_path = workspace_root().join("examples/__d19_escape_probe.taut");
+    let mut ov = std::collections::BTreeMap::new();
+    ov.insert(fake_path.clone(), ffi_escape_src.to_string());
+    let ffi_prog = taut_pkg::load_package_with_overlays(
+        &fake_path,
+        taut_pkg::LoadMode::Production,
+        &std::collections::BTreeMap::new(),
+        &ov,
+    )
+    .expect("load D-19 escape probe");
+    let ffi_rep = check_program(&ffi_prog);
+    assert!(
+        !ffi_rep.ok && ffi_rep.diagnostics.iter().any(|d| d.code == "E0808"),
+        "D-19 lexical FFI slice pointer escape must fail with E0808, got {:?}",
+        ffi_rep.diagnostics
+    );
+}

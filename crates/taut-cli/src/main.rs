@@ -132,6 +132,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --workspace                 Verify all members declared in workspace `taut.toml`\n  \
                --verbose-std               List individual `std/` proof lines & functions (folded by default)\n  \
                --profile-proofs            Show per-function L0/L1 proof and optimization breakdown\n  \
+               --profile-compile           Show compiler phase timing breakdown (load/parse/verify/total)\n  \
                --json                      Emit full verification report as JSON\n  \
                --format <text|json|sarif>  Select diagnostic output format\n  \
                --emit-proofs <dir>         Export SMT-LIB2 + minimal-TCB kernel proof bundle\n  \
@@ -155,6 +156,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --linker <ld>               Override linker (`-fuse-ld=<ld>`)\n  \
                --size / --strip            Minimize binary size (`-Oz` + section GC) / strip symbols\n  \
                --report-size               Print output artifact size breakdown\n  \
+               --profile-compile           Show compiler phase timing breakdown (load/verify/MIR/LLVM/clang)\n  \
                --checked-overflow          Trap on unproved signed integer overflow (default)\n  \
                --unchecked-overflow        Disable checked-overflow traps\n  \
                --validate-lowering         Run MIR -> LLVM IR QF_BV translation validation before clang\n  \
@@ -229,9 +231,14 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                taut pkg <init|lock|verify|tree|add|sync|publish|search> [args...]",
         ),
         "cache" => Some(
-            "taut cache — Inspect or prune the global build/verify/SMT disk cache\n\n\
+            "taut cache — Inspect, warm, or prune the global build/verify/SMT disk cache\n\n\
              USAGE:\n  \
-               taut cache <dir|status|gc|clean> [--max-mb N] [--keep-versions K] [--max-age-days D]",
+               taut cache <dir|status|gc|clean|warmup-std> [OPTIONS]\n\n\
+             OPTIONS:\n  \
+               warmup-std [mod...] [--filter <name>] [--verbose]  Pre-warm cross-program `std/` proof cache\n  \
+               gc [--max-mb N] [--keep-versions K] [--max-age-days D]\n  \
+               --dir <path>                                       Override cache root directory\n  \
+               -h, --help                                         Print this help message",
         ),
         "new" => Some(
             "taut new — Scaffold a new verified Taut project\n\n\
@@ -326,7 +333,7 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut> [--json] [--profile-proofs] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
+  taut check <file.taut> [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]
                                                   Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
@@ -336,7 +343,7 @@ USAGE:
                                                   Verify and execute `main()` via JIT, cached AOT, or pure MIR
   taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--filter <substr>] [-r|--recursive] [--no-leak-check]
                                                   Verify and run `@test fn` tests with per-test Perceus zero-leak checks
-  taut build <file.taut> -o <out> [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj] [--no-runtime]
+  taut build <file.taut> -o <out> [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj] [--no-runtime] [--profile-compile]
         [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--validate-lowering] [--emit-header <h>] [--emit-llvm <ll>]
         [--export python|node|swift|java|kotlin|cpp|rust|zig|go|all] [--export-dir <dir>]
         [--emit-python <dir>] [--emit-napi <dir>] [--emit-cpp <hpp>] [--emit-jni <c>] [--emit-java <java>]
@@ -353,8 +360,8 @@ USAGE:
                                                   Run L2-b protocol safety/liveness model checker, TLA+/Quint export & trace replay
   taut pkg <init|lock|verify|tree|add|sync|publish|search> [dir]
                                                   Manage `taut.toml`, `taut.lock` SHA-256 ledger, git deps & local registry
-  taut cache <dir|status|gc|clean> [--max-mb N] [--keep-versions K] [--max-age-days D]
-                                                  Inspect or prune the shared global build/verify/SMT cache (auto async GC)
+  taut cache <dir|status|gc|clean|warmup-std> [--max-mb N] [--keep-versions K] [--max-age-days D]
+                                                  Inspect, warm `std/` proofs, or prune the shared global build/verify/SMT cache (auto async GC)
   taut new <name> [--template cli|lib|web|gpui|game|openui-web|tui|gpu]
                                                   Scaffold a new verified Taut project with tests & manifest
   taut doc <file_or_dir> [-o <dir>] [--format md|html|both]
