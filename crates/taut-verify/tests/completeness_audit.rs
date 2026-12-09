@@ -600,3 +600,224 @@ pub fn escape_ptr(xs List[Int32]) Ptr[Int32] {
         ffi_rep.diagnostics
     );
 }
+
+#[test]
+fn wave2_ast_tuple_and_mir_m5_closure_positive_and_negative() {
+    // 1. AST Verify: Tuple literal + TupleIndex (`result.0`, `result.1`) + LetTuple premise propagation
+    let ast_tup_ok = r#"
+pub pure fn make_pair(x Int where self >= 0 && self <= 100, y Int where self >= 0 && self <= 100) (Int, Int)
+    ensures result.0 == x + 1 && result.1 == y + 2
+{
+    let t = (x + 1, y + 2)
+    let (a, b) = t
+    (a, b)
+}
+
+pub pure fn unpack_sum(x Int where self >= 0 && self <= 100) Int
+    ensures result == x * 2 + 3
+{
+    let (a, b) = (x + 1, x + 2)
+    a + b
+}
+"#;
+    let r_tup_ok = check_program(&parse(ast_tup_ok).expect("parse ast_tup_ok"));
+    assert!(
+        r_tup_ok.ok,
+        "AST tuple & LetTuple premise propagation must prove cleanly: {:?}",
+        r_tup_ok.diagnostics
+    );
+
+    let ast_tup_bad = r#"
+pub pure fn bad_pair(x Int where self >= 0 && self <= 100) (Int, Int)
+    ensures result.0 == x + 2
+{
+    (x + 1, x)
+}
+"#;
+    let r_tup_bad = check_program(&parse(ast_tup_bad).expect("parse ast_tup_bad"));
+    assert!(
+        !r_tup_bad.ok && r_tup_bad.diagnostics.iter().any(|d| d.code == "V1004"),
+        "wrong tuple ensures MUST fail closed with V1004, got {:?}",
+        r_tup_bad.diagnostics
+    );
+
+    // 2. MIR M5 Verify (`verify_program_hybrid` + `verify_program_via_mir_m5`):
+    //    Assert, List/Index/ArrayRepeat, UnitValue, Float32/Float64, MethodCall, Mutate, For, Try, Impl
+    let m5_ok_src = r#"
+pub record Counter {
+    val Int
+    where val >= 0
+}
+
+impl Counter {
+    pub pure fn bumped(self, d Int where self >= 0 && self <= 10) Int
+        requires self.val <= 1000000
+        ensures result == self.val + d
+    {
+        self.val + d
+    }
+}
+
+pub pure fn m5_assert_unit_list(x Int where self >= 0 && self <= 100) Int
+    ensures result >= 4099
+{
+    assert x >= 0
+    let xs = [x, x + 1, x + 2]
+    let arr = [x; 4]
+    x + 4 KiB + xs.len() + (if arr[0] >= 0 { 0 } else { 0 })
+}
+
+pub pure fn m5_f32_f64_finite(a Float32, b Float64) Float64
+    requires is_finite(a) && a >= 0.0f32 && a <= 10.0f32
+    requires is_finite(b) && b >= 0.0 && b <= 10.0
+    ensures is_finite(result) && result >= 0.0
+{
+    (a as Float64) + b
+}
+
+pub pure fn m5_for_and_method(c Counter) Int
+    requires c.val <= 100
+    ensures result >= 0
+{
+    var acc = c.bumped(2)
+    for i in 0..4 invariant acc >= 0 && acc <= 200 + i * 4 {
+        acc += i
+    }
+    acc
+}
+
+pub pure fn m5_mutate_record(c Counter) Int
+    requires c.val <= 100
+    ensures result == c.val + 5
+{
+    var copy = c
+    mutate copy {
+        copy.val = copy.val + 5
+    }
+    copy.val
+}
+
+pub pure fn m5_opt_helper(x Int where self >= -10 && self <= 100) Option[Int]
+    ensures true
+{
+    if x >= 0 { Some(x + 1) } else { None }
+}
+
+pub pure fn m5_try_option(x Int where self >= 0 && self <= 100) Option[Int]
+    ensures true
+{
+    let v = m5_opt_helper(x)?
+    Some(v + 1)
+}
+"#;
+    let m5_ok_prog = parse(m5_ok_src).expect("parse m5_ok");
+    let (m5_ok_rep, m5_ok_sum) = taut_verify::verify_program_hybrid(&m5_ok_prog);
+    assert!(
+        m5_ok_rep.ok,
+        "Wave 2 MIR M5 hybrid suite must pass: diags={:?} summary={:?}",
+        m5_ok_rep.diagnostics,
+        m5_ok_sum
+    );
+    assert!(
+        m5_ok_sum.mir_proved >= 6,
+        "expected >= 6 functions proved directly by MIR M5, got {:?}",
+        m5_ok_sum
+    );
+    for fname in [
+        "Counter.bumped",
+        "m5_assert_unit_list",
+        "m5_f32_f64_finite",
+        "m5_for_and_method",
+        "m5_mutate_record",
+        "m5_try_option",
+    ] {
+        assert!(
+            m5_ok_sum.mir_proved_fns.iter().any(|n| n == fname),
+            "expected `{}` to be proved by MIR M5, got {:?}",
+            fname,
+            m5_ok_sum.mir_proved_fns
+        );
+    }
+
+    // Exact element-wise M5 proof for `xs[0]` and `arr[0]` from `[x, x + 1, x + 2]` and `[x; 4]`:
+    let m5_exact_list_src = r#"
+pub pure fn m5_exact_list_arr(x Int where self >= 0 && self <= 100) Int
+    ensures result == x * 2 + 4096 + 3
+{
+    assert x >= 0
+    let xs = [x, x + 1, x + 2]
+    let arr = [x; 4]
+    xs[0] + arr[3] + 4 KiB + xs.len()
+}
+"#;
+    let m5_exact_rep = taut_prove::mir_verify::verify_program_via_mir_m5(
+        &parse(m5_exact_list_src).expect("parse m5_exact_list"),
+    );
+    assert_eq!(
+        m5_exact_rep.outcome_of("m5_exact_list_arr"),
+        Some(&taut_prove::mir_verify::MirVerifyOutcome::Proved),
+        "M5 must prove exact element-wise List + ArrayRepeat + UnitValue + Assert postcondition: {:?}",
+        m5_exact_rep
+    );
+
+    // Negative controls: M5 MUST refute bogus `ensures` / `assert` / `for invariant` / `Float32`!
+    for (label, bad_src) in [
+        (
+            "bad_list_index",
+            r#"
+pub pure fn m5_bad_list(x Int where self >= 0 && self <= 100) Int
+    ensures result == x + 99
+{
+    let xs = [x, x + 1]
+    xs[0]
+}
+"#,
+        ),
+        (
+            "bad_assert",
+            r#"
+pub pure fn m5_bad_assert(x Int where self >= 0 && self <= 100) Int
+    ensures result == x
+{
+    assert x > 50
+    x
+}
+"#,
+        ),
+        (
+            "bad_for_invariant",
+            r#"
+pub pure fn m5_bad_for(x Int where self >= 0 && self <= 10) Int
+    ensures result >= 0
+{
+    var acc = x
+    for i in 0..4 invariant acc >= 0 && acc <= 10 {
+        acc += 5
+    }
+    acc
+}
+"#,
+        ),
+        (
+            "bad_f32_ensures",
+            r#"
+pub pure fn m5_bad_f32(a Float32) Float64
+    requires is_finite(a) && a >= 0.0f32 && a <= 5.0f32
+    ensures is_finite(result) && result >= 100.0
+{
+    a as Float64
+}
+"#,
+        ),
+    ] {
+        let (bad_rep, bad_sum) =
+            taut_verify::verify_program_hybrid(&parse(bad_src).expect("parse m5_bad"));
+        assert!(
+            !bad_rep.ok && bad_sum.mir_refuted >= 1,
+            "MIR M5 negative control `{}` must refute with mir_refuted >= 1, got summary={:?} diags={:?}",
+            label,
+            bad_sum,
+            bad_rep.diagnostics
+        );
+    }
+}

@@ -120,6 +120,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
     ) -> Result<Value, String> {
         match &expr.kind {
             ExprKind::Int(n) => Ok(self.builder.ins().iconst(types::I64, *n)),
+            ExprKind::UnitValue { value, unit } => Ok(self
+                .builder
+                .ins()
+                .iconst(types::I64, taut_syntax::unit_value_scaled(*value, unit))),
             ExprKind::Float(x) => Ok(self.emit_float_lit_for_expected(*x, expected_ty)),
             ExprKind::Bool(b) => Ok(self
                 .builder

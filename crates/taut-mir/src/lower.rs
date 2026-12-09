@@ -1093,7 +1093,7 @@ impl<'a> FnLowerer<'a> {
                     }
                     self.switch_to(exit);
                 }
-                Stmt::For { label, binding, iter, step: step_expr, body, .. } => {
+                Stmt::For { label, binding, iter, step: step_expr, invariants, decreases, body, .. } => {
                     self.has_try_or_closure_or_loop_break = true;
                     for frame in &self.loop_stack {
                         if let Some(pidx) = frame.loop_info_idx {
@@ -1143,6 +1143,32 @@ impl<'a> FnLowerer<'a> {
                     let exit = self.new_block("for_exit");
                     self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });
 
+                    let mut entry_var_map = self.var_map.clone();
+                    if is_range {
+                        if let ForBinding::Ident(var) = binding {
+                            if var != "_" {
+                                entry_var_map.insert(var.clone(), idx_slot.clone());
+                            }
+                        }
+                    }
+                    let mut cond_blocks = BTreeSet::new();
+                    cond_blocks.insert(hdr);
+                    let loop_info_idx = self.loops.len();
+                    self.loops.push(MirLoopInfo {
+                        hdr_bb: hdr,
+                        body_bb: Some(bdy),
+                        exit_bb: Some(exit),
+                        cond_blocks,
+                        loop_blocks: BTreeSet::new(),
+                        entry_var_map,
+                        has_break: false,
+                        has_continue: false,
+                        has_nested_loop: false,
+                        cond_has_side_effect_or_exit: false,
+                        invariants: invariants.clone(),
+                        decreases: decreases.as_deref().cloned(),
+                    });
+
                     self.switch_to(hdr);
                     let cur_i = self.fresh_val(MirType::Int);
                     self.emit(MirInst::LoadLocal {
@@ -1178,6 +1204,7 @@ impl<'a> FnLowerer<'a> {
                     });
 
                     self.switch_to(bdy);
+                    let blocks_before_body = self.blocks.len();
                     let for_saved = self.var_map.clone();
                     let cur_i_body = self.fresh_val(MirType::Int);
                     self.emit(MirInst::LoadLocal {
@@ -1235,7 +1262,7 @@ impl<'a> FnLowerer<'a> {
                         label: label.clone(),
                         hdr_bb: step,
                         exit_bb: exit,
-                        loop_info_idx: None,
+                        loop_info_idx: Some(loop_info_idx),
                         result_slot: None,
                         defer_depth: self.defer_scopes.len(),
                     });
@@ -1245,6 +1272,7 @@ impl<'a> FnLowerer<'a> {
                     if !self.cur_terminated {
                         self.set_term(MirTerminator::Jump { target: step, args: Vec::new() });
                     }
+                    let blocks_after_body = self.blocks.len();
 
                     self.switch_to(step);
                     let prev_i = self.fresh_val(MirType::Int);
@@ -1282,6 +1310,14 @@ impl<'a> FnLowerer<'a> {
                     });
                     self.emit(MirInst::StoreLocal { name: idx_slot, val: next_i });
                     self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });
+
+                    let loop_blocks = &mut self.loops[loop_info_idx].loop_blocks;
+                    loop_blocks.insert(hdr);
+                    loop_blocks.insert(bdy);
+                    loop_blocks.insert(step);
+                    for bi in blocks_before_body..blocks_after_body {
+                        loop_blocks.insert(BlockId(bi as u32));
+                    }
                     self.switch_to(exit);
                 }
                 Stmt::Break { label, value, .. } => {
@@ -1805,6 +1841,14 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::ArrayRepeat { value, len } => {
                 let v = self.lower_expr(value, None)?;
+                if *len <= 64 {
+                    let d = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::AllocList {
+                        dst: d,
+                        elems: vec![v; *len],
+                    });
+                    return Some(d);
+                }
                 let n = self.fresh_val(MirType::Int);
                 self.emit(MirInst::ConstInt { dst: n, val: *len as i64 });
                 let d = self.fresh_val(MirType::Any);
@@ -2733,13 +2777,132 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::Cast { expr: inner, ty } => self.lower_cast_expr(inner, ty),
             ExprKind::TryCast { expr: inner, ty } => {
-                let _ = self.lower_expr(inner, None)?;
-                let d = self.fresh_val(MirType::Any);
-                self.emit(MirInst::Unsupported {
-                    dst: d,
-                    reason: format!("try-cast to `{}` not modeled in MIR Milestone 3", ty.display_name()),
+                // Lower `x as? T` to `Result[T, Text]`: narrow integer targets emit an exact
+                // range check branching to `Ok(casted)` vs `Err(0)`; widening / same-width
+                // casts emit `Ok(casted)` directly with zero `MirInst::Unsupported`.
+                let raw = self.lower_expr(inner, None)?;
+                let src_ty = self.val_ty(raw);
+                if src_ty == MirType::Int
+                    && let Some((bits, signed)) =
+                        resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                {
+                    if bits < 64 {
+                        let (lo, hi): (i64, i64) = if signed {
+                            (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1)
+                        } else {
+                            (0, ((1u64 << bits) - 1) as i64)
+                        };
+                        let lo_v = self.fresh_val(MirType::Int);
+                        self.emit(MirInst::ConstInt { dst: lo_v, val: lo });
+                        let hi_v = self.fresh_val(MirType::Int);
+                        self.emit(MirInst::ConstInt { dst: hi_v, val: hi });
+                        let ge_lo = self.fresh_val(MirType::Bool);
+                        self.emit(MirInst::BinOp {
+                            dst: ge_lo,
+                            op: "Ge".into(),
+                            lhs: raw,
+                            rhs: lo_v,
+                            ty: MirType::Bool,
+                            proved_no_overflow: true,
+                        });
+                        let le_hi = self.fresh_val(MirType::Bool);
+                        self.emit(MirInst::BinOp {
+                            dst: le_hi,
+                            op: "Le".into(),
+                            lhs: raw,
+                            rhs: hi_v,
+                            ty: MirType::Bool,
+                            proved_no_overflow: true,
+                        });
+                        let in_range = self.fresh_val(MirType::Bool);
+                        self.emit(MirInst::BinOp {
+                            dst: in_range,
+                            op: "And".into(),
+                            lhs: ge_lo,
+                            rhs: le_hi,
+                            ty: MirType::Bool,
+                            proved_no_overflow: true,
+                        });
+                        let ok_bb = self.new_block("trycast_ok");
+                        let err_bb = self.new_block("trycast_err");
+                        let join_bb = self.new_block("trycast_join");
+                        let join_param = self.fresh_val(MirType::Any);
+                        self.blocks[join_bb.0 as usize].params.push(crate::BlockParam {
+                            val: join_param,
+                            ty: MirType::Any,
+                        });
+                        self.set_term(MirTerminator::Branch {
+                            cond: in_range,
+                            then_bb: ok_bb,
+                            then_args: Vec::new(),
+                            else_bb: err_bb,
+                            else_args: Vec::new(),
+                        });
+                        self.switch_to(ok_bb);
+                        let casted = self.fresh_val(MirType::Int);
+                        self.val_int_specs.insert(casted, (bits, signed));
+                        self.emit(MirInst::CastInt {
+                            dst: casted,
+                            operand: raw,
+                            bits,
+                            signed,
+                        });
+                        let ok_val = self.fresh_val(MirType::Any);
+                        self.emit(MirInst::AllocEnum {
+                            dst: ok_val,
+                            enum_name: "Result".into(),
+                            variant: "Ok".into(),
+                            fields: vec![casted],
+                        });
+                        self.set_term(MirTerminator::Jump {
+                            target: join_bb,
+                            args: vec![ok_val],
+                        });
+                        self.switch_to(err_bb);
+                        let err_msg = self.fresh_val(MirType::Any);
+                        self.emit(MirInst::ConstText {
+                            dst: err_msg,
+                            val: format!("try-cast out of range for {}", ty.display_name()),
+                        });
+                        let err_val = self.fresh_val(MirType::Any);
+                        self.emit(MirInst::AllocEnum {
+                            dst: err_val,
+                            enum_name: "Result".into(),
+                            variant: "Err".into(),
+                            fields: vec![err_msg],
+                        });
+                        self.set_term(MirTerminator::Jump {
+                            target: join_bb,
+                            args: vec![err_val],
+                        });
+                        self.switch_to(join_bb);
+                        return Some(join_param);
+                    }
+                    let casted = self.fresh_val(MirType::Int);
+                    self.val_int_specs.insert(casted, (bits, signed));
+                    self.emit(MirInst::CastInt {
+                        dst: casted,
+                        operand: raw,
+                        bits,
+                        signed,
+                    });
+                    let ok_val = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::AllocEnum {
+                        dst: ok_val,
+                        enum_name: "Result".into(),
+                        variant: "Ok".into(),
+                        fields: vec![casted],
+                    });
+                    return Some(ok_val);
+                }
+                let ok_val = self.fresh_val(MirType::Any);
+                self.emit(MirInst::AllocEnum {
+                    dst: ok_val,
+                    enum_name: "Result".into(),
+                    variant: "Ok".into(),
+                    fields: vec![raw],
                 });
-                Some(d)
+                Some(ok_val)
             }
             ExprKind::GenericInst { expr: inner, .. } => self.lower_expr(inner, bind_name),
             ExprKind::Await(inner)
@@ -2795,8 +2958,15 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some(d)
             }
-            ExprKind::UnitValue { .. }
-            | ExprKind::QuoteExpr(_)
+            ExprKind::UnitValue { value, unit } => {
+                let d = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt {
+                    dst: d,
+                    val: taut_syntax::unit_value_scaled(*value, unit),
+                });
+                Some(d)
+            }
+            ExprKind::QuoteExpr(_)
             | ExprKind::QuoteItems(_) => {
                 let d = self.fresh_val(MirType::Any);
                 self.emit(MirInst::Unsupported {
@@ -2900,10 +3070,26 @@ impl<'a> FnLowerer<'a> {
             }
         } else if src_ty == MirType::Float {
             if matches!(dst_name.as_str(), "Float" | "Float64") {
+                if self
+                    .val_ast_types
+                    .get(&v)
+                    .is_some_and(|t| t.display_name() == "Float32")
+                {
+                    let d = self.fresh_val(MirType::Float);
+                    self.val_ast_types.insert(d, ty.clone());
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee: "f32_to_f64".into(),
+                        args: vec![v],
+                        ty: MirType::Float,
+                    });
+                    return Some(d);
+                }
                 return Some(v);
             }
             if dst_name == "Float32" {
                 let d = self.fresh_val(MirType::Float);
+                self.val_ast_types.insert(d, ty.clone());
                 self.emit(MirInst::Call {
                     dst: d,
                     callee: "float_to_f32".into(),

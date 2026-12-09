@@ -6,6 +6,9 @@ pub(crate) fn raw_smt_field_path(expr: &Expr) -> Option<String> {
         ExprKind::Field { target, field } => {
             Some(format!("{}.{}", raw_smt_field_path(target)?, field))
         }
+        ExprKind::TupleIndex { target, index } => {
+            Some(format!("{}.{}", raw_smt_field_path(target)?, index))
+        }
         _ => None,
     }
 }
@@ -30,6 +33,15 @@ pub(crate) fn resolve_smt_field_path(
         ExprKind::Field { target, field } => {
             let (prefix, _) = resolve_smt_field_path(target, subst)?;
             let full = format!("{}.{}", prefix, field);
+            if let Some(rep) = subst.get(&full) {
+                Some((rep.clone(), true))
+            } else {
+                Some((full, false))
+            }
+        }
+        ExprKind::TupleIndex { target, index } => {
+            let (prefix, _) = resolve_smt_field_path(target, subst)?;
+            let full = format!("{}.{}", prefix, index);
             if let Some(rep) = subst.get(&full) {
                 Some((rep.clone(), true))
             } else {
@@ -1817,6 +1829,14 @@ pub(super) fn encode_expr_with_mode(
                 Ok(n.to_string())
             }
         }
+        ExprKind::UnitValue { value, unit } => {
+            let n = taut_syntax::unit_value_scaled(*value, unit);
+            if n < 0 {
+                Ok(format!("(- {})", -(n as i128)))
+            } else {
+                Ok(n.to_string())
+            }
+        }
         ExprKind::Float(x) => format_fp_literal(*x, default_fp.unwrap_or(SmtSort::Real)),
         ExprKind::Bool(b) => Ok(if *b { "true".into() } else { "false".into() }),
         ExprKind::Ident(s) => {
@@ -1964,6 +1984,27 @@ pub(super) fn encode_expr_with_mode(
                 return Ok(smt_ident(&full));
             }
             Err("complex field projection in SMT".into())
+        }
+        ExprKind::TupleIndex { target, index } => {
+            if let ExprKind::Ident(base) = &target.kind {
+                let full = format!("{}.{}", base, index);
+                if let Some(rep) = subst.get(&full) {
+                    return Ok(rep.clone());
+                }
+                if let Some(prefix) = subst.get(base) {
+                    if !prefix.starts_with('(') {
+                        return Ok(smt_ident(&format!("{}.{}", prefix, index)));
+                    }
+                }
+                return Ok(smt_ident(&full));
+            }
+            if let Some((full, is_raw)) = resolve_smt_field_path(expr, subst) {
+                if is_raw {
+                    return Ok(full);
+                }
+                return Ok(smt_ident(&full));
+            }
+            Err("complex tuple projection in SMT".into())
         }
         ExprKind::Unary { op, expr } => {
             let inner_sort = expr_float_sort_with_aliases(

@@ -31,7 +31,7 @@ impl UnsealedHandle {
     // Consumes `UnsealedHandle` linearly (`self`) and emits `Some(SealedHandle)` ONLY when
     // the record's conservation invariant is re-established.
     pub fn seal(self) Option[SealedHandle] {
-        if self.a >= 0 && self.b >= 0 && self.a + self.b == self.target_sum {
+        if self.a >= 0 && self.b >= 0 && self.a <= self.target_sum && self.target_sum - self.a == self.b {
             Some(SealedHandle {
                     rec_id = self.rec_id,
                     a = self.a,

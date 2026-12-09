@@ -459,6 +459,9 @@ impl<'a> LlvmFnGen<'a> {
     ) -> Result<String, String> {
         match &expr.kind {
             ExprKind::Int(n) => Ok(n.to_string()),
+            ExprKind::UnitValue { value, unit } => {
+                Ok(taut_syntax::unit_value_scaled(*value, unit).to_string())
+            }
             ExprKind::Float(x) => Ok((x.to_bits() as i64).to_string()),
             ExprKind::Bool(b) => Ok(if *b { "1" } else { "0" }.into()),
             ExprKind::Str(s) => {

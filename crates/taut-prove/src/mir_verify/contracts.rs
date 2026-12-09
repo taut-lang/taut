@@ -523,6 +523,19 @@ pub(super) fn encode_contract_val(
                 is_int_lit: true,
             })
         }
+        ExprKind::UnitValue { value, unit } => {
+            let n = taut_syntax::unit_value_scaled(*value, unit);
+            let s = if n < 0 {
+                format!("(- {})", -(n as i128))
+            } else {
+                n.to_string()
+            };
+            Ok(EncodedContractVal {
+                val: SymVal::Scalar(s),
+                shape: MirValShape::Scalar(ScalarSpec::Int { bits: 64, signed: true }),
+                is_int_lit: true,
+            })
+        }
         ExprKind::Bool(b) => Ok(EncodedContractVal {
             val: SymVal::Scalar(if *b { "true".into() } else { "false".into() }),
             shape: MirValShape::Scalar(ScalarSpec::Bool),

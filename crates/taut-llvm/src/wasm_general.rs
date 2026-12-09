@@ -865,6 +865,11 @@ impl<'a> WasmFnEmitter<'a> {
                 push_sleb64(&mut self.code, *n);
                 Ok(WasmTy::I64)
             }
+            ExprKind::UnitValue { value, unit } => {
+                self.code.push(0x42); // i64.const
+                push_sleb64(&mut self.code, taut_syntax::unit_value_scaled(*value, unit));
+                Ok(WasmTy::I64)
+            }
             ExprKind::Float(x) => {
                 self.code.push(0x44); // f64.const
                 self.code.extend_from_slice(&x.to_le_bytes());

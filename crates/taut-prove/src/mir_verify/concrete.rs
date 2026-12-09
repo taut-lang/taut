@@ -146,6 +146,11 @@ pub(super) fn eval_contract_expr_concrete_typed(
 ) -> Result<(MirValue, Option<(u8, bool)>, bool), ConcreteEvalErr> {
     match &expr.kind {
         ExprKind::Int(n) => Ok((MirValue::Int(*n), Some((64, true)), true)),
+        ExprKind::UnitValue { value, unit } => Ok((
+            MirValue::Int(taut_syntax::unit_value_scaled(*value, unit)),
+            Some((64, true)),
+            true,
+        )),
         ExprKind::Bool(b) => Ok((MirValue::Bool(*b), None, false)),
         ExprKind::Ident(name) => match scope {
             ConcreteScope::FnContract {

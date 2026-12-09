@@ -86,11 +86,15 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
     for raw in ir.lines() {
         let t = strip_llvm_comment(raw);
         if cur_sym.is_none() {
-            if t.starts_with("define ") && t.contains("@taut_fn_") && t.ends_with('{') {
-                if let Some(at_pos) = t.find("@taut_fn_") {
+            if t.starts_with("define ") && (t.contains("@taut_fn_") || t.contains("@taut_fn.") || t.contains("@\"taut_fn")) && t.ends_with('{') {
+                if let Some(at_pos) = t
+                    .find("@taut_fn_")
+                    .or_else(|| t.find("@taut_fn."))
+                    .or_else(|| t.find("@\"taut_fn"))
+                {
                     let after_at = &t[at_pos + 1..];
                     if let Some(lp_rel) = after_at.find('(') {
-                        let sym = after_at[..lp_rel].trim().to_string();
+                        let sym = after_at[..lp_rel].trim().trim_matches('"').to_string();
                         let lp = at_pos + 1 + lp_rel;
                         if let Some(rp) = find_matching_paren(t, lp) {
                             cur_sym = Some(sym);
@@ -188,7 +192,7 @@ impl LlvmMemState {
             enum_tags: BTreeMap::new(),
             list_lens: BTreeMap::new(),
             enum_slots: BTreeMap::new(),
-            next_ptr_id: -0x6000_0000_0000_0001i64,
+            next_ptr_id: -0x6000_0000_0000_0000i64,
         }
     }
 
@@ -219,9 +223,76 @@ impl LlvmMemState {
 
     pub(super) fn alloc_handle(&mut self, loc: (String, i64)) -> i64 {
         let id = self.next_ptr_id;
-        self.next_ptr_id = self.next_ptr_id.wrapping_sub(1);
+        // Reserve a 64 KiB non-overlapping address range per handle so byte-offset pointer
+        // arithmetic (`add i64 %base, 24` -> `inttoptr`) resolves cleanly back to `(base, off + delta/8)`.
+        self.next_ptr_id = self.next_ptr_id.wrapping_sub(0x1_0000);
         self.ptr_handles.insert(id, loc);
         id
+    }
+
+    /// Merges newly allocated heap state from a branch or callee back into `self` without
+    /// clobbering caller-local `%alloca` stack slots or `ptr_map`.
+    pub(super) fn merge_heap_from(&mut self, other: &LlvmMemState) {
+        if other.next_ptr_id < self.next_ptr_id {
+            self.next_ptr_id = other.next_ptr_id;
+        }
+        for (k, v) in &other.ptr_handles {
+            self.ptr_handles.entry(*k).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.enum_tags {
+            self.enum_tags.entry(*k).or_insert(*v);
+        }
+        for (k, v) in &other.list_lens {
+            self.list_lens.entry(*k).or_insert(*v);
+        }
+        for (k, v) in &other.enum_slots {
+            self.enum_slots.entry(*k).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.slots {
+            if k.starts_with('@') {
+                self.slots.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+}
+
+fn eval_llvm_sym_handle<F>(expr: &BvExpr, f: &F) -> Option<BvExpr>
+where
+    F: Fn(i64) -> Option<BvExpr>,
+{
+    match expr {
+        BvExpr::Const(hid) => f(*hid),
+        BvExpr::Ite(cond, t, e) => {
+            let tv = eval_llvm_sym_handle(t, f)?;
+            let ev = eval_llvm_sym_handle(e, f)?;
+            Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(ev)).simplify())
+        }
+        _ => None,
+    }
+}
+
+fn eval_llvm_sym_handle_partial<F>(expr: &BvExpr, f: &F) -> Option<BvExpr>
+where
+    F: Fn(i64) -> Option<BvExpr>,
+{
+    match expr {
+        BvExpr::Const(hid) => f(*hid),
+        BvExpr::Ite(cond, t, e) => match (
+            eval_llvm_sym_handle_partial(t, f),
+            eval_llvm_sym_handle_partial(e, f),
+        ) {
+            (Some(tv), Some(ev)) => {
+                Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(ev)).simplify())
+            }
+            (Some(tv), None) => {
+                Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(BvExpr::Const(0))).simplify())
+            }
+            (None, Some(ev)) => {
+                Some(BvExpr::Ite(cond.clone(), Box::new(BvExpr::Const(0)), Box::new(ev)).simplify())
+            }
+            (None, None) => None,
+        },
+        _ => None,
     }
 }
 
@@ -323,7 +394,7 @@ pub(super) fn is_llvm_overflow_trap_block(blocks: &BTreeMap<String, Vec<String>>
     };
     let has_trap = lines
         .iter()
-        .any(|l| l.contains("@taut_rt_overflow_trap("));
+        .any(|l| l.contains("@taut_rt_overflow_trap(") || l.contains("@taut_rt_assert_fail("));
     let ends_unreach = lines.last().is_some_and(|l| l.trim() == "unreachable");
     has_trap && ends_unreach
 }
@@ -421,8 +492,10 @@ pub(super) fn try_eval_llvm_overflow_op(
     rhs: &str,
     regs: &BTreeMap<String, BvExpr>,
 ) -> Option<Result<BvExpr, String>> {
-    if let Some(rest) = rhs.strip_prefix("extractvalue ") {
-        // `extractvalue { i64, i1 } %tup, 0` or `, 1`
+    if let Some(rest) = rhs.strip_prefix("extractvalue ")
+        && rest.contains(", i1 }")
+    {
+        // `extractvalue { i64, i1 } %tup, 0` or `, 1` (overflow intrinsic tuple only — NOT `{ i1, i64 }` unboxed Option!)
         let comma = rest.rfind(',')?;
         let idx_str = rest[comma + 1..].trim();
         let before = rest[..comma].trim();
@@ -509,6 +582,7 @@ pub(super) fn eval_llvm_block(
         BvExpr::Const(1),
         &mut ignored,
     )
+    .map(|(v, _)| v)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -525,7 +599,7 @@ fn eval_llvm_block_with_assumes(
     sym_branches: &mut usize,
     path_cond: BvExpr,
     no_trap_assumes: &mut Vec<BvExpr>,
-) -> Result<BvExpr, String> {
+) -> Result<(BvExpr, LlvmMemState), String> {
     let mut cur_label = label_init.to_string();
     let mut prev_label_owned: Option<String> = prev_label_init.map(str::to_string);
     let mut next_vis = visits.clone();
@@ -596,11 +670,13 @@ fn eval_llvm_block_with_assumes(
             || line_no_tail.starts_with("call void @taut_rc_inc(")
             || line_no_tail.starts_with("call void @taut_rc_dec(")
             || line_no_tail.starts_with("call void @__tn_rc_set_rc_mask(")
+            || line_no_tail.starts_with("call void @__tn_assume_unique(")
         {
             continue;
         }
         if line.starts_with("call void @__tn_slot_set_prim(")
             || line.starts_with("call void @__tn_slot_set(")
+            || line.starts_with("call void @__tn_slot_set_rc(")
             || line.starts_with("call void @__tn_list_set_prim_unchecked(")
             || line.starts_with("call void @__tn_list_set_prim_nonnull(")
             || line.starts_with("call void @__tn_list_set_prim(")
@@ -610,6 +686,12 @@ fn eval_llvm_block_with_assumes(
                     if let BvExpr::Const(hid) = &cargs[0] {
                         if let BvExpr::Const(sidx) = &cargs[1] {
                             mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
+                            if let Some((base, off)) = mem.ptr_handles.get(hid).cloned() {
+                                mem.slots.insert(
+                                    LlvmMemState::slot_key(&base, off + 5 + *sidx),
+                                    cargs[2].clone(),
+                                );
+                            }
                             continue;
                         } else if let Some(&llen) = mem.list_lens.get(hid) {
                             for idx_i in 0..llen {
@@ -635,16 +717,17 @@ fn eval_llvm_block_with_assumes(
             }
         }
         if line == "unreachable" {
-            return Ok(BvExpr::Const(0));
+            return Ok((BvExpr::Const(0), mem));
         }
         if let Some(rest) = line.strip_prefix("ret ") {
             let toks: Vec<&str> = rest.split_whitespace().collect();
             if toks.first() == Some(&"void") {
-                return Ok(BvExpr::Const(0));
+                return Ok((BvExpr::Const(0), mem));
             }
             if toks.len() >= 2 {
                 let val_tok = toks.last().copied().unwrap_or(toks[1]);
-                return parse_llvm_operand(val_tok, &regs).map(BvExpr::simplify);
+                let rv = parse_llvm_operand(val_tok, &regs)?.simplify();
+                return Ok((rv, mem));
             }
             return Err(format!("malformed LLVM ret: `{}`", line));
         }
@@ -727,9 +810,11 @@ fn eval_llvm_block_with_assumes(
                 Box::new(BvExpr::Const(0)),
             )
             .simplify();
-            let tv = eval_llvm_block_with_assumes(llvm_fns, blocks, t_lbl, Some(label), regs.clone(), mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, then_path, no_trap_assumes)?;
-            let ev = eval_llvm_block_with_assumes(llvm_fns, blocks, e_lbl, Some(label), regs, mem, &next_vis, depth + 1, call_depth, sym_branches, else_path, no_trap_assumes)?;
-            return Ok(BvExpr::Ite(Box::new(c), Box::new(tv), Box::new(ev)));
+            let (tv, mem_t) = eval_llvm_block_with_assumes(llvm_fns, blocks, t_lbl, Some(label), regs.clone(), mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, then_path, no_trap_assumes)?;
+            mem.merge_heap_from(&mem_t);
+            let (ev, mem_e) = eval_llvm_block_with_assumes(llvm_fns, blocks, e_lbl, Some(label), regs, mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, else_path, no_trap_assumes)?;
+            mem.merge_heap_from(&mem_e);
+            return Ok((BvExpr::Ite(Box::new(c), Box::new(tv), Box::new(ev)), mem));
         }
         if let Some(rest) = line.strip_prefix("switch ") {
             // Multi-arm LLVM `switch i64 %val, label %def [ i64 k1, label %b1 ... ]`
@@ -792,7 +877,7 @@ fn eval_llvm_block_with_assumes(
                 let ne_k = BvExpr::Cmp("ne", Box::new(scrut.clone()), Box::new(BvExpr::Const(*k)));
                 def_path = BvExpr::Ite(Box::new(def_path), Box::new(ne_k), Box::new(BvExpr::Const(0))).simplify();
             }
-            let mut acc = eval_llvm_block_with_assumes(
+            let (mut acc, def_mem) = eval_llvm_block_with_assumes(
                 llvm_fns,
                 blocks,
                 def_lbl,
@@ -806,6 +891,7 @@ fn eval_llvm_block_with_assumes(
                 def_path,
                 no_trap_assumes,
             )?;
+            mem.merge_heap_from(&def_mem);
             for (k, clbl) in cases.into_iter().rev() {
                 let cond = BvExpr::Cmp("eq", Box::new(scrut.clone()), Box::new(BvExpr::Const(k)));
                 let arm_path = BvExpr::Ite(
@@ -814,7 +900,7 @@ fn eval_llvm_block_with_assumes(
                     Box::new(BvExpr::Const(0)),
                 )
                 .simplify();
-                let arm_v = eval_llvm_block_with_assumes(
+                let (arm_v, arm_mem) = eval_llvm_block_with_assumes(
                     llvm_fns,
                     blocks,
                     &clbl,
@@ -828,9 +914,10 @@ fn eval_llvm_block_with_assumes(
                     arm_path,
                     no_trap_assumes,
                 )?;
+                mem.merge_heap_from(&arm_mem);
                 acc = BvExpr::Ite(Box::new(cond), Box::new(arm_v), Box::new(acc));
             }
-            return Ok(acc);
+            return Ok((acc, mem));
         }
         if let Some(rest) = line.strip_prefix("store ") {
             // `store i64 %v, ptr %slot`
@@ -891,6 +978,13 @@ fn eval_llvm_block_with_assumes(
                             mem.ptr_map.insert(dst, loc);
                             continue;
                         }
+                        if let Some((&base_id, (base, off))) = mem.ptr_handles.range(..=hid).next_back() {
+                            let delta = hid.wrapping_sub(base_id);
+                            if (0..0x1_0000).contains(&delta) && delta % 8 == 0 {
+                                mem.ptr_map.insert(dst, (base.clone(), *off + delta / 8));
+                                continue;
+                            }
+                        }
                     }
                     return Err(format!("unresolved inttoptr handle in `{}`", line));
                 }
@@ -909,9 +1003,22 @@ fn eval_llvm_block_with_assumes(
                 if sym == "__tn_rc_ensure_unique" && cargs.len() == 1 {
                     if let BvExpr::Const(old_hid) = &cargs[0] {
                         let base = format!("@cow_{}", mem.next_ptr_id.unsigned_abs());
-                        let new_hid = mem.alloc_handle((base, 0));
+                        let new_hid = mem.alloc_handle((base.clone(), 0));
                         if let Some(&tg) = mem.enum_tags.get(old_hid) {
                             mem.enum_tags.insert(new_hid, tg);
+                        }
+                        if let Some((old_base, old_off)) = mem.ptr_handles.get(old_hid).cloned() {
+                            for sidx in 0..32 {
+                                if let Some(v) = mem
+                                    .slots
+                                    .get(&LlvmMemState::slot_key(&old_base, old_off + 5 + sidx))
+                                    .cloned()
+                                {
+                                    mem.slots
+                                        .insert(LlvmMemState::slot_key(&base, 5 + sidx), v.clone());
+                                    mem.enum_slots.insert((new_hid, sidx), v);
+                                }
+                            }
                         }
                         if let Some(&ll) = mem.list_lens.get(old_hid) {
                             mem.list_lens.insert(new_hid, ll);
@@ -922,6 +1029,20 @@ fn eval_llvm_block_with_assumes(
                             }
                         }
                         regs.insert(dst, BvExpr::Const(new_hid));
+                        continue;
+                    }
+                }
+                if matches!(sym.as_str(), "taut_list_filled" | "__tn_list_filled") && cargs.len() >= 2 {
+                    if let BvExpr::Const(n) = &cargs[0]
+                        && (0..=64).contains(n)
+                    {
+                        let base = format!("@listfill_{}", mem.next_ptr_id.unsigned_abs());
+                        let hid = mem.alloc_handle((base, 0));
+                        mem.list_lens.insert(hid, *n);
+                        for idx_i in 0..*n {
+                            mem.enum_slots.insert((hid, idx_i), cargs[1].clone());
+                        }
+                        regs.insert(dst, BvExpr::Const(hid));
                         continue;
                     }
                 }
@@ -995,21 +1116,51 @@ fn eval_llvm_block_with_assumes(
                         }
                     }
                 }
-                if sym == "__tn_rc_tag" && cargs.len() == 1 {
-                    if let BvExpr::Const(hid) = &cargs[0] {
-                        if let Some(&tag) = mem.enum_tags.get(hid) {
-                            regs.insert(dst, BvExpr::Const(tag));
+                if matches!(sym.as_str(), "__tn_rc_tag" | "taut_rc_get_tag") && cargs.len() == 1 {
+                    if let Some(tag_expr) = eval_llvm_sym_handle(&cargs[0].clone().simplify(), &|hid| {
+                        mem.enum_tags.get(&hid).copied().map(BvExpr::Const)
+                    }) {
+                        regs.insert(dst, tag_expr);
+                        continue;
+                    }
+                }
+                if sym == "__tn_slot_get" && cargs.len() == 2 {
+                    if let BvExpr::Const(sidx) = &cargs[1] {
+                        let sidx = *sidx;
+                        if let Some(val_expr) =
+                            eval_llvm_sym_handle_partial(&cargs[0].clone().simplify(), &|hid| {
+                                if let Some(v) = mem.enum_slots.get(&(hid, sidx)).cloned() {
+                                    return Some(v);
+                                }
+                                if let Some((base, off)) = mem.ptr_handles.get(&hid).cloned() {
+                                    if let Some(v) = mem
+                                        .slots
+                                        .get(&LlvmMemState::slot_key(&base, off + 5 + sidx))
+                                        .cloned()
+                                    {
+                                        return Some(v);
+                                    }
+                                }
+                                None
+                            })
+                        {
+                            regs.insert(dst, val_expr);
                             continue;
                         }
                     }
                 }
-                if sym == "__tn_slot_get" && cargs.len() == 2 {
-                    if let (BvExpr::Const(hid), BvExpr::Const(sidx)) = (&cargs[0], &cargs[1]) {
-                        if let Some(v) = mem.enum_slots.get(&(*hid, *sidx)).cloned() {
-                            regs.insert(dst, v);
-                            continue;
-                        }
+                if sym == "taut_cstruct_alloc" && cargs.len() == 1 {
+                    let base = format!("@cstruct_{}", mem.next_ptr_id.unsigned_abs());
+                    let hid = mem.alloc_handle((base, 0));
+                    if let BvExpr::Const(bytes) = &cargs[0] {
+                        mem.list_lens.insert(hid, *bytes / 8);
                     }
+                    regs.insert(dst, BvExpr::Const(hid));
+                    continue;
+                }
+                if sym == "__tn_cstruct_data_ptr" && cargs.len() == 1 {
+                    regs.insert(dst, cargs[0].clone());
+                    continue;
                 }
                 if sym == "__tn_record_new" {
                     let base = format!("@heaprec_{}", mem.next_ptr_id.unsigned_abs());
@@ -1047,18 +1198,23 @@ fn eval_llvm_block_with_assumes(
                             for (p, av) in callee_fn.params.iter().zip(cargs.into_iter()) {
                                 cregs.insert(p.clone(), av);
                             }
-                            let res = eval_llvm_block(
+                            let mut cmem = mem.clone();
+                            cmem.ptr_map.clear();
+                            let (res, cmem_out) = eval_llvm_block_with_assumes(
                                 llvm_fns,
                                 &callee_fn.blocks,
                                 &callee_fn.entry_lbl,
                                 None,
                                 cregs,
-                                LlvmMemState::new(),
+                                cmem,
                                 &BTreeMap::new(),
                                 0,
                                 call_depth + 1,
                                 sym_branches,
+                                path_cond.clone(),
+                                no_trap_assumes,
                             )?;
+                            mem.merge_heap_from(&cmem_out);
                             regs.insert(dst, res.simplify());
                             continue;
                         }
@@ -1070,6 +1226,54 @@ fn eval_llvm_block_with_assumes(
                 // Cooperative scheduler safepoint poll has no pure scalar effect on function return value.
                 regs.insert(dst, BvExpr::Const(0));
                 continue;
+            }
+            if let Some(rest) = rhs.strip_prefix("insertvalue ") {
+                // `insertvalue { ... } <agg>, <ty> <val>, <idx>`
+                if let Some(rb) = rest.find('}') {
+                    let after_ty = rest[rb + 1..].trim();
+                    let parts: Vec<&str> = after_ty.split(',').map(|s| s.trim()).collect();
+                    if parts.len() == 3 {
+                        let agg_tok = parts[0];
+                        let val_tok = parts[1].split_whitespace().last().unwrap_or("");
+                        if let Ok(idx_i) = parts[2].parse::<i64>() {
+                            let val = parse_llvm_operand(val_tok, &regs)?.simplify();
+                            let base = format!("@agg_{}", mem.next_ptr_id.unsigned_abs());
+                            let new_hid = mem.alloc_handle((base, 0));
+                            if let Ok(BvExpr::Const(old_hid)) =
+                                parse_llvm_operand(agg_tok, &regs).map(BvExpr::simplify)
+                            {
+                                let existing: Vec<(i64, BvExpr)> = mem
+                                    .enum_slots
+                                    .range((old_hid, i64::MIN)..=(old_hid, i64::MAX))
+                                    .map(|(&(_, k), v)| (k, v.clone()))
+                                    .collect();
+                                for (k, v) in existing {
+                                    mem.enum_slots.insert((new_hid, k), v);
+                                }
+                            }
+                            mem.enum_slots.insert((new_hid, idx_i), val);
+                            regs.insert(dst, BvExpr::Const(new_hid));
+                            continue;
+                        }
+                    }
+                }
+            }
+            if let Some(rest) = rhs.strip_prefix("extractvalue ") {
+                // `extractvalue { ... } <agg>, <idx>`
+                if let Some(rb) = rest.find('}') {
+                    let after_ty = rest[rb + 1..].trim();
+                    if let Some((agg_part, idx_part)) = after_ty.split_once(',') {
+                        if let Ok(idx_i) = idx_part.trim().parse::<i64>() {
+                            let agg_expr = parse_llvm_operand(agg_part.trim(), &regs)?.simplify();
+                            if let Some(ev) = eval_llvm_sym_handle_partial(&agg_expr, &|hid| {
+                                mem.enum_slots.get(&(hid, idx_i)).cloned()
+                            }) {
+                                regs.insert(dst, ev);
+                                continue;
+                            }
+                        }
+                    }
+                }
             }
             if let Some(rest) = rhs.strip_prefix("phi ") {
                 let pred = prev_label
@@ -1348,7 +1552,7 @@ pub(super) fn encode_llvm_fn_with_assumes(
     }
     let mut sym_branches: usize = 0;
     let mut assumes = Vec::new();
-    let expr = eval_llvm_block_with_assumes(
+    let (expr, _) = eval_llvm_block_with_assumes(
         llvm_fns,
         &f.blocks,
         &f.entry_lbl,

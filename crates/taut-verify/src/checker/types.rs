@@ -180,7 +180,7 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> TypeExpr {
         match &expr.kind {
-            ExprKind::Int(_) => {
+            ExprKind::Int(_) | ExprKind::UnitValue { .. } => {
                 if let Some(exp) = expected {
                     if self.scalar_kind_of_ty(exp).is_some_and(|k| k.is_int()) {
                         return exp.clone();

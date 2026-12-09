@@ -686,7 +686,7 @@ pub(super) fn check_expr_milestone3_subset(
     in_loop_cond: bool,
 ) -> Result<(), String> {
     match &expr.kind {
-        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => Ok(()),
+        ExprKind::Int(_) | ExprKind::UnitValue { .. } | ExprKind::Bool(_) | ExprKind::Ident(_) => Ok(()),
         ExprKind::Unary { op, expr: inner } => {
             if !matches!(op, UnOp::Neg | UnOp::Not) {
                 return Err(format!(
@@ -1076,6 +1076,16 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
             Item::Fn(f) => {
                 decl_map.insert(f.name.clone(), f);
             }
+            Item::Impl(imp) if imp.type_params.is_empty() => {
+                let tname = imp.target_ty.display_name();
+                if !tname.contains('[') {
+                    for m in &imp.methods {
+                        if m.type_params.is_empty() && !m.is_ghost {
+                            decl_map.insert(format!("{}.{}", tname, m.name), m);
+                        }
+                    }
+                }
+            }
             Item::TypeAlias(ta) => {
                 type_aliases.insert(ta.name.clone(), ta);
             }
@@ -1101,14 +1111,23 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
     };
 
     let mut summary = HybridVerifySummary::default();
-    let fn_spans: BTreeMap<String, Span> = program
-        .items
-        .iter()
-        .filter_map(|it| match it {
-            Item::Fn(f) => Some((f.name.clone(), f.span)),
-            _ => None,
-        })
-        .collect();
+    let mut fn_spans: BTreeMap<String, Span> = BTreeMap::new();
+    for it in &program.items {
+        match it {
+            Item::Fn(f) => {
+                fn_spans.insert(f.name.clone(), f.span);
+            }
+            Item::Impl(imp) if imp.type_params.is_empty() => {
+                let tname = imp.target_ty.display_name();
+                if !tname.contains('[') {
+                    for m in &imp.methods {
+                        fn_spans.insert(format!("{}.{}", tname, m.name), m.span);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 
     let mut enums: BTreeMap<String, &EnumDecl> = BTreeMap::new();
     for item in &program.items {
@@ -1134,8 +1153,9 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
                     (decl_map.get(&r.fn_name), mir_fn_map.get(&r.fn_name))
                 {
                     let ext = crate::mir_verify_ext::verify_single_fn_via_mir_ext(fdecl, mf, &ext_ctx);
-                    if matches!(ext, MirVerifyOutcome::Unsupported(_)) {
-                        m4_m5::verify_single_fn_via_mir_m5_hybrid(fdecl, mf, &m5_ctx)
+                    if matches!(ext, MirVerifyOutcome::Unsupported(_) | MirVerifyOutcome::Unknown(_)) {
+                        let m5 = m4_m5::verify_single_fn_via_mir_m5_hybrid(fdecl, mf, &m5_ctx);
+                        if matches!(m5, MirVerifyOutcome::Unsupported(_)) { ext } else { m5 }
                     } else {
                         ext
                     }
@@ -1159,8 +1179,11 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
             continue;
         };
         let mut outcome = crate::mir_verify_ext::verify_single_fn_via_mir_ext(fdecl, mf, &ext_ctx);
-        if matches!(outcome, MirVerifyOutcome::Unsupported(_)) {
-            outcome = m4_m5::verify_single_fn_via_mir_m5_hybrid(fdecl, mf, &m5_ctx);
+        if matches!(outcome, MirVerifyOutcome::Unsupported(_) | MirVerifyOutcome::Unknown(_)) {
+            let m5 = m4_m5::verify_single_fn_via_mir_m5_hybrid(fdecl, mf, &m5_ctx);
+            if !matches!(m5, MirVerifyOutcome::Unsupported(_)) {
+                outcome = m5;
+            }
         }
         if !matches!(outcome, MirVerifyOutcome::Unsupported(_)) {
             effective_results.push(MirFnVerifyResult {
