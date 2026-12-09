@@ -685,7 +685,8 @@ impl Parser {
             | Pattern::Int(_, _)
             | Pattern::Bool(_, _)
             | Pattern::Str(_, _)
-            | Pattern::Range { .. } => {}
+            | Pattern::Range { .. }
+            | Pattern::ConstRange { .. } => {}
             Pattern::Bind { name, pat, .. } => {
                 if name != "_" && !out.contains(name) {
                     out.push(name.clone());

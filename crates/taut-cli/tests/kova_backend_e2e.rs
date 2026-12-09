@@ -247,3 +247,83 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_complete_match_const_patterns_cross_module_multi_backend_parity() {
+    let dir = temp_dir("match_const_cross_mod");
+    let ops_dir = dir.join("ops");
+    fs::create_dir_all(&ops_dir).expect("create ops dir");
+    fs::write(
+        dir.join("taut.toml"),
+        "[package]\nname = \"match_demo\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write taut.toml");
+    fs::write(
+        ops_dir.join("mod.taut"),
+        r#"
+pub const OP_ADD Int32 = 1i32
+pub const OP_SUB Int32 = 2i32
+pub const OP_AND Int32 = 10i32
+pub const OP_OR Int32 = 11i32
+pub const OP_XOR Int32 = 12i32
+"#,
+    )
+    .expect("write ops/mod.taut");
+    let main_path = dir.join("main.taut");
+    fs::write(
+        &main_path,
+        r#"
+import ops
+
+pure fn dispatch_op(op Int32, a Int, b Int) Int
+    requires a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000
+{
+    match op {
+        0i32 => return 0
+        ops.OP_ADD => a + b
+        ops.OP_SUB => a - b
+        ops.OP_AND..=ops.OP_XOR => a + b + 100
+        _ => -1
+    }
+}
+
+pub fn main() Int {
+    let r0 = dispatch_op(0i32, 10, 5)
+    let r1 = dispatch_op(ops.OP_ADD, 10, 5)
+    let r2 = dispatch_op(ops.OP_SUB, 10, 5)
+    let r3 = dispatch_op(ops.OP_OR, 10, 5)
+    let r4 = dispatch_op(99i32, 10, 5)
+    // 0 + 15 + 5 + 115 + (-1) = 134
+    r0 + r1 + r2 + r3 + r4
+}
+"#,
+    )
+    .expect("write main.taut");
+
+    let mut backends = vec!["mir", "jit", "aot"];
+    if taut_llvm::kova::find_kova_binary().is_ok() {
+        backends.push("kova");
+    }
+    for backend in backends {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, main_path.to_str().unwrap()])
+            .output()
+            .unwrap_or_else(|e| panic!("run --backend {} failed: {}", backend, e));
+        assert!(
+            out.status.success(),
+            "cross-module const match failed on --backend {}:\n{}\n{}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("main() => 134"),
+            "backend={} unexpected stdout:\n{}",
+            backend,
+            stdout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

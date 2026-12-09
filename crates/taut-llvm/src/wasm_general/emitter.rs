@@ -1486,6 +1486,9 @@ impl<'a> WasmFnEmitter<'a> {
     ) -> Result<(), String> {
         match pat {
             Pattern::Wildcard(_) => {}
+            Pattern::ConstRange { span, .. } => {
+                return Err(format!("unexpanded ConstRange pattern at {}", span));
+            }
             Pattern::Ident(name, _) => {
                 if name != "_" {
                     let lidx = self.alloc_local(name, val_wty);

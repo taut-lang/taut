@@ -1332,7 +1332,7 @@ pub fn classify_pattern(pat: &Pattern) -> CapabilityRow {
         Pattern::VariantMulti { .. } => CapabilityRow::new("Pattern", "VariantMulti", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("pattern"), None),
         Pattern::Tuple(_, _) => CapabilityRow::new("Pattern", "Tuple", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("pattern"), None),
         Pattern::Record { .. } => CapabilityRow::new("Pattern", "Record", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("pattern"), None),
-        Pattern::Range { .. } => CapabilityRow::new("Pattern", "Range", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("pattern"), None),
+        Pattern::Range { .. } | Pattern::ConstRange { .. } => CapabilityRow::new("Pattern", "Range", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("pattern"), None),
         Pattern::Bind { .. } => CapabilityRow::new("Pattern", "Bind (@)", C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("pattern"), None),
     }
 }

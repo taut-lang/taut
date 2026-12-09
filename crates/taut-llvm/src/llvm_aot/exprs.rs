@@ -922,6 +922,10 @@ impl<'a> LlvmFnGen<'a> {
         let base = resolve_alias_ty(ty, self.alias_bases);
         match pat {
             Pattern::Wildcard(_) => Ok(()),
+            Pattern::ConstRange { span, .. } => Err(format!(
+                "unexpanded ConstRange pattern at {}",
+                span
+            )),
             Pattern::Ident(name, _) => {
                 if name != "_" {
                     bindings.push((name.clone(), val.to_string(), ty.clone()));

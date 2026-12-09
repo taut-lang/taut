@@ -1751,3 +1751,141 @@ pub fn bad_alias_arith(a Nibble) Int
             "arithmetic on refined type alias MUST NOT assume alias predicate on result!"
         );
     }
+
+    #[test]
+    fn complete_match_const_patterns_suffixes_control_flow_and_negative_controls() {
+        let pos = r#"
+pub const OP_ADD Int32 = 1i32
+pub const OP_SUB Int32 = 2i32
+pub const OP_AND Int32 = 10i32
+pub const OP_XOR Int32 = 12i32
+pub const TAG_OK Text = "ok"
+
+pub pure fn classify_op(op Int32) Int {
+    match op {
+        0i32 => 0
+        OP_ADD | OP_SUB => 1
+        OP_AND..=OP_XOR => 2
+        -1i32 => -1
+        _ => 99
+    }
+}
+
+pub pure fn classify_byte(b Int) Int {
+    match b {
+        b'0'..=b'9' => 1
+        b'a'..=b'z' | b'A'..=b'Z' => 2
+        _ => 0
+    }
+}
+
+pub fn unwrap_or_early_return(r Result[Int, Int]) Int {
+    let v = match r {
+        Ok(x) => x
+        Err(e) => return e
+    }
+    v + 10
+}
+
+pub fn loop_break_continue_match(limit Int) Int
+    requires limit >= 0 && limit <= 20
+{
+    var i = 0
+    var acc = 0
+    while i < limit {
+        i = i + 1
+        match i {
+            3 => continue
+            7 => break
+            _ => { acc = acc + i }
+        }
+    }
+    acc
+}
+
+pub pure fn match_str_const(tag Text) Int {
+    match tag {
+        TAG_OK => 1
+        _ => 0
+    }
+}
+"#;
+        let prog = parse(pos).expect("parse complete match positive suite");
+        let rep = check_program(&prog);
+        assert!(rep.ok, "complete match positive suite failed: {:?}", rep.diagnostics);
+
+        let mir = taut_mir::lower_program_to_mir(&prog);
+        assert_eq!(
+            taut_mir::eval_mir_fn(&mir, "classify_op", &[taut_mir::MirValue::Int(0)]).unwrap(),
+            taut_mir::MirValue::Int(0)
+        );
+        assert_eq!(
+            taut_mir::eval_mir_fn(&mir, "classify_op", &[taut_mir::MirValue::Int(2)]).unwrap(),
+            taut_mir::MirValue::Int(1)
+        );
+        assert_eq!(
+            taut_mir::eval_mir_fn(&mir, "classify_op", &[taut_mir::MirValue::Int(11)]).unwrap(),
+            taut_mir::MirValue::Int(2)
+        );
+        assert_eq!(
+            taut_mir::eval_mir_fn(&mir, "classify_op", &[taut_mir::MirValue::Int(-1)]).unwrap(),
+            taut_mir::MirValue::Int(-1)
+        );
+        assert_eq!(
+            taut_mir::eval_mir_fn(&mir, "classify_byte", &[taut_mir::MirValue::Int(b'5' as i64)])
+                .unwrap(),
+            taut_mir::MirValue::Int(1)
+        );
+        assert_eq!(
+            taut_mir::eval_mir_fn(&mir, "classify_byte", &[taut_mir::MirValue::Int(b'Z' as i64)])
+                .unwrap(),
+            taut_mir::MirValue::Int(2)
+        );
+        assert_eq!(
+            taut_mir::eval_mir_fn(&mir, "loop_break_continue_match", &[taut_mir::MirValue::Int(10)])
+                .unwrap(),
+            taut_mir::MirValue::Int(1 + 2 + 4 + 5 + 6)
+        );
+        assert_eq!(
+            taut_mir::eval_mir_fn(
+                &mir,
+                "match_str_const",
+                &[taut_mir::MirValue::Text("ok".into())]
+            )
+            .unwrap(),
+            taut_mir::MirValue::Int(1)
+        );
+
+        // Negative control 1: typo in uppercase constant name MUST emit E0303 (not silently catch-all)!
+        let neg_typo = r#"
+pub const OP_ADD Int32 = 1i32
+pub fn bad_const_typo(op Int32) Int {
+    match op {
+        OP_ADDD => 1
+        _ => 0
+    }
+}
+"#;
+        let rep_typo = check_program(&parse(neg_typo).expect("parse neg_typo"));
+        assert!(
+            !rep_typo.ok && rep_typo.diagnostics.iter().any(|d| d.code == "E0303"),
+            "typo `OP_ADDD` in match pattern MUST emit E0303, got: {:?}",
+            rep_typo.diagnostics
+        );
+
+        // Negative control 2: unresolved constant in range pattern MUST fail closed during expansion!
+        let neg_range = r#"
+pub fn bad_const_range(op Int32) Int {
+    match op {
+        0..=NO_SUCH_CONST => 1
+        _ => 0
+    }
+}
+"#;
+        let err_range = parse(neg_range).expect_err("unresolved const range must fail closed");
+        assert!(
+            err_range.message.contains("unresolved constant"),
+            "unexpected error: {}",
+            err_range.message
+        );
+    }
