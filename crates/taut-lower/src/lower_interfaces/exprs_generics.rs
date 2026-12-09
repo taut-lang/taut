@@ -714,8 +714,238 @@ impl LowerCtx {
         ret_ty: Option<&TypeExpr>,
         sp: Span,
     ) -> Expr {
+        let src_base = self.resolve_alias(src_ty);
         let dst_base = self.resolve_alias(dst_ty);
-        let cast_val = if self.resolve_alias(src_ty).display_name() != dst_base.display_name() {
+        let src_sk = match &src_base {
+            TypeExpr::Named { name, args, .. } if args.is_empty() => ScalarKind::from_name(name),
+            _ => None,
+        };
+        let dst_sk = match &dst_base {
+            TypeExpr::Named { name, args, .. } if args.is_empty() => ScalarKind::from_name(name),
+            _ => None,
+        };
+        let needs_int_narrow_check = match (src_sk, dst_sk) {
+            (Some(s), Some(d)) if s.is_int() && d.is_int() => {
+                let (slo, shi) = (s.min_i128().unwrap(), s.max_i128().unwrap());
+                let (dlo, dhi) = (d.min_i128().unwrap(), d.max_i128().unwrap());
+                slo < dlo || shi > dhi
+            }
+            _ => false,
+        };
+
+        let preds = self.collect_type_predicates(dst_ty);
+        let make_err = || Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![],
+                tail: Some(Box::new(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("Err".into()),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                        args: vec![CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Str(format!(
+                                    "refinement check failed for `{}`",
+                                    dst_ty.display_name()
+                                )),
+                                span: sp,
+                                id: Default::default(),
+                            },
+                        }],
+                    },
+                    span: sp,
+                    id: Default::default(),
+                })),
+                span: sp,
+            }),
+            span: sp,
+            id: Default::default(),
+        };
+
+        if needs_int_narrow_check {
+            let s = src_sk.unwrap();
+            let d = dst_sk.unwrap();
+            let (slo, shi) = (s.min_i128().unwrap(), s.max_i128().unwrap());
+            let (dlo, dhi) = (d.min_i128().unwrap(), d.max_i128().unwrap());
+            let src_tmp = format!("__rc_src_{}", self.fresh_id());
+            let mut range_cond: Option<Expr> = None;
+            let mut push_cmp = |op: BinOp, bound: i64| {
+                let bound_expr = if s != ScalarKind::I64 {
+                    Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(Expr {
+                                kind: ExprKind::Int(bound),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                            ty: src_base.clone(),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    }
+                } else {
+                    Expr {
+                        kind: ExprKind::Int(bound),
+                        span: sp,
+                        id: Default::default(),
+                    }
+                };
+                let c = Expr {
+                    kind: ExprKind::Binary {
+                        op,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Ident(src_tmp.clone()),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(bound_expr),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                };
+                range_cond = Some(match range_cond.take() {
+                    None => c,
+                    Some(prev) => Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::And,
+                            left: Box::new(prev),
+                            right: Box::new(c),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    },
+                });
+            };
+            if slo < dlo {
+                push_cmp(BinOp::Ge, dlo as i64);
+            }
+            if shi > dhi && dhi <= i64::MAX as i128 {
+                push_cmp(BinOp::Le, dhi as i64);
+            }
+            let cast_from_src = Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(Expr {
+                        kind: ExprKind::Ident(src_tmp.clone()),
+                        span: sp,
+                        id: Default::default(),
+                    }),
+                    ty: dst_base.clone(),
+                },
+                span: sp,
+                id: Default::default(),
+            };
+            let ok_branch = if preds.is_empty() {
+                Block {
+                    stmts: vec![],
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("Ok".into()),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: cast_from_src,
+                            }],
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    })),
+                    span: sp,
+                }
+            } else {
+                let tmp_name = format!("__rc_v_{}", self.fresh_id());
+                let mut combined: Option<Expr> = None;
+                for p in &preds {
+                    let substituted = subst_self_in_expr(p, &tmp_name);
+                    combined = Some(match combined {
+                        None => substituted,
+                        Some(acc) => Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::And,
+                                left: Box::new(acc),
+                                right: Box::new(substituted),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        },
+                    });
+                }
+                let mut local_vt = var_types.clone();
+                local_vt.insert(tmp_name.clone(), dst_base.clone());
+                let lowered_cond = self.lower_expr(&combined.unwrap(), &local_vt, ret_ty, None);
+                Block {
+                    stmts: vec![Stmt::Let {
+                        name: tmp_name.clone(),
+                        ty: Some(dst_base.clone()),
+                        value: cast_from_src,
+                        is_mut: false,
+                        span: sp,
+                    }],
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::If {
+                            cond: Box::new(lowered_cond),
+                            then_block: Block {
+                                stmts: vec![],
+                                tail: Some(Box::new(Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("Ok".into()),
+                                            span: sp,
+                                            id: Default::default(),
+                                        }),
+                                        args: vec![CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Ident(tmp_name),
+                                                span: sp,
+                                                id: Default::default(),
+                                            },
+                                        }],
+                                    },
+                                    span: sp,
+                                    id: Default::default(),
+                                })),
+                                span: sp,
+                            },
+                            else_branch: Some(Box::new(make_err())),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    })),
+                    span: sp,
+                }
+            };
+            return Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: vec![Stmt::Let {
+                        name: src_tmp,
+                        ty: Some(src_base),
+                        value: lowered_val,
+                        is_mut: false,
+                        span: sp,
+                    }],
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::If {
+                            cond: Box::new(range_cond.unwrap()),
+                            then_block: ok_branch,
+                            else_branch: Some(Box::new(make_err())),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    })),
+                    span: sp,
+                }),
+                span: sp,
+                id: Default::default(),
+            };
+        }
+
+        let cast_val = if src_base.display_name() != dst_base.display_name() {
             Expr {
                 kind: ExprKind::Cast {
                     expr: Box::new(lowered_val),
@@ -726,7 +956,6 @@ impl LowerCtx {
         } else {
             lowered_val
         };
-        let preds = self.collect_type_predicates(dst_ty);
         if preds.is_empty() {
             return Expr {
                 kind: ExprKind::Call {
@@ -793,32 +1022,7 @@ impl LowerCtx {
                              id: Default::default() })),
                             span: sp,
                         },
-                        else_branch: Some(Box::new(Expr {
-                            kind: ExprKind::Block(Block {
-                                stmts: vec![],
-                                tail: Some(Box::new(Expr {
-                                    kind: ExprKind::Call {
-                                        callee: Box::new(Expr {
-                                            kind: ExprKind::Ident("Err".into()),
-                                            span: sp,
-                                         id: Default::default() }),
-                                        args: vec![CallArg {
-                                            name: None,
-                                            value: Expr {
-                                                kind: ExprKind::Str(format!(
-                                                    "refinement check failed for `{}`",
-                                                    dst_ty.display_name()
-                                                )),
-                                                span: sp,
-                                             id: Default::default() },
-                                        }],
-                                    },
-                                    span: sp,
-                                 id: Default::default() })),
-                                span: sp,
-                            }),
-                            span: sp,
-                         id: Default::default() })),
+                        else_branch: Some(Box::new(make_err())),
                     },
                     span: sp,
                  id: Default::default() })),
