@@ -1,0 +1,190 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn taut_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_taut")
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("taut_kova_cli_e2e_{}_{}", tag, std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn cli_emit_kir_and_backend_kova_end_to_end_parity() {
+    let dir = temp_dir("parity");
+    let src_path = dir.join("prog.taut");
+    let kir_path = dir.join("prog.kir");
+    let src = r#"
+pure fn gcd(a Int, b Int) Int
+    requires a >= 0 && b >= 0
+{
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+pure fn sum_iter(n Int) Int
+    requires n >= 0 && n <= 1000
+{
+    var i = 1
+    var acc = 0
+    while i <= n {
+        acc = acc + i
+        i = i + 1
+    }
+    acc
+}
+
+pub fn main() Int {
+    let r = gcd(1071, 462) + sum_iter(100)
+    print(r)
+    r
+}
+"#;
+    fs::write(&src_path, src).expect("write prog.taut");
+
+    // 1. `--emit-kir` always works even without `kova` binary installed
+    let emit_obj_dummy = dir.join("llvm_prog.o");
+    let emit_out = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--lib",
+            "obj",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            emit_obj_dummy.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut build --emit-kir");
+    assert!(
+        emit_out.status.success(),
+        "taut build --emit-kir failed:\n{}\n{}",
+        String::from_utf8_lossy(&emit_out.stdout),
+        String::from_utf8_lossy(&emit_out.stderr)
+    );
+    let kir_text = fs::read_to_string(&kir_path).expect("read emitted KIR");
+    assert!(kir_text.contains("extern fn @kova_rt_println_i64(i64) -> () cc(c)"));
+    assert!(kir_text.contains("tailcall @gcd("), "expected tailcall:\n{}", kir_text);
+
+    // 2. If `kova` binary is installed on host, test full `--backend kova` build, run, test & cross-compile!
+    if taut_llvm::kova::find_kova_binary().is_err() {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+
+    // 2a. `taut run --backend mir` vs `taut run --backend kova` exact parity
+    let mir_run = Command::new(taut_bin())
+        .args(["run", "--backend", "mir", src_path.to_str().unwrap()])
+        .output()
+        .expect("run --backend mir");
+    assert!(mir_run.status.success());
+    let kova_run = Command::new(taut_bin())
+        .args(["run", "--backend", "kova", src_path.to_str().unwrap()])
+        .output()
+        .expect("run --backend kova");
+    assert!(
+        kova_run.status.success(),
+        "run --backend kova failed:\n{}\n{}",
+        String::from_utf8_lossy(&kova_run.stdout),
+        String::from_utf8_lossy(&kova_run.stderr)
+    );
+    let mir_stdout = String::from_utf8_lossy(&mir_run.stdout);
+    let kova_stdout = String::from_utf8_lossy(&kova_run.stdout);
+    assert!(mir_stdout.contains("5071\n") && mir_stdout.contains("main() => 5071"));
+    assert!(kova_stdout.contains("5071\n") && kova_stdout.contains("main() => 5071"));
+
+    // 2b. `taut build --backend kova` native executable + `--profile-compile`
+    let native_bin = dir.join("prog_kova");
+    let build_out = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--opt",
+            "O2",
+            "--profile-compile",
+            "-o",
+            native_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build --backend kova");
+    assert!(
+        build_out.status.success(),
+        "build --backend kova failed:\n{}\n{}",
+        String::from_utf8_lossy(&build_out.stdout),
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let exec_out = Command::new(&native_bin).output().expect("exec native_bin");
+    assert!(exec_out.status.success());
+    let exec_stdout = String::from_utf8_lossy(&exec_out.stdout);
+    assert!(exec_stdout.contains("5071\n") && exec_stdout.contains("main() => 5071"));
+
+    // 2c. Cross-compile to Windows PE-COFF `.obj` and Ring 2 Wasm32 `.wasm` with zero LLVM!
+    let win_obj = dir.join("prog_win64.obj");
+    let win_out = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--lib",
+            "obj",
+            "--target",
+            "x86_64-windows",
+            "-o",
+            win_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("cross build win64");
+    assert!(win_out.status.success());
+    let win_bytes = fs::read(&win_obj).expect("read win64 obj");
+    assert_eq!(u16::from_le_bytes([win_bytes[0], win_bytes[1]]), 0x8664);
+
+    let wasm_file = dir.join("prog.wasm");
+    let wasm_out = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--target",
+            "wasm32",
+            "-o",
+            wasm_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("cross build wasm32");
+    assert!(wasm_out.status.success());
+    let wasm_bytes = fs::read(&wasm_file).expect("read wasm");
+    assert_eq!(&wasm_bytes[..4], b"\0asm");
+
+    // 2d. `taut test --backend kova` on a pure unit test
+    let test_src = dir.join("unit_test.taut");
+    fs::write(
+        &test_src,
+        "pure fn sq(x Int) Int requires x >= 0 && x <= 1000 { x * x }\n@test fn test_sq() { assert sq(12) == 144 }\n",
+    )
+    .expect("write unit_test.taut");
+    let test_out = Command::new(taut_bin())
+        .args(["test", "--backend", "kova", test_src.to_str().unwrap()])
+        .output()
+        .expect("taut test --backend kova");
+    assert!(
+        test_out.status.success(),
+        "taut test --backend kova failed:\n{}\n{}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&test_out.stdout).contains("test test_sq ... ok"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
