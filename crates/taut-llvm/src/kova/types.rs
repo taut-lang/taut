@@ -1,0 +1,1564 @@
+//! Pure-Rust `taut-mir` -> Kova KIR v0.1 Lowering Pass.
+//!
+//! Maps Taut's verified Block-Parameter SSA MIR directly to Kova's canonical `.kir` format:
+//! - Preserves formal overflow proofs (`proved_no_overflow` -> `add.nsw.i64` vs `add.ovf.i64`)
+//! - Supports `Int`, `Bool`, IEEE-754 `Float` (`f64`), static `.rodata` `Text`, arbitrary `>8` args
+//! - Supports zero-heap stack-allocated POD `Record`, `Tuple`, `Enum` & `inout` parameters
+//! - Automatically promotes directly-returned user calls with matching signatures to `tailcall`
+//! - Lowers `__mir_assert` to conditional `br` -> `trap 1`
+//! - Lowers scalar/float/text `print` intrinsics to universal Ring 1 `extern fn @kova_rt_*`
+//! - Fails closed cleanly on constructs outside Kova's zero-GC stack/scalar core (e.g. heap `List`)
+
+use super::prep::KovaProgramMeta;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as _;
+use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirProgram, MirTerminator, MirType, MirVal};
+
+#[derive(Debug, Clone)]
+pub struct KirEmitOptions {
+    pub module_name: String,
+    pub checked_overflow: bool,
+    /// When true, renames `fn main` to `@taut_main` so a host entry stub can invoke it.
+    pub rename_main_for_c_entry: bool,
+    /// Optional root functions for reachability pruning (e.g. `vec!["main"]`); `None` emits all.
+    pub root_fns: Option<Vec<String>>,
+    /// Optional AST metadata (per-record layouts, user `extern "C"` signatures).
+    pub meta: Option<KovaProgramMeta>,
+}
+
+impl Default for KirEmitOptions {
+    fn default() -> Self {
+        Self {
+            module_name: "taut_mod".to_string(),
+            checked_overflow: true,
+            rename_main_for_c_entry: false,
+            root_fns: None,
+            meta: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct KirModuleOutput {
+    pub kir_text: String,
+    pub entry_fn: Option<String>,
+    pub entry_returns_unit: bool,
+    pub entry_returns_bool: bool,
+    pub entry_returns_float: bool,
+    pub has_rodata: bool,
+    pub uses_taut_rt: bool,
+    pub emitted_fns: Vec<String>,
+    pub extern_fns: Vec<String>,
+    pub nsw_ops: usize,
+    pub ovf_ops: usize,
+    pub tailcalls: usize,
+    pub switches: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KirScalar {
+    I64,
+    I1,
+    F64,
+    Ptr,
+}
+
+impl KirScalar {
+    pub(crate) fn kir_name(self) -> &'static str {
+        match self {
+            KirScalar::I64 => "i64",
+            KirScalar::I1 => "i1",
+            KirScalar::F64 => "f64",
+            KirScalar::Ptr => "ptr<as0>",
+        }
+    }
+
+    pub(crate) fn align(self) -> usize {
+        match self {
+            KirScalar::I64 | KirScalar::F64 | KirScalar::Ptr => 8,
+            KirScalar::I1 => 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KirRet {
+    Void,
+    Scalar(KirScalar),
+}
+
+pub(crate) fn sanitize_kir_ident(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for (i, ch) in name.chars().enumerate() {
+        let ok = ch.is_ascii_alphanumeric() || ch == '_' || (i > 0 && ch == '.');
+        if ok {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        format!("fn_{}", out)
+    } else {
+        out
+    }
+}
+
+pub(crate) fn escape_kir_bytes(raw: &[u8]) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    for &b in raw {
+        match b {
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\x{:02x}", b);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn mir_ty_to_kir_scalar(ty: MirType) -> KirScalar {
+    match ty {
+        MirType::Int | MirType::Unit => KirScalar::I64,
+        MirType::Bool => KirScalar::I1,
+        MirType::Float => KirScalar::F64,
+        MirType::Text | MirType::Any => KirScalar::Ptr,
+    }
+}
+
+pub(crate) fn mir_ty_to_kir_ret(ty: MirType) -> KirRet {
+    match ty {
+        MirType::Unit => KirRet::Void,
+        other => KirRet::Scalar(mir_ty_to_kir_scalar(other)),
+    }
+}
+
+pub(crate) fn strip_type_generics(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let base = trimmed.split('[').next().unwrap_or(trimmed).trim();
+    base.rsplit('.').next().unwrap_or(base).to_string()
+}
+
+pub(crate) fn ty_name_to_kir_scalar(raw: &str) -> KirScalar {
+    match strip_type_generics(raw).as_str() {
+        "Bool" => KirScalar::I1,
+        "Float" | "Float32" | "Float64" => KirScalar::F64,
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+        | "NonNegative" | "NonZero" | "Positive" | "Unit" => KirScalar::I64,
+        _ => KirScalar::Ptr,
+    }
+}
+
+pub(crate) fn ty_name_to_kir_ret(raw: Option<&str>) -> KirRet {
+    match raw {
+        None => KirRet::Void,
+        Some(s) if strip_type_generics(s) == "Unit" => KirRet::Void,
+        Some(s) => KirRet::Scalar(ty_name_to_kir_scalar(s)),
+    }
+}
+
+pub(crate) fn ty_specificity(s: &str) -> u8 {
+    let t = s.trim();
+    if t.is_empty() || t == "Any" {
+        return 0;
+    }
+    if matches!(t, "List" | "Tuple" | "Option" | "Result") {
+        return 1;
+    }
+    if t.contains('[') {
+        if t.matches('[').count() >= 2 {
+            4
+        } else {
+            3
+        }
+    } else {
+        2
+    }
+}
+
+pub(crate) fn merge_ty_name<K: Ord>(map: &mut BTreeMap<K, String>, key: K, candidate: &str) {
+    let cand = candidate.trim();
+    let cand_spec = ty_specificity(cand);
+    if cand_spec == 0 {
+        return;
+    }
+    let cur_spec = map.get(&key).map(|s| ty_specificity(s)).unwrap_or(0);
+    if cand_spec > cur_spec {
+        map.insert(key, cand.to_string());
+    }
+}
+
+pub(crate) fn extract_generic_arg(raw: &str, wrapper: &str, arg_idx: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    let open = trimmed.find('[')?;
+    let close = trimmed.rfind(']')?;
+    let head = trimmed[..open].trim().rsplit('.').next().unwrap_or("");
+    if head != wrapper || close <= open {
+        return None;
+    }
+    let inner = &trimmed[open + 1..close];
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(inner[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inner[start..].trim().to_string());
+    parts.get(arg_idx).cloned().filter(|s| !s.is_empty())
+}
+
+pub(crate) fn extract_tuple_elem(raw: &str, idx: usize) -> Option<String> {
+    if let Some(s) = extract_generic_arg(raw, "Tuple", idx) {
+        return Some(s);
+    }
+    let trimmed = raw.trim();
+    if trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() > 2 {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut parts = Vec::new();
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        for (i, ch) in inner.char_indices() {
+            match ch {
+                '[' | '(' => depth += 1,
+                ']' | ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    parts.push(inner[start..i].trim().to_string());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(inner[start..].trim().to_string());
+        return parts.get(idx).cloned().filter(|s| !s.is_empty());
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FnSig {
+    pub(crate) kir_name: String,
+    pub(crate) params: Vec<KirScalar>,
+    pub(crate) param_ty_names: Vec<String>,
+    pub(crate) inout_indices: BTreeSet<usize>,
+    pub(crate) ret: KirRet,
+    pub(crate) ret_ty_name: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct LayoutTables {
+    /// Per-record ordered field definitions (`record_name -> [(field_name, field_type_name)]`).
+    pub(crate) record_fields: BTreeMap<String, Vec<(String, String)>>,
+    /// Fallback field name -> deterministic 8-byte slot index (when receiver record type is unknown).
+    pub(crate) field_index: BTreeMap<String, usize>,
+    /// Variant name -> deterministic integer tag (0, 1, 2, ...).
+    pub(crate) variant_tag: BTreeMap<String, i64>,
+}
+
+impl LayoutTables {
+    pub(crate) fn collect(funcs: &[&MirFunction], meta: Option<&KovaProgramMeta>) -> Self {
+        let mut tables = Self::default();
+        // Canonical built-in Option tags (`None` = 0, `Some` = 1) so C runtime bridges
+        // (`kova_taut_chan_recv`, `kova_taut_chan_try_recv`) match Kova's enum box layout.
+        tables.variant_tag.insert("None".to_string(), 0);
+        tables.variant_tag.insert("Option.None".to_string(), 0);
+        tables.variant_tag.insert("Some".to_string(), 1);
+        tables.variant_tag.insert("Option.Some".to_string(), 1);
+        if let Some(m) = meta {
+            for (rname, fields) in &m.record_fields {
+                tables.record_fields.insert(rname.clone(), fields.clone());
+            }
+        }
+        for f in funcs {
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    match inst {
+                        MirInst::AllocRecord { record, fields, .. } => {
+                            let entry = tables.record_fields.entry(record.clone()).or_default();
+                            for (fname, _) in fields {
+                                if !entry.iter().any(|(n, _)| n == fname) {
+                                    entry.push((fname.clone(), String::new()));
+                                }
+                            }
+                        }
+                        MirInst::AllocEnum { variant, .. } | MirInst::EnumTagEq { variant, .. } => {
+                            if !tables.variant_tag.contains_key(variant) {
+                                let next = tables
+                                    .variant_tag
+                                    .values()
+                                    .copied()
+                                    .max()
+                                    .map(|m| m + 1)
+                                    .unwrap_or(0);
+                                tables.variant_tag.insert(variant.clone(), next);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // Populate fallback global field index map (used only when record type is unknown)
+        for fields in tables.record_fields.values() {
+            for (idx, (fname, _)) in fields.iter().enumerate() {
+                tables.field_index.entry(fname.clone()).or_insert(idx);
+            }
+        }
+        tables
+    }
+
+    pub(crate) fn field_slot_checked(
+        &mut self,
+        fn_name: &str,
+        rec_name: Option<&str>,
+        field: &str,
+    ) -> Result<usize, String> {
+        if let Some(rn) = rec_name {
+            let clean = strip_type_generics(rn);
+            if let Some(fields) = self.record_fields.get(&clean) {
+                if let Some(pos) = fields.iter().position(|(n, _)| n == field) {
+                    return Ok(pos);
+                }
+            }
+        }
+        // Fail-closed gate: if multiple records define `field` at DIFFERENT offsets, refuse to guess!
+        let mut candidates: Vec<(&str, usize)> = Vec::new();
+        for (rname, fields) in &self.record_fields {
+            if let Some(pos) = fields.iter().position(|(n, _)| n == field) {
+                candidates.push((rname.as_str(), pos));
+            }
+        }
+        if !candidates.is_empty() {
+            let first_idx = candidates[0].1;
+            if candidates.iter().all(|(_, idx)| *idx == first_idx) {
+                return Ok(first_idx);
+            }
+            return Err(format!(
+                "Kova backend: ambiguous field `.{}` in `{}` (inferred receiver `{:?}`, disagreeing records {:?})",
+                field, fn_name, rec_name, candidates
+            ));
+        }
+        Ok(self.field_slot(field))
+    }
+
+    pub(crate) fn field_slot_for(&mut self, rec_name: Option<&str>, field: &str) -> usize {
+        if let Some(rn) = rec_name {
+            let clean = strip_type_generics(rn);
+            if let Some(fields) = self.record_fields.get(&clean) {
+                if let Some(pos) = fields.iter().position(|(n, _)| n == field) {
+                    return pos;
+                }
+            }
+        }
+        let mut unique_idx: Option<usize> = None;
+        let mut count = 0usize;
+        for fields in self.record_fields.values() {
+            if let Some(pos) = fields.iter().position(|(n, _)| n == field) {
+                unique_idx = Some(pos);
+                count += 1;
+            }
+        }
+        if count == 1 {
+            if let Some(idx) = unique_idx {
+                return idx;
+            }
+        }
+        self.field_slot(field)
+    }
+
+    pub(crate) fn record_word_count(&mut self, rec_name: &str, fields: &[(String, MirVal)]) -> usize {
+        let clean = strip_type_generics(rec_name);
+        let decl_len = self.record_fields.get(&clean).map(|v| v.len()).unwrap_or(0);
+        let max_slot = fields
+            .iter()
+            .map(|(fname, _)| self.field_slot_for(Some(&clean), fname) + 1)
+            .max()
+            .unwrap_or(1);
+        decl_len.max(max_slot).max(1)
+    }
+
+    pub(crate) fn field_type_name(&self, rec_name: Option<&str>, field: &str) -> Option<String> {
+        if let Some(rn) = rec_name {
+            let clean = strip_type_generics(rn);
+            if let Some(fields) = self.record_fields.get(&clean) {
+                if let Some((_, ty)) = fields.iter().find(|(n, _)| n == field) {
+                    if !ty.is_empty() {
+                        return Some(ty.clone());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn field_slot(&mut self, field: &str) -> usize {
+        if let Some(&idx) = self.field_index.get(field) {
+            return idx;
+        }
+        let next = self.field_index.len();
+        self.field_index.insert(field.to_string(), next);
+        next
+    }
+
+    pub(crate) fn tag_for(&mut self, variant: &str) -> i64 {
+        if let Some(&t) = self.variant_tag.get(variant) {
+            return t;
+        }
+        let next = self.variant_tag.len() as i64;
+        self.variant_tag.insert(variant.to_string(), next);
+        next
+    }
+}
+
+pub(crate) fn resolve_method_sig<'a>(
+    sigs: &'a BTreeMap<String, FnSig>,
+    recv_ty: Option<&str>,
+    method: &str,
+) -> Option<&'a FnSig> {
+    if let Some(rt) = recv_ty {
+        let clean = strip_type_generics(rt);
+        let exact = format!("__m__{}__{}", clean, method);
+        if let Some(s) = sigs.get(&exact) {
+            return Some(s);
+        }
+        let exact2 = format!("{}__{}", clean, method);
+        if let Some(s) = sigs.get(&exact2) {
+            return Some(s);
+        }
+    }
+    let suffix = format!("__{}", method);
+    sigs.get(method)
+        .or_else(|| sigs.iter().find(|(k, _)| k.ends_with(&suffix)).map(|(_, s)| s))
+}
+
+pub(crate) fn select_reachable_functions<'a>(
+    mir: &'a MirProgram,
+    root_fns: Option<&[String]>,
+) -> Vec<&'a MirFunction> {
+    let Some(roots) = root_fns else {
+        return mir.functions.iter().collect();
+    };
+    let fn_map: BTreeMap<&str, &MirFunction> = mir
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut queue: VecDeque<&str> = VecDeque::new();
+    for r in roots {
+        if fn_map.contains_key(r.as_str()) && visited.insert(r.as_str()) {
+            queue.push_back(r.as_str());
+        }
+    }
+    while let Some(name) = queue.pop_front() {
+        let Some(mf) = fn_map.get(name) else {
+            continue;
+        };
+        let mut const_texts: BTreeMap<MirVal, &str> = BTreeMap::new();
+        for bb in &mf.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::ConstText { dst, val } => {
+                        const_texts.insert(*dst, val.as_str());
+                    }
+                    MirInst::Call { callee, args, .. } => {
+                        if (callee == "__kova_fn_ptr" || callee == "__make_closure")
+                            && !args.is_empty()
+                        {
+                            if let Some(&target_fn) = const_texts.get(&args[0]) {
+                                if fn_map.contains_key(target_fn) && visited.insert(target_fn) {
+                                    queue.push_back(target_fn);
+                                }
+                            }
+                        } else if fn_map.contains_key(callee.as_str()) && visited.insert(callee.as_str()) {
+                            queue.push_back(callee.as_str());
+                        }
+                    }
+                    MirInst::MethodCall { method, .. } => {
+                        if fn_map.contains_key(method.as_str()) && visited.insert(method.as_str()) {
+                            queue.push_back(method.as_str());
+                        }
+                        let suffix = format!("__{}", method);
+                        for &fname in fn_map.keys() {
+                            if fname.ends_with(&suffix) && visited.insert(fname) {
+                                queue.push_back(fname);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    mir.functions
+        .iter()
+        .filter(|f| visited.contains(f.name.as_str()))
+        .collect()
+}
+
+/// Infer concrete `KirScalar` AND nominal type names (for per-record layouts & exact method dispatch)
+/// for every `MirVal` and local variable slot in `f`.
+pub(crate) fn infer_func_types(
+    f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
+    layouts: &LayoutTables,
+    meta: Option<&KovaProgramMeta>,
+) -> (
+    BTreeMap<MirVal, KirScalar>,
+    BTreeMap<String, KirScalar>,
+    BTreeMap<MirVal, String>,
+    BTreeMap<String, String>,
+) {
+    let mut local_tys: BTreeMap<String, KirScalar> = BTreeMap::new();
+    let mut local_ty_names: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(m_locals) = meta.and_then(|m| m.fn_local_tys.get(&f.name)) {
+        for (lname, tname) in m_locals {
+            merge_ty_name(&mut local_ty_names, lname.clone(), tname);
+        }
+    }
+    for ((pname, pty_name), pty) in f.params.iter().zip(f.param_types.iter()) {
+        local_tys.insert(pname.clone(), mir_ty_to_kir_scalar(*pty));
+        let clean = pty_name.trim().to_string();
+        if !clean.is_empty() {
+            merge_ty_name(&mut local_ty_names, pname.clone(), &clean);
+        }
+    }
+    for (lname, lty) in &f.local_types {
+        if *lty != MirType::Any {
+            local_tys.entry(lname.clone()).or_insert(mir_ty_to_kir_scalar(*lty));
+        }
+    }
+
+    // Track per-block enum variant narrowing (`EnumTagEq { dst: cond, target, variant }` + `Branch`)
+    let mut bb_variant: BTreeMap<(BlockId, MirVal), String> = BTreeMap::new();
+    let mut tag_eq_map: BTreeMap<MirVal, (MirVal, String)> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::EnumTagEq { dst, target, variant } = inst {
+                tag_eq_map.insert(*dst, (*target, variant.clone()));
+            }
+        }
+    }
+    for bb in &f.blocks {
+        if let MirTerminator::Branch { cond, then_bb, .. } = &bb.term {
+            if let Some((target, variant)) = tag_eq_map.get(cond) {
+                bb_variant.insert((*then_bb, *target), variant.clone());
+            }
+        }
+    }
+
+    let mut val_tys: BTreeMap<MirVal, KirScalar> = BTreeMap::new();
+    let mut val_ty_names: BTreeMap<MirVal, String> = BTreeMap::new();
+    for (v, ty) in &f.val_types {
+        if *ty != MirType::Any {
+            val_tys.insert(*v, mir_ty_to_kir_scalar(*ty));
+        }
+    }
+
+    for _ in 0..10 {
+        for bb in &f.blocks {
+            for bp in &bb.params {
+                if bp.ty != MirType::Any {
+                    val_tys.insert(bp.val, mir_ty_to_kir_scalar(bp.ty));
+                }
+            }
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::ConstInt { dst, .. } | MirInst::ConstUnit { dst } => {
+                        val_tys.insert(*dst, KirScalar::I64);
+                    }
+                    MirInst::ConstFloat { dst, .. } => {
+                        val_tys.insert(*dst, KirScalar::F64);
+                    }
+                    MirInst::ConstBool { dst, .. } | MirInst::EnumTagEq { dst, .. } => {
+                        val_tys.insert(*dst, KirScalar::I1);
+                    }
+                    MirInst::ConstText { dst, .. } => {
+                        val_tys.insert(*dst, KirScalar::Ptr);
+                        merge_ty_name(&mut val_ty_names, *dst, "Text");
+                    }
+                    MirInst::AllocRecord { dst, record, .. } => {
+                        val_tys.insert(*dst, KirScalar::Ptr);
+                        merge_ty_name(&mut val_ty_names, *dst, record.trim());
+                    }
+                    MirInst::AllocEnum { dst, enum_name, .. } => {
+                        val_tys.insert(*dst, KirScalar::Ptr);
+                        merge_ty_name(&mut val_ty_names, *dst, enum_name.trim());
+                    }
+                    MirInst::AllocList { dst, elems, .. } => {
+                        val_tys.insert(*dst, KirScalar::Ptr);
+                        let mut inferred = false;
+                        for ev in elems {
+                            if let Some(etn) = val_ty_names.get(ev).cloned() {
+                                if ty_specificity(&etn) >= 2 {
+                                    merge_ty_name(&mut val_ty_names, *dst, &format!("List[{}]", etn));
+                                    inferred = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !inferred {
+                            merge_ty_name(&mut val_ty_names, *dst, "List");
+                        }
+                    }
+                    MirInst::AllocTuple { dst, elems, .. } => {
+                        val_tys.insert(*dst, KirScalar::Ptr);
+                        if !elems.is_empty() {
+                            let parts: Vec<String> = elems
+                                .iter()
+                                .map(|ev| {
+                                    if let Some(etn) = val_ty_names.get(ev) {
+                                        etn.clone()
+                                    } else {
+                                        match val_tys.get(ev).copied() {
+                                            Some(KirScalar::I1) => "Bool".to_string(),
+                                            Some(KirScalar::F64) => "Float".to_string(),
+                                            Some(KirScalar::I64) => "Int".to_string(),
+                                            _ => "Any".to_string(),
+                                        }
+                                    }
+                                })
+                                .collect();
+                            merge_ty_name(&mut val_ty_names, *dst, &format!("Tuple[{}]", parts.join(", ")));
+                        } else {
+                            merge_ty_name(&mut val_ty_names, *dst, "Tuple");
+                        }
+                    }
+                    MirInst::FieldStore { dst, target, .. } => {
+                        val_tys.insert(*dst, KirScalar::Ptr);
+                        val_tys.entry(*target).or_insert(KirScalar::Ptr);
+                        if let Some(tn) = val_ty_names.get(target).cloned() {
+                            merge_ty_name(&mut val_ty_names, *dst, &tn);
+                        }
+                    }
+                    MirInst::LoadIndex { dst, target, index, .. } => {
+                        val_tys.entry(*target).or_insert(KirScalar::Ptr);
+                        val_tys.entry(*index).or_insert(KirScalar::I64);
+                        if let Some(tn) = val_ty_names.get(target).cloned() {
+                            if strip_type_generics(&tn) == "Bytes" || strip_type_generics(&tn) == "Text" {
+                                val_tys.insert(*dst, KirScalar::I64);
+                            } else if let Some(elem_tn) = extract_generic_arg(&tn, "List", 0) {
+                                merge_ty_name(&mut val_ty_names, *dst, &elem_tn);
+                                val_tys.insert(*dst, ty_name_to_kir_scalar(&elem_tn));
+                            }
+                        }
+                    }
+                    MirInst::StoreIndex { target, index, val, .. } => {
+                        local_tys.entry(target.clone()).or_insert(KirScalar::Ptr);
+                        val_tys.entry(*index).or_insert(KirScalar::I64);
+                        if let Some(etn) = val_ty_names.get(val).cloned() {
+                            if ty_specificity(&etn) >= 2 {
+                                merge_ty_name(&mut local_ty_names, target.clone(), &format!("List[{}]", etn));
+                            }
+                        }
+                    }
+                    MirInst::MethodCall {
+                        dst,
+                        receiver,
+                        method,
+                        args,
+                        ty,
+                        ..
+                    } => {
+                        if method == "push" && args.len() == 1 {
+                            if let Some(etn) = val_ty_names.get(&args[0]).cloned() {
+                                if ty_specificity(&etn) >= 2 {
+                                    merge_ty_name(&mut val_ty_names, *receiver, &format!("List[{}]", etn));
+                                }
+                            }
+                        }
+                        let recv_tn = val_ty_names.get(receiver).cloned();
+                        if !matches!(method.as_str(), "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "to_bits") {
+                            val_tys.entry(*receiver).or_insert(KirScalar::Ptr);
+                        }
+                        let kt = match method.as_str() {
+                            "len" | "byte_at" | "read_u16_le" | "read_u32_le" | "read_u64_le"
+                            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "to_bits" => {
+                                KirScalar::I64
+                            }
+                            "is_empty" | "is_ok" | "is_some" | "is_null" | "starts_with"
+                            | "ends_with" => KirScalar::I1,
+                            "to_bytes" => {
+                                merge_ty_name(&mut val_ty_names, *dst, "Bytes");
+                                KirScalar::Ptr
+                            }
+                            "to_text" | "display" | "trim" | "finish" | "message" => {
+                                merge_ty_name(&mut val_ty_names, *dst, "Text");
+                                KirScalar::Ptr
+                            }
+                            "get" | "pop" | "last" => {
+                                if let Some(etn) = recv_tn
+                                    .as_deref()
+                                    .and_then(|t| extract_generic_arg(t, "List", 0))
+                                {
+                                    merge_ty_name(&mut val_ty_names, *dst, &format!("Option[{}]", etn));
+                                }
+                                KirScalar::Ptr
+                            }
+                            _ => {
+                                if let Some(sig) = resolve_method_sig(sigs, recv_tn.as_deref(), method) {
+                                    if !sig.ret_ty_name.is_empty() {
+                                        merge_ty_name(&mut val_ty_names, *dst, &sig.ret_ty_name);
+                                    }
+                                    match sig.ret {
+                                        KirRet::Void => KirScalar::I64,
+                                        KirRet::Scalar(s) => s,
+                                    }
+                                } else {
+                                    mir_ty_to_kir_scalar(*ty)
+                                }
+                            }
+                        };
+                        val_tys.insert(*dst, kt);
+                    }
+                    MirInst::CastInt { dst, .. } => {
+                        val_tys.insert(*dst, KirScalar::I64);
+                    }
+                    MirInst::FieldLoad { dst, target, field, ty, .. } => {
+                        val_tys.entry(*target).or_insert(KirScalar::Ptr);
+                        let target_tn = val_ty_names.get(target).map(|s| s.as_str());
+                        if let Some(ftn) = layouts.field_type_name(target_tn, field) {
+                            if !ftn.is_empty() {
+                                merge_ty_name(&mut val_ty_names, *dst, &ftn);
+                                if *ty == MirType::Any {
+                                    val_tys.entry(*dst).or_insert(ty_name_to_kir_scalar(&ftn));
+                                }
+                            }
+                        }
+                        if *ty != MirType::Any {
+                            val_tys.insert(*dst, mir_ty_to_kir_scalar(*ty));
+                        }
+                    }
+                    MirInst::TupleLoad { dst, target, index, ty } => {
+                        val_tys.entry(*target).or_insert(KirScalar::Ptr);
+                        if let Some(tn) = val_ty_names.get(target).cloned() {
+                            if let Some(etn) = extract_tuple_elem(&tn, *index) {
+                                merge_ty_name(&mut val_ty_names, *dst, &etn);
+                                if *ty == MirType::Any {
+                                    val_tys.entry(*dst).or_insert(ty_name_to_kir_scalar(&etn));
+                                }
+                            }
+                        }
+                        if *ty != MirType::Any {
+                            val_tys.insert(*dst, mir_ty_to_kir_scalar(*ty));
+                        }
+                    }
+                    MirInst::EnumFieldLoad { dst, target, index, ty } => {
+                        val_tys.entry(*target).or_insert(KirScalar::Ptr);
+                        if let Some(tn) = val_ty_names.get(target).cloned() {
+                            let base = strip_type_generics(&tn);
+                            let vname = bb_variant.get(&(bb.id, *target)).map(|s| s.as_str());
+                            let inferred = if base == "Option" {
+                                extract_generic_arg(&tn, "Option", 0)
+                            } else if base == "Result" {
+                                match vname {
+                                    Some("Err") => extract_generic_arg(&tn, "Result", 1),
+                                    _ => extract_generic_arg(&tn, "Result", 0),
+                                }
+                            } else if let Some(vn) = vname {
+                                meta.and_then(|m| {
+                                    m.enum_variant_fields
+                                        .get(&(base.clone(), vn.to_string()))
+                                        .and_then(|fs| fs.get(*index))
+                                        .map(|s| s.clone())
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some(ftn) = inferred {
+                                merge_ty_name(&mut val_ty_names, *dst, &ftn);
+                                if *ty == MirType::Any {
+                                    val_tys.entry(*dst).or_insert(ty_name_to_kir_scalar(&ftn));
+                                }
+                            }
+                        }
+                        if *ty != MirType::Any {
+                            val_tys.insert(*dst, mir_ty_to_kir_scalar(*ty));
+                        }
+                    }
+                    MirInst::UnaryOp { dst, op, operand, ty } => {
+                        let kt = if op == "Not" {
+                            KirScalar::I1
+                        } else if *ty == MirType::Float
+                            || val_tys.get(operand) == Some(&KirScalar::F64)
+                        {
+                            KirScalar::F64
+                        } else {
+                            KirScalar::I64
+                        };
+                        val_tys.insert(*dst, kt);
+                    }
+                    MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
+                        if op == "Concat" {
+                            val_tys.insert(*dst, KirScalar::Ptr);
+                            val_tys.entry(*lhs).or_insert(KirScalar::Ptr);
+                            val_tys.entry(*rhs).or_insert(KirScalar::Ptr);
+                            if let Some(ltn) = val_ty_names.get(lhs).cloned().filter(|t| t.starts_with("List[")) {
+                                merge_ty_name(&mut val_ty_names, *dst, &ltn);
+                            } else if let Some(rtn) = val_ty_names.get(rhs).cloned().filter(|t| t.starts_with("List[")) {
+                                merge_ty_name(&mut val_ty_names, *dst, &rtn);
+                            } else {
+                                merge_ty_name(&mut val_ty_names, *dst, "Text");
+                            }
+                        } else {
+                            let is_fp = *ty == MirType::Float
+                                || val_tys.get(lhs) == Some(&KirScalar::F64)
+                                || val_tys.get(rhs) == Some(&KirScalar::F64);
+                            let is_logic = matches!(op.as_str(), "And" | "Or" | "Implies");
+                            let kt = match op.as_str() {
+                                "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt"
+                                | "UGe" | "And" | "Or" | "Implies" => KirScalar::I1,
+                                _ if is_fp => KirScalar::F64,
+                                _ => KirScalar::I64,
+                            };
+                            val_tys.insert(*dst, kt);
+                            if is_logic {
+                                val_tys.entry(*lhs).or_insert(KirScalar::I1);
+                                val_tys.entry(*rhs).or_insert(KirScalar::I1);
+                            } else if is_fp {
+                                val_tys.entry(*lhs).or_insert(KirScalar::F64);
+                                val_tys.entry(*rhs).or_insert(KirScalar::F64);
+                            } else if !matches!(op.as_str(), "Eq" | "Ne") {
+                                val_tys.entry(*lhs).or_insert(KirScalar::I64);
+                                val_tys.entry(*rhs).or_insert(KirScalar::I64);
+                            } else if let Some(&lt) = val_tys.get(lhs) {
+                                val_tys.entry(*rhs).or_insert(lt);
+                            } else if let Some(&rt) = val_tys.get(rhs) {
+                                val_tys.entry(*lhs).or_insert(rt);
+                            }
+                        }
+                    }
+                    MirInst::StoreLocal { name, val } => {
+                        if let Some(&vt) = val_tys.get(val) {
+                            local_tys.entry(name.clone()).or_insert(vt);
+                        } else if let Some(&lt) = local_tys.get(name) {
+                            val_tys.entry(*val).or_insert(lt);
+                        }
+                        if let Some(tn) = val_ty_names.get(val).cloned() {
+                            merge_ty_name(&mut local_ty_names, name.clone(), &tn);
+                        }
+                        if let Some(tn) = local_ty_names.get(name).cloned() {
+                            merge_ty_name(&mut val_ty_names, *val, &tn);
+                        }
+                    }
+                    MirInst::LoadLocal { dst, name, ty, .. } => {
+                        if let Some(&lt) = local_tys.get(name) {
+                            val_tys.insert(*dst, lt);
+                        } else if let Some(&dt) = val_tys.get(dst) {
+                            local_tys.insert(name.clone(), dt);
+                        } else if *ty != MirType::Any {
+                            let kt = mir_ty_to_kir_scalar(*ty);
+                            local_tys.insert(name.clone(), kt);
+                            val_tys.insert(*dst, kt);
+                        }
+                        if let Some(tn) = local_ty_names.get(name).cloned() {
+                            merge_ty_name(&mut val_ty_names, *dst, &tn);
+                        }
+                        if let Some(tn) = val_ty_names.get(dst).cloned() {
+                            merge_ty_name(&mut local_ty_names, name.clone(), &tn);
+                        }
+                    }
+                    MirInst::Call { dst, callee, args, ty } => {
+                        if matches!(callee.as_str(), "push" | "__tn_bi_List_push") && args.len() == 2 {
+                            if let Some(etn) = val_ty_names.get(&args[1]).cloned() {
+                                if ty_specificity(&etn) >= 2 {
+                                    let lt = format!("List[{}]", etn);
+                                    merge_ty_name(&mut val_ty_names, args[0], &lt);
+                                    merge_ty_name(&mut val_ty_names, *dst, &lt);
+                                }
+                            }
+                        } else if matches!(callee.as_str(), "list_filled" | "List.filled") && args.len() == 2 {
+                            if let Some(etn) = val_ty_names.get(&args[1]).cloned() {
+                                if ty_specificity(&etn) >= 2 {
+                                    merge_ty_name(&mut val_ty_names, *dst, &format!("List[{}]", etn));
+                                }
+                            }
+                        } else if matches!(callee.as_str(), "list_pop_shrink" | "__mir_slice") && !args.is_empty() {
+                            if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
+                                merge_ty_name(&mut val_ty_names, *dst, &tn);
+                            }
+                        }
+                        if let Some(sig) = sigs.get(callee) {
+                            for (ai, a) in args.iter().enumerate() {
+                                if !sig.inout_indices.contains(&ai) {
+                                    if let Some(&pt) = sig.params.get(ai) {
+                                        val_tys.entry(*a).or_insert(pt);
+                                    }
+                                    if let Some(ptn) = sig.param_ty_names.get(ai) {
+                                        if !ptn.is_empty() {
+                                            merge_ty_name(&mut val_ty_names, *a, ptn);
+                                        }
+                                    }
+                                }
+                            }
+                            if !sig.ret_ty_name.is_empty() {
+                                merge_ty_name(&mut val_ty_names, *dst, &sig.ret_ty_name);
+                            }
+                            let kt = match sig.ret {
+                                KirRet::Void => KirScalar::I64,
+                                KirRet::Scalar(s) => s,
+                            };
+                            val_tys.insert(*dst, kt);
+                        } else if let Some((_, ret_opt)) =
+                            meta.and_then(|m| m.extern_fns.get(callee))
+                        {
+                            let kt = match ty_name_to_kir_ret(ret_opt.as_deref()) {
+                                KirRet::Void => KirScalar::I64,
+                                KirRet::Scalar(s) => s,
+                            };
+                            val_tys.insert(*dst, kt);
+                        } else if matches!(
+                            callee.as_str(),
+                            "__mir_to_float"
+                                | "int_to_float"
+                                | "int_to_f32"
+                                | "__mir_to_f32"
+                                | "float_to_f32"
+                                | "f32_to_f64"
+                                | "Float.from_bits"
+                                | "f64_from_bits"
+                                | "Float32.from_bits"
+                                | "f32_from_bits"
+                                | "parse_float"
+                                | "parse_f32"
+                        ) {
+                            val_tys.insert(*dst, KirScalar::F64);
+                        } else if matches!(callee.as_str(), "float_is_nan" | "is_finite") {
+                            val_tys.insert(*dst, KirScalar::I1);
+                        } else if matches!(
+                            callee.as_str(),
+                            "push"
+                                | "list_filled"
+                                | "List.filled"
+                                | "list_pop_shrink"
+                                | "Bytes.new"
+                                | "Bytes.filled"
+                                | "bytes_new"
+                                | "bytes_filled"
+                                | "bytes_set"
+                                | "bytes_push"
+                                | "bytes_append"
+                                | "bytes_ptr"
+                                | "text_cstr_ptr"
+                                | "list_data_ptr"
+                                | "bytes_push_u32_be"
+                                | "bytes_push_u64_be"
+                                | "text_to_bytes"
+                                | "bytes_to_text"
+                                | "Text.from_int"
+                                | "Text.from_float"
+                                | "Text.from_byte"
+                                | "Text.from_cstr"
+                                | "int_to_text"
+                                | "float_to_text"
+                                | "f32_to_text"
+                                | "float_fmt_fixed"
+                                | "byte_to_text"
+                                | "int_fmt_radix"
+                                | "__mir_slice"
+                                | "__kova_bytes_data_ptr"
+                                | "__kova_text_cstr_ptr"
+                                | "__kova_list_data_ptr"
+                                | "__kova_fn_ptr"
+                                | "__make_closure"
+                                | "__cell_new"
+                        ) {
+                            val_tys.insert(*dst, KirScalar::Ptr);
+                            if matches!(callee.as_str(), "Bytes.new" | "Bytes.filled" | "bytes_new" | "text_to_bytes") {
+                                merge_ty_name(&mut val_ty_names, *dst, "Bytes");
+                            } else if matches!(callee.as_str(), "bytes_to_text" | "Text.from_int" | "Text.from_float" | "Text.from_byte" | "Text.from_cstr" | "int_to_text" | "float_to_text" | "f32_to_text" | "float_fmt_fixed" | "byte_to_text" | "int_fmt_radix") {
+                                merge_ty_name(&mut val_ty_names, *dst, "Text");
+                            }
+                        } else if matches!(
+                            callee.as_str(),
+                            "__mir_assert"
+                                | "__print_int"
+                                | "__print_bool"
+                                | "__print_float"
+                                | "__print_text"
+                                | "__print_int_part"
+                                | "__print_bool_part"
+                                | "__print_text_part"
+                                | "print"
+                                | "println"
+                                | "Console.print"
+                                | "Console.println"
+                                | "Console.eprint"
+                                | "Console.eprintln"
+                                | "wrapping_add"
+                                | "wrapping_sub"
+                                | "wrapping_mul"
+                                | "__mir_to_int"
+                                | "float_to_int"
+                                | "f32_to_bits"
+                                | "f64_to_bits"
+                                | "float_bits"
+                                | "ctz"
+                                | "popcnt"
+                                | "len"
+                                | "list_elem_stride"
+                                | "byte_at"
+                                | "bytes_get"
+                                | "bytes_read_u32_be"
+                                | "__cell_set"
+                        ) {
+                            val_tys.insert(*dst, KirScalar::I64);
+                        } else if let Some(spec) = taut_lower::common::CORE_SYSCALLS
+                            .iter()
+                            .find(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty())
+                        {
+                            let kt = if spec.returns_rc || spec.returns_text {
+                                KirScalar::Ptr
+                            } else if spec.returns_float {
+                                KirScalar::F64
+                            } else if spec.ret_ty == "Bool" {
+                                KirScalar::I1
+                            } else {
+                                KirScalar::I64
+                            };
+                            val_tys.insert(*dst, kt);
+                            if spec.returns_text {
+                                merge_ty_name(&mut val_ty_names, *dst, "Text");
+                            }
+                        } else {
+                            val_tys.insert(*dst, mir_ty_to_kir_scalar(*ty));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Propagate argument types & nominal type names BOTH forward & backward across CFG edges!
+            match &bb.term {
+                MirTerminator::Jump { target, args } => {
+                    if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
+                        for (a, p) in args.iter().zip(tbb.params.iter()) {
+                            if let Some(&at) = val_tys.get(a) {
+                                val_tys.entry(p.val).or_insert(at);
+                            } else if let Some(&pt) = val_tys.get(&p.val) {
+                                val_tys.entry(*a).or_insert(pt);
+                            }
+                            if let Some(tn) = val_ty_names.get(a).cloned() {
+                                merge_ty_name(&mut val_ty_names, p.val, &tn);
+                            }
+                            if let Some(tn) = val_ty_names.get(&p.val).cloned() {
+                                merge_ty_name(&mut val_ty_names, *a, &tn);
+                            }
+                        }
+                    }
+                }
+                MirTerminator::Branch {
+                    cond,
+                    then_bb,
+                    then_args,
+                    else_bb,
+                    else_args,
+                } => {
+                    val_tys.entry(*cond).or_insert(KirScalar::I1);
+                    if let Some(tbb) = f.blocks.iter().find(|b| b.id == *then_bb) {
+                        for (a, p) in then_args.iter().zip(tbb.params.iter()) {
+                            if let Some(&at) = val_tys.get(a) {
+                                val_tys.entry(p.val).or_insert(at);
+                            } else if let Some(&pt) = val_tys.get(&p.val) {
+                                val_tys.entry(*a).or_insert(pt);
+                            }
+                            if let Some(tn) = val_ty_names.get(a).cloned() {
+                                merge_ty_name(&mut val_ty_names, p.val, &tn);
+                            }
+                            if let Some(tn) = val_ty_names.get(&p.val).cloned() {
+                                merge_ty_name(&mut val_ty_names, *a, &tn);
+                            }
+                        }
+                    }
+                    if let Some(ebb) = f.blocks.iter().find(|b| b.id == *else_bb) {
+                        for (a, p) in else_args.iter().zip(ebb.params.iter()) {
+                            if let Some(&at) = val_tys.get(a) {
+                                val_tys.entry(p.val).or_insert(at);
+                            } else if let Some(&pt) = val_tys.get(&p.val) {
+                                val_tys.entry(*a).or_insert(pt);
+                            }
+                            if let Some(tn) = val_ty_names.get(a).cloned() {
+                                merge_ty_name(&mut val_ty_names, p.val, &tn);
+                            }
+                            if let Some(tn) = val_ty_names.get(&p.val).cloned() {
+                                merge_ty_name(&mut val_ty_names, *a, &tn);
+                            }
+                        }
+                    }
+                }
+                MirTerminator::Return(Some(rv)) => {
+                    if let Some(fsig) = sigs.get(&f.name) {
+                        if let KirRet::Scalar(rs) = fsig.ret {
+                            val_tys.entry(*rv).or_insert(rs);
+                        }
+                        if !fsig.ret_ty_name.is_empty() {
+                            merge_ty_name(&mut val_ty_names, *rv, &fsig.ret_ty_name);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Guarantee every referenced local slot has a concrete KIR type
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::LoadLocal { name, .. } | MirInst::StoreLocal { name, .. } => {
+                    local_tys.entry(name.clone()).or_insert(KirScalar::I64);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    (val_tys, local_tys, val_ty_names, local_ty_names)
+}
+
+pub(crate) fn reachable_block_ids(f: &MirFunction) -> BTreeSet<BlockId> {
+    let mut visited = BTreeSet::new();
+    let Some(entry) = f.blocks.first() else {
+        return visited;
+    };
+    let mut queue = VecDeque::new();
+    visited.insert(entry.id);
+    queue.push_back(entry.id);
+    let blk_map: BTreeMap<BlockId, &BasicBlock> = f.blocks.iter().map(|b| (b.id, b)).collect();
+    while let Some(bid) = queue.pop_front() {
+        let Some(bb) = blk_map.get(&bid) else {
+            continue;
+        };
+        match &bb.term {
+            MirTerminator::Jump { target, .. } => {
+                if visited.insert(*target) {
+                    queue.push_back(*target);
+                }
+            }
+            MirTerminator::Branch { then_bb, else_bb, .. } => {
+                if visited.insert(*then_bb) {
+                    queue.push_back(*then_bb);
+                }
+                if visited.insert(*else_bb) {
+                    queue.push_back(*else_bb);
+                }
+            }
+            MirTerminator::Return(_) | MirTerminator::Unreachable => {}
+        }
+    }
+    visited
+}
+
+pub(crate) fn is_kir_tailcall_chain(
+    bb: &BasicBlock,
+    call_idx: usize,
+    dst: MirVal,
+    caller_ret: KirRet,
+    blk_by_id: &BTreeMap<BlockId, &BasicBlock>,
+) -> bool {
+    if bb.insts[call_idx + 1..]
+        .iter()
+        .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+    {
+        return false;
+    }
+    let mut tracked = Some(dst);
+    let mut cur_term = &bb.term;
+    for _ in 0..8 {
+        match cur_term {
+            MirTerminator::Return(Some(rv)) => {
+                return match caller_ret {
+                    KirRet::Void => true,
+                    KirRet::Scalar(_) => tracked == Some(*rv),
+                };
+            }
+            MirTerminator::Return(None) => return caller_ret == KirRet::Void,
+            MirTerminator::Jump { target, args } => {
+                let Some(next_bb) = blk_by_id.get(target) else {
+                    return false;
+                };
+                if next_bb
+                    .insts
+                    .iter()
+                    .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+                {
+                    return false;
+                }
+                if args.len() != next_bb.params.len() {
+                    return false;
+                }
+                if let Some(tv) = tracked {
+                    if let Some(pos) = args.iter().position(|a| *a == tv) {
+                        tracked = Some(next_bb.params[pos].val);
+                    } else {
+                        tracked = None;
+                    }
+                }
+                cur_term = &next_bb.term;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+pub(crate) fn reg_name(v: MirVal) -> String {
+    format!("%m{}", v.0)
+}
+
+pub(crate) fn coerce_reg<F: FnMut(&str) -> String>(
+    out: &mut String,
+    fresh: &mut F,
+    used_bcast: &mut bool,
+    reg: String,
+    have: KirScalar,
+    want: KirScalar,
+) -> String {
+    if have == want {
+        return reg;
+    }
+    match (have, want) {
+        (KirScalar::I1, KirScalar::I64) => {
+            let t = fresh("cz");
+            let _ = writeln!(out, "    {} = zext.i64 {}", t, reg);
+            t
+        }
+        (KirScalar::I64, KirScalar::I1) => {
+            let z = fresh("cz0");
+            let t = fresh("cb");
+            let _ = writeln!(out, "    {} = const.i64 0", z);
+            let _ = writeln!(out, "    {} = icmp.ne.i1 {}, {}", t, reg, z);
+            t
+        }
+        (KirScalar::I1, KirScalar::Ptr | KirScalar::F64) => {
+            *used_bcast = true;
+            let z = fresh("cz");
+            let t = fresh("cbc");
+            let _ = writeln!(out, "    {} = zext.i64 {}", z, reg);
+            let _ = writeln!(out, "    store %bcast, {}, align 8", z);
+            let _ = writeln!(
+                out,
+                "    {} = load.{} %bcast, align {}",
+                t,
+                want.kir_name(),
+                want.align()
+            );
+            t
+        }
+        (KirScalar::Ptr | KirScalar::F64, KirScalar::I1) => {
+            *used_bcast = true;
+            let iv = fresh("ci");
+            let z = fresh("cz0");
+            let t = fresh("cb");
+            let _ = writeln!(out, "    store %bcast, {}, align 8", reg);
+            let _ = writeln!(out, "    {} = load.i64 %bcast, align 8", iv);
+            let _ = writeln!(out, "    {} = const.i64 0", z);
+            let _ = writeln!(out, "    {} = icmp.ne.i1 {}, {}", t, iv, z);
+            t
+        }
+        _ => {
+            *used_bcast = true;
+            let t = fresh("cbc");
+            let _ = writeln!(out, "    store %bcast, {}, align 8", reg);
+            let _ = writeln!(
+                out,
+                "    {} = load.{} %bcast, align {}",
+                t,
+                want.kir_name(),
+                want.align()
+            );
+            t
+        }
+    }
+}
+
+pub(crate) fn emit_ext_call<F: FnMut(&str) -> String>(
+    out: &mut String,
+    fresh: &mut F,
+    used_bcast: &mut bool,
+    extern_decls: &mut BTreeMap<String, String>,
+    emitted_tys: &mut BTreeMap<MirVal, KirScalar>,
+    dst: MirVal,
+    sym: &str,
+    param_tys: &[KirScalar],
+    ret_ty: KirRet,
+    args: &[MirVal],
+) {
+    let p_str: Vec<&str> = param_tys.iter().map(|t| t.kir_name()).collect();
+    let r_str = match ret_ty {
+        KirRet::Void => String::new(),
+        KirRet::Scalar(s) => s.kir_name().to_string(),
+    };
+    extern_decls.entry(sym.to_string()).or_insert_with(|| {
+        format!("extern fn @{}({}) -> ({}) cc(c)", sym, p_str.join(", "), r_str)
+    });
+    let mut cargs = Vec::with_capacity(args.len());
+    for (ai, a) in args.iter().enumerate() {
+        let want = param_tys.get(ai).copied().unwrap_or(KirScalar::I64);
+        let have = emitted_tys.get(a).copied().unwrap_or(want);
+        cargs.push(coerce_reg(out, fresh, used_bcast, reg_name(*a), have, want));
+    }
+    match ret_ty {
+        KirRet::Void => {
+            let _ = writeln!(out, "    call.void @{}({})", sym, cargs.join(", "));
+            let _ = writeln!(out, "    {} = const.i64 0", reg_name(dst));
+            emitted_tys.insert(dst, KirScalar::I64);
+        }
+        KirRet::Scalar(s) => {
+            let _ = writeln!(out, "    {} = call.{} @{}({})", reg_name(dst), s.kir_name(), sym, cargs.join(", "));
+            emitted_tys.insert(dst, s);
+        }
+    }
+}
+
+pub(crate) fn blk_label(id: BlockId) -> String {
+    format!("bb{}", id.0)
+}
+
+pub(crate) fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
+    for f in funcs {
+        let returns_ptr = mir_ty_to_kir_ret(f.ret_mir_ty) == KirRet::Scalar(KirScalar::Ptr);
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::AllocList { .. }
+                    | MirInst::LoadIndex { .. }
+                    | MirInst::StoreIndex { .. }
+                    | MirInst::MethodCall { .. } => return true,
+                    MirInst::BinOp { op, .. } if op == "Concat" => return true,
+                    MirInst::Call { callee, .. }
+                        if matches!(
+                            callee.as_str(),
+                            "push"
+                                | "list_filled"
+                                | "List.filled"
+                                | "list_pop_shrink"
+                                | "Bytes.new"
+                                | "Bytes.filled"
+                                | "bytes_new"
+                                | "bytes_filled"
+                                | "bytes_set"
+                                | "bytes_get"
+                                | "bytes_push"
+                                | "bytes_append"
+                                | "bytes_ptr"
+                                | "text_cstr_ptr"
+                                | "list_data_ptr"
+                                | "bytes_to_text"
+                                | "text_to_bytes"
+                                | "byte_at"
+                                | "bytes_push_u32_be"
+                                | "bytes_push_u64_be"
+                                | "bytes_read_u32_be"
+                                | "__make_closure"
+                                | "__call_closure"
+                                | "__closure_get"
+                                | "__cell_new"
+                                | "__cell_get"
+                                | "__cell_set"
+                                | "Text.from_int"
+                                | "Text.from_float"
+                                | "Text.from_byte"
+                                | "Text.from_cstr"
+                                | "int_to_text"
+                                | "float_to_text"
+                                | "f32_to_text"
+                                | "float_fmt_fixed"
+                                | "byte_to_text"
+                                | "int_fmt_radix"
+                                | "parse_float"
+                                | "parse_f32"
+                                | "f32_to_bits"
+                                | "f64_to_bits"
+                                | "float_bits"
+                                | "Float.from_bits"
+                                | "f64_from_bits"
+                                | "Float32.from_bits"
+                                | "f32_from_bits"
+                                | "float_to_f32"
+                                | "ctz"
+                                | "popcnt"
+                                | "__mir_slice"
+                                | "__kova_bytes_data_ptr"
+                                | "__kova_text_cstr_ptr"
+                                | "__kova_list_data_ptr"
+                                | "Console.print"
+                                | "Console.println"
+                                | "Console.eprint"
+                                | "Console.eprintln"
+                        ) || (!matches!(callee.as_str(), "int_to_float" | "float_to_int")
+                            && taut_lower::common::CORE_SYSCALLS
+                                .iter()
+                                .any(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty())) =>
+                    {
+                        return true;
+                    }
+                    MirInst::AllocRecord { .. }
+                    | MirInst::AllocTuple { .. }
+                    | MirInst::AllocEnum { .. }
+                        if returns_ptr =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Detect `>= 3`-way integer equality `Branch` chains (`if x == C0 -> t0 else if x == C1 -> t1 ...`)
+/// so Kova lowers them to O(1) PC-relative jump tables (`OP_SWITCH`)!
+pub(crate) struct SwitchPlan {
+    pub(crate) scrut: MirVal,
+    pub(crate) default_bb: BlockId,
+    pub(crate) cases: Vec<(i64, BlockId)>,
+    pub(crate) absorbed_blocks: BTreeSet<BlockId>,
+}
+
+pub(crate) fn detect_switch_plans(
+    f: &MirFunction,
+    reachable: &BTreeSet<BlockId>,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+) -> BTreeMap<BlockId, SwitchPlan> {
+    let blk_by_id: BTreeMap<BlockId, &BasicBlock> = f.blocks.iter().map(|b| (b.id, b)).collect();
+    // Count incoming edges per block so we ONLY absorb intermediate chain blocks with pred_count == 1
+    let mut pred_count: BTreeMap<BlockId, usize> = BTreeMap::new();
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) {
+            continue;
+        }
+        match &bb.term {
+            MirTerminator::Jump { target, .. } => {
+                *pred_count.entry(*target).or_insert(0) += 1;
+            }
+            MirTerminator::Branch { then_bb, else_bb, .. } => {
+                *pred_count.entry(*then_bb).or_insert(0) += 1;
+                *pred_count.entry(*else_bb).or_insert(0) += 1;
+            }
+            _ => {}
+        }
+    }
+
+    // Helper: check if `bb` ends with `Branch { cond, then_bb, then_args: [], else_bb, else_args: [] }`
+    // where `cond` is `BinOp { op: "Eq", lhs, rhs }` comparing an `i64` scrutinee against an `i64` constant!
+    let extract_eq_branch = |bb: &BasicBlock, allow_other_insts: bool| -> Option<(MirVal, i64, BlockId, BlockId)> {
+        let MirTerminator::Branch {
+            cond,
+            then_bb,
+            then_args,
+            else_bb,
+            else_args,
+        } = &bb.term
+        else {
+            return None;
+        };
+        if !then_args.is_empty() || !else_args.is_empty() {
+            return None;
+        }
+        let mut const_ints: BTreeMap<MirVal, i64> = BTreeMap::new();
+        let mut eq_pair: Option<(MirVal, MirVal)> = None;
+        for inst in &bb.insts {
+            match inst {
+                MirInst::ConstInt { dst, val } => {
+                    const_ints.insert(*dst, *val);
+                }
+                MirInst::BinOp { dst, op, lhs, rhs, .. } if dst == cond && op == "Eq" => {
+                    eq_pair = Some((*lhs, *rhs));
+                }
+                MirInst::RcMove { .. } => {}
+                _ if !allow_other_insts => return None,
+                _ => {}
+            }
+        }
+        let (lhs, rhs) = eq_pair?;
+        let (scrut, cval) = if let Some(&c) = const_ints.get(&rhs) {
+            (lhs, c)
+        } else if let Some(&c) = const_ints.get(&lhs) {
+            (rhs, c)
+        } else {
+            return None;
+        };
+        if val_tys.get(&scrut).copied().unwrap_or(KirScalar::I64) != KirScalar::I64 {
+            return None;
+        }
+        if cval < i32::MIN as i64 || cval > i32::MAX as i64 {
+            return None;
+        }
+        Some((scrut, cval, *then_bb, *else_bb))
+    };
+
+    let mut plans: BTreeMap<BlockId, SwitchPlan> = BTreeMap::new();
+    let mut globally_absorbed: BTreeSet<BlockId> = BTreeSet::new();
+
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) || globally_absorbed.contains(&bb.id) {
+            continue;
+        }
+        let Some((scrut, c0, t0, mut next_else)) = extract_eq_branch(bb, true) else {
+            continue;
+        };
+        let mut cases = vec![(c0, t0)];
+        let mut seen_vals = BTreeSet::new();
+        seen_vals.insert(c0);
+        let mut absorbed = BTreeSet::new();
+
+        while cases.len() < 256 {
+            if globally_absorbed.contains(&next_else) || absorbed.contains(&next_else) {
+                break;
+            }
+            if pred_count.get(&next_else).copied().unwrap_or(0) != 1 {
+                break;
+            }
+            let Some(ebb) = blk_by_id.get(&next_else) else {
+                break;
+            };
+            if !ebb.params.is_empty() {
+                break;
+            }
+            let Some((escrut, ck, tk, nelse)) = extract_eq_branch(ebb, false) else {
+                break;
+            };
+            if escrut != scrut || !seen_vals.insert(ck) {
+                break;
+            }
+            absorbed.insert(next_else);
+            cases.push((ck, tk));
+            next_else = nelse;
+        }
+
+        // Only emit OP_SWITCH when >= 3 cases and default target has 0 block params!
+        let default_ok = blk_by_id
+            .get(&next_else)
+            .is_some_and(|db| db.params.is_empty());
+        if cases.len() >= 3 && default_ok {
+            for &ab in &absorbed {
+                globally_absorbed.insert(ab);
+            }
+            plans.insert(
+                bb.id,
+                SwitchPlan {
+                    scrut,
+                    default_bb: next_else,
+                    cases,
+                    absorbed_blocks: absorbed,
+                },
+            );
+        }
+    }
+
+    plans
+}
+

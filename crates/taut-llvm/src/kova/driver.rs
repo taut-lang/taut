@@ -1,6 +1,8 @@
 //! Kova CLI Toolchain Driver: locates `kova`, invokes `kova compile` / `kova jit`,
 //! and links tiny C11 host entry/print shims when producing standalone host executables.
 
+use super::ffi_bridge::{try_build_exe_from_file_in_process, try_compile_file_in_process};
+use super::kbc::encode_kir_text_to_kbc;
 use super::lower::{KirEmitOptions, emit_kir_from_mir};
 use super::prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta, preprocess_program_for_kova};
 use std::env;
@@ -200,6 +202,14 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
             is_wasm: false,
             supports_direct_exe: false,
         }),
+        "riscv64" | "riscv64gc" | "riscv64-linux" | "riscv64-unknown-elf"
+        | "riscv64-unknown-linux-gnu" => Ok(KovaTarget {
+            kova_name: "riscv64",
+            display_name: "riscv64gc (ELF64)",
+            obj_ext: "o",
+            is_wasm: false,
+            supports_direct_exe: false,
+        }),
         "xtensa" | "xtensa-esp32" | "esp32s3" => Ok(KovaTarget {
             kova_name: "xtensa",
             display_name: "xtensa-esp32s3 (ELF32)",
@@ -215,7 +225,7 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
             supports_direct_exe: false,
         }),
         other => Err(format!(
-            "unsupported `--backend kova` target `{}` (supported: aarch64, aarch64-linux, x86_64-linux, x86_64-windows, riscv32, xtensa, wasm32)",
+            "unsupported `--backend kova` target `{}` (supported: aarch64, aarch64-linux, x86_64-linux, x86_64-windows, riscv32, riscv64, xtensa, wasm32)",
             other
         )),
     }
@@ -246,7 +256,7 @@ pub fn compile_mir_with_kova(
     out_path: &Path,
     opts: &KovaBuildOptions,
 ) -> Result<KovaBuildArtifact, String> {
-    let kova_bin = find_kova_binary()?;
+    let kova_bin = find_kova_binary().ok();
     let target = map_target_to_kova(opts.target_spec.as_deref(), out_path)?;
     let wants_exec = opts.output_kind == KovaOutputKind::Executable && !target.is_wasm;
     let wants_static = opts.output_kind == KovaOutputKind::StaticLib;
@@ -288,23 +298,37 @@ pub fn compile_mir_with_kova(
         }
     }
 
-    let (kir_path, remove_kir) = match &opts.emit_kir_path {
-        Some(p) => {
-            if let Some(parent) = p.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::create_dir_all(parent);
-                }
+    if let Some(p) = &opts.emit_kir_path {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
             }
-            fs::write(p, &kir.kir_text)
-                .map_err(|e| format!("failed to write KIR `{}`: {e}", p.display()))?;
-            (p.clone(), false)
         }
-        None => {
-            let p = unique_temp_path(&opts.module_name, "kir");
-            fs::write(&p, &kir.kir_text).map_err(|e| format!("failed to write temp KIR: {e}"))?;
-            (p, true)
+        fs::write(p, &kir.kir_text)
+            .map_err(|e| format!("failed to write KIR `{}`: {e}", p.display()))?;
+    }
+
+    // Prefer compact binary `.kbc` v1 wire channel (~42% smaller, zero text lexing inside Kova!),
+    // with seamless fallback to text `.kir` only if binary encoding is rejected.
+    let (wire_path, wire_bytes, remove_wire) = match encode_kir_text_to_kbc(&kir.kir_text) {
+        Ok(kbc_bytes) => {
+            let p = unique_temp_path(&opts.module_name, "kbc");
+            let n = kbc_bytes.len();
+            fs::write(&p, &kbc_bytes).map_err(|e| format!("failed to write temp KBC: {e}"))?;
+            (p, n, true)
+        }
+        Err(_) => {
+            if let Some(p) = &opts.emit_kir_path {
+                (p.clone(), kir.kir_text.len(), false)
+            } else {
+                let p = unique_temp_path(&opts.module_name, "kir");
+                fs::write(&p, &kir.kir_text)
+                    .map_err(|e| format!("failed to write temp KIR: {e}"))?;
+                (p, kir.kir_text.len(), true)
+            }
         }
     };
+    let _ = wire_bytes;
 
     let has_c_sources = opts
         .meta
@@ -314,60 +338,142 @@ pub fn compile_mir_with_kova(
     let needs_rt_link = wants_exec && (kir.uses_taut_rt || has_c_sources || has_non_kova_extern);
     let direct_exe = wants_exec && !needs_rt_link;
 
-    // Tier A (`!uses_taut_rt`): Zero-cc / Zero-ld direct executable emission via `kova exe`!
-    // Tier B (`uses_taut_rt`):  Emit native `.o` via `kova compile` + link cached Perceus `taut_rt` bridge!
+    // Tier A (`!uses_taut_rt`): Zero-cc / Zero-ld direct executable emission via `libkova` or `kova exe`!
+    // Tier B (`uses_taut_rt`):  Emit native `.o` via `libkova` or `kova compile` + link Perceus `taut_rt` bridge!
     let t_kova = Instant::now();
-    let mut kova_cmd = Command::new(&kova_bin);
     let tmp_obj = if wants_static || wants_shared || needs_rt_link {
         Some(unique_temp_path(&opts.module_name, target.obj_ext))
     } else {
         None
     };
     let compile_dest = tmp_obj.as_deref().unwrap_or(out_path);
-    if direct_exe {
-        kova_cmd
-            .arg("exe")
-            .arg(&kir_path)
-            .arg(target.kova_name)
-            .arg(out_path);
-        if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-            kova_cmd.arg(flag);
-        } else {
-            kova_cmd.arg("-O0");
-        }
-        kova_cmd.args(["--entry", "taut_main"]);
-        if opts.print_return_value {
-            kova_cmd.arg("--print-ret");
-        }
-    } else {
-        kova_cmd
-            .arg("compile")
-            .arg(&kir_path)
-            .arg(target.kova_name)
-            .arg(compile_dest);
-        if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-            kova_cmd.arg(flag);
-        }
-    }
 
-    let kova_out = kova_cmd
-        .output()
-        .map_err(|e| format!("failed to execute `{}`: {e}", kova_bin.display()))?;
+    let in_process_res = if direct_exe {
+        try_build_exe_from_file_in_process(
+            kova_bin.as_deref(),
+            &wire_path,
+            target.kova_name,
+            &opts.opt_level,
+            "taut_main",
+            opts.print_return_value,
+            out_path,
+        )
+    } else {
+        try_compile_file_in_process(
+            kova_bin.as_deref(),
+            &wire_path,
+            target.kova_name,
+            &opts.opt_level,
+            compile_dest,
+        )
+    };
+
+    let kova_compile_res: Result<(), String> = match in_process_res {
+        Some(Ok(_written_bytes)) => Ok(()),
+        Some(Err(ffi_err)) => {
+            // If `libkova` rejected an unsupported mode or failed, surface error cleanly unless CLI fallback helps
+            if let Some(bin) = &kova_bin {
+                let mut kova_cmd = Command::new(bin);
+                if direct_exe {
+                    kova_cmd
+                        .arg("exe")
+                        .arg(&wire_path)
+                        .arg(target.kova_name)
+                        .arg(out_path);
+                    if let Some(flag) = kova_opt_flag(&opts.opt_level) {
+                        kova_cmd.arg(flag);
+                    } else {
+                        kova_cmd.arg("-O0");
+                    }
+                    kova_cmd.args(["--entry", "taut_main"]);
+                    if opts.print_return_value {
+                        kova_cmd.arg("--print-ret");
+                    }
+                } else {
+                    kova_cmd
+                        .arg("compile")
+                        .arg(&wire_path)
+                        .arg(target.kova_name)
+                        .arg(compile_dest);
+                    if let Some(flag) = kova_opt_flag(&opts.opt_level) {
+                        kova_cmd.arg(flag);
+                    }
+                }
+                let kova_out = kova_cmd
+                    .output()
+                    .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
+                if kova_out.status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{}; CLI fallback `kova {}` also failed (exit {:?}):\n{}\n{}",
+                        ffi_err,
+                        if direct_exe { "exe" } else { "compile" },
+                        kova_out.status.code(),
+                        String::from_utf8_lossy(&kova_out.stdout),
+                        String::from_utf8_lossy(&kova_out.stderr)
+                    ))
+                }
+            } else {
+                Err(ffi_err)
+            }
+        }
+        None => {
+            let bin = match &kova_bin {
+                Some(b) => b.clone(),
+                None => find_kova_binary()?,
+            };
+            let mut kova_cmd = Command::new(&bin);
+            if direct_exe {
+                kova_cmd
+                    .arg("exe")
+                    .arg(&wire_path)
+                    .arg(target.kova_name)
+                    .arg(out_path);
+                if let Some(flag) = kova_opt_flag(&opts.opt_level) {
+                    kova_cmd.arg(flag);
+                } else {
+                    kova_cmd.arg("-O0");
+                }
+                kova_cmd.args(["--entry", "taut_main"]);
+                if opts.print_return_value {
+                    kova_cmd.arg("--print-ret");
+                }
+            } else {
+                kova_cmd
+                    .arg("compile")
+                    .arg(&wire_path)
+                    .arg(target.kova_name)
+                    .arg(compile_dest);
+                if let Some(flag) = kova_opt_flag(&opts.opt_level) {
+                    kova_cmd.arg(flag);
+                }
+            }
+            let kova_out = kova_cmd
+                .output()
+                .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
+            if kova_out.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "`kova {}` failed (exit {:?}):\n{}\n{}",
+                    if direct_exe { "exe" } else { "compile" },
+                    kova_out.status.code(),
+                    String::from_utf8_lossy(&kova_out.stdout),
+                    String::from_utf8_lossy(&kova_out.stderr)
+                ))
+            }
+        }
+    };
     let kova_compile_ms = t_kova.elapsed().as_secs_f64() * 1000.0;
-    if remove_kir {
-        let _ = fs::remove_file(&kir_path);
+    if remove_wire {
+        let _ = fs::remove_file(&wire_path);
     }
-    if !kova_out.status.success() {
+    if let Err(err) = kova_compile_res {
         if let Some(p) = &tmp_obj {
             let _ = fs::remove_file(p);
         }
-        return Err(format!(
-            "`kova {}` failed (exit {:?}):\n{}\n{}",
-            if direct_exe { "exe" } else { "compile" },
-            kova_out.status.code(),
-            String::from_utf8_lossy(&kova_out.stdout),
-            String::from_utf8_lossy(&kova_out.stderr)
-        ));
+        return Err(err);
     }
 
     let mut link_ms = 0.0;
@@ -574,6 +680,59 @@ const KOVA_TAUT_RT_BRIDGE_EXT_C: &str = r#"
 void* kova_taut_alloc_words(int64_t nwords) {
     if (nwords < 1) nwords = 1;
     return calloc((size_t)nwords, sizeof(int64_t));
+}
+
+// Genuine TautObj (TAG_CLOSURE = 11) closure helpers so `taut_thread_spawn` / `LinearTaskScope`
+// invoke Kova-compiled worker closures natively without ABI mismatch!
+void* kova_taut_closure_alloc(int64_t nwords) {
+    if (nwords < 1) nwords = 1;
+    return (void*)(uintptr_t)taut_rc_alloc(11, nwords);
+}
+
+void kova_taut_closure_set(void* clo_ptr, int64_t idx, int64_t val) {
+    TautObj* o = (TautObj*)clo_ptr;
+    if (o && idx >= 0 && idx < o->len) o->fields[idx] = val;
+}
+
+int64_t kova_taut_closure_get(void* clo_ptr, int64_t idx) {
+    TautObj* o = (TautObj*)clo_ptr;
+    if (!o || idx < 0 || idx >= o->len) return 0;
+    return o->fields[idx];
+}
+
+// Channel bridge helpers matching Kova's raw-word record/enum layout (`Option`: None=0, Some=1).
+void* kova_taut_chan_bounded(int64_t cap, int64_t _elem_is_rc) {
+    (void)_elem_is_rc;
+    return (void*)(uintptr_t)taut_chan_bounded(cap, 0);
+}
+
+void* kova_taut_chan_new(int64_t _elem_is_rc) {
+    (void)_elem_is_rc;
+    return (void*)(uintptr_t)taut_chan_new(0);
+}
+
+static void* kova_taut_unwrap_taut_option(int64_t raw_opt) {
+    int64_t* box = (int64_t*)calloc(2, sizeof(int64_t));
+    if (!box) return NULL;
+    if (raw_opt != 0) {
+        TautObj* o = (TautObj*)(uintptr_t)raw_opt;
+        if (o->tag == 3) {
+            box[0] = 1; // Option.Some
+            box[1] = o->fields[0];
+        } else {
+            box[0] = 0; // Option.None
+        }
+        taut_rc_dec(raw_opt);
+    }
+    return (void*)box;
+}
+
+void* kova_taut_chan_recv(int64_t ch_ptr) {
+    return kova_taut_unwrap_taut_option(taut_chan_recv(ch_ptr));
+}
+
+void* kova_taut_chan_try_recv(int64_t ch_ptr) {
+    return kova_taut_unwrap_taut_option(taut_chan_try_recv(ch_ptr));
 }
 
 void* kova_taut_list_new(int64_t cap) {
@@ -972,7 +1131,7 @@ fn build_c_entry_stub(
 }
 
 fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v3.o");
+    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v4.o");
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }

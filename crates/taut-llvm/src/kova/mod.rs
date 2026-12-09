@@ -3,15 +3,21 @@
 //! Keeps Kova 100% language-agnostic by targeting only Kova's universal Ring 1 KIR text format
 //! (`extern fn`, Block-Parameter SSA, explicit `.nsw`/`.ovf` arithmetic, `stack_slot`, `tailcall`).
 
+pub mod calls;
 pub mod driver;
+pub mod ffi_bridge;
+pub mod kbc;
 pub mod lower;
 pub mod prep;
+pub mod types;
 
 pub use driver::{
     KovaBuildArtifact, KovaBuildOptions, KovaOutputKind, KovaRunResult, KovaTarget,
     compile_mir_with_kova, find_kova_binary, map_target_to_kova, prepare_ssa_mir_and_meta_for_kova,
     prepare_ssa_mir_for_kova, run_mir_with_kova,
 };
+pub use ffi_bridge::{find_libkova_path, try_compile_file_in_process};
+pub use kbc::encode_kir_text_to_kbc;
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};
 pub use prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta};
 
@@ -337,6 +343,101 @@ pub fn main() Int {
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
             assert!(stdout.contains("main() => 200"), "stdout: {}", stdout);
+        }
+    }
+
+    #[test]
+    fn kova_kbc_binary_wire_encoder_and_in_process_libkova_ffi_parity() {
+        let src = r#"
+fn poly(x Int, y Int) Int {
+    match x {
+        0 => y + 10
+        1 => y * 3
+        2 => y - 7
+        _ => x * y + 1
+    }
+}
+
+pub fn main() Int {
+    let f = (3.0 + 4.0) * 6.0
+    print("kbc-wire-ok")
+    poly(0, 5) + poly(1, 7) + poly(2, 20) + poly(5, 6) + (f as Int)
+}
+"#;
+        let (_prog, _report, mir) = lower_and_verify(src);
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "kbc_parity".into(),
+                checked_overflow: true,
+                rename_main_for_c_entry: true,
+                root_fns: Some(vec!["main".into()]),
+                meta: None,
+            },
+        )
+        .expect("emit KIR");
+        let kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode .kbc");
+        assert!(kbc.len() >= 16 && &kbc[0..4] == b"KBC\0", "bad KBC magic");
+        assert!(
+            kbc.len() < kir.kir_text.len(),
+            "expected compact .kbc ({}) < .kir ({})",
+            kbc.len(),
+            kir.kir_text.len()
+        );
+
+        let kova_bin = find_kova_binary().ok();
+        if find_libkova_path(kova_bin.as_deref()).is_some() {
+            let pid = std::process::id();
+            let tmp_kbc = std::env::temp_dir().join(format!("taut_kbc_test_{}.kbc", pid));
+            let tmp_kir = std::env::temp_dir().join(format!("taut_kbc_test_{}.kir", pid));
+            let out_ffi = std::env::temp_dir().join(format!("taut_kbc_ffi_{}.o", pid));
+            let out_cli = std::env::temp_dir().join(format!("taut_kbc_cli_{}.o", pid));
+            let out_rv64 = std::env::temp_dir().join(format!("taut_kbc_rv64_{}.o", pid));
+            std::fs::write(&tmp_kbc, &kbc).expect("write kbc");
+            std::fs::write(&tmp_kir, &kir.kir_text).expect("write kir");
+
+            let n_ffi = try_compile_file_in_process(
+                kova_bin.as_deref(),
+                &tmp_kbc,
+                "aarch64",
+                "O2",
+                &out_ffi,
+            )
+            .expect("libkova loaded")
+            .expect("in-process aarch64 compile");
+            assert!(n_ffi > 64);
+
+            // Also verify RV64GC ELF64 compilation through in-process libkova!
+            let n_rv64 = try_compile_file_in_process(
+                kova_bin.as_deref(),
+                &tmp_kbc,
+                "riscv64",
+                "O2",
+                &out_rv64,
+            )
+            .expect("libkova loaded")
+            .expect("in-process riscv64 compile");
+            let rv_bytes = std::fs::read(&out_rv64).expect("read rv64 obj");
+            assert_eq!(rv_bytes.len(), n_rv64);
+            assert_eq!(&rv_bytes[0..5], b"\x7fELF\x02", "expected ELF64 header");
+            assert_eq!(u16::from_le_bytes([rv_bytes[18], rv_bytes[19]]), 243, "expected EM_RISCV");
+
+            if let Some(bin) = &kova_bin {
+                let st = std::process::Command::new(bin)
+                    .args(["compile", tmp_kir.to_str().unwrap(), "aarch64", out_cli.to_str().unwrap(), "-O2"])
+                    .status()
+                    .expect("run kova CLI");
+                assert!(st.success());
+                let b_ffi = std::fs::read(&out_ffi).expect("read ffi obj");
+                let b_cli = std::fs::read(&out_cli).expect("read cli obj");
+                assert_eq!(
+                    b_ffi, b_cli,
+                    "in-process libkova (.kbc) and CLI kova (.kir) must produce bit-identical Mach-O objects!"
+                );
+            }
+            for p in [tmp_kbc, tmp_kir, out_ffi, out_cli, out_rv64] {
+                let _ = std::fs::remove_file(p);
+            }
         }
     }
 }
