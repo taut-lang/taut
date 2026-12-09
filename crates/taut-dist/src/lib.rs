@@ -483,8 +483,13 @@ mod tests {
         assert!(l.ok && l.output_json.contains("hello.txt"));
 
         // 5. shell
-        let s = tk.execute("shell", r#"{"command":"wc -l < hello.txt"}"#).await;
-        assert!(s.ok && s.output_json.contains("3"));
+        let shell_cmd = if cfg!(windows) {
+            r#"{"command":"find /c /v \"\" < hello.txt"}"#
+        } else {
+            r#"{"command":"wc -l < hello.txt"}"#
+        };
+        let s = tk.execute("shell", shell_cmd).await;
+        assert!(s.ok && s.output_json.contains("3"), "shell failed: {:?}", s);
 
         // 6. Workspace escape guard MUST reject `../` traversal!
         let esc = tk.execute("read_file", r#"{"path":"../../etc/passwd"}"#).await;

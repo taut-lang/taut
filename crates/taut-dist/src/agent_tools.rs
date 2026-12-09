@@ -156,9 +156,16 @@ impl AgentToolkit {
             return (false, "missing command".into(), json!({"ok": false, "error": "missing `command`"}));
         };
         let timeout_sec = args["timeout_sec"].as_u64().unwrap_or(30).clamp(1, 120);
-        let fut = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(cmd)
+        let mut proc_cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg(cmd);
+            c
+        } else {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(cmd);
+            c
+        };
+        let fut = proc_cmd
             .current_dir(&self.workspace_root)
             .output();
 
