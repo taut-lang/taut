@@ -236,15 +236,22 @@ int64_t taut_sys_write_file(int64_t path, int64_t content) {
     return ok ? 1 : 0;
 }
 
+#ifndef TAUT_ENTER_BLOCKING
+#  define TAUT_ENTER_BLOCKING() ((void)0)
+#  define TAUT_EXIT_BLOCKING()  ((void)0)
+#endif
+
 int64_t taut_sys_exec(int64_t cmd) {
     char* c = taut_cstr_copy(cmd);
     size_t clen = strlen(c);
     char* wrapped = (char*)malloc(clen + 16);
     snprintf(wrapped, clen + 16, "%s 2>&1", c);
     free(c);
+    TAUT_ENTER_BLOCKING();
     FILE* fp = taut_os_popen(wrapped, "r");
     free(wrapped);
     if (!fp) {
+        TAUT_EXIT_BLOCKING();
         g_exec_exit_code = -1;
         return taut_text_new(0, 0);
     }
@@ -259,6 +266,7 @@ int64_t taut_sys_exec(int64_t cmd) {
         }
     }
     int st = taut_os_pclose(fp);
+    TAUT_EXIT_BLOCKING();
 #if defined(_WIN32)
     g_exec_exit_code = (st >= 0) ? (int64_t)st : -1;
 #else
@@ -378,6 +386,7 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
     close(err_pipe[1]);
     size_t out_len = 0;
     char* out_buf = NULL;
+    TAUT_ENTER_BLOCKING();
     taut_drain_pipes(out_pipe[0], err_pipe[0], &out_buf, &out_len, &g_exec_stderr_buf, &g_exec_stderr_len);
     close(out_pipe[0]);
     close(err_pipe[0]);
@@ -389,6 +398,7 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
     } else {
         g_exec_exit_code = -1;
     }
+    TAUT_EXIT_BLOCKING();
     for (int64_t i = 0; i <= argc; i++) free(argv[i]);
     free(argv);
     int64_t res = taut_text_new((int64_t)(uintptr_t)out_buf, (int64_t)out_len);

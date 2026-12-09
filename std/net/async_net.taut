@@ -667,6 +667,34 @@ impl AsyncExecutor {
 /// Multi-core work-stealing structured concurrency scope for `async` coroutines.
 /// Dispatches each spawned coroutine factory onto Taut's M:N work-stealing scheduler (`task_spawn`),
 /// backed by a per-task non-blocking OS Reactor and shared hierarchical `CancelToken`.
+async fn _mn_scoped_run(f fn() Future[Int], tok CancelToken) Int {
+    if tok.is_cancelled() {
+        return -1
+    }
+    let fut = f()
+    while !tok.is_cancelled() {
+        if future_poll(fut) {
+            return future_result(fut)
+        }
+        let h = future_wait_hint(fut)
+        let k = wait_hint_kind(h)
+        if k == WAIT_KIND_TIMER {
+            let dl = wait_hint_payload(h)
+            let cap_dl = time_now_ms() + 15
+            let step_dl = if dl > cap_dl { cap_dl } else { dl }
+            await yield_val(wait_timer(step_dl))
+        } else if h != 0 {
+            await yield_val(h)
+        } else {
+            await yield_val(0)
+        }
+    }
+    -1
+}
+
+/// Structured multi-core async task scope with cooperative cancellation (`CancelToken`).
+/// Dispatches stackless `AsyncFrame` coroutines directly onto the unified M:N scheduler
+/// with shared Netpoller, Timer wheel, and `AsyncBlockingPool` (zero per-task reactor fds!).
 pub record AsyncScope {
     handles List[Int]
     tok CancelToken
@@ -699,32 +727,11 @@ impl AsyncScope {
         len(self.handles)
     }
 
-    /// Dispatches an async coroutine factory onto the multi-core M:N work-stealing pool.
-    /// Statically verified by `taut-verify` for `Send` (`E0611`/`E0810`) across the closure boundary.
+    /// Dispatches an async coroutine factory directly onto the unified M:N work-stealing pool
+    /// (zero per-task `kqueue`/`epoll` reactor creation, zero OS stack growth on suspend).
     pub fn spawn_async(inout self, f fn() Future[Int]) {
         let tok = self.tok
-        let h = task_spawn(|| {
-                if tok.is_cancelled() {
-                    return -1
-                }
-                match AsyncExecutor.new() {
-                    Ok(ex) => {
-                        let res = ex.run_all_cancellable([f()], tok)
-                        ex.close()
-                        if len(res) > 0 {
-                            match res[0] {
-                                Some(v) => v
-                                None => -1
-                            }
-                        } else {
-                            -1
-                        }
-                    }
-                    Err(_) => {
-                        if tok.is_cancelled() { -1 } else { block_on(f()) }
-                    }
-                }
-        })
+        let h = task_spawn_async(async_task(_mn_scoped_run(f, tok)))
         self.handles = push(self.handles, h)
     }
 
@@ -784,17 +791,10 @@ pub fn run_all_parallel(factories List[fn() Future[Int]]) List[Int] {
     scope.join_all()
 }
 
-/// Bridges an async coroutine onto an OS worker thread backed by its own `AsyncExecutor`.
+/// Bridges an async coroutine onto an OS thread driving the unified M:N Netpoller via `block_on`.
 /// Returns a joinable thread handle (`thread_join(h)` returns the future's `Int` result).
 pub fn spawn_async_int(f fn() Future[Int]) Int {
     thread_spawn(|| {
-            match AsyncExecutor.new() {
-                Ok(ex) => {
-                    let res = ex.run_all([f()])
-                    ex.close()
-                    if len(res) > 0 { res[0] } else { -1 }
-                }
-                Err(_) => block_on(f())
-            }
+            block_on(f())
     })
 }

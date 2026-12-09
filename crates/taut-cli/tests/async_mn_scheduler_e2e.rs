@@ -499,3 +499,260 @@ pub fn main() Int {
     let _ = std::fs::remove_file(&ll_path);
     let _ = std::fs::remove_file(&bin_path);
 }
+
+#[test]
+fn e2e_sync_async_cross_boundaries_block_on_mutex_and_async_scope_jit_and_aot() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let root = workspace_root();
+    let unique = std::process::id();
+    let src_path = std::env::temp_dir().join(format!("taut_boundary_e2e_{}.taut", unique));
+
+    let taut_src = r#"
+import std.sync.sched as sched
+import std.sync.sync as sync
+import std.net.async_net as anet
+import std.os.io
+
+async fn async_greeting(tag Text) Text {
+    let ips = await anet.async_dns_lookup("localhost")
+    discard await anet.async_sleep_ms(10)
+    if len(ips) > 0 { f"hello_{tag}" } else { "err" }
+}
+
+async fn async_sleep_val(ms Int, v Int) Int {
+    discard await anet.async_sleep_ms(ms)
+    v
+}
+
+pub fn main() Int {
+    // 1. Sync main() -> Async via `block_on(Future[T])` returning heap RC `Text` + primitive `Int`
+    //    (delegates cleanly to unified M:N Netpoller + BlockingPool with zero busy-spin & live_objects=0!)
+    let fut_txt Future[Text] = async_task(async_greeting("boundary"))
+    let msg = block_on(fut_txt)
+    let ok1 = if msg == "hello_boundary" { 1 } else { 0 }
+
+    let fut_int Future[Int] = async_task(async_sleep_val(10, 42))
+    let v_int = block_on(fut_int)
+    let ok2 = if v_int == 42 { 1 } else { 0 }
+
+    // 2. Saturated M:N Sync workers -> Async via `block_on(async_sleep_ms(25))`
+    //    More sync workers than P cores simultaneously block_on timers: sharded condvar + 2ms detach M
+    //    prevents deadlock/starvation and lets short tasks finish cleanly!
+    let n_w = sched.workers()
+    let n_sat = n_w + 4
+    let det_before = sched.detaches()
+    var sat_handles List[Int] = []
+    var si = 0
+    while si < n_sat {
+        let k = si + 1
+        sat_handles = push(sat_handles, sched.spawn(|| {
+            block_on(async_sleep_val(25, k))
+        }))
+        si += 1
+    }
+    var sat_sum = 0
+    var sj = 0
+    while sj < n_sat {
+        sat_sum += sched.join(sat_handles[sj])
+        sj += 1
+    }
+    let exp_sat = n_sat * (n_sat + 1) / 2
+    let ok3 = if sat_sum == exp_sat { 1 } else { 0 }
+
+    // 3. Contended `Mutex.lock()` inside M:N workers triggers 2ms active `detach M`
+    let mu Mutex[Int] = Mutex.new(0)
+    let mu_entered = AtomicInt.new(0)
+    let holder = sched.spawn(|| {
+        mu.lock()
+        discard mu_entered.store(1, sync.ORDER_SEQ_CST)
+        sync.sleep_ms(25)
+        mu.set(77)
+        mu.unlock()
+        1
+    })
+    var mw = 0
+    while mu_entered.load(sync.ORDER_SEQ_CST) == 0 && mw < 100 {
+        sync.sleep_ms(1)
+        mw += 1
+    }
+    var contenders List[Int] = []
+    var ci = 0
+    while ci < n_w {
+        contenders = push(contenders, sched.spawn(|| {
+            mu.lock()
+            let cur = mu.get()
+            mu.unlock()
+            cur
+        }))
+        ci += 1
+    }
+    discard sched.join(holder)
+    var mu_ok = 1
+    var cj = 0
+    while cj < n_w {
+        if sched.join(contenders[cj]) != 77 {
+            mu_ok = 0
+        }
+        cj += 1
+    }
+    let det_after = sched.detaches()
+    let ok4 = if mu_ok == 1 && det_after > det_before { 1 } else { 0 }
+
+    // 4. Unified M:N `AsyncScope` + `run_all_parallel` + `CancelToken`
+    let par = anet.run_all_parallel([
+        || { async_task(async_sleep_val(5, 10)) },
+        || { async_task(async_sleep_val(5, 20)) },
+        || { async_task(async_sleep_val(5, 30)) },
+    ])
+    let ok5 = if len(par) == 3 && par[0] == 10 && par[1] == 20 && par[2] == 30 { 1 } else { 0 }
+
+    io.println(f"BOUNDARY_E2E ok={ok1}{ok2}{ok3}{ok4}{ok5} det={det_after - det_before}")
+    if ok1 == 1 && ok2 == 1 && ok3 == 1 && ok4 == 1 && ok5 == 1 { 0 } else { 1 }
+}
+"#;
+    std::fs::write(&src_path, taut_src).expect("write temp boundary e2e taut source");
+
+    #[cfg(feature = "jit")]
+    {
+        let jit_out = Command::new(taut_bin)
+            .current_dir(&root)
+            .args(["run", "--backend=jit", src_path.to_str().unwrap()])
+            .output()
+            .expect("invoke taut run --backend=jit");
+        let stdout = String::from_utf8_lossy(&jit_out.stdout);
+        let stderr = String::from_utf8_lossy(&jit_out.stderr);
+        assert!(
+            jit_out.status.success()
+                && stdout.contains("BOUNDARY_E2E ok=11111")
+                && stdout.contains("live_objects=0"),
+            "Cranelift JIT sync/async boundary E2E failed!\nstdout:\n{}\nstderr:\n{}",
+            stdout,
+            stderr
+        );
+    }
+
+    if taut_llvm::llvm_aot::has_clang() {
+        let aot_out = Command::new(taut_bin)
+            .current_dir(&root)
+            .args(["run", "--backend=aot", src_path.to_str().unwrap()])
+            .output()
+            .expect("invoke taut run --backend=aot");
+        let stdout = String::from_utf8_lossy(&aot_out.stdout);
+        let stderr = String::from_utf8_lossy(&aot_out.stderr);
+        assert!(
+            aot_out.status.success()
+                && stdout.contains("BOUNDARY_E2E ok=11111")
+                && stdout.contains("live_objects=0"),
+            "LLVM AOT sync/async boundary E2E failed!\nstdout:\n{}\nstderr:\n{}",
+            stdout,
+            stderr
+        );
+    }
+
+    let _ = std::fs::remove_file(&src_path);
+}
+
+#[test]
+fn e2e_native_c_ffi_zero_wrapper_cost_and_blocking_offload() {
+    if !taut_llvm::llvm_aot::has_clang() {
+        return;
+    }
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let root = workspace_root();
+    let unique = std::process::id();
+    let src_path = std::env::temp_dir().join(format!("taut_c_ffi_cost_{}.taut", unique));
+    let ll_path = std::env::temp_dir().join(format!("taut_c_ffi_cost_{}.ll", unique));
+    let bin_path = std::env::temp_dir().join(format!(
+        "taut_c_ffi_cost_bin_{}{}",
+        unique,
+        if cfg!(windows) { ".exe" } else { "" }
+    ));
+
+    let taut_src = r#"
+import std.sync.sched as sched
+import std.os.io
+
+extern "C" fn llabs(x Int64) Int64
+
+// Hot-path C FFI inside an M:N `async fn`: compiles directly to a native `call @llabs`
+// with ZERO stack-switch and ZERO per-call `entersyscall`/`exitsyscall` wrapper!
+async fn hot_c_ffi_async(n Int) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        let d = i - 5000
+        acc += unsafe { llabs(d) }
+        i += 1
+    }
+    acc
+}
+
+// Heavy blocking C/OS work offloaded via `sched.spawn_blocking` onto `AsyncBlockingPool`.
+async fn offloaded_c_ffi_async(x Int) Int {
+    await sched.spawn_blocking(|| {
+        unsafe { llabs(0 - x) }
+    })
+}
+
+pub fn main() Int {
+    let h1 = sched.spawn_async(async_task(hot_c_ffi_async(10001)))
+    let h2 = sched.spawn_async(async_task(offloaded_c_ffi_async(123456)))
+    let r1 = sched.join(h1)
+    let r2 = sched.join(h2)
+    // sum_{k=-5000..5000} |k| = 2 * (5000 * 5001 / 2) = 25005000
+    io.println(f"C_FFI_E2E r1={r1} r2={r2}")
+    if r1 == 25005000 && r2 == 123456 { 0 } else { 1 }
+}
+"#;
+    std::fs::write(&src_path, taut_src).expect("write c ffi cost test");
+
+    let build_out = Command::new(taut_bin)
+        .current_dir(&root)
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--emit-llvm",
+            ll_path.to_str().unwrap(),
+            "-o",
+            bin_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("invoke taut build for C FFI cost test");
+    assert!(
+        build_out.status.success(),
+        "C FFI cost test AOT build failed!\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build_out.stdout),
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    let ir = std::fs::read_to_string(&ll_path).expect("read emitted IR");
+    let fn_start = ir
+        .find("define internal i64 @taut_fn_hot_c_ffi_async__poll(")
+        .or_else(|| ir.find("@taut_fn_hot_c_ffi_async__poll("))
+        .expect("hot_c_ffi_async__poll in IR");
+    let fn_slice = &ir[fn_start..ir[fn_start..].find("\n}\n").map(|k| fn_start + k).unwrap_or(ir.len())];
+    assert!(
+        fn_slice.contains("call i64 @llabs(i64"),
+        "Expected direct native C ABI call `@llabs` inside hot_c_ffi_async__poll:\n{}",
+        fn_slice
+    );
+    assert!(
+        !fn_slice.contains("taut_sched_enter_blocking")
+            && !fn_slice.contains("taut_sched_exit_blocking"),
+        "Fast extern \"C\" call must NOT pay per-call enter/exit blocking wrapper cost:\n{}",
+        fn_slice
+    );
+
+    let run_out = Command::new(&bin_path).output().expect("run C FFI binary");
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    assert!(
+        run_out.status.success() && stdout.contains("C_FFI_E2E r1=25005000 r2=123456"),
+        "C FFI cost binary execution failed!\nstdout:\n{}\nstderr:\n{}",
+        stdout,
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&ll_path);
+    let _ = std::fs::remove_file(&bin_path);
+}

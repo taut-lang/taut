@@ -233,6 +233,12 @@ impl<'a> AsyncCfgBuilder<'a> {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Ident(fname) = &callee.kind {
+                    if fname == "__call_closure" && !args.is_empty() {
+                        let cty = resolve_alias_ty(&self.infer_ty(&args[0].value), self.alias_bases);
+                        if let TypeExpr::Fn { ret: Some(rt), .. } = cty {
+                            return (*rt).clone();
+                        }
+                    }
                     if fname == "yield_val" && args.len() == 1 {
                         return self.infer_ty(&args[0].value);
                     }
@@ -247,6 +253,13 @@ impl<'a> AsyncCfgBuilder<'a> {
                     }
                     if let Some(Some(rt)) = self.fn_ret_tys.get(fname) {
                         return rt.clone();
+                    }
+                    if let Some(vty) = self.var_types.get(fname) {
+                        if let TypeExpr::Fn { ret: Some(rt), .. } =
+                            resolve_alias_ty(vty, self.alias_bases)
+                        {
+                            return (*rt).clone();
+                        }
                     }
                 }
                 named_ty("Any")

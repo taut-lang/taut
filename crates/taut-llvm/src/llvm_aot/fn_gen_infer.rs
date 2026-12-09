@@ -216,7 +216,15 @@ impl<'a> LlvmFnGen<'a> {
                         return self.infer_expr_type_with(&args[1].value, extra_vars);
                     }
                     if f == "block_on" && args.len() == 1 {
-                        return self.infer_expr_type_with(&args[0].value, extra_vars);
+                        let inner_ty = self.infer_expr_type_with(&args[0].value, extra_vars);
+                        if let TypeExpr::Named { name, args: fa, .. } =
+                            resolve_alias_ty(&inner_ty, self.alias_bases)
+                        {
+                            if name == "Future" && !fa.is_empty() {
+                                return fa[0].clone();
+                            }
+                        }
+                        return inner_ty;
                     }
                     if f == "async_task" && args.len() == 1 {
                         return generic_ty("Future", vec![self.infer_expr_type_with(&args[0].value, extra_vars)]);
@@ -510,9 +518,17 @@ impl<'a> LlvmFnGen<'a> {
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Ident(f) => {
                     if f == "block_on" {
-                        return args
-                            .first()
-                            .is_some_and(|a| self.type_is_rc(&self.infer_expr_type(&a.value)));
+                        return args.first().is_some_and(|a| {
+                            let inner_ty = self.infer_expr_type(&a.value);
+                            if let TypeExpr::Named { name, args: fa, .. } =
+                                resolve_alias_ty(&inner_ty, self.alias_bases)
+                            {
+                                if name == "Future" && !fa.is_empty() {
+                                    return self.type_is_rc(&fa[0]);
+                                }
+                            }
+                            self.type_is_rc(&inner_ty)
+                        });
                     }
                     if f == "future_result" {
                         if let Some(a0) = args.first() {

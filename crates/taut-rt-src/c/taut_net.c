@@ -182,7 +182,9 @@ int64_t taut_net_tcp_accept(int64_t fd) {
     taut_last_eagain = 0;
     if (fd < 0) return -1;
 #if defined(_WIN32)
+    TAUT_ENTER_BLOCKING();
     SOCKET cfd = accept((SOCKET)fd, NULL, NULL);
+    TAUT_EXIT_BLOCKING();
     if (cfd == INVALID_SOCKET) {
         if (WSAGetLastError() == WSAEWOULDBLOCK) taut_last_eagain = 1;
         return -1;
@@ -191,7 +193,9 @@ int64_t taut_net_tcp_accept(int64_t fd) {
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
     return (int64_t)cfd;
 #else
+    TAUT_ENTER_BLOCKING();
     int cfd = accept((int)fd, NULL, NULL);
+    TAUT_EXIT_BLOCKING();
     if (cfd < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) taut_last_eagain = 1;
         return -1;
@@ -278,14 +282,18 @@ int64_t taut_net_read(int64_t fd, int64_t max_bytes) {
     uint8_t stack_buf[8192];
     uint8_t* tmp = cap <= sizeof(stack_buf) ? stack_buf : (uint8_t*)malloc(cap);
 #if defined(_WIN32)
+    TAUT_ENTER_BLOCKING();
     int n = recv((SOCKET)fd, (char*)tmp, (int)cap, 0);
+    TAUT_EXIT_BLOCKING();
     if (n <= 0) {
         if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) taut_last_eagain = 1;
         if (tmp != stack_buf) free(tmp);
         return (int64_t)(uintptr_t)&g_taut_empty_bytes_immortal;
     }
 #else
+    TAUT_ENTER_BLOCKING();
     ssize_t n = recv((int)fd, tmp, cap, 0);
+    TAUT_EXIT_BLOCKING();
     if (n <= 0) {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) taut_last_eagain = 1;
         if (tmp != stack_buf) free(tmp);
@@ -307,14 +315,18 @@ int64_t taut_net_read_text(int64_t fd, int64_t max_bytes) {
     uint8_t stack_buf[16384];
     uint8_t* tmp = cap <= sizeof(stack_buf) ? stack_buf : (uint8_t*)malloc(cap);
 #if defined(_WIN32)
+    TAUT_ENTER_BLOCKING();
     int n = recv((SOCKET)fd, (char*)tmp, (int)cap, 0);
+    TAUT_EXIT_BLOCKING();
     if (n <= 0) {
         if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) taut_last_eagain = 1;
         if (tmp != stack_buf) free(tmp);
         return (int64_t)(uintptr_t)&g_taut_empty_text_immortal;
     }
 #else
+    TAUT_ENTER_BLOCKING();
     ssize_t n = recv((int)fd, tmp, cap, 0);
+    TAUT_EXIT_BLOCKING();
     if (n <= 0) {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) taut_last_eagain = 1;
         if (tmp != stack_buf) free(tmp);
@@ -450,14 +462,18 @@ int64_t taut_net_udp_recv_from(int64_t fd, int64_t max_bytes) {
     struct sockaddr_in peer;
     socklen_t plen = sizeof(peer);
 #if defined(_WIN32)
+    TAUT_ENTER_BLOCKING();
     int n = recvfrom((SOCKET)fd, (char*)tmp, (int)cap, 0, (struct sockaddr*)&peer, &plen);
+    TAUT_EXIT_BLOCKING();
     if (n < 0) {
         if (WSAGetLastError() == WSAEWOULDBLOCK) taut_last_eagain = 1;
         free(tmp);
         return taut_bytes_new(0);
     }
 #else
+    TAUT_ENTER_BLOCKING();
     ssize_t n = recvfrom((int)fd, (char*)tmp, cap, 0, (struct sockaddr*)&peer, &plen);
+    TAUT_EXIT_BLOCKING();
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) taut_last_eagain = 1;
         free(tmp);
