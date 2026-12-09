@@ -29,6 +29,10 @@ pub use builtins::{
 pub use comptime::{
     ComptimeContext, eval_comptime_in_fn, expand_comptime_and_macros, expand_local_comptime_blocks,
 };
+
+/// Internal AST sentinel prefix encoding `unquote_ident(<expr>)` in declaration name positions
+/// inside `quote items { ... }` blocks (resolved & validated during comptime/macro splicing).
+pub const UNQUOTE_IDENT_NAME_PREFIX: &str = "$unquote_ident$";
 pub use derive::expand_derives;
 pub use desugar::{
     assert_post_expansion_closed, compound_assign_binop, desugar_compound_assign,
@@ -640,5 +644,93 @@ comptime {
             assert!(!tpu_prog.items.is_empty());
             drop(tpu_prog);
         }
+    }
+
+    #[test]
+    fn unquote_ident_in_quote_items_decl_names_and_soundness_guards() {
+        // 1. Positive: `unquote_ident(expr)` directly in `fn`, `const`, `record`, `enum`, `type`
+        //    declaration names inside `quote items`, plus expression concat, declarative macros,
+        //    backward-compatible `let __unquote_fn = nm`, and literal `fn unquote_ident(x Int)`.
+        let ok_src = r#"
+comptime fn gen_table() Any {
+    let f1 = "enc_add"
+    let suffix = "sub"
+    let cname = "ENC_BIAS"
+    let rname = "EncWord"
+    let ename = "EncKind"
+    let tname = "EncId"
+    let __unquote_fn = "enc_legacy"
+    let base = 100
+    quote items {
+        pub const unquote_ident(cname) Int = unquote(base)
+        pub record unquote_ident(rname) { word Int }
+        pub enum unquote_ident(ename) { Add, Sub }
+        pub type unquote_ident(tname) = Int
+        pub pure fn unquote_ident(f1)(a Int, b Int) Int { a + b + unquote(base) }
+        pub pure fn unquote_ident("enc_" ++ suffix)(a Int, b Int) Int { a - b }
+        pub pure fn __unquote_fn(x Int) Int { x + 1 }
+    }
+}
+comptime { gen_table() }
+
+pub macro def_const_getter(nm, v) {
+    quote items {
+        pub pure fn unquote_ident(nm)() Int { unquote(v) }
+    }
+}
+def_const_getter!(get_alpha, 11)
+def_const_getter!("get_" ++ "beta", 22)
+
+pub pure fn unquote_ident(x Int) Int { x * 2 }
+"#;
+        // Formatter must preserve & format `quote items { ... unquote_ident(...) ... }` idempotently.
+        let fmt1 = format_taut_source(ok_src);
+        let fmt2 = format_taut_source(&fmt1);
+        assert_eq!(fmt1, fmt2, "unquote_ident decl-name formatting must be idempotent");
+
+        let mut prog = parse(&fmt1).expect("unquote_ident declaration names must parse & expand");
+        expand_program(&mut prog).expect("expand_program must succeed and satisfy post-expansion closure");
+
+        let has_fn = |n: &str| prog.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == n));
+        let has_const = |n: &str| prog.items.iter().any(|it| matches!(it, Item::Const(c) if c.name == n));
+        let has_rec = |n: &str| prog.items.iter().any(|it| matches!(it, Item::Record(r) if r.name == n));
+        let has_enum = |n: &str| prog.items.iter().any(|it| matches!(it, Item::Enum(e) if e.name == n));
+        let has_type = |n: &str| prog.items.iter().any(|it| matches!(it, Item::TypeAlias(t) if t.name == n));
+
+        assert!(has_const("ENC_BIAS"), "dynamic const name missing");
+        assert!(has_rec("EncWord"), "dynamic record name missing");
+        assert!(has_enum("EncKind"), "dynamic enum name missing");
+        assert!(has_type("EncId"), "dynamic type alias name missing");
+        assert!(has_fn("enc_add"), "dynamic fn unquote_ident(f1) missing");
+        assert!(has_fn("enc_sub"), "dynamic fn unquote_ident(\"enc_\" ++ suffix) missing");
+        assert!(has_fn("enc_legacy"), "legacy __unquote_fn compatibility missing");
+        assert!(has_fn("get_alpha"), "macro bare-ident unquote_ident(nm) missing");
+        assert!(has_fn("get_beta"), "macro text-expr unquote_ident(nm) missing");
+        assert!(has_fn("unquote_ident"), "literal fn unquote_ident(x Int) must remain intact");
+
+        // 2. Negative controls (fail-closed identifier validation against AST injection / keywords):
+        for bad in ["", "fn", "match", "true", "123abc", "bad-name", "foo bar"] {
+            let bad_src = format!(
+                "comptime fn g() Any {{ let nm = {:?}; quote items {{ pub pure fn unquote_ident(nm)() Int {{ 1 }} }} }}\ncomptime {{ g() }}\n",
+                bad
+            );
+            let err = parse(&bad_src)
+                .expect_err(&format!("invalid identifier `{}` MUST fail closed", bad));
+            assert!(
+                err.message.contains("unquote_ident"),
+                "expected clear unquote_ident error for `{:?}`, got: {}",
+                bad,
+                err.message
+            );
+        }
+
+        // 3. Post-expansion closure guard rejects any leaked sentinel name.
+        let mut leaked = parse("pub pure fn ok() Int { 1 }\n").unwrap();
+        if let Item::Fn(ref mut f) = leaked.items[0] {
+            f.name = format!("{}nm", UNQUOTE_IDENT_NAME_PREFIX);
+        }
+        let cerr = assert_post_expansion_closed(&leaked)
+            .expect_err("leaked $unquote_ident$ sentinel MUST fail post-expansion closure");
+        assert!(cerr.contains("post-expansion closure violation"));
     }
 }

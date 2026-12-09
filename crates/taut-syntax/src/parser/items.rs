@@ -1,6 +1,6 @@
 use super::*;
 
-impl Parser {
+impl<'a> Parser<'a> {
     pub(super) fn parse_program(&mut self) -> Result<Program, ParseError> {
         let mut items = Vec::new();
         loop {
@@ -693,7 +693,7 @@ impl Parser {
 
     pub(super) fn parse_const(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<ConstDecl, ParseError> {
         let start = self.expect(TokenKind::Const)?.span;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.parse_decl_name(false)?;
         let ty = self.parse_type_expr()?;
         self.expect(TokenKind::Eq)?;
         let value = self.parse_expr()?;
@@ -978,7 +978,7 @@ impl Parser {
         is_pub: bool,
     ) -> Result<TypeAliasDecl, ParseError> {
         let start = self.expect(TokenKind::Type)?.span;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.parse_decl_name(false)?;
         let (type_params, type_param_bounds, type_param_defaults, variadic_param, type_param_where) = self.parse_type_params_full()?;
         self.expect(TokenKind::Eq)?;
         let base = self.parse_type_expr()?;
@@ -1016,7 +1016,7 @@ impl Parser {
 
     pub(super) fn parse_record(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<RecordDecl, ParseError> {
         let start = self.expect(TokenKind::Record)?.span;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.parse_decl_name(false)?;
         let (type_params, type_param_bounds, type_param_defaults, _, type_param_where) = self.parse_type_params_full()?;
         self.expect(TokenKind::LBrace)?;
         let mut fields = Vec::new();
@@ -1162,7 +1162,7 @@ impl Parser {
 
     pub(super) fn parse_enum(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<EnumDecl, ParseError> {
         let start = self.expect(TokenKind::Enum)?.span;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.parse_decl_name(false)?;
         let (type_params, type_param_bounds, type_param_defaults, _, type_param_where) = self.parse_type_params_full()?;
         self.expect(TokenKind::LBrace)?;
         let mut variants = Vec::new();
@@ -1331,7 +1331,7 @@ impl Parser {
             }
         }
         self.expect(TokenKind::Fn)?;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.parse_decl_name(true)?;
         let (type_params, type_param_bounds, type_param_where) = self.parse_type_params_with_bounds()?;
         let params = self.parse_params()?;
         // Optional return type before `{`, `/`, `requires`, `ensures`, `decreases`

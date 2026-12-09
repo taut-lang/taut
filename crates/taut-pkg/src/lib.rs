@@ -1332,34 +1332,37 @@ git = "https://oauth2:glpat-secret999@gitlab.example.com/team/priv.git"
             "explicitly passed main_test.taut MUST NOT be silently skipped under taut.toml!"
         );
 
-        // A2: cross-module `comptime { ... }` generated `pub` functions MUST be visible to importers!
+        // A2: cross-module `comptime { ... }` generated `pub` functions (including dynamic
+        // `unquote_ident(nm)` declaration names!) MUST be visible to importers in Stage-1!
         let a2 = tmp.join("a2_pkg");
         std::fs::create_dir_all(a2.join("gen")).unwrap();
         std::fs::write(a2.join("taut.toml"), "[package]\nname = \"a2_pkg\"\nversion = \"0.1.0\"\n").unwrap();
         std::fs::write(
             a2.join("gen/enc.taut"),
             r#"
-comptime fn emit_enc() Any {
+comptime fn emit_enc(nm Text, bias Int) Any {
     quote items {
-        pub pure fn enc_add(a Int, b Int) Int {
-            a + b
+        pub pure fn unquote_ident(nm)(a Int, b Int) Int {
+            a + b + unquote(bias)
         }
     }
 }
-comptime { emit_enc() }
+comptime { emit_enc("enc_add", 0) }
+comptime { emit_enc("enc_add_bias", 10) }
 "#,
         )
         .unwrap();
         std::fs::write(
             a2.join("main.taut"),
-            "import gen\npub fn main() Int { gen.enc_add(20, 22) }\n",
+            "import gen\npub fn main() Int { gen.enc_add(20, 12) + gen.enc_add_bias(0, 0) }\n",
         )
         .unwrap();
         let prog_a2 = load_program_with_imports(&a2.join("main.taut"))
-            .expect("cross-module comptime-generated pub fn must load cleanly");
+            .expect("cross-module comptime-generated pub fn with unquote_ident must load cleanly");
         assert!(
-            prog_a2.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "enc_add")),
-            "comptime-generated `enc_add` must be present and exported across modules"
+            prog_a2.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "enc_add"))
+                && prog_a2.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "enc_add_bias")),
+            "comptime-generated `enc_add` & `enc_add_bias` via unquote_ident must be exported across modules"
         );
 
         // B2: circular package dependency MUST report explicit cycle chain instead of silent empty exports!
