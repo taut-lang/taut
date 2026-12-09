@@ -22,4 +22,5 @@ taut-llvm.workspace = true
 taut-mir.workspace = true
 taut-pkg.workspace = true
 taut-verify.workspace = true
+taut-wasm.workspace = true
 taut-wasm-client.workspace = true

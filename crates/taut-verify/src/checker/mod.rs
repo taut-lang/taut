@@ -1,5 +1,6 @@
 mod builtin_methods;
 mod contracts;
+mod contracts_phi;
 mod contracts_kernel;
 mod ctx_init;
 mod decls;
@@ -15,6 +16,7 @@ mod fn_check_loops;
 mod fn_check_stmts;
 mod helpers;
 mod helpers_loops;
+mod helpers_loops_analysis;
 mod layer3;
 mod modifies;
 mod overload;
@@ -34,7 +36,7 @@ use diag_polish::polish_diagnostics_for_program;
 pub(crate) use modifies::{ParamModifies, compute_program_fn_modifies};
 
 use helpers::*;
-use helpers_loops::*;
+use helpers_loops_analysis::*;
 use subst::*;
 
 use crate::l0::{AbsInt, Interval, L0Env, L0Result};

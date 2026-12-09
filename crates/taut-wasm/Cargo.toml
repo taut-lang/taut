@@ -1,0 +1,12 @@
+[package]
+name = "taut-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+taut-syntax.workspace = true
+taut-verify.workspace = true
+taut-lower.workspace = true
+taut-gpu.workspace = true
+taut-mir.workspace = true

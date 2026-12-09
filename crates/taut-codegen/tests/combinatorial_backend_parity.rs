@@ -17,7 +17,7 @@
 use std::process::Command;
 use taut_codegen::JitProgram;
 use taut_llvm::llvm_aot::{BuildOptions, compile_with_options, emit_llvm_ir_with_build_options, has_clang};
-use taut_llvm::wasm_general::compile_program_to_wasm;
+use taut_wasm::wasm_general::compile_program_to_wasm;
 use taut_mir::{eval_mir_fn, lower_program_to_mir};
 use taut_syntax::parse;
 use taut_verify::check_program;

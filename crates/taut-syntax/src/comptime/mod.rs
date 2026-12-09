@@ -870,6 +870,7 @@ impl ComptimeContext {
 
 
 mod eval;
+mod eval_builtins;
 mod expand;
 mod hygiene;
 

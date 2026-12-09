@@ -1,10 +1,13 @@
 pub mod checker;
 pub(crate) mod checker_builtins;
 pub mod completeness;
+pub(crate) mod completeness_report;
 pub mod db;
 pub mod gpu_graph;
+pub(crate) mod gpu_graph_sym;
 pub mod gpu_writes;
 pub mod mir;
+pub(crate) mod mir_linear;
 pub mod pairwise;
 pub mod receipt;
 pub mod resolve;

@@ -100,17 +100,18 @@ mod registry_parity_tests {
             !builtins_rs.contains("\"taut_"),
             "root AST crate `taut-syntax/src/builtins.rs` must NOT contain backend C symbol names!"
         );
-        let mir_src = format!(
-            "{}\n{}",
-            std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-mir/src/eval.rs")
-            )
-            .unwrap(),
-            std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-mir/src/lib.rs")
-            )
-            .unwrap(),
-        );
+        let mut mir_src = String::new();
+        for entry in std::fs::read_dir(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-mir/src"),
+        )
+        .unwrap()
+        {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                mir_src.push('\n');
+                mir_src.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
         let mut gpu_src = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-syntax/src/gpu_ir.rs"),
         )

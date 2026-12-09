@@ -621,10 +621,13 @@ struct LowerCtx {
 
 mod exprs;
 mod exprs_builtins;
+mod exprs_builtins_ops;
 mod exprs_generics;
 mod exprs_structural;
 mod stmts;
+mod stmts_assign;
 mod types;
+mod types_resolve;
 
 use exprs_structural::*;
 

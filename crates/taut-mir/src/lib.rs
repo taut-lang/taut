@@ -18,6 +18,7 @@
 
 pub mod cfg_audit;
 pub mod eval;
+mod eval_builtins;
 pub mod verify;
 
 pub use cfg_audit::{CfgAuditDiagnostic, CfgAuditSpec, audit_mir_function_cfg, audit_program_cfg};

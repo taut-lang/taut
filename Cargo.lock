@@ -1393,9 +1393,11 @@ dependencies = [
  "taut-lower",
  "taut-mir",
  "taut-pkg",
+ "taut-polyglot",
  "taut-rt",
  "taut-syntax",
  "taut-verify",
+ "taut-wasm",
  "taut-wasm-client",
 ]
 
@@ -1418,6 +1420,7 @@ dependencies = [
  "taut-rt",
  "taut-syntax",
  "taut-verify",
+ "taut-wasm",
  "taut-wasm-client",
 ]
 
@@ -1480,6 +1483,7 @@ dependencies = [
  "taut-lower",
  "taut-mir",
  "taut-pkg",
+ "taut-polyglot",
  "taut-rt-src",
  "taut-syntax",
  "taut-verify",
@@ -1508,6 +1512,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "taut-syntax",
+]
+
+[[package]]
+name = "taut-polyglot"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
  "taut-syntax",
 ]
 
@@ -1553,6 +1565,17 @@ dependencies = [
  "taut-pkg",
  "taut-prove",
  "taut-syntax",
+]
+
+[[package]]
+name = "taut-wasm"
+version = "0.5.0"
+dependencies = [
+ "taut-gpu",
+ "taut-lower",
+ "taut-mir",
+ "taut-syntax",
+ "taut-verify",
 ]
 
 [[package]]

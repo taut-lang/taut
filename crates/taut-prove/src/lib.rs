@@ -18,6 +18,7 @@ pub mod sep_logic;
 pub mod smt;
 pub mod sync_solver;
 pub mod tactic;
+pub(crate) mod tactic_bridge;
 
 pub use alethe::{
     ALETHE_MANIFEST_FORMAT, AletheCheckStats, AletheExpr, AletheManifest, AletheManifestEntry,

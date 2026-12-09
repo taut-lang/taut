@@ -1,12 +1,9 @@
-pub mod bindings;
 pub mod kova;
 pub mod llvm_aot;
 pub mod llvm_aot_rt;
 pub mod llvm_runtime;
-pub mod polyglot;
 pub mod targets;
 pub mod translation_validation;
-pub mod wasm_general;
 pub mod wasm_llvm;
 
 pub use taut_gpu::gpu_shader;

@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::process::Command;
-use taut_llvm::bindings::emit_kotlin_bindings;
+use taut_polyglot::bindings::emit_kotlin_bindings;
 use taut_llvm::llvm_aot::{BuildOptions, OutputKind, compile_with_options};
 use taut_llvm::targets::resolve_target;
 use taut_syntax::parse;
