@@ -2,6 +2,18 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Default worker execution lease TTL before another healthy worker may automatically
+/// take over a crashed/stalled worker's slice and advance `exec_epoch`.
+pub const DEFAULT_LEASE_TTL_MS: i64 = 15_000;
+
+pub fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecSlice {
@@ -123,7 +135,10 @@ impl AuthorityStore {
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
+            PRAGMA synchronous = FULL;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16384;
 
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
@@ -134,6 +149,7 @@ impl AuthorityStore {
                 active_run_id TEXT,
                 active_stream_id TEXT,
                 active_worker TEXT,
+                lease_expires_at_ms INTEGER NOT NULL DEFAULT 0,
                 journal_seq INTEGER NOT NULL DEFAULT 0,
                 journal_floor INTEGER NOT NULL DEFAULT 0
             );
@@ -183,9 +199,21 @@ impl AuthorityStore {
                 session_id TEXT NOT NULL,
                 result_json TEXT NOT NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_turns_session_branch
+                ON turns(session_id, conv_gen, branch_id, turn_id);
+            CREATE INDEX IF NOT EXISTS idx_inbox_session_state
+                ON inbox(session_id, kind, state, id);
+            CREATE INDEX IF NOT EXISTS idx_receipts_session
+                ON receipts(session_id);
             "#,
         )
         .map_err(|e| e.to_string())?;
+        // Idempotent migration for pre-existing databases opened without `lease_expires_at_ms`.
+        let _ = conn.execute(
+            "ALTER TABLE sessions ADD COLUMN lease_expires_at_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -211,16 +239,34 @@ impl AuthorityStore {
         .unwrap_or(0)
     }
 
+    /// Finds any session ready for execution (`phase = 'runnable'`) OR whose executing worker's
+    /// lease TTL has expired (`phase = 'executing' AND lease_expires_at_ms <= now_ms`).
+    pub fn find_runnable_session(&self, now_ms: i64) -> Option<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT session_id FROM sessions WHERE phase = 'runnable' OR (phase = 'executing' AND lease_expires_at_ms > 0 AND lease_expires_at_ms <= ?1) ORDER BY session_id ASC LIMIT 1",
+            params![now_ms],
+            |r| r.get(0),
+        )
+        .ok()
+    }
+
     /// Submit a user message to an idle session (or enqueue as followup if busy).
+    /// Strictly atomic: turn insert, session phase transition, and journal entry commit together.
     pub fn send_message(
         &self,
         session_id: &str,
         client_msg_id: &str,
         text: &str,
     ) -> Result<(String, bool), String> {
-        self.ensure_session(session_id)?;
-        let conn = self.conn.lock().unwrap();
-        let (conv_gen, branch_id, phase): (i64, i64, String) = conn
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR IGNORE INTO sessions(session_id) VALUES (?1)",
+            params![session_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let (conv_gen, branch_id, phase): (i64, i64, String) = tx
             .query_row(
                 "SELECT conv_gen, active_branch, phase FROM sessions WHERE session_id = ?1",
                 params![session_id],
@@ -228,45 +274,48 @@ impl AuthorityStore {
             )
             .map_err(|e| e.to_string())?;
 
-        if phase == "idle" {
+        let result = if phase == "idle" {
             let run_id = format!("run_{}", client_msg_id);
-            let parent: Option<i64> = conn
+            let parent: Option<i64> = tx
                 .query_row(
                     "SELECT turn_id FROM turns WHERE session_id = ?1 AND conv_gen = ?2 AND branch_id = ?3 AND closed = 1 ORDER BY turn_id DESC LIMIT 1",
                     params![session_id, conv_gen, branch_id],
                     |r| r.get(0),
                 )
                 .ok();
-            conn.execute(
+            tx.execute(
                 "INSERT INTO turns(session_id, conv_gen, branch_id, parent_turn_id, run_id, role, content, closed) VALUES (?1, ?2, ?3, ?4, ?5, 'user', ?6, 0)",
                 params![session_id, conv_gen, branch_id, parent, run_id, text],
             )
             .map_err(|e| e.to_string())?;
-            conn.execute(
+            tx.execute(
                 "UPDATE sessions SET phase = 'runnable', active_run_id = ?2, journal_seq = journal_seq + 1 WHERE session_id = ?1",
                 params![session_id, run_id],
             )
             .map_err(|e| e.to_string())?;
-            let seq: i64 = conn
+            let seq: i64 = tx
                 .query_row(
                     "SELECT journal_seq FROM sessions WHERE session_id = ?1",
                     params![session_id],
                     |r| r.get(0),
                 )
-                .unwrap_or(1);
-            let _ = conn.execute(
+                .map_err(|e| e.to_string())?;
+            tx.execute(
                 "INSERT INTO journal_entries(seq, session_id, event_kind, payload) VALUES (?1, ?2, 'send_message', ?3)",
                 params![seq, session_id, text],
-            );
-            Ok((run_id, true))
+            )
+            .map_err(|e| e.to_string())?;
+            (run_id, true)
         } else {
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO inbox(session_id, branch_id, kind, client_msg_id, text) VALUES (?1, ?2, 'followup', ?3, ?4)",
                 params![session_id, branch_id, client_msg_id, text],
             )
             .map_err(|e| e.to_string())?;
-            Ok((format!("queued_{}", client_msg_id), false))
-        }
+            (format!("queued_{}", client_msg_id), false)
+        };
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(result)
     }
 
     pub fn enqueue_steer(
@@ -399,8 +448,28 @@ impl AuthorityStore {
         .map_err(|e| FencingError::Storage(e.to_string()))?;
 
         tx.execute(
-            "UPDATE sessions SET active_branch = ?2, exec_epoch = ?3, phase = 'runnable', active_run_id = ?4, active_stream_id = NULL, active_worker = NULL WHERE session_id = ?1",
+            "UPDATE sessions SET active_branch = ?2, exec_epoch = ?3, phase = 'runnable', active_run_id = ?4, active_stream_id = NULL, active_worker = NULL, lease_expires_at_ms = 0, journal_seq = journal_seq + 1 WHERE session_id = ?1",
             params![session_id, new_branch, new_epoch, new_run_id],
+        )
+        .map_err(|e| FencingError::Storage(e.to_string()))?;
+
+        let jseq: i64 = tx
+            .query_row(
+                "SELECT journal_seq FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| FencingError::Storage(e.to_string()))?;
+        let interrupt_payload = serde_json::json!({
+            "new_branch": new_branch,
+            "new_epoch": new_epoch,
+            "run_id": new_run_id,
+            "text": new_msg,
+        })
+        .to_string();
+        tx.execute(
+            "INSERT INTO journal_entries(seq, session_id, event_kind, payload) VALUES (?1, ?2, 'interrupt', ?3)",
+            params![jseq, session_id, interrupt_payload],
         )
         .map_err(|e| FencingError::Storage(e.to_string()))?;
 
@@ -423,29 +492,57 @@ impl AuthorityStore {
     }
 
     /// Claim (or take over) an execution slice: atomically advances `exec_epoch` so ANY prior worker is hard-fenced!
+    /// Automatically takes over an executing slice if its worker lease TTL has expired.
     pub fn claim_slice(
         &self,
         session_id: &str,
         worker_id: &str,
         force_takeover: bool,
     ) -> Result<Option<ExecSlice>, String> {
+        self.claim_slice_with_lease(
+            session_id,
+            worker_id,
+            force_takeover,
+            DEFAULT_LEASE_TTL_MS,
+            now_unix_ms(),
+        )
+    }
+
+    /// Deterministic lease-aware claim with explicit `lease_ttl_ms` and `now_ms` clock.
+    pub fn claim_slice_with_lease(
+        &self,
+        session_id: &str,
+        worker_id: &str,
+        force_takeover: bool,
+        lease_ttl_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<ExecSlice>, String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let (conv_gen, branch_id, old_epoch, phase, run_id): (i64, i64, i64, String, Option<String>) =
-            tx.query_row(
-                "SELECT conv_gen, active_branch, exec_epoch, phase, active_run_id FROM sessions WHERE session_id = ?1",
+        let (conv_gen, branch_id, old_epoch, phase, run_id, lease_exp): (
+            i64,
+            i64,
+            i64,
+            String,
+            Option<String>,
+            i64,
+        ) = tx
+            .query_row(
+                "SELECT conv_gen, active_branch, exec_epoch, phase, active_run_id, lease_expires_at_ms FROM sessions WHERE session_id = ?1",
                 params![session_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .map_err(|e| e.to_string())?;
 
-        if phase != "runnable" && !(force_takeover && phase == "executing") {
+        let lease_expired = phase == "executing" && lease_exp > 0 && now_ms >= lease_exp;
+        if phase != "runnable" && !((force_takeover || lease_expired) && phase == "executing") {
             return Ok(None);
         }
 
         let new_epoch = old_epoch + 1;
         let run_id = run_id.unwrap_or_else(|| format!("run_e{}", new_epoch));
         let stream_id = format!("stream_{}_b{}_e{}", run_id, branch_id, new_epoch);
+        let new_lease_exp = now_ms.saturating_add(lease_ttl_ms.max(1));
 
         let prompt: String = tx
             .query_row(
@@ -456,8 +553,8 @@ impl AuthorityStore {
             .unwrap_or_else(|_| "continue".into());
 
         tx.execute(
-            "UPDATE sessions SET exec_epoch = ?2, phase = 'executing', active_stream_id = ?3, active_worker = ?4 WHERE session_id = ?1",
-            params![session_id, new_epoch, stream_id, worker_id],
+            "UPDATE sessions SET exec_epoch = ?2, phase = 'executing', active_stream_id = ?3, active_worker = ?4, lease_expires_at_ms = ?5 WHERE session_id = ?1",
+            params![session_id, new_epoch, stream_id, worker_id, new_lease_exp],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -472,6 +569,49 @@ impl AuthorityStore {
             exec_epoch: new_epoch,
             prompt,
         }))
+    }
+
+    /// Renew the active worker's execution lease (hard-fenced by `(exec_epoch, active_branch)`).
+    pub fn renew_lease_fenced(
+        &self,
+        slice: &ExecSlice,
+        lease_ttl_ms: i64,
+    ) -> Result<i64, FencingError> {
+        self.renew_lease_fenced_at(slice, lease_ttl_ms, now_unix_ms())
+    }
+
+    pub fn renew_lease_fenced_at(
+        &self,
+        slice: &ExecSlice,
+        lease_ttl_ms: i64,
+        now_ms: i64,
+    ) -> Result<i64, FencingError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn
+            .transaction()
+            .map_err(|e| FencingError::Storage(e.to_string()))?;
+        let (actual_epoch, actual_branch, phase): (i64, i64, String) = tx
+            .query_row(
+                "SELECT exec_epoch, active_branch, phase FROM sessions WHERE session_id = ?1",
+                params![slice.session_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| FencingError::Storage(e.to_string()))?;
+        if actual_epoch != slice.exec_epoch || actual_branch != slice.branch_id || phase != "executing" {
+            return Err(FencingError::StaleEpoch {
+                expected: slice.exec_epoch,
+                actual: actual_epoch,
+            });
+        }
+        let new_exp = now_ms.saturating_add(lease_ttl_ms.max(1));
+        tx.execute(
+            "UPDATE sessions SET lease_expires_at_ms = ?2 WHERE session_id = ?1",
+            params![slice.session_id, new_exp],
+        )
+        .map_err(|e| FencingError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| FencingError::Storage(e.to_string()))?;
+        Ok(new_exp)
     }
 
     /// Consume pending P0 steering messages at a safe point (only if worker still holds current `exec_epoch`!).
@@ -608,14 +748,14 @@ impl AuthorityStore {
             )
             .map_err(|e| FencingError::Storage(e.to_string()))?;
             tx.execute(
-                "UPDATE sessions SET phase = 'runnable', active_run_id = ?2, active_stream_id = NULL, active_worker = NULL WHERE session_id = ?1",
+                "UPDATE sessions SET phase = 'runnable', active_run_id = ?2, active_stream_id = NULL, active_worker = NULL, lease_expires_at_ms = 0, journal_seq = journal_seq + 1 WHERE session_id = ?1",
                 params![slice.session_id, next_run],
             )
             .map_err(|e| FencingError::Storage(e.to_string()))?;
             Some(next_run)
         } else {
             tx.execute(
-                "UPDATE sessions SET phase = 'idle', active_run_id = NULL, active_stream_id = NULL, active_worker = NULL, journal_seq = journal_seq + 1 WHERE session_id = ?1",
+                "UPDATE sessions SET phase = 'idle', active_run_id = NULL, active_stream_id = NULL, active_worker = NULL, lease_expires_at_ms = 0, journal_seq = journal_seq + 1 WHERE session_id = ?1",
                 params![slice.session_id],
             )
             .map_err(|e| FencingError::Storage(e.to_string()))?;
@@ -628,11 +768,12 @@ impl AuthorityStore {
                 params![slice.session_id],
                 |r| r.get(0),
             )
-            .unwrap_or(1);
-        let _ = tx.execute(
-            "INSERT OR REPLACE INTO journal_entries(seq, session_id, event_kind, payload) VALUES (?1, ?2, 'commit_turn', ?3)",
+            .map_err(|e| FencingError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO journal_entries(seq, session_id, event_kind, payload) VALUES (?1, ?2, 'commit_turn', ?3)",
             params![jseq, slice.session_id, assistant_text],
-        );
+        )
+        .map_err(|e| FencingError::Storage(e.to_string()))?;
 
         tx.commit()
             .map_err(|e| FencingError::Storage(e.to_string()))?;
@@ -646,9 +787,14 @@ impl AuthorityStore {
         session_id: &str,
         retain_last: i64,
     ) -> Result<(i64, i64), String> {
-        self.ensure_session(session_id)?;
-        let conn = self.conn.lock().unwrap();
-        let (head, cur_floor): (i64, i64) = conn
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR IGNORE INTO sessions(session_id) VALUES (?1)",
+            params![session_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let (head, cur_floor): (i64, i64) = tx
             .query_row(
                 "SELECT journal_seq, journal_floor FROM sessions WHERE session_id = ?1",
                 params![session_id],
@@ -656,16 +802,17 @@ impl AuthorityStore {
             )
             .map_err(|e| e.to_string())?;
         let new_floor = cur_floor.max((head - retain_last).max(1));
-        conn.execute(
+        tx.execute(
             "DELETE FROM journal_entries WHERE session_id = ?1 AND seq < ?2",
             params![session_id, new_floor],
         )
         .map_err(|e| e.to_string())?;
-        conn.execute(
+        tx.execute(
             "UPDATE sessions SET journal_floor = ?2 WHERE session_id = ?1",
             params![session_id, new_floor],
         )
         .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         Ok((new_floor, head))
     }
 

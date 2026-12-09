@@ -70,6 +70,10 @@ pub struct RaftNode {
     pub kv: BTreeMap<String, String>,
     pub session_epochs: BTreeMap<String, i64>,
     pub alive: bool,
+    /// Per-follower next log index to replicate (`O(1)` incremental AppendEntries).
+    pub next_index: BTreeMap<usize, u64>,
+    /// Per-follower highest known replicated log index.
+    pub match_index: BTreeMap<usize, u64>,
 }
 
 impl RaftNode {
@@ -92,6 +96,8 @@ impl RaftNode {
             kv: BTreeMap::new(),
             session_epochs: BTreeMap::new(),
             alive: true,
+            next_index: BTreeMap::new(),
+            match_index: BTreeMap::new(),
         }
     }
 
@@ -109,6 +115,36 @@ impl RaftNode {
             .unwrap_or(self.snapshot.last_included_term)
     }
 
+    /// O(1) lookup of log term at `index` (using contiguous index math relative to `snapshot.last_included_index`).
+    pub fn term_at(&self, index: u64) -> Option<u64> {
+        if index == 0 {
+            return Some(0);
+        }
+        if index == self.snapshot.last_included_index {
+            return Some(self.snapshot.last_included_term);
+        }
+        if index < self.snapshot.last_included_index {
+            return None;
+        }
+        let offset = (index - self.snapshot.last_included_index - 1) as usize;
+        self.log.get(offset).and_then(|e| {
+            if e.index == index {
+                Some(e.term)
+            } else {
+                self.log.iter().find(|x| x.index == index).map(|x| x.term)
+            }
+        })
+    }
+
+    /// O(1) entry lookup by index.
+    fn entry_at(&self, index: u64) -> Option<&RaftLogEntry> {
+        if index <= self.snapshot.last_included_index {
+            return None;
+        }
+        let offset = (index - self.snapshot.last_included_index - 1) as usize;
+        self.log.get(offset).filter(|e| e.index == index)
+    }
+
     fn apply_committed(&mut self) {
         let snap_idx = self.snapshot.last_included_index;
         while self.last_applied < self.commit_index {
@@ -117,7 +153,7 @@ impl RaftNode {
                 self.last_applied = snap_idx;
                 continue;
             }
-            if let Some(entry) = self.log.iter().find(|e| e.index == next_idx).cloned() {
+            if let Some(entry) = self.entry_at(next_idx).cloned() {
                 self.kv.insert(entry.key, entry.value);
                 let cur_ep = self.session_epochs.entry(entry.session_id).or_insert(0);
                 if entry.exec_epoch > *cur_ep {
@@ -270,9 +306,19 @@ impl RaftKvCluster {
 
         let needed = self.quorum();
         if votes >= needed {
+            let next_idx = self.nodes[candidate_id].last_log_index() + 1;
+            let n_nodes = self.nodes.len();
             self.nodes[candidate_id].role = RaftRole::Leader;
             self.nodes[candidate_id].known_leader = Some(candidate_id);
-            for peer in 0..self.nodes.len() {
+            self.nodes[candidate_id].next_index.clear();
+            self.nodes[candidate_id].match_index.clear();
+            for peer in 0..n_nodes {
+                if peer != candidate_id {
+                    self.nodes[candidate_id].next_index.insert(peer, next_idx);
+                    self.nodes[candidate_id].match_index.insert(peer, 0);
+                }
+            }
+            for peer in 0..n_nodes {
                 if peer != candidate_id && self.can_communicate(candidate_id, peer) {
                     self.nodes[peer].known_leader = Some(candidate_id);
                 }
@@ -358,32 +404,142 @@ impl RaftKvCluster {
             });
         }
 
-        self.nodes[leader_id].log.push(entry.clone());
-        let leader_snap = self.nodes[leader_id].snapshot.clone();
-        let leader_log = self.nodes[leader_id].log.clone();
+        self.nodes[leader_id].log.push(entry);
 
-        for peer in &reachable_peers {
-            let p = &mut self.nodes[*peer];
-            p.current_term = term;
-            p.role = RaftRole::Follower;
-            p.known_leader = Some(leader_id);
-            p.snapshot = leader_snap.clone();
-            p.log = leader_log.clone();
-            acks += 1;
+        // Incremental AppendEntries with Raft log-matching & conflict truncation (O(delta), zero full-log clone!).
+        for &peer in &reachable_peers {
+            if self.replicate_incremental_to_follower(leader_id, peer)? {
+                acks += 1;
+            }
         }
 
-        assert!(acks >= needed);
+        if acks < needed {
+            return Err(RaftFenceError::NoQuorum {
+                term,
+                reachable: acks,
+                needed,
+            });
+        }
         self.nodes[leader_id].commit_index = next_idx;
         self.nodes[leader_id].apply_committed();
-        for peer in &reachable_peers {
-            let p = &mut self.nodes[*peer];
-            p.commit_index = next_idx;
-            p.apply_committed();
+        for &peer in &reachable_peers {
+            let p = &mut self.nodes[peer];
+            let matched = p.last_log_index();
+            if matched >= next_idx {
+                p.commit_index = p.commit_index.max(next_idx);
+                p.apply_committed();
+            }
         }
         Ok(next_idx)
     }
 
-    /// Synchronizes a recovered/rejoined follower with the current leader's snapshot and committed log.
+    /// Replicates ONLY missing entries from `leader_id` to `follower_id` using standard Raft
+    /// `(prev_log_index, prev_log_term)` matching, truncating divergent uncommitted follower suffixes
+    /// and falling back to InstallSnapshot ONLY when `next_index <= leader.snapshot.last_included_index`.
+    fn replicate_incremental_to_follower(
+        &mut self,
+        leader_id: usize,
+        follower_id: usize,
+    ) -> Result<bool, RaftFenceError> {
+        let term = self.nodes[leader_id].current_term;
+        let leader_snap_idx = self.nodes[leader_id].snapshot.last_included_index;
+        let leader_last_idx = self.nodes[leader_id].last_log_index();
+        let mut next_idx = self.nodes[leader_id]
+            .next_index
+            .get(&follower_id)
+            .copied()
+            .unwrap_or(leader_last_idx + 1)
+            .min(leader_last_idx + 1)
+            .max(1);
+
+        loop {
+            if self.nodes[follower_id].current_term > term {
+                let higher = self.nodes[follower_id].current_term;
+                self.nodes[leader_id].current_term = higher;
+                self.nodes[leader_id].role = RaftRole::Follower;
+                self.nodes[leader_id].voted_for = None;
+                return Err(RaftFenceError::StaleTerm {
+                    leader_term: term,
+                    observed_higher_term: higher,
+                });
+            }
+
+            // InstallSnapshot path ONLY when follower lags behind compacted snapshot prefix.
+            if next_idx <= leader_snap_idx {
+                let snap = self.nodes[leader_id].snapshot.clone();
+                let tail_entries = self.nodes[leader_id].log.clone();
+                let leader_commit = self.nodes[leader_id].commit_index;
+                let f = &mut self.nodes[follower_id];
+                f.current_term = term;
+                f.role = RaftRole::Follower;
+                f.known_leader = Some(leader_id);
+                f.snapshot = snap;
+                f.log = tail_entries;
+                f.kv = f.snapshot.kv.clone();
+                f.session_epochs = f.snapshot.session_epochs.clone();
+                f.last_applied = f.snapshot.last_included_index;
+                f.commit_index = leader_commit.min(f.last_log_index());
+                f.apply_committed();
+                let matched = f.last_log_index();
+                self.nodes[leader_id].match_index.insert(follower_id, matched);
+                self.nodes[leader_id]
+                    .next_index
+                    .insert(follower_id, matched + 1);
+                return Ok(true);
+            }
+
+            let prev_idx = next_idx - 1;
+            let Some(prev_term) = self.nodes[leader_id].term_at(prev_idx) else {
+                next_idx = leader_snap_idx;
+                continue;
+            };
+
+            // Log-matching check on follower: does follower have `(prev_idx, prev_term)`?
+            let matches_prev = self.nodes[follower_id].term_at(prev_idx) == Some(prev_term);
+            if !matches_prev {
+                if next_idx > 1 {
+                    // Step back cleanly (jump directly to follower's last_log_index + 1 if ahead).
+                    let f_last = self.nodes[follower_id].last_log_index();
+                    next_idx = if f_last + 1 < next_idx {
+                        (f_last + 1).max(1)
+                    } else {
+                        next_idx - 1
+                    };
+                    continue;
+                }
+                return Ok(false);
+            }
+
+            // Collect ONLY the incremental delta slice `[next_idx..=leader_last_idx]`.
+            let start_off = (next_idx - leader_snap_idx - 1) as usize;
+            let delta: Vec<RaftLogEntry> = self.nodes[leader_id]
+                .log
+                .get(start_off..)
+                .unwrap_or(&[])
+                .to_vec();
+            let leader_commit = self.nodes[leader_id].commit_index;
+
+            let f = &mut self.nodes[follower_id];
+            f.current_term = term;
+            f.role = RaftRole::Follower;
+            f.known_leader = Some(leader_id);
+            // Truncate any conflicting uncommitted suffix after `prev_idx`, then append delta.
+            f.log.retain(|e| e.index <= prev_idx);
+            f.log.extend(delta);
+            let matched = f.last_log_index();
+            f.commit_index = f.commit_index.max(leader_commit.min(matched));
+            f.apply_committed();
+
+            self.nodes[leader_id].match_index.insert(follower_id, matched);
+            self.nodes[leader_id]
+                .next_index
+                .insert(follower_id, matched + 1);
+            return Ok(true);
+        }
+    }
+
+    /// Synchronizes a recovered/rejoined follower with the current leader incrementally
+    /// (falling back to InstallSnapshot only when behind the leader's compacted prefix).
     pub fn sync_follower(&mut self, leader_id: usize, follower_id: usize) -> Result<(), RaftFenceError> {
         if !self.nodes[leader_id].alive || self.nodes[leader_id].role != RaftRole::Leader {
             return Err(RaftFenceError::NotLeader {
@@ -398,22 +554,7 @@ impl RaftKvCluster {
                 needed: 2,
             });
         }
-        let term = self.nodes[leader_id].current_term;
-        let snap = self.nodes[leader_id].snapshot.clone();
-        let log = self.nodes[leader_id].log.clone();
-        let commit_idx = self.nodes[leader_id].commit_index;
-
-        let f = &mut self.nodes[follower_id];
-        f.current_term = term;
-        f.role = RaftRole::Follower;
-        f.known_leader = Some(leader_id);
-        f.snapshot = snap;
-        f.log = log;
-        f.commit_index = commit_idx;
-        f.kv = f.snapshot.kv.clone();
-        f.session_epochs = f.snapshot.session_epochs.clone();
-        f.last_applied = f.snapshot.last_included_index;
-        f.apply_committed();
+        self.replicate_incremental_to_follower(leader_id, follower_id)?;
         Ok(())
     }
 
@@ -516,5 +657,56 @@ mod tests {
             Some("authoritative")
         );
         assert_eq!(cluster.nodes[4].session_epochs.get("sess-1"), Some(&2));
+    }
+
+    #[test]
+    fn raft_incremental_append_entries_conflict_truncation_and_throughput() {
+        let mut cluster = RaftKvCluster::new(5);
+        let t1 = cluster.elect_leader(0).unwrap();
+        assert_eq!(t1, 1);
+
+        // Commit 5 entries across all 5 nodes.
+        for i in 1..=5i64 {
+            cluster
+                .fenced_put(0, "s1", i, &format!("k{}", i), &format!("v{}", i))
+                .unwrap();
+        }
+
+        // Isolate follower 4 and inject a conflicting uncommitted entry on follower 4 (stale term).
+        cluster.partition_isolate(4);
+        cluster.nodes[4].log.push(RaftLogEntry {
+            index: 6,
+            term: 1,
+            session_id: "s1".into(),
+            exec_epoch: 6,
+            key: "k6".into(),
+            value: "divergent-uncommitted".into(),
+        });
+
+        // Elect new leader 1 in term 2 on majority {0,1,2,3} and commit 300 entries incrementally.
+        let t2 = cluster.elect_leader(1).unwrap();
+        assert_eq!(t2, 2);
+        for i in 6..=305i64 {
+            cluster
+                .fenced_put(1, "s1", i, &format!("k{}", i), &format!("v{}", i))
+                .unwrap();
+        }
+        assert_eq!(cluster.nodes[1].commit_index, 305);
+
+        // Heal partition & incrementally sync follower 4: conflicting entry at index 6 MUST be truncated!
+        cluster.heal_partitions();
+        cluster.sync_follower(1, 4).unwrap();
+        assert_eq!(cluster.nodes[4].last_log_index(), 305);
+        assert_eq!(cluster.nodes[4].commit_index, 305);
+        assert_eq!(
+            cluster.nodes[4].kv.get("k6").map(String::as_str),
+            Some("v6"),
+            "divergent follower entry at index 6 must be overwritten by authoritative leader term 2 entry"
+        );
+        assert_eq!(
+            cluster.nodes[4].kv.get("k305").map(String::as_str),
+            Some("v305")
+        );
+        assert_eq!(cluster.nodes[1].match_index.get(&4), Some(&305));
     }
 }

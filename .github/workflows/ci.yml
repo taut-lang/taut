@@ -67,7 +67,7 @@ jobs:
           GPU_ROCM=$(match '^(crates/taut-gpu/|std/gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
           APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|crates/taut-wasm-playground/|crates/taut-llvm/src/wasm|editors/|\.github/workflows/ci\.yml$)')
           MACOS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-codegen|taut-gpu|taut-lower|taut-mir)/|std/gpu/metal/|apps/|packages/taut-desktop/|tests/(gpu|targets)/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)')
-          WINDOWS_NATIVE=$(match '^(crates/|Cargo\.toml$|Cargo\.lock$|std/|tests/targets/|\.github/workflows/ci\.yml$)')
+          WINDOWS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-codegen|taut-cli|taut-pkg|taut-dist|taut-lower|taut-mir)/|Cargo\.toml$|Cargo\.lock$|std/|tests/targets/|\.github/workflows/ci\.yml$)')
           DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|packaging/)')
 
           echo "compiler=${COMPILER}" >> "$GITHUB_OUTPUT"
@@ -121,7 +121,6 @@ jobs:
         run: |
           cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow
           cargo test --doc -p taut-rt
-          cargo check --release -p taut-cli --no-default-features
 
   build-release-linux:
     name: Build Release Binaries (ubuntu-latest)
@@ -135,13 +134,24 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-ubuntu-latest
+          key: ${{ github.event_name == 'pull_request' && 'dev-opt-ubuntu-latest' || 'release-ubuntu-latest' }}
       - name: Install build deps (Linux)
         run: |
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libssl-dev libcurl4-openssl-dev
-      - name: Build release taut compiler
-        run: cargo build --release --bin taut
+      - name: Build taut compiler (fast dev-opt on PRs, full release on main/nightly)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            cargo build --profile dev-opt --bin taut
+            mkdir -p target/release
+            cp target/dev-opt/taut target/release/taut
+            cargo check --profile dev-opt -p taut-cli --no-default-features
+          else
+            cargo build --release --bin taut
+            cargo check --release -p taut-cli --no-default-features
+          fi
       - name: Upload release binary
         uses: actions/upload-artifact@v4
         with:
@@ -499,7 +509,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-build-macos-15
+          key: dev-opt-macos-15
       - name: Install missing Z3, LLVM & LLD (macOS)
         run: |
           missing=()
@@ -509,9 +519,11 @@ jobs:
           if [ "${#missing[@]}" -gt 0 ]; then
             brew install "${missing[@]}"
           fi
-      - name: Build release taut & run macOS-exclusive runtime tests
+      - name: Build dev-opt taut & run macOS-exclusive runtime tests
         run: |
-          cargo build --release --bin taut
+          cargo build --profile dev-opt --bin taut
+          mkdir -p target/release
+          cp target/dev-opt/taut target/release/taut
           cargo test -p taut-rt --lib
       - name: Restore Taut verification & build cache
         uses: actions/cache@v4
@@ -572,7 +584,6 @@ jobs:
         run: |
           cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow
           cargo test --doc -p taut-rt
-          cargo check --release -p taut-cli --no-default-features
 
   build-release-macos:
     if: github.event_name != 'pull_request'
@@ -587,7 +598,9 @@ jobs:
         with:
           key: release-build-macos-15
       - name: Build release taut compiler
-        run: cargo build --release --bin taut
+        run: |
+          cargo build --release --bin taut
+          cargo check --release -p taut-cli --no-default-features
       - name: Upload release binary
         uses: actions/upload-artifact@v4
         with:
@@ -865,9 +878,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-nextest (parallel Windows test execution)
+        uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-native-ci
+      - name: Cache Z3 binary on Windows
+        id: z3-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\taut-ci-z3
+          key: windows-z3-bin-v1
       - name: Ensure LLVM/Clang & Install Z3 on Windows
         shell: pwsh
         run: |
@@ -876,29 +897,36 @@ jobs:
             "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           }
-          choco install -y z3 --no-progress
-          $z3Dir = (Get-Command z3.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source | Split-Path -Parent)
-          if ($z3Dir) { $z3Dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
+            choco install -y z3 --no-progress
+            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            $z3Dir = if ($realZ3) { $realZ3.DirectoryName } else { Split-Path -Parent (Get-Command z3.exe -ErrorAction Stop).Source }
+            New-Item -ItemType Directory -Force -Path "C:\taut-ci-z3" | Out-Null
+            Copy-Item -Path "$z3Dir\*" -Destination "C:\taut-ci-z3" -Recurse -Force
+          }
+          "C:\taut-ci-z3" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "C:\taut-ci-z3;$env:PATH"
           clang --version
           z3 --version
       - name: Build Taut CLI natively on Windows
         run: cargo build --bin taut --locked
-      - name: Run core cross-platform & backend parity tests on Windows
+      - name: Run core cross-platform & backend parity tests on Windows (parallel nextest)
         shell: bash
         run: |
           set -euo pipefail
-          cargo check --release -p taut-cli --no-default-features --locked
-          cargo test -p taut-syntax --locked
-          cargo test -p taut-mir --locked
-          cargo test -p taut-lower --locked
-          cargo test -p taut-gpu --locked
-          cargo test -p taut-rt --locked
-          cargo test -p taut-prove --locked
-          cargo test -p taut-llvm --lib targets::tests --locked
-          cargo test -p taut-verify --test verifier_suite milestone_m1 --locked
-          cargo test -p taut-verify --test verifier_suite milestone_m2 --locked
-          cargo test -p taut-codegen --test distributed_multirepo_e2e --locked
-          cargo test -p taut-cli --test execution_backends_parity --locked
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            cargo check --release -p taut-cli --no-default-features --locked
+          fi
+          cargo nextest run --locked --no-fail-fast --status-level fail \
+            -p taut-syntax -p taut-mir -p taut-lower -p taut-gpu -p taut-rt -p taut-prove -p taut-dist
+          cargo nextest run --locked --no-fail-fast --status-level fail \
+            -p taut-llvm --lib -E 'test(targets::tests)'
+          cargo nextest run --locked --no-fail-fast --status-level fail \
+            -p taut-verify --test verifier_suite -E 'test(milestone_m1) | test(milestone_m2)'
+          cargo nextest run --locked --no-fail-fast --status-level fail \
+            -p taut-codegen --test distributed_multirepo_e2e
+          cargo nextest run --locked --no-fail-fast --status-level fail \
+            -p taut-cli --test execution_backends_parity
       - name: Verify native Windows JIT + LLVM AOT build, cross-targets, formal & stdlib suites
         shell: pwsh
         run: |
