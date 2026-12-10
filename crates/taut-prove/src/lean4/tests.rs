@@ -222,3 +222,85 @@ pub pure fn rv64_addw(rd Reg5, rs1 Reg5, rs2 Reg5) UInt32
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_loop_invariant_hoare_vcs_zero_sorry_and_machine_checked() {
+    let src = r#"
+pub type SmallElem = Int where 0 <= self && self <= 100000
+
+pub pure fn sum_and_max(xs List[SmallElem]) (Int, Int)
+    requires len(xs) <= 10000
+    ensures result.0 >= 0 && result.1 >= 0
+    ensures result.0 <= len(xs) * result.1
+{
+    var sum = 0
+    var mx = 0
+    var i = 0
+    let n = len(xs)
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant 0 <= mx && mx <= 100000
+        invariant 0 <= sum && sum <= i * mx
+        decreases n - i
+    {
+        let v = xs[i]
+        if v > mx {
+            mx = v
+        }
+        sum += v
+        i += 1
+    }
+    (sum, mx)
+}
+
+pub pure fn binary_search(xs List[Int], key Int) Int
+    requires len(xs) <= 1000000
+    ensures result >= -1 && result < len(xs)
+    ensures result >= 0 => xs[result] == key
+{
+    var lo = 0
+    var hi = len(xs)
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= len(xs)
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        let v = xs[mid]
+        if v == key {
+            return mid
+        } else if v < key {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    -1
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse loop VCs");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_loop_vcs_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "LoopVcSpec").expect("export loop VCs");
+    assert_eq!(
+        manifest.obligations.len(),
+        8,
+        "expected 4 loop VCs for sum_and_max + 4 for binary_search, got: {:?}",
+        manifest.obligations
+    );
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "expected 0 sorry/admit/axiom in synthesized loop VCs:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 loop VCs");
+    assert!(
+        rep.ok && rep.verified == 8,
+        "live Lean 4 verification of synthesized Hoare loop VCs failed: {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

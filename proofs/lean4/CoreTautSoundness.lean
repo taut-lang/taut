@@ -745,6 +745,494 @@ theorem core_taut_progress_and_preservation {Γ : TyEnv} {m : Mode} {e : Expr} {
       obtain ⟨v, c, d, hb, hv, hc⟩ := ihb hρ
       exact ⟨v, c, d, .ghostBlock hb, hv, hc⟩
 
+/-!
+  ## Section 2: Parametric Generics & Monomorphizing Type Substitution (`subst_type_preservation`)
+
+  Formalizes Core Taut's parametric polymorphism (`fn f[T](...)` with kind constraints `Δ : Nat → Bool`
+  tracking whether type variable `k` is constrained to be unrestricted vs may be linear) and proves
+  that ANY kind-respecting monomorphization `σ : Nat → Ty` preserves Core Taut typing, refinement
+  satisfaction, and exact-once linear conservation.
+-/
+
+/-- Polymorphic Core Taut types extending `Ty` with type variables `tvar k`. -/
+inductive PolyTy where
+  | int     : PolyTy
+  | bool    : PolyTy
+  | lin     : PolyTy
+  | refined : (Int → Bool) → PolyTy
+  | pair    : PolyTy → PolyTy → PolyTy
+  | tvar    : Nat → PolyTy
+
+/-- Monomorphizing type substitution `σ : Nat → Ty` mapping polymorphic types to concrete `Ty`. -/
+def PolyTy.subst (σ : Nat → Ty) : PolyTy → Ty
+  | .int       => .int
+  | .bool      => .bool
+  | .lin       => .lin
+  | .refined p => .refined p
+  | .pair a b  => .pair (a.subst σ) (b.subst σ)
+  | .tvar k    => σ k
+
+/-- Whether a polymorphic type is guaranteed unrestricted under kind context `Δ`. -/
+def PolyTy.isUnrestricted (Δ : Nat → Bool) : PolyTy → Bool
+  | .int       => true
+  | .bool      => true
+  | .lin       => false
+  | .refined _ => true
+  | .pair a b  => a.isUnrestricted Δ && b.isUnrestricted Δ
+  | .tvar k    => Δ k
+
+/-- A concrete substitution `σ` respects kind context `Δ` when every unrestricted type variable
+    (`Δ k = true`) is instantiated with an unrestricted concrete type. -/
+def SubstRespectsKind (Δ : Nat → Bool) (σ : Nat → Ty) : Prop :=
+  ∀ k, Δ k = true → (σ k).isUnrestricted = true
+
+theorem poly_ty_unrestricted_subst {Δ : Nat → Bool} {σ : Nat → Ty}
+    (hkind : SubstRespectsKind Δ σ) :
+    ∀ τ : PolyTy, τ.isUnrestricted Δ = true → (τ.subst σ).isUnrestricted = true
+  | .int, _ => rfl
+  | .bool, _ => rfl
+  | .lin, h => by cases h
+  | .refined _, _ => rfl
+  | .tvar k, h => hkind k h
+  | .pair a b, h => by
+      simp only [PolyTy.isUnrestricted, Bool.and_eq_true] at h
+      simp [PolyTy.subst, Ty.isUnrestricted,
+            poly_ty_unrestricted_subst hkind a h.1,
+            poly_ty_unrestricted_subst hkind b h.2]
+
+abbrev PolyTyEnv := List (Option PolyTy)
+
+def envSubst (σ : Nat → Ty) : PolyTyEnv → TyEnv
+  | []          => []
+  | none :: Γ   => none :: envSubst σ Γ
+  | some τ :: Γ => some (τ.subst σ) :: envSubst σ Γ
+
+def PolyEnvUnrestricted (Δ : Nat → Bool) : PolyTyEnv → Prop
+  | []          => True
+  | none :: Γ   => PolyEnvUnrestricted Δ Γ
+  | some τ :: Γ => τ.isUnrestricted Δ = true ∧ PolyEnvUnrestricted Δ Γ
+
+theorem poly_env_unrestricted_subst {Δ : Nat → Bool} {σ : Nat → Ty}
+    (hkind : SubstRespectsKind Δ σ) :
+    ∀ Γ : PolyTyEnv, PolyEnvUnrestricted Δ Γ → EnvUnrestricted (envSubst σ Γ)
+  | [], _ => trivial
+  | none :: Γ, h => poly_env_unrestricted_subst hkind Γ h
+  | some τ :: Γ, ⟨hτ, hΓ⟩ =>
+      ⟨poly_ty_unrestricted_subst hkind τ hτ, poly_env_unrestricted_subst hkind Γ hΓ⟩
+
+inductive PolyEnvSplit (Δ : Nat → Bool) : PolyTyEnv → PolyTyEnv → PolyTyEnv → Prop where
+  | nil : PolyEnvSplit Δ [] [] []
+  | none {Γ Γ1 Γ2} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 → PolyEnvSplit Δ (none :: Γ) (none :: Γ1) (none :: Γ2)
+  | copy {τ : PolyTy} {Γ Γ1 Γ2} :
+      τ.isUnrestricted Δ = true →
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyEnvSplit Δ (some τ :: Γ) (some τ :: Γ1) (some τ :: Γ2)
+  | left {τ : PolyTy} {Γ Γ1 Γ2} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyEnvSplit Δ (some τ :: Γ) (some τ :: Γ1) (none :: Γ2)
+  | right {τ : PolyTy} {Γ Γ1 Γ2} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyEnvSplit Δ (some τ :: Γ) (none :: Γ1) (some τ :: Γ2)
+
+theorem poly_env_split_subst {Δ : Nat → Bool} {σ : Nat → Ty} {Γ Γ1 Γ2 : PolyTyEnv}
+    (hkind : SubstRespectsKind Δ σ) (hs : PolyEnvSplit Δ Γ Γ1 Γ2) :
+    EnvSplit (envSubst σ Γ) (envSubst σ Γ1) (envSubst σ Γ2) := by
+  induction hs with
+  | nil => exact .nil
+  | none _ ih => exact .none ih
+  | copy hu _ ih => exact .copy (poly_ty_unrestricted_subst hkind _ hu) ih
+  | left _ ih => exact .left ih
+  | right _ ih => exact .right ih
+
+inductive PolyEnvLookup (Δ : Nat → Bool) : PolyTyEnv → Nat → PolyTy → Prop where
+  | zero {τ : PolyTy} {Γ : PolyTyEnv} :
+      PolyEnvUnrestricted Δ Γ → PolyEnvLookup Δ (some τ :: Γ) 0 τ
+  | succNone {Γ : PolyTyEnv} {i : Nat} {τ : PolyTy} :
+      PolyEnvLookup Δ Γ i τ → PolyEnvLookup Δ (none :: Γ) (i + 1) τ
+  | succUnr {σt τ : PolyTy} {Γ : PolyTyEnv} {i : Nat} :
+      σt.isUnrestricted Δ = true → PolyEnvLookup Δ Γ i τ →
+      PolyEnvLookup Δ (some σt :: Γ) (i + 1) τ
+
+theorem poly_env_lookup_subst {Δ : Nat → Bool} {σ : Nat → Ty} {Γ : PolyTyEnv} {i : Nat} {τ : PolyTy}
+    (hkind : SubstRespectsKind Δ σ) (hl : PolyEnvLookup Δ Γ i τ) :
+    EnvLookup (envSubst σ Γ) i (τ.subst σ) := by
+  induction hl with
+  | zero hu => exact .zero (poly_env_unrestricted_subst hkind _ hu)
+  | succNone _ ih => exact .succNone ih
+  | succUnr hu _ ih => exact .succUnr (poly_ty_unrestricted_subst hkind _ hu) ih
+
+/-- Weakening non-linear ghost environments across type substitution:
+    any unrestricted polymorphic binding remains unrestricted after substitution. -/
+def polyNonLinOnly (Δ : Nat → Bool) : PolyTyEnv → PolyTyEnv
+  | []          => []
+  | none :: Γ   => none :: polyNonLinOnly Δ Γ
+  | some τ :: Γ => (if τ.isUnrestricted Δ then some τ else none) :: polyNonLinOnly Δ Γ
+
+/-- Environment weakening for `none` slots (dropping unused unrestricted bindings in ghost). -/
+inductive EnvLe : TyEnv → TyEnv → Prop where
+  | nil : EnvLe [] []
+  | noneNone {Γ1 Γ2} : EnvLe Γ1 Γ2 → EnvLe (none :: Γ1) (none :: Γ2)
+  | noneUnr {τ : Ty} {Γ1 Γ2} :
+      τ.isUnrestricted = true → EnvLe Γ1 Γ2 → EnvLe (none :: Γ1) (some τ :: Γ2)
+  | someSame {τ : Ty} {Γ1 Γ2} : EnvLe Γ1 Γ2 → EnvLe (some τ :: Γ1) (some τ :: Γ2)
+
+theorem env_le_unrestricted {Γ1 Γ2 : TyEnv} (hle : EnvLe Γ1 Γ2) (hu : EnvUnrestricted Γ1) :
+    EnvUnrestricted Γ2 := by
+  induction hle with
+  | nil => trivial
+  | noneNone _ ih => exact ih hu
+  | noneUnr hτ _ ih => exact ⟨hτ, ih hu⟩
+  | someSame _ ih => exact ⟨hu.1, ih hu.2⟩
+
+theorem env_le_lookup {Γ1 Γ2 : TyEnv} {i : Nat} {τ : Ty}
+    (hle : EnvLe Γ1 Γ2) (hl : EnvLookup Γ1 i τ) : EnvLookup Γ2 i τ := by
+  induction hl generalizing Γ2 with
+  | zero hu =>
+      cases hle with
+      | someSame hle' => exact .zero (env_le_unrestricted hle' hu)
+  | succNone _ ih =>
+      cases hle with
+      | noneNone hle' => exact .succNone (ih hle')
+      | noneUnr hσ hle' => exact .succUnr hσ (ih hle')
+  | succUnr hσ _ ih =>
+      cases hle with
+      | someSame hle' => exact .succUnr hσ (ih hle')
+
+theorem env_le_split {Γ1 Γ2 Γ1a Γ1b : TyEnv}
+    (hle : EnvLe Γ1 Γ2) (hs : EnvSplit Γ1 Γ1a Γ1b) :
+    ∃ Γ2a Γ2b, EnvSplit Γ2 Γ2a Γ2b ∧ EnvLe Γ1a Γ2a ∧ EnvLe Γ1b Γ2b := by
+  induction hs generalizing Γ2 with
+  | nil => cases hle; exact ⟨[], [], .nil, .nil, .nil⟩
+  | none _ ih =>
+      cases hle with
+      | noneNone hle' =>
+          obtain ⟨a, b, hs', ha, hb⟩ := ih hle'
+          exact ⟨none :: a, none :: b, .none hs', .noneNone ha, .noneNone hb⟩
+      | noneUnr hτ hle' =>
+          obtain ⟨a, b, hs', ha, hb⟩ := ih hle'
+          exact ⟨some _ :: a, some _ :: b, .copy hτ hs', .noneUnr hτ ha, .noneUnr hτ hb⟩
+  | copy hτ _ ih =>
+      cases hle with
+      | someSame hle' =>
+          obtain ⟨a, b, hs', ha, hb⟩ := ih hle'
+          exact ⟨some _ :: a, some _ :: b, .copy hτ hs', .someSame ha, .someSame hb⟩
+  | left _ ih =>
+      cases hle with
+      | someSame hle' =>
+          obtain ⟨a, b, hs', ha, hb⟩ := ih hle'
+          exact ⟨some _ :: a, none :: b, .left hs', .someSame ha, .noneNone hb⟩
+  | right _ ih =>
+      cases hle with
+      | someSame hle' =>
+          obtain ⟨a, b, hs', ha, hb⟩ := ih hle'
+          exact ⟨none :: a, some _ :: b, .right hs', .noneNone ha, .someSame hb⟩
+
+theorem store_typed_env_le {Γ1 Γ2 : TyEnv} {ρ : Store}
+    (hle : EnvLe Γ1 Γ2) (ht : StoreTyped Γ2 ρ) : StoreTyped Γ1 ρ := by
+  induction hle generalizing ρ with
+  | nil => cases ht; exact .nil
+  | noneNone _ ih => cases ht with | consNone h => exact .consNone (ih h)
+  | noneUnr _ _ ih => cases ht with | consSome _ h => exact .consNone (ih h)
+  | someSame _ ih => cases ht with | consSome hv h => exact .consSome hv (ih h)
+
+theorem env_le_nonLinOnly {Γ1 Γ2 : TyEnv} (hle : EnvLe Γ1 Γ2) :
+    EnvLe (nonLinOnly Γ1) (nonLinOnly Γ2) := by
+  induction hle with
+  | nil => exact .nil
+  | noneNone _ ih => exact .noneNone ih
+  | @noneUnr τ _ _ hτ _ ih =>
+      unfold nonLinOnly
+      simp [hτ]
+      exact .noneUnr hτ ih
+  | @someSame τ _ _ _ ih =>
+      unfold nonLinOnly
+      cases τ.isUnrestricted
+      · exact .noneNone ih
+      · exact .someSame ih
+
+theorem has_type_weakening {Γ1 Γ2 : TyEnv} {m : Mode} {e : Expr} {τ : Ty}
+    (hle : EnvLe Γ1 Γ2) (ht : HasType Γ1 m e τ) : HasType Γ2 m e τ := by
+  induction ht generalizing Γ2 with
+  | litInt n hu => exact .litInt n (env_le_unrestricted hle hu)
+  | litBool b hu => exact .litBool b (env_le_unrestricted hle hu)
+  | var hl hg => exact .var (env_le_lookup hle hl) hg
+  | add hs _ _ ih1 ih2 =>
+      obtain ⟨a, b, hs', ha, hb⟩ := env_le_split hle hs
+      exact .add hs' (ih1 ha) (ih2 hb)
+  | lt hs _ _ ih1 ih2 =>
+      obtain ⟨a, b, hs', ha, hb⟩ := env_le_split hle hs
+      exact .lt hs' (ih1 ha) (ih2 hb)
+  | ite hs _ _ _ ihc iht ihf =>
+      obtain ⟨a, b, hs', ha, hb⟩ := env_le_split hle hs
+      exact .ite hs' (ihc ha) (iht hb) (ihf hb)
+  | mkLin hu => exact .mkLin (env_le_unrestricted hle hu)
+  | consumeLin _ ih => exact .consumeLin (ih hle)
+  | mkPair hs _ _ ih1 ih2 =>
+      obtain ⟨a, b, hs', ha, hb⟩ := env_le_split hle hs
+      exact .mkPair hs' (ih1 ha) (ih2 hb)
+  | letPair hs _ _ ih1 ih2 =>
+      obtain ⟨a, b, hs', ha, hb⟩ := env_le_split hle hs
+      exact .letPair hs' (ih1 ha) (ih2 (.someSame (.someSame hb)))
+  | letIn hs _ _ ih1 ih2 =>
+      obtain ⟨a, b, hs', ha, hb⟩ := env_le_split hle hs
+      exact .letIn hs' (ih1 ha) (ih2 (.someSame hb))
+  | refine _ hvalid ih =>
+      refine .refine (ih hle) ?_
+      intro ρ n c d hρ he
+      exact hvalid ρ n c d (store_typed_env_le hle hρ) he
+  | unrefine _ ih => exact .unrefine (ih hle)
+  | ghostBlock _ _ ihg ihb =>
+      exact .ghostBlock (ihg (env_le_nonLinOnly hle)) (ihb hle)
+
+theorem env_subst_polyNonLinOnly_le {Δ : Nat → Bool} {σ : Nat → Ty}
+    (hkind : SubstRespectsKind Δ σ) :
+    ∀ Γ : PolyTyEnv, EnvLe (envSubst σ (polyNonLinOnly Δ Γ)) (nonLinOnly (envSubst σ Γ))
+  | [] => .nil
+  | none :: Γ => .noneNone (env_subst_polyNonLinOnly_le hkind Γ)
+  | some τ :: Γ => by
+      unfold polyNonLinOnly envSubst nonLinOnly
+      cases hτ : τ.isUnrestricted Δ with
+      | true =>
+          have hs := poly_ty_unrestricted_subst hkind τ hτ
+          simp [hs]
+          exact .someSame (env_subst_polyNonLinOnly_le hkind Γ)
+      | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          cases hs : (τ.subst σ).isUnrestricted with
+          | true => exact .noneUnr hs (env_subst_polyNonLinOnly_le hkind Γ)
+          | false => exact .noneNone (env_subst_polyNonLinOnly_le hkind Γ)
+
+/-- Polymorphic Core Taut typing judgment parameterized by type-variable kinding context `Δ`. -/
+inductive PolyHasType (Δ : Nat → Bool) : PolyTyEnv → Mode → Expr → PolyTy → Prop where
+  | litInt {Γ : PolyTyEnv} {m : Mode} (n : Int) :
+      PolyEnvUnrestricted Δ Γ → PolyHasType Δ Γ m (.litInt n) .int
+  | litBool {Γ : PolyTyEnv} {m : Mode} (b : Bool) :
+      PolyEnvUnrestricted Δ Γ → PolyHasType Δ Γ m (.litBool b) .bool
+  | var {Γ : PolyTyEnv} {m : Mode} {i : Nat} {τ : PolyTy} :
+      PolyEnvLookup Δ Γ i τ →
+      (m = .ghost → τ.isUnrestricted Δ = true) →
+      PolyHasType Δ Γ m (.var i) τ
+  | add {Γ Γ1 Γ2 : PolyTyEnv} {m : Mode} {e1 e2 : Expr} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyHasType Δ Γ1 m e1 .int →
+      PolyHasType Δ Γ2 m e2 .int →
+      PolyHasType Δ Γ m (.add e1 e2) .int
+  | lt {Γ Γ1 Γ2 : PolyTyEnv} {m : Mode} {e1 e2 : Expr} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyHasType Δ Γ1 m e1 .int →
+      PolyHasType Δ Γ2 m e2 .int →
+      PolyHasType Δ Γ m (.lt e1 e2) .bool
+  | ite {Γ Γ1 Γ2 : PolyTyEnv} {m : Mode} {ec et ef : Expr} {τ : PolyTy} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyHasType Δ Γ1 m ec .bool →
+      PolyHasType Δ Γ2 m et τ →
+      PolyHasType Δ Γ2 m ef τ →
+      PolyHasType Δ Γ m (.ite ec et ef) τ
+  | mkLin {Γ : PolyTyEnv} :
+      PolyEnvUnrestricted Δ Γ → PolyHasType Δ Γ .rt .mkLin .lin
+  | consumeLin {Γ : PolyTyEnv} {e : Expr} :
+      PolyHasType Δ Γ .rt e .lin → PolyHasType Δ Γ .rt (.consumeLin e) .int
+  | mkPair {Γ Γ1 Γ2 : PolyTyEnv} {m : Mode} {e1 e2 : Expr} {t1 t2 : PolyTy} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyHasType Δ Γ1 m e1 t1 →
+      PolyHasType Δ Γ2 m e2 t2 →
+      PolyHasType Δ Γ m (.mkPair e1 e2) (.pair t1 t2)
+  | letPair {Γ Γ1 Γ2 : PolyTyEnv} {m : Mode} {e1 e2 : Expr} {t1 t2 τ : PolyTy} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyHasType Δ Γ1 m e1 (.pair t1 t2) →
+      PolyHasType Δ (some t2 :: some t1 :: Γ2) m e2 τ →
+      PolyHasType Δ Γ m (.letPair e1 e2) τ
+  | letIn {Γ Γ1 Γ2 : PolyTyEnv} {m : Mode} {e1 e2 : Expr} {t1 t2 : PolyTy} :
+      PolyEnvSplit Δ Γ Γ1 Γ2 →
+      PolyHasType Δ Γ1 m e1 t1 →
+      PolyHasType Δ (some t1 :: Γ2) m e2 t2 →
+      PolyHasType Δ Γ m (.letIn e1 e2) t2
+  | refine {Γ : PolyTyEnv} {m : Mode} {p : Int → Bool} {e : Expr} :
+      PolyHasType Δ Γ m e .int →
+      (∀ σ ρ n c d, SubstRespectsKind Δ σ → StoreTyped (envSubst σ Γ) ρ →
+        Eval ρ e (.int n) c d → p n = true) →
+      PolyHasType Δ Γ m (.refine p e) (.refined p)
+  | unrefine {Γ : PolyTyEnv} {m : Mode} {p : Int → Bool} {e : Expr} :
+      PolyHasType Δ Γ m e (.refined p) →
+      PolyHasType Δ Γ m (.unrefine e) .int
+  | ghostBlock {Γ : PolyTyEnv} {m : Mode} {g b : Expr} {τg τ : PolyTy} :
+      PolyHasType Δ (polyNonLinOnly Δ Γ) .ghost g τg →
+      PolyHasType Δ Γ m b τ →
+      PolyHasType Δ Γ m (.ghostBlock g b) τ
+
+/-- Theorem 6 (D-38): Parametric Generic Type-Variable Substitution Preservation.
+    Any kind-respecting monomorphization `σ : Nat → Ty` of a polymorphic Core Taut derivation
+    produces a valid concrete `HasType` derivation (inheriting refinement soundness and exact-once
+    linear resource conservation via `core_taut_progress_and_preservation`). -/
+theorem subst_type_preservation {Δ : Nat → Bool} {σ : Nat → Ty}
+    {Γ : PolyTyEnv} {m : Mode} {e : Expr} {τ : PolyTy}
+    (hkind : SubstRespectsKind Δ σ)
+    (ht : PolyHasType Δ Γ m e τ) :
+    HasType (envSubst σ Γ) m e (τ.subst σ) := by
+  induction ht with
+  | litInt n hu => exact .litInt n (poly_env_unrestricted_subst hkind _ hu)
+  | litBool b hu => exact .litBool b (poly_env_unrestricted_subst hkind _ hu)
+  | var hl hg =>
+      exact .var (poly_env_lookup_subst hkind hl)
+        (fun hm => poly_ty_unrestricted_subst hkind _ (hg hm))
+  | add hs _ _ ih1 ih2 => exact .add (poly_env_split_subst hkind hs) ih1 ih2
+  | lt hs _ _ ih1 ih2 => exact .lt (poly_env_split_subst hkind hs) ih1 ih2
+  | ite hs _ _ _ ihc iht ihf => exact .ite (poly_env_split_subst hkind hs) ihc iht ihf
+  | mkLin hu => exact .mkLin (poly_env_unrestricted_subst hkind _ hu)
+  | consumeLin _ ih => exact .consumeLin ih
+  | mkPair hs _ _ ih1 ih2 => exact .mkPair (poly_env_split_subst hkind hs) ih1 ih2
+  | letPair hs _ _ ih1 ih2 => exact .letPair (poly_env_split_subst hkind hs) ih1 ih2
+  | letIn hs _ _ ih1 ih2 => exact .letIn (poly_env_split_subst hkind hs) ih1 ih2
+  | refine _ hvalid ih =>
+      refine .refine ih ?_
+      intro ρ n c d hρ he
+      exact hvalid σ ρ n c d hkind hρ he
+  | unrefine _ ih => exact .unrefine ih
+  | ghostBlock _ _ ihg ihb =>
+      exact .ghostBlock (has_type_weakening (env_subst_polyNonLinOnly_le hkind _) ihg) ihb
+
+/-!
+  ## Section 3: Mutable `inout` Borrowing & Disjoint Frame Preservation (`inout_frame_preservation`)
+
+  Formalizes Core Taut's exclusive MVS `inout` parameter passing (`fn bump(inout x T)`):
+  borrowing slot `k : τ` exclusively out of typing environment `Γ` yields an isolated
+  update sub-environment `Γ_upd` where slot `k` is replaced by its new value `v' : τ`
+  produced by `Eval`. Proves the three Separation-Logic / Law-of-Exclusivity guarantees:
+    1. Every disjoint frame slot `j ≠ k` is observationally untouched (`ρ'[j]? = ρ[j]?`).
+    2. The updated store remains well-typed (`StoreTyped Γ ρ'`), preserving all refinement
+       invariants on both slot `k` and every frame slot `j ≠ k`.
+    3. Exact linear resource conservation holds across the `inout` mutation step
+       (`storeLinCount ρ' + d = storeLinCount ρ + c`).
+-/
+
+/-- Pure functional update of store slot `k` to new value `v'`. -/
+def storeUpdate : Store → Nat → Val → Store
+  | [], _, _ => []
+  | _ :: ρ, 0, v' => v' :: ρ
+  | u :: ρ, k + 1, v' => u :: storeUpdate ρ k v'
+
+/-- Total live linear tokens across all slots of a runtime store. -/
+def storeLinCount : Store → Nat
+  | [] => 0
+  | v :: ρ => v.linCount + storeLinCount ρ
+
+/-- Exclusive extraction of live slot `k : some τ` from `Γ`, producing `Γ_focus` which retains
+    ONLY slot `k : some τ` plus unrestricted read-only frame bindings (all other linear bindings
+    in the outer frame are masked to `none`, enforcing Law of Exclusivity). -/
+inductive InoutBorrow : TyEnv → Nat → Ty → TyEnv → Prop where
+  | zero {τ : Ty} {Γ : TyEnv} :
+      InoutBorrow (some τ :: Γ) 0 τ (some τ :: nonLinOnly Γ)
+  | succNone {Γ Γf : TyEnv} {k : Nat} {τ : Ty} :
+      InoutBorrow Γ k τ Γf →
+      InoutBorrow (none :: Γ) (k + 1) τ (none :: Γf)
+  | succUnr {σ τ : Ty} {Γ Γf : TyEnv} {k : Nat} :
+      σ.isUnrestricted = true →
+      InoutBorrow Γ k τ Γf →
+      InoutBorrow (some σ :: Γ) (k + 1) τ (some σ :: Γf)
+  | succLin {σ τ : Ty} {Γ Γf : TyEnv} {k : Nat} :
+      InoutBorrow Γ k τ Γf →
+      InoutBorrow (some σ :: Γ) (k + 1) τ (none :: Γf)
+
+theorem inout_borrow_focus_store {Γ Γf : TyEnv} {k : Nat} {τ : Ty} {ρ : Store}
+    (hb : InoutBorrow Γ k τ Γf) (ht : StoreTyped Γ ρ) : StoreTyped Γf ρ := by
+  induction hb generalizing ρ with
+  | zero =>
+      cases ht with
+      | consSome hv hrest => exact .consSome hv (store_typed_nonLinOnly hrest)
+  | succNone _ ih =>
+      cases ht with
+      | consNone hrest => exact .consNone (ih hrest)
+  | succUnr _ _ ih =>
+      cases ht with
+      | consSome hv hrest => exact .consSome hv (ih hrest)
+  | succLin _ ih =>
+      cases ht with
+      | consSome _ hrest => exact .consNone (ih hrest)
+
+theorem inout_borrow_linCount {Γ Γf : TyEnv} {k : Nat} {τ : Ty}
+    (hb : InoutBorrow Γ k τ Γf) : envLinCount Γf = τ.linCount := by
+  induction hb with
+  | @zero τ' Γ' =>
+      have h0 : envLinCount (nonLinOnly Γ') = 0 :=
+        (env_unrestricted_iff_linCount_zero (nonLinOnly Γ')).mp (nonLinOnly_unrestricted Γ')
+      simp [envLinCount, h0]
+  | succNone _ ih => simpa [envLinCount] using ih
+  | succUnr hu _ ih =>
+      have h0 : _ = 0 := (Ty.unrestricted_iff_linCount_zero _).mp hu
+      simp [envLinCount, h0, ih]
+  | succLin _ ih => simpa [envLinCount] using ih
+
+theorem storeUpdate_ne : ∀ (ρ : Store) (k j : Nat) (v' : Val),
+    j ≠ k → (storeUpdate ρ k v')[j]? = ρ[j]?
+  | [], _, _, _, _ => by simp [storeUpdate]
+  | _ :: ρ, 0, 0, _, hne => absurd rfl hne
+  | _ :: ρ, 0, _ + 1, _, _ => rfl
+  | _ :: ρ, _ + 1, 0, _, _ => rfl
+  | _ :: ρ, k + 1, j + 1, v', hne => by
+      have hne' : j ≠ k := fun h => hne (congrArg Nat.succ h)
+      exact storeUpdate_ne ρ k j v' hne'
+
+theorem inout_borrow_storeUpdate_typed_and_lin {Γ Γf : TyEnv} {k : Nat} {τ : Ty}
+    {ρ : Store} {v' : Val}
+    (hb : InoutBorrow Γ k τ Γf) (ht : StoreTyped Γ ρ) (hv' : ValHasType v' τ) :
+    StoreTyped Γ (storeUpdate ρ k v') ∧
+    storeLinCount (storeUpdate ρ k v') + τ.linCount = storeLinCount ρ + v'.linCount := by
+  induction hb generalizing ρ with
+  | zero =>
+      cases ht with
+      | consSome hv hrest =>
+          have hlin := val_linCount_eq_ty_linCount hv
+          refine ⟨.consSome hv' hrest, ?_⟩
+          simp [storeUpdate, storeLinCount, hlin]
+          omega
+  | succNone _ ih =>
+      cases ht with
+      | consNone hrest =>
+          obtain ⟨ht', hlc⟩ := ih hrest hv'
+          refine ⟨.consNone ht', ?_⟩
+          simp [storeUpdate, storeLinCount]
+          omega
+  | succUnr _ _ ih =>
+      cases ht with
+      | consSome hv hrest =>
+          obtain ⟨ht', hlc⟩ := ih hrest hv'
+          refine ⟨.consSome hv ht', ?_⟩
+          simp [storeUpdate, storeLinCount]
+          omega
+  | succLin _ ih =>
+      cases ht with
+      | consSome hv hrest =>
+          obtain ⟨ht', hlc⟩ := ih hrest hv'
+          refine ⟨.consSome hv ht', ?_⟩
+          simp [storeUpdate, storeLinCount]
+          omega
+
+/-- Theorem 7 (D-38): Mutable `inout` Frame-Condition & Linear Conservation Preservation.
+    For any exclusive `inout` borrow of slot `k : τ` from a well-typed store `ρ : Γ`,
+    evaluating any well-typed update body `e : τ` in the focused environment `Γf` yields
+    an updated store `ρ' = storeUpdate ρ k v'` such that:
+      (1) Disjoint frame slots `j ≠ k` are bit-for-bit identical (`ρ'[j]? = ρ[j]?`);
+      (2) Every binding and refinement invariant in `Γ` is preserved (`StoreTyped Γ ρ'`);
+      (3) Linear tokens across the entire store are strictly conserved
+          (`storeLinCount ρ' + consumed = storeLinCount ρ + created`). -/
+theorem inout_frame_preservation {Γ Γf : TyEnv} {k : Nat} {τ : Ty} {e : Expr}
+    {ρ : Store}
+    (hb : InoutBorrow Γ k τ Γf)
+    (ht_store : StoreTyped Γ ρ)
+    (ht_body : HasType Γf .rt e τ) :
+    ∃ v' c d,
+      Eval ρ e v' c d ∧
+      (∀ j, j ≠ k → (storeUpdate ρ k v')[j]? = ρ[j]?) ∧
+      StoreTyped Γ (storeUpdate ρ k v') ∧
+      storeLinCount (storeUpdate ρ k v') + d = storeLinCount ρ + c := by
+  have hρf : StoreTyped Γf ρ := inout_borrow_focus_store hb ht_store
+  obtain ⟨v', c, d, hev, hv', hcons⟩ := core_taut_progress_and_preservation ht_body hρf
+  obtain ⟨ht', hlin⟩ := inout_borrow_storeUpdate_typed_and_lin hb ht_store hv'
+  have hfocus_lin : envLinCount Γf = τ.linCount := inout_borrow_linCount hb
+  refine ⟨v', c, d, hev, fun j hne => storeUpdate_ne ρ k j v' hne, ht', ?_⟩
+  omega
+
 end CoreTaut
 
 -- Print axioms of every top-level metatheorem so CI can verify ZERO `sorryAx` and ZERO custom axioms!
@@ -755,3 +1243,5 @@ end CoreTaut
 #print axioms CoreTaut.ghost_non_interference
 #print axioms CoreTaut.ghost_erasure_typing
 #print axioms CoreTaut.core_taut_progress_and_preservation
+#print axioms CoreTaut.subst_type_preservation
+#print axioms CoreTaut.inout_frame_preservation
