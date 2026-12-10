@@ -101,8 +101,8 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stderr
     );
     assert!(
-        stdout.contains("146/146 (100.0%)"),
-        "expected 146/146 score, got:\n{}",
+        stdout.contains("151/151 (100.0%)"),
+        "expected 151/151 score, got:\n{}",
         stdout
     );
     assert!(
@@ -111,13 +111,13 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stdout
     );
     assert!(
-        stdout.contains("Kernel=57/57"),
-        "expected Kernel=57/57, got:\n{}",
+        stdout.contains("Kernel=59/59"),
+        "expected Kernel=59/59, got:\n{}",
         stdout
     );
     assert!(
-        stdout.contains("MIR=57/57"),
-        "expected MIR=57/57, got:\n{}",
+        stdout.contains("MIR=59/59"),
+        "expected MIR=59/59, got:\n{}",
         stdout
     );
 }
@@ -183,8 +183,8 @@ fn mariposa_stability_auditor_has_zero_unstable_tasks() {
         stderr
     );
     assert!(
-        stdout.contains("STABLE_PASS=57/57 (100.0%)"),
-        "expected STABLE_PASS=57/57, got:\n{}",
+        stdout.contains("STABLE_PASS=59/59 (100.0%)"),
+        "expected STABLE_PASS=59/59, got:\n{}",
         stdout
     );
     assert!(
@@ -318,10 +318,11 @@ fn verified_rt_core_bootstrap_zero_drift_diff_and_lto_inlining_passes() {
 
 #[test]
 fn lean4_core_taut_mechanized_soundness_audit_passes() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
-        .args(["scripts/audit_lean4_soundness.py"])
+        .args(["scripts/audit_lean4_soundness.py", "--taut-bin", taut_bin])
         .output()
         .expect("run audit_lean4_soundness.py");
     let stdout = String::from_utf8_lossy(&out.stdout);

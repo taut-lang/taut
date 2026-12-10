@@ -1,0 +1,180 @@
+// Track: Standards / Concurrency & Memory Management — Biased Reference Counting Protocol (SAFE)
+// Provenance: Clean-room MIT Taut model of Biased Reference Counting (Choi et al. PACT 2018 / Taut D-11 Perceus RC).
+// License: MIT
+
+import std.verify
+
+// Formal concurrent state-machine model of Taut's Biased Reference Counting (`D-11`):
+//   - Owner thread performs NON-ATOMIC fast-path `local_rc` increments/decrements without atomics.
+//   - When Owner shares a handle with a Peer thread (`OwnerShareToPeer`), the header's `promoted`
+//     (SHARED_BIT) flag is set and `shared_rc` is atomically incremented, while Owner STILL keeps
+//     its non-atomic `local_rc` bias concurrently with Peer's atomic `shared_rc` operations!
+//   - When Owner's `local_rc` reaches 0:
+//       * If `!promoted`: instant non-atomic fast-path free!
+//       * If `promoted`: Owner atomically sets `owner_merged = true` (release-acquire) and frees
+//         ONLY if `shared_rc == 0`; otherwise the last Peer dropping `shared_rc` to 0 after
+//         observing `owner_merged == true` performs the sole free.
+// Proved exhaustively across ALL concurrent Owner/Peer interleavings:
+//   1. Zero Use-After-Free: `free_count > 0 ==> owner_refs == 0 && peer_refs == 0`
+//   2. Zero Double-Free:    `free_count <= 1`
+//   3. Zero Memory Leak:    `(owner_refs == 0 && peer_refs == 0) ==> free_count == 1`
+pub enum BrcEv {
+    OwnerCloneLocal
+    OwnerDropLocal
+    OwnerShareToPeer
+    PeerCloneAtomic
+    PeerDropAtomic
+}
+
+pub enum BrcRej {
+    Blocked
+}
+
+pub record BrcState {
+    owner_refs Int
+    peer_refs Int
+    local_rc Int
+    shared_rc Int
+    promoted Bool
+    owner_merged Bool
+    free_count Int
+    where 0 <= owner_refs && owner_refs <= 2
+        && 0 <= peer_refs && peer_refs <= 2
+        && 0 <= local_rc && local_rc <= 2
+        && 0 <= shared_rc && shared_rc <= 2
+        && 0 <= free_count && free_count <= 2
+}
+
+pub pure fn init_brc() BrcState {
+    BrcState {
+        owner_refs = 1,
+        peer_refs = 0,
+        local_rc = 1,
+        shared_rc = 0,
+        promoted = false,
+        owner_merged = false,
+        free_count = 0
+    }
+}
+
+pub pure fn brc_evs(s BrcState) List[BrcEv] {
+    [
+        OwnerCloneLocal,
+        OwnerDropLocal,
+        OwnerShareToPeer,
+        PeerCloneAtomic,
+        PeerDropAtomic
+    ]
+}
+
+pub pure fn inv_brc_no_uaf(s BrcState) Bool {
+    !(s.free_count > 0 && (s.owner_refs > 0 || s.peer_refs > 0))
+}
+
+pub pure fn inv_brc_no_double_free_no_leak(s BrcState) Bool {
+    s.free_count <= 1
+        && (!(s.owner_refs == 0 && s.peer_refs == 0) || s.free_count == 1)
+}
+
+@verify.model_check(
+    name = "biased_rc_promote_safe",
+    init = init_brc,
+    events = brc_evs,
+    invariants = [inv_brc_no_uaf, inv_brc_no_double_free_no_leak],
+    max_states = 512
+)
+impl StateMachine for BrcState {
+    type Event = BrcEv
+    type Rejection = BrcRej
+
+    pub pure fn step(self, ev BrcEv) Result[BrcState, BrcRej] {
+        match ev {
+            OwnerCloneLocal => if self.owner_refs >= 1 && self.owner_refs < 2 && !self.owner_merged && self.local_rc < 2 {
+                Ok(BrcState { ..self, owner_refs = self.owner_refs + 1, local_rc = self.local_rc + 1 })
+            } else { Err(Blocked) }
+            OwnerDropLocal => if self.owner_refs >= 1 && !self.owner_merged && self.local_rc >= 1 {
+                let next_or = self.owner_refs - 1
+                let next_lr = self.local_rc - 1
+                let next_fc = if self.free_count < 2 { self.free_count + 1 } else { 2 }
+                if next_lr == 0 {
+                    if !self.promoted {
+                        Ok(BrcState {
+                            ..self,
+                            owner_refs = next_or,
+                            local_rc = 0,
+                            owner_merged = true,
+                            free_count = next_fc
+                        })
+                    } else if self.shared_rc == 0 {
+                        Ok(BrcState {
+                            ..self,
+                            owner_refs = next_or,
+                            local_rc = 0,
+                            owner_merged = true,
+                            free_count = next_fc
+                        })
+                    } else {
+                        Ok(BrcState {
+                            ..self,
+                            owner_refs = next_or,
+                            local_rc = 0,
+                            owner_merged = true
+                        })
+                    }
+                } else {
+                    Ok(BrcState { ..self, owner_refs = next_or, local_rc = next_lr })
+                }
+            } else { Err(Blocked) }
+            OwnerShareToPeer => if self.owner_refs >= 1 && !self.owner_merged && self.peer_refs < 2 && self.shared_rc < 2 {
+                Ok(BrcState {
+                    ..self,
+                    promoted = true,
+                    peer_refs = self.peer_refs + 1,
+                    shared_rc = self.shared_rc + 1
+                })
+            } else { Err(Blocked) }
+            PeerCloneAtomic => if self.promoted && self.peer_refs >= 1 && self.peer_refs < 2 && self.shared_rc < 2 {
+                Ok(BrcState {
+                    ..self,
+                    peer_refs = self.peer_refs + 1,
+                    shared_rc = self.shared_rc + 1
+                })
+            } else { Err(Blocked) }
+            PeerDropAtomic => if self.promoted && self.peer_refs >= 1 && self.shared_rc >= 1 {
+                let next_pr = self.peer_refs - 1
+                let next_sr = self.shared_rc - 1
+                let next_fc = if self.free_count < 2 { self.free_count + 1 } else { 2 }
+                if next_sr == 0 && self.owner_merged {
+                    Ok(BrcState {
+                        ..self,
+                        peer_refs = next_pr,
+                        shared_rc = 0,
+                        free_count = next_fc
+                    })
+                } else {
+                    Ok(BrcState { ..self, peer_refs = next_pr, shared_rc = next_sr })
+                }
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub pure fn step_ok(s BrcState, ev BrcEv) BrcState {
+    match s.step(ev) {
+        Ok(nxt) => nxt
+        Err(_) => s
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_brc()
+    let s1 = step_ok(s0, OwnerShareToPeer)
+    let s2 = step_ok(s1, OwnerCloneLocal)
+    let s3 = step_ok(s2, PeerCloneAtomic)
+    let s4 = step_ok(s3, OwnerDropLocal)
+    let s5 = step_ok(s4, OwnerDropLocal)
+    let s6 = step_ok(s5, PeerDropAtomic)
+    let s7 = step_ok(s6, PeerDropAtomic)
+    assert s7.free_count == 1 && inv_brc_no_uaf(s7) && inv_brc_no_double_free_no_leak(s7)
+    0
+}

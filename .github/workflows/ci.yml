@@ -201,7 +201,7 @@ jobs:
           ./target/release/taut check --emit-proofs "$proofs" tests/gpu/bounded_copy.taut
           ./target/release/taut verify-proofs "$proofs" --solver z3
           ./target/release/taut verify-proofs "$proofs" --solver cvc5
-      - name: Run Industry Formal Evaluation Suite (SV-COMP 89, 5-Way Fuzzers, Mariposa, Corpus cvc5 Alethe, C11 Sanitizers, RT-Core Bootstrap & Lean 4 D-32)
+      - name: Run Industry Formal Evaluation Suite (SV-COMP 92, 5-Way Fuzzers, Mariposa, Corpus cvc5 Alethe, C11 Sanitizers, RT-Core Bootstrap & Live Lean 4 D-33)
         run: |
           python3 scripts/eval_formal_benchmarks.py --check
           python3 scripts/fuzz_verify_soundness.py --seed 2026 --cases 60 --check-aot
@@ -996,7 +996,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
-      - name: Run Nightly 89-Task SV-COMP, 57-Task Mariposa, Corpus cvc5 Alethe, C11 Sanitizers & 540-Case Continuous Fuzzing
+      - name: Run Nightly 92-Task SV-COMP, 59-Task Mariposa, Corpus cvc5 Alethe, C11 Sanitizers & 540-Case Continuous Fuzzing
         shell: bash
         run: |
           set -euo pipefail

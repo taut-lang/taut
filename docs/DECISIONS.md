@@ -362,6 +362,17 @@
     4. `ghost_non_interference` & `ghost_erasure_typing` (erasing `ghost { ... }` blocks preserves both typing and exact runtime evaluation).
     5. `core_taut_progress_and_preservation` (Progress, Normalization, Preservation, and linear conservation combined).
 
+### D-33 · Three-Tier Cache-Option Soundness Matrix, Zero-Split-Brain Compiler-Generated Lean 4 Proofs, ARMv8/Biased-RC Weak-Memory Models & `cargo-fuzz` Pipeline
+- **Three-Tier Cache × Compiler-Options State-Machine Matrix (`crates/taut-cli/tests/cache_option_matrix_e2e.rs`)**:
+  - Systematically cycles `{default, --mir-verify} × {default, --strict-overflow}` verification flags and `{O0, O2, O3, O2 -g, Os, O2 + TAUT_SANITIZE=address,undefined}` LLVM AOT modes against ONE shared persistent `TAUT_CACHE_DIR` on a 3-package project (`math/` + `probe/` + `main.taut`), asserting bit-exact behavioral equivalence against a fresh `TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1` cold oracle across `verify_v*`/`fn_v*`, per-package `.o`, and `fastbin_v1` (with live ASan OOB negative-control trap verification).
+- **Eliminating Lean 4 Split-Brain (`crates/taut-prove/src/lean4.rs` + 3-Gate `scripts/audit_lean4_soundness.py`)**:
+  - Upgraded `taut check --export-lean4` with a verified zero-`sorry` `BitVec 64` prelude (`tautBand`/`tautBor`/`tautBxor`/`tautShl`/`tautShr`, `tautBand_mask_bounds`, `tautPack_hi_lo`), `const` & `where` refinement exports, `BinOp::Implies` prop-mode lowering, and automatic zero-`sorry` proof synthesis (`synthesize_lean4_proof`) so all **14/14** exported runtime microkernel obligations in `packages/taut-rt-core/rt_core.taut` machine-check directly in Lean 4 with 0 `sorry` and 0 custom axioms.
+  - Locked `proofs/lean4/CoreTautSoundness.lean` to the real Rust compiler via **Gate 1** (7 metatheorems), **Gate 2** (live `taut check rt_core.taut --export-lean4` + `verify-proofs --solver lean4` + `#print axioms`), and **Gate 3** (8 live Rust `taut check` + `taut run --backend mir` ↔ `CoreTautConformance.lean` positive & negative conformance proofs, 13 theorems, 0 `sorryAx`).
+- **Expanded 92-Task Industry Corpus (`std30`–`std32`, SV-COMP 151/151 = 100%) & `cargo-fuzz` Harness (`fuzz/`)**:
+  - Adds ARMv8/C11 non-FIFO Message-Passing litmus tests (`std30` relaxed UNSAFE counterexample vs `std31` `STLR`/`LDAR` acquire-release SAFE) and Taut's `D-11` Biased Reference Counting concurrent promotion protocol (`std32` SAFE: exhaustive zero-UAF, zero-double-free, zero-leak model check). All 59 `SAFE` tasks pass Dual-Kernel audit, MIR execution parity (59/59), 5-seed Mariposa stability (`UNSTABLE == 0`), and 92-benchmark AST↔MIR differential audit (0 divergences).
+  - Adds standalone coverage-guided `libfuzzer-sys` harness (`fuzz/Cargo.toml`, `fuzz/fuzz_targets/fuzz_compiler_pipeline.rs`, excluded from default workspace members) fuzzing `parse -> check_program_strict_overflow -> verify_program_via_mir -> export_program_to_lean4`.
+
+
 
 
 

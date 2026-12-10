@@ -7,15 +7,15 @@
 
 | Metric | Result | Gate |
 |---|---:|---|
-| **Total Tasks (`SAFE` / `UNSAFE`)** | **89** (57 SAFE / 32 UNSAFE) | 100% evaluated |
-| **SV-COMP Score** | **146 / 146** (100.0%) | 100% |
+| **Total Tasks (`SAFE` / `UNSAFE`)** | **92** (59 SAFE / 33 UNSAFE) | 100% evaluated |
+| **SV-COMP Score** | **151 / 151** (100.0%) | 100% |
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
-| **`Correct True` / `Correct False`** | **57** / **32** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **77.0%** (836 L0 vs 250 L1-Z3) | Deterministic fast path |
-| **Dual-Kernel Proof Audit (Rust + Python)** | **57/57 PASS** (1290 certs) | 100% independent replay |
-| **MIR Reference Execution Parity (`main()`)** | **57/57 PASS** | 100% runtime oracle match |
-| **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.52:1** (mean 0.54:1) | Low-overhead ergonomics |
+| **`Correct True` / `Correct False`** | **59** / **33** | 100% |
+| **`L0Fast` Deterministic Offload Rate** | **76.8%** (853 L0 vs 258 L1-Z3) | Deterministic fast path |
+| **Dual-Kernel Proof Audit (Rust + Python)** | **59/59 PASS** (1325 certs) | 100% independent replay |
+| **MIR Reference Execution Parity (`main()`)** | **59/59 PASS** | 100% runtime oracle match |
+| **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.52:1** (mean 0.52:1) | Low-overhead ergonomics |
 
 ## Track Breakdown
 
@@ -25,7 +25,7 @@
 | `svcomp` | 16 (8/8) | 24 / 24 | 0 | 76.0% | 0.64:1 |
 | `systems` | 10 (6/4) | 16 / 16 | 0 | 81.8% | 0.46:1 |
 | `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.1% | 0.51:1 |
-| `standards` | 29 (19/10) | 48 / 48 | 0 | 75.1% | 0.49:1 |
+| `standards` | 32 (21/11) | 53 / 53 | 0 | 74.7% | 0.44:1 |
 
 ## Per-Task Matrix
 
@@ -120,3 +120,6 @@
 | `std27` | `standards` | Crypto-RFC8439 | `SAFE` | `CORRECT_TRUE` | +2 | 77 / 0 | 0.20:1 | PASS | PASS |
 | `std28` | `standards` | Weak-Memory-TSO | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 12 | 0.01:1 | - | - |
 | `std29` | `standards` | Weak-Memory-TSO | `SAFE` | `CORRECT_TRUE` | +2 | 4 / 15 | 0.01:1 | PASS | PASS |
+| `std30` | `standards` | Weak-Memory-ARMv8 | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 6 | 0.01:1 | - | - |
+| `std31` | `standards` | Weak-Memory-ARMv8 | `SAFE` | `CORRECT_TRUE` | +2 | 4 / 7 | 0.01:1 | PASS | PASS |
+| `std32` | `standards` | Concurrency-BiasedRC | `SAFE` | `CORRECT_TRUE` | +2 | 13 / 1 | 0.01:1 | PASS | PASS |
