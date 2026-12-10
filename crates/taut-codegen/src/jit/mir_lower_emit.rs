@@ -41,6 +41,7 @@ pub(super) struct MirJitEmitter<'a, 'b> {
     pub(super) check_host_errors: bool,
     pub(super) checked_overflow: bool,
     pub(super) local_vars: BTreeMap<String, Variable>,
+    pub(super) addr_taken_slots: BTreeMap<String, cranelift_codegen::ir::StackSlot>,
     pub(super) inout_locals: BTreeSet<String>,
     pub(super) val_map: BTreeMap<MirVal, Value>,
     pub(super) live_temp_heap_texts: Vec<MirVal>,
@@ -155,6 +156,47 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
             .get(&v)
             .copied()
             .ok_or_else(|| format!("MIR JIT missing SSA value %{}", v.0))
+    }
+
+    fn emit_typed_mem_load(
+        &mut self,
+        ptr: Value,
+        width_bytes: u8,
+        signed: bool,
+        is_bool: bool,
+        volatile: bool,
+    ) -> Value {
+        let raw = if volatile {
+            let ws: i64 = match (width_bytes, signed) {
+                (1, true) => -1,
+                (1, false) => 1,
+                (2, true) => -2,
+                (2, false) => 2,
+                (4, true) => -4,
+                (4, false) => 4,
+                _ => 8,
+            };
+            let wv = self.builder.ins().iconst(types::I64, ws);
+            self.call_2(self.rt.volatile_read, ptr, wv)
+        } else {
+            let flags = MemFlags::new();
+            match (width_bytes, signed) {
+                (1, true) => self.builder.ins().sload8(types::I64, flags, ptr, 0),
+                (1, false) => self.builder.ins().uload8(types::I64, flags, ptr, 0),
+                (2, true) => self.builder.ins().sload16(types::I64, flags, ptr, 0),
+                (2, false) => self.builder.ins().uload16(types::I64, flags, ptr, 0),
+                (4, true) => self.builder.ins().sload32(flags, ptr, 0),
+                (4, false) => self.builder.ins().uload32(flags, ptr, 0),
+                _ => self.builder.ins().load(types::I64, flags, ptr, 0),
+            }
+        };
+        if is_bool {
+            let z = self.builder.ins().iconst(types::I64, 0);
+            let nz = self.builder.ins().icmp(IntCC::NotEqual, raw, z);
+            self.builder.ins().uextend(types::I64, nz)
+        } else {
+            raw
+        }
     }
 
     fn emit_int_normalize(&mut self, val: Value, bits: u8, signed: bool) -> Value {
@@ -333,7 +375,34 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                     .ok_or_else(|| format!("MIR JIT missing local `{}`", name))?;
                 let v = if self.inout_locals.contains(name) {
                     let ptr = self.builder.use_var(var);
-                    self.builder.ins().load(types::I64, MemFlags::new(), ptr, 0)
+                    if let Some(&(w @ (1 | 2 | 4), signed, false)) =
+                        self.plan.addr_taken_locals.get(name)
+                    {
+                        self.emit_typed_mem_load(
+                            ptr,
+                            w,
+                            signed,
+                            self.plan.eff_val_ty(*dst, MirType::Any) == MirType::Bool,
+                            false,
+                        )
+                    } else {
+                        self.builder.ins().load(types::I64, MemFlags::new(), ptr, 0)
+                    }
+                } else if let Some(&ss) = self.addr_taken_slots.get(name) {
+                    if let Some(&(w @ (1 | 2 | 4), signed, false)) =
+                        self.plan.addr_taken_locals.get(name)
+                    {
+                        let ptr = self.builder.ins().stack_addr(types::I64, ss, 0);
+                        self.emit_typed_mem_load(
+                            ptr,
+                            w,
+                            signed,
+                            self.plan.eff_val_ty(*dst, MirType::Any) == MirType::Bool,
+                            false,
+                        )
+                    } else {
+                        self.builder.ins().stack_load(types::I64, ss, 0)
+                    }
                 } else {
                     self.builder.use_var(var)
                 };
@@ -348,8 +417,67 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                 if self.inout_locals.contains(name) {
                     let ptr = self.builder.use_var(var);
                     self.builder.ins().store(MemFlags::new(), v, ptr, 0);
+                } else if let Some(&ss) = self.addr_taken_slots.get(name) {
+                    self.builder.ins().stack_store(v, ss, 0);
                 } else {
                     self.builder.def_var(var, v);
+                }
+            }
+            MirInst::AddrOfLocal { dst, name, .. } => {
+                let addr = if self.inout_locals.contains(name) {
+                    let var = *self
+                        .local_vars
+                        .get(name)
+                        .ok_or_else(|| format!("MIR JIT missing inout local `{}`", name))?;
+                    self.builder.use_var(var)
+                } else if let Some(&ss) = self.addr_taken_slots.get(name) {
+                    self.builder.ins().stack_addr(types::I64, ss, 0)
+                } else {
+                    return Err(format!("MIR JIT AddrOfLocal `{}` missing stack slot", name));
+                };
+                self.val_map.insert(*dst, addr);
+            }
+            MirInst::MemLoad {
+                dst,
+                ptr,
+                width_bytes,
+                signed,
+                is_bool,
+                volatile,
+                ..
+            } => {
+                let p = self.get_val(*ptr)?;
+                let v = self.emit_typed_mem_load(p, *width_bytes, *signed, *is_bool, *volatile);
+                self.val_map.insert(*dst, v);
+            }
+            MirInst::MemStore {
+                ptr,
+                val,
+                width_bytes,
+                volatile,
+                ..
+            } => {
+                let p = self.get_val(*ptr)?;
+                let v = self.get_val(*val)?;
+                if *volatile {
+                    let wv = self.builder.ins().iconst(types::I64, *width_bytes as i64);
+                    self.call_3_void(self.rt.volatile_write, p, v, wv);
+                } else {
+                    let flags = MemFlags::new();
+                    match *width_bytes {
+                        1 => {
+                            self.builder.ins().istore8(flags, v, p, 0);
+                        }
+                        2 => {
+                            self.builder.ins().istore16(flags, v, p, 0);
+                        }
+                        4 => {
+                            self.builder.ins().istore32(flags, v, p, 0);
+                        }
+                        _ => {
+                            self.builder.ins().store(flags, v, p, 0);
+                        }
+                    }
                 }
             }
             MirInst::UnaryOp {
@@ -941,9 +1069,11 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
             self.val_map.insert(*dst, out);
             return Ok(false);
         }
-        if callee == "__mir_to_int" && args.len() == 1 {
+        if matches!(callee, "__mir_to_int" | "float_to_int") && args.len() == 1 {
             let av = self.get_val(args[0])?;
-            let out = if self.plan.eff_val_ty(args[0], MirType::Any) == MirType::Float {
+            let out = if callee == "float_to_int"
+                || self.plan.eff_val_ty(args[0], MirType::Any) == MirType::Float
+            {
                 let fv = self
                     .builder
                     .ins()
@@ -955,9 +1085,11 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
             self.val_map.insert(*dst, out);
             return Ok(false);
         }
-        if callee == "__mir_to_float" && args.len() == 1 {
+        if matches!(callee, "__mir_to_float" | "int_to_float") && args.len() == 1 {
             let av = self.get_val(args[0])?;
-            let out = if self.plan.eff_val_ty(args[0], MirType::Any) == MirType::Float {
+            let out = if callee != "int_to_float"
+                && self.plan.eff_val_ty(args[0], MirType::Any) == MirType::Float
+            {
                 av
             } else {
                 let fv = self.builder.ins().fcvt_from_sint(types::F64, av);
@@ -1015,6 +1147,8 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
             if self.inout_locals.contains(&slot_name) {
                 let ptr = self.builder.use_var(var);
                 self.builder.ins().store(MemFlags::new(), updated, ptr, 0);
+            } else if let Some(&ass) = self.addr_taken_slots.get(&slot_name) {
+                self.builder.ins().stack_store(updated, ass, 0);
             } else {
                 self.builder.def_var(var, updated);
             }

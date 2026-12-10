@@ -20,9 +20,19 @@ pub struct MirLlvmLoweringStats {
     pub fallback_to_ast: Vec<String>,
 }
 
+fn is_mir_llvm_ptr_elem_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
+    match resolve_alias_ty(ty, alias_bases) {
+        TypeExpr::Named { name, args, .. } if args.is_empty() && name == "CVoid" => true,
+        _ => is_mir_llvm_scalar_ty(ty, alias_bases),
+    }
+}
+
 fn is_mir_llvm_scalar_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
     match resolve_alias_ty(ty, alias_bases) {
         TypeExpr::Tuple(elems, _) if elems.is_empty() => true,
+        TypeExpr::Named { name, args, .. } if (name == "Ptr" || name == "MutPtr") && args.len() == 1 => {
+            is_mir_llvm_ptr_elem_ty(&args[0], alias_bases)
+        }
         TypeExpr::Named { name, args, .. } if args.is_empty() => matches!(
             name.as_str(),
             "Int"
@@ -41,6 +51,7 @@ fn is_mir_llvm_scalar_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>
                 | "Float"
                 | "Float64"
                 | "Unit"
+                | "CStr"
         ),
         _ => false,
     }
@@ -178,6 +189,11 @@ fn expr_uses_only_mir_llvm_types(
         }
         ExprKind::Cast { expr, ty } => {
             let cast_ok = match resolve_alias_ty(ty, alias_bases) {
+                TypeExpr::Named { name, args, .. }
+                    if (name == "Ptr" || name == "MutPtr") && args.len() == 1 =>
+                {
+                    is_mir_llvm_ptr_elem_ty(&args[0], alias_bases)
+                }
                 TypeExpr::Named { name, args, .. } if args.is_empty() => matches!(
                     name.as_str(),
                     "Int"
@@ -195,6 +211,7 @@ fn expr_uses_only_mir_llvm_types(
                         | "Bool"
                         | "Float"
                         | "Float64"
+                        | "CStr"
                 ),
                 _ => false,
             };
@@ -232,7 +249,9 @@ fn expr_uses_only_mir_llvm_types(
                     .as_ref()
                     .is_none_or(|eb| expr_uses_only_mir_llvm_types(eb, records, alias_bases))
         }
-        ExprKind::Block(b) => block_uses_only_mir_llvm_types(b, records, alias_bases),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            block_uses_only_mir_llvm_types(b, records, alias_bases)
+        }
         ExprKind::Call { callee, args, .. } => {
             let callee_ok = match &callee.kind {
                 ExprKind::Ident(_) => true,
@@ -401,6 +420,8 @@ pub(super) struct MirLlvmLowerer<'a> {
     pub(super) skipped_switch_blocks: BTreeSet<u32>,
     pub(super) inferred_val_ty: BTreeMap<MirVal, MirType>,
     pub(super) local_scalar_tys: BTreeMap<String, MirType>,
+    /// D-37: Address-taken scalar local slots (`slot -> (width_bytes, signed, is_float)`).
+    pub(super) addr_taken_locals: BTreeMap<String, (u8, bool, bool)>,
 }
 
 impl<'a> MirLlvmLowerer<'a> {
@@ -836,6 +857,29 @@ impl<'a> MirLlvmLowerer<'a> {
                                 changed = true;
                             }
                         }
+                        MirInst::AddrOfLocal { dst, .. } => {
+                            if self.inferred_val_ty.insert(*dst, MirType::Int) != Some(MirType::Int)
+                            {
+                                changed = true;
+                            }
+                        }
+                        MirInst::MemLoad {
+                            dst,
+                            is_float,
+                            is_bool,
+                            ..
+                        } => {
+                            let ty = if *is_bool {
+                                MirType::Bool
+                            } else if *is_float {
+                                MirType::Float
+                            } else {
+                                MirType::Int
+                            };
+                            if self.inferred_val_ty.insert(*dst, ty) != Some(ty) {
+                                changed = true;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -931,6 +975,49 @@ impl<'a> MirLlvmLowerer<'a> {
                     | MirInst::ConstUnit { .. }
                     | MirInst::RcMove { .. }
                     | MirInst::Trap { .. } => {}
+                    MirInst::AddrOfLocal {
+                        name,
+                        width_bytes,
+                        signed,
+                        is_float,
+                        ..
+                    } => {
+                        if (*is_float && *width_bytes == 4)
+                            || self.local_record_names.contains_key(name)
+                            || self.local_tuple_elem_tys.contains_key(name)
+                            || self.local_enum_names.contains_key(name)
+                            || self.owned_list_locals.contains(name)
+                            || self.owned_text_locals.contains(name)
+                        {
+                            return false;
+                        }
+                        self.addr_taken_locals
+                            .insert(name.clone(), (*width_bytes, *signed, *is_float));
+                    }
+                    MirInst::MemLoad {
+                        ptr,
+                        width_bytes,
+                        is_float,
+                        ..
+                    } => {
+                        if (*is_float && *width_bytes == 4) || self.val_is_aggregate(ptr) {
+                            return false;
+                        }
+                    }
+                    MirInst::MemStore {
+                        ptr,
+                        val,
+                        width_bytes,
+                        is_float,
+                        ..
+                    } => {
+                        if (*is_float && *width_bytes == 4)
+                            || self.val_is_aggregate(ptr)
+                            || self.val_is_aggregate(val)
+                        {
+                            return false;
+                        }
+                    }
                     MirInst::LoadLocal { dst, name, ty, .. } => {
                         let is_scalar = matches!(
                             self.eff_val_ty(*dst, *ty),
@@ -1280,8 +1367,10 @@ impl<'a> MirLlvmLowerer<'a> {
                             }
                             continue;
                         }
-                        if matches!(callee.as_str(), "__mir_to_int" | "__mir_to_float")
-                            && args.len() == 1
+                        if matches!(
+                            callee.as_str(),
+                            "__mir_to_int" | "__mir_to_float" | "float_to_int" | "int_to_float"
+                        ) && args.len() == 1
                         {
                             if self.val_is_aggregate(&args[0]) {
                                 return false;
@@ -1537,6 +1626,7 @@ pub(super) fn try_emit_sync_fn_from_mir(
         skipped_switch_blocks: BTreeSet::new(),
         inferred_val_ty: BTreeMap::new(),
         local_scalar_tys: BTreeMap::new(),
+        addr_taken_locals: BTreeMap::new(),
     };
 
     let reachable = lowerer.compute_reachable_blocks();
@@ -1596,7 +1686,9 @@ pub(super) fn try_emit_sync_fn_from_mir(
     for &bi in &reachable {
         for inst in &mfn.blocks[bi].insts {
             match inst {
-                MirInst::LoadLocal { name, .. } | MirInst::StoreLocal { name, .. } => {
+                MirInst::LoadLocal { name, .. }
+                | MirInst::StoreLocal { name, .. }
+                | MirInst::AddrOfLocal { name, .. } => {
                     all_locals.insert(name.clone());
                 }
                 MirInst::StoreIndex { target, .. } => {

@@ -15,9 +15,21 @@ use cranelift_codegen::ir::BlockArg;
 use std::collections::{BTreeMap, BTreeSet};
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirTerminator, MirType, MirVal};
 
+fn is_mir_jit_ptr_elem_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
+    match resolve_alias_ty(ty, alias_bases) {
+        TypeExpr::Named { name, args, .. } if args.is_empty() && name == "CVoid" => true,
+        _ => is_mir_jit_scalar_ty(ty, alias_bases),
+    }
+}
+
 fn is_mir_jit_scalar_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>) -> bool {
     match resolve_alias_ty(ty, alias_bases) {
         TypeExpr::Tuple(elems, _) if elems.is_empty() => true,
+        TypeExpr::Named { name, args, .. }
+            if (name == "Ptr" || name == "MutPtr") && args.len() == 1 =>
+        {
+            is_mir_jit_ptr_elem_ty(&args[0], alias_bases)
+        }
         TypeExpr::Named { name, args, .. } if args.is_empty() => matches!(
             name.as_str(),
             "Int"
@@ -36,6 +48,7 @@ fn is_mir_jit_scalar_ty(ty: &TypeExpr, alias_bases: &BTreeMap<String, TypeExpr>)
                 | "Float"
                 | "Float64"
                 | "Unit"
+                | "CStr"
         ),
         _ => false,
     }
@@ -181,6 +194,11 @@ fn expr_uses_only_mir_jit_types(
         }
         ExprKind::Cast { expr, ty } => {
             let cast_ok = match resolve_alias_ty(ty, alias_bases) {
+                TypeExpr::Named { name, args, .. }
+                    if (name == "Ptr" || name == "MutPtr") && args.len() == 1 =>
+                {
+                    is_mir_jit_ptr_elem_ty(&args[0], alias_bases)
+                }
                 TypeExpr::Named { name, args, .. } if args.is_empty() => matches!(
                     name.as_str(),
                     "Int"
@@ -198,6 +216,7 @@ fn expr_uses_only_mir_jit_types(
                         | "Bool"
                         | "Float"
                         | "Float64"
+                        | "CStr"
                 ),
                 _ => false,
             };
@@ -235,7 +254,9 @@ fn expr_uses_only_mir_jit_types(
                     expr_uses_only_mir_jit_types(eb, records, alias_bases, drop_types)
                 })
         }
-        ExprKind::Block(b) => block_uses_only_mir_jit_types(b, records, alias_bases, drop_types),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            block_uses_only_mir_jit_types(b, records, alias_bases, drop_types)
+        }
         ExprKind::Call { callee, args, .. } => {
             let callee_ok = match &callee.kind {
                 ExprKind::Ident(_) => true,
@@ -382,6 +403,8 @@ pub(super) struct MirJitPlan<'a> {
     pub(super) temp_heap_text_drops_after_inst: BTreeMap<(u32, usize), Vec<MirVal>>,
     inferred_val_ty: BTreeMap<MirVal, MirType>,
     local_scalar_tys: BTreeMap<String, MirType>,
+    /// D-37: Address-taken scalar local slots (`slot -> (width_bytes, signed, is_float)`).
+    pub(super) addr_taken_locals: BTreeMap<String, (u8, bool, bool)>,
 }
 
 impl<'a> MirJitPlan<'a> {
@@ -862,6 +885,29 @@ impl<'a> MirJitPlan<'a> {
                                 changed = true;
                             }
                         }
+                        MirInst::AddrOfLocal { dst, .. } => {
+                            if self.inferred_val_ty.insert(*dst, MirType::Int) != Some(MirType::Int)
+                            {
+                                changed = true;
+                            }
+                        }
+                        MirInst::MemLoad {
+                            dst,
+                            is_float,
+                            is_bool,
+                            ..
+                        } => {
+                            let ty = if *is_bool {
+                                MirType::Bool
+                            } else if *is_float {
+                                MirType::Float
+                            } else {
+                                MirType::Int
+                            };
+                            if self.inferred_val_ty.insert(*dst, ty) != Some(ty) {
+                                changed = true;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -958,6 +1004,49 @@ impl<'a> MirJitPlan<'a> {
                     | MirInst::ConstUnit { .. }
                     | MirInst::RcMove { .. }
                     | MirInst::Trap { .. } => {}
+                    MirInst::AddrOfLocal {
+                        name,
+                        width_bytes,
+                        signed,
+                        is_float,
+                        ..
+                    } => {
+                        if (*is_float && *width_bytes == 4)
+                            || self.local_record_names.contains_key(name)
+                            || self.local_tuple_elem_tys.contains_key(name)
+                            || self.local_enum_names.contains_key(name)
+                            || self.owned_list_locals.contains(name)
+                            || self.owned_text_locals.contains(name)
+                        {
+                            return false;
+                        }
+                        self.addr_taken_locals
+                            .insert(name.clone(), (*width_bytes, *signed, *is_float));
+                    }
+                    MirInst::MemLoad {
+                        ptr,
+                        width_bytes,
+                        is_float,
+                        ..
+                    } => {
+                        if (*is_float && *width_bytes == 4) || self.val_is_aggregate(ptr) {
+                            return false;
+                        }
+                    }
+                    MirInst::MemStore {
+                        ptr,
+                        val,
+                        width_bytes,
+                        is_float,
+                        ..
+                    } => {
+                        if (*is_float && *width_bytes == 4)
+                            || self.val_is_aggregate(ptr)
+                            || self.val_is_aggregate(val)
+                        {
+                            return false;
+                        }
+                    }
                     MirInst::LoadLocal { dst, name, ty, .. } => {
                         let is_scalar = matches!(
                             self.eff_val_ty(*dst, *ty),
@@ -1331,8 +1420,10 @@ impl<'a> MirJitPlan<'a> {
                             }
                             continue;
                         }
-                        if matches!(callee.as_str(), "__mir_to_int" | "__mir_to_float")
-                            && args.len() == 1
+                        if matches!(
+                            callee.as_str(),
+                            "__mir_to_int" | "__mir_to_float" | "float_to_int" | "int_to_float"
+                        ) && args.len() == 1
                         {
                             if self.val_is_aggregate(&args[0]) {
                                 return false;
@@ -1568,6 +1659,7 @@ pub(super) fn try_compile_sync_fn_from_mir(
         temp_heap_text_drops_after_inst: BTreeMap::new(),
         inferred_val_ty: BTreeMap::new(),
         local_scalar_tys: BTreeMap::new(),
+        addr_taken_locals: BTreeMap::new(),
     };
 
     let rpo = plan.compute_rpo_blocks();
@@ -1582,7 +1674,9 @@ pub(super) fn try_compile_sync_fn_from_mir(
     for &bi in &rpo {
         for inst in &mfn.blocks[bi].insts {
             match inst {
-                MirInst::LoadLocal { name, .. } | MirInst::StoreLocal { name, .. } => {
+                MirInst::LoadLocal { name, .. }
+                | MirInst::StoreLocal { name, .. }
+                | MirInst::AddrOfLocal { name, .. } => {
                     all_locals.insert(name.clone());
                 }
                 MirInst::StoreIndex { target, .. } => {
@@ -1617,6 +1711,7 @@ pub(super) fn try_compile_sync_fn_from_mir(
     builder.switch_to_block(entry_clif);
 
     let mut local_vars: BTreeMap<String, Variable> = BTreeMap::new();
+    let mut addr_taken_slots: BTreeMap<String, cranelift_codegen::ir::StackSlot> = BTreeMap::new();
     let mut inout_locals: BTreeSet<String> = BTreeSet::new();
     let mut param_map: BTreeMap<String, usize> = BTreeMap::new();
     for (idx, p) in f.params.iter().enumerate() {
@@ -1627,13 +1722,22 @@ pub(super) fn try_compile_sync_fn_from_mir(
     }
     let zero_init = builder.ins().iconst(types::I64, 0);
     for lname in &all_locals {
-        let var = builder.declare_var(types::I64);
-        if let Some(&pidx) = param_map.get(lname) {
-            let pv = builder.block_params(entry_clif)[pidx];
-            builder.def_var(var, pv);
+        let init_v = if let Some(&pidx) = param_map.get(lname) {
+            builder.block_params(entry_clif)[pidx]
         } else {
-            builder.def_var(var, zero_init);
+            zero_init
+        };
+        if plan.addr_taken_locals.contains_key(lname) && !inout_locals.contains(lname) {
+            let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                8,
+                3,
+            ));
+            builder.ins().stack_store(init_v, ss, 0);
+            addr_taken_slots.insert(lname.clone(), ss);
         }
+        let var = builder.declare_var(types::I64);
+        builder.def_var(var, init_v);
         local_vars.insert(lname.clone(), var);
     }
 
@@ -1650,6 +1754,7 @@ pub(super) fn try_compile_sync_fn_from_mir(
         check_host_errors,
         checked_overflow,
         local_vars,
+        addr_taken_slots,
         inout_locals,
         val_map: BTreeMap::new(),
         live_temp_heap_texts: Vec::new(),

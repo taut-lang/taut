@@ -1,6 +1,6 @@
 //! Built-in function, method, operator, and hashing evaluation helpers for `taut-mir::eval`.
 
-use super::eval::{MirValue, eval_mir_fn_bounded_out, opt_none, opt_some};
+use super::eval::{MirStackMem, MirValue, eval_mir_fn_bounded_out, opt_none, opt_some};
 use crate::MirProgram;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -966,6 +966,7 @@ pub(crate) fn eval_method_call(
     steps_left: &mut usize,
     output: &mut Vec<String>,
     bufs: &mut Vec<Vec<u8>>,
+    stack_mem: &mut MirStackMem,
 ) -> Result<(MirValue, Option<MirValue>), String> {
     match recv {
         MirValue::Map(mut m) => match method {
@@ -1231,7 +1232,7 @@ pub(crate) fn eval_method_call(
             let mut full_args = Vec::with_capacity(args.len() + 1);
             full_args.push(recv);
             full_args.extend(args.iter().cloned());
-            eval_mir_fn_bounded_out(prog, &qname, &full_args, steps_left, output, bufs)
+            eval_mir_fn_bounded_out(prog, &qname, &full_args, steps_left, output, bufs, stack_mem)
         }
         MirValue::Enum { ref enum_name, ref variant, ref fields } => {
             if enum_name == "Option" {
@@ -1309,7 +1310,7 @@ pub(crate) fn eval_method_call(
             let mut full_args = Vec::with_capacity(args.len() + 1);
             full_args.push(recv);
             full_args.extend(args.iter().cloned());
-            eval_mir_fn_bounded_out(prog, &qname, &full_args, steps_left, output, bufs)
+            eval_mir_fn_bounded_out(prog, &qname, &full_args, steps_left, output, bufs, stack_mem)
         }
         MirValue::Int(n) => {
             let (bits, signed) = int_width.unwrap_or((64, true));

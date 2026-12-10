@@ -8,7 +8,7 @@ pub fn run_last_use_move_pass(
     dup_nodes: &BTreeSet<NodeId>,
 ) {
     let n = mf.blocks.len();
-    if n == 0 || has_unsupported_inst(mf) {
+    if n == 0 || has_unsupported_inst(mf) || has_unsafe_mem_inst(mf) {
         mf.last_use_move_nodes.clear();
         return;
     }
@@ -22,7 +22,7 @@ pub fn run_last_use_move_pass(
         let mut killed = BTreeSet::new();
         for inst in &bb.insts {
             match inst {
-                MirInst::LoadLocal { name, .. } => {
+                MirInst::LoadLocal { name, .. } | MirInst::AddrOfLocal { name, .. } => {
                     if !killed.contains(name) {
                         gen_sets[bi].insert(name.clone());
                     }
@@ -77,6 +77,9 @@ pub fn run_last_use_move_pass(
                 }
                 MirInst::StoreIndex { target, .. } => {
                     live.insert(target.clone());
+                }
+                MirInst::AddrOfLocal { name, .. } => {
+                    live.insert(name.clone());
                 }
                 MirInst::LoadLocal { name, is_last_use_move, node_id, .. } => {
                     if !live.contains(name)
@@ -214,7 +217,7 @@ pub fn run_dce_pass(mf: &mut MirFunction) {
 /// FBIP (Functional But In-Place) Drop-Reuse Pairing pass.
 /// Conservatively bails out if `mf` contains any `MirInst::Unsupported` (incomplete MIR).
 pub fn run_fbip_reuse_pass(mf: &mut MirFunction) {
-    if has_unsupported_inst(mf) {
+    if has_unsupported_inst(mf) || has_unsafe_mem_inst(mf) {
         mf.fbip_reuse_pairs.clear();
         return;
     }
@@ -391,6 +394,40 @@ pub fn format_mir(mir: &MirProgram) -> String {
                         out.push_str(&format!("    %{} = mcall %{}.{}({})\n", dst.0, receiver.0, method, av.join(", ")));
                     }
                     MirInst::RcMove { var, .. } => out.push_str(&format!("    rc.move ${}\n", var)),
+                    MirInst::AddrOfLocal { dst, name, is_mut, width_bytes, signed, is_float } => {
+                        let m = if *is_mut { ".mut" } else { "" };
+                        let tag = if *is_float { "f" } else if *signed { "i" } else { "u" };
+                        out.push_str(&format!(
+                            "    %{} = addr_of_local{} ${} ({}{})\n",
+                            dst.0,
+                            m,
+                            name,
+                            tag,
+                            (*width_bytes as u16) * 8
+                        ));
+                    }
+                    MirInst::MemLoad { dst, ptr, width_bytes, signed, is_float, is_bool, volatile } => {
+                        let vol = if *volatile { ".volatile" } else { "" };
+                        let ty = if *is_bool {
+                            "bool".to_string()
+                        } else if *is_float {
+                            format!("f{}", (*width_bytes as u16) * 8)
+                        } else if *signed {
+                            format!("i{}", (*width_bytes as u16) * 8)
+                        } else {
+                            format!("u{}", (*width_bytes as u16) * 8)
+                        };
+                        out.push_str(&format!("    %{} = mem.load{}.{} [%{}]\n", dst.0, vol, ty, ptr.0));
+                    }
+                    MirInst::MemStore { ptr, val, width_bytes, is_float, volatile } => {
+                        let vol = if *volatile { ".volatile" } else { "" };
+                        let ty = if *is_float {
+                            format!("f{}", (*width_bytes as u16) * 8)
+                        } else {
+                            format!("b{}", (*width_bytes as u16) * 8)
+                        };
+                        out.push_str(&format!("    mem.store{}.{} [%{}] = %{}\n", vol, ty, ptr.0, val.0));
+                    }
                     MirInst::Trap { reason } => out.push_str(&format!("    trap {:?}\n", reason)),
                     MirInst::Unsupported { dst, reason } => out.push_str(&format!("    %{} = unsupported {:?}\n", dst.0, reason)),
                 }
@@ -718,6 +755,16 @@ pub fn shadowed_rc_with_unsafe(flag Int) Int {
     }
 }
 
+pub fn shadowed_rc_with_unlowered_await(flag Int) Int {
+    let b = Box { v = 10 }
+    {
+        let b = Box { v = 20 }
+        let y = b
+        let z = await flag
+        b.v + y.v + z
+    }
+}
+
 pub fn shadowed_without_match(a Int) Int {
     let x = a
     {
@@ -782,16 +829,43 @@ pub fn shadowed_without_match(a Int) Int {
             txt
         );
 
-        // 2b. Unlowered `unsafe` block: Unsupported + Fail-Closed empty move/reuse hints!
+        // 2b. D-37: `unsafe` block lowers cleanly without Unsupported; first load (`let y = b`)
+        // MUST NOT move `b$0`, while final load (`b.v`) safely moves `b$0`!
         let f_uns = mir
             .functions
             .iter()
             .find(|f| f.name == "shadowed_rc_with_unsafe")
             .unwrap();
-        assert!(has_unsupported_inst(f_uns));
+        assert!(!has_unsupported_inst(f_uns));
+        let b0_loads: Vec<bool> = f_uns.blocks[0]
+            .insts
+            .iter()
+            .filter_map(|inst| match inst {
+                MirInst::LoadLocal {
+                    name,
+                    is_last_use_move,
+                    ..
+                } if name == "b$0" => Some(*is_last_use_move),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            b0_loads,
+            vec![false, true],
+            "let y = b MUST NOT move b$0 across unsafe block; only final b.v may move:\n{}",
+            txt
+        );
+
+        // 2c. Truly unlowered `await`: Unsupported + Fail-Closed empty move/reuse hints!
+        let f_aw = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "shadowed_rc_with_unlowered_await")
+            .unwrap();
+        assert!(has_unsupported_inst(f_aw));
         assert!(
-            f_uns.last_use_move_nodes.is_empty() && f_uns.fbip_reuse_pairs.is_empty(),
-            "shadowed_rc_with_unsafe must NOT mark move/reuse when MIR contains Unsupported:\n{}",
+            f_aw.last_use_move_nodes.is_empty() && f_aw.fbip_reuse_pairs.is_empty(),
+            "shadowed_rc_with_unlowered_await must NOT mark move/reuse when MIR contains Unsupported:\n{}",
             txt
         );
 
@@ -1107,5 +1181,81 @@ pub fn record_branch_merge(flag Bool) Int {
         // Constant folding folds CastInt on constants cleanly too
         let opt_mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
         verify_mir_program(&opt_mir).expect("optimized Milestone 3 MIR must pass static verifier");
+    }
+
+    #[test]
+    fn d37_typed_memory_pointer_mir_lowering_verify_and_eval() {
+        let src = r#"
+pub fn write_i32_via_ptr(p MutPtr[Int32], v Int32) Unit {
+    unsafe { ptr_write(p, v) }
+}
+
+pub fn ptr_roundtrip() Int {
+    var a Int8 = 10 as Int8
+    let pa = mut_ptr_of(a)
+    unsafe { ptr_write(pa, (-5) as Int8) }
+
+    var b UInt16 = 100 as UInt16
+    let pb = mut_ptr_of(b)
+    unsafe { volatile_write(pb, 60000 as UInt16) }
+    let bv = unsafe { volatile_read(pb) } as Int
+
+    var c Int32 = 1 as Int32
+    write_i32_via_ptr(mut_ptr_of(c), (-12345) as Int32)
+
+    var d Int64 = 0x11223344
+    let pd = mut_ptr_of(d) as MutPtr[UInt8]
+    unsafe { ptr_write(pd, 0xFF as UInt8) }
+    let p1 = __ptr_add(pd, 1, 1)
+    let byte1 = unsafe { ptr_read(p1) } as Int
+
+    var fl Bool = false
+    let pfl = mut_ptr_of(fl)
+    unsafe { ptr_write(pfl, true) }
+    let fl_n = if fl { 1 } else { 0 }
+
+    let null_p = 0 as Ptr[Int64]
+    let null_n = if ptr_is_null(null_p) { 1 } else { 0 }
+
+    (a as Int) + bv + (c as Int) + (d as Int) + byte1 + fl_n + null_n
+}
+
+pub fn oob_ptr_deref() Int {
+    var x Int64 = 7
+    let p = __ptr_add(ptr_of(x), 2, 8)
+    unsafe { ptr_read(p) }
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&mir).expect("D-37 pointer MIR must pass static verifier");
+        let txt = format_mir(&mir);
+
+        let f_rt = mir.functions.iter().find(|f| f.name == "ptr_roundtrip").unwrap();
+        assert!(
+            !has_unsupported_inst(f_rt),
+            "D-37 pointer function must have zero MirInst::Unsupported:\n{}",
+            txt
+        );
+        assert!(
+            has_unsafe_mem_inst(f_rt),
+            "D-37 pointer function must emit canonical AddrOfLocal/MemLoad/MemStore:\n{}",
+            txt
+        );
+        assert!(
+            f_rt.last_use_move_nodes.is_empty() && f_rt.fbip_reuse_pairs.is_empty(),
+            "functions with raw pointer MIR ops must fail-closed on move/reuse hints"
+        );
+
+        let expected: i64 = -5 + 60000 + (-12345) + 0x112233FF + 0x33 + 1 + 1;
+        let res = eval_mir_fn(&mir, "ptr_roundtrip", &[]).expect("MIR eval ptr_roundtrip");
+        assert_eq!(res, MirValue::Int(expected), "MIR:\n{}", txt);
+
+        let oob = eval_mir_fn(&mir, "oob_ptr_deref", &[]);
+        assert!(
+            oob.is_err(),
+            "out-of-bounds redzone pointer read must be caught cleanly by MIR eval, got {:?}",
+            oob
+        );
     }
 }

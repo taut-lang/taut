@@ -302,6 +302,122 @@ pub fn eval_mir_fn_unchecked(
 /// and MIR execution tests).
 /// Evaluates `fn_name` in MIR and returns BOTH the result AND all `print(...)` lines
 /// produced prior to normal return or runtime trap (preserving pre-trap observable stdout parity).
+const MIR_STACK_BASE_ADDR: i64 = 0x1000_0000;
+const MIR_STACK_CELL_STRIDE: i64 = 16;
+
+/// Safe byte-addressable simulated stack memory for D-37 MIR evaluation (`AddrOfLocal`,
+/// `MemLoad`, `MemStore`). Each address-taken local gets an 8-byte little-endian cell
+/// separated by an 8-byte redzone, freed on frame return to catch OOB & dangling derefs
+/// in 100% safe Rust.
+#[derive(Debug, Default)]
+pub(crate) struct MirStackMem {
+    next_addr: i64,
+    cells: BTreeMap<i64, [u8; 8]>,
+}
+
+impl MirStackMem {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_addr: MIR_STACK_BASE_ADDR,
+            cells: BTreeMap::new(),
+        }
+    }
+
+    fn alloc_cell(&mut self) -> i64 {
+        let addr = self.next_addr;
+        self.next_addr = self.next_addr.saturating_add(MIR_STACK_CELL_STRIDE);
+        self.cells.insert(addr, [0u8; 8]);
+        addr
+    }
+
+    fn free_cells(&mut self, addrs: &[i64]) {
+        for a in addrs {
+            self.cells.remove(a);
+        }
+    }
+
+    fn locate_cell(&self, ptr: i64, width: u8) -> Result<(i64, usize), String> {
+        let w = width as usize;
+        if !matches!(w, 1 | 2 | 4 | 8) {
+            return Err(format!("MIR eval: invalid raw memory access width {}", width));
+        }
+        if ptr < MIR_STACK_BASE_ADDR {
+            return Err(format!(
+                "MIR eval: null or invalid raw pointer dereference (addr=0x{:x})",
+                ptr
+            ));
+        }
+        let off = ptr - MIR_STACK_BASE_ADDR;
+        let base = MIR_STACK_BASE_ADDR + (off / MIR_STACK_CELL_STRIDE) * MIR_STACK_CELL_STRIDE;
+        let in_cell = (off % MIR_STACK_CELL_STRIDE) as usize;
+        if in_cell + w > 8 || !self.cells.contains_key(&base) {
+            return Err(format!(
+                "MIR eval: out-of-bounds or dangling raw memory access (addr=0x{:x}, width={})",
+                ptr, width
+            ));
+        }
+        Ok((base, in_cell))
+    }
+
+    fn read_bytes(&self, ptr: i64, width: u8) -> Result<[u8; 8], String> {
+        let (base, in_cell) = self.locate_cell(ptr, width)?;
+        let cell = &self.cells[&base];
+        let mut out = [0u8; 8];
+        let w = width as usize;
+        out[..w].copy_from_slice(&cell[in_cell..in_cell + w]);
+        Ok(out)
+    }
+
+    fn write_bytes(&mut self, ptr: i64, width: u8, bytes: &[u8; 8]) -> Result<(), String> {
+        let (base, in_cell) = self.locate_cell(ptr, width)?;
+        let cell = self.cells.get_mut(&base).unwrap();
+        let w = width as usize;
+        cell[in_cell..in_cell + w].copy_from_slice(&bytes[..w]);
+        Ok(())
+    }
+}
+
+fn encode_scalar_le(val: &MirValue, width: u8, is_float: bool) -> Result<[u8; 8], String> {
+    if is_float && width == 8 {
+        Ok(val.as_f64()?.to_bits().to_le_bytes())
+    } else if is_float && width == 4 {
+        let bits = (val.as_f64()? as f32).to_bits() as u64;
+        Ok(bits.to_le_bytes())
+    } else {
+        Ok(val.as_i64()?.to_le_bytes())
+    }
+}
+
+fn decode_scalar_le(
+    raw: [u8; 8],
+    width: u8,
+    signed: bool,
+    is_float: bool,
+    is_bool: bool,
+) -> Result<MirValue, String> {
+    if is_bool {
+        return Ok(MirValue::Bool(raw[0] != 0));
+    }
+    if is_float && width == 8 {
+        return Ok(MirValue::Float(f64::from_le_bytes(raw)));
+    }
+    if is_float && width == 4 {
+        let f = f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        return Ok(MirValue::Float(f as f64));
+    }
+    let iv = match (width, signed) {
+        (1, true) => (raw[0] as i8) as i64,
+        (1, false) => raw[0] as i64,
+        (2, true) => (u16::from_le_bytes([raw[0], raw[1]]) as i16) as i64,
+        (2, false) => u16::from_le_bytes([raw[0], raw[1]]) as i64,
+        (4, true) => (u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as i32) as i64,
+        (4, false) => u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as i64,
+        (8, _) => i64::from_le_bytes(raw),
+        _ => return Err(format!("MIR eval: unsupported scalar load width {}", width)),
+    };
+    Ok(MirValue::Int(iv))
+}
+
 pub fn eval_mir_fn_with_output_or_err(
     prog: &MirProgram,
     fn_name: &str,
@@ -310,7 +426,16 @@ pub fn eval_mir_fn_with_output_or_err(
     let mut steps_left = 1_000_000usize;
     let mut output = Vec::new();
     let mut bufs: Vec<Vec<u8>> = Vec::new();
-    let res = eval_mir_fn_bounded(prog, fn_name, args, &mut steps_left, &mut output, &mut bufs);
+    let mut stack_mem = MirStackMem::new();
+    let res = eval_mir_fn_bounded(
+        prog,
+        fn_name,
+        args,
+        &mut steps_left,
+        &mut output,
+        &mut bufs,
+        &mut stack_mem,
+    );
     (res, output)
 }
 
@@ -330,8 +455,9 @@ fn eval_mir_fn_bounded(
     steps_left: &mut usize,
     output: &mut Vec<String>,
     bufs: &mut Vec<Vec<u8>>,
+    stack_mem: &mut MirStackMem,
 ) -> Result<MirValue, String> {
-    let (rv, _) = eval_mir_fn_bounded_out(prog, fn_name, args, steps_left, output, bufs)?;
+    let (rv, _) = eval_mir_fn_bounded_out(prog, fn_name, args, steps_left, output, bufs, stack_mem)?;
     Ok(rv)
 }
 
@@ -342,9 +468,10 @@ pub(crate) fn eval_mir_fn_bounded_out(
     steps_left: &mut usize,
     output: &mut Vec<String>,
     bufs: &mut Vec<Vec<u8>>,
+    stack_mem: &mut MirStackMem,
 ) -> Result<(MirValue, Option<MirValue>), String> {
     let (rv, inout_outs) =
-        eval_mir_fn_bounded_inout(prog, fn_name, args, steps_left, output, bufs)?;
+        eval_mir_fn_bounded_inout(prog, fn_name, args, steps_left, output, bufs, stack_mem)?;
     let self_out = inout_outs.into_iter().find(|(i, _)| *i == 0).map(|(_, v)| v);
     Ok((rv, self_out))
 }
@@ -426,15 +553,23 @@ pub(crate) fn eval_mir_fn_bounded_inout(
     steps_left: &mut usize,
     output: &mut Vec<String>,
     bufs: &mut Vec<Vec<u8>>,
+    stack_mem: &mut MirStackMem,
 ) -> Result<(MirValue, Vec<(usize, MirValue)>), String> {
     let mut cur_fn_name = fn_name.to_string();
     let mut cur_args: Vec<MirValue> = args.to_vec();
     let mut locals: BTreeMap<String, MirValue> = BTreeMap::new();
     let mut vals: BTreeMap<MirVal, MirValue> = BTreeMap::new();
+    let mut frame_cells: BTreeMap<String, (i64, u8, bool, bool, bool)> = BTreeMap::new();
+    let mut frame_cell_addrs: Vec<i64> = Vec::new();
     let mut trampolined = false;
     let mut force_unit_return = false;
 
     'trampoline: loop {
+        if !frame_cell_addrs.is_empty() {
+            stack_mem.free_cells(&frame_cell_addrs);
+            frame_cell_addrs.clear();
+            frame_cells.clear();
+        }
         // Handle built-in & canonical stdlib static constructors before looking up MIR functions
         if let Some(res) = try_eval_builtin_call(&cur_fn_name, &cur_args, output, bufs)? {
             let rv = if force_unit_return { MirValue::Unit } else { res };
@@ -448,6 +583,11 @@ pub(crate) fn eval_mir_fn_bounded_inout(
             .ok_or_else(|| format!("MIR function `{}` not found", cur_fn_name))?;
 
         'self_tail: loop {
+            if !frame_cell_addrs.is_empty() {
+                stack_mem.free_cells(&frame_cell_addrs);
+                frame_cell_addrs.clear();
+                frame_cells.clear();
+            }
             if f.params.len() != cur_args.len() {
                 return Err(format!(
                     "MIR function `{}` expects {} arg(s), got {}",
@@ -456,8 +596,34 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                     cur_args.len()
                 ));
             }
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    if let MirInst::AddrOfLocal {
+                        name,
+                        width_bytes,
+                        signed,
+                        is_float,
+                        ..
+                    } = inst
+                    {
+                        if !frame_cells.contains_key(name) {
+                            let is_bool = f.local_types.get(name) == Some(&crate::MirType::Bool);
+                            let addr = stack_mem.alloc_cell();
+                            frame_cell_addrs.push(addr);
+                            frame_cells.insert(
+                                name.clone(),
+                                (addr, *width_bytes, *signed, *is_float, is_bool),
+                            );
+                        }
+                    }
+                }
+            }
             locals.clear();
             for ((pname, _), aval) in f.params.iter().zip(cur_args.drain(..)) {
+                if let Some(&(addr, _w, _s, is_f, _is_b)) = frame_cells.get(pname) {
+                    let enc = encode_scalar_le(&aval, if is_f { _w } else { 8 }, is_f)?;
+                    stack_mem.write_bytes(addr, 8, &enc)?;
+                }
                 locals.insert(pname.clone(), aval);
             }
             vals.clear();
@@ -493,9 +659,16 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                             vals.insert(*dst, MirValue::Unit);
                         }
                         MirInst::LoadLocal { dst, name, .. } => {
-                            let v = locals.get(name).cloned().ok_or_else(|| {
-                                format!("load of uninitialized local `${}` in `{}`", name, f.name)
-                            })?;
+                            let v = if let Some(&(addr, w, signed, is_f, is_b)) =
+                                frame_cells.get(name)
+                            {
+                                let raw = stack_mem.read_bytes(addr, w)?;
+                                decode_scalar_le(raw, w, signed, is_f, is_b)?
+                            } else {
+                                locals.get(name).cloned().ok_or_else(|| {
+                                    format!("load of uninitialized local `${}` in `{}`", name, f.name)
+                                })?
+                            };
                             vals.insert(*dst, v);
                         }
                 MirInst::StoreLocal { name, val } => {
@@ -503,7 +676,51 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .get(val)
                         .cloned()
                         .ok_or_else(|| format!("undefined SSA value %{} in store", val.0))?;
+                    if let Some(&(addr, w, _s, is_f, _is_b)) = frame_cells.get(name) {
+                        let enc = encode_scalar_le(&v, if is_f { w } else { 8 }, is_f)?;
+                        stack_mem.write_bytes(addr, 8, &enc)?;
+                    }
                     locals.insert(name.clone(), v);
+                }
+                MirInst::AddrOfLocal { dst, name, .. } => {
+                    let &(addr, _, _, _, _) = frame_cells.get(name).ok_or_else(|| {
+                        format!("MIR eval: AddrOfLocal `${}` missing stack cell", name)
+                    })?;
+                    vals.insert(*dst, MirValue::Int(addr));
+                }
+                MirInst::MemLoad {
+                    dst,
+                    ptr,
+                    width_bytes,
+                    signed,
+                    is_float,
+                    is_bool,
+                    ..
+                } => {
+                    let p = vals
+                        .get(ptr)
+                        .ok_or_else(|| format!("undefined SSA ptr %{} in MemLoad", ptr.0))?
+                        .as_i64()?;
+                    let raw = stack_mem.read_bytes(p, *width_bytes)?;
+                    let v = decode_scalar_le(raw, *width_bytes, *signed, *is_float, *is_bool)?;
+                    vals.insert(*dst, v);
+                }
+                MirInst::MemStore {
+                    ptr,
+                    val,
+                    width_bytes,
+                    is_float,
+                    ..
+                } => {
+                    let p = vals
+                        .get(ptr)
+                        .ok_or_else(|| format!("undefined SSA ptr %{} in MemStore", ptr.0))?
+                        .as_i64()?;
+                    let v = vals
+                        .get(val)
+                        .ok_or_else(|| format!("undefined SSA val %{} in MemStore", val.0))?;
+                    let enc = encode_scalar_le(v, *width_bytes, *is_float)?;
+                    stack_mem.write_bytes(p, *width_bytes, &enc)?;
                 }
                 MirInst::UnaryOp { dst, op, operand, .. } => {
                     let ov = vals
@@ -625,7 +842,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                             vals.insert(*dst, v);
                         }
                         (t @ MirValue::Record { .. }, key) => {
-                            let (rv, _) = eval_method_call(prog, t, "index", &[key], None, steps_left, output, bufs)?;
+                            let (rv, _) = eval_method_call(prog, t, "index", &[key], None, steps_left, output, bufs, stack_mem)?;
                             vals.insert(*dst, rv);
                         }
                         (t, i) => {
@@ -666,7 +883,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         }
                         (t @ MirValue::Record { .. }, key) => {
                             let (_, updated) =
-                                eval_method_call(prog, t, "index_set", &[key, nv], None, steps_left, output, bufs)?;
+                                eval_method_call(prog, t, "index_set", &[key, nv], None, steps_left, output, bufs, stack_mem)?;
                             if let Some(new_r) = updated {
                                 locals.insert(target.clone(), new_r);
                             }
@@ -814,6 +1031,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         );
                     }
                     let can_trampoline = (trampolined || !fn_has_inout_or_self(f))
+                        && frame_cell_addrs.is_empty()
                         && !f.call_inout_writebacks.contains_key(dst);
                     if can_trampoline
                         && let Some(discard_to_unit) =
@@ -830,13 +1048,18 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         continue 'trampoline;
                     }
                     let (rv, inout_outs) = eval_mir_fn_bounded_inout(
-                        prog, callee, &cargs, steps_left, output, bufs,
+                        prog, callee, &cargs, steps_left, output, bufs, stack_mem,
                     )?;
                     if let Some(wbs) = f.call_inout_writebacks.get(dst) {
                         for (pidx, slot) in wbs {
                             if let Some((_, updated_v)) =
                                 inout_outs.iter().find(|(i, _)| i == pidx)
                             {
+                                if let Some(&(addr, w, _s, is_f, _is_b)) = frame_cells.get(slot) {
+                                    let enc =
+                                        encode_scalar_le(updated_v, if is_f { w } else { 8 }, is_f)?;
+                                    stack_mem.write_bytes(addr, 8, &enc)?;
+                                }
                                 locals.insert(slot.clone(), updated_v.clone());
                             }
                         }
@@ -869,8 +1092,17 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .get(dst)
                         .or_else(|| f.val_int_widths.get(receiver))
                         .copied();
-                    let (ret_val, updated_recv) =
-                        eval_method_call(prog, rv, method, &margs, int_width, steps_left, output, bufs)?;
+                    let (ret_val, updated_recv) = eval_method_call(
+                        prog,
+                        rv,
+                        method,
+                        &margs,
+                        int_width,
+                        steps_left,
+                        output,
+                        bufs,
+                        stack_mem,
+                    )?;
                     if let Some(new_r) = updated_recv {
                         if let Some(slot) = inout_slot {
                             locals.insert(slot.clone(), new_r);
@@ -980,13 +1212,21 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                     rv = MirValue::Unit;
                 }
                 if trampolined {
+                    stack_mem.free_cells(&frame_cell_addrs);
                     return Ok((rv, Vec::new()));
                 }
                 let mut inout_outs = Vec::new();
                 for &pidx in &f.inout_params {
                     if let Some((pname, _)) = f.params.get(pidx) {
-                        if let Some(pv) = locals.get(pname) {
-                            inout_outs.push((pidx, pv.clone()));
+                        let pv = if let Some(&(addr, w, signed, is_f, is_b)) = frame_cells.get(pname)
+                        {
+                            let raw = stack_mem.read_bytes(addr, w)?;
+                            Some(decode_scalar_le(raw, w, signed, is_f, is_b)?)
+                        } else {
+                            locals.get(pname).cloned()
+                        };
+                        if let Some(pv) = pv {
+                            inout_outs.push((pidx, pv));
                         }
                     }
                 }
@@ -997,17 +1237,26 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         }
                     }
                 }
+                stack_mem.free_cells(&frame_cell_addrs);
                 return Ok((rv, inout_outs));
             }
             MirTerminator::Return(None) => {
                 if trampolined {
+                    stack_mem.free_cells(&frame_cell_addrs);
                     return Ok((MirValue::Unit, Vec::new()));
                 }
                 let mut inout_outs = Vec::new();
                 for &pidx in &f.inout_params {
                     if let Some((pname, _)) = f.params.get(pidx) {
-                        if let Some(pv) = locals.get(pname) {
-                            inout_outs.push((pidx, pv.clone()));
+                        let pv = if let Some(&(addr, w, signed, is_f, is_b)) = frame_cells.get(pname)
+                        {
+                            let raw = stack_mem.read_bytes(addr, w)?;
+                            Some(decode_scalar_le(raw, w, signed, is_f, is_b)?)
+                        } else {
+                            locals.get(pname).cloned()
+                        };
+                        if let Some(pv) = pv {
+                            inout_outs.push((pidx, pv));
                         }
                     }
                 }
@@ -1018,6 +1267,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         }
                     }
                 }
+                stack_mem.free_cells(&frame_cell_addrs);
                 return Ok((MirValue::Unit, inout_outs));
             }
             MirTerminator::Unreachable => {

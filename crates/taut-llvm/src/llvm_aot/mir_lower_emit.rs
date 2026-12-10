@@ -175,8 +175,33 @@ impl<'a> MirLlvmLowerer<'a> {
                     let slot = self
                         .local_slots
                         .get(name)
-                        .ok_or_else(|| format!("MIR local `{}` missing slot", name))?;
-                    code.push_str(&format!("  %mv_{} = load i64, ptr {}\n", dst.0, slot));
+                        .ok_or_else(|| format!("MIR local `{}` missing slot", name))?
+                        .clone();
+                    if let Some(&(w @ (1 | 2 | 4), signed, false)) =
+                        self.addr_taken_locals.get(name)
+                    {
+                        let ity = match w {
+                            1 => "i8",
+                            2 => "i16",
+                            _ => "i32",
+                        };
+                        let ld = self.fresh_tmp();
+                        if self.eff_val_ty(*dst, MirType::Any) == MirType::Bool {
+                            let nz = self.fresh_tmp();
+                            code.push_str(&format!(
+                                "  {} = load i8, ptr {}, align 1\n  {} = icmp ne i8 {}, 0\n  %mv_{} = zext i1 {} to i64\n",
+                                ld, slot, nz, ld, dst.0, nz
+                            ));
+                        } else {
+                            let ext = if signed { "sext" } else { "zext" };
+                            code.push_str(&format!(
+                                "  {} = load {}, ptr {}, align 1\n  %mv_{} = {} {} {} to i64\n",
+                                ld, ity, slot, dst.0, ext, ity, ld
+                            ));
+                        }
+                    } else {
+                        code.push_str(&format!("  %mv_{} = load i64, ptr {}\n", dst.0, slot));
+                    }
                 }
                 MirInst::StoreLocal { name, val } => {
                     let slot = self
@@ -185,6 +210,83 @@ impl<'a> MirLlvmLowerer<'a> {
                         .ok_or_else(|| format!("MIR local `{}` missing slot", name))?;
                     let vr = self.val_reg(*val);
                     code.push_str(&format!("  store i64 {}, ptr {}\n", vr, slot));
+                }
+                MirInst::AddrOfLocal { dst, name, .. } => {
+                    let slot = self
+                        .local_slots
+                        .get(name)
+                        .ok_or_else(|| format!("MIR local `{}` missing slot", name))?;
+                    code.push_str(&format!("  %mv_{} = ptrtoint ptr {} to i64\n", dst.0, slot));
+                }
+                MirInst::MemLoad {
+                    dst,
+                    ptr,
+                    width_bytes,
+                    signed,
+                    is_bool,
+                    volatile,
+                    ..
+                } => {
+                    let pr = self.val_reg(*ptr);
+                    let bp = self.fresh_tmp();
+                    let vol = if *volatile { "volatile " } else { "" };
+                    code.push_str(&format!("  {} = inttoptr i64 {} to ptr\n", bp, pr));
+                    if *width_bytes == 8 {
+                        code.push_str(&format!(
+                            "  %mv_{} = load {}i64, ptr {}, align 1\n",
+                            dst.0, vol, bp
+                        ));
+                    } else {
+                        let ity = match *width_bytes {
+                            1 => "i8",
+                            2 => "i16",
+                            _ => "i32",
+                        };
+                        let ld = self.fresh_tmp();
+                        if *is_bool {
+                            let nz = self.fresh_tmp();
+                            code.push_str(&format!(
+                                "  {} = load {}i8, ptr {}, align 1\n  {} = icmp ne i8 {}, 0\n  %mv_{} = zext i1 {} to i64\n",
+                                ld, vol, bp, nz, ld, dst.0, nz
+                            ));
+                        } else {
+                            let ext = if *signed { "sext" } else { "zext" };
+                            code.push_str(&format!(
+                                "  {} = load {}{}, ptr {}, align 1\n  %mv_{} = {} {} {} to i64\n",
+                                ld, vol, ity, bp, dst.0, ext, ity, ld
+                            ));
+                        }
+                    }
+                }
+                MirInst::MemStore {
+                    ptr,
+                    val,
+                    width_bytes,
+                    volatile,
+                    ..
+                } => {
+                    let pr = self.val_reg(*ptr);
+                    let vr = self.val_reg(*val);
+                    let bp = self.fresh_tmp();
+                    let vol = if *volatile { "volatile " } else { "" };
+                    code.push_str(&format!("  {} = inttoptr i64 {} to ptr\n", bp, pr));
+                    if *width_bytes == 8 {
+                        code.push_str(&format!(
+                            "  store {}i64 {}, ptr {}, align 1\n",
+                            vol, vr, bp
+                        ));
+                    } else {
+                        let ity = match *width_bytes {
+                            1 => "i8",
+                            2 => "i16",
+                            _ => "i32",
+                        };
+                        let tr = self.fresh_tmp();
+                        code.push_str(&format!(
+                            "  {} = trunc i64 {} to {}\n  store {}{} {}, ptr {}, align 1\n",
+                            tr, vr, ity, vol, ity, tr, bp
+                        ));
+                    }
                 }
                 MirInst::UnaryOp {
                     dst,
@@ -1054,9 +1156,11 @@ impl<'a> MirLlvmLowerer<'a> {
             }
             return Ok(());
         }
-        if callee == "__mir_to_int" && args.len() == 1 {
+        if matches!(callee, "__mir_to_int" | "float_to_int") && args.len() == 1 {
             let ar = self.val_reg(args[0]);
-            if self.eff_val_ty(args[0], MirType::Any) == MirType::Float {
+            if callee == "float_to_int"
+                || self.eff_val_ty(args[0], MirType::Any) == MirType::Float
+            {
                 let dv = self.fresh_tmp();
                 code.push_str(&format!(
                     "  {} = bitcast i64 {} to double\n  %mv_{} = fptosi double {} to i64\n",
@@ -1067,9 +1171,11 @@ impl<'a> MirLlvmLowerer<'a> {
             }
             return Ok(());
         }
-        if callee == "__mir_to_float" && args.len() == 1 {
+        if matches!(callee, "__mir_to_float" | "int_to_float") && args.len() == 1 {
             let ar = self.val_reg(args[0]);
-            if self.eff_val_ty(args[0], MirType::Any) == MirType::Float {
+            if callee != "int_to_float"
+                && self.eff_val_ty(args[0], MirType::Any) == MirType::Float
+            {
                 code.push_str(&format!("  %mv_{} = add i64 {}, 0\n", dst.0, ar));
             } else {
                 let dv = self.fresh_tmp();

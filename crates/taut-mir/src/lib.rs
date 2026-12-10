@@ -176,6 +176,38 @@ pub enum MirInst {
         inout_field: Option<(String, String)>,
     },
     RcMove { var: String, node_id: NodeId },
+    /// D-37: Takes the raw memory address of an addressable scalar/pointer local slot
+    /// (`Ptr.of(x)` / `MutPtr.of(x)`). Marks `name` as address-taken across all backends so
+    /// stack-slot backing and narrow read/write aliasing are identical across MIR eval,
+    /// Cranelift JIT, LLVM AOT, Wasm32, and Kova.
+    AddrOfLocal {
+        dst: MirVal,
+        name: String,
+        is_mut: bool,
+        width_bytes: u8,
+        signed: bool,
+        is_float: bool,
+    },
+    /// D-37: Explicit width-typed raw memory load (`p.read()` / `p.read_volatile()`).
+    /// Encodes exact pointee byte width (`1 | 2 | 4 | 8`), signedness, float/bool tag,
+    /// and volatility directly in MIR.
+    MemLoad {
+        dst: MirVal,
+        ptr: MirVal,
+        width_bytes: u8,
+        signed: bool,
+        is_float: bool,
+        is_bool: bool,
+        volatile: bool,
+    },
+    /// D-37: Explicit width-typed raw memory store (`p.write(v)` / `p.write_volatile(v)`).
+    MemStore {
+        ptr: MirVal,
+        val: MirVal,
+        width_bytes: u8,
+        is_float: bool,
+        volatile: bool,
+    },
     /// Runtime trap instruction (e.g. unreachable exhaustive-match fallthrough).
     /// Unlike `Unsupported`, `Trap` is a valid lowered MIR operation handled uniformly
     /// by MIR optimization passes, `mir_verify`, reference eval, LLVM, Wasm32, and JIT.
@@ -370,7 +402,8 @@ fn resolve_mir_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> MirT
         match cur {
             TypeExpr::Named { name, .. } => match name.as_str() {
                 "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16"
-                | "UInt32" | "UInt64" | "USize" | "Byte" | "CInt" | "CUInt" | "CSize" => {
+                | "UInt32" | "UInt64" | "USize" | "Byte" | "CInt" | "CUInt" | "CSize"
+                | "Ptr" | "MutPtr" | "CStr" => {
                     return MirType::Int;
                 }
                 "Bool" => return MirType::Bool,
@@ -405,6 +438,22 @@ pub fn has_unsupported_inst(mf: &MirFunction) -> bool {
     mf.blocks
         .iter()
         .any(|bb| bb.insts.iter().any(|inst| matches!(inst, MirInst::Unsupported { .. })))
+}
+
+/// Returns `true` if `mf` contains any raw-pointer/memory MIR instruction (`AddrOfLocal`,
+/// `MemLoad`, `MemStore`). Optimization passes that assume non-aliasing locals (e.g.
+/// last-use RC moves and FBIP heap-slot reuse) conservatively bail out when this is true.
+pub fn has_unsafe_mem_inst(mf: &MirFunction) -> bool {
+    mf.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|inst| {
+            matches!(
+                inst,
+                MirInst::AddrOfLocal { .. }
+                    | MirInst::MemLoad { .. }
+                    | MirInst::MemStore { .. }
+            )
+        })
+    })
 }
 
 /// Static upfront eligibility check for executing `entry_fn` via `taut-mir` (`eval_mir_fn`).
@@ -678,6 +727,7 @@ fn lower_program_core(
         }
     }
     let mut known_records: BTreeSet<String> = BTreeSet::new();
+    let mut c_value_records: BTreeSet<String> = BTreeSet::new();
     let mut record_field_types: BTreeMap<(String, String), MirType> = BTreeMap::new();
     let mut record_field_int_specs: BTreeMap<(String, String), (u8, bool)> = BTreeMap::new();
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
@@ -741,6 +791,13 @@ fn lower_program_core(
         match item {
             Item::Record(r) => {
                 known_type_names.insert(r.name.clone());
+                let is_c_layout = r.attrs.iter().any(|a| {
+                    matches!(a.name.as_str(), "ffi.repr" | "ffi.packed" | "ffi.align")
+                        || a.name == "repr"
+                });
+                if is_c_layout {
+                    c_value_records.insert(r.name.clone());
+                }
                 if r.type_params.is_empty() {
                     known_records.insert(r.name.clone());
                     for fl in &r.fields {
@@ -1018,6 +1075,7 @@ fn lower_program_core(
             &aliases,
             &refined_aliases,
             &known_records,
+            &c_value_records,
             &record_field_types,
             &record_field_int_specs,
             &fn_ret_types,

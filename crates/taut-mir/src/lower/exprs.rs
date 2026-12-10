@@ -845,6 +845,11 @@ impl<'a> FnLowerer<'a> {
                 }
 
                 // 4. Plain free function / builtin call
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    if let Some(v) = self.try_lower_typed_mem_builtin(fname, args)? {
+                        return Some(v);
+                    }
+                }
                 let mut avs = Vec::with_capacity(args.len() + 1);
                 let mut arg_tys = Vec::with_capacity(args.len());
                 let raw_ident = match &callee.kind {
@@ -1037,6 +1042,15 @@ impl<'a> FnLowerer<'a> {
                         };
                     }
                     if let Some(first) = arm_vals.first() {
+                        if let Some(at) = self.val_ast_types.get(first).cloned() {
+                            if arm_vals.iter().all(|v| {
+                                self.val_ast_types
+                                    .get(v)
+                                    .is_some_and(|ot| ot.display_name() == at.display_name())
+                            }) {
+                                self.val_ast_types.insert(merge_param, at);
+                            }
+                        }
                         if let Some(rn) = self.val_records.get(first).cloned() {
                             if arm_vals.iter().all(|v| self.val_records.get(v) == Some(&rn)) {
                                 self.val_records.insert(merge_param, rn);
@@ -1321,6 +1335,15 @@ impl<'a> FnLowerer<'a> {
                         };
                     }
                     if let Some(first) = arm_vals.first() {
+                        if let Some(at) = self.val_ast_types.get(first).cloned() {
+                            if arm_vals.iter().all(|v| {
+                                self.val_ast_types
+                                    .get(v)
+                                    .is_some_and(|ot| ot.display_name() == at.display_name())
+                            }) {
+                                self.val_ast_types.insert(merge_param, at);
+                            }
+                        }
                         if let Some(rn) = self.val_records.get(first).cloned() {
                             if arm_vals.iter().all(|v| self.val_records.get(v) == Some(&rn)) {
                                 self.val_records.insert(merge_param, rn);
@@ -1465,13 +1488,13 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some(unwrapped)
             }
-            ExprKind::Block(b) => self.lower_block(b),
-            ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.lower_block(b),
+            ExprKind::Comptime(b) => {
                 let _ = self.lower_block(b)?;
                 let d = self.fresh_val(MirType::Any);
                 self.emit(MirInst::Unsupported {
                     dst: d,
-                    reason: "`unsafe`/`comptime` block not lowered in MIR Milestone 1".into(),
+                    reason: "`comptime` block not lowered in MIR Milestone 1".into(),
                 });
                 Some(d)
             }
@@ -1683,7 +1706,23 @@ impl<'a> FnLowerer<'a> {
     pub(crate) fn lower_cast_expr(&mut self, inner: &Expr, ty: &TypeExpr) -> Option<MirVal> {
         let v = self.lower_expr(inner, None)?;
         let src_ty = self.val_ty(v);
-        let dst_name = ty.display_name();
+        let resolved_dst_ty = self.resolve_alias_ast(ty);
+        let dst_name = resolved_dst_ty.display_name();
+        if let TypeExpr::Named { name, .. } = &resolved_dst_ty
+            && matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr")
+            && matches!(src_ty, MirType::Int | MirType::Any)
+        {
+            let d = self.fresh_val(MirType::Int);
+            self.val_ast_types.insert(d, resolved_dst_ty);
+            self.val_int_specs.insert(d, (64, false));
+            self.emit(MirInst::CastInt {
+                dst: d,
+                operand: v,
+                bits: 64,
+                signed: false,
+            });
+            return Some(d);
+        }
         if src_ty == MirType::Int {
             if let Some((bits, signed)) =
                 resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
@@ -1926,5 +1965,348 @@ impl<'a> FnLowerer<'a> {
         Some(d)
     }
 
+    pub(crate) fn resolve_alias_ast(&self, ty: &TypeExpr) -> TypeExpr {
+        let mut cur = ty;
+        let mut seen = BTreeSet::new();
+        for _ in 0..16 {
+            if let TypeExpr::Named { name, args, .. } = cur
+                && args.is_empty()
+                && seen.insert(name.clone())
+                && let Some(base) = self.aliases.get(name)
+            {
+                cur = base;
+                continue;
+            }
+            break;
+        }
+        cur.clone()
+    }
 
+    fn resolve_mem_scalar_spec(&self, ty: &TypeExpr) -> Option<(u8, bool, bool, bool, MirType)> {
+        let resolved = self.resolve_alias_ast(ty);
+        match resolved {
+            TypeExpr::Named { name, args, .. } => match name.as_str() {
+                "Int8" if args.is_empty() => Some((1, true, false, false, MirType::Int)),
+                "UInt8" | "Byte" if args.is_empty() => Some((1, false, false, false, MirType::Int)),
+                "Bool" if args.is_empty() => Some((1, false, false, true, MirType::Bool)),
+                "Int16" if args.is_empty() => Some((2, true, false, false, MirType::Int)),
+                "UInt16" if args.is_empty() => Some((2, false, false, false, MirType::Int)),
+                "Int32" | "CInt" if args.is_empty() => Some((4, true, false, false, MirType::Int)),
+                "UInt32" | "CUInt" if args.is_empty() => Some((4, false, false, false, MirType::Int)),
+                "Float32" if args.is_empty() => Some((4, false, true, false, MirType::Float)),
+                "Int" | "Int64" | "ISize" if args.is_empty() => Some((8, true, false, false, MirType::Int)),
+                "UInt64" | "USize" | "CSize" if args.is_empty() => {
+                    Some((8, false, false, false, MirType::Int))
+                }
+                "Float" | "Float64" if args.is_empty() => Some((8, false, true, false, MirType::Float)),
+                "Ptr" | "MutPtr" | "CStr" => Some((8, false, false, false, MirType::Int)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn is_c_or_buf_ast(&self, ty: &TypeExpr) -> bool {
+        let resolved = self.resolve_alias_ast(ty);
+        match resolved {
+            TypeExpr::Named { name, .. } => {
+                matches!(name.as_str(), "Bytes" | "Text" | "String")
+                    || self.c_value_records.contains(&name)
+            }
+            _ => false,
+        }
+    }
+
+    fn extract_pointee_ty(&self, ty: &TypeExpr) -> Option<TypeExpr> {
+        let resolved = self.resolve_alias_ast(ty);
+        match resolved {
+            TypeExpr::Named { name, args, .. }
+                if (name == "Ptr" || name == "MutPtr") && args.len() == 1 =>
+            {
+                Some(args[0].clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn int_spec_to_ast(spec: (u8, bool)) -> TypeExpr {
+        let name = match spec {
+            (8, true) => "Int8",
+            (8, false) => "UInt8",
+            (16, true) => "Int16",
+            (16, false) => "UInt16",
+            (32, true) => "Int32",
+            (32, false) => "UInt32",
+            (64, false) => "UInt64",
+            _ => "Int64",
+        };
+        TypeExpr::Named {
+            name: name.into(),
+            version: None,
+            args: Vec::new(),
+            span: Span::default(),
+        }
+    }
+
+    fn infer_scalar_slot_ast(&self, slot: &str) -> Option<TypeExpr> {
+        if let Some(at) = self.local_ast_types.get(slot) {
+            if self.is_c_or_buf_ast(at) {
+                return None;
+            }
+            return Some(at.clone());
+        }
+        if self.local_records.contains_key(slot) {
+            return None;
+        }
+        if let Some(&spec) = self.local_int_specs.get(slot) {
+            return Some(Self::int_spec_to_ast(spec));
+        }
+        match self.local_types.get(slot).copied() {
+            Some(MirType::Int) => Some(Self::int_spec_to_ast((64, true))),
+            Some(MirType::Bool) => Some(TypeExpr::Named {
+                name: "Bool".into(),
+                version: None,
+                args: Vec::new(),
+                span: Span::default(),
+            }),
+            Some(MirType::Float) => Some(TypeExpr::Named {
+                name: "Float64".into(),
+                version: None,
+                args: Vec::new(),
+                span: Span::default(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn infer_scalar_val_ast(&self, v: MirVal) -> Option<TypeExpr> {
+        if let Some(at) = self.val_ast_types.get(&v) {
+            if self.is_c_or_buf_ast(at) {
+                return None;
+            }
+            return Some(at.clone());
+        }
+        if self.val_records.contains_key(&v) {
+            return None;
+        }
+        if let Some(&spec) = self.val_int_specs.get(&v) {
+            return Some(Self::int_spec_to_ast(spec));
+        }
+        match self.val_ty(v) {
+            MirType::Int => Some(Self::int_spec_to_ast((64, true))),
+            MirType::Bool => Some(TypeExpr::Named {
+                name: "Bool".into(),
+                version: None,
+                args: Vec::new(),
+                span: Span::default(),
+            }),
+            MirType::Float => Some(TypeExpr::Named {
+                name: "Float64".into(),
+                version: None,
+                args: Vec::new(),
+                span: Span::default(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// D-37: Lowers typed raw pointer & memory primitives (`ptr_of`, `mut_ptr_of`,
+    /// `ptr_read`, `volatile_read`, `ptr_write`, `volatile_write`, `ptr_is_null`,
+    /// `__ptr_add`) into canonical width-typed MIR instructions.
+    ///
+    /// Returns:
+    /// - `None` if an operand terminated control flow (early return),
+    /// - `Some(Some(val))` if handled as canonical D-37 MIR,
+    /// - `Some(None)` if not a typed-scalar memory op (fall through to generic `MirInst::Call`,
+    ///   e.g. `@ffi.repr(C)` struct / `Bytes` / `Text` buffer pointers).
+    fn try_lower_typed_mem_builtin(
+        &mut self,
+        fname: &str,
+        args: &[CallArg],
+    ) -> Option<Option<MirVal>> {
+        if fname == "ptr_is_null" && args.len() == 1 {
+            let p = self.lower_expr(&args[0].value, None)?;
+            let z = self.fresh_val(MirType::Int);
+            self.emit(MirInst::ConstInt { dst: z, val: 0 });
+            let d = self.fresh_val(MirType::Bool);
+            self.emit(MirInst::BinOp {
+                dst: d,
+                op: "Eq".into(),
+                lhs: p,
+                rhs: z,
+                ty: MirType::Bool,
+                proved_no_overflow: true,
+            });
+            return Some(Some(d));
+        }
+        if fname == "__ptr_add" && args.len() == 3 {
+            let p = self.lower_expr(&args[0].value, None)?;
+            let n = self.lower_expr(&args[1].value, None)?;
+            let sz = self.lower_expr(&args[2].value, None)?;
+            let off = self.fresh_val(MirType::Int);
+            self.emit(MirInst::Call {
+                dst: off,
+                callee: "wrapping_mul".into(),
+                args: vec![n, sz],
+                ty: MirType::Int,
+            });
+            let d = self.fresh_val(MirType::Int);
+            if let Some(pat) = self.val_ast_types.get(&p).cloned() {
+                self.val_ast_types.insert(d, pat);
+            }
+            self.emit(MirInst::Call {
+                dst: d,
+                callee: "wrapping_add".into(),
+                args: vec![p, off],
+                ty: MirType::Int,
+            });
+            return Some(Some(d));
+        }
+        if (fname == "ptr_of" || fname == "mut_ptr_of") && args.len() == 1 {
+            let is_mut = fname == "mut_ptr_of";
+            let arg = &args[0].value;
+            if let ExprKind::Ident(vname) = &arg.kind
+                && self.var_map.contains_key(vname)
+            {
+                let slot = self.resolve_slot(vname);
+                if let Some(elem_ast) = self.infer_scalar_slot_ast(&slot)
+                    && let Some((w, signed, is_float, _is_bool, _mty)) =
+                        self.resolve_mem_scalar_spec(&elem_ast)
+                {
+                    self.non_movable.insert(slot.clone());
+                    let d = self.fresh_val(MirType::Int);
+                    self.val_int_specs.insert(d, (64, false));
+                    self.val_ast_types.insert(
+                        d,
+                        TypeExpr::Named {
+                            name: if is_mut { "MutPtr" } else { "Ptr" }.into(),
+                            version: None,
+                            args: vec![elem_ast],
+                            span: Span::default(),
+                        },
+                    );
+                    self.emit(MirInst::AddrOfLocal {
+                        dst: d,
+                        name: slot,
+                        is_mut,
+                        width_bytes: w,
+                        signed,
+                        is_float,
+                    });
+                    return Some(Some(d));
+                }
+                return Some(None);
+            }
+            // Non-ident scalar rvalue (e.g. `Ptr.of(42)` or `Ptr.of(CONST_X)`):
+            // materialize into an anonymous stack slot only if it's a scalar/ptr value.
+            let v = self.lower_expr(arg, None)?;
+            if let Some(elem_ast) = self.infer_scalar_val_ast(v)
+                && let Some((w, signed, is_float, _is_bool, mty)) =
+                    self.resolve_mem_scalar_spec(&elem_ast)
+            {
+                let tmp = self.alloc_local_slot("__ptrof_tmp", mty);
+                self.non_movable.insert(tmp.clone());
+                self.local_ast_types.insert(tmp.clone(), elem_ast.clone());
+                if !is_float && mty == MirType::Int {
+                    self.local_int_specs.insert(tmp.clone(), (w * 8, signed));
+                }
+                self.emit(MirInst::StoreLocal {
+                    name: tmp.clone(),
+                    val: v,
+                });
+                let d = self.fresh_val(MirType::Int);
+                self.val_int_specs.insert(d, (64, false));
+                self.val_ast_types.insert(
+                    d,
+                    TypeExpr::Named {
+                        name: if is_mut { "MutPtr" } else { "Ptr" }.into(),
+                        version: None,
+                        args: vec![elem_ast],
+                        span: Span::default(),
+                    },
+                );
+                self.emit(MirInst::AddrOfLocal {
+                    dst: d,
+                    name: tmp,
+                    is_mut,
+                    width_bytes: w,
+                    signed,
+                    is_float,
+                });
+                return Some(Some(d));
+            }
+            // Buffer/cstruct rvalue: emit Call with already-lowered `v` so we don't lower `arg` twice!
+            let d = self.fresh_val(MirType::Int);
+            self.emit(MirInst::Call {
+                dst: d,
+                callee: fname.to_string(),
+                args: vec![v],
+                ty: MirType::Int,
+            });
+            return Some(Some(d));
+        }
+        if (fname == "ptr_read" || fname == "volatile_read") && args.len() == 1 {
+            let pv = self.lower_expr(&args[0].value, None)?;
+            if let Some(pat) = self.val_ast_types.get(&pv).cloned()
+                && let Some(elem_ty) = self.extract_pointee_ty(&pat)
+                && let Some((w, signed, is_float, is_bool, mty)) =
+                    self.resolve_mem_scalar_spec(&elem_ty)
+            {
+                let d = self.fresh_val(mty);
+                self.val_ast_types.insert(d, elem_ty);
+                if mty == MirType::Int {
+                    self.val_int_specs.insert(d, (w * 8, signed));
+                }
+                self.emit(MirInst::MemLoad {
+                    dst: d,
+                    ptr: pv,
+                    width_bytes: w,
+                    signed,
+                    is_float,
+                    is_bool,
+                    volatile: fname == "volatile_read",
+                });
+                return Some(Some(d));
+            }
+            let d = self.fresh_val(MirType::Any);
+            self.emit(MirInst::Call {
+                dst: d,
+                callee: fname.to_string(),
+                args: vec![pv],
+                ty: MirType::Any,
+            });
+            return Some(Some(d));
+        }
+        if (fname == "ptr_write" || fname == "volatile_write") && args.len() == 2 {
+            let pv = self.lower_expr(&args[0].value, None)?;
+            let vv = self.lower_expr(&args[1].value, None)?;
+            let elem_ty = self
+                .val_ast_types
+                .get(&pv)
+                .and_then(|pat| self.extract_pointee_ty(pat))
+                .or_else(|| self.infer_scalar_val_ast(vv));
+            if let Some(et) = elem_ty
+                && let Some((w, _signed, is_float, _is_bool, _mty)) =
+                    self.resolve_mem_scalar_spec(&et)
+            {
+                self.emit(MirInst::MemStore {
+                    ptr: pv,
+                    val: vv,
+                    width_bytes: w,
+                    is_float,
+                    volatile: fname == "volatile_write",
+                });
+                return Some(Some(self.emit_unit()));
+            }
+            let d = self.fresh_val(MirType::Unit);
+            self.emit(MirInst::Call {
+                dst: d,
+                callee: fname.to_string(),
+                args: vec![pv, vv],
+                ty: MirType::Unit,
+            });
+            return Some(Some(d));
+        }
+        Some(None)
+    }
 }
