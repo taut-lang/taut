@@ -892,6 +892,64 @@ impl<'a> LlvmFnGen<'a> {
                         }
                         return Err("`c_fn_ptr` requires a top-level function identifier".into());
                     }
+                    if (fname == "c_call_ptr" || fname == "c_call_ptr_pair") && !args.is_empty() {
+                        let mut lowered_args = Vec::with_capacity(args.len());
+                        let mut temps = Vec::new();
+                        for a in args {
+                            self.temp_rc_scopes.push(temps);
+                            let mut atemps = Vec::new();
+                            let v = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                            temps = self.temp_rc_scopes.pop().unwrap();
+                            temps.extend(atemps);
+                            if self.terminated {
+                                return Ok("0".into());
+                            }
+                            lowered_args.push(v);
+                        }
+                        let fp_ptr = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = inttoptr i64 {} to ptr\n",
+                            fp_ptr, lowered_args[0]
+                        ));
+                        let call_arg_list: Vec<String> = lowered_args[1..]
+                            .iter()
+                            .map(|v| format!("i64 {}", v))
+                            .collect();
+                        if fname == "c_call_ptr" {
+                            let res = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = call i64 {}({})\n",
+                                res,
+                                fp_ptr,
+                                call_arg_list.join(", ")
+                            ));
+                            self.flush_temps(&temps);
+                            return Ok(res);
+                        } else {
+                            let pair = self.fresh_tmp();
+                            let r0 = self.fresh_tmp();
+                            let r1 = self.fresh_tmp();
+                            let tup = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = call {{ i64, i64 }} {}({})\n  {} = extractvalue {{ i64, i64 }} {}, 0\n  {} = extractvalue {{ i64, i64 }} {}, 1\n  {} = call i64 @taut_rc_alloc(i64 {}, i64 2)\n  call void @__tn_list_set_prim_unchecked(i64 {}, i64 0, i64 {})\n  call void @__tn_list_set_prim_unchecked(i64 {}, i64 1, i64 {})\n",
+                                pair,
+                                fp_ptr,
+                                call_arg_list.join(", "),
+                                r0,
+                                pair,
+                                r1,
+                                pair,
+                                tup,
+                                TAG_TUPLE,
+                                tup,
+                                r0,
+                                tup,
+                                r1
+                            ));
+                            self.flush_temps(&temps);
+                            return Ok(tup);
+                        }
+                    }
                     if fname == "static_addr" && args.len() == 1 {
                         if let ExprKind::Ident(target) = &args[0].value.kind
                             && let Some((gsym, _, _, _)) = self.static_globals.get(target)

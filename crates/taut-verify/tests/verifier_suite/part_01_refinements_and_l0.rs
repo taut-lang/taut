@@ -1277,6 +1277,59 @@ pub fn bad_systems() Int {
         );
     }
 
+    #[test]
+    fn c_call_ptr_unsafe_firewall_arity_and_type_checks() {
+        let ok_src = r#"
+fn f0() Int { 7 }
+fn f2(a Int, b Int) Int { a + b }
+pub fn main() Int {
+    let p0 = c_fn_ptr(f0)
+    let p2 = c_fn_ptr(f2) as Int
+    let a = unsafe { c_call_ptr(p0) }
+    let b = unsafe { c_call_ptr(p2, 19, 23) }
+    let (r0, r1) = unsafe { c_call_ptr_pair(p2, 10, 20) }
+    a + b + r0 + r1
+}
+"#;
+        let ok_rep = check_program(&parse(ok_src).unwrap());
+        assert!(ok_rep.ok, "valid c_call_ptr must pass: {:?}", ok_rep.diagnostics);
+
+        let bad_src = r#"
+fn f0() Int { 1 }
+pure fn bad_pure(p Int) Int {
+    unsafe { c_call_ptr(p) }
+}
+pub fn bad_calls() Int {
+    let fp = c_fn_ptr(f0)
+    let a = c_call_ptr(fp)
+    let (x, y) = c_call_ptr_pair(fp)
+    let b = unsafe { c_call_ptr() }
+    let c = unsafe { c_call_ptr("not_a_ptr", 1) }
+    let d = unsafe { c_call_ptr(fp, "bad_arg") }
+    let e = unsafe { c_call_ptr(fp, 1, 2, 3, 4, 5, 6, 7, 8, 9) }
+    a + x + y + b + c + d + e
+}
+"#;
+        let bad_rep = check_program(&parse(bad_src).unwrap());
+        assert!(!bad_rep.ok);
+        let codes: Vec<&str> = bad_rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(
+            codes.iter().filter(|&&c| c == "E0800").count() >= 2,
+            "expected >=2 E0800 for c_call_ptr / c_call_ptr_pair outside unsafe, got {:?}",
+            bad_rep.diagnostics
+        );
+        assert!(
+            codes.iter().filter(|&&c| c == "E0202").count() >= 2,
+            "expected >=2 E0202 for 0-arg and 10-arg c_call_ptr, got {:?}",
+            bad_rep.diagnostics
+        );
+        assert!(
+            codes.iter().filter(|&&c| c == "E0205").count() >= 2,
+            "expected >=2 E0205 for non-pointer fn_ptr & Text arg, got {:?}",
+            bad_rep.diagnostics
+        );
+    }
+
 
     #[test]
     fn enforces_package_visibility_test_isolation_and_thread_send() {

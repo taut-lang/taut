@@ -956,6 +956,15 @@ impl LowerCtx {
                     if fname == "c_fn_ptr" && args.len() == 1 {
                         return generic_ty("Ptr", vec![named_ty("CVoid")]);
                     }
+                    if fname == "c_call_ptr" {
+                        return named_ty("Int");
+                    }
+                    if fname == "c_call_ptr_pair" {
+                        return TypeExpr::Tuple(
+                            vec![named_ty("Int"), named_ty("Int")],
+                            Span::default(),
+                        );
+                    }
                     if fname == "mutex_get" && args.len() == 1 {
                         if let TypeExpr::Named { name, args: ma, .. } =
                             self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))

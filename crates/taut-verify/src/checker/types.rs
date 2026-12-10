@@ -808,6 +808,15 @@ impl CheckerCtx {
                         }
                         return named_ty("Any");
                     }
+                    if fname == "c_call_ptr" {
+                        return named_ty("Int");
+                    }
+                    if fname == "c_call_ptr_pair" {
+                        return TypeExpr::Tuple(
+                            vec![named_ty("Int"), named_ty("Int")],
+                            Span::default(),
+                        );
+                    }
                     if fname == "static_addr" && args.len() == 1 {
                         if let ExprKind::Ident(sn) = &args[0].value.kind
                             && let Some((cdecl, _, _)) = self.consts.get(sn)

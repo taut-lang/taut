@@ -858,6 +858,126 @@ pub fn main() Int {
     );
 }
 
+#[test]
+fn c_call_ptr_native_indirect_jit_and_aot_parity() {
+    let src = r#"
+fn k0() Int { 11 }
+fn k1(a Int) Int { a * 3 }
+fn k2(a Int, b Int) Int { a + b }
+fn k3(a Int, b Int, c Int) Int { a * 100 + b * 10 + c }
+fn k4_ptr(p Ptr[Int32], mul Int, add Int, bias Int) Int {
+    let v = unsafe { ptr_read(p) as Int }
+    v * mul + add + bias
+}
+
+pub fn main() Int {
+    var x Int32 = 7 as Int32
+    let p0 = c_fn_ptr(k0)
+    let p1 = c_fn_ptr(k1) as Int
+    let p2 = c_fn_ptr(k2)
+    let p3 = c_fn_ptr(k3) as Int
+    let p4 = c_fn_ptr(k4_ptr)
+    let r0 = unsafe { c_call_ptr(p0) }
+    let r1 = unsafe { c_call_ptr(p1, 14) }
+    let r2 = unsafe { c_call_ptr(p2, 19, 23) }
+    let r3 = unsafe { c_call_ptr(p3, 1, 2, 3) }
+    let r4 = unsafe { c_call_ptr(p4, ptr_of(x), 5, 4, 1) }
+    r0 + r1 + r2 + r3 + r4
+}
+"#;
+    let expected = 11 + 42 + 42 + 123 + 40;
+    let prog = taut_syntax::parse(src).expect("parse c_call_ptr");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "c_call_ptr verify failed: {:?}", rep.diagnostics);
+
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_rt::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile c_call_ptr");
+        assert_eq!(jit.call_0("main").unwrap(), expected);
+        let stats = taut_rt::perceus::snapshot_stats();
+        assert_eq!(stats.live_objects, 0, "JIT c_call_ptr leaked: {:?}", stats);
+    }
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_c_call_ptr_{}", pid));
+    let mut opts = BuildOptions { opt_level: "O2".into(), ..Default::default() };
+    opts.apply_verified_mir(&rep.mir);
+    let (_, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("AOT c_call_ptr");
+    let _ = fs::remove_file(&bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success()
+            && out.contains(&format!("main() => {}", expected))
+            && (!out.contains("live_objects=") || out.contains("live_objects=0")),
+        "AOT c_call_ptr mismatch: status={:?} stdout={} stderr={}",
+        run.status, out, String::from_utf8_lossy(&run.stderr)
+    );
+
+    #[cfg(not(windows))]
+    {
+        #[repr(C)]
+        struct TestPair { r0: i64, r1: i64 }
+        extern "C" fn rust_add_sub_pair(a: i64, b: i64) -> TestPair {
+            TestPair { r0: a + b, r1: a - b }
+        }
+        let fp_addr = rust_add_sub_pair as *const () as usize as i64;
+        let jit_psrc = format!(
+            "pub fn main() Int {{\n    let (s, d) = unsafe {{ c_call_ptr_pair({}, 50, 8) }}\n    s * 100 + d\n}}\n",
+            fp_addr
+        );
+        let jit_pprog = taut_syntax::parse(&jit_psrc).expect("parse jit pair");
+        let jit_prep = taut_verify::check_program(&jit_pprog);
+        assert!(jit_prep.ok, "jit pair verify failed: {:?}", jit_prep.diagnostics);
+        {
+            let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            taut_rt::perceus::reset_stats();
+            let jit = taut_codegen::JitProgram::compile(&jit_pprog).expect("JIT compile pair");
+            assert_eq!(jit.call_0("main").unwrap(), 5842);
+            let stats = taut_rt::perceus::snapshot_stats();
+            assert_eq!(stats.live_objects, 0, "JIT c_call_ptr_pair leaked: {:?}", stats);
+        }
+
+        let c_pair = r#"
+#include <stdint.h>
+typedef struct { int64_t r0; int64_t r1; } kova_pair_t;
+static kova_pair_t add_sub_pair(int64_t a, int64_t b) {
+    kova_pair_t p; p.r0 = a + b; p.r1 = a - b; return p;
+}
+int64_t get_pair_fn_ptr(void) { return (int64_t)(uintptr_t)&add_sub_pair; }
+"#;
+        let c_path = std::env::temp_dir().join(format!("taut_c_call_ptr_pair_{}.c", pid));
+        fs::write(&c_path, c_pair).unwrap();
+        let psrc = r#"
+extern "C" fn get_pair_fn_ptr() Int
+pub fn main() Int {
+    let fp = unsafe { get_pair_fn_ptr() }
+    let (s, d) = unsafe { c_call_ptr_pair(fp, 50, 8) }
+    s * 100 + d
+}
+"#;
+        let pprog = taut_syntax::parse(psrc).expect("parse c_call_ptr_pair");
+        let prep = taut_verify::check_program(&pprog);
+        assert!(prep.ok, "c_call_ptr_pair verify failed: {:?}", prep.diagnostics);
+        let pbin = std::env::temp_dir().join(format!("taut_c_call_ptr_pair_{}", pid));
+        let mut popts = BuildOptions {
+            opt_level: "O2".into(),
+            extra_c_sources: vec![c_path.clone()],
+            ..Default::default()
+        };
+        popts.apply_verified_mir(&prep.mir);
+        let (_, prun) = compile_and_run_for_test(&pprog, &pbin, &popts).expect("AOT pair");
+        let _ = fs::remove_file(&pbin);
+        let _ = fs::remove_file(&c_path);
+        let pout = String::from_utf8_lossy(&prun.stdout);
+        assert!(
+            prun.status.success() && pout.contains("main() => 5842") && pout.contains("live_objects=0"),
+            "AOT c_call_ptr_pair mismatch: status={:?} stdout={} stderr={}",
+            prun.status, pout, String::from_utf8_lossy(&prun.stderr)
+        );
+    }
+}
+
 
 #[test]
 fn step7_incremental_package_build_cache() {

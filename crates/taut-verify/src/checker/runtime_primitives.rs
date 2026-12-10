@@ -469,4 +469,83 @@ impl CheckerCtx {
             _ => {}
         }
     }
+
+    pub(super) fn check_c_call_ptr_call(
+        &mut self,
+        fname: &str,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+        span: Span,
+    ) {
+        if args.is_empty() || args.len() > 9 {
+            self.diagnostics.push(Diagnostic {
+                code: "E0202".into(),
+                message: format!(
+                    "builtin `{}` expects 1..=9 arguments (`fn_ptr` plus 0..=8 C-ABI args), found {}",
+                    fname,
+                    args.len()
+                ),
+                span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+        }
+        for (idx, a) in args.iter().enumerate() {
+            if let Some(ref k) = a.name {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0202".into(),
+                    message: format!("unknown named argument `{}` for builtin `{}`", k, fname),
+                    span: a.value.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            let actual = self.infer_expr_type(&a.value, var_types);
+            let base = self.resolve_base_type(&actual);
+            let ok = match &base {
+                TypeExpr::Named { name, args: ta, .. } => {
+                    if matches!(name.as_str(), "Ptr" | "MutPtr") {
+                        true
+                    } else if ta.is_empty() {
+                        if idx == 0 {
+                            name == "Any"
+                                || self.cur_type_params.contains(name)
+                                || matches!(
+                                    name.as_str(),
+                                    "Int" | "Int64" | "UInt64" | "ISize" | "USize"
+                                )
+                        } else {
+                            name == "Any"
+                                || name == "Bool"
+                                || self.cur_type_params.contains(name)
+                                || matches!(ScalarKind::from_name(name), Some(k) if k.is_int())
+                        }
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if !ok {
+                let expect_msg = if idx == 0 {
+                    "`Ptr[T]`, `MutPtr[T]`, or 64-bit integer address"
+                } else {
+                    "integer, `Bool`, `Ptr[T]`, or `MutPtr[T]` C-ABI scalar"
+                };
+                self.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "builtin `{}` argument {} expects {}, found `{}`",
+                        fname,
+                        idx,
+                        expect_msg,
+                        actual.display_name()
+                    ),
+                    span: a.value.span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+    }
 }
