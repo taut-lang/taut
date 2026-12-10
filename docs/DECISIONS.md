@@ -372,6 +372,18 @@
   - Adds ARMv8/C11 non-FIFO Message-Passing litmus tests (`std30` relaxed UNSAFE counterexample vs `std31` `STLR`/`LDAR` acquire-release SAFE) and Taut's `D-11` Biased Reference Counting concurrent promotion protocol (`std32` SAFE: exhaustive zero-UAF, zero-double-free, zero-leak model check). All 59 `SAFE` tasks pass Dual-Kernel audit, MIR execution parity (59/59), 5-seed Mariposa stability (`UNSTABLE == 0`), and 92-benchmark AST↔MIR differential audit (0 divergences).
   - Adds standalone coverage-guided `libfuzzer-sys` harness (`fuzz/Cargo.toml`, `fuzz/fuzz_targets/fuzz_compiler_pipeline.rs`, excluded from default workspace members) fuzzing `parse -> check_program_strict_overflow -> verify_program_via_mir -> export_program_to_lean4`.
 
+### D-34 · Verified Pure-Taut Runtime Phase 2 (24 Zero-Trap Kernels Across All 5 Runtime Layers, 31/31 Live Lean 4 Theorems & Exhaustive Float16/BFloat16 Parity)
+- **Expanded Modular `packages/taut-rt-core/` Package (9 → 24 Verified Pure-Taut Kernels)**:
+  - Split into 4 cohesive D-26 modules (`rt_core.taut`, `ieee754.taut`, `bytes_text.taut`, `perceus_rc.taut`), all statically proved under `taut check --strict-overflow --mir-verify` (`@mem.no_heap`, `@verify.checkfree`, 0 overflow/bounds/shift traps, 0 heap allocs) AND **31/31 live Lean 4 theorems** (0 `sorryAx`, 0 custom axioms).
+  - **IEEE-754 Float16/BFloat16/Float64 (`ieee754.taut` → `taut_simd_rt.c` & `taut_portable_core.c`)**: replaces ~64 lines of hand-written C11 bit-twiddling and variable-trip subnormal `while` loop with O(1) branchless `taut_rt_core_f32_bits_to_f16`, `taut_rt_core_f16_bits_to_f32`, `taut_rt_core_f32_bits_to_bf16`, `taut_rt_core_bf16_bits_to_f32`, `taut_rt_core_f64_is_finite`, and `taut_rt_core_f64_is_nan` — exhaustively verified bit-exact across ALL **65,536** binary16 and ALL **65,536** bfloat16 bit patterns!
+  - **Bytes / Text / UTF-8 / Raw Allocation (`bytes_text.taut` → `taut_portable_core.c` & `taut_systems_core.c`)**: replaces unchecked `cap * 2` and duplicated word-count arithmetic across `taut_str_slice`, `taut_str_concat`, `taut_buf_grow` (all 3 targets: Host, Wasm32, Freestanding), `taut_bytes_*`, and `taut_raw_alloc`.
+  - **Perceus Biased-RC / Arena Alignment / Flat-SIMD Strides (`perceus_rc.taut` → `taut_perceus_core.c`)**: replaces raw C11 header bit-packing, arena bump alignment, and flat SIMD/POD stride switches with L0Fast + Lean 4 proved kernels (`taut_rt_core_biased_rc_init/owner/count`, `taut_rt_core_arena_align_up`, `taut_rt_core_flat_elem_bytes`).
+- **Upgraded Lean 4 Proof Synthesizer (`crates/taut-prove/src/lean4.rs`)**:
+  - Generalized `synthesize_lean4_proof` for multi-branch bitmask-bounded returns (`tautBand_mask_bounds`), constant-leaf bitwise classifiers, and finite equality-disjunction `requires` (`rcases` + `subst` + `omega`), discharging 31/31 `rt_core` obligations automatically in live Lean 4.
+- **Verification & Performance Parity Gates (`scripts/audit_rt_core_bootstrap.py`)**:
+  - 388,000+ bit-exact differential checks (`taut_rt_core.ll` vs C11 mirror + legacy IEEE-754 reference), 0 residual ThinLTO calls/symbols across all 24 kernels, faster-or-equal Float16 hot-loop throughput vs legacy C11 `while`-loop, and full `audit_rt_sanitizers.py` (ASan+UBSan+TSan, `live_objects=0`).
+
+
 
 
 

@@ -17,7 +17,7 @@
 #define TAUT_SYSTEMS_CORE_INCLUDED 1
 
 int64_t taut_raw_alloc(int64_t byte_size) {
-    size_t bs = byte_size < 1 ? 1 : (size_t)byte_size;
+    size_t bs = (size_t)taut_rt_core_raw_alloc_size(byte_size);
     void* p = calloc(1, bs);
     return (int64_t)(uintptr_t)p;
 }

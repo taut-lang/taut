@@ -1037,22 +1037,94 @@ fn synthesize_lean4_proof(
         return None;
     }
 
-    // Pattern 1: Bitmask range bound `(x & M)` or `((x >> s) & M)` where `M = 2^k - 1`
-    // with ensures `0 <= result && result <= M`.
-    if f.body.stmts.is_empty()
-        && let Some(tail) = &f.body.tail
-        && let ExprKind::Binary {
+fn expr_all_leaves_bitand_mask(expr: &Expr, mask_val: i64) -> bool {
+    match &expr.kind {
+        ExprKind::Binary {
             op: BinOp::BitAnd,
-            right: mask_e,
+            right,
             ..
-        } = &tail.kind
-        && let ExprKind::Int(mask_val) = mask_e.kind
-        && let Some(k) = is_pow2_minus_one(mask_val)
-        && let ExprKind::Binary {
-            op: BinOp::And,
-            left: lo_c,
-            right: hi_c,
-        } = &ens.kind
+        } => matches!(right.kind, ExprKind::Int(mv) if mv == mask_val),
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            block_all_leaves_bitand_mask(then_block, mask_val)
+                && else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_all_leaves_bitand_mask(e, mask_val))
+        }
+        ExprKind::Block(b) => block_all_leaves_bitand_mask(b, mask_val),
+        _ => false,
+    }
+}
+
+fn block_all_leaves_bitand_mask(blk: &Block, mask_val: i64) -> bool {
+    blk.tail
+        .as_deref()
+        .is_some_and(|t| expr_all_leaves_bitand_mask(t, mask_val))
+}
+
+fn expr_all_leaves_int_lit(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_) => true,
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            block_all_leaves_int_lit(then_block)
+                && else_branch
+                    .as_deref()
+                    .is_some_and(expr_all_leaves_int_lit)
+        }
+        ExprKind::Block(b) => block_all_leaves_int_lit(b),
+        _ => false,
+    }
+}
+
+fn block_all_leaves_int_lit(blk: &Block) -> bool {
+    blk.tail.as_deref().is_some_and(expr_all_leaves_int_lit)
+}
+
+fn finite_eq_disjunction_pattern(expr: &Expr) -> Option<(String, String)> {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::Eq,
+            left,
+            right,
+        } => {
+            if let ExprKind::Ident(v) = &left.kind
+                && matches!(right.kind, ExprKind::Int(_))
+            {
+                return Some((v.clone(), "_heq".to_string()));
+            }
+            None
+        }
+        ExprKind::Binary {
+            op: BinOp::Or,
+            left,
+            right,
+        } => {
+            let (v1, p1) = finite_eq_disjunction_pattern(left)?;
+            let (v2, p2) = finite_eq_disjunction_pattern(right)?;
+            if v1 == v2 {
+                Some((v1, format!("({} | {})", p1, p2)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+    // Pattern 1: Bitmask range bound where every return leaf ends in `(_ & M)` with `M = 2^k - 1`
+    // and `ensures 0 <= result && result <= M`.
+    if let ExprKind::Binary {
+        op: BinOp::And,
+        left: lo_c,
+        right: hi_c,
+    } = &ens.kind
     {
         let lo_ok = matches!(
             &lo_c.kind,
@@ -1065,15 +1137,19 @@ fn synthesize_lean4_proof(
                 if matches!(&left.kind, ExprKind::Ident(s) if s == "result")
                     && matches!(right.kind, ExprKind::Int(0))
         );
-        let hi_ok = matches!(
-            &hi_c.kind,
-            ExprKind::Binary { op: BinOp::Le, left, right }
-                if matches!(&left.kind, ExprKind::Ident(s) if s == "result")
-                    && matches!(right.kind, ExprKind::Int(mv) if mv == mask_val)
-        );
-        if lo_ok && hi_ok {
+        if lo_ok
+            && let ExprKind::Binary {
+                op: BinOp::Le,
+                left,
+                right,
+            } = &hi_c.kind
+            && matches!(&left.kind, ExprKind::Ident(s) if s == "result")
+            && let ExprKind::Int(mask_val) = right.kind
+            && let Some(k) = is_pow2_minus_one(mask_val)
+            && block_all_leaves_bitand_mask(&f.body, mask_val)
+        {
             return Some(format!(
-                "by\n  dsimp only [{}]\n  exact tautBand_mask_bounds _ {} (by omega)",
+                "by\n  dsimp only [{}]\n  repeat (first | exact tautBand_mask_bounds _ {} (by omega) | split)",
                 fname, k
             ));
         }
@@ -1168,6 +1244,28 @@ fn synthesize_lean4_proof(
             return Some(format!(
                 "by\n  dsimp only [{}]\n  repeat (first | omega | (have _hmul : 0 ≤ {} * {} := Int.mul_nonneg (by omega) (by omega); omega) | split)",
                 fname, a, b
+            ));
+        }
+    }
+
+    // Pattern 3b: Constant-leaf if/else classifier (conditions may contain bitwise masks/shifts)
+    // with linear/disjunctive integer ensures (`1 <= result && result <= 4`, `result == 0 || result == 1`).
+    if ens_ok && block_all_leaves_int_lit(&f.body) {
+        return Some(format!(
+            "by\n  dsimp only [{}]\n  repeat (first | omega | split | decide)",
+            fname
+        ));
+    }
+
+    // Pattern 3c: Finite constant-equality disjunction in `requires` (`m == 7 || m == 15 || ...`)
+    // unlocking linear `omega` on symbolic modulo/division expressions (`used % (m + 1)`).
+    for (req_idx, req) in f.requires.iter().enumerate() {
+        if matches!(req.kind, ExprKind::Binary { op: BinOp::Or, .. })
+            && let Some((_var, rpat)) = finite_eq_disjunction_pattern(req)
+        {
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  rcases h_req_{} with {} <;> subst _heq <;> repeat (first | omega | split | decide)",
+                fname, req_idx, rpat
             ));
         }
     }

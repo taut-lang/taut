@@ -354,5 +354,28 @@ pub fn main() Int {
     assert taut_rt_core_sysmon_action(2, 1, 600000, 500000, 2000000, 10000000) == 1
     let h = taut_rt_core_pack_wait_hint(3, 123456)
     assert taut_rt_core_unpack_wait_tag(h) == 3
+    // Stage 2 (D-34) verified IEEE-754, Bytes/Text/UTF-8, and Biased-RC/Arena kernels
+    assert taut_rt_core_f32_bits_to_f16(1065353216) == 15360
+    assert taut_rt_core_f16_bits_to_f32(15360) == 1065353216
+    assert taut_rt_core_f16_bits_to_f32(1) == 864026624
+    assert taut_rt_core_f32_bits_to_bf16(1065353216) == 16256
+    assert taut_rt_core_bf16_bits_to_f32(16256) == 1065353216
+    assert taut_rt_core_f64_is_finite(4607182418800017408) == 1
+    assert taut_rt_core_f64_is_nan(9221120237041090560) == 1
+    assert taut_rt_core_bytes_words(0, 0) == 1
+    assert taut_rt_core_bytes_words(16, 1) == 3
+    assert taut_rt_core_next_bytes_cap(0, 1) == 16
+    assert taut_rt_core_next_bytes_cap(32, 40) == 64
+    assert taut_rt_core_utf8_char_len(65) == 1
+    assert taut_rt_core_utf8_char_len(240) == 4
+    assert taut_rt_core_raw_alloc_size(-5) == 1
+    assert taut_rt_core_raw_alloc_size(128) == 128
+    let brc = taut_rt_core_biased_rc_init(7)
+    assert taut_rt_core_biased_rc_owner(brc) == 7
+    assert taut_rt_core_biased_rc_count(brc) == 1
+    assert taut_rt_core_arena_align_up(13, 7) == 16
+    assert taut_rt_core_arena_align_up(64, 63) == 64
+    assert taut_rt_core_flat_elem_bytes(17) == 16
+    assert taut_rt_core_flat_elem_bytes(20) == 2
     0
 }
