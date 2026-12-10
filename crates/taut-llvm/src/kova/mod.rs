@@ -18,6 +18,7 @@ pub use driver::{
     KovaBuildArtifact, KovaBuildOptions, KovaOutputKind, KovaRunResult, KovaTarget,
     build_test_harness_with_kova, compile_mir_with_kova, find_kova_binary, map_target_to_kova,
     prepare_ssa_mir_and_meta_for_kova, prepare_ssa_mir_for_kova, run_mir_with_kova,
+    run_mir_with_kova_with_meta,
 };
 pub use ffi_bridge::{
     find_libkova_path, is_kova_available, is_static_libkova_linked, try_compile_file_ex_in_process,

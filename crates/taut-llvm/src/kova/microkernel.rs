@@ -79,6 +79,22 @@ impl MicrokernelSet {
                     );
                     emit_bytes_set(out, name);
                 }
+                "__kova_mk_list_pop_shrink" => {
+                    extern_decls.insert(
+                        "kova_taut_list_pop_shrink".to_string(),
+                        "extern fn @kova_taut_list_pop_shrink(ptr<as0>) -> (ptr<as0>) cc(c)"
+                            .to_string(),
+                    );
+                    emit_list_pop_shrink(out, name);
+                }
+                "__kova_mk_flat_i32_push" => {
+                    extern_decls.insert(
+                        "kova_taut_flat_i32_push".to_string(),
+                        "extern fn @kova_taut_flat_i32_push(ptr<as0>, i64) -> (ptr<as0>) cc(c)"
+                            .to_string(),
+                    );
+                    emit_flat_i32_push(out, name);
+                }
                 "__kova_mk_list_set_i64_fast" => {
                     extern_decls.insert(
                         "kova_taut_index_set_i64".to_string(),
@@ -668,6 +684,84 @@ fn emit_simd_cmpeq_mask16(out: &mut String, name: &str) {
          oob():\n\
              %z = const.i64 0\n\
              ret %z\n\
+         }}",
+        name
+    );
+}
+
+fn emit_list_pop_shrink(out: &mut String, name: &str) {
+    let _ = writeln!(
+        out,
+        "\nfn @{}(ptr<as0>) -> (ptr<as0>) cc(fast) {{\n\
+         entry(ptr<as0> %p):\n\
+             %rc = load.i64 %p, align 8\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
+             br %u1, chk_mask(), slow()\n\
+         chk_mask():\n\
+             %c32 = const.i64 32\n\
+             %mp = ptr_add.ptr<as0> %p, %c32\n\
+             %rm = load.i64 %mp, align 8\n\
+             %z0 = const.i64 0\n\
+             %no_rc = icmp.eq.i1 %rm, %z0\n\
+             br %no_rc, chk_len(), slow()\n\
+         chk_len():\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             %ln = load.i64 %lp, align 8\n\
+             %z1 = const.i64 0\n\
+             %pos = icmp.sgt.i1 %ln, %z1\n\
+             br %pos, fast(%ln, %lp), done()\n\
+         fast(i64 %ln2, ptr<as0> %lp2):\n\
+             %c1 = const.i64 1\n\
+             %nln = sub.nsw.i64 %ln2, %c1\n\
+             store %lp2, %nln, align 8\n\
+             ret %p\n\
+         done():\n\
+             ret %p\n\
+         slow():\n\
+             %r = call.ptr<as0> @kova_taut_list_pop_shrink(%p)\n\
+             ret %r\n\
+         }}",
+        name
+    );
+}
+
+fn emit_flat_i32_push(out: &mut String, name: &str) {
+    let _ = writeln!(
+        out,
+        "\nfn @{}(ptr<as0>, i64) -> (ptr<as0>) cc(fast) {{\n\
+         entry(ptr<as0> %p, i64 %val):\n\
+             %rc = load.i64 %p, align 8\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
+             br %u1, chk_cap(), slow()\n\
+         chk_cap():\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             %ln = load.i64 %lp, align 8\n\
+             %c24 = const.i64 24\n\
+             %cp = ptr_add.ptr<as0> %p, %c24\n\
+             %capw = load.i64 %cp, align 8\n\
+             %c1 = const.i64 1\n\
+             %cape = shl.i64 %capw, %c1\n\
+             %room = icmp.slt.i1 %ln, %cape\n\
+             br %room, fast(%ln, %lp), slow()\n\
+         fast(i64 %ln2, ptr<as0> %lp2):\n\
+             %c40 = const.i64 40\n\
+             %data = ptr_add.ptr<as0> %p, %c40\n\
+             %c2 = const.i64 2\n\
+             %sh = shl.i64 %ln2, %c2\n\
+             %ep = ptr_add.ptr<as0> %data, %sh\n\
+             %v32 = trunc.i32 %val\n\
+             store %ep, %v32, align 4\n\
+             %c1b = const.i64 1\n\
+             %nln = add.nsw.i64 %ln2, %c1b\n\
+             store %lp2, %nln, align 8\n\
+             ret %p\n\
+         slow():\n\
+             %r = call.ptr<as0> @kova_taut_flat_i32_push(%p, %val)\n\
+             ret %r\n\
          }}",
         name
     );

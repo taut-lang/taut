@@ -1428,3 +1428,194 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_kova_mvs_cow_extract_aliasing_and_flat_i32_discard_pop() {
+    let dir = temp_dir("mvs_cow");
+    let src_path = dir.join("mvs_cow.taut");
+    let kir_path = dir.join("mvs_cow.kir");
+    let kova_o0 = dir.join("mvs_kova_o0");
+    let kova_o2 = dir.join("mvs_kova_o2");
+    let llvm_o2 = dir.join("mvs_llvm_o2");
+
+    let src = r#"
+record Box { v Int }
+record Holder { items List[Box], tags List[Int32] }
+enum Wrap { Boxed(List[Box]), Empty }
+
+pure fn bump(inout xs List[Box], val Int) { xs[0] = Box { v = val } }
+pure fn bump_i32(inout xs List[Int32], val Int32) { xs[0] = val }
+pure fn get_items(h Holder) List[Box] { h.items }
+pure fn get_env0(envs List[List[Box]]) List[Box] { envs[0] }
+pure fn mutate_byval(xs List[Box], val Int) Int {
+    var cp = xs
+    cp[0] = Box { v = val }
+    cp[0].v
+}
+
+pub fn main() Int {
+    // 1. LoadIndex -> StoreLocal -> inout mutation (exact P0 repro)
+    var base List[Box] = [Box { v = 10 }]
+    var envs List[List[Box]] = [base, [], []]
+    var e1 = envs[0]
+    bump(e1, 1)
+    var e2 = envs[0]
+    assert e2[0].v == 10 && e1[0].v == 1
+
+    // 2. AllocList live-local preservation
+    var base2 List[Box] = [Box { v = 20 }]
+    var envs2 List[List[Box]] = [base2]
+    bump(base2, 22)
+    assert envs2[0][0].v == 20 && base2[0].v == 22
+
+    // 3. FieldLoad -> StoreLocal -> inout mutation (List[Box] + 4B List[Int32])
+    var h = Holder { items = [Box { v = 30 }], tags = [300 as Int32, 301 as Int32] }
+    var hi = h.items
+    bump(hi, 33)
+    assert h.items[0].v == 30 && hi[0].v == 33
+    var ht = h.tags
+    bump_i32(ht, 999 as Int32)
+    assert (h.tags[0] as Int) == 300 && (ht[0] as Int) == 999
+
+    // 4. TupleLoad & EnumFieldLoad extraction + mutation
+    let tup = (h.items, 7)
+    var ti = tup.0
+    bump(ti, 44)
+    assert h.items[0].v == 30 && tup.0[0].v == 30 && ti[0].v == 44
+
+    let w = Wrap.Boxed(h.items)
+    match w {
+        Boxed(wi) => {
+            var wi2 = wi
+            bump(wi2, 55)
+            assert wi2[0].v == 55
+        }
+        Empty => {}
+    }
+    assert h.items[0].v == 30
+
+    // 5. Direct return of FieldLoad / LoadIndex + caller mutation
+    var ret_h = get_items(h)
+    bump(ret_h, 66)
+    assert h.items[0].v == 30 && ret_h[0].v == 66
+
+    var ret_e = get_env0(envs)
+    bump(ret_e, 77)
+    assert envs[0][0].v == 10 && ret_e[0].v == 77
+
+    // 6. By-value call with LoadIndex / FieldLoad
+    let mv1 = mutate_byval(envs[0], 88)
+    let mv2 = mutate_byval(h.items, 89)
+    assert mv1 == 88 && mv2 == 89
+    assert envs[0][0].v == 10 && h.items[0].v == 30
+
+    // 7. 4B List[Int32] push / StoreIndex / discard-pop inline shrink (both local & field)
+    var i32s = List.filled(4, -5 as Int32)
+    i32s.push(42 as Int32)
+    i32s[1] = -12345 as Int32
+    assert len(i32s) == 5 && (i32s[0] as Int) == -5 && (i32s[1] as Int) == -12345 && (i32s[4] as Int) == 42
+    discard i32s.pop()
+    assert len(i32s) == 4 && (i32s[3] as Int) == -5
+
+    var h2 = Holder { items = [Box { v = 30 }], tags = [300 as Int32, 301 as Int32] }
+    // 8. Read-only snapshot `saved_ro = h2.items` MUST survive subsequent in-place `bump(h2.items, 99)`!
+    let saved_ro = h2.items
+    bump(h2.items, 99)
+    assert saved_ro[0].v == 30 && h2.items[0].v == 99
+    discard h2.tags.pop()
+    assert len(h2.tags) == 1 && (h2.tags[0] as Int) == 300
+
+    let ans = e2[0].v + h.items[0].v + (h.tags[0] as Int)
+    print(ans)
+    ans
+}
+"#;
+    fs::write(&src_path, src).expect("write mvs_cow.taut");
+
+    for (opt, out_bin, emit_kir) in [
+        ("O0", &kova_o0, false),
+        ("O2", &kova_o2, true),
+    ] {
+        let mut args = vec![
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--opt",
+            opt,
+            "-o",
+            out_bin.to_str().unwrap(),
+        ];
+        if emit_kir {
+            args.push("--emit-kir");
+            args.push(kir_path.to_str().unwrap());
+        }
+        let kb = Command::new(taut_bin())
+            .env("TAUT_NO_CACHE", "1")
+            .args(&args)
+            .output()
+            .expect("build mvs_cow with kova");
+        assert!(
+            kb.status.success(),
+            "kova {} build failed:\n{}\n{}",
+            opt,
+            String::from_utf8_lossy(&kb.stdout),
+            String::from_utf8_lossy(&kb.stderr)
+        );
+    }
+
+    let kir = fs::read_to_string(&kir_path).expect("read mvs_cow.kir");
+    assert!(
+        kir.contains("@kova_taut_rc_inc"),
+        "expected MVS CoW `@kova_taut_rc_inc` for LoadIndex/FieldLoad extractions:\n{}",
+        kir
+    );
+    assert!(
+        kir.contains("load.i32 ") && kir.contains("trunc.i32 ") && kir.contains("@__kova_mk_flat_i32_push"),
+        "expected 4-byte packed `List[Int32]` KIR lowering:\n{}",
+        kir
+    );
+    assert!(
+        kir.contains("@__kova_mk_list_pop_shrink"),
+        "expected inline `@__kova_mk_list_pop_shrink` for `discard i32s.pop()`:\n{}",
+        kir
+    );
+
+    let lb = Command::new(taut_bin())
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "llvm",
+            "--opt",
+            "O2",
+            "-o",
+            llvm_o2.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build mvs_cow with llvm");
+    assert!(lb.status.success(), "llvm build failed");
+
+    let run_first_line = |p: &std::path::Path| -> String {
+        let r = Command::new(p).output().expect("run binary");
+        assert!(
+            r.status.success(),
+            "binary {:?} failed:\nstdout={}\nstderr={}",
+            p,
+            String::from_utf8_lossy(&r.stdout),
+            String::from_utf8_lossy(&r.stderr)
+        );
+        String::from_utf8_lossy(&r.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    let l_out = run_first_line(&llvm_o2);
+    assert_eq!(l_out, "340");
+    assert_eq!(run_first_line(&kova_o0), l_out, "Kova -O0 MVS CoW mismatch");
+    assert_eq!(run_first_line(&kova_o2), l_out, "Kova -O2 MVS CoW mismatch");
+
+    let _ = fs::remove_dir_all(&dir);
+}

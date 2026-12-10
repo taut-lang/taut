@@ -8,7 +8,7 @@ use super::prep::KovaProgramMeta;
 use super::types::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use taut_mir::{MirFunction, MirInst, MirTerminator, MirVal};
+use taut_mir::{BlockId, MirFunction, MirInst, MirTerminator, MirVal};
 
 /// Compute `FnSig::is_pure_readonly` via a fail-closed fixpoint over reachable MIR functions.
 ///
@@ -957,6 +957,7 @@ pub(crate) fn compute_unique_local_lists(
 pub(crate) fn collect_immutable_record_locals(
     f: &MirFunction,
     val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
     escaping_locals: &BTreeSet<String>,
     sigs: &BTreeMap<String, FnSig>,
 ) -> BTreeSet<String> {
@@ -972,6 +973,14 @@ pub(crate) fn collect_immutable_record_locals(
             mutated.insert(ln.clone());
         }
     }
+    let mark_mut_val = |v: &MirVal, m: &mut BTreeSet<String>| {
+        if let Some(ln) = val_local_origin.get(v) { m.insert(ln.clone()); }
+        let mut cur = *v;
+        while let Some((ft, _)) = val_field_origin.get(&cur) {
+            if let Some(ln) = val_local_origin.get(ft) { m.insert(ln.clone()); }
+            cur = *ft;
+        }
+    };
     let mut field_loaded: BTreeSet<String> = BTreeSet::new();
     for bb in &f.blocks {
         for inst in &bb.insts {
@@ -979,52 +988,26 @@ pub(crate) fn collect_immutable_record_locals(
                 MirInst::StoreLocal { name, .. } => {
                     let c = store_counts.entry(name.clone()).or_insert(0);
                     *c += 1;
-                    if *c >= 2 {
-                        mutated.insert(name.clone());
-                    }
+                    if *c >= 2 { mutated.insert(name.clone()); }
                 }
                 MirInst::FieldLoad { target, .. } => {
-                    if let Some(ln) = val_local_origin.get(target) {
-                        field_loaded.insert(ln.clone());
-                    }
+                    if let Some(ln) = val_local_origin.get(target) { field_loaded.insert(ln.clone()); }
                 }
-                MirInst::FieldStore { target, .. } => {
-                    if let Some(ln) = val_local_origin.get(target) {
-                        mutated.insert(ln.clone());
-                    }
-                }
+                MirInst::FieldStore { target, .. } => mark_mut_val(target, &mut mutated),
                 MirInst::Call { callee, args, .. } => {
                     let is_ro = sigs.get(callee).is_some_and(|s| s.is_pure_readonly)
                         || is_readonly_rt_sym(callee)
                         || matches!(callee.as_str(), "len" | "is_empty" | "byte_at");
                     if !is_ro {
-                        for a in args {
-                            if let Some(ln) = val_local_origin.get(a) {
-                                mutated.insert(ln.clone());
-                            }
-                        }
+                        for a in args { mark_mut_val(a, &mut mutated); }
                     }
                 }
-                MirInst::MethodCall {
-                    receiver,
-                    method,
-                    args,
-                    inout_slot,
-                    ..
-                } => {
-                    if let Some(s) = inout_slot {
-                        mutated.insert(s.clone());
-                    }
-                    let is_ro = matches!(method.as_str(), "len" | "is_empty" | "byte_at");
-                    if !is_ro {
-                        if let Some(ln) = val_local_origin.get(receiver) {
-                            mutated.insert(ln.clone());
-                        }
-                        for a in args {
-                            if let Some(ln) = val_local_origin.get(a) {
-                                mutated.insert(ln.clone());
-                            }
-                        }
+                MirInst::MethodCall { receiver, method, args, inout_slot, inout_field, .. } => {
+                    if let Some(s) = inout_slot { mutated.insert(s.clone()); }
+                    if let Some((s, _)) = inout_field { mutated.insert(s.clone()); }
+                    if !matches!(method.as_str(), "len" | "is_empty" | "byte_at") {
+                        mark_mut_val(receiver, &mut mutated);
+                        for a in args { mark_mut_val(a, &mut mutated); }
                     }
                 }
                 _ => {}
@@ -1450,6 +1433,848 @@ pub(crate) fn compute_borrowed_flat_loads(
     borrowed
 }
 
+/// Module-wide fail-closed analysis deciding which 4-byte scalar element types (`Int32` / `UInt32`)
+/// can safely store `List[E]` in contiguous 4-byte packed `TAG_LIST_FLAT_4` (`tag = 19`) memory.
+pub(crate) fn compute_flat_i32_enabled(
+    funcs: &[&MirFunction],
+    inferred_funcs: &[(
+        BTreeMap<MirVal, KirScalar>,
+        BTreeMap<String, KirScalar>,
+        BTreeMap<MirVal, String>,
+        BTreeMap<String, String>,
+    )],
+    sigs: &BTreeMap<String, FnSig>,
+    uses_taut_rt: bool,
+) -> BTreeSet<String> {
+    let mut enabled: BTreeSet<String> = BTreeSet::new();
+    if !uses_taut_rt {
+        return enabled;
+    }
+    let elem_key = |tn: &str, en: &BTreeSet<String>| -> Option<String> {
+        let elem = extract_generic_arg(tn, "List", 0)?;
+        if en.contains(&elem) { Some(elem) } else { None }
+    };
+    let all_i32: BTreeSet<String> = ["Int32".to_string(), "UInt32".to_string()]
+        .into_iter()
+        .collect();
+    for (_, _, val_ty_names, local_ty_names) in inferred_funcs {
+        for tn in val_ty_names.values().chain(local_ty_names.values()) {
+            if let Some(k) = elem_key(tn, &all_i32) {
+                enabled.insert(k);
+            }
+        }
+    }
+    if enabled.is_empty() {
+        return enabled;
+    }
+
+    let mut changed = true;
+    while changed && !enabled.is_empty() {
+        changed = false;
+        let mut to_remove: Vec<String> = Vec::new();
+        for (fi, f) in funcs.iter().enumerate() {
+            let (val_tys, _, val_ty_names, local_ty_names) = &inferred_funcs[fi];
+            let val_k = |v: &MirVal, en: &BTreeSet<String>| -> Option<String> {
+                val_ty_names.get(v).and_then(|tn| elem_key(tn, en))
+            };
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    match inst {
+                        MirInst::StoreLocal { name, val } => {
+                            if let Some(lk) = local_ty_names.get(name).and_then(|tn| elem_key(tn, &enabled)) {
+                                if val_k(val, &enabled).as_deref() != Some(lk.as_str()) {
+                                    to_remove.push(lk);
+                                }
+                            } else if let Some(vk) = val_k(val, &enabled) {
+                                // Flowing a `List[Int32]` into an untyped local disqualifies!
+                                to_remove.push(vk);
+                            }
+                        }
+                        MirInst::LoadIndex { dst, target, .. } => {
+                            if let Some(k) = val_k(target, &enabled) {
+                                if val_tys.get(dst).copied() != Some(KirScalar::I64) {
+                                    to_remove.push(k);
+                                }
+                            }
+                        }
+                        MirInst::StoreIndex { target, val, .. } => {
+                            if let Some(k) = local_ty_names.get(target).and_then(|tn| elem_key(tn, &enabled)) {
+                                if val_tys.get(val).copied() != Some(KirScalar::I64) {
+                                    to_remove.push(k);
+                                }
+                            }
+                        }
+                        MirInst::BinOp { lhs, rhs, .. } => {
+                            if let Some(k) = val_k(lhs, &enabled) { to_remove.push(k); }
+                            if let Some(k) = val_k(rhs, &enabled) { to_remove.push(k); }
+                        }
+                        MirInst::Call { dst, callee, args, .. } => {
+                            let is_builtin_ok =
+                                matches!(callee.as_str(), "len" | "is_empty" | "list_pop_shrink" | "list_clear")
+                                    && args.len() == 1
+                                || (callee == "push" && args.len() == 2)
+                                || (matches!(callee.as_str(), "list_filled" | "List.filled") && args.len() == 2);
+                            if is_builtin_ok {
+                                if callee == "push" {
+                                    if let Some(k) = val_k(&args[1], &enabled) {
+                                        to_remove.push(k);
+                                    }
+                                    if let Some(k) = val_k(&args[0], &enabled) {
+                                        if val_tys.get(&args[1]).copied() != Some(KirScalar::I64) {
+                                            to_remove.push(k);
+                                        }
+                                    }
+                                } else if matches!(callee.as_str(), "list_filled" | "List.filled") {
+                                    if let Some(k) = val_k(&args[1], &enabled) {
+                                        to_remove.push(k);
+                                    }
+                                }
+                            } else if let Some(csig) = sigs.get(callee) {
+                                for (ai, a) in args.iter().enumerate() {
+                                    if let Some(k) = val_k(a, &enabled) {
+                                        let p_ok = csig
+                                            .param_ty_names
+                                            .get(ai)
+                                            .and_then(|ptn| elem_key(ptn, &enabled))
+                                            .as_deref()
+                                            == Some(k.as_str());
+                                        if !p_ok {
+                                            to_remove.push(k);
+                                        }
+                                    }
+                                }
+                                if let Some(k) = val_k(dst, &enabled) {
+                                    let ret_ok = elem_key(&csig.ret_ty_name, &enabled).as_deref()
+                                        == Some(k.as_str());
+                                    if !ret_ok {
+                                        to_remove.push(k);
+                                    }
+                                }
+                            } else {
+                                // `list_data_ptr`, `list_elem_stride`, `__mir_slice`, extern "C", etc.: fail closed!
+                                for a in args {
+                                    if let Some(k) = val_k(a, &enabled) {
+                                        to_remove.push(k);
+                                    }
+                                }
+                                if let Some(k) = val_k(dst, &enabled) {
+                                    to_remove.push(k);
+                                }
+                            }
+                        }
+                        MirInst::MethodCall { dst, receiver, method, args, .. } => {
+                            let recv_k = val_k(receiver, &enabled);
+                            if let Some(k) = &recv_k {
+                                let ok = matches!(method.as_str(), "len" | "is_empty" | "pop" | "clear")
+                                    || (method == "push"
+                                        && args.len() == 1
+                                        && val_tys.get(&args[0]).copied() == Some(KirScalar::I64));
+                                if !ok {
+                                    // Check if a typed monomorphized method signature matches `List[Int32]`/`List[UInt32]`
+                                    let recv_tn = val_ty_names.get(receiver).map(String::as_str);
+                                    let resolved_ok = resolve_method_sig(sigs, recv_tn, method).is_some_and(|msig| {
+                                        msig.param_ty_names
+                                            .first()
+                                            .and_then(|ptn| elem_key(ptn, &enabled))
+                                            .as_deref()
+                                            == Some(k.as_str())
+                                    });
+                                    if !resolved_ok {
+                                        to_remove.push(k.clone());
+                                    }
+                                }
+                            }
+                            for a in args {
+                                if let Some(k) = val_k(a, &enabled) {
+                                    to_remove.push(k);
+                                }
+                            }
+                            if recv_k.is_none() {
+                                if let Some(k) = val_k(dst, &enabled) {
+                                    to_remove.push(k);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for k in to_remove {
+            if enabled.remove(&k) {
+                changed = true;
+            }
+        }
+    }
+    enabled
+}
+
+/// Per-function MVS Copy-on-Write aliasing metadata & dead-value tracking.
+#[derive(Debug, Default)]
+pub(crate) struct MvsCowInfo {
+    /// Values extracted out of an owning container/aggregate (`LoadIndex`, `FieldLoad`,
+    /// `TupleLoad`, `EnumFieldLoad`). Any copy stored into a mutable/escaping local,
+    /// stored into another aggregate, passed to a non-readonly call, or returned MUST
+    /// bump refcount via `@kova_taut_rc_inc` so MVS CoW never mutates the parent in place!
+    pub(crate) val_borrowed_extract: BTreeSet<MirVal>,
+    /// Locals that may be mutated, passed `inout`, passed to non-readonly calls,
+    /// copied to another local/aggregate, passed through block params, or returned.
+    pub(crate) may_mutate_or_escape_locals: BTreeSet<String>,
+    /// `Call` `dst`s (`push`/`bytes_set`/`list_pop_shrink`/`list_clear`/`bytes_append`)
+    /// whose `args[0]` is a `FieldLoad(target, field)` immediately written back to the
+    /// exact same `(target, field)` via `FieldStore` in the same block (in-place RMW!).
+    pub(crate) field_rmw_call_dsts: BTreeSet<MirVal>,
+    /// All `MirVal`s read by at least one instruction or terminator in the function.
+    pub(crate) used_vals: BTreeSet<MirVal>,
+    /// True if the function performs any container/field/memory mutation or non-readonly call.
+    pub(crate) fn_has_mutation: bool,
+}
+
+/// Exact backward local-variable liveness + single-use same-block check for MVS CoW.
+/// A `LoadLocal { dst, name, .. }` is omitted from `val_live_local_copy` (treated as a
+/// zero-refcount last-use move) ONLY when ALL four hold:
+///   1. `name` is not address-taken (`!escaping_locals.contains(name)`),
+///   2. `name` is dead immediately after this `LoadLocal` on all CFG paths (with all
+///      `inout` parameters treated as live-out at `Return`),
+///   3. `dst` has at most one syntactic use (`use_count <= 1`), AND
+///   4. that single use (if any) resides in the SAME basic block as the `LoadLocal`.
+pub(crate) fn compute_live_local_copies(
+    f: &MirFunction,
+    escaping_locals: &BTreeSet<String>,
+) -> BTreeSet<MirVal> {
+    let n = f.blocks.len();
+    let mut bb_idx_map: BTreeMap<BlockId, usize> = BTreeMap::new();
+    for (i, bb) in f.blocks.iter().enumerate() {
+        bb_idx_map.insert(bb.id, i);
+    }
+    let inout_names: BTreeSet<&str> = f
+        .inout_params
+        .iter()
+        .filter_map(|&pi| f.params.get(pi).map(|(nm, _)| nm.as_str()))
+        .collect();
+    let mut val_uses: BTreeMap<MirVal, (usize, BlockId)> = BTreeMap::new();
+    let mut add_use = |v: MirVal, bid: BlockId| {
+        val_uses
+            .entry(v)
+            .and_modify(|(c, b)| { *c += 1; *b = bid; })
+            .or_insert((1, bid));
+    };
+    for bb in &f.blocks {
+        let bid = bb.id;
+        for inst in &bb.insts {
+            match inst {
+                MirInst::StoreLocal { val, .. } => add_use(*val, bid),
+                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => add_use(*operand, bid),
+                MirInst::BinOp { lhs, rhs, .. } => { add_use(*lhs, bid); add_use(*rhs, bid); }
+                MirInst::LoadIndex { target, index, .. } => { add_use(*target, bid); add_use(*index, bid); }
+                MirInst::StoreIndex { index, val, .. } => { add_use(*index, bid); add_use(*val, bid); }
+                MirInst::AllocRecord { fields, .. } => { for (_, fv) in fields { add_use(*fv, bid); } }
+                MirInst::AllocEnum { fields, .. } => { for fv in fields { add_use(*fv, bid); } }
+                MirInst::EnumTagEq { target, .. }
+                | MirInst::EnumFieldLoad { target, .. }
+                | MirInst::TupleLoad { target, .. }
+                | MirInst::FieldLoad { target, .. } => add_use(*target, bid),
+                MirInst::AllocTuple { elems, .. } | MirInst::AllocList { elems, .. } => {
+                    for e in elems { add_use(*e, bid); }
+                }
+                MirInst::FieldStore { target, val, .. } => { add_use(*target, bid); add_use(*val, bid); }
+                MirInst::Call { args, .. } => { for a in args { add_use(*a, bid); } }
+                MirInst::MethodCall { receiver, args, .. } => {
+                    add_use(*receiver, bid);
+                    for a in args { add_use(*a, bid); }
+                }
+                MirInst::MemLoad { ptr, .. } => add_use(*ptr, bid),
+                MirInst::MemStore { ptr, val, .. } => { add_use(*ptr, bid); add_use(*val, bid); }
+                _ => {}
+            }
+        }
+        match &bb.term {
+            MirTerminator::Return(Some(rv)) => add_use(*rv, bid),
+            MirTerminator::Jump { args, .. } => { for a in args { add_use(*a, bid); } }
+            MirTerminator::Branch { cond, then_args, else_args, .. } => {
+                add_use(*cond, bid);
+                for a in then_args.iter().chain(else_args.iter()) { add_use(*a, bid); }
+            }
+            _ => {}
+        }
+    }
+    let step_back = |inst: &MirInst, live: &mut BTreeSet<String>| match inst {
+        MirInst::StoreLocal { name, .. } => { live.remove(name); }
+        MirInst::LoadLocal { name, .. } | MirInst::AddrOfLocal { name, .. } => { live.insert(name.clone()); }
+        MirInst::StoreIndex { target, .. } => { live.insert(target.clone()); }
+        MirInst::AllocRecord { reuse_from: Some(rn), .. } => { live.insert(rn.clone()); }
+        MirInst::Call { dst, .. } => {
+            if let Some(ps) = f.call_inout_writebacks.get(dst) {
+                for (_, ln) in ps { live.insert(ln.clone()); }
+            }
+        }
+        MirInst::MethodCall { inout_slot, inout_field, .. } => {
+            if let Some(s) = inout_slot { live.insert(s.clone()); }
+            if let Some((s, _)) = inout_field { live.insert(s.clone()); }
+        }
+        _ => {}
+    };
+    let mut live_in: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut live_out: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in (0..n).rev() {
+            let mut out = BTreeSet::new();
+            match &f.blocks[i].term {
+                MirTerminator::Jump { target, .. } => {
+                    if let Some(&si) = bb_idx_map.get(target) { out.extend(live_in[si].iter().cloned()); }
+                }
+                MirTerminator::Branch { then_bb, else_bb, .. } => {
+                    if let Some(&si) = bb_idx_map.get(then_bb) { out.extend(live_in[si].iter().cloned()); }
+                    if let Some(&si) = bb_idx_map.get(else_bb) { out.extend(live_in[si].iter().cloned()); }
+                }
+                MirTerminator::Return(_) => {
+                    for &nm in &inout_names { out.insert(nm.to_string()); }
+                }
+                MirTerminator::Unreachable => {}
+            }
+            let mut inn = out.clone();
+            for inst in f.blocks[i].insts.iter().rev() {
+                step_back(inst, &mut inn);
+            }
+            if out != live_out[i] || inn != live_in[i] {
+                live_out[i] = out;
+                live_in[i] = inn;
+                changed = true;
+            }
+        }
+    }
+    let mut live_copies = BTreeSet::new();
+    for (i, bb) in f.blocks.iter().enumerate() {
+        let mut live = live_out[i].clone();
+        for inst in bb.insts.iter().rev() {
+            if let MirInst::LoadLocal { dst, name, .. } = inst {
+                let is_dead_move = !escaping_locals.contains(name)
+                    && !live.contains(name)
+                    && match val_uses.get(dst) {
+                        None => true,
+                        Some(&(cnt, use_bb)) => cnt <= 1 && use_bb == bb.id,
+                    };
+                if !is_dead_move {
+                    live_copies.insert(*dst);
+                }
+            }
+            step_back(inst, &mut live);
+        }
+    }
+    live_copies
+}
+
+pub(crate) fn compute_mvs_cow_info(
+    f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+    escaping_locals: &BTreeSet<String>,
+) -> MvsCowInfo {
+    let mut info = MvsCowInfo::default();
+    let mut may_me: BTreeSet<String> = escaping_locals.clone();
+
+    for &pi in &f.inout_params {
+        if let Some((pname, _)) = f.params.get(pi) {
+            may_me.insert(pname.clone());
+        }
+    }
+    for pairs in f.call_inout_writebacks.values() {
+        for (_, ln) in pairs {
+            may_me.insert(ln.clone());
+        }
+    }
+
+    let mark_local_if_val = |v: &MirVal, set: &mut BTreeSet<String>| {
+        if let Some(ln) = val_local_origin.get(v) {
+            set.insert(ln.clone());
+        }
+    };
+
+    for bb in &f.blocks {
+        // Track FieldStore back-edges in this block for in-place `self.f = push(self.f, x)`
+        let mut field_stores_in_bb: Vec<(MirVal, &str, MirVal)> = Vec::new();
+        for inst in &bb.insts {
+            if let MirInst::FieldStore { target, field, val, .. } = inst {
+                field_stores_in_bb.push((*target, field.as_str(), *val));
+            }
+        }
+
+        for inst in &bb.insts {
+            // Collect all value uses for dead-result detection (`discard xs.pop()`)
+            match inst {
+                MirInst::StoreLocal { val, .. } => { info.used_vals.insert(*val); }
+                MirInst::AllocTuple { elems, .. } | MirInst::AllocList { elems, .. } => {
+                    for e in elems { info.used_vals.insert(*e); }
+                }
+                MirInst::AllocRecord { fields, .. } => {
+                    for (_, fv) in fields { info.used_vals.insert(*fv); }
+                }
+                MirInst::AllocEnum { fields, .. } => {
+                    for fv in fields { info.used_vals.insert(*fv); }
+                }
+                MirInst::FieldLoad { dst, target, .. } => {
+                    info.val_borrowed_extract.insert(*dst);
+                    info.used_vals.insert(*target);
+                }
+                MirInst::TupleLoad { dst, target, .. } | MirInst::EnumFieldLoad { dst, target, .. } => {
+                    info.val_borrowed_extract.insert(*dst);
+                    info.used_vals.insert(*target);
+                }
+                MirInst::LoadIndex { dst, target, index, .. } => {
+                    info.val_borrowed_extract.insert(*dst);
+                    info.used_vals.insert(*target);
+                    info.used_vals.insert(*index);
+                }
+                MirInst::FieldStore { target, val, .. } => {
+                    info.used_vals.insert(*target);
+                    info.used_vals.insert(*val);
+                }
+                MirInst::StoreIndex { index, val, .. } => {
+                    info.used_vals.insert(*index);
+                    info.used_vals.insert(*val);
+                }
+                MirInst::EnumTagEq { target, .. } => { info.used_vals.insert(*target); }
+                MirInst::BinOp { lhs, rhs, .. } => {
+                    info.used_vals.insert(*lhs);
+                    info.used_vals.insert(*rhs);
+                }
+                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
+                    info.used_vals.insert(*operand);
+                }
+                MirInst::MemLoad { ptr, .. } => { info.used_vals.insert(*ptr); }
+                MirInst::MemStore { ptr, val, .. } => {
+                    info.used_vals.insert(*ptr);
+                    info.used_vals.insert(*val);
+                }
+                MirInst::Call { args, .. } => {
+                    for a in args { info.used_vals.insert(*a); }
+                }
+                MirInst::MethodCall { receiver, args, .. } => {
+                    info.used_vals.insert(*receiver);
+                    for a in args { info.used_vals.insert(*a); }
+                }
+                _ => {}
+            }
+
+            // Collect locals that may be mutated or escape (fail-closed)
+            match inst {
+                MirInst::StoreIndex { target, val, .. } => {
+                    info.fn_has_mutation = true;
+                    may_me.insert(target.clone());
+                    mark_local_if_val(val, &mut may_me);
+                }
+                MirInst::FieldStore { target, val, .. } => {
+                    info.fn_has_mutation = true;
+                    mark_local_if_val(target, &mut may_me);
+                    mark_local_if_val(val, &mut may_me);
+                }
+                MirInst::StoreLocal { name, val } => {
+                    if let Some(src) = val_local_origin.get(val) {
+                        if src != name {
+                            may_me.insert(src.clone());
+                        }
+                    }
+                }
+                MirInst::AllocList { elems, .. } | MirInst::AllocTuple { elems, .. } => {
+                    for e in elems { mark_local_if_val(e, &mut may_me); }
+                }
+                MirInst::AllocRecord { fields, .. } => {
+                    for (_, fv) in fields { mark_local_if_val(fv, &mut may_me); }
+                }
+                MirInst::AllocEnum { fields, .. } => {
+                    for fv in fields { mark_local_if_val(fv, &mut may_me); }
+                }
+                MirInst::MemStore { val, .. } => {
+                    info.fn_has_mutation = true;
+                    mark_local_if_val(val, &mut may_me);
+                }
+                MirInst::Call { dst, callee, args, .. } => {
+                    if matches!(
+                        callee.as_str(),
+                        "push" | "bytes_set" | "list_pop_shrink" | "list_clear" | "bytes_append"
+                    ) && !args.is_empty()
+                    {
+                        if let Some((ftarget, ffield)) = val_field_origin.get(&args[0]) {
+                            let same_origin = |a: MirVal, b: MirVal| -> bool {
+                                a == b
+                                    || (val_local_origin.get(&a).is_some()
+                                        && val_local_origin.get(&a) == val_local_origin.get(&b))
+                            };
+                            if field_stores_in_bb.iter().any(|(st, sf, sv)| {
+                                *sv == *dst && *sf == ffield.as_str() && same_origin(*st, *ftarget)
+                            }) {
+                                info.field_rmw_call_dsts.insert(*dst);
+                            }
+                        }
+                    }
+                    let is_ro = matches!(callee.as_str(), "len" | "is_empty" | "byte_at" | "simd_bytes_cmpeq_mask16")
+                        || sigs.get(callee).is_some_and(|s| s.is_pure_readonly)
+                        || is_readonly_rt_sym(callee);
+                    if !is_ro {
+                        info.fn_has_mutation = true;
+                        for a in args { mark_local_if_val(a, &mut may_me); }
+                    }
+                }
+                MirInst::MethodCall { inout_slot, inout_field, receiver, method, args, .. } => {
+                    if let Some(s) = inout_slot { may_me.insert(s.clone()); }
+                    if let Some((s, _)) = inout_field { may_me.insert(s.clone()); }
+                    let is_ro = matches!(
+                        method.as_str(),
+                        "len" | "is_empty" | "byte_at" | "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+                    );
+                    if !is_ro {
+                        info.fn_has_mutation = true;
+                        mark_local_if_val(receiver, &mut may_me);
+                        for a in args { mark_local_if_val(a, &mut may_me); }
+                    }
+                }
+                _ => {}
+            }
+        }
+        match &bb.term {
+            MirTerminator::Return(Some(rv)) => {
+                info.used_vals.insert(*rv);
+                mark_local_if_val(rv, &mut may_me);
+            }
+            MirTerminator::Jump { args, .. } => {
+                for a in args {
+                    info.used_vals.insert(*a);
+                    mark_local_if_val(a, &mut may_me);
+                }
+            }
+            MirTerminator::Branch { cond, then_args, else_args, .. } => {
+                info.used_vals.insert(*cond);
+                for a in then_args.iter().chain(else_args.iter()) {
+                    info.used_vals.insert(*a);
+                    mark_local_if_val(a, &mut may_me);
+                }
+            }
+            _ => {}
+        }
+    }
+    info.may_mutate_or_escape_locals = may_me;
+    info
+}
+
+/// Returns `true` when `tn_opt` is a Perceus refcounted COW container (`List[...]` or `Bytes`).
+pub(crate) fn is_cow_rc_ty(
+    tn_opt: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+) -> bool {
+    is_known_list_ty_name(tn_opt)
+        || flat_pod_list_words_if_enabled(tn_opt, flat_pod_enabled, meta).is_some()
+        || tn_opt.is_some_and(|t| strip_type_generics(t) == "Bytes")
+}
+
+/// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`).
+pub(crate) fn emit_cow_rc_inc(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    vreg: &str,
+    tn_opt: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+) {
+    if is_cow_rc_ty(tn_opt, flat_pod_enabled, meta) {
+        extern_decls.insert(
+            "kova_taut_rc_inc".to_string(),
+            "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
+        );
+        let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc({})", vreg);
+    }
+}
+
+/// Emit `LoadIndex` for a 4-byte packed `List[Int32]` / `List[UInt32]` (`TAG_LIST_FLAT_4 = 19`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_flat_i32_load_index(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    split_counter: &mut usize,
+    bb_id: u32,
+    dst: MirVal,
+    treg: &str,
+    ireg: &str,
+    is_signed: bool,
+    proved_in_bounds: bool,
+    len_is_inv: bool,
+) {
+    if !proved_in_bounds {
+        let sid = *split_counter;
+        *split_counter += 1;
+        let c16 = next_tmp("c16");
+        let lp = next_tmp("lp");
+        let ln = next_tmp("ln");
+        let ok = next_tmp("ok");
+        let ok_lbl = format!("fi32g_ok_{}_{}", bb_id, sid);
+        let oob_lbl = format!("fi32g_oob_{}_{}", bb_id, sid);
+        let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
+        let _ = writeln!(body_out, "    {} = const.i64 16", c16);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, treg, c16);
+        let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
+        let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
+        let _ = writeln!(body_out, "    br {}, {}(), {}()", ok, ok_lbl, oob_lbl);
+        let _ = writeln!(body_out, "{}():", oob_lbl);
+        let _ = writeln!(body_out, "    trap 2");
+        let _ = writeln!(body_out, "{}():", ok_lbl);
+    }
+    let c40 = next_tmp("c40");
+    let data = next_tmp("i32d");
+    let c2 = next_tmp("c2");
+    let sh = next_tmp("i32sh");
+    let ep = next_tmp("i32p");
+    let raw = next_tmp("i32v");
+    let ext_op = if is_signed { "sext" } else { "zext" };
+    let _ = writeln!(body_out, "    {} = const.i64 40", c40);
+    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", data, treg, c40);
+    let _ = writeln!(body_out, "    {} = const.i64 2", c2);
+    let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c2);
+    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+    let _ = writeln!(body_out, "    {} = load.i32 {}, align 4", raw, ep);
+    let _ = writeln!(body_out, "    {} = {}.i64 {}", reg_name(dst), ext_op, raw);
+}
+
+/// Emit `StoreIndex` for a 4-byte packed `List[Int32]` / `List[UInt32]` (`TAG_LIST_FLAT_4 = 19`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_flat_i32_store_index(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    extern_decls: &mut BTreeMap<String, String>,
+    split_counter: &mut usize,
+    bb_id: u32,
+    sreg: &str,
+    cur_p: &str,
+    ireg: &str,
+    val_reg: &str,
+    proved_in_bounds: bool,
+    len_is_inv: bool,
+    is_unique_owned: bool,
+) {
+    if is_unique_owned {
+        if !proved_in_bounds {
+            let sid = *split_counter;
+            *split_counter += 1;
+            let ok_lbl = format!("fi32s_ok_{}_{}", bb_id, sid);
+            let oob_lbl = format!("fi32s_oob_{}_{}", bb_id, sid);
+            let c16 = next_tmp("c16");
+            let lp = next_tmp("lp");
+            let ln = next_tmp("ln");
+            let ok = next_tmp("ok");
+            let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
+            let _ = writeln!(body_out, "    {} = const.i64 16", c16);
+            let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, cur_p, c16);
+            let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
+            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
+            let _ = writeln!(body_out, "    br {}, {}(), {}()", ok, ok_lbl, oob_lbl);
+            let _ = writeln!(body_out, "{}():", oob_lbl);
+            let _ = writeln!(body_out, "    trap 2");
+            let _ = writeln!(body_out, "{}():", ok_lbl);
+        }
+        let c40 = next_tmp("c40");
+        let data = next_tmp("i32d");
+        let c2 = next_tmp("c2");
+        let sh = next_tmp("i32sh");
+        let ep = next_tmp("i32p");
+        let v32 = next_tmp("v32");
+        let _ = writeln!(body_out, "    {} = const.i64 40", c40);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", data, cur_p, c40);
+        let _ = writeln!(body_out, "    {} = const.i64 2", c2);
+        let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c2);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        let _ = writeln!(body_out, "    {} = trunc.i32 {}", v32, val_reg);
+        let _ = writeln!(body_out, "    store {}, {}, align 4", ep, v32);
+    } else {
+        extern_decls.insert(
+            "kova_taut_flat_i32_set".to_string(),
+            "extern fn @kova_taut_flat_i32_set(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)".to_string(),
+        );
+        let sid = *split_counter;
+        *split_counter += 1;
+        let fast_lbl = format!("fi32s_fast_{}_{}", bb_id, sid);
+        let slow_lbl = format!("fi32s_slow_{}_{}", bb_id, sid);
+        let done_lbl = format!("fi32s_done_{}_{}", bb_id, sid);
+        let rc = next_tmp("rc");
+        let c1 = next_tmp("c_uniq");
+        let u1 = next_tmp("u1");
+        let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, cur_p);
+        let _ = writeln!(body_out, "    {} = const.i64 4294967297", c1);
+        let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", u1, rc, c1);
+        if proved_in_bounds {
+            let _ = writeln!(body_out, "    br {}, {}(), {}()", u1, fast_lbl, slow_lbl);
+        } else {
+            let c16 = next_tmp("c16");
+            let lp = next_tmp("lp");
+            let ln = next_tmp("ln");
+            let ok = next_tmp("ok");
+            let go = next_tmp("go");
+            let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
+            let _ = writeln!(body_out, "    {} = const.i64 16", c16);
+            let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, cur_p, c16);
+            let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
+            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
+            let _ = writeln!(body_out, "    {} = and.i1 {}, {}", go, u1, ok);
+            let _ = writeln!(body_out, "    br {}, {}(), {}()", go, fast_lbl, slow_lbl);
+        }
+        let _ = writeln!(body_out, "{}():", fast_lbl);
+        let c40 = next_tmp("c40");
+        let data = next_tmp("i32d");
+        let c2 = next_tmp("c2");
+        let sh = next_tmp("i32sh");
+        let ep = next_tmp("i32p");
+        let v32 = next_tmp("v32");
+        let _ = writeln!(body_out, "    {} = const.i64 40", c40);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", data, cur_p, c40);
+        let _ = writeln!(body_out, "    {} = const.i64 2", c2);
+        let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c2);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        let _ = writeln!(body_out, "    {} = trunc.i32 {}", v32, val_reg);
+        let _ = writeln!(body_out, "    store {}, {}, align 4", ep, v32);
+        let _ = writeln!(body_out, "    jmp {}()", done_lbl);
+        let _ = writeln!(body_out, "{}():", slow_lbl);
+        let upd_p = next_tmp("updp");
+        let _ = writeln!(
+            body_out,
+            "    {} = call.ptr<as0> @kova_taut_flat_i32_set({}, {}, {})",
+            upd_p, cur_p, ireg, val_reg
+        );
+        let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
+        let _ = writeln!(body_out, "    jmp {}()", done_lbl);
+        let _ = writeln!(body_out, "{}():", done_lbl);
+    }
+}
+
+/// Emit `StoreIndex` for a standard 8-byte `List[T]` (`TAG_LIST = 4`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_std_list_store_index(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    extern_decls: &mut BTreeMap<String, String>,
+    split_counter: &mut usize,
+    bb_id: u32,
+    sreg: &str,
+    cur_p: &str,
+    ireg: &str,
+    val: MirVal,
+    vty: KirScalar,
+    proved_in_bounds: bool,
+    len_is_inv: bool,
+    is_unique_owned: bool,
+) {
+    let (slow_sym, slow_sig, val_coerced) = match vty {
+        KirScalar::Ptr => (
+            "kova_taut_index_set_ptr",
+            "extern fn @kova_taut_index_set_ptr(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c)",
+            reg_name(val),
+        ),
+        KirScalar::F64 => (
+            "kova_taut_index_set_f64",
+            "extern fn @kova_taut_index_set_f64(ptr<as0>, i64, f64) -> (ptr<as0>) cc(c)",
+            reg_name(val),
+        ),
+        KirScalar::I1 => {
+            let z = next_tmp("bz");
+            let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(val));
+            (
+                "kova_taut_index_set_i64",
+                "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)",
+                z,
+            )
+        }
+        KirScalar::I64 => (
+            "kova_taut_index_set_i64",
+            "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)",
+            reg_name(val),
+        ),
+    };
+    if is_unique_owned {
+        if !proved_in_bounds {
+            let sid = *split_counter;
+            *split_counter += 1;
+            let ok_lbl = format!("lset_ok_{}_{}", bb_id, sid);
+            let oob_lbl = format!("lset_oob_{}_{}", bb_id, sid);
+            let c16 = next_tmp("c16");
+            let lp = next_tmp("lp");
+            let ln = next_tmp("ln");
+            let ok = next_tmp("ok");
+            let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
+            let _ = writeln!(body_out, "    {} = const.i64 16", c16);
+            let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, cur_p, c16);
+            let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
+            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
+            let _ = writeln!(body_out, "    br {}, {}(), {}()", ok, ok_lbl, oob_lbl);
+            let _ = writeln!(body_out, "{}():", oob_lbl);
+            let _ = writeln!(body_out, "    trap 2");
+            let _ = writeln!(body_out, "{}():", ok_lbl);
+        }
+        let c40 = next_tmp("c40");
+        let data = next_tmp("ldata");
+        let c3 = next_tmp("c3");
+        let sh = next_tmp("lsh");
+        let ep = next_tmp("lep");
+        let _ = writeln!(body_out, "    {} = const.i64 40", c40);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", data, cur_p, c40);
+        let _ = writeln!(body_out, "    {} = const.i64 3", c3);
+        let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        let _ = writeln!(body_out, "    store {}, {}, align 8", ep, val_coerced);
+    } else {
+        extern_decls.insert(slow_sym.to_string(), slow_sig.to_string());
+        let sid = *split_counter;
+        *split_counter += 1;
+        let fast_lbl = format!("lset_fast_{}_{}", bb_id, sid);
+        let slow_lbl = format!("lset_slow_{}_{}", bb_id, sid);
+        let done_lbl = format!("lset_done_{}_{}", bb_id, sid);
+        let rc = next_tmp("rc");
+        let c1 = next_tmp("c_uniq");
+        let u1 = next_tmp("u1");
+        let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, cur_p);
+        let _ = writeln!(body_out, "    {} = const.i64 4294967297", c1);
+        let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", u1, rc, c1);
+        if proved_in_bounds {
+            let _ = writeln!(body_out, "    br {}, {}(), {}()", u1, fast_lbl, slow_lbl);
+        } else {
+            let c16 = next_tmp("c16");
+            let lp = next_tmp("lp");
+            let ln = next_tmp("ln");
+            let ok = next_tmp("ok");
+            let go = next_tmp("go");
+            let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
+            let _ = writeln!(body_out, "    {} = const.i64 16", c16);
+            let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, cur_p, c16);
+            let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
+            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
+            let _ = writeln!(body_out, "    {} = and.i1 {}, {}", go, u1, ok);
+            let _ = writeln!(body_out, "    br {}, {}(), {}()", go, fast_lbl, slow_lbl);
+        }
+        let _ = writeln!(body_out, "{}():", fast_lbl);
+        let c40 = next_tmp("c40");
+        let data = next_tmp("ldata");
+        let c3 = next_tmp("c3");
+        let sh = next_tmp("lsh");
+        let ep = next_tmp("lep");
+        let _ = writeln!(body_out, "    {} = const.i64 40", c40);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", data, cur_p, c40);
+        let _ = writeln!(body_out, "    {} = const.i64 3", c3);
+        let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        let _ = writeln!(body_out, "    store {}, {}, align 8", ep, val_coerced);
+        let _ = writeln!(body_out, "    jmp {}()", done_lbl);
+        let _ = writeln!(body_out, "{}():", slow_lbl);
+        let upd_p = next_tmp("updp");
+        let _ = writeln!(
+            body_out,
+            "    {} = call.ptr<as0> @{}({}, {}, {})",
+            upd_p, slow_sym, cur_p, ireg, val_coerced
+        );
+        let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
+        let _ = writeln!(body_out, "    jmp {}()", done_lbl);
+        let _ = writeln!(body_out, "{}():", done_lbl);
+    }
+}
+
 /// Emit the outgoing KIR terminator for a fused `BlockChain` (override jump, jump-table `switch`,
 /// `jmp`, `br`, `ret` with scope-exit frees, or `unreachable`).
 #[allow(clippy::too_many_arguments)]
@@ -1463,9 +2288,15 @@ pub(crate) fn emit_chain_terminator(
     switch_plans: &BTreeMap<taut_mir::BlockId, SwitchPlan>,
     blk_by_id: &BTreeMap<taut_mir::BlockId, &taut_mir::BasicBlock>,
     val_tys: &BTreeMap<MirVal, KirScalar>,
+    val_ty_names: &BTreeMap<MirVal, String>,
     emitted_tys: &BTreeMap<MirVal, KirScalar>,
     slot_regs: &BTreeMap<String, (String, KirScalar)>,
     exit_free_lists: &BTreeSet<String>,
+    val_live_local_copy: &BTreeSet<MirVal>,
+    mvs_cow: &MvsCowInfo,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    uses_taut_rt: bool,
     sig_ret: KirRet,
 ) {
     let tail_blk = blk_by_id[&chain.tail_block];
@@ -1608,6 +2439,23 @@ pub(crate) fn emit_chain_terminator(
                                 have,
                                 want_s,
                             );
+                            // MVS CoW soundness: returning a borrowed container extracted out of a
+                            // still-live record/list/tuple/enum (`return rec.items` / `return envs[0]`)
+                            // or live local must bump refcount so caller mutations never alias!
+                            if uses_taut_rt
+                                && want_s == KirScalar::Ptr
+                                && (mvs_cow.val_borrowed_extract.contains(rv)
+                                    || val_live_local_copy.contains(rv))
+                            {
+                                emit_cow_rc_inc(
+                                    body_out,
+                                    extern_decls,
+                                    &rco,
+                                    val_ty_names.get(rv).map(String::as_str),
+                                    flat_pod_enabled,
+                                    meta,
+                                );
+                            }
                             emit_exit_frees(body_out, next_tmp, extern_decls);
                             let _ = writeln!(body_out, "    ret {}", rco);
                         } else {

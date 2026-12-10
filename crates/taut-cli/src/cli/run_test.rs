@@ -98,7 +98,7 @@ fn run_via_mir(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
 }
 
 fn run_via_kova(prog: &Program, report: &taut_verify::CheckReport, file: &str) -> ExitCode {
-    let mir = match taut_llvm::kova::prepare_ssa_mir_for_kova(prog, report) {
+    let (mir, meta) = match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("Kova MIR lowering error: {}", e);
@@ -110,7 +110,7 @@ fn run_via_kova(prog: &Program, report: &taut_verify::CheckReport, file: &str) -
         .and_then(|s| s.to_str())
         .unwrap_or("taut_run");
     let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
-    match taut_llvm::kova::run_mir_with_kova(&mir, stem, checked_overflow) {
+    match taut_llvm::kova::run_mir_with_kova_with_meta(&mir, stem, checked_overflow, Some(meta)) {
         Ok(res) => {
             let mode = if res.used_map_jit { "MAP_JIT" } else { "AOT-link" };
             println!(

@@ -427,6 +427,27 @@ pub pure fn mutate_and_sum_{cid}(inout xs List[Int], delta Int) (Int, Int)
     (total, xs[0])
 }}
 
+pub record CowBox_{cid} {{
+    v Int
+}}
+
+pub record CowHolder_{cid} {{
+    items List[CowBox_{cid}]
+    tags List[Int32]
+}}
+
+pub pure fn bump_cow_box_{cid}(inout xs List[CowBox_{cid}], val Int) {{
+    if len(xs) >= 1 {{
+        xs[0] = CowBox_{cid} {{ v = val }}
+    }}
+}}
+
+pub pure fn bump_cow_i32_{cid}(inout xs List[Int32], val Int32) {{
+    if len(xs) >= 1 {{
+        xs[0] = val
+    }}
+}}
+
 pub fn compute_{cid}() Int {{
     var a = [{v0}, {v1}, {v2}, {v3}, {v4}]
     var b = a
@@ -437,7 +458,47 @@ pub fn compute_{cid}() Int {{
     assert b[0] == {v0 + delta}
     b.push(s1 & 255)
     let (s2, h2) = mutate_and_sum_{cid}(a, {delta + 1})
-    s1.wrapping_add(h1.wrapping_mul(3)).wrapping_add(s2.wrapping_mul(5)).wrapping_add(h2.wrapping_mul(7)).wrapping_add(len(b).wrapping_mul(11))
+    // Nested `LoadIndex` & `FieldLoad` MVS CoW aliasing checks (catches missing `rc_inc`!)
+    var base List[CowBox_{cid}] = [CowBox_{cid} {{ v = {v0} }}]
+    var envs List[List[CowBox_{cid}]] = [base, []]
+    var e1 = envs[0]
+    bump_cow_box_{cid}(e1, {v1 + delta})
+    var e2 = envs[0]
+    var cow_acc = 0
+    if len(e2) >= 1 && len(e1) >= 1 {{
+        assert e2[0].v == {v0} && e1[0].v == {v1 + delta}
+        cow_acc = cow_acc.wrapping_add(e2[0].v.wrapping_mul(13))
+    }} else {{
+        assert false
+    }}
+    var holder = CowHolder_{cid} {{ items = [CowBox_{cid} {{ v = {v2} }}], tags = [{v3} as Int32, {v4} as Int32] }}
+    var hi = holder.items
+    bump_cow_box_{cid}(hi, {v2 + delta})
+    if len(holder.items) >= 1 && len(hi) >= 1 {{
+        assert holder.items[0].v == {v2} && hi[0].v == {v2 + delta}
+        cow_acc = cow_acc.wrapping_add(holder.items[0].v.wrapping_mul(17))
+    }} else {{
+        assert false
+    }}
+    let saved_ro = holder.items
+    bump_cow_box_{cid}(holder.items, {v2 + delta + 1})
+    if len(saved_ro) >= 1 && len(holder.items) >= 1 {{
+        assert saved_ro[0].v == {v2} && holder.items[0].v == {v2 + delta + 1}
+        cow_acc = cow_acc.wrapping_add(saved_ro[0].v.wrapping_mul(23))
+    }} else {{
+        assert false
+    }}
+    var ht = holder.tags
+    bump_cow_i32_{cid}(ht, ({v3 + delta}) as Int32)
+    if len(holder.tags) >= 1 && len(ht) >= 1 {{
+        assert (holder.tags[0] as Int) == {v3} && (ht[0] as Int) == {v3 + delta}
+        cow_acc = cow_acc.wrapping_add((holder.tags[0] as Int).wrapping_mul(19))
+    }} else {{
+        assert false
+    }}
+    discard ht.pop()
+    discard holder.tags.pop()
+    s1.wrapping_add(h1.wrapping_mul(3)).wrapping_add(s2.wrapping_mul(5)).wrapping_add(h2.wrapping_mul(7)).wrapping_add(len(b).wrapping_mul(11)).wrapping_add(cow_acc).wrapping_add(len(ht)).wrapping_add(len(holder.tags))
 }}
 
 @test

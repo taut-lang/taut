@@ -541,6 +541,24 @@ fn is_tail_call_return_mode(
     None
 }
 
+fn write_record_field_path(
+    cur: &mut MirValue,
+    path: &[String],
+    updated: MirValue,
+) -> Result<(), String> {
+    let Some((first, rest)) = path.split_first() else {
+        *cur = updated;
+        return Ok(());
+    };
+    let MirValue::Record { name, fields } = cur else {
+        return Err(format!("inout field `{}` writeback on non-record", first));
+    };
+    let entry = fields
+        .get_mut(first)
+        .ok_or_else(|| format!("record `{}` has no field `{}`", name, first))?;
+    write_record_field_path(entry, rest, updated)
+}
+
 #[inline]
 fn fn_has_inout_or_self(f: &MirFunction) -> bool {
     !f.inout_params.is_empty() || f.params.first().is_some_and(|(n, _)| n == "self")
@@ -559,6 +577,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
     let mut cur_args: Vec<MirValue> = args.to_vec();
     let mut locals: BTreeMap<String, MirValue> = BTreeMap::new();
     let mut vals: BTreeMap<MirVal, MirValue> = BTreeMap::new();
+    let mut val_place_path: BTreeMap<MirVal, (String, Vec<String>)> = BTreeMap::new();
     let mut frame_cells: BTreeMap<String, (i64, u8, bool, bool, bool)> = BTreeMap::new();
     let mut frame_cell_addrs: Vec<i64> = Vec::new();
     let mut trampolined = false;
@@ -627,6 +646,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                 locals.insert(pname.clone(), aval);
             }
             vals.clear();
+            val_place_path.clear();
             let mut cur_bb = 0usize;
 
             loop {
@@ -670,6 +690,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                                 })?
                             };
                             vals.insert(*dst, v);
+                            val_place_path.insert(*dst, (name.clone(), Vec::new()));
                         }
                 MirInst::StoreLocal { name, val } => {
                     let v = vals
@@ -1002,6 +1023,11 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .cloned()
                         .ok_or_else(|| format!("record `{}` has no field `{}`", name, field))?;
                     vals.insert(*dst, fv);
+                    if let Some((root_slot, path)) = val_place_path.get(target).cloned() {
+                        let mut next_path = path;
+                        next_path.push(field.clone());
+                        val_place_path.insert(*dst, (root_slot, next_path));
+                    }
                 }
                 MirInst::FieldStore { dst, target, field, val } => {
                     let tv = vals
@@ -1030,9 +1056,13 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                                 .ok_or_else(|| format!("undefined SSA value %{} in call", a.0))?,
                         );
                     }
+                    let has_field_inout = args
+                        .iter()
+                        .any(|a| val_place_path.get(a).is_some_and(|(_, p)| !p.is_empty()));
                     let can_trampoline = (trampolined || !fn_has_inout_or_self(f))
                         && frame_cell_addrs.is_empty()
-                        && !f.call_inout_writebacks.contains_key(dst);
+                        && !f.call_inout_writebacks.contains_key(dst)
+                        && !has_field_inout;
                     if can_trampoline
                         && let Some(discard_to_unit) =
                             is_tail_call_return_mode(f, cur_bb, inst_idx, *dst)
@@ -1050,10 +1080,11 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                     let (rv, inout_outs) = eval_mir_fn_bounded_inout(
                         prog, callee, &cargs, steps_left, output, bufs, stack_mem,
                     )?;
-                    if let Some(wbs) = f.call_inout_writebacks.get(dst) {
-                        for (pidx, slot) in wbs {
-                            if let Some((_, updated_v)) =
-                                inout_outs.iter().find(|(i, _)| i == pidx)
+                    if !inout_outs.is_empty() {
+                        let wb_slots = f.call_inout_writebacks.get(dst);
+                        for (pidx, updated_v) in &inout_outs {
+                            if let Some((_, slot)) = wb_slots
+                                .and_then(|wbs| wbs.iter().find(|(i, _)| i == pidx))
                             {
                                 if let Some(&(addr, w, _s, is_f, _is_b)) = frame_cells.get(slot) {
                                     let enc =
@@ -1061,6 +1092,14 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                                     stack_mem.write_bytes(addr, 8, &enc)?;
                                 }
                                 locals.insert(slot.clone(), updated_v.clone());
+                            } else if let Some((root_slot, path)) =
+                                args.get(*pidx).and_then(|a| val_place_path.get(a))
+                                && !path.is_empty()
+                            {
+                                let cur = locals.get_mut(root_slot).ok_or_else(|| {
+                                    format!("inout field writeback on missing local `${}`", root_slot)
+                                })?;
+                                write_record_field_path(cur, path, updated_v.clone())?;
                             }
                         }
                     }

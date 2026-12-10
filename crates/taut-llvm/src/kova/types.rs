@@ -339,7 +339,26 @@ pub(crate) fn flat_pod_list_words(
     })
 }
 
-/// Returns `true` if `ty_name` is statically known to be a `List[...]` (tag 4 / tag 21, never `Bytes` or `Text`).
+/// Returns `Some(true)` for `List[Int32]`, `Some(false)` for `List[UInt32]` when that
+/// 4-byte packed scalar list representation (`TAG_LIST_FLAT_4 = 19`) passed module-wide
+/// fail-closed eligibility analysis.
+pub(crate) fn flat_i32_list_signed_if_enabled(
+    ty_name: Option<&str>,
+    flat_i32_enabled: &BTreeSet<String>,
+) -> Option<bool> {
+    let tn = ty_name?;
+    let elem = extract_generic_arg(tn, "List", 0)?;
+    if !flat_i32_enabled.contains(&elem) {
+        return None;
+    }
+    match elem.as_str() {
+        "Int32" => Some(true),
+        "UInt32" => Some(false),
+        _ => None,
+    }
+}
+
+/// Returns `true` if `ty_name` is statically known to be a `List[...]` (tag 4 / tag 19 / tag 21, never `Bytes` or `Text`).
 pub(crate) fn is_known_list_ty_name(ty_name: Option<&str>) -> bool {
     let Some(tn) = ty_name else {
         return false;
@@ -708,10 +727,17 @@ pub(crate) fn infer_func_types(
                         val_tys.insert(*dst, KirScalar::Ptr);
                         merge_ty_name(&mut val_ty_names, *dst, "Text");
                     }
-                    MirInst::AllocRecord { dst, record, .. } => {
+                    MirInst::AllocRecord { dst, record, fields, .. } => {
                         let rclean = record.trim();
                         val_tys.insert(*dst, layouts.scalar_for_type_name(rclean));
                         merge_ty_name(&mut val_ty_names, *dst, rclean);
+                        for (fname, fv) in fields {
+                            if let Some(ftn) = layouts.field_type_name(Some(rclean), fname) {
+                                if !ftn.is_empty() {
+                                    merge_ty_name(&mut val_ty_names, *fv, &ftn);
+                                }
+                            }
+                        }
                     }
                     MirInst::AllocEnum { dst, enum_name, .. } => {
                         val_tys.insert(*dst, KirScalar::Ptr);
@@ -756,14 +782,20 @@ pub(crate) fn infer_func_types(
                             merge_ty_name(&mut val_ty_names, *dst, "Tuple");
                         }
                     }
-                    MirInst::FieldStore { dst, target, .. } => {
-                        let rec_sc = val_ty_names
-                            .get(target)
+                    MirInst::FieldStore { dst, target, field, val } => {
+                        let rec_tn_owned = val_ty_names.get(target).cloned();
+                        let rec_sc = rec_tn_owned
+                            .as_deref()
                             .map(|tn| layouts.scalar_for_type_name(tn))
                             .unwrap_or(KirScalar::Ptr);
                         val_tys.insert(*dst, rec_sc);
                         val_tys.entry(*target).or_insert(rec_sc);
-                        if let Some(tn) = val_ty_names.get(target).cloned() {
+                        if let Some(tn) = rec_tn_owned {
+                            if let Some(ftn) = layouts.field_type_name(Some(tn.as_str()), field) {
+                                if !ftn.is_empty() {
+                                    merge_ty_name(&mut val_ty_names, *val, &ftn);
+                                }
+                            }
                             merge_ty_name(&mut val_ty_names, *dst, &tn);
                         }
                     }
@@ -851,8 +883,20 @@ pub(crate) fn infer_func_types(
                         };
                         val_tys.insert(*dst, kt);
                     }
-                    MirInst::CastInt { dst, .. } => {
+                    MirInst::CastInt { dst, bits, signed, .. } => {
                         val_tys.insert(*dst, KirScalar::I64);
+                        let tn = match (*bits, *signed) {
+                            (8, true) => Some("Int8"),
+                            (8, false) => Some("UInt8"),
+                            (16, true) => Some("Int16"),
+                            (16, false) => Some("UInt16"),
+                            (32, true) => Some("Int32"),
+                            (32, false) => Some("UInt32"),
+                            _ => None,
+                        };
+                        if let Some(t) = tn {
+                            merge_ty_name(&mut val_ty_names, *dst, t);
+                        }
                     }
                     MirInst::AddrOfLocal { dst, name, is_float, width_bytes, signed, .. } => {
                         val_tys.insert(*dst, KirScalar::Ptr);

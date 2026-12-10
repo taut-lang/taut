@@ -355,7 +355,7 @@ pub fn compile_mir_with_kova(
     } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-fastbin-v4\0");
+            h.update(b"kova-fastbin-v5\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());
@@ -475,7 +475,7 @@ pub fn compile_mir_with_kova(
     } else {
         opts.build_cache_dir.as_ref().map(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-obj-v2\0");
+            h.update(b"kova-obj-v3\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());
@@ -806,6 +806,15 @@ pub fn run_mir_with_kova(
     module_name: &str,
     checked_overflow: bool,
 ) -> Result<KovaRunResult, String> {
+    run_mir_with_kova_with_meta(mir, module_name, checked_overflow, None)
+}
+
+pub fn run_mir_with_kova_with_meta(
+    mir: &MirProgram,
+    module_name: &str,
+    checked_overflow: bool,
+    meta: Option<KovaProgramMeta>,
+) -> Result<KovaRunResult, String> {
     let kova_bin = find_kova_binary().ok();
     let has_main = mir.functions.iter().any(|f| f.name == "main");
     if !has_main {
@@ -821,7 +830,7 @@ pub fn run_mir_with_kova(
             checked_overflow,
             rename_main_for_c_entry: false,
             root_fns: Some(vec!["main".to_string()]),
-            meta: None,
+            meta: meta.clone(),
         },
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
@@ -908,6 +917,7 @@ pub fn run_mir_with_kova(
         output_kind: KovaOutputKind::Executable,
         print_return_value: true,
         force_run_stats_main: true,
+        meta,
         ..Default::default()
     };
     let art = compile_mir_with_kova(mir, &tmp_bin, &build_opts)?;
@@ -997,8 +1007,36 @@ void* kova_taut_list_new(int64_t cap) {
 
 void* kova_taut_ensure_unique(void* obj_ptr) {
     TautObj* o = (TautObj*)obj_ptr;
-    if (!o || o->rc == 1) return obj_ptr;
+    if (!o || o->rc == 4294967297LL || o->rc == 1) return obj_ptr;
     return (void*)(uintptr_t)taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+}
+
+void* kova_taut_flat_i32_list_new(int64_t cap) {
+    (void)cap;
+    return (void*)(uintptr_t)taut_flat_list_filled(0, 4, NULL);
+}
+
+void* kova_taut_flat_i32_filled(int64_t len, int64_t val) {
+    int32_t v = (int32_t)val;
+    return (void*)(uintptr_t)taut_flat_list_filled(len, 4, &v);
+}
+
+void* kova_taut_flat_i32_push(void* obj_ptr, int64_t val) {
+    int32_t v = (int32_t)val;
+    return (void*)(uintptr_t)taut_flat_list_push((int64_t)(uintptr_t)obj_ptr, 4, &v);
+}
+
+void* kova_taut_flat_i32_set(void* obj_ptr, int64_t idx, int64_t val) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return obj_ptr;
+    int64_t uniq = taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+    TautObj* u = (TautObj*)(uintptr_t)uniq;
+    if (idx < 0 || idx >= u->len) {
+        fprintf(stderr, "KOVA FLAT I32 STORE OUT OF BOUNDS: %lld (len=%lld)\n", (long long)idx, (long long)u->len);
+        exit(1);
+    }
+    ((int32_t*)u->fields)[idx] = (int32_t)val;
+    return (void*)u;
 }
 
 void* kova_taut_flat_pod_list_new(int64_t nwords) {
@@ -1361,7 +1399,7 @@ void* kova_taut_list_clear(void* obj_ptr) {
     TautObj* o = (TautObj*)obj_ptr;
     if (!o) return obj_ptr;
     if (o->tag == 10) return (void*)(uintptr_t)taut_bytes_new(0);
-    return (void*)(uintptr_t)taut_rc_alloc(4, 0);
+    return (void*)(uintptr_t)taut_list_clear((int64_t)(uintptr_t)obj_ptr);
 }
 
 // Perceus RC explicit inc/dec bridge hooks
@@ -1784,7 +1822,12 @@ pub fn build_test_harness_with_kova(
 }
 
 fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v10.o");
+    let mut bh = Sha256::new();
+    bh.update(b"kova_taut_perceus_bridge_v11\0");
+    bh.update(KOVA_TAUT_RT_BRIDGE_EXT_C.as_bytes());
+    let bdig = bh.finalize();
+    let btag: String = bdig[..6].iter().map(|b| format!("{:02x}", b)).collect();
+    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v11_{}.o", btag));
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }
